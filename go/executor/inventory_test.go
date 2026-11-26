@@ -40,11 +40,11 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 	}
 	const id = "00000000-0000-4000-8000-000000000001" // invented session ID
 	kept := add(id)
-	if r := teardownWith(kept, id, top, proj(M{}), teardownOptions{}); r.Removed || str0(r.Reason) != "uncommitted" {
+	if r := teardownWith(kept, id, top, proj(M{}), teardownOptions{roots: []string{root}}); r.Removed || str0(r.Reason) != "uncommitted" {
 		t.Fatal("output must keep the worktree without outputsStored", r)
 	}
 	stored := add("stored")
-	if r := teardownWith(stored, "stored", top, proj(M{}), teardownOptions{dropOutput: true, deleteBranch: true}); !r.Removed {
+	if r := teardownWith(stored, "stored", top, proj(M{}), teardownOptions{dropOutput: true, deleteBranch: true, roots: []string{root}}); !r.Removed {
 		t.Fatal("stored outputs kept the worktree", str0(r.Reason))
 	}
 	unknown := add("unknown")
@@ -129,5 +129,45 @@ func TestPsConsumer(t *testing.T) {
 	}
 	if _, _, _, _, _, ok := psConsumer("812 kirs 10"); ok {
 		t.Fatal("short row parsed")
+	}
+}
+
+// Requirement: docs/designs/fleet-host-cleanup.md#11-inventory-reconcile: teardown removes only worktrees Fleet made
+// under its own roots; a Claude Code checkout under .claude/worktrees, a path outside the roots, or a link into one is
+// refused. Risk: Fleet cleanup removes a person's live worktree.
+func TestTeardownOnlyInsideFleetRoots(t *testing.T) {
+	top, root, other := t.TempDir(), t.TempDir(), t.TempDir()
+	git := func(d string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", d, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
+	}
+	git(top, "init", "-q", "-b", "main")
+	git(top, "commit", "-q", "--allow-empty", "-m", "base")
+	git(top, "remote", "add", "origin", "https://example.invalid/r.git")
+	git(top, "update-ref", "refs/remotes/origin/main", "main")
+	sessions := filepath.Join(root, "sessions")
+	// A Claude Code worktree placed as if it were a session's: under .claude/worktrees inside the roots.
+	claude := filepath.Join(sessions, ".claude", "worktrees", "pull-1")
+	git(top, "worktree", "add", "-q", "--no-track", "-b", "claude/pull-1", filepath.Join(claude, "worktree"), "main")
+	if r := teardownWith(claude, "pull-1", top, proj(M{}), teardownOptions{roots: []string{root}}); r.Removed || str0(r.Reason) != "outside-fleet-roots" {
+		t.Fatal("removed a .claude/worktrees checkout", r)
+	}
+	// A worktree outside the roots, and a session directory that links to it.
+	outside := filepath.Join(other, "s1")
+	git(top, "worktree", "add", "-q", "--no-track", "-b", "fleet/s1", filepath.Join(outside, "worktree"), "main")
+	if r := teardownWith(outside, "s1", top, proj(M{}), teardownOptions{roots: []string{root}}); r.Removed {
+		t.Fatal("removed a worktree outside the roots")
+	}
+	linked := filepath.Join(sessions, "s1")
+	os.MkdirAll(linked, 0o755)
+	os.Symlink(filepath.Join(outside, "worktree"), filepath.Join(linked, "worktree"))
+	if c, _ := teardownUnknown(filepath.Join(linked, "worktree"), "s1", []string{root}); c.dirs != 0 || !exists(filepath.Join(outside, "worktree", ".git")) {
+		t.Fatal("followed a link out of the roots")
+	}
+	if entries, _ := takeInventory([]string{sessions}); len(entries) != 0 {
+		t.Fatal("inventory listed .claude or a linked worktree", len(entries))
 	}
 }
