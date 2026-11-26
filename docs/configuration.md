@@ -60,7 +60,7 @@ Every setting is per project; absent key means the default below. The coordinato
 | `cleanup.keepWhen` | `["uncommitted","unpushed","teardown-failed"]` | Reasons to keep a worktree at teardown: `uncommitted` (dirty, Fleet links excluded), `unpushed` (commits on no remote branch; not checked on delivery, when the accepted work may sit on a deleted, squash-merged branch), `teardown-failed` (the teardown script failed). Otherwise it is removed and the branch deleted with `git branch -d`; after the task is accepted ([worktree on delivery](designs/fleet-system-management.md#worktree-on-delivery)) with `-D`, since a squash-merged branch is unmerged locally. |
 | `integration.mode` | `pr` | `pr`: branch, pull request, merge after checks. `direct`: push to the default branch. |
 | `integration.mergeMethod` | `squash` | `squash` \| `merge` \| `rebase`. |
-| `integration.autoMerge` | `true` | Fleet merges the pull request itself after checks pass (`gh pr merge --<method>`); `false` leaves it open for a reviewer or the owner. |
+| `integration.autoMerge` | `true` | Fleet can request provider auto-merge through required checks and the merge queue when configured. With `false`, the PR or MR stays open for a reviewer or the owner. |
 | `integration.autoAccept` | `null` | Auto-accept and complete a task once its linked PR merges and delivers (`null` follows `integration.mode == "pr" && integration.autoMerge`); `false` keeps an `acceptance` question open for a person. |
 | `integration.syncCheckoutAfterMerge` | `true` | After a verified merge each environment host fast-forwards its clean checkout (`base-updated`); see [Checkout sync](#checkout-sync). |
 | `identity` | `null` | `{name, email}` for `GIT_AUTHOR_*`/`GIT_COMMITTER_*` of agent and delivery commits. |

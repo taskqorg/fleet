@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Orchestrator side of docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests:
+# Operator tool using the operator's GitHub CLI (docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests):
 # a worker stops after enabling auto-merge, so nobody else sees a landing fail. This runs scripts/watch-landing.sh for
 # every open pull request with auto-merge on or in the merge queue (gh pr merge --auto on a clean pull request enqueues it at once and clears autoMergeRequest), and every one merged in the last <minutes> (default 60), all at once.
 # Usage: scripts/watch-landings.sh [minutes] [timeout-minutes, default 45]
 # Prints "#<n> <last line of watch-landing.sh>" per pull request as each finishes; exit 1 if any did not end on hosts/site or as nothing to ship.
 # When one reached hosts or the site, it then prints the J1–J5 walk report on prod (tests/journeys/walk.ts); the walk never changes the exit.
 set -uo pipefail
+if [ -n "${FLEET_EXECUTION_ID:-}" ]; then
+  echo "Operator tool. In a managed run, use publishing_status for project delivery." >&2
+  exit 64
+fi
 cd "$(dirname "$0")/.."
 since=$(date -u -v-"${1:-60}"M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "-${1:-60} min" +%Y-%m-%dT%H:%M:%SZ)
 prs=$( { gh pr list -R taskqorg/fleet --state open --json number,autoMergeRequest -q '.[] | select(.autoMergeRequest) | .number'

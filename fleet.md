@@ -199,7 +199,7 @@ Neither pause nor cancellation rolls back completed external effects. Rollback r
 GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing contract (`project-publishing` / `publishing_*`).
 
 - **Separate lifecycle stages:** publish draft (push branch and open or reuse draft PR/MR), record review (verify exact-SHA evidence), mark ready, request or cancel merge, release, host landing.
-- **Access:** keep ordinary Git deploy keys, read-only provider facts (PR/MR, checks, releases), and publishing authority separate. Publication requires host capability, a project repo/profile grant and the active execution branch. Credentials stay in host mediators, outside harnesses and tool results.
+- **Access:** managed runs use local Git for source work, granted provider connections for repository facts, and scoped publishing tools for delivery. Report unavailable grants and operations. Publication requires host capability, a project repo/profile grant and the active execution branch. Credentials stay in host mediators, outside harnesses and tool results.
 - **Branch status:** `project-publishing/status` and `project-forge delivery/status` return the provider, host, repository, request kind and branch with `state: "UNPUBLISHED"` and `published: false` on confirmed absence.
   Existing requests retain status facts and exact-head comparison. An unpublished reply echoes optional `expectedHeadSha` with `headMatchesExpected: false`. Provider, authorization and malformed-response failures return errors.
   GitHub keeps its branch PR view, including closed and merged PRs. An empty all-state list scoped to repository owner and head branch confirms absence. GitLab checks open MRs by source branch, then all states for that branch if empty.
@@ -225,7 +225,7 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
   grant change withdraws the question. One answer returns to the bot's ordinary conversation queue under current
   authority. An answer does not grant credentials, run CI, or bypass publishing policy.
 - **Policy and fencing:** mutations carry `requestId`, preserve `sourceExecutionId` provenance, fence against moved heads via `expectedHeadSha`, and enforce project review, CI and merge policy without admin bypass.
-- **Rebased task branches:** `project-forge publish_draft` defaults to a regular push. An explicit force-with-lease names the expected remote commit and may update only the active session's granted `fleet/*` branch. The base branch and `main` are excluded.
+- **Rebased task branches:** `project-forge publish_draft` defaults to a regular push. An explicit force-with-lease names the expected remote commit and may update only the active session's granted `fleet/*` branch. Its source head is implicit. The base branch and `main` are excluded.
 
 ### Agent execution
 

@@ -60,7 +60,7 @@ Checked against GitHub's docs on 2026-11-11:
 ## Technical Plan
 
 ```
-worker: /code-review, open PR, status ─────► gh pr merge --auto <n>   (orchestrator: dequeue veto)
+worker: /code-review, publish, attest ─────► request_merge   (orchestrator: dequeue veto)
                                              │
 GitHub merge queue ── merge_group run of ci on main+ahead+PR, in parallel:
         │   go, app (required, about a minute each; checks per change)
@@ -87,8 +87,8 @@ executor poll reply carries target ─► executor rewrites update.json
     * Bypass: repository admins only, for the rollback drill in [deploy/README.md](../../deploy/README.md#rollback-drill).
 * **Repository setting** "Automatically delete head branches" on. GitHub then retargets stacked children after the parent merges.
 * **`ci.yml`** adds `merge_group:` to `on:`. The required jobs `go` and `app` report on all three events with no path filter ([checks per change](#checks-per-change)). The docs report (`scripts/docs-report.ts`, warning only) picks its base itself (merge base on a pull request, `HEAD^` on a push). The `push` run on `main` stays: it feeds `docs-order` and the release gate and covers an admin bypass.
-* **Worker**, after its `/code-review` and the `code-review` status: `gh pr merge <n> --auto` (the ruleset sets the method). The serial merge script is deleted. Nobody merges without the queue.
-* **A removed pull request** (red queue run, conflict, timeout) shows the reason on its timeline. The worker that owns it reads the reason (`scripts/watch-landing.sh` prints it) and fixes the conflict or applies the flaky rule below.
+* **Worker**, after its `/code-review` and the `code-review` status: [request merge through Fleet](#8-workers-merge-and-watch-their-own-pull-requests). The ruleset sets the method.
+* **A removed pull request** (red queue run, conflict, timeout) shows the reason on its timeline. The worker that owns it uses available delivery evidence to fix the conflict or apply the flaky rule below. The operator's `scripts/watch-landing.sh` can also print the reason.
 
 ### 2. Stacked pull requests
 
@@ -100,7 +100,7 @@ executor poll reply carries target ─► executor rewrites update.json
 
 * For a transient failure on an opted-in PR head, the worker uses `project-publishing rerun_failed`. Fleet records one round on the exact head and reads back the replacement attempt. Build and smoke failures go to the worker. See [PR-head CI recovery](../../fleet.md#project-publishing).
 * GitHub's "re-run failed jobs" is never used on a queue run.
-* When the queue removes a pull request for a failed check the first time, its worker enqueues it again once (`gh pr merge --auto` again). A second red run of the same pull request is a real failure; the pull request goes back to its lane.
+* When the queue removes a pull request for a failed check the first time, its worker requests merge again once through the granted publishing tool. A second red run of the same pull request is a real failure; the pull request goes back to its lane.
 * A test that failed once and passed on the same head is deleted in the next change (owner decision 2026-11-25, [checks per change](#checks-per-change)); the `flaky` issue is no longer kept.
 
 ### 4. Automatic release
@@ -166,19 +166,18 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 **Review gate.**
 
 * A worker runs `/code-review` on its whole branch (`git fetch origin`, then the diff `origin/main...HEAD`) before the first push and fixes the defects there ([section 9](#9-work-converges)); only then does it push and open the pull request. Reviewed after opening, each review fix was another push and another PR CI run while the pull request waited: in `delivery_history`, `pr_ci` rose from about 140 s to about 1000 s on 2026-11-16 and 17, while the CI run on the final head stayed about 160 s.
-* Once the pull request is open, the worker posts the commit status `code-review` = `success` on its head, the commit it reviewed: `gh api repos/taskqorg/fleet/statuses/<sha> -f state=success -f context=code-review -f description="<review level, findings fixed>"`.
+* In a managed run, the worker saves the review artifact and confirms it is stored, publishes the draft with `project-publishing.publish_draft`, then calls `record_code_review` with that artifact and the reviewed `expectedHeadSha`. The adapter verifies the evidence and reads back the `code-review` commit status. The worker then calls `mark_ready`. A task or pipeline that requires independent review uses the independent artifact for that exact head.
 * The ruleset requires `code-review` next to `go` and `app`, so the queue refuses a pull request without it. A status belongs to one commit: any new push (a CI fix, a conflict rebase) drops it, so the worker reviews the whole branch again before that push and posts the status on the new head.
 * In the queue, `.github/workflows/review-gate.yml` (only `on: merge_group`) reports a job named `code-review` on the group commit. It does not review anything: the pull request could only enter the queue with the status on its head. It runs on no other event, so no skipped `code-review` check ever satisfies the rule on a pull request.
-* The status is a statement by the worker, not a security control: every lane uses the owner's GitHub login and could post it, and an admin can bypass the ruleset (`gh pr merge --admin`). Workers never use `--admin`. The status is still worth one command: the queue now refuses a pull request whose head was pushed after the review, which a rule in prose cannot do.
 
 **Merge.**
 
-* Then the worker runs `gh pr merge <n> --auto`. It does this only for its own pull request.
-* The orchestrator keeps the veto: `gh pr merge <n> --disable-auto` takes a pull request out of the queue, and the worker does not enable it again until the orchestrator says so.
+* The worker calls `request_merge` for its own reviewed head when `integration.autoMerge` is granted and reads back `status`. The adapter uses the GitHub merge queue with all required checks. Each mutation carries its own stable `requestId` and the reviewed `expectedHeadSha`. Inspect state before retrying an unconfirmed mutation.
+* The orchestrator keeps the veto through the authorized `publishing_cancel_merge_request` operation. A worker needs the orchestrator's authorization to resume after a veto or closure. An operator can still manage the queue from GitHub.
 
 **Branches.**
 
-* A worker brings its branch up to date by `git rebase origin/main` and `git push --force-with-lease`, never by merging `main` or a sibling branch into it. It rebases only when GitHub reports a conflict or the queue removed the pull request for one; an out-of-date branch without a conflict needs nothing, because the queue tests it on top of `main`.
+* For a confirmed conflict, fetch and rebase onto `origin/main`, then review the new head. If the remote branch can fast-forward, use the usual exact-head publication flow. If it needs a force update, report the blocked republish and the current remote head to the orchestrator. `project-publishing.publish_draft` accepts `expectedHeadSha` and `requestId`, while legacy `project-forge.publish_draft` accepts a lease on the remote SHA with an implicit local source head. Managed delivery needs an operation that binds both heads before publication. A branch that is behind without a conflict already gets tested on top of `main` in the queue.
 * A pull request executes its selected affected families directly before entering the queue ([section 1](#1-merge-ruleset-and-merge-queue)); a heavy-family failure blocks entry on the pull request itself instead of wasting serial queue time, and any remaining queue failure removes the pull request under the flaky rule of section 3.
 * On `pull_request` only, the `selection` job fails when the pull request's commits include a merge commit (`gh api repos/{repo}/pulls/<n>/commits`, any commit with two parents) and prints the rebase command. A merge group has no pull request number and its own commit is a merge, so the step does not run there.
 * No stacks. A change that needs another one waits for it to merge, then branches from `main`. Section 2 still covers a stack that already exists.
@@ -188,10 +187,10 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 **Watch to the hosts.**
 
 * Amendment of 2026-11-12, decided by the owner: by default a worker reports done once its pull request is green, reviewed and has auto-merge on. It does not wait for the merge, the release or the hosts. A task that needs the deployed result says so in its spec with one line, `Landing: wait — live check: <what>`; this is the task's completion requirement ([fleet.md](../../fleet.md), Completion), so the orchestrator or operator writes it, never the worker.
-* A worker with that line runs `scripts/watch-landing.sh <n>` after enabling auto-merge and reports from its output. The script waits for the merge, then for the first release tag that contains the merge commit (`git tag --contains`; a release can carry several merges, so a run ID is never used), then for the observed auto-update hosts to meet the [landing requirement under release pacing](fleet-host-updates.md#what-is-shown) (`hosts_list` through the deployed app as `site-agents`). "Done" is the line `on hosts v<version>` (`on site <tag>` for a UI release), then the named live check.
-* Landings nobody waits on are watched by the orchestrator: after each `worker_done` that leaves auto-merge on, it runs `scripts/watch-landings.sh` in the background. That runs `watch-landing.sh` for every open pull request with auto-merge on or in the merge queue and every one merged in the last hour, prints `#<n> <last line>` for each, and exits 1 if any line is not `on hosts`/`on site`. A removal from the queue, a veto (`auto-merge off`), GitHub's own disable of auto-merge (`auto-merge disabled by GitHub (<code>)`), a release that never comes (`timeout at: release`) and a host that refuses or rolls back (`timeout at: hosts, behind: ...`) all end there. The orchestrator sends a failure to the pull request's worker or a new one; the worker acts on it as in `AGENTS.md` step 4.
-* `watch-landing.sh` stops after 45 minutes (three times the 15-minute target of this design; a setting of the script) and prints the stage it reached. A timeout is a finding to report, not a reason to wait longer.
-* Fleet sending these events to waiting sessions itself is later work.
+* A managed worker with a landing requirement reads branch and queue state through `project-publishing.status` and observes release and installation through Fleet Publishing (`publishing_status` where granted). Use the granted GitHub connection for supplementary facts such as `pull_get`, `run_jobs`, `workflow_runs_sha` and `releases`. Check that the release contains the merge and that the relevant host or site meets the [landing requirement under release pacing](fleet-host-updates.md#what-is-shown) before running the named live check. Report the last observed stage and available release workflow evidence when the time box ends.
+* For failed CI, use `ci_logs` for a failed job on the exact live branch head. After a first failed-check queue removal, request merge again once as in section 3. For a transient PR-head failure, follow [section 3](#3-flaky-tests) and use the granted `rerun_failed` operation when available. Diagnose an ineligible or repeated failure. Report unavailable queue timeline details or recovery operations with the exact run or PR. If GitHub disables auto-merge itself, correct the confirmed cause before requesting merge again. An unknown cause goes to the orchestrator.
+* A tool or grant can be absent for the current profile or run. Report the scoped refusal or missing operation. GitHub issue search and issue reads have no equivalent on the current GitHub connection. The public docs-order issue has a direct link in `AGENTS.md`. Publishing has no push dry-run operation. An unavailable authenticated action does not authorize a shell login, token or push.
+* The managed orchestrator watches delivery through Fleet Publishing and sends failures to the responsible worker. Operators with their own GitHub login can still use `scripts/watch-landing.sh` and `scripts/watch-landings.sh`, including their timeline and release diagnostics. The single-PR watcher reports the last stage when its 45-minute timeout expires.
 
 **Rollout.** `review-gate.yml` lands on `main` first; then the ruleset's `required_status_checks` gains `{"context": "code-review"}` with no `integration_id` (so both the commit status and the Actions job count), by `gh api -X PUT repos/taskqorg/fleet/rulesets/26997222` with the full current rules plus that entry. Until then the status is posted but not required.
 
@@ -247,7 +246,7 @@ Publishing placement requires either local App readiness or both the source host
 
 * **One flaky test drops a whole group.** Groups behind a failing pull request are rebuilt and rerun. With "only merge non-failing pull requests" on, a flake costs one extra queue run per group behind it. The flaky rule keeps flakes visible so they get fixed.
 * **A worker enqueues an unreviewed head.** The status is per commit, so a push after the review blocks the queue; a false status is caught only by the orchestrator reading the description. The veto removes such a pull request.
-* **Watching costs tokens.** A worker that waits on `watch-landing.sh` in the background spends nothing while it sleeps; the 45-minute stop bounds a stuck wait.
+* **Watching costs tokens.** Managed workers report against their task's time box. The operator watcher sleeps between checks and stops after 45 minutes by default.
 * **The queue changes the docs report base.** If `merge_group.base_sha` is wrong, the docs report is warning only and blocks nothing.
 * **A bad release reaches executors quickly.** Executors move only after PDS18 marked the coordinator side healthy; an executor that fails its own health rolls back alone, as today.
 * **PDS18 down longer than 5 releases.** The install goes ahead with a needs-you question; a rollback in that window is manual.
