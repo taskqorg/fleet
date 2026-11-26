@@ -237,10 +237,7 @@ func deliverySpan(ctx context.Context, stage string) (context.Context, *obs.Span
 
 func deliveryPass(ctx context.Context, a *App) error {
 	preflightCtx, preflight := deliverySpan(ctx, "preflight")
-	// The UI the site serves, read once per pass like the host versions; noted first, so a failed read below still keeps
-	// the minute's sighting (a UI-only release's UI on site).
 	ui := uiServed()
-	noteUISeen(ui, time.Now())
 	type target struct {
 		projects    []string
 		provider    string
