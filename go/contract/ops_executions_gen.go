@@ -500,6 +500,7 @@ type DeliveryPr struct {
 	QueueRuns            int64                   `json:"queueRuns"`
 	Release              *string                 `json:"release,omitempty"`
 	Released             *string                 `json:"released,omitempty"`
+	TimingUnknown        *bool                   `json:"timingUnknown,omitempty"`
 	Title                string                  `json:"title"`
 	UiOnSite             *string                 `json:"uiOnSite,omitempty"`
 	UpdateObservations   map[string]UpdateResult `json:"updateObservations,omitempty"`
@@ -610,6 +611,7 @@ type DeliveryRelease struct {
 	Published            string                  `json:"published"`
 	Tag                  string                  `json:"tag"`
 	Target               string                  `json:"target"`
+	TimingUnknown        *bool                   `json:"timingUnknown,omitempty"`
 	UiOnSite             *string                 `json:"uiOnSite,omitempty"`
 	UpdateObservations   map[string]UpdateResult `json:"updateObservations,omitempty"`
 }

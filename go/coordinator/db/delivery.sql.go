@@ -652,7 +652,7 @@ func (q *Queries) DeliverySiteExtend(ctx context.Context, arg DeliverySiteExtend
 }
 
 const deliverySiteLatest = `-- name: DeliverySiteLatest :one
-SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id
+SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id, tombstoned_at
 FROM delivery_site_observation WHERE covered_from IS NOT NULL ORDER BY first_seen DESC LIMIT 1
 `
 
@@ -666,12 +666,13 @@ func (q *Queries) DeliverySiteLatest(ctx context.Context) (DeliverySiteObservati
 		&i.CoordinatorVersion,
 		&i.UiVersion,
 		&i.ProjectID,
+		&i.TombstonedAt,
 	)
 	return i, err
 }
 
 const deliverySiteObservations = `-- name: DeliverySiteObservations :many
-SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id
+SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id, tombstoned_at
 FROM delivery_site_observation ORDER BY first_seen
 `
 
@@ -691,6 +692,7 @@ func (q *Queries) DeliverySiteObservations(ctx context.Context) ([]DeliverySiteO
 			&i.CoordinatorVersion,
 			&i.UiVersion,
 			&i.ProjectID,
+			&i.TombstonedAt,
 		); err != nil {
 			return nil, err
 		}

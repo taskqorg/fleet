@@ -586,7 +586,8 @@ CREATE TABLE delivery_site_observation (
   "covered_from" timestamp with time zone,
   "coordinator_version" text NOT NULL,
   "ui_version" text NOT NULL,
-  "project_id" text NOT NULL
+  "project_id" text NOT NULL,
+  "tombstoned_at" timestamp with time zone
 );
 CREATE TABLE delivery_snapshot (
   "id" text NOT NULL,

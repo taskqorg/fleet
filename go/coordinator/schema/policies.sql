@@ -219,6 +219,8 @@ CREATE POLICY project_scope ON delivery_settings FOR ALL TO public USING (fleet_
 
 -- delivery_site_observation
 ALTER TABLE delivery_site_observation ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON delivery_site_observation;
+CREATE POLICY live ON delivery_site_observation AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND ((project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))))));
 DROP POLICY IF EXISTS project_scope ON delivery_site_observation;
 CREATE POLICY project_scope ON delivery_site_observation FOR ALL TO public USING (fleet_visible(project_id));
 

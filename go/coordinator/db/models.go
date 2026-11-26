@@ -1013,6 +1013,7 @@ type DeliverySiteObservation struct {
 	CoordinatorVersion string
 	UiVersion          string
 	ProjectID          string
+	TombstonedAt       *time.Time
 }
 
 type DeliverySnapshot struct {

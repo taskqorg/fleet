@@ -95,7 +95,7 @@ func TestDeliveryEvidenceIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	deliverySiteEvidenceOf([]db.DeliverySiteObservation{siteSighting("2026-11-14T10:58:00Z", "2026-11-14T11:30:00Z", "2026-11-14T11:30:00Z", "1.2.4", "1.2.4")}, nil).reconcile(&r)
+	deliverySiteEvidenceOf([]db.DeliverySiteObservation{siteSighting("2026-11-14T10:58:00Z", "2026-11-14T11:30:00Z", "2026-11-14T11:30:00Z", "1.2.4", "1.2.4")}, nil).reconcile(&r, "")
 	data, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestDeliveryEvidenceIntegration(t *testing.T) {
 		t.Fatal(series)
 	}
 	exact := contract.DeliveryRelease{Tag: "v1.2.3", Published: loaded.Published}
-	deliverySiteEvidenceOf([]db.DeliverySiteObservation{siteSighting("2026-11-14T10:58:00Z", "2026-11-14T11:30:00Z", "2026-11-14T11:30:00Z", "1.2.3", "1.2.3")}, nil).reconcile(&exact)
+	deliverySiteEvidenceOf([]db.DeliverySiteObservation{siteSighting("2026-11-14T10:58:00Z", "2026-11-14T11:30:00Z", "2026-11-14T11:30:00Z", "1.2.3", "1.2.3")}, nil).reconcile(&exact, "")
 	if exact.InstalledVersions["coordinator"] != "1.2.3" {
 		t.Fatal(exact)
 	}
@@ -143,7 +143,7 @@ func TestDeliveryCompatibilityAndRefusal(t *testing.T) {
 	ui := contract.DeliveryRelease{Tag: "ui-1.2.2-v1.2.3", Published: "2026-11-14T10:00:00Z"}
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	deliveryInstalls(&ui, "2026-11-14T10:00:00Z", map[string]hostVersion{"h": {"1.2.3", "2026-11-14T11:00:00Z"}}, now)
-	deliverySiteEvidenceOf(nil, map[string]string{"1.2.3": "2026-11-14T11:00:00Z"}).reconcile(&ui)
+	deliverySiteEvidenceOf(nil, map[string]string{"1.2.3": "2026-11-14T11:00:00Z"}).reconcile(&ui, "")
 	if len(ui.Installed) != 0 || len(ui.Available) != 0 || ui.UiOnSite == nil {
 		t.Fatal(ui)
 	}
@@ -239,7 +239,7 @@ func TestDeliveryUIOnlyRelease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := contract.DeliveryRelease{Tag: "ui-1.261117.26-v1.261117.29", Published: published}
-			deliverySiteEvidenceOf(tc.observations, tc.legacy).reconcile(&r)
+			deliverySiteEvidenceOf(tc.observations, tc.legacy).reconcile(&r, "")
 			if deref(r.UiOnSite) != tc.want {
 				t.Fatalf("UI on site = %q, want %q", deref(r.UiOnSite), tc.want)
 			}
@@ -289,10 +289,10 @@ func TestDeliverySiteRecovery(t *testing.T) {
 		pub, _ := time.Parse(time.RFC3339, r.Published)
 		r.Target = r.Tag
 		prs[i] = contract.DeliveryPr{Number: int64(i + 1), MergeSha: r.Target, Opened: pub.Add(-time.Minute).Format(time.RFC3339), Merged: pub.Add(-time.Second).Format(time.RFC3339)}
-		site.reconcile(r)
+		site.reconcile(r, "")
 	}
 	deliveryDerive(prs, nil, rels)
-	if rels[0].UiOnSite != nil || rels[0].Available["coordinator"] != "" {
+	if !isTrue(prs[0].TimingUnknown) || isTrue(prs[4].TimingUnknown) || rels[0].UiOnSite != nil || rels[0].Available["coordinator"] != "" {
 		t.Fatalf("missing coverage became a successful observation: %+v", rels[0])
 	}
 	if prs[1].Durations["availability"] != 6_900_000 || rels[1].Installed["coordinator"] != "" || rels[1].AvailabilityVersions["coordinator"] != "1.261126.14" {
@@ -311,7 +311,7 @@ func TestDeliverySiteRecovery(t *testing.T) {
 	if len(series["availability"]) != 2 || len(series["availability_wait"]) != 1 || series["availability_wait"][0].pr != 5 || len(series["ui_wait"]) != 0 {
 		t.Fatalf("regression inputs include the gap or omit the pending release: %+v", series)
 	}
-	if from := site.pendingFrom(last.LastSeen.Add(3*time.Minute), covered); from != "" {
+	if from := site.pendingFrom(last.LastSeen.Add(4*time.Minute), covered); from != "" {
 		t.Fatalf("stale collector still asserts pending since %s", from)
 	}
 }
@@ -333,7 +333,7 @@ func TestDeliveryHistoricalObservationGap(t *testing.T) {
 			r.Published = "2026-11-26T03:59:12Z"
 			r.InstalledVersions = map[string]string{"coordinator": cv}
 		}
-		deliverySiteEvidenceOf([]db.DeliverySiteObservation{gap}, map[string]string{"1.261126.9": firstSeen}).reconcile(&r)
+		deliverySiteEvidenceOf([]db.DeliverySiteObservation{gap}, map[string]string{"1.261126.9": firstSeen}).reconcile(&r, "")
 		if r.Installed["coordinator"] != firstSeen {
 			t.Fatalf("recorded install timestamp changed: %+v", r)
 		}
@@ -343,5 +343,38 @@ func TestDeliveryHistoricalObservationGap(t *testing.T) {
 		if cv == "1.261126.9" && (r.Available["coordinator"] != firstSeen || deref(r.UiOnSite) != firstSeen || r.InstalledVersions["coordinator"] != cv) {
 			t.Fatalf("exact version history was lost: %+v", r)
 		}
+	}
+}
+
+// Historical first sightings can describe an already served bundle when
+// recording starts, or a surviving version after a coverage gap.
+func TestDeliveryLegacyUIRequiresCoverage(t *testing.T) {
+	const tag = "ui-1.261125.116-v1.261125.117"
+	const published = "2026-11-25T18:10:00Z"
+	const later = "2026-11-26T04:00:00Z"
+	gap := siteSighting("2026-11-25T18:00:00Z", "2026-11-25T18:00:00Z", later, "", "")
+	gap.CoveredFrom = nil
+	legacy := map[string]string{"1.261125.117": later}
+	before := contract.DeliveryRelease{Tag: tag, Published: published}
+	deliverySiteEvidenceOf(nil, legacy).reconcile(&before, "2026-11-25T18:30:00Z")
+	crossed := contract.DeliveryRelease{Tag: tag, Published: published, UiOnSite: ptr(later)}
+	deliverySiteEvidenceOf([]db.DeliverySiteObservation{gap}, legacy).reconcile(&crossed, "")
+	if before.UiOnSite != nil || crossed.UiOnSite != nil || !isTrue(crossed.TimingUnknown) {
+		t.Fatalf("legacy UI sightings reported first timing without coverage: %+v %+v", before, crossed)
+	}
+}
+
+// A qualifying UI sighting after a lower version can precede a stored derived time.
+func TestDeliveryEarlierUISighting(t *testing.T) {
+	const coverage = "2026-11-26T12:00:00Z"
+	const published = "2026-11-26T12:00:10Z"
+	const sighting = "2026-11-26T12:01:15Z"
+	r := contract.DeliveryRelease{Tag: "ui-1.261126.20-v1.261126.21", Published: published, UiOnSite: ptr("2026-11-26T12:05:00Z")}
+	deliverySiteEvidenceOf([]db.DeliverySiteObservation{
+		siteSighting(coverage, coverage, "2026-11-26T12:00:30Z", "1.261126.20", "1.261126.20"),
+		siteSighting(coverage, sighting, sighting, "1.261126.20", "1.261126.21"),
+	}, nil).reconcile(&r, "")
+	if deref(r.UiOnSite) != sighting {
+		t.Fatalf("earlier supported observation lost: %+v", r)
 	}
 }

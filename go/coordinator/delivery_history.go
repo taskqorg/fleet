@@ -374,7 +374,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		rels = append(rels, rs...)
 		// Normally one page. On recovery, read older pages as well so an
 		// outage spanning more than one page keeps its release associations.
-		if len(rs) < 100 || !backfill && st.Problem == "" {
+		if len(rs) < 100 || !backfill && (st.Problem == "" || strings.Contains(st.Problem, " reads failed, first: ")) {
 			break
 		}
 	}
@@ -633,8 +633,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		deliveryInstalls(&releases[i], st.InstallsFrom, hosts, now)
 		r := &releases[i]
 		beforeAvailability, beforeInstall, beforeUI := r.Available["coordinator"], r.Installed["coordinator"], deref(r.UiOnSite)
-		site.reconcile(r)
-		siteChanged = siteChanged || beforeAvailability != r.Available["coordinator"] || beforeInstall != r.Installed["coordinator"] || beforeUI != deref(r.UiOnSite)
+		beforeUnknown := isTrue(r.TimingUnknown)
+		site.reconcile(r, st.InstallsFrom)
+		siteChanged = siteChanged || beforeAvailability != r.Available["coordinator"] || beforeInstall != r.Installed["coordinator"] || beforeUI != deref(r.UiOnSite) || beforeUnknown != isTrue(r.TimingUnknown)
 		deliveryUpdateObservations(&releases[i], obs)
 	}
 	runList := make([]contract.DeliveryRun, 0, len(have))
@@ -655,8 +656,12 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	if len(skipped) > 0 {
 		st.Problem = fmt.Sprintf("%d reads failed, first: %s", len(skipped), skipped[0])
 	}
-	// Check after releases or a change in their site timing, and at least daily.
-	check := siteChanged || newest != st.CheckedRelease || st.CheckedAt < now.Add(-24*time.Hour).Format(time.RFC3339)
+	// Keep a check due if persisting the observations succeeds and the
+	// separate regression transaction fails.
+	if siteChanged {
+		st.CheckedAt = ""
+	}
+	check := newest != st.CheckedRelease || st.CheckedAt < now.Add(-24*time.Hour).Format(time.RFC3339)
 	err := save(func(q *Request) error {
 		for _, p := range prs {
 			if id := "delivery-pr:" + strconv.FormatInt(p.Number, 10); changed(id, p) {
@@ -930,13 +935,14 @@ func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, rele
 			p.MqCiDone = lastGreen
 		}
 		p.InstalledVersions, p.Available, p.AvailabilityVersions = nil, nil, nil
-		p.UpdateObservations = nil
+		p.UpdateObservations, p.TimingUnknown = nil, nil
 		p.Release, p.Released, p.UiOnSite, p.Installed = nil, nil, nil, map[string]string{}
 		for _, v := range vs {
 			if v.covers >= p.Merged {
 				p.Release, p.Released, p.UiOnSite = ptr(v.r.Tag), ptr(v.r.Published), v.r.UiOnSite
 				maps.Copy(p.Installed, v.r.Installed)
 				p.UpdateObservations = maps.Clone(v.r.UpdateObservations)
+				p.TimingUnknown = v.r.TimingUnknown
 				p.InstalledVersions = maps.Clone(v.r.InstalledVersions)
 				p.Available = maps.Clone(v.r.Available)
 				p.AvailabilityVersions = maps.Clone(v.r.AvailabilityVersions)
@@ -1471,7 +1477,7 @@ func deliveryRegressionsOp(q *Request, r *contract.DeliveryRegressionsRequest) (
 			}
 			// Sightings can be newer than the retained PR history when a forge read fails.
 			for i := range releases {
-				site.reconcile(&releases[i])
+				site.reconcile(&releases[i], st.InstallsFrom)
 			}
 			deliveryDerive(prs, runs, releases)
 			now := time.Now().UTC()

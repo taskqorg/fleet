@@ -74,11 +74,11 @@ WHERE (delivery_history_state.backfilled_from, delivery_history_state.backfilled
   EXCLUDED.refreshed_at, EXCLUDED.problem, EXCLUDED.checked_release, EXCLUDED.checked_at);
 
 -- name: DeliverySiteObservations :many
-SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id
+SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id, tombstoned_at
 FROM delivery_site_observation ORDER BY first_seen;
 
 -- name: DeliverySiteLatest :one
-SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id
+SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id, tombstoned_at
 FROM delivery_site_observation WHERE covered_from IS NOT NULL ORDER BY first_seen DESC LIMIT 1;
 
 -- name: DeliverySiteExtend :exec

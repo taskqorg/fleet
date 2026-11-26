@@ -14,9 +14,9 @@ import (
 
 const deliverySiteInterval = time.Minute
 
-// Allow a deployment restart between samples. A missed cadence starts a new
-// coverage interval, independent of how long any individual release takes.
-const deliverySiteCoverageStep = 2 * deliverySiteInterval
+// Allow one missed tick and normal scheduler delay between observations.
+// A longer lapse starts a new coverage interval for every release.
+const deliverySiteCoverageStep = 3 * deliverySiteInterval
 
 func startDeliverySiteObservations(ctx context.Context, a *App) {
 	everyWake(ctx, "delivery-site", deliverySiteInterval, nil, true, func(ctx context.Context, _ bool) error {
@@ -107,9 +107,9 @@ func (e deliverySiteEvidence) pendingFrom(now time.Time, installsFrom string) st
 // reconcile dates each release from the ordered observations.
 // The historical gap rows mark intervals where the prior collector lost local
 // evidence. A later sighting after such a gap cannot date first availability.
-func (e deliverySiteEvidence) reconcile(r *contract.DeliveryRelease) {
+func (e deliverySiteEvidence) reconcile(r *contract.DeliveryRelease, installsFrom string) {
 	published, err := time.Parse(time.RFC3339, r.Published)
-	if err != nil || !deliveryReleaseTag(r.Tag) {
+	if err != nil || r.Published < installsFrom || !deliveryReleaseTag(r.Tag) {
 		return
 	}
 	v := releaseVersionOf(r.Tag)
@@ -122,12 +122,15 @@ func (e deliverySiteEvidence) reconcile(r *contract.DeliveryRelease) {
 	if availableVersion == "" || versionLess(availableVersion, v) || msBetween(&r.Published, &available) == nil {
 		available, availableVersion = "", ""
 	}
-	uiAt := deref(r.UiOnSite)
+	uiAt, gapFrom := deref(r.UiOnSite), ""
 	for _, o := range e.gaps {
 		if !published.Before(o.LastSeen) {
 			continue
 		}
 		from := o.FirstSeen.UTC().Format(time.RFC3339)
+		if gapFrom == "" || from < gapFrom {
+			gapFrom = from
+		}
 		if available >= from {
 			available, availableVersion = "", ""
 		}
@@ -139,10 +142,11 @@ func (e deliverySiteEvidence) reconcile(r *contract.DeliveryRelease) {
 	if exact != "" && (available == "" || exact < available) {
 		available, availableVersion = exact, v
 	}
-	// The old durable UI table supplies first sightings of that exact UI
-	// even for releases absent from the history during the forge outage.
+	// An exact legacy UI sighting after an unobserved interval cannot
+	// date the first serving time. A matching retained native install
+	// supplies independent evidence for the bundled UI observation.
 	uiOnly := uiOnlyRelease(r.Tag)
-	if at := e.legacyUI[v]; at != "" {
+	if at := e.legacyUI[v]; at != "" && (gapFrom == "" || at < gapFrom || at == exact) {
 		if at < r.Published && (uiOnly || at >= published.Add(-time.Minute).UTC().Format(time.RFC3339)) {
 			at = r.Published // the UI's own identity can predate publication only by clock skew
 		}
@@ -173,7 +177,7 @@ func (e deliverySiteEvidence) reconcile(r *contract.DeliveryRelease) {
 		if !versionLess(o.UiVersion, v) && (uiAt == "" || at < uiAt) {
 			uiAt = at
 		}
-		if uiOnly && uiAt != "" {
+		if uiOnly && uiAt != "" && uiAt <= at {
 			break
 		}
 		if uiOnly || versionLess(o.CoordinatorVersion, v) {
@@ -191,9 +195,18 @@ func (e deliverySiteEvidence) reconcile(r *contract.DeliveryRelease) {
 			}
 			r.Installed[coordinator], r.InstalledVersions[coordinator] = at, v
 		}
-		if uiAt != "" && r.Installed[coordinator] != "" {
+		if uiAt != "" && uiAt <= at && r.Installed[coordinator] != "" {
 			break
 		}
+	}
+	r.TimingUnknown = nil
+	unknown := gapFrom != ""
+	if len(e.observations) > 0 {
+		last := e.observations[len(e.observations)-1]
+		unknown = unknown || r.Published < last.CoveredFrom.UTC().Format(time.RFC3339)
+	}
+	if unknown && (uiOnly && uiAt == "" || !uiOnly && available == "") {
+		r.TimingUnknown = ptr(true)
 	}
 	r.UiOnSite = optStr(uiAt)
 	if available != "" && !uiOnly {
