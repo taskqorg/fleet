@@ -132,21 +132,25 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				continue
 			}
 			h := r.HostID
-			// Two inventories in a row name the same leftovers, or a settled session's teardown kept its worktree.
+			// Two recorded inventories name recurring cleanup candidates, or a settled session's teardown kept its worktree.
 			age := time.Since(time.UnixMilli(int64(s.At))).Hours()
 			if s.Repeated > 0 || (s.Kept > 0 && age < ruleLeftoverHours+2) {
 				f := contract.Finding{Rule: "leftovers", Subject: h, Value: float64(s.Repeated + s.Kept), Cause: "problem:host:" + h + ":leftovers", HostId: ptr(h), Exemplars: []string{}}
-				t := fmt.Sprintf("Host %s holds worktrees nothing needs:", h)
+				var sentences []string
 				if s.Repeated > 0 {
-					t += fmt.Sprintf(" %d answered for removal in two inventories in a row (%s GB in all leftovers)", s.Repeated, gb(derefFloat(s.LeftoverBytes)))
+					sentences = append(sentences,
+						fmt.Sprintf("Host %s reported cleanup candidates in two consecutive recorded inventories, with %d recurring.", h, s.Repeated),
+						"Each recurring candidate received a teardown or unknown response in both inventories. Cleanup outcomes are recorded separately.",
+					)
+					if s.LeftoverBytes != nil {
+						sentences = append(sentences, fmt.Sprintf("The latest inventory recorded %s GB across all cleanup candidates.", gb(*s.LeftoverBytes)))
+					}
 				}
 				if s.Kept > 0 {
-					if s.Repeated > 0 {
-						t += ";"
-					}
-					t += fmt.Sprintf(" %d of settled sessions kept by cleanup.keepWhen", s.Kept)
+					sentences = append(sentences, fmt.Sprintf("On %s, cleanup.keepWhen retained worktrees for %d of the settled sessions.", h, s.Kept))
 				}
-				text(&f, t+".")
+				sentences = append(sentences, "The default cleanup.keepWhen can retain worktrees for uncommitted changes, unpushed commits, or a failed teardown script.")
+				text(&f, strings.Join(sentences, " "))
 				out = append(out, f)
 			}
 			for project, n := range s.Personal {
@@ -200,13 +204,6 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 		return nil
 	})
 	return out, err
-}
-
-func derefFloat(v *float64) float64 {
-	if v == nil {
-		return 0
-	}
-	return *v
 }
 
 func init() {
