@@ -354,10 +354,13 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 			HostID, Version, At      string
 			Load1, MemFree, DiskFree *float64
 			Cpus, MemTotal           string
+			MemoryActivity           [4]string
 		}
 		if err := spanStore.Query(q.ctx(), `SELECT host_id AS HostID, argMax(version, start) AS Version, toString(max(start)) AS At,
 		argMax(load1, start) AS Load1, argMax(mem_free, start) AS MemFree, argMax(disk_free, start) AS DiskFree,
-		argMax(attrs['fleet.cpus'], start) AS Cpus, argMax(attrs['fleet.mem_total'], start) AS MemTotal
+		argMax(attrs['fleet.cpus'], start) AS Cpus, argMax(attrs['fleet.mem_total'], start) AS MemTotal,
+		argMax([attrs['fleet.swap_in_pages'], attrs['fleet.swap_out_pages'],
+			attrs['fleet.memory_stall_some_us'], attrs['fleet.memory_stall_full_us']], start) AS MemoryActivity
 		FROM span WHERE name = 'host.heartbeat' AND start >= now64() - toIntervalDay(7) GROUP BY host_id ORDER BY host_id`, nil, &hs); err != nil {
 			return fail(err)
 		}
@@ -371,6 +374,11 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 			}
 			if n, err := strconv.ParseFloat(h.MemTotal, 64); err == nil {
 				row.MemTotal = &n
+			}
+			for i, field := range []**int64{&row.SwapInPages, &row.SwapOutPages, &row.MemoryStallSomeUs, &row.MemoryStallFullUs} {
+				if n, err := strconv.ParseUint(h.MemoryActivity[i], 10, 63); err == nil {
+					*field = ptr(int64(n))
+				}
 			}
 			out.Hosts = append(out.Hosts, row)
 		}

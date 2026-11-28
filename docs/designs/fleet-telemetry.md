@@ -154,6 +154,21 @@ Rules for the values:
 
 **Volume.** Per minute: 3 executors x 1 heartbeat plus up to 8 process readings each (about 35,000 rows a day); coordinator passes about 6 x 60 = 360 (each pass runs about every 10 s); requests and calls as they happen. Without heartbeat folding, 4 pollers x 3 spans x 86,400 s would be about 1M no-op rows a day; with folding, idle load is about 0.5M pass rows a day, about 20 MB a day compressed. Pass spans with `items = 0` and outcome `ok` are kept: the absence rule needs them.
 
+### Linux memory activity
+
+The executor samples two Linux kernel files once per `host.heartbeat`. Each value is a delta from the preceding heartbeat in the same executor process.
+
+| Kernel counter | Span attribute | `telemetry_summary.hosts` field | Unit |
+|---|---|---|---|
+| `/proc/vmstat` `pswpin` | `fleet.swap_in_pages` | `swapInPages` | pages swapped in |
+| `/proc/vmstat` `pswpout` | `fleet.swap_out_pages` | `swapOutPages` | pages swapped out |
+| `/proc/pressure/memory` `some total` | `fleet.memory_stall_some_us` | `memoryStallSomeUs` | microseconds with at least one task stalled on memory |
+| `/proc/pressure/memory` `full total` | `fleet.memory_stall_full_us` | `memoryStallFullUs` | microseconds with all non-idle tasks stalled on memory |
+
+Each counter is tracked independently. The first valid sample and a decreased counter establish a baseline without emitting a delta. An unreadable file or absent or invalid counter clears that counter's baseline, so the first valid sample after a gap also emits no delta. The span records the reason under `missing.` with the same suffix. Equal consecutive valid values emit zero. Non-Linux executors omit these attributes and their missing markers.
+
+The summary exposes the fields from the latest heartbeat at the reported time and version under its existing system telemetry permission. An absent field is unknown for that heartbeat. The summary does not substitute values from earlier heartbeats. See [host readings](fleet-host-cleanup.md#5-readings) for swap occupancy and other pressure readings.
+
 ### Process readings
 
 USE method (utilization, saturation, errors) per process, read cheaply with no new module.

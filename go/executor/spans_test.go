@@ -28,7 +28,8 @@ func TestHeartbeatShips(t *testing.T) {
 	obs.SetSink(appendSpan)
 	defer obs.SetSink(nil)
 	prev := map[int]float64{}
-	heartbeat(root, prev)
+	var memoryActivity hostMemoryActivity
+	heartbeat(root, prev, &memoryActivity)
 	b, _ := os.ReadFile(filepath.Join(spanDir, "current.jsonl"))
 	var hb obs.Span
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {

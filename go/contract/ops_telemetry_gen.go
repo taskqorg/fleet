@@ -82,16 +82,20 @@ func (v *Finding) Validate() error {
 	return nil
 }
 
-// HostReading: The latest host.heartbeat check span of a host; at is its RFC 3339 start. memFree, memTotal and diskFree are bytes.
+// HostReading: The latest host.heartbeat check span of a host; at is its RFC 3339 start. memFree, memTotal and diskFree are bytes. Linux paging and memory stall fields are deltas in pages and microseconds, respectively. An unavailable delta is absent.
 type HostReading struct {
-	At       string   `json:"at"`
-	Cpus     *int64   `json:"cpus,omitempty"`
-	DiskFree *float64 `json:"diskFree,omitempty"`
-	HostId   string   `json:"hostId"`
-	Load1    *float64 `json:"load1,omitempty"`
-	MemFree  *float64 `json:"memFree,omitempty"`
-	MemTotal *float64 `json:"memTotal,omitempty"`
-	Version  *string  `json:"version,omitempty"`
+	At                string   `json:"at"`
+	Cpus              *int64   `json:"cpus,omitempty"`
+	DiskFree          *float64 `json:"diskFree,omitempty"`
+	HostId            string   `json:"hostId"`
+	Load1             *float64 `json:"load1,omitempty"`
+	MemFree           *float64 `json:"memFree,omitempty"`
+	MemTotal          *float64 `json:"memTotal,omitempty"`
+	MemoryStallFullUs *int64   `json:"memoryStallFullUs,omitempty"`
+	MemoryStallSomeUs *int64   `json:"memoryStallSomeUs,omitempty"`
+	SwapInPages       *int64   `json:"swapInPages,omitempty"`
+	SwapOutPages      *int64   `json:"swapOutPages,omitempty"`
+	Version           *string  `json:"version,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -9,7 +9,13 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"fleet/obs"
 )
+
+type hostMemoryActivity struct{}
+
+func (*hostMemoryActivity) sample(*obs.Span) {}
 
 // load1: vm.loadavg is struct loadavg {fixpt_t ldavg[3]; long fscale} (uint32 x3, padding, int64 on arm64 and amd64).
 func load1() (float64, bool) {
