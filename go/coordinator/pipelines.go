@@ -902,7 +902,7 @@ func init() {
 		var out *runRecord
 		err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
 			var err error
-			out, err = pipelineRunFrom(q, q.r.PathValue("id"), recOf(body(q)), nil, 0)
+			out, err = pipelineRunFrom(q, q.r.PathValue("id"), recOf(body(q)), false)
 			return err
 		})
 		if err != nil {
@@ -941,6 +941,9 @@ func init() {
 			if r.ProjectId != nil {
 				b["projectId"] = jsonBytes(*r.ProjectId)
 			}
+			if r.TaskId != nil {
+				b["taskId"] = jsonBytes(*r.TaskId)
+			}
 			if r.ExampleArtifactId != nil {
 				b["exampleArtifactId"] = jsonBytes(*r.ExampleArtifactId)
 			}
@@ -950,23 +953,8 @@ func init() {
 			if r.Overrides != nil {
 				b["overrides"] = jsonBytes(r.Overrides)
 			}
-			var draft *pipelineDef
-			var base int64
-			// A repeated requestId answers its run, even after the draft was saved or changed.
-			if old, err := runsOf(q)(q.db().PipelineRunsByRequest(q.ctx(), db.PipelineRunsByRequestParams{RequestID: r.RequestId, Pipeline: r.PipelineId + ".json"})); err != nil {
-				return err
-			} else if len(old) > 0 && r.Draft != nil && *r.Draft {
-				run = old[0]
-				return nil
-			}
-			if r.Draft != nil && *r.Draft {
-				var err error
-				if draft, base, err = draftPipeline(q, r.PipelineId); err != nil {
-					return err
-				}
-			}
 			var err error
-			run, err = pipelineRunFrom(q, r.PipelineId, b, draft, base)
+			run, err = pipelineRunFrom(q, r.PipelineId, b, r.Draft != nil && *r.Draft)
 			return err
 		})
 		if err != nil {

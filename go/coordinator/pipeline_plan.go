@@ -488,6 +488,9 @@ func handoffPipelineCommand(q *Request, execution, command any) (bool, error) {
 	if d.Phase != contract.PipelineDispatchPhasePrepared {
 		return false, nil
 	}
+	if paused, err := run.primaryTaskPaused(q); err != nil || paused {
+		return false, err
+	}
 	if len(connections) > 0 {
 		grants, err := mintGrantFor(q, mintRun{ExecutionID: agentOpt(e.ID), DirectedBy: agentOpt(run.actor()), ProjectID: run.ProjectID, ExperimentID: agentOpt(run.ExperimentID), PipelineRunID: &run.ID}, connections)
 		if err != nil {
@@ -753,7 +756,7 @@ func materializePipelineInputs(ctx context.Context, a *App, run *runRecord, inde
 	}
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		prepared.files = append([]fileRef(nil), prepared.example...)
-		prepared.bindings = nil
+		prepared.bindings = []contract.PipelineInputBinding{}
 		files, err := run.outputFiles(q, index)
 		if err != nil {
 			return err

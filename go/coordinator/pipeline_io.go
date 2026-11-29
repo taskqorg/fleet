@@ -636,10 +636,17 @@ func artifactWriteObject(q *Request, projectID any, scope string, b []byte, medi
 	return hash, s.ID, nil
 }
 
+func requireDraftPipelineArchitect(q *Request) error {
+	if q.person != nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
+		return fail(403, "A draft run is the architect's")
+	}
+	return nil
+}
+
 // draftPipeline: the caller's runnable draft of a live pipeline (architect only): content and base revision.
 func draftPipeline(q *Request, pid string) (*pipelineDef, int64, error) {
-	if q.person != nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
-		return nil, 0, fail(403, "A draft run is the architect's")
+	if err := requireDraftPipelineArchitect(q); err != nil {
+		return nil, 0, err
 	}
 	if _, ok, err := headText(q, "pipeline", pid); err != nil || !ok {
 		if err == nil {

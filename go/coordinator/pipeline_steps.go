@@ -413,6 +413,11 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 // pipelinePrepared records a preparing step's materialized inputs and starts it: an api step is handed off and leaves
 // its call; an agent or script step starts its execution (a start that fails fails the step from its preparing state).
 func pipelinePrepared(q *Request, c *kitClaim, run *runRecord, i int, prepared *pipelinePreparedInputs, inputsErr error) error {
+	if paused, err := run.primaryTaskPaused(q); err != nil {
+		return err
+	} else if paused {
+		return pipelineLater(q, run.ID)
+	}
 	s, def := &run.Steps[i], run.def(i)
 	kind, connection, row := def.Kind, def.Connection, run.row(i)
 	if inputsErr != nil {

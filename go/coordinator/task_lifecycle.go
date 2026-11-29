@@ -334,6 +334,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err := rerouteTechnicalTaskQuestions(q, t); err != nil {
 		return "", time.Time{}, err
 	}
+	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
+		return "", time.Time{}, err
+	}
 	recovery, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err

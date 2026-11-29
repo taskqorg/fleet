@@ -94,6 +94,10 @@ Manual acceptance is not required for every task. Project rules determine which 
 
 Task acceptance selects a specific eligible result. Automatic acceptance of an agent result requires confirmed successful execution and a successful work report.
 
+Task acceptance selects primary task work. An invoked pipeline or a step cannot stand in for its parent task result. When the pipeline itself is the primary task work, its confirmed successful run supplies its verified canonical result artifact.
+
+The task director or Fleet owner can start a stored pipeline as primary work through `pipeline_run_create` with the task and its project. A rerun of that primary pipeline retains the task. Work admission checks the task's state, blocking questions, dependencies and pending work.
+
 An exact task-linked delivery can supply a result independently when its required delivery stage, live check and artifacts are verified and there is no contradictory report or pending work. [Fleet release evidence](docs/designs/fleet-host-updates.md#delivery-evidence) defines how native and UI releases qualify. Human acceptance policy applies to both result sources.
 
 For an ordinary agent result, an explicit acceptance request can also offer a confirmed successful execution whose work report was not filed, unless incomplete work was reported.
@@ -129,6 +133,8 @@ Question settlement, dependency changes, confirmed turn closure and delivery obs
 A coordinator reducer uses existing dispatch, acceptance and session queues and retains the disposition of each wake.
 
 An independent auditor restores missing wakes from current facts. An idle task waiting on a result has a reconciliation item, a delivery watch, a result offer, a genuine owner decision or a Problem.
+
+Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 
 #### YouTrack project handoff
 

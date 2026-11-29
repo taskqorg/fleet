@@ -29,9 +29,8 @@ func (q *Queries) TaskAccept(ctx context.Context, arg TaskAcceptParams) error {
 
 const taskAcceptanceArtifacts = `-- name: TaskAcceptanceArtifacts :many
 SELECT coalesce(legacy_id,id)::text AS id FROM artifact
-WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%'
- AND (($1::text IS NULL AND task_id= $2)
-  OR ($1::text IS NOT NULL AND execution_id=$1 AND (task_id IS NULL OR task_id= $2)))
+WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+ AND execution_id= $1 AND (task_id IS NULL OR task_id= $2)
 ORDER BY seq
 `
 
@@ -40,7 +39,7 @@ type TaskAcceptanceArtifactsParams struct {
 	TaskID      *string
 }
 
-// The task's stored originals (of execution, when given) offered for acceptance.
+// The primary execution's stored originals offered for acceptance.
 func (q *Queries) TaskAcceptanceArtifacts(ctx context.Context, arg TaskAcceptanceArtifactsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskAcceptanceArtifacts, arg.ExecutionID, arg.TaskID)
 	if err != nil {
@@ -96,7 +95,8 @@ LEFT JOIN LATERAL (
  SELECT a.summary FROM artifact a
  WHERE a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
  AND ((qu.execution_id IS NULL AND a.task_id=qu.task_id)
-      OR (a.execution_id=qu.execution_id AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
+      OR ((a.execution_id=qu.execution_id OR (e.kind='pipeline_run' AND a.id=e.data->'canonicalResult'->'artifact'->>'artifactId'))
+          AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
  AND (qu.data->'artifactIds') ? coalesce(a.legacy_id,a.id)
  ORDER BY a.seq LIMIT 1
 ) a ON true
@@ -144,7 +144,7 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= $1 AND x.kind NOT IN ('child_agent','tool_run')
+ WHERE x.task_id= $1 AND x.parent_execution_id IS NULL AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
@@ -878,6 +878,17 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 	return i, err
 }
 
+const taskHasLinkedExecution = `-- name: TaskHasLinkedExecution :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1)::boolean
+`
+
+func (q *Queries) TaskHasLinkedExecution(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasLinkedExecution, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskHasOpenBlockingQuestion = `-- name: TaskHasOpenBlockingQuestion :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret'))::boolean
 `
@@ -911,17 +922,6 @@ SELECT (
 
 func (q *Queries) TaskHasPendingWork(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasPendingWork, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskHasPrimaryExecution = `-- name: TaskHasPrimaryExecution :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND kind NOT IN ('child_agent','tool_run'))::boolean
-`
-
-func (q *Queries) TaskHasPrimaryExecution(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasPrimaryExecution, taskID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1022,7 +1022,7 @@ func (q *Queries) TaskHistory(ctx context.Context, id string) ([]TaskHistoryRow,
 const taskIdle = `-- name: TaskIdle :one
 SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l.state::text,'')::text AS latest,l.session_id AS latest_session
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
- WHERE x.task_id=t.id AND x.kind NOT IN ('child_agent','tool_run')
+ WHERE x.task_id=t.id AND x.parent_execution_id IS NULL AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
@@ -1306,6 +1306,100 @@ func (q *Queries) TaskOpenIDs(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
+SELECT id FROM question WHERE task_id= $1 AND execution_id= $2 AND state='open'
+ AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery')
+`
+
+type TaskPipelineRerunIdleDecisionsParams struct {
+	TaskID      *string
+	ExecutionID *string
+}
+
+// An authorized rerun replaces the failure choice for its source run only.
+func (q *Queries) TaskPipelineRerunIdleDecisions(ctx context.Context, arg TaskPipelineRerunIdleDecisionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskPipelineRerunIdleDecisions, arg.TaskID, arg.ExecutionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskPipelineResultArtifact = `-- name: TaskPipelineResultArtifact :one
+SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary
+FROM execution r
+JOIN LATERAL (SELECT p.run_id, p.step_index, p.step_id, p.definition_sha256, p.activation, p.decision, p.ref_mode, p.ref_execution_id, p.ref_source_run_id, p.ref_source_step_id, p.ref_source_step_index, p.ref_source_definition_sha256, p.ref_source_input_sha256, p.dispatch_phase, p.dispatch_claim_id, p.dispatch_owner_boot_id, p.dispatch_handed_off_at_ms, p.dispatch_authority_sha256, p.dispatch_native_execution_id, p.dispatch_command_id, p.dispatch_host_id, p.dispatch_settled_at_ms, p.inputs, p.problem_code, p.problem_message, p.native_execution_id, p.arguments, p.output, p.output_artifact_id, p.job_id, p.polls, p.usage, p.error, p.step_problem, p.started_at_ms, p.finished_at_ms, p.duration_ms FROM pipeline_step p WHERE p.run_id=r.id ORDER BY p.step_index DESC LIMIT 1) final ON true
+JOIN execution producer ON producer.id=final.ref_execution_id AND producer.parent_execution_id=final.ref_source_run_id
+JOIN pipeline_step source ON source.run_id=producer.parent_execution_id AND source.step_index=final.ref_source_step_index
+ AND source.activation='selected' AND source.ref_mode='fresh' AND source.ref_execution_id=producer.id
+ AND source.step_id=final.step_id AND source.step_id=final.ref_source_step_id AND producer.step_id=source.step_id
+ AND source.ref_source_definition_sha256=final.ref_source_definition_sha256
+JOIN artifact a ON a.id=source.output_artifact_id AND a.execution_id=producer.id
+WHERE r.id=$1 AND r.kind='pipeline_run' AND r.parent_execution_id IS NULL
+ AND final.activation='selected' AND final.step_id=r.data->'canonicalResult'->>'stepId'
+ AND producer.id=r.data->'canonicalResult'->>'producerExecutionId'
+ AND producer.kind='pipeline_step' AND producer.state='succeeded' AND producer.observation='confirmed'
+ AND producer.tombstoned_at IS NULL AND producer.project_id IS NOT DISTINCT FROM r.project_id
+ AND producer.task_id=r.task_id
+ AND a.id=r.data->'canonicalResult'->'artifact'->>'artifactId'
+ AND a.content_hash=r.data->'canonicalResult'->'artifact'->>'sha256'
+ AND a.project_id IS NOT DISTINCT FROM r.project_id AND (a.task_id IS NULL OR a.task_id=r.task_id)
+ AND a.name='output.json' AND a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL
+ AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified' AND c.verified_at IS NOT NULL)
+`
+
+type TaskPipelineResultArtifactRow struct {
+	Artifact Artifact
+}
+
+// Recheck the canonical binding retained by bindPipelineResult against the final selected step and its stored output.
+func (q *Queries) TaskPipelineResultArtifact(ctx context.Context, id string) (TaskPipelineResultArtifactRow, error) {
+	row := q.db.QueryRow(ctx, taskPipelineResultArtifact, id)
+	var i TaskPipelineResultArtifactRow
+	err := row.Scan(
+		&i.Artifact.ID,
+		&i.Artifact.ProjectID,
+		&i.Artifact.Scope,
+		&i.Artifact.ContentHash,
+		&i.Artifact.Size,
+		&i.Artifact.MediaType,
+		&i.Artifact.Name,
+		&i.Artifact.ExecutionID,
+		&i.Artifact.TaskID,
+		&i.Artifact.Required,
+		&i.Artifact.PreviousArtifactID,
+		&i.Artifact.DerivedFromArtifactID,
+		&i.Artifact.Role,
+		&i.Artifact.State,
+		&i.Artifact.LastError,
+		&i.Artifact.DeletedAt,
+		&i.Artifact.DeletedBy,
+		&i.Artifact.LegacyID,
+		&i.Artifact.CreatedAt,
+		&i.Artifact.UpdatedAt,
+		&i.Artifact.Seq,
+		&i.Artifact.ApprovedAt,
+		&i.Artifact.TombstonedAt,
+		&i.Artifact.SessionID,
+		&i.Artifact.Code,
+		&i.Artifact.UseCaseID,
+		&i.Artifact.Summary,
+	)
+	return i, err
+}
+
 const taskQuestion = `-- name: TaskQuestion :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1
 `
@@ -1573,7 +1667,7 @@ func (q *Queries) TaskStateForShare(ctx context.Context, id string) (TaskState, 
 const taskStoredArtifactNames = `-- name: TaskStoredArtifactNames :many
 SELECT coalesce(legacy_id,id)::text AS id,name
 FROM artifact
-WHERE task_id=$1 AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+WHERE task_id=$1 AND execution_id IS NULL AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
 ORDER BY seq
 `
 
@@ -1661,6 +1755,38 @@ func (q *Queries) TaskTraceOf(ctx context.Context, id string) (string, error) {
 	var traceparent string
 	err := row.Scan(&traceparent)
 	return traceparent, err
+}
+
+const taskUnsupportedAcceptanceOffers = `-- name: TaskUnsupportedAcceptanceOffers :many
+SELECT q.id,q.project_id FROM question q JOIN execution x ON x.id=q.execution_id
+WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
+ AND (x.parent_execution_id IS NOT NULL OR x.kind IN ('pipeline_step','child_agent','tool_run'))
+`
+
+type TaskUnsupportedAcceptanceOffersRow struct {
+	ID        string
+	ProjectID *string
+}
+
+// Offers created before primary execution selection was enforced.
+func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *string) ([]TaskUnsupportedAcceptanceOffersRow, error) {
+	rows, err := q.db.Query(ctx, taskUnsupportedAcceptanceOffers, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskUnsupportedAcceptanceOffersRow
+	for rows.Next() {
+		var i TaskUnsupportedAcceptanceOffersRow
+		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskUpdateFields = `-- name: TaskUpdateFields :exec
