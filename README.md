@@ -44,6 +44,21 @@ Working briefs and review reports stay in ignored `.egm/`; they are never commit
 
 For documentation changes: `git diff --check` and `node scripts/docs-report.ts --base origin/main`, plus link/source review of changed contracts. The docs report warns and does not fail the build.
 
-From each worktree root, run `pnpm install --frozen-lockfile` before running `pnpm run check:design` or invoking app and design tests directly with Node. Rerun the install when the lockfile changes. Worktrees can reuse pnpm's package store, and each needs its own `node_modules`.
+From each worktree root, install the pinned dependencies before running `pnpm run check:design` or invoking app and design tests directly with Node. Rerun the install when the lockfile changes. Each worktree needs its own `node_modules`. In a regular writable development environment, run `pnpm install --frozen-lockfile`.
+
+On `pds18-native`, the managed Linux designer can read the prewarmed pnpm 10 store in the account home. pnpm also needs a writable store to install from it. Run this from the root of the managed checkout or the private preview copy under `$TMPDIR`.
+
+```sh
+(
+  set -eu
+  seed="$HOME/.local/share/pnpm/store/v10"
+  store="$PWD/.egm/pnpm-store"
+  mkdir -p "$store/v10"
+  cp -a --reflink=auto "$seed/files" "$seed/index" "$store/v10/"
+  pnpm install --offline --frozen-lockfile --store-dir "$store"
+)
+```
+
+Reuse the same store path for subsequent installs in that checkout. The offline path requires the pinned pnpm version and the lockfile's packages to be prewarmed on the host. If the seed is missing or pnpm reports an offline cache miss, the host's dependency cache needs preparation before the sandboxed install can proceed.
 
 [package.json](package.json) exposes `pnpm run build`, `pnpm test`, `pnpm run check:design` and focused build commands. [fleet.md](fleet.md) defines the exact merge gate and local-test restriction: the full gate runs in CI, never on the owner's Mac. A documentation bootstrap does not qualify production services, native harnesses or deployment.
