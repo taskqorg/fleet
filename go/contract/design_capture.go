@@ -29,6 +29,33 @@ func DesignCaptureStageExecution(capability string) (string, bool) {
 
 const DesignCaptureTimeoutMS = 900_000
 
+// DesignCaptureFailure is safe to retain in the fixed capture job's process.closed event.
+type DesignCaptureFailure string
+
+const (
+	DesignCaptureGuestFailed    DesignCaptureFailure = "guest_failed"
+	DesignCaptureToolchain      DesignCaptureFailure = "toolchain"
+	DesignCaptureGuestTransport DesignCaptureFailure = "guest_transport"
+	DesignCaptureResultRejected DesignCaptureFailure = "result_rejected"
+	designCaptureFailurePrefix                       = "fixed Fleet design capture failed: "
+)
+
+func (f DesignCaptureFailure) Error() string {
+	return designCaptureFailurePrefix + string(f)
+}
+
+func DesignCaptureFailureFromProblem(problem string) (DesignCaptureFailure, bool) {
+	value, ok := strings.CutPrefix(problem, "script exited 1: executor: "+designCaptureFailurePrefix)
+	if !ok {
+		return "", false
+	}
+	switch phase := DesignCaptureFailure(value); phase {
+	case DesignCaptureGuestFailed, DesignCaptureToolchain, DesignCaptureGuestTransport, DesignCaptureResultRejected:
+		return phase, true
+	}
+	return "", false
+}
+
 type DesignCaptureScope struct {
 	Project   string `json:"project"`
 	Task      string `json:"task"`

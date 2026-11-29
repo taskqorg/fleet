@@ -216,7 +216,20 @@ class CaptureTests(unittest.TestCase):
                        self.reply(runtime={**self.config['runtime'], 'node': 'wrong'}),
                        good[:-1]+bytes([good[-1] ^ 1])):
             with self.subTest(output=len(output)), tempfile.TemporaryDirectory() as directory:
-                self.assertEqual(self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (0, output)), b'')
+                self.assertEqual(self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (0, output)),
+                                 capture.REPLY.pack(b'FDE1', 4, 0))
+
+    def test_capture_failure_phases_keep_outputs_private_and_clear_the_fence(self):
+        def invalid_frame(*_):
+            raise ValueError('invented guest detail')
+
+        for code, runner in ((1, lambda *_: (2, b'')), (2, lambda *_: (3, b'')), (3, invalid_frame)):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.assertEqual(self.exchange(self.wire(), staging=root, runner=runner),
+                                 capture.REPLY.pack(b'FDE1', code, 0))
+                self.assertFalse(list(root.glob('run.*')))
+                self.assertEqual(self.exchange(self.wire(), staging=root, runner=runner), b'')
 
     def test_capture_manifest_mismatch_is_rejected_before_opening_golden(self):
         manifest = capture.encode({'version': 1, 'releaseCommit': 'a'*40, **{
@@ -254,7 +267,7 @@ class CaptureTests(unittest.TestCase):
 
     def test_unconfirmed_teardown_retains_fence_and_sends_no_output(self):
         with patch.object(broker, 'require_empty_job_cgroup', side_effect=RuntimeError('leftover')):
-            self.assertEqual(self.exchange(self.wire()), b'')
+            self.assertEqual(self.exchange(self.wire(), runner=lambda *_: (3, b'')), b'')
         self.assertIsInstance(self.errors[-1], broker.CleanupUnconfirmed)
         self.assertEqual(len(list(self.staging.glob('run.fence.*'))), 1)
         with self.assertRaises(ValueError):
@@ -263,22 +276,26 @@ class CaptureTests(unittest.TestCase):
     def test_guest_requires_shut_down_process_and_eof(self):
         op, nonce, request_hash = 5, b'n' * 32, b'd' * 32
         body = self.reply()
-        header = broker.RESPONSE.pack(b'FVMR', 1, op, 0, b'\0', nonce, request_hash, b'\0'*32,
-                                      len(body), hashlib.sha256(body).digest())
         class Process:
             returncode = 0
             def poll(self):
                 return self.returncode
-        for case in ('complete', 'unexpected shutdown', 'extra output', 'nonzero exit', 'delayed channel EOF'):
+        for case in ('complete', 'unexpected shutdown', 'extra output', 'nonzero exit', 'delayed channel EOF',
+                     'capture toolchain', 'protected toolchain', 'toolchain with payload'):
             with self.subTest(case=case), ExitStack() as stack:
                 def pair():
                     return tuple(stack.enter_context(sock) for sock in socket.socketpair())
                 qmp, qpeer = pair()
                 worker, wpeer = pair()
                 client, _ = pair()
+                got_op = 1 if case == 'protected toolchain' else op
+                status = 3 if 'toolchain' in case else 0
+                payload = b'' if case in ('capture toolchain', 'protected toolchain') else body
+                header = broker.RESPONSE.pack(b'FVMR', 1, got_op, status, b'\0', nonce, request_hash, b'\0'*32,
+                                              len(payload), hashlib.sha256(payload).digest())
                 reason = b'guest-reset' if case == 'unexpected shutdown' else b'guest-shutdown'
                 qpeer.sendall(b'{"event":"SHUTDOWN","data":{"guest":true,"reason":"' + reason + b'"}}\n')
-                wpeer.sendall(header + body + (b'extra' if case == 'extra output' else b''))
+                wpeer.sendall(header + payload + (b'extra' if case == 'extra output' else b''))
                 process = Process()
                 if case == 'nonzero exit':
                     process.returncode = 1
@@ -298,10 +315,10 @@ class CaptureTests(unittest.TestCase):
                     thread.join(1)
                     continue
                 wpeer.close()
-                action = lambda: broker.wait_guest_response(worker, qmp, process, client, op, nonce,
+                action = lambda: broker.wait_guest_response(worker, qmp, process, client, got_op, nonce,
                                                              request_hash, time.monotonic() + 1)
-                if case == 'complete':
-                    self.assertEqual(action(), (0, body))
+                if case in ('complete', 'capture toolchain'):
+                    self.assertEqual(action(), (status, payload))
                 else:
                     with self.assertRaises((ValueError, RuntimeError)):
                         action()
@@ -320,9 +337,14 @@ class CaptureTests(unittest.TestCase):
                 out.mkdir()
                 (out/'receipt.json').write_bytes(b'test receipt')
                 (out/'capture.tar').write_bytes(b'test archive')
+                return 0
             status, out = capture_guest.fixed_job(capture, guest.read_exact, io.BytesIO(raw), self.staging,
                                                   runner=fixed, worker=worker)
             self.assertEqual((status, out), (0, capture.REPLY.pack(b'FDR1', 12, 12)+b'test receipttest archive'))
+            self.assertEqual(list(self.staging.iterdir()), [])
+            status, out = capture_guest.fixed_job(capture, guest.read_exact, io.BytesIO(raw), self.staging,
+                                                  runner=lambda: 3, worker=worker)
+            self.assertEqual((status, out), (3, b''))
             self.assertEqual(list(self.staging.iterdir()), [])
             (self.staging/'stale').touch()
             with self.assertRaises(ValueError):
@@ -469,10 +491,19 @@ class CaptureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guest_worker.run_job(9, client)
         argv, = run.call_args.args
+        self.assertEqual([c.args[0] for c in run.call_args_list[:2]],
+                         [['/usr/bin/git', '--version'], ['/usr/bin/tar', '--version']])
         self.assertEqual(argv, ['/usr/bin/node', str(guest_worker.RELEASE / 'designer.mjs'), 'capture-job',
                                 '--job-input', str(guest_worker.STATE / 'input'),
                                 '--out', str(guest_worker.STATE / 'results' / 'output')])
         self.assertEqual(run.call_args.kwargs['env'], guest_worker.ENV)
+
+    def test_missing_guest_tool_stops_before_designer_with_fixed_status(self):
+        client = type('Client', (), {'recv': lambda _self, _size: b''})()
+        with patch.object(guest_worker.subprocess, 'run', side_effect=[None, FileNotFoundError('private path')]) as run:
+            self.assertEqual(guest_worker.run_job(5, client), (3, b''))
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args.kwargs['stderr'], subprocess.DEVNULL)
 
     def test_private_guest_handoff_requires_root_and_has_fixed_reply(self):
         with tempfile.TemporaryDirectory() as temp, socket.socket(socket.AF_UNIX) as listener:

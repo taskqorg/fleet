@@ -15,16 +15,24 @@ STATE = Path('/var/lib/fleet-design-capture-job/job')
 REPLY = struct.Struct('>BQ')
 LIMITS = {1: (1024, 25), 2: (24 << 20, 60), 3: (32 << 20, 65), 4: (1024, 10)}
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp'}
+CAPTURE_TOOLCHAIN_STATUS = 3  # Empty capture-only status in vm-capture.py.
 
 
 def run_job(op, client):
     if op == 5:
         if client.recv(1):
             raise ValueError('capture accepts only its fixed staged input')
+        deadline = time.monotonic() + 595
+        try:
+            for executable in ('/usr/bin/git', '/usr/bin/tar'):
+                subprocess.run([executable, '--version'], check=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return CAPTURE_TOOLCHAIN_STATUS, b''
         args = ['/usr/bin/node', str(RELEASE / 'designer.mjs'), 'capture-job', '--job-input',
                 str(STATE / 'input'), '--out', str(STATE / 'results' / 'output')]
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=ENV, timeout=595)
+                                stderr=subprocess.DEVNULL, env=ENV, timeout=deadline - time.monotonic())
         return (0 if result.returncode == 0 else 2), b''
     if op not in LIMITS:
         raise ValueError('unknown protected worker operation')

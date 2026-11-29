@@ -149,10 +149,20 @@ func captureBrokerCLI(args []string) error {
 	conn, receipt, archive, err := awaitCaptureBroker(dialCaptureBroker, args[0], permit,
 		time.Unix(auth.Permit.ExpiresAt, 0), jobDeadline, 2*time.Second, func() bool { return auth.redemptionReady(captureStageReady) })
 	if err != nil {
-		return err
+		var phase contract.DesignCaptureFailure
+		if errors.As(err, &phase) {
+			return phase
+		}
+		if err == errCaptureStageUnavailable || err == errCaptureExpired {
+			return err
+		}
+		return errCaptureBroker
 	}
 	defer conn.Close()
-	return uploadCaptureResponse(client, auth.Execution, conn, receipt, archive, jobDeadline)
+	if err := uploadCaptureResponse(client, auth.Execution, conn, receipt, archive, jobDeadline); err != nil {
+		return errCaptureBroker
+	}
+	return nil
 }
 
 // Only explicit pre-admission busy is retried. Once the broker admits the job,
@@ -240,14 +250,31 @@ func captureBrokerResponse(conn net.Conn, input string, permit []byte, until, de
 		}
 	}
 	var header [12]byte
-	if _, err := io.ReadFull(conn, header[:]); err != nil || string(header[:4]) != "FDR1" {
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return 0, 0, errCaptureBroker
 	}
 	receipt, archive := int64(binary.BigEndian.Uint32(header[4:8])), int64(binary.BigEndian.Uint32(header[8:12]))
-	if receipt <= 0 || receipt > captureReceiptLimit || archive <= 0 || archive > maxCaptureWire {
+	if string(header[:4]) == "FDE1" {
+		return 0, 0, captureBrokerFailure(conn, receipt, archive)
+	}
+	if string(header[:4]) != "FDR1" || receipt <= 0 || receipt > captureReceiptLimit || archive <= 0 || archive > maxCaptureWire {
 		return 0, 0, errCaptureBroker
 	}
 	return receipt, archive, nil
+}
+
+func captureBrokerFailure(conn io.Reader, code, reserved int64) error {
+	phases := [...]contract.DesignCaptureFailure{
+		contract.DesignCaptureGuestFailed, contract.DesignCaptureToolchain, contract.DesignCaptureGuestTransport, contract.DesignCaptureResultRejected,
+	}
+	if reserved != 0 || code < 1 || code > int64(len(phases)) {
+		return errCaptureBroker
+	}
+	var extra [1]byte
+	if n, err := io.ReadFull(conn, extra[:]); n != 0 || err != io.EOF {
+		return errCaptureBroker
+	}
+	return phases[code-1]
 }
 
 func uploadCaptureResponse(client *transferClient, execution string, wire io.Reader, receipt, archive int64, deadline time.Time) error {
