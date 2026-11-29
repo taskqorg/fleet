@@ -259,7 +259,9 @@ Host-agent reads of queued messages and context handoffs default to the calling 
 
 A bot is a saved operator with a director, allowed projects, a Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Bot settings and memory grant no new authority. Use the profile and current project grants for placement, runtime, native tools and Code Mode. Pin the settings revision, memory revision and execution project for each turn.
 
-Save bot memory with `baseRevision` set to the `bot.memoryRevision` read with the memory being edited. An identical save at the current or immediately preceding revision returns the current memory. Otherwise a stale base or an intervening save returns `409 Bot memory changed. Reload before saving`. On conflict, call `bot_get` again, reconcile the intended edits with the latest `bot.memory`, and save the reconciled text using the latest `bot.memoryRevision`.
+Save bot memory with `baseRevision` set to the `bot.memoryRevision` read with the memory being edited. An identical save at the current or immediately preceding revision returns the current memory. Otherwise a stale base or an intervening save returns `409 Bot memory changed. Reload before saving`.
+
+On conflict, call `bot_get` again, reconcile the intended edits with the latest `bot.memory`, and save the reconciled text using the latest `bot.memoryRevision`.
 
 A bot's work is its conversations, one per subject (a task, question, pull request, host or trigger). Each uses the standard input queue, sender provenance, transcript, questions and execution links. Keep managed tasks in Fleet with their own histories.
 
