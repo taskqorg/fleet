@@ -596,6 +596,18 @@ func (q *Queries) PipelinePlanStepsTrim(ctx context.Context, arg PipelinePlanSte
 	return err
 }
 
+const pipelinePrimaryTaskForRun = `-- name: PipelinePrimaryTaskForRun :one
+SELECT task_id FROM execution WHERE id=$1 AND kind='pipeline_run' AND parent_execution_id IS NULL
+ AND experiment_id IS NULL AND task_id IS NOT NULL AND tombstoned_at IS NULL
+`
+
+func (q *Queries) PipelinePrimaryTaskForRun(ctx context.Context, id string) (*string, error) {
+	row := q.db.QueryRow(ctx, pipelinePrimaryTaskForRun, id)
+	var task_id *string
+	err := row.Scan(&task_id)
+	return task_id, err
+}
+
 const pipelineProblemSet = `-- name: PipelineProblemSet :exec
 UPDATE execution SET problem=$1::text WHERE id=$2
 `
@@ -837,6 +849,31 @@ func (q *Queries) PipelineRunUpdate(ctx context.Context, arg PipelineRunUpdatePa
 		arg.ID,
 	)
 	return err
+}
+
+const pipelineRunningPrimaryTaskRuns = `-- name: PipelineRunningPrimaryTaskRuns :many
+SELECT id FROM execution WHERE task_id=$1 AND kind='pipeline_run' AND parent_execution_id IS NULL
+ AND experiment_id IS NULL AND state='running' AND tombstoned_at IS NULL
+`
+
+func (q *Queries) PipelineRunningPrimaryTaskRuns(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, pipelineRunningPrimaryTaskRuns, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const pipelineRunsByProjectRequest = `-- name: PipelineRunsByProjectRequest :many

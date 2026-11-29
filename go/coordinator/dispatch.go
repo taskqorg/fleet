@@ -1227,6 +1227,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if polling != "" && best.Host != polling {
 				return nil
 			}
+			if e.PipelineRunID != nil {
+				taskID, err := q.db().PipelinePrimaryTaskForRun(q.ctx(), *e.PipelineRunID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if paused, err := primaryPipelineTaskPaused(q, deref(taskID)); err != nil || paused {
+					return err
+				}
+			}
 			// Lock the row and read it again before the claim: a stop (or any writer) committed since the read above
 			// wins, and none commits between here and this claim. Only before a write, never per candidate: a row lock
 			// gives the pass a transaction id, which holds back the change stream until it ends (stream.go visible).

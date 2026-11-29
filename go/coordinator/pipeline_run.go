@@ -21,23 +21,24 @@ import (
 // caller's draft, project, request, example, overrides, requester, experiment and variant; extra is written over the
 // run's fields; a rerun names its source and how many of its steps it reuses.
 type pipelineStartOptions struct {
-	ID           string             `json:"id,omitempty"`
-	File         string             `json:"file,omitempty"`
-	ProjectID    *string            `json:"projectId,omitempty"`
-	RequestID    string             `json:"requestId,omitempty"`
-	Example      json.RawMessage    `json:"example,omitempty"`
-	Overrides    json.RawMessage    `json:"overrides,omitempty"`
-	RequestedBy  *pipelineRequester `json:"requestedBy,omitempty"`
-	ExperimentID string             `json:"experimentId,omitempty"`
-	Variant      string             `json:"variant,omitempty"`
-	Extra        recordRest         `json:"extra,omitempty"`
-	RerunOf      string             `json:"rerunOf,omitempty"`
-	Reuse        []json.RawMessage  `json:"reuse,omitempty"`
-	Inputs       []fileRef          `json:"inputs,omitempty"` // stored project artifacts staged as example/<path> (pipeline_run inputs)
-	Refs         []pipelineInputRef `json:"refs,omitempty"`   // inputs by reference: the run is preparing until each is stored (pipeline_refs.go)
-	draft        *pipelineDef
-	draftBase    int64
-	hasDraftBase bool
+	ID            string             `json:"id,omitempty"`
+	File          string             `json:"file,omitempty"`
+	ProjectID     *string            `json:"projectId,omitempty"`
+	RequestID     string             `json:"requestId,omitempty"`
+	Example       json.RawMessage    `json:"example,omitempty"`
+	Overrides     json.RawMessage    `json:"overrides,omitempty"`
+	RequestedBy   *pipelineRequester `json:"requestedBy,omitempty"`
+	ExperimentID  string             `json:"experimentId,omitempty"`
+	Variant       string             `json:"variant,omitempty"`
+	Extra         recordRest         `json:"extra,omitempty"`
+	RerunOf       string             `json:"rerunOf,omitempty"`
+	Reuse         []json.RawMessage  `json:"reuse,omitempty"`
+	primaryTaskID string
+	Inputs        []fileRef          `json:"inputs,omitempty"` // stored project artifacts staged as example/<path> (pipeline_run inputs)
+	Refs          []pipelineInputRef `json:"refs,omitempty"`   // inputs by reference: the run is preparing until each is stored (pipeline_refs.go)
+	draft         *pipelineDef
+	draftBase     int64
+	hasDraftBase  bool
 }
 
 // pipelineProjectSnapshot: the fields of a project context a run's definition reference reads.
@@ -87,6 +88,12 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 	run := &runRecord{ID: id, Traceparent: originTrace(q), ProjectID: o.ProjectID, RequestID: o.RequestID, RequestedBy: reqBy, Definition: *def,
 		DefinitionSha256: sha256hex([]byte(canonical(def.value()))), PipelineID: def.ID, Pipeline: o.File, Example: example, Overrides: overrides,
 		State: "running", StartedAt: &started, Steps: steps}
+	if o.primaryTaskID != "" {
+		if err := admitPrimaryPipeline(q, o.primaryTaskID, o.RerunOf); err != nil {
+			return nil, err
+		}
+		run.TaskID, run.DirectedBy = o.primaryTaskID, q.person.Email
+	}
 	// Caller lineage is server-derived, never a pipeline parameter.
 	if strings.HasPrefix(q.agent, "execution:") {
 		source := strings.TrimPrefix(q.agent, "execution:")
@@ -236,7 +243,98 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 		}
 		run.Reused = &reused
 	}
-	return run, run.put(q)
+	if err := run.put(q); err != nil {
+		return nil, err
+	}
+	if o.primaryTaskID != "" {
+		if _, err := settleTask(q, o.primaryTaskID, ""); err != nil {
+			return nil, err
+		}
+	}
+	return run, nil
+}
+
+func authorizePrimaryPipeline(q *Request, taskID, projectID string) error {
+	if !idOK(taskID) || projectID == "" {
+		return fail(400, "Expected taskId and its projectId")
+	}
+	if q.agent != "" || q.caller != nil || q.person == nil {
+		return fail(403, "Only the task director or Fleet owner can start a primary task pipeline")
+	}
+	task, err := taskLoad(q, taskID)
+	if err != nil {
+		return err
+	}
+	if deref(task.ProjectID) != projectID || !mayAccessProjectID(q.person, projectID) ||
+		(!fullAccess(q.person) && q.person.Email != deref(task.DirectedBy)) {
+		return fail(403, "The task and its project must be under the pipeline operator's authority")
+	}
+	return nil
+}
+
+func admitPrimaryPipeline(q *Request, taskID, rerunOf string) error {
+	state, err := q.db().TaskStateForShare(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	if state == db.TaskStatePaused || !openTask[string(state)] {
+		return fail(409, "The task must be open and unpaused")
+	}
+	if rerunOf != "" {
+		ids, err := q.db().TaskPipelineRerunIdleDecisions(q.ctx(), db.TaskPipelineRerunIdleDecisionsParams{TaskID: &taskID, ExecutionID: &rerunOf})
+		if err != nil {
+			return err
+		}
+		if err := questionsWithdraw(q, ids); err != nil {
+			return err
+		}
+	}
+	if reason, err := waitReason(q, taskID); err != nil || reason != "" {
+		if err == nil {
+			err = fail(409, "Task has an unresolved "+reason)
+		}
+		return err
+	}
+	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID); err != nil || pending {
+		if err == nil {
+			err = fail(409, "The task still has pending work")
+		}
+		return err
+	}
+	return nil
+}
+
+func (run *runRecord) primaryTask() string {
+	if run.ParentExecutionID != "" || run.ExperimentID != "" {
+		return ""
+	}
+	return firstString(run.DeliveryID, run.TaskID)
+}
+
+// primaryTaskPaused fences new dispatch under the same task-row lock as work admission.
+func (run *runRecord) primaryTaskPaused(q *Request) (bool, error) {
+	return primaryPipelineTaskPaused(q, run.primaryTask())
+}
+
+func primaryPipelineTaskPaused(q *Request, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	state, err := q.db().TaskStateForShare(q.ctx(), id)
+	return state == db.TaskStatePaused, err
+}
+
+func wakePrimaryTaskPipelines(q *Request, taskID string) error {
+	runs, err := q.db().PipelineRunningPrimaryTaskRuns(q.ctx(), &taskID)
+	if err != nil {
+		return err
+	}
+	for _, id := range runs {
+		if err := pipelineSoon(q, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // pipelineWait polls until the run leaves preparing and running (pipeline_run waits for a direct search).
@@ -522,6 +620,11 @@ func pipelineEnded(q *Request, run *runRecord) error {
 	if err := q.db().PipelineInputRefDrop(q.ctx(), run.ID); err != nil { // a run that ends reads no more inputs
 		return err
 	}
+	if id := firstString(run.DeliveryID, run.TaskID); id != "" {
+		if err := wakeTask(q, id); err != nil {
+			return err
+		}
+	}
 	if id := run.ExperimentID; id != "" {
 		if err := labEnqueue(q, id); err != nil {
 			return err
@@ -587,6 +690,9 @@ func pipelineWorkStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 		if run.State == "running" {
+			if index < 0 { // Paused before dispatch. Task resume wakes the retained work item.
+				return pipelineLater(q, run.ID)
+			}
 			return pipelineStepAt(q, now, c, run, index)
 		}
 	}
@@ -622,6 +728,11 @@ func pipelineNext(q *Request, run *runRecord) (int, error) {
 		if entry.Activation == contract.PipelineActivationNotSelected {
 			continue
 		}
+		if entry.Activation == contract.PipelineActivationPending || run.Steps[i].State == "preparing" {
+			if paused, err := run.primaryTaskPaused(q); err != nil || paused {
+				return -1, err
+			}
+		}
 		if entry.Activation == contract.PipelineActivationPending {
 			if err := run.selectStep(q, i); err != nil {
 				return -1, err
@@ -644,12 +755,23 @@ func pipelineNext(q *Request, run *runRecord) (int, error) {
 	return -1, run.finish(q, "succeeded", "")
 }
 
-// pipelineRunFrom: a generic run of pipeline id from body b (requestId, projectId, exampleArtifactId, example, overrides);
-// draft, when set, is the caller's draft content to run instead of the head.
-func pipelineRunFrom(q *Request, pipelineID string, b pipelineRule, draft *pipelineDef, draftBase int64) (*runRecord, error) {
+// pipelineRunFrom launches the stored head or the caller's draft through the same request identity check.
+func pipelineRunFrom(q *Request, pipelineID string, b pipelineRule, useDraft bool) (*runRecord, error) {
 	rid, ok := jsonString(b["requestId"])
-	if !ok || rid == "" || len(rid) > 200 || !ruleKeysOnly(b, "requestId", "projectId", "exampleArtifactId", "example", "overrides") {
-		return nil, fail(400, "Expected requestId and optional projectId, exampleArtifactId or example, overrides")
+	if !ok || rid == "" || len(rid) > 200 || !ruleKeysOnly(b, "requestId", "projectId", "taskId", "exampleArtifactId", "example", "overrides") {
+		return nil, fail(400, "Expected requestId and optional projectId, taskId, exampleArtifactId or example, overrides")
+	}
+	project, _ := jsonString(b["projectId"])
+	taskID, _ := jsonString(b["taskId"])
+	if _, given := b["taskId"]; given {
+		if err := authorizePrimaryPipeline(q, taskID, project); err != nil {
+			return nil, err
+		}
+	}
+	if useDraft {
+		if err := requireDraftPipelineArchitect(q); err != nil {
+			return nil, err
+		}
 	}
 	file := pipelineID + ".json"
 	// The live definition must exist (a draft of a retired or deleted pipeline does not run).
@@ -660,27 +782,33 @@ func pipelineRunFrom(q *Request, pipelineID string, b pipelineRule, draft *pipel
 	if !ok {
 		return nil, fail(404, "Unknown pipeline "+pipelineID)
 	}
-	sig := pipelineRule{}
-	for k, v := range b {
-		sig[k] = v
-	}
-	// The request's identity includes the content it ran: the head's, or the draft's (fleet-definition-editors.md).
-	sig["contentSha"] = jsonBytes(sha256Text(string(head)))
-	if draft != nil {
-		t, _ := canonicalText(jsonBytes(draft.value()))
-		sig["contentSha"], sig["draft"] = jsonBytes(sha256Text(t)), jsonBytes(true)
-	}
-	signature := sha256hex([]byte(canonical(rawAny(jsonBytes(sig)))))
 	old, err := runsOf(q)(q.db().PipelineRunsByRequest(q.ctx(), db.PipelineRunsByRequestParams{RequestID: rid, Pipeline: file}))
 	if err != nil {
 		return nil, err
 	}
 	if len(old) > 0 {
-		if old[0].Signature != signature {
+		prior := old[0]
+		var draft *pipelineDef
+		if useDraft {
+			if prior.RequestedBy != requester(q) {
+				return nil, fail(409, "Request identity conflict")
+			}
+			draft = &prior.Definition // Replay the pinned draft, independent of later edits.
+		}
+		if prior.Signature != pipelineLaunchSignature(b, head, draft) {
 			return nil, fail(409, "Request identity conflict")
 		}
-		return old[0], nil
+		return prior, nil
 	}
+	var draft *pipelineDef
+	var draftBase int64
+	if useDraft {
+		draft, draftBase, err = draftPipeline(q, pipelineID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	signature := pipelineLaunchSignature(b, head, draft)
 	example := pipelineRuleOf(b["example"])
 	if example == nil {
 		example = pipelineRule{}
@@ -715,12 +843,25 @@ func pipelineRunFrom(q *Request, pipelineID string, b pipelineRule, draft *pipel
 	if p, ok := jsonString(b["projectId"]); ok {
 		projectID = &p
 	}
-	start := pipelineStartOptions{File: file, ProjectID: projectID, RequestID: rid, Example: jsonBytes(example), Overrides: jsonBytes(overrides),
+	start := pipelineStartOptions{File: file, ProjectID: projectID, primaryTaskID: taskID, RequestID: rid, Example: jsonBytes(example), Overrides: jsonBytes(overrides),
 		Extra: recordRest{"signature": jsonBytes(signature)}}
 	if draft != nil {
 		start.draft, start.draftBase, start.hasDraftBase = draft, draftBase, true
 	}
 	return startRun(q, start)
+}
+
+func pipelineLaunchSignature(b pipelineRule, head []byte, draft *pipelineDef) string {
+	sig := pipelineRule{}
+	for k, v := range b {
+		sig[k] = v
+	}
+	sig["contentSha"] = jsonBytes(sha256Text(string(head)))
+	if draft != nil {
+		t, _ := canonicalText(jsonBytes(draft.value()))
+		sig["contentSha"], sig["draft"] = jsonBytes(sha256Text(t)), jsonBytes(true)
+	}
+	return sha256hex([]byte(canonical(rawAny(jsonBytes(sig)))))
 }
 
 // pipelineSignature: the identity of a pipeline_run or direct_search request (fields in key order).
@@ -938,6 +1079,12 @@ func pipelineRerun(q *Request, r *contract.PipelineRerunRequest) (*runRecord, er
 	if old == nil {
 		return nil, fail(404, "Unknown run")
 	}
+	taskID := old.primaryTask()
+	if taskID != "" {
+		if err := authorizePrimaryPipeline(q, taskID, old.project()); err != nil {
+			return nil, err
+		}
+	}
 	if st := old.State; st == "running" || st == "preparing" || st == "waiting" {
 		return nil, conflictWithReason("The run has not finished", string(contract.ConflictReasonWrongState))
 	}
@@ -988,7 +1135,7 @@ func pipelineRerun(q *Request, r *contract.PipelineRerunRequest) (*runRecord, er
 	if err != nil {
 		return nil, err
 	}
-	o := pipelineStartOptions{File: pid + ".json", ProjectID: old.ProjectID, RequestID: rid, Example: old.Example, Overrides: jsonBytes(old.Overrides), RerunOf: r.RunId,
+	o := pipelineStartOptions{File: pid + ".json", ProjectID: old.ProjectID, primaryTaskID: taskID, RequestID: rid, Example: old.Example, Overrides: jsonBytes(old.Overrides), RerunOf: r.RunId,
 		Reuse: make([]json.RawMessage, len(reuse)), Extra: extra}
 	// A pipeline_run's input files are not in its example: the rerun reads the same stored artifacts.
 	if old.ExampleInputs != nil && len(old.exampleInputs()) == 0 {

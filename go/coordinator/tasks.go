@@ -340,7 +340,13 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
-	case "resume", "release", "pause", "hold":
+	case "resume", "release":
+		if err := wakePrimaryTaskPipelines(q, id); err != nil {
+			return "", err
+		}
+		wakeDispatchAfter(q)
+		err = wakeTask(q, id)
+	case "pause", "hold":
 		err = wakeTask(q, id)
 	}
 	return to, err
@@ -546,7 +552,7 @@ func taskResultWait(q *Request, id string) (string, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
-	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+	if err != nil || latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" {
 		return "", err
 	}
@@ -653,6 +659,31 @@ func idleExecutionNeedsDecision(latest db.TaskAcceptanceExecutionRow) bool {
 			latest.State == db.ExecutionStateSucceeded && latest.Outcome == "failed")
 }
 
+func withdrawUnsupportedAcceptanceOffers(q *Request, taskID string) error {
+	offers, err := q.db().TaskUnsupportedAcceptanceOffers(q.ctx(), &taskID)
+	if err != nil {
+		return err
+	}
+	const reason = "The offered execution was ancillary to the task result."
+	for _, offer := range offers {
+		withdrawal := struct {
+			Reason string `json:"reason"`
+			Actor  string `json:"actor"`
+			At     int64  `json:"at"`
+		}{reason, actor(q, "fleet"), nowMs()}
+		moved, err := questionTransition(q, offer.ID, questionEvent{To: "withdrawn", Withdrawal: jsonBytes(withdrawal)})
+		if err != nil {
+			return err
+		}
+		if moved {
+			if err := audit(q, "question:"+offer.ID, "state", "open", "withdrawn", auditExtra{ProjectID: offer.ProjectID, Reason: reason}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // settleIdleTask reconciles offers and generated decisions against the task's current evidence.
 // Only eligible results and observed failures that need an operator can create an inbox item.
 func settleIdleTask(q *Request, id string) (bool, error) {
@@ -664,6 +695,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return false, err
 	}
 	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
+		return false, err
+	}
+	if err := withdrawUnsupportedAcceptanceOffers(q, id); err != nil {
 		return false, err
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
@@ -865,6 +899,13 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 			return result, fail(409, "No successful earlier work result is available")
 		}
 		// Results may be supplied without a Fleet execution; required task artifacts still apply.
+		linked, err := q.db().TaskHasLinkedExecution(q.ctx(), &taskID)
+		if err != nil {
+			return result, err
+		}
+		if linked {
+			return result, fail(409, "No primary task result is available")
+		}
 		rawRules, rerr := q.db().ArtTaskArtifactRules(q.ctx(), taskID)
 		if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
 			return result, rerr
@@ -905,7 +946,19 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
 			return result, fail(409, "The agent process finished without a successful work report")
 		}
-		requirements, err := artifactRequirement(withTx(q), q.app, e.ID, nil)
+		var canonical []Artifact
+		if e.Kind == db.ExecutionKindPipelineRun {
+			row, err := q.db().TaskPipelineResultArtifact(q.ctx(), e.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return result, fail(409, "The pipeline has no verified final result artifact")
+			}
+			if err != nil {
+				return result, err
+			}
+			canonical = append(canonical, artifactOf(row.Artifact))
+			result.artifacts = append(result.artifacts, firstString(deref(row.Artifact.LegacyID), row.Artifact.ID))
+		}
+		requirements, err := artifactRequirement(withTx(q), q.app, e.ID, nil, canonical...)
 		if err != nil {
 			return result, err
 		}
@@ -914,8 +967,14 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		}
 		result.id = e.ID
 		result.required = requirements.storedRequired
+		for _, id := range result.artifacts {
+			if !slices.Contains(result.required, id) {
+				result.required = append(result.required, id)
+			}
+		}
 	}
-	result.artifacts, err = q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &taskID, ExecutionID: strPtr(result.id)})
+	originals, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &taskID, ExecutionID: &result.id})
+	result.artifacts = append(result.artifacts, originals...)
 	if err == nil && !result.matches(result.artifacts) {
 		return taskAcceptanceResult{}, fail(409, "Required artifacts are unavailable for this execution")
 	}
@@ -968,6 +1027,9 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	body := "Accept the result of: " + t.Title
 	if text != nil {
 		body = string([]rune(*text)[:min(len([]rune(*text)), 2000)])
+	}
+	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
+		return "", err
 	}
 	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil {
@@ -2123,7 +2185,7 @@ func init() {
 			if t.State != db.TaskStateQueued {
 				return none, fail(409, "Task is not in progress")
 			}
-			hasExec, err := q.db().TaskHasPrimaryExecution(q.ctx(), &id)
+			hasExec, err := q.db().TaskHasLinkedExecution(q.ctx(), &id)
 			if err != nil {
 				return none, err
 			}

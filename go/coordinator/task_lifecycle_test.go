@@ -537,3 +537,155 @@ func TestTaskDependencyWake(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The task wake can be rebuilt after restart even when a handoff blocks progress.
+// It retires the offer for the nested diagnostic and leaves the handoff for its owner.
+func TestTaskAcceptanceReconcilesAncillaryOffer(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, worker := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, worker, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"failed"}}' WHERE id=$1`, worker)
+	pipeline, step, diagnostic := newID(), newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,parent_execution_id,observation)
+		VALUES($1,'pipeline_run','succeeded',$3,$4,'confirmed'),
+		      ($2,'pipeline_step','succeeded',$3,$1,'confirmed')`, pipeline, step, taskID, worker)
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,task_id,execution_id,state)
+		VALUES($1,'prod','baseline',1,'application/json','output.json',$2,$3,'stored')`, diagnostic, taskID, step)
+	offer, handoff := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
+		VALUES($1,'acceptance',$2,$3,'fleet','Accept the diagnostic',jsonb_build_object('artifactIds',jsonb_build_array($4::text)))`,
+		offer, taskID, step, diagnostic)
+
+	status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": offer, "answer": "accepted"}, e.ownerHeaders())
+	if status != 409 {
+		t.Fatalf("stale offer accepted with status %d", status)
+	}
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
+		VALUES($1,'agent_question',$2,$3,'execution:'||$3,'Continue in the delivery repository','{}')`, handoff, taskID, worker)
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var state, handoffState string
+	var wakes, auditRows, openAcceptances int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,h.state,
+		(SELECT count(*) FROM task_wake WHERE id='task:'||q.task_id),
+		(SELECT count(*) FROM audit_log WHERE target='question:'||q.id AND value='"withdrawn"'),
+		(SELECT count(*) FROM question a WHERE a.task_id=q.task_id AND a.kind='acceptance' AND a.state='open')
+		FROM question q JOIN question h ON h.id=$2 WHERE q.id=$1`, offer, handoff).Scan(&state, &handoffState, &wakes, &auditRows, &openAcceptances); err != nil {
+		t.Fatal(err)
+	}
+	if state != "withdrawn" || handoffState != "open" || wakes != 1 || auditRows != 1 || openAcceptances != 0 {
+		t.Fatalf("offer=%s handoff=%s wakes=%d audit=%d open offers=%d", state, handoffState, wakes, auditRows, openAcceptances)
+	}
+
+	// A new successful delivery has its own report and artifact. The diagnostic stays historical.
+	lifecycleSQL(t, e, `UPDATE question SET state='answered',answer='Continue' WHERE id=$1`, handoff)
+	delivery, artifact := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,session_id,observation,ended_at,data)
+		VALUES($1,'agent_run','succeeded',$2,$3,'confirmed',now(),'{"report":{"outcome":"succeeded"}}')`, delivery, taskID, sid)
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,task_id,execution_id,state)
+		VALUES($1,'prod','delivery',1,'text/plain','delivery.txt',$2,$3,'stored')`, artifact, taskID, delivery)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := settleTask(q, taskID, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	directStale := newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
+		VALUES($1,'acceptance',$2,$3,'fleet','Accept the diagnostic',jsonb_build_object('artifactIds',jsonb_build_array($4::text)))`,
+		directStale, taskID, step, diagnostic)
+	var first, repeated contract.QuestionRow
+	for _, out := range []*contract.QuestionRow{&first, &repeated} {
+		e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), out)
+	}
+	if first.Id != repeated.Id {
+		t.Fatalf("direct request replay created a second offer: %s, %s", first.Id, repeated.Id)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,
+		(SELECT count(*) FROM audit_log WHERE target='question:'||q.id AND value='"withdrawn"')
+		FROM question q WHERE q.id=$1`, directStale).Scan(&state, &auditRows); err != nil || state != "withdrawn" || auditRows != 1 {
+		t.Fatalf("direct request withdrawal: state=%s audit=%d err=%v", state, auditRows, err)
+	}
+	var questions contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
+	if len(questions.Questions) != 1 || deref(questions.Questions[0].ExecutionId) != delivery || !slices.Equal(jsonStrings(questions.Questions[0].ArtifactIds), []string{artifact}) {
+		t.Fatalf("expected the delivered result, got %+v", questions.Questions)
+	}
+}
+
+// A task-owned pipeline offers the verified canonical artifact through its run.
+// A successful step alone, missing copy evidence, or a changed binding is insufficient.
+func TestTaskAcceptancePrimaryPipelineResult(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ('pipeline-results','fixture','fleet','http://127.0.0.1','reachable')`)
+	digest := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, state, observation string
+		verified, changed        bool
+	}{
+		{"verified result", "succeeded", "confirmed", true, false},
+		{"failed run", "failed", "confirmed", true, false},
+		{"unconfirmed run", "succeeded", "unconfirmed", true, false},
+		{"unverified result", "succeeded", "confirmed", false, false},
+		{"changed result", "succeeded", "confirmed", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, pipeline, earlier, final, artifact := newID(), newID(), newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,completion_requirements)
+				VALUES($1,$1,'in_progress','{"artifacts":["output.json"]}')`, task)
+			boundHash := digest
+			if tc.changed {
+				boundHash = strings.Repeat("b", 64)
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,observation,ended_at,data)
+				VALUES($1,'pipeline_run',$3,$2,$4,now(),jsonb_build_object('canonicalResult',jsonb_build_object(
+					'stepId','result','producerExecutionId',$5::text,'artifact',jsonb_build_object('artifactId',$6::text,'sha256',$7::text))))`,
+				pipeline, task, tc.state, tc.observation, final, artifact, boundHash)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,parent_execution_id,step_id,observation)
+				VALUES($1,'pipeline_step','succeeded',$3,$4,'diagnostic','confirmed'),
+				      ($2,'pipeline_step','succeeded',$3,$4,'result','confirmed')`, earlier, final, task, pipeline)
+			lifecycleSQL(t, e, `INSERT INTO pipeline_run(run_id,definition_sha256,revision) VALUES($1,$2,1)`, pipeline, digest)
+			lifecycleSQL(t, e, `INSERT INTO pipeline_step(run_id,step_index,step_id,definition_sha256,activation,ref_mode,ref_execution_id,
+				ref_source_run_id,ref_source_step_id,ref_source_step_index,ref_source_definition_sha256,output_artifact_id)
+				VALUES($1,0,'diagnostic',$2,'selected','fresh',$3,$1,'diagnostic',0,$2,NULL),
+				      ($1,1,'result',$2,'selected','fresh',$4,$1,'result',1,$2,$5)`, pipeline, digest, earlier, final, artifact)
+			lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,state)
+				VALUES($1,'prod',$4,1,'application/json','output.json',$2,'stored'),
+				      ($3,'prod',$4,1,'application/json','output.json',$5,'stored')`, artifact, final, newID(), digest, earlier)
+			if tc.verified {
+				lifecycleSQL(t, e, `INSERT INTO artifact_copy(artifact_id,store_id,state,verified_at) VALUES($1,'pipeline-results','verified',now())`, artifact)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, task) }); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+			var questions contract.QuestionsListReply
+			e.opInto(t, "questions_list", doc{"taskId": task, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
+			if tc.name != "verified result" {
+				if len(questions.Questions) != 0 {
+					t.Fatalf("ineligible pipeline offered: %+v", questions.Questions)
+				}
+				return
+			}
+			if len(questions.Questions) != 1 || deref(questions.Questions[0].ExecutionId) != pipeline || !slices.Equal(jsonStrings(questions.Questions[0].ArtifactIds), []string{artifact}) {
+				t.Fatalf("expected only the pipeline's canonical result, got %+v", questions.Questions)
+			}
+			qid := questions.Questions[0].Id
+			status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": qid, "answer": "accepted", "artifactIds": []string{}}, e.ownerHeaders())
+			if status != 409 {
+				t.Fatalf("acceptance without the canonical artifact returned %d", status)
+			}
+			e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": "accepted"}, e.ownerHeaders(), &contract.QuestionRow{})
+			var result contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &result)
+			if result.State != "completed" || !slices.Equal(result.AcceptedArtifactIds, []string{artifact}) {
+				t.Fatalf("pipeline result was not accepted: %+v", result)
+			}
+		})
+	}
+}

@@ -3,7 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -91,4 +97,270 @@ func TestPipelineCatalogueMethodOverrides(t *testing.T) {
 	if err := json.Unmarshal(c.Methods[0].Overrides, &o); err != nil || o.Profile != "doc-reader-codex" {
 		t.Fatalf("method overrides lost: %s %v", c.Methods[0].Overrides, err)
 	}
+}
+
+// The public operations launch and rerun primary task work. The test acts as a
+// host at the receipt boundary and uses the real pipeline runner and acceptance reducer.
+func TestPrimaryTaskPipelineHTTP(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	oldEvery := pipelineEvery
+	pipelineEvery = 0 // Resume must wake the pipeline even when periodic looks are disabled.
+	t.Cleanup(func() { pipelineEvery = oldEvery })
+	const project, host, definition = "hello-world", "pipeline-task-host", "task-result-fixture"
+	owner := e.ownerHeaders()
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.WriteHeader(http.StatusNotFound)
+		case http.MethodPut:
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(store.Close)
+	oldDir, oldLocations := storeSecretsDir, defaultLocations
+	storeSecretsDir, defaultLocations = t.TempDir(), []string{host}
+	t.Cleanup(func() { storeSecretsDir, defaultLocations = oldDir, oldLocations })
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, "task-result-store.key"), []byte(`{"accessKeyId":"invented","secretAccessKey":"invented"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ('task-result-store',$1,'fleet',$2,'reachable')`, host, store.URL)
+	files, broken := shippedDefinitions()
+	files = append(files, definitionFile{"pipeline", definition, "fixtures/pipeline.json", []byte(`{"id":"task-result-fixture","version":2,"steps":[{"id":"first","kind":"script","command":"true","host":"pipeline-task-host"},{"id":"result","kind":"script","command":"true","host":"pipeline-task-host"}]}`)})
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return reconcileDefinitions(q, files, broken, "test") }); err != nil {
+		t.Fatal(err)
+	}
+	var task, other contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Primary pipeline", "completionRequirements": doc{"artifacts": []string{"output.json"}, "requireHumanAcceptance": true}}, owner, &task)
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Other task"}, owner, &other)
+	body := doc{"projectId": project, "taskId": task.Id, "pipelineId": definition, "requestId": "run-task-pipeline"}
+	var launch, replay contract.PipelineRunCreateReply
+	e.opInto(t, "pipeline_run_create", body, owner, &launch)
+	e.opInto(t, "pipeline_run_create", body, owner, &replay)
+	if launch.RunId != replay.RunId {
+		t.Fatal("launch replay changed run identity")
+	}
+	body["taskId"] = other.Id
+	if status, reply := e.callJSON(t, "POST", "/api/ops/pipeline_run_create", body, owner); status != 409 {
+		t.Fatalf("the request identity allowed a different task: %d %v", status, reply)
+	}
+	body["requestId"], body["projectId"] = "wrong-task-project", "desiign"
+	if status, reply := e.callJSON(t, "POST", "/api/ops/pipeline_run_create", body, owner); status != 403 {
+		t.Fatalf("cross-project task binding: %d %v", status, reply)
+	}
+	tick := func(id string) {
+		t.Helper()
+		if err := kitOf(e.app).runOne(e.ctx, "pipeline", &kitClaim{Key: id, Guard: []any{int32(0)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func() []contract.Command {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/hosts/poll", doc{"platform": "linux", "capabilities": []string{}, "stores": []string{}, "problems": []string{}}, hostHeaders)
+		if code != 200 {
+			t.Fatalf("host poll: %d %v", code, reply)
+		}
+		var commands []contract.Command
+		if err := json.Unmarshal(jsonBytes(reply["commands"]), &commands); err != nil {
+			t.Fatal(err)
+		}
+		return commands
+	}
+	script := func() contract.Command {
+		t.Helper()
+		commands := poll()
+		for _, cmd := range commands {
+			if cmd.Kind() == string(contract.CommandKindScript) {
+				return cmd
+			}
+		}
+		t.Fatalf("host did not receive its script: %+v", commands)
+		return contract.Command{}
+	}
+	noScript := func() {
+		t.Helper()
+		for _, cmd := range poll() {
+			if cmd.Kind() == string(contract.CommandKindScript) {
+				t.Fatalf("paused task handed out a new script: %+v", cmd)
+			}
+		}
+	}
+	taskAction := func(action string) {
+		t.Helper()
+		e.opInto(t, "task_update", doc{"taskId": task.Id, "action": action}, owner, &contract.TaskDetail{})
+	}
+	read := func(id string) contract.PipelineRunReply {
+		t.Helper()
+		var run contract.PipelineRunReply
+		e.opInto(t, "pipeline_get", doc{"runId": id}, owner, &run)
+		return run
+	}
+	receipt := func(command contract.Command, status contract.ReceiptStatus) {
+		t.Helper()
+		r := contract.Receipt{HostId: host, CommandId: command.Id(), ExecutionId: command.ExecutionId(), Status: status, Artifacts: []string{}}
+		if status == contract.ReceiptStatusFailed {
+			r.Error = ptr("synthetic script exited with status 1")
+		}
+		if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, r, hostHeaders); code != 200 {
+			t.Fatalf("receipt %s: %d %v", status, code, reply)
+		}
+	}
+	assertPending := func(id string, index int) {
+		t.Helper()
+		run := read(id)
+		if run.State != "running" || run.Plan == nil || run.Plan.Entries[index].Activation != contract.PipelineActivationPending {
+			t.Fatalf("paused pipeline advanced step %d: %+v", index, run.Plan)
+		}
+		noScript()
+	}
+	questions := func(kind string) []contract.QuestionRow {
+		t.Helper()
+		var reply contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"taskId": task.Id, "state": "open", "kind": kind}, owner, &reply)
+		return reply.Questions
+	}
+	taskAction("pause")
+	tick(launch.RunId)
+	assertPending(launch.RunId, 0)
+	taskAction("resume")
+	var due bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT next_attempt_at<=now() FROM pipeline_work WHERE run_id=$1`, launch.RunId).Scan(&due); err != nil || !due {
+		t.Fatalf("task resume did not wake the pipeline: due=%t err=%v", due, err)
+	}
+
+	// Pause after selection but before the input preparation callback returns.
+	claim := &kitClaim{Key: launch.RunId, Guard: []any{int32(0)}}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return pipelineWorkStep(q, time.Now(), claim)
+	}); err != nil || claim.Call == nil {
+		t.Fatalf("pipeline input preparation: %v", err)
+	}
+	taskAction("pause")
+	claim.Result = claim.Call(e.ctx)
+	if err := kitOf(e.app).runOne(e.ctx, "pipeline", claim); err != nil {
+		t.Fatal(err)
+	}
+	noScript()
+	taskAction("resume")
+
+	tick(launch.RunId)
+	taskAction("pause")
+	noScript() // A prepared command stays pending until the task resumes.
+	taskAction("resume")
+	first := script()
+	receipt(first, contract.ReceiptStatusStarted)
+	receipt(first, contract.ReceiptStatusFailed)
+	tick(launch.RunId)
+	runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
+	if len(questions("acceptance")) != 0 || len(questions("operator_decision")) != 1 {
+		var run contract.PipelineRunReply
+		e.opInto(t, "pipeline_get", doc{"runId": launch.RunId}, owner, &run)
+		t.Fatalf("failed pipeline state=%s observation=%v result=%s decisions=%+v", run.State, derefAny(run.Observation), run.Result, questions("operator_decision"))
+	}
+	rerun := func(id, mode, request string) contract.PipelineRerunReply {
+		t.Helper()
+		var reply, duplicate contract.PipelineRerunReply
+		body := doc{"runId": id, "mode": mode, "requestId": request}
+		e.opInto(t, "pipeline_rerun", body, owner, &reply)
+		e.opInto(t, "pipeline_rerun", body, owner, &duplicate)
+		if reply.RunId == id || reply.RunId != duplicate.RunId {
+			t.Fatalf("unexpected rerun identities source=%s rerun=%s replay=%s", id, reply.RunId, duplicate.RunId)
+		}
+		return reply
+	}
+	result := func(id string) string {
+		t.Helper()
+		var run contract.PipelineRunReply
+		e.opInto(t, "pipeline_get", doc{"runId": id}, owner, &run)
+		if run.State != "succeeded" || deref(run.TaskId) != task.Id || run.ParentExecutionId != nil || run.CanonicalResult == nil {
+			t.Fatalf("expected a primary run with a canonical result, got state=%s task=%v parent=%v result=%+v", run.State, run.TaskId, run.ParentExecutionId, run.CanonicalResult)
+		}
+		offers := questions("acceptance")
+		if len(offers) != 1 || deref(offers[0].ExecutionId) != id || !slices.Equal(jsonStrings(offers[0].ArtifactIds), []string{run.CanonicalResult.Artifact.ArtifactId}) {
+			status, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task.Id}, owner)
+			t.Fatalf("wrong pipeline result offer: %+v, explicit request=%d %v; expected %s", offers, status, reply, run.CanonicalResult.Artifact.ArtifactId)
+		}
+		return offers[0].Id
+	}
+	success := rerun(launch.RunId, "all", "rerun-failed-primary")
+	tick(success.RunId)
+	inFlight := script()
+	taskAction("pause")
+	if again := script(); again.Id() != inFlight.Id() {
+		t.Fatalf("pause replaced an in-flight command: %s, %s", inFlight.Id(), again.Id())
+	}
+	receipt(inFlight, contract.ReceiptStatusStarted)
+	receipt(inFlight, contract.ReceiptStatusCompleted)
+	tick(success.RunId)
+	tick(success.RunId)
+	assertPending(success.RunId, 1)
+	taskAction("resume")
+	tick(success.RunId)
+	final := script()
+	if final.Id() == inFlight.Id() {
+		t.Fatal("resume reissued the completed step")
+	}
+	receipt(final, contract.ReceiptStatusStarted)
+	receipt(final, contract.ReceiptStatusCompleted)
+	tick(success.RunId)
+	tick(success.RunId)
+	runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
+	previousOffer := result(success.RunId)
+	reused := rerun(success.RunId, "failed", "replay-verified-primary")
+	if !slices.Equal(reused.Reused, []string{"first", "result"}) {
+		t.Fatalf("expected the verified final step to be reused: %+v", reused)
+	}
+	tick(reused.RunId)
+	runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
+	currentOffer := result(reused.RunId)
+	if currentOffer == previousOffer {
+		t.Fatal("rerun replaced the artifact's offered execution in place")
+	}
+	for range 2 {
+		e.opInto(t, "questions_answer", doc{"questionId": currentOffer, "answer": "accepted"}, owner, &contract.QuestionRow{})
+	}
+}
+
+func TestPipelineDraftLaunchHTTPReplay(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pipeline, project = "doc-recognize-agent", "hello-world"
+	owner := e.ownerHeaders()
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Draft pipeline replay"}, owner, &task)
+	draft := func(description string) {
+		t.Helper()
+		content := doc{"id": pipeline, "version": 2, "description": description,
+			"steps": []doc{{"id": "result", "kind": "script", "command": "true"}}}
+		e.opInto(t, "definition_draft_put", doc{"kind": "pipeline", "id": pipeline, "baseRevision": 1,
+			"content": doc{"pipeline": content}}, owner, &contract.DefinitionDraftPutReply{})
+	}
+	draft("original draft")
+	body := doc{"pipelineId": pipeline, "projectId": project, "taskId": task.Id, "requestId": "draft-launch",
+		"draft": true, "example": doc{"input": "original"}}
+	var first, replay contract.PipelineRunCreateReply
+	e.opInto(t, "pipeline_run_create", body, owner, &first)
+	draft("edited draft")
+	e.opInto(t, "pipeline_run_create", body, owner, &replay)
+	if replay.RunId != first.RunId {
+		t.Fatalf("draft edit changed replay identity: %s, %s", first.RunId, replay.RunId)
+	}
+	conflict := func(key string, changed any) {
+		t.Helper()
+		old := body[key]
+		body[key] = changed
+		status, reply := e.callJSON(t, "POST", "/api/ops/pipeline_run_create", body, owner)
+		body[key] = old
+		if status != 409 || reply["message"] != "Request identity conflict" {
+			t.Fatalf("changed %s: HTTP %d %v", key, status, reply)
+		}
+	}
+	conflict("example", doc{"input": "changed"})
+	conflict("exampleArtifactId", "changed-input-artifact")
+	conflict("overrides", doc{"prompt": "changed"})
+	conflict("draft", false)
+	body = doc{"pipelineId": pipeline, "projectId": project, "requestId": "stored-launch"}
+	e.opInto(t, "pipeline_run_create", body, owner, &contract.PipelineRunCreateReply{})
+	conflict("draft", true)
 }

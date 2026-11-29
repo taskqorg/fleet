@@ -1986,7 +1986,7 @@ func (r *ArtifactRequirement) refusedError() *executionArtifactError {
 	return &executionArtifactError{Code: "artifact-refused", Message: "upload refused: " + strings.Join(parts, "; "), Missing: r.Missing, Failed: r.Refused}
 }
 
-func artifactRequirement(ctx context.Context, a *App, executionID string, declared []string) (*ArtifactRequirement, error) {
+func artifactRequirement(ctx context.Context, a *App, executionID string, declared []string, verifiedResults ...Artifact) (*ArtifactRequirement, error) {
 	e, err := execGet(ctx, a, executionID)
 	if err != nil {
 		return nil, err
@@ -2002,7 +2002,7 @@ func artifactRequirement(ctx context.Context, a *App, executionID string, declar
 	if err != nil {
 		return nil, err
 	}
-	rows := artRows(found)
+	rows := append(artRows(found), verifiedResults...)
 	globs := make([]*regexp.Regexp, len(patterns))
 	for i, p := range patterns {
 		globs[i] = glob(p)

@@ -71,6 +71,12 @@ VALUES( @id, @kind,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_
 -- name: TaskOpenAcceptances :many
 SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open';
 
+-- name: TaskUnsupportedAcceptanceOffers :many
+-- Offers created before primary execution selection was enforced.
+SELECT q.id,q.project_id FROM question q JOIN execution x ON x.id=q.execution_id
+WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
+ AND (x.parent_execution_id IS NOT NULL OR x.kind IN ('pipeline_step','child_agent','tool_run'));
+
 -- name: TaskHasPendingWork :one
 SELECT (
  EXISTS (SELECT 1 FROM execution x WHERE x.task_id= @task_id AND x.kind NOT IN ('child_agent','tool_run')
@@ -84,7 +90,7 @@ SELECT (
 -- The caller has already checked for pending work.
 SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l.state::text,'')::text AS latest,l.session_id AS latest_session
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
- WHERE x.task_id=t.id AND x.kind NOT IN ('child_agent','tool_run')
+ WHERE x.task_id=t.id AND x.parent_execution_id IS NULL AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
@@ -103,10 +109,15 @@ SELECT id FROM task WHERE state IN ('in_progress','waiting') ORDER BY created_at
 SELECT coalesce(array_agg(id),'{}')::text[] FROM question WHERE task_id=$1 AND state='open'
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true';
 
+-- name: TaskPipelineRerunIdleDecisions :many
+-- An authorized rerun replaces the failure choice for its source run only.
+SELECT id FROM question WHERE task_id= @task_id AND execution_id= @execution_id AND state='open'
+ AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery');
+
 -- name: TaskAcceptanceExecution :one
 -- The task's latest primary run; with earlier, its latest run with a confirmed success.
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= @task_id AND x.kind NOT IN ('child_agent','tool_run')
+ WHERE x.task_id= @task_id AND x.parent_execution_id IS NULL AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
@@ -117,12 +128,34 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY seq DESC LIMIT 1;
 
+-- name: TaskPipelineResultArtifact :one
+-- Recheck the canonical binding retained by bindPipelineResult against the final selected step and its stored output.
+SELECT sqlc.embed(a)
+FROM execution r
+JOIN LATERAL (SELECT p.* FROM pipeline_step p WHERE p.run_id=r.id ORDER BY p.step_index DESC LIMIT 1) final ON true
+JOIN execution producer ON producer.id=final.ref_execution_id AND producer.parent_execution_id=final.ref_source_run_id
+JOIN pipeline_step source ON source.run_id=producer.parent_execution_id AND source.step_index=final.ref_source_step_index
+ AND source.activation='selected' AND source.ref_mode='fresh' AND source.ref_execution_id=producer.id
+ AND source.step_id=final.step_id AND source.step_id=final.ref_source_step_id AND producer.step_id=source.step_id
+ AND source.ref_source_definition_sha256=final.ref_source_definition_sha256
+JOIN artifact a ON a.id=source.output_artifact_id AND a.execution_id=producer.id
+WHERE r.id=$1 AND r.kind='pipeline_run' AND r.parent_execution_id IS NULL
+ AND final.activation='selected' AND final.step_id=r.data->'canonicalResult'->>'stepId'
+ AND producer.id=r.data->'canonicalResult'->>'producerExecutionId'
+ AND producer.kind='pipeline_step' AND producer.state='succeeded' AND producer.observation='confirmed'
+ AND producer.tombstoned_at IS NULL AND producer.project_id IS NOT DISTINCT FROM r.project_id
+ AND producer.task_id=r.task_id
+ AND a.id=r.data->'canonicalResult'->'artifact'->>'artifactId'
+ AND a.content_hash=r.data->'canonicalResult'->'artifact'->>'sha256'
+ AND a.project_id IS NOT DISTINCT FROM r.project_id AND (a.task_id IS NULL OR a.task_id=r.task_id)
+ AND a.name='output.json' AND a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL
+ AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified' AND c.verified_at IS NOT NULL);
+
 -- name: TaskAcceptanceArtifacts :many
--- The task's stored originals (of execution, when given) offered for acceptance.
+-- The primary execution's stored originals offered for acceptance.
 SELECT coalesce(legacy_id,id)::text AS id FROM artifact
-WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%'
- AND ((sqlc.narg(execution_id)::text IS NULL AND task_id= @task_id)
-  OR (sqlc.narg(execution_id)::text IS NOT NULL AND execution_id=sqlc.narg(execution_id) AND (task_id IS NULL OR task_id= @task_id)))
+WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+ AND execution_id= @execution_id AND (task_id IS NULL OR task_id= @task_id)
 ORDER BY seq;
 
 -- name: TaskAcceptanceAskAgain :exec
@@ -173,7 +206,8 @@ LEFT JOIN LATERAL (
  SELECT a.summary FROM artifact a
  WHERE a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
  AND ((qu.execution_id IS NULL AND a.task_id=qu.task_id)
-      OR (a.execution_id=qu.execution_id AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
+      OR ((a.execution_id=qu.execution_id OR (e.kind='pipeline_run' AND a.id=e.data->'canonicalResult'->'artifact'->>'artifactId'))
+          AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
  AND (qu.data->'artifactIds') ? coalesce(a.legacy_id,a.id)
  ORDER BY a.seq LIMIT 1
 ) a ON true
@@ -371,8 +405,8 @@ FROM task_derived_drift() d;
 -- The task's row as a record keyed by column name (taskRow).
 SELECT to_jsonb(t)::jsonb FROM task t WHERE t.id=$1;
 
--- name: TaskHasPrimaryExecution :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND kind NOT IN ('child_agent','tool_run'))::boolean;
+-- name: TaskHasLinkedExecution :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1)::boolean;
 
 -- name: TaskDeliveryCandidates :many
 -- Unaccepted tasks eligible for delivery reconciliation.
@@ -409,7 +443,7 @@ WHERE task_id=$1 AND kind='acceptance' AND state='answered' AND answer='rejected
 -- name: TaskStoredArtifactNames :many
 SELECT coalesce(legacy_id,id)::text AS id,name
 FROM artifact
-WHERE task_id=$1 AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+WHERE task_id=$1 AND execution_id IS NULL AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
 ORDER BY seq;
 
 -- name: TaskHistory :many

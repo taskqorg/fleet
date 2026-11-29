@@ -11,6 +11,14 @@ INSERT INTO pipeline_work(run_id) VALUES($1) ON CONFLICT DO NOTHING;
 -- name: PipelineWorkDelete :exec
 DELETE FROM pipeline_work WHERE run_id=$1;
 
+-- name: PipelineRunningPrimaryTaskRuns :many
+SELECT id FROM execution WHERE task_id=$1 AND kind='pipeline_run' AND parent_execution_id IS NULL
+ AND experiment_id IS NULL AND state='running' AND tombstoned_at IS NULL;
+
+-- name: PipelinePrimaryTaskForRun :one
+SELECT task_id FROM execution WHERE id=$1 AND kind='pipeline_run' AND parent_execution_id IS NULL
+ AND experiment_id IS NULL AND task_id IS NOT NULL AND tombstoned_at IS NULL;
+
 -- name: PipelineInputRefAdd :exec
 -- A preparing run's input by reference waits on the input-refs queue (pipeline_refs.go).
 INSERT INTO pipeline_input_ref(id, run_id, path) VALUES(@id, @run_id, @path) ON CONFLICT (run_id, path) DO NOTHING;
