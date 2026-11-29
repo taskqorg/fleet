@@ -408,8 +408,8 @@ def wait_guest_response(guest, qmp, process, client, op, nonce, request_hash, de
             if header is None and len(response) == RESPONSE.size:
                 header = RESPONSE.unpack(response)
                 magic, version, got_op, status, reserved, got_nonce, got_hash, guest_identity, size, expected = header
-                if (magic != b'FVMR' or version != 1 or got_op != op or status not in (0, 1, 2) or
-                        status == 1 and op != 2 or reserved != b'\0' or got_nonce != nonce or got_hash != request_hash or
+                if (magic != b'FVMR' or version != 1 or got_op != op or not capture.guest_status(op, status) or
+                        reserved != b'\0' or got_nonce != nonce or got_hash != request_hash or
                         guest_identity != b'\0' * 32 or size > (CAPTURE_LIMITS if op == capture.OPERATION else LIMITS[op])[1] or status != 0 and size):
                     raise ValueError('invalid guest response')
                 wanted = RESPONSE.size + size

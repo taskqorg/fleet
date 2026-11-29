@@ -110,6 +110,48 @@ func TestDesignCaptureBrokerFixedFrames(t *testing.T) {
 	}
 }
 
+func TestDesignCaptureBrokerFailureFrames(t *testing.T) {
+	input := t.TempDir()
+	for _, name := range []string{"request.json", "base.bundle", "overlay.json", "fixture.json"} {
+		if err := os.WriteFile(filepath.Join(input, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, frame string
+		want        error
+	}{
+		{"guest", "FDE1\x00\x00\x00\x01\x00\x00\x00\x00", contract.DesignCaptureGuestFailed},
+		{"toolchain", "FDE1\x00\x00\x00\x02\x00\x00\x00\x00", contract.DesignCaptureToolchain},
+		{"transport", "FDE1\x00\x00\x00\x03\x00\x00\x00\x00", contract.DesignCaptureGuestTransport},
+		{"rejected", "FDE1\x00\x00\x00\x04\x00\x00\x00\x00", contract.DesignCaptureResultRejected},
+		{"legacy EOF", "", errCaptureBroker},
+		{"unknown", "FDE1\x00\x00\x00\x05\x00\x00\x00\x00", errCaptureBroker},
+		{"reserved", "FDE1\x00\x00\x00\x02\x00\x00\x00\x01", errCaptureBroker},
+		{"extra bytes", "FDE1\x00\x00\x00\x02\x00\x00\x00\x00extra", errCaptureBroker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			go func() {
+				defer server.Close()
+				_ = server.SetDeadline(time.Now().Add(time.Second))
+				_, _ = io.WriteString(server, "FDCA")
+				// Read the magic, five lengths, permit and four staged files.
+				_, _ = io.CopyN(io.Discard, server, int64(4+5*4+len("permit")+4*len("fixture")))
+				if tc.frame != "" {
+					_, _ = io.WriteString(server, tc.frame)
+				}
+			}()
+			deadline := time.Now().Add(time.Second)
+			receipt, archive, err := captureBrokerResponse(client, input, []byte("permit"), deadline, deadline, func() bool { return true })
+			if receipt != 0 || archive != 0 || !errors.Is(err, tc.want) {
+				t.Fatalf("failure response = %d, %d, %v; want %v", receipt, archive, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDesignCaptureRenderHandoffRejectsMismatchedOriginPaths(t *testing.T) {
 	for _, authority := range []captureUploadAuthority{
 		{}, {OriginHost: contract.DesignCaptureHost},

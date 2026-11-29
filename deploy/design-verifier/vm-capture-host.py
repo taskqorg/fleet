@@ -7,6 +7,7 @@ import socket
 import sqlite3
 import stat
 import struct
+import subprocess
 import tempfile
 import time
 
@@ -171,6 +172,7 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
     _, uid, _ = PEERCRED.unpack(client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size))
     if uid != config['clientUid']:
         raise ValueError('unapproved capture client user')
+    schema = broker.capture
     with broker.attempt(root) as handles:
         payload = tempfile.TemporaryFile(dir=root)
         handles.append(payload)
@@ -181,11 +183,23 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
         broker.client_alive(client)
         if time.time() >= expires:
             raise ValueError('capture permit expired before launch')
-        status, result = runner(client, broker.capture.OPERATION, os.urandom(32), payload_hash, payload, image, bios, root)
-        if status != 0:
-            raise ValueError('isolated capture did not complete')
-        accepted_result(broker, result, request, request_hash, config)
+        phase = 0
+        try:
+            status, result = runner(client, schema.OPERATION, os.urandom(32), payload_hash, payload, image, bios, root)
+        except (OSError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError):
+            # CleanupUnconfirmed still escapes to the broker's fence handler.
+            phase = schema.FAIL_TRANSPORT
+        else:
+            if status == schema.GUEST_TOOLCHAIN_STATUS:
+                phase = schema.FAIL_TOOLCHAIN
+            elif status != 0:
+                phase = schema.FAIL_GUEST
+            else:
+                try:
+                    accepted_result(broker, result, request, request_hash, config)
+                except ValueError:
+                    phase = schema.FAIL_RESULT
     broker.client_alive(client)
     if time.time() >= expires:
         raise ValueError('capture permit expired before return')
-    broker.send_all(client, result, time.monotonic() + 15)
+    broker.send_all(client, schema.REPLY.pack(b'FDE1', phase, 0) if phase else result, time.monotonic() + 15)

@@ -239,7 +239,14 @@ func designCapture(q *Request, r *contract.DesignCaptureRequest) (contract.Desig
 		p.Inputs[2].ArtifactId != deref(r.FixtureArtifactId)) {
 		return out, fail(409, "Capture request already has different immutable inputs")
 	}
-	e, err := getExecution(q, job)
+	row, err := q.db().ExecutionByID(q.ctx(), job)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, errNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	e, err := executionAs[agentExecution](row)
 	if err != nil {
 		return out, err
 	}
@@ -272,6 +279,12 @@ func designCapture(q *Request, r *contract.DesignCaptureRequest) (contract.Desig
 	}
 	if e.unconfirmed() {
 		out.State = "unconfirmed"
+		return out, nil
+	}
+	if e.State == "failed" {
+		if phase, ok := contract.DesignCaptureFailureFromProblem(deref(row.Problem)); ok {
+			out.Result = map[string]json.RawMessage{"failurePhase": jsonBytes(phase)}
+		}
 		return out, nil
 	}
 	if string(r.Action) == "stage" && e.State == "succeeded" && c.Status == "completed" {

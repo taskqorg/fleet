@@ -611,6 +611,45 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	if revoked, err := call(designerHost, eid, "stage", "first", nil, nil); err != nil || revoked.Result != nil || revoked.State != "cancelled" {
 		t.Fatalf("completed job revoke released outputs: %+v %v", revoked, err)
 	}
+	t.Run("failed renderer event returns only an allowlisted phase", func(t *testing.T) {
+		for _, tc := range []struct{ tail, want string }{
+			{"executor: fixed Fleet design capture failed: toolchain\n", `"toolchain"`},
+			{"executor: fixed Fleet design capture failed: invented private diagnostic\n", ""},
+			{"executor: fixed Fleet design capture broker failed or unavailable\n", ""},
+		} {
+			_, owner := turn("designer")
+			overlay := asset(owner, "overlay.json", "fixture overlay")
+			fixture := asset(owner, "fixture.json", "fixture response")
+			failed, err := call(designerHost, owner, "start", "failure", &overlay, &fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			headers := map[string]string{"Authorization": "Bearer " + rendererSecret}
+			code, reply := e.callJSON(t, "POST", contract.RouteEvents.Path, contract.HostEvents{
+				HostId: contract.DesignCaptureHost, ExecutionId: failed.JobId,
+				Events: []contract.HostEvent{{Id: "closed", Seq: 1, Type: "process.closed",
+					Data: jsonBytes(contract.ProcessClosed{ExitCode: ptr(int64(1)), StderrTail: &tc.tail})}},
+			}, headers)
+			if code != 200 {
+				t.Fatalf("renderer event: %d %+v", code, reply)
+			}
+			code, reply = e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{
+				HostId: contract.DesignCaptureHost, ExecutionId: failed.JobId, CommandId: failed.JobId, Status: contract.ReceiptStatusFailed,
+			}, headers)
+			if code != 200 {
+				t.Fatalf("renderer receipt: %d %+v", code, reply)
+			}
+			for _, action := range []string{"status", "stage"} {
+				got, err := call(designerHost, owner, action, "failure", nil, nil)
+				if err != nil || got.State != "failed" || string(got.Result["failurePhase"]) != tc.want || len(got.Result) > 1 {
+					t.Fatalf("%s returned %+v, %v. Want failed and phase %q", action, got, err, tc.want)
+				}
+				if _, err := call("wrong-host", owner, action, "failure", nil, nil); err == nil {
+					t.Fatalf("unauthorized %s read capture failure", action)
+				}
+			}
+		}
+	})
 	_, next := turn("designer")
 	nextOverlay := asset(next, "overlay.json", "next overlay")
 	nextFixture := asset(next, "fixture.json", "next fixture")

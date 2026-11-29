@@ -53,23 +53,27 @@ def fixed_job(schema, read_exact, source, state=STATE, *, runner, worker=None):
         writable = work / 'results'
         writable.mkdir(mode=0o700)
         os.chown(writable, worker.pw_uid, worker.pw_gid)
-        runner()
-        if set(os.listdir(writable)) != {'output'}:
-            raise ValueError('unexpected guest capture output directory')
-        out_fd = os.open(writable / 'output', os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-        try:
-            if set(os.listdir(out_fd)) != set(OUTPUT_FILES):
-                raise ValueError('unexpected guest capture output')
-            receipt, archive = (read_output(out_fd, n, max_bytes, worker.pw_uid) for n, max_bytes in
-                                zip(OUTPUT_FILES, (schema.RECEIPT_MAX, schema.ARCHIVE_MAX)))
-            result = schema.REPLY.pack(b'FDR1', len(receipt), len(archive)) + receipt + archive
-        finally:
-            os.close(out_fd)
+        status = runner()
+        result = collect_output(schema, writable, worker.pw_uid) if status == 0 else b''
     finally:
         shutil.rmtree(work)
     if list(state.iterdir()):
         raise ValueError('capture guest cleanup left files')
-    return 0, result
+    return status, result
+
+
+def collect_output(schema, writable, worker_uid):
+    if set(os.listdir(writable)) != {'output'}:
+        raise ValueError('unexpected guest capture output directory')
+    out_fd = os.open(writable / 'output', os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        if set(os.listdir(out_fd)) != set(OUTPUT_FILES):
+            raise ValueError('unexpected guest capture output')
+        receipt, archive = (read_output(out_fd, n, max_bytes, worker_uid) for n, max_bytes in
+                            zip(OUTPUT_FILES, (schema.RECEIPT_MAX, schema.ARCHIVE_MAX)))
+        return schema.REPLY.pack(b'FDR1', len(receipt), len(archive)) + receipt + archive
+    finally:
+        os.close(out_fd)
 
 
 def read_output(directory, name, maximum, worker_uid):
