@@ -369,26 +369,79 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		}
 		reportOriginReady()
 	})
-	first, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
-	if err != nil || len(first) != 1 || first[0].Script == nil {
-		t.Fatalf("fixed host poll: %v %v", len(first), err)
+	// Add an extension at each open level of the stored script command.
+	sql(`UPDATE command SET payload = payload || '{"testEnvelopeExtension":{"value":"envelope"}}'::jsonb
+		|| jsonb_build_object('payload', (payload->'payload') || '{"testPayloadExtension":{"value":"payload"}}'::jsonb)
+		WHERE id=$1`, start.JobId)
+	stored := func() string {
+		t.Helper()
+		var raw string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT payload::text FROM command WHERE id=$1", start.JobId).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(raw, `"designCapturePermit"`) {
+			t.Fatal("permit was persisted in the command row")
+		}
+		return raw
 	}
-	second, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
-	if err != nil || len(second) != 1 || string(jsonBytes(second[0])) != string(jsonBytes(first[0])) {
-		t.Fatalf("poll replay changed command: %v", err)
+	original := stored()
+	poll := func() contract.Command {
+		t.Helper()
+		code, body := e.post(t, contract.RoutePoll.Path, jsonBytes(contract.PollRequest{
+			HostId: contract.DesignCaptureHost, Platform: contract.PlatformLinux, Version: ptr("signed-test"), Capabilities: caps,
+		}), map[string]string{"Authorization": "Bearer " + rendererSecret, "Content-Type": "application/json"})
+		var reply contract.PollReply
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &reply) != nil || len(reply.Commands) != 1 ||
+			reply.Commands[0].Script == nil || reply.Commands[0].Script.Payload == nil {
+			t.Fatalf("invalid fixed host HTTP poll reply: HTTP %d, %d commands", code, len(reply.Commands))
+		}
+		return reply.Commands[0]
 	}
+	first := poll()
 	var p contract.DesignCaptureCommand
 	var permit contract.DesignCapturePermit
-	raw := first[0].Script.Payload.Rest
-	if json.Unmarshal(raw["designCapture"], &p) != nil || json.Unmarshal(raw["designCapturePermit"], &permit) != nil {
-		t.Fatal("missing typed dispatch")
+	raw := first.Script.Payload.Rest
+	if json.Unmarshal(raw["designCapture"], &p) != nil {
+		t.Fatal("missing job in HTTP poll reply")
+	}
+	if json.Unmarshal(raw["designCapturePermit"], &permit) != nil {
+		t.Fatal("missing or malformed signed permit in HTTP poll reply")
 	}
 	signature, _ := hex.DecodeString(permit.Signature)
-	if !ed25519.Verify(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), p.Request.PermitMessage(permit.ExpiresAt, p.InstallationDigest()), signature) {
+	if permit.ExpiresAt <= time.Now().Unix() || permit.InstallationSHA256 != p.InstallationDigest() ||
+		!ed25519.Verify(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), p.Request.PermitMessage(permit.ExpiresAt, p.InstallationDigest()), signature) {
 		t.Fatal("invalid per-job permit")
 	}
-	if p.OriginHost != designerHost || deref(first[0].Script.HostId) != contract.DesignCaptureHost || p.Request.Execution != eid || p.Request.Job != start.JobId || p.Request.BaseSHA256 != sha256hex([]byte("invented bundle")) {
+	if p.OriginHost != designerHost || deref(first.Script.HostId) != contract.DesignCaptureHost || p.Request.Execution != eid || p.Request.Job != start.JobId || p.Request.BaseSHA256 != sha256hex([]byte("invented bundle")) {
 		t.Fatalf("invalid job identity: %+v", p.Request)
+	}
+	cached := func() contract.Command {
+		t.Helper()
+		pollPrepared.mu.Lock()
+		entry := pollPrepared.m[contract.DesignCaptureHost].entries[start.JobId]
+		pollPrepared.mu.Unlock()
+		cmd := entry.cmd
+		if len(cmd.Raw) == 0 || strings.Contains(string(cmd.Raw), `"designCapturePermit"`) || cmd.Script == nil ||
+			cmd.Script.Payload == nil || cmd.Script.Payload.Rest["designCapturePermit"] != nil {
+			t.Fatal("prepared cache did not retain the original permit-free command")
+		}
+		return cmd
+	}
+	cacheOriginal := cached()
+	var wire, cache doc
+	if json.Unmarshal(first.Raw, &wire) != nil || json.Unmarshal(cacheOriginal.Raw, &cache) != nil {
+		t.Fatal("could not decode wire and cached command envelopes")
+	}
+	delete(mapOf(wire["payload"]), "designCapturePermit")
+	if string(jsonBytes(wire)) != string(jsonBytes(cache)) || first.Script.Rest["testEnvelopeExtension"] == nil ||
+		first.Script.Payload.Rest["testPayloadExtension"] == nil {
+		t.Fatal("HTTP poll changed command fields beyond adding the permit")
+	}
+	if second := poll(); string(second.Raw) != string(first.Raw) {
+		t.Fatal("HTTP poll replay changed the signed command")
+	}
+	if string(cached().Raw) != string(cacheOriginal.Raw) || stored() != original {
+		t.Fatal("HTTP poll replay changed the cached or persisted original")
 	}
 
 	receipt := func(status contract.ReceiptStatus, artifacts []string) error {

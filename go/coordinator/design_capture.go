@@ -398,8 +398,8 @@ func stopDesignerCapture(q *Request, execution, reason string) error {
 
 func init() { op("design_capture", designCapture) }
 
-// The permit exists only in the host poll reply and its private command journal.
-// The persisted command and every designer-facing reply omit it.
+// Only the host poll delivers the permit to the executor for broker admission.
+// The stored command, executor journal and designer-facing replies omit it.
 func capturePermit(job contract.DesignCaptureCommand, expires int64) (contract.DesignCapturePermit, error) {
 	var empty contract.DesignCapturePermit
 	path := os.Getenv("FLEET_DESIGN_CAPTURE_SIGNING_KEY_FILE")
@@ -433,5 +433,6 @@ func withCapturePermit(cmd *contract.Command, permit contract.DesignCapturePermi
 	}
 	payload.Rest["designCapturePermit"] = jsonBytes(permit)
 	script.Payload, out.Script = &payload, &script
+	out.Raw = nil // Serialize the updated script instead of the cached original JSON.
 	return &out
 }
