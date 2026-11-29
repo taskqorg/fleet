@@ -218,19 +218,25 @@ class TransportTests(unittest.TestCase):
                 return getattr(self.connection, name)
 
         launch, body = b'i' * 32, struct.pack('>IIB', 990, 990, 31)
-        for uid, approved_broker, approved_launch in (
-            (99, broker.BROKER_SHA, launch),
-            (0, b'b' * 32, launch),
-            (0, broker.BROKER_SHA, b'x' * 32),
-            (0, broker.BROKER_SHA, launch),
+        for uid, approved_broker, approved_launch, variant in (
+            (99, broker.BROKER_SHA, launch, 'non_root'),
+            (0, b'b' * 32, launch, 'wrong_broker'),
+            (0, broker.BROKER_SHA, b'x' * 32, 'wrong_launch'),
+            (0, broker.BROKER_SHA, launch, 'wrong_golden'),
+            (0, broker.BROKER_SHA, launch, 'legacy_request'),
+            (0, broker.BROKER_SHA, launch, 'no_start'),
+            (0, broker.BROKER_SHA, launch, 'wrong_start'),
+            (0, broker.BROKER_SHA, launch, 'valid'),
         ):
-            with self.subTest(uid=uid, broker=approved_broker == broker.BROKER_SHA, launch=approved_launch == launch):
+            with self.subTest(variant=variant):
                 client, server = socket.socketpair()
                 ran, errors = [], []
 
                 def manifest(_, *, expected_identity):
                     if expected_identity != launch:
                         raise ValueError('launch differs')
+                    if variant == 'wrong_golden':
+                        raise ValueError('golden digest mismatch')
                     return launch, os.open('/dev/null', os.O_RDONLY), os.open('/dev/null', os.O_RDONLY)
 
                 def run(_, op, nonce, digest, payload, fd, bios, root):
@@ -242,15 +248,26 @@ class TransportTests(unittest.TestCase):
                     with server:
                         try:
                             broker.serve(Peer(server, uid), manifest, run, tempfile.gettempdir())
-                        except ValueError as error:
+                        except (ValueError, EOFError) as error:
                             errors.append(error)
 
                 with client:
                     thread = threading.Thread(target=work)
                     thread.start()
                     challenge = broker.recv_exact(client, 40, time.monotonic() + 3)
-                    client.sendall(self.request(6, challenge[8:], approved_launch + approved_broker))
-                    if uid == 0 and approved_broker == broker.BROKER_SHA and approved_launch == launch:
+                    request = self.request(6, challenge[8:], approved_launch + approved_broker)
+                    client.sendall(request if variant == 'legacy_request' else b'FVQP' + request[4:])
+                    if variant in ('valid', 'no_start', 'wrong_start'):
+                        ready = broker.recv_exact(client, 104, time.monotonic() + 3)
+                        self.assertEqual(ready, b'FVQA\x01\0\0\0' + challenge[8:] + launch + broker.BROKER_SHA)
+                        self.assertEqual(ran, [])
+                        if variant == 'no_start':
+                            client.shutdown(socket.SHUT_WR)
+                        elif variant == 'wrong_start':
+                            client.sendall(b'FVQG\x01\0\0\0' + bytes(32))
+                        else:
+                            client.sendall(b'FVQG\x01\0\0\0' + challenge[8:])
+                    if variant == 'valid':
                         response = broker.RESPONSE.unpack(broker.recv_exact(client, 144, time.monotonic() + 3))
                         self.assertEqual((response[2], response[3], response[7], response[8]), (6, 0, launch, 9))
                         self.assertEqual(broker.recv_exact(client, 9, time.monotonic() + 3), body)

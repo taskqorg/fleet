@@ -231,7 +231,8 @@ def recv_exact(sock, length, deadline):
 
 def read_request(client, nonce, root, deadline):
     magic, version, op, reserved, got_nonce, size, expected = REQUEST.unpack(recv_exact(client, REQUEST.size, deadline))
-    if magic != b'FVMQ' or version != 1 or op not in LIMITS or reserved != b'\0\0' or got_nonce != nonce or size > LIMITS[op][0]:
+    expected_magic = b'FVQP' if op == QUALIFY else b'FVMQ'
+    if magic != expected_magic or version != 1 or op not in LIMITS or reserved != b'\0\0' or got_nonce != nonce or size > LIMITS[op][0]:
         raise ValueError('invalid request')
     if op == QUALIFY:
         _, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -569,6 +570,13 @@ def serve(client, manifest_loader=load_manifest, runner=run_vm, root=STATE):
         else:
             identity, launch_fd, bios_fd = manifest_loader(client)
         handles.extend((launch_fd, bios_fd))
+        if op == QUALIFY:
+            if identity != launch:
+                raise ValueError('qualification launch identity differs')
+            deadline = time.monotonic() + 10
+            send_all(client, b'FVQA\x01\0\0\0' + nonce + identity + BROKER_SHA, deadline)
+            if recv_exact(client, 40, deadline) != b'FVQG\x01\0\0\0' + nonce:
+                raise ValueError('qualification start is missing or has the wrong nonce')
         client_alive(client)
         status, result = runner(client, op, nonce, request_hash, payload, launch_fd, bios_fd, root)
         if status not in (0, 1, 2) or status == 1 and op != 2 or status != 0 and result or len(result) > LIMITS[op][1]:

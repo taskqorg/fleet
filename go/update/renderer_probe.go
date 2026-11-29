@@ -19,7 +19,7 @@ const rendererProbeOp = 6
 
 var errRendererProbeNotAdmitted = errors.New("protected renderer did not admit the probe")
 
-func probeRendererWorker(a rendererApproval, brokerSHA [32]byte) (*contract.RendererWorkerChecks, error) {
+func probeRendererWorker(a rendererApproval, brokerSHA [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
 	const socket = "/run/fleet-design-vm/broker.sock"
 	dir, err := os.Lstat(filepath.Dir(socket))
 	if err != nil || !dir.IsDir() || !rootOwned(dir) {
@@ -38,7 +38,7 @@ func probeRendererWorker(a rendererApproval, brokerSHA [32]byte) (*contract.Rend
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	return rendererExchange(conn, a.LaunchSHA, brokerSHA)
+	return rendererExchange(conn, a.LaunchSHA, brokerSHA, claim)
 }
 
 // The protected socket has group write permission for the existing verifier.
@@ -47,27 +47,18 @@ func rootOwnedSocket(info os.FileInfo) bool {
 	return fileUID(info) == 0 && info.Mode().Perm() == 0o660
 }
 
-func rendererExchange(conn io.ReadWriter, launchSHA string, brokerSHA [32]byte) (*contract.RendererWorkerChecks, error) {
+func rendererExchange(conn io.ReadWriter, launchSHA string, brokerSHA [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
 	const bad = "protected renderer probe could not confirm identity, result and teardown"
 	launch, err := hex.DecodeString(launchSHA)
 	if err != nil || len(launch) != 32 {
 		return nil, errors.New(bad)
 	}
 	var challenge [40]byte
-	if _, err := io.ReadFull(conn, challenge[:]); err != nil {
-		return nil, errors.New(bad)
-	}
-	if string(challenge[:5]) == "FVBU\x01" && bytes.Equal(challenge[5:], make([]byte, 35)) {
-		if _, err := io.ReadFull(conn, challenge[:1]); err == io.EOF {
-			return nil, errRendererProbeNotAdmitted
-		}
-		return nil, errors.New(bad)
-	}
-	if string(challenge[:8]) != "FVMB\x01\x00\x00\x00" {
-		return nil, errors.New(bad)
+	if _, err := io.ReadFull(conn, challenge[:]); err != nil || string(challenge[:8]) != "FVMB\x01\x00\x00\x00" {
+		return nil, errRendererProbeNotAdmitted
 	}
 	var request [144]byte
-	copy(request[:8], "FVMQ\x01\x06\x00\x00")
+	copy(request[:8], "FVQP\x01\x06\x00\x00")
 	copy(request[8:40], challenge[8:])
 	binary.BigEndian.PutUint64(request[40:48], 64)
 	copy(request[80:112], launch)
@@ -75,6 +66,23 @@ func rendererExchange(conn io.ReadWriter, launchSHA string, brokerSHA [32]byte) 
 	requestSHA := sha256.Sum256(request[80:])
 	copy(request[48:80], requestSHA[:])
 	if n, err := conn.Write(request[:]); err != nil || n != len(request) {
+		return nil, errRendererProbeNotAdmitted
+	}
+	// The current broker has verified and pinned the approved golden and
+	// firmware. The generic challenge alone does not authorize a claim.
+	var ready [104]byte
+	if _, err := io.ReadFull(conn, ready[:]); err != nil ||
+		string(ready[:8]) != "FVQA\x01\x00\x00\x00" || !bytes.Equal(ready[8:40], challenge[8:]) ||
+		!bytes.Equal(ready[40:72], launch) || !bytes.Equal(ready[72:], brokerSHA[:]) {
+		return nil, errRendererProbeNotAdmitted
+	}
+	if err := claim(); err != nil {
+		return nil, err
+	}
+	var start [40]byte
+	copy(start[:8], "FVQG\x01\x00\x00\x00")
+	copy(start[8:], challenge[8:])
+	if n, err := conn.Write(start[:]); err != nil || n != len(start) {
 		return nil, errors.New(bad)
 	}
 	var response [144]byte

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,7 +129,7 @@ func TestRendererIdentitiesAndSignatureGate(t *testing.T) {
 			a, launch := f.rendererRelease("1.261129.1")
 			tc.breakInput(f, &a, &launch)
 			out, _ := f.u.qualifyRenderer(f.root, a, func() ([]byte, error) { return launch, nil },
-				func(rendererApproval, [32]byte) (*contract.RendererWorkerChecks, error) {
+				func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error) {
 					t.Fatal("unapproved identity started a guest")
 					return nil, nil
 				})
@@ -145,14 +146,17 @@ func TestRendererSameRequestDoesNotRepeatOrReplacePriorSignedStage(t *testing.T)
 	a, launch := f.rendererRelease("1.261129.1")
 	manifest := func() ([]byte, error) { return launch, nil }
 	calls := 0
-	probe := func(_ rendererApproval, digest [32]byte) (*contract.RendererWorkerChecks, error) {
+	probe := func(_ rendererApproval, digest [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
+		if err := claim(); err != nil {
+			return nil, err
+		}
 		calls++
 		if digest != sha256.Sum256([]byte("invented fixture vm-broker.py")) {
 			t.Fatal("wrong staged broker identity")
 		}
 		return &contract.RendererWorkerChecks{WorkerUid: 990, WorkerGid: 990, Cleanup: true}, nil
 	}
-	staged, err := f.u.qualifyRenderer(f.root, a, manifest, func(rendererApproval, [32]byte) (*contract.RendererWorkerChecks, error) {
+	staged, err := f.u.qualifyRenderer(f.root, a, manifest, func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error) {
 		return nil, errRendererProbeNotAdmitted
 	})
 	if err != nil || staged.State != "staged" || str(staged.Reason) != "broker_not_admitted" {
@@ -174,7 +178,10 @@ func TestRendererSameRequestDoesNotRepeatOrReplacePriorSignedStage(t *testing.T)
 	}
 	second.RequestID = "second-qualified-test"
 	manifest = func() ([]byte, error) { return secondLaunch, nil }
-	unconfirmed := func(rendererApproval, [32]byte) (*contract.RendererWorkerChecks, error) {
+	unconfirmed := func(_ rendererApproval, _ [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
+		if err := claim(); err != nil {
+			return nil, err
+		}
 		calls++
 		return nil, errors.New("invented lost response")
 	}
@@ -190,7 +197,7 @@ func TestRendererSameRequestDoesNotRepeatOrReplacePriorSignedStage(t *testing.T)
 }
 
 func TestRendererProbeRequiresExactIdentityAndCleanEOF(t *testing.T) {
-	for _, scenario := range []string{"valid", "scratch_unavailable", "wrong_launch", "trailing", "wrong_uid", "worker_error", "busy"} {
+	for _, scenario := range []string{"valid", "scratch_unavailable", "wrong_launch", "trailing", "wrong_uid", "worker_error", "busy", "legacy", "wrong_ready_launch", "wrong_ready_broker", "wrong_ready_nonce", "claim_sync_error"} {
 		t.Run(scenario, func(t *testing.T) {
 			client, server := net.Pipe()
 			defer client.Close()
@@ -202,7 +209,15 @@ func TestRendererProbeRequiresExactIdentityAndCleanEOF(t *testing.T) {
 				defer server.Close()
 				result <- serveRendererProbeFixture(server, scenario, launch, broker)
 			}()
-			checks, err := rendererExchange(client, hex.EncodeToString(launch[:]), broker)
+			claims := 0
+			syncErr := errors.New("invented claim fsync failure")
+			checks, err := rendererExchange(client, hex.EncodeToString(launch[:]), broker, func() error {
+				claims++
+				if scenario == "claim_sync_error" {
+					return syncErr
+				}
+				return nil
+			})
 			client.Close()
 			if serverErr := <-result; serverErr != nil && !errors.Is(serverErr, io.ErrClosedPipe) {
 				t.Fatal(serverErr)
@@ -211,8 +226,12 @@ func TestRendererProbeRequiresExactIdentityAndCleanEOF(t *testing.T) {
 			if valid != (err == nil) || valid && (checks == nil || !checks.Cleanup) {
 				t.Fatalf("qualification %+v %v", checks, err)
 			}
-			if (scenario == "busy") != errors.Is(err, errRendererProbeNotAdmitted) {
-				t.Fatalf("unexpected retry classification: %v", err)
+			retry := scenario == "busy" || scenario == "legacy" || strings.HasPrefix(scenario, "wrong_ready_")
+			if retry != errors.Is(err, errRendererProbeNotAdmitted) || retry != (claims == 0) {
+				t.Fatalf("unexpected admission or claim: claims=%d, error=%v", claims, err)
+			}
+			if scenario == "claim_sync_error" && !errors.Is(err, syncErr) {
+				t.Fatalf("did not preserve fsync error: %v", err)
 			}
 			if scenario == "scratch_unavailable" && (checks.Git != nil || checks.Tar != nil) {
 				t.Fatal("unrun checks reported as observed")
@@ -236,8 +255,40 @@ func serveRendererProbeFixture(server net.Conn, scenario string, launch, broker 
 	if _, err := io.ReadFull(server, request[:]); err != nil {
 		return err
 	}
-	if !bytes.Equal(request[80:112], launch[:]) || !bytes.Equal(request[112:], broker[:]) || request[5] != 6 {
+	if !bytes.Equal(request[80:112], launch[:]) || !bytes.Equal(request[112:], broker[:]) || string(request[:6]) != "FVQP\x01\x06" {
 		return errors.New("probe did not bind the exact signed broker and launch")
+	}
+	if scenario == "legacy" {
+		return nil // A legacy broker advertised only the generic challenge and rejected prepare.
+	}
+	var ready [104]byte
+	copy(ready[:8], "FVQA\x01\x00\x00\x00")
+	copy(ready[8:40], challenge[8:])
+	copy(ready[40:72], launch[:])
+	copy(ready[72:], broker[:])
+	switch scenario {
+	case "wrong_ready_launch":
+		ready[40] ^= 1
+	case "wrong_ready_broker":
+		ready[72] ^= 1
+	case "wrong_ready_nonce":
+		ready[8] ^= 1
+	}
+	if _, err := server.Write(ready[:]); err != nil {
+		return err
+	}
+	var start [40]byte
+	if _, err := io.ReadFull(server, start[:]); err != nil {
+		if scenario == "claim_sync_error" || strings.HasPrefix(scenario, "wrong_ready_") {
+			return nil
+		}
+		return err
+	}
+	if scenario == "claim_sync_error" || strings.HasPrefix(scenario, "wrong_ready_") {
+		return errors.New("invalid admission or unsynced claim sent a start")
+	}
+	if string(start[:8]) != "FVQG\x01\x00\x00\x00" || !bytes.Equal(start[8:], challenge[8:]) {
+		return errors.New("missing nonce-bound qualification start")
 	}
 	if scenario == "wrong_launch" {
 		launch[0] ^= 1
@@ -267,4 +318,138 @@ func serveRendererProbeFixture(server net.Conn, scenario string, launch, broker 
 	}
 	_, err := server.Write(append(response[:], body...))
 	return err
+}
+
+func TestRendererApprovalRejectsCaseVariantsAndDuplicateKeys(t *testing.T) {
+	f := newFixture(t)
+	a, _ := f.rendererRelease("1.261129.1")
+	raw, _ := json.Marshal(a)
+	for _, name := range []string{"project", "host", "requestId", "releaseVersion", "releaseCommit", "releaseSha256", "launchSha256"} {
+		key := "\"" + name + "\""
+		for _, invalid := range []string{
+			strings.Replace(string(raw), key, "\""+strings.ToUpper(name)+"\"", 1),
+			"{" + key + ":\"invalid-first-value\"," + string(raw[1:]),
+			string(raw[:len(raw)-1]) + "," + key + ":null}",
+		} {
+			if _, ok := decodeRendererApproval([]byte(invalid), a.Host, "linux-amd64"); ok {
+				t.Fatalf("ambiguous %s approval accepted", name)
+			}
+		}
+	}
+	escaped := strings.Replace(string(raw), `"project"`, `"\u0070roject"`, 1)
+	if _, ok := decodeRendererApproval([]byte(escaped), a.Host, "linux-amd64"); ok {
+		t.Fatal("escaped field spelling accepted")
+	}
+}
+
+func TestRendererRetainedStageRequiresAllSignedFiles(t *testing.T) {
+	for _, name := range []string{"missing", "tampered", "extra", "signature", "archive", "symlink"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			a, _ := f.rendererRelease("1.261129.1")
+			want, err := f.u.stageRenderer(f.root, a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.u.stageRenderer(f.root, a); err != nil || got != want {
+				t.Fatalf("intact signed stage could not be reused: %v", err)
+			}
+			dir := filepath.Join(f.root, a.ReleaseSHA)
+			file := filepath.Join(dir, "vm-guest-worker.py")
+			switch name {
+			case "missing":
+				err = os.Remove(file)
+			case "extra":
+				err = os.WriteFile(filepath.Join(dir, "surprise"), []byte("fixture"), 0o400)
+			case "symlink":
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				err = os.Symlink("vm-broker.py", file)
+			default:
+				if name == "signature" {
+					file = filepath.Join(dir, "SHA256SUMS.sig")
+				}
+				if name == "archive" {
+					file = filepath.Join(dir, a.archiveName())
+				}
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				err = os.WriteFile(file, []byte("tampered fixture"), 0o400)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.u.stageRenderer(f.root, a); err == nil {
+				t.Fatal("corrupt cached stage accepted")
+			}
+		})
+	}
+}
+
+func TestRendererStageSyncFailureAndOwnedCleanup(t *testing.T) {
+	for _, phase := range []string{"before_rename", "after_rename"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newFixture(t)
+			a, _ := f.rendererRelease("1.261129.1")
+			pending := filepath.Join(f.root, rendererPendingStage)
+			if err := os.Mkdir(pending, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(pending, "partial"), []byte("fixture"), 0o400); err != nil {
+				t.Fatal(err)
+			}
+			failPath := pending
+			if phase == "after_rename" {
+				failPath = f.root
+			}
+			f.u.rendererSyncDir = func(path string) error {
+				if path == failPath {
+					return errors.New("invented stage directory fsync failure")
+				}
+				return syncRendererDir(path)
+			}
+			if _, err := f.u.stageRenderer(f.root, a); err == nil || exists(pending) {
+				t.Fatalf("stage barrier failed open or left owned scratch: %v", err)
+			}
+			f.u.rendererSyncDir = syncRendererDir
+			if _, err := f.u.stageRenderer(f.root, a); err != nil || exists(pending) {
+				t.Fatalf("safe stage retry failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestRendererDoesNotStartWithUnsyncedClaim(t *testing.T) {
+	f := newFixture(t)
+	a, launch := f.rendererRelease("1.261129.1")
+	manifest := func() ([]byte, error) { return launch, nil }
+	record := filepath.Join(f.root, "request-"+a.RequestID+".json")
+	syncErr := errors.New("invented claim directory fsync failure")
+	f.u.rendererSyncDir = func(path string) error {
+		var current contract.RendererQualification
+		if readJSON(record, &current) && current.State == "unconfirmed" {
+			return syncErr
+		}
+		return syncRendererDir(path)
+	}
+	probes := 0
+	probe := func(_ rendererApproval, _ [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
+		probes++
+		if err := claim(); err != nil {
+			return nil, err
+		}
+		t.Fatal("could start the guest after a claim fsync error")
+		return nil, nil
+	}
+	out, err := f.u.qualifyRenderer(f.root, a, manifest, probe)
+	if out.State != "unconfirmed" || !errors.Is(err, syncErr) {
+		t.Fatalf("unexpected claim result: %+v %v", out, err)
+	}
+	f.u.rendererSyncDir = syncRendererDir
+	out, err = f.u.qualifyRenderer(f.root, a, manifest, probe)
+	if out.State != "unconfirmed" || err != nil || probes != 1 {
+		t.Fatalf("uncertain claim was replayed: %+v %v", out, err)
+	}
 }

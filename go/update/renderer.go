@@ -91,9 +91,29 @@ func fileUID(info os.FileInfo) uint32 {
 
 func decodeRendererApproval(raw []byte, host, target string) (rendererApproval, bool) {
 	var a rendererApproval
+	fields := map[string]*string{
+		"project": &a.Project, "host": &a.Host, "requestId": &a.RequestID,
+		"releaseVersion": &a.ReleaseVersion, "releaseCommit": &a.ReleaseCommit,
+		"releaseSha256": &a.ReleaseSHA, "launchSha256": &a.LaunchSHA,
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&a); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return a, false
+	}
+	for dec.More() {
+		start := dec.InputOffset()
+		token, err := dec.Token()
+		name, _ := token.(string)
+		target := fields[name]
+		key := bytes.TrimSpace(raw[start:dec.InputOffset()])
+		key = bytes.TrimSpace(bytes.TrimPrefix(key, []byte{','}))
+		if err != nil || target == nil || string(key) != "\""+name+"\"" || dec.Decode(target) != nil {
+			return a, false
+		}
+		delete(fields, name)
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') ||
+		len(fields) != 0 || dec.Decode(new(json.RawMessage)) != io.EOF {
 		return a, false
 	}
 	return a, a.Project == "fleet" && a.Host == contract.DesignCaptureHost && a.Host == host &&
@@ -120,78 +140,10 @@ func (a rendererApproval) matchesLaunch(raw []byte) bool {
 		manifest.ReleaseCommit == a.ReleaseCommit && manifest.ReleaseSha256 == a.ReleaseSHA
 }
 
-// Install into the updater's protected, versioned staging area. The existing
-// renderer rotation owns the active broker and golden. The allowlisted files
-// from each signed release are kept by digest, independently of native pruning.
-func (u *updater) stageRenderer(root string, a rendererApproval) (brokerSHA [32]byte, err error) {
-	dir := filepath.Join(root, a.ReleaseSHA)
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		if err := u.installRendererStage(root, dir, a); err != nil {
-			return brokerSHA, err
-		}
-	}
-	var release rendererRelease
-	if !readJSON(filepath.Join(dir, "release.json"), &release) ||
-		release != (rendererRelease{Version: a.ReleaseVersion, Commit: a.ReleaseCommit, Target: "linux-amd64"}) {
-		return brokerSHA, errors.New("staged renderer release differs")
-	}
-	broker, err := os.ReadFile(filepath.Join(dir, "vm-broker.py"))
-	return sha256.Sum256(broker), err
-}
-
-func (u *updater) installRendererStage(root, dir string, a rendererApproval) error {
-	file := "fleet-" + a.ReleaseVersion + "-linux-amd64.tgz"
-	at := u.base + "/download/v" + a.ReleaseVersion + "/"
-	want, err := u.signedArchiveDigest(at, file)
-	if err != nil {
-		return err
-	}
-	if want != a.ReleaseSHA {
-		return errors.New("signed renderer archive differs from approval")
-	}
-	stage, err := os.MkdirTemp(root, ".renderer-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	archive := filepath.Join(stage, file)
-	got, err := u.download(at+file, archive)
-	if err != nil {
-		return err
-	}
-	if want != got {
-		return errors.New("downloaded renderer archive differs from signed digest")
-	}
-	tree := filepath.Join(stage, "unpacked")
-	if err := unpack(archive, tree); err != nil {
-		return err
-	}
-	var release rendererRelease
-	if !readJSON(filepath.Join(tree, "release.json"), &release) ||
-		release != (rendererRelease{Version: a.ReleaseVersion, Commit: a.ReleaseCommit, Target: "linux-amd64"}) {
-		return errors.New("renderer release metadata differs from approval")
-	}
-	for _, name := range rendererComponents {
-		if err := copyFile(filepath.Join(tree, "deploy/design-verifier", name), filepath.Join(stage, name), 0o400); err != nil {
-			return err
-		}
-	}
-	if err := copyFile(filepath.Join(tree, "release.json"), filepath.Join(stage, "release.json"), 0o400); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(tree); err != nil {
-		return err
-	}
-	if err := os.Remove(archive); err != nil {
-		return err
-	}
-	return os.Rename(stage, dir)
-}
-
 // This runs under the PDS18 updater lock. A durable claim fences a request
 // before dispatch: even a crash between dispatch and receipt cannot repeat it.
 func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func() ([]byte, error),
-	probe func(rendererApproval, [32]byte) (*contract.RendererWorkerChecks, error),
+	probe func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error),
 ) (contract.RendererQualification, error) {
 	record := filepath.Join(root, "request-"+a.RequestID+".json")
 	var previous contract.RendererQualification
@@ -216,7 +168,7 @@ func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func
 	}
 	staged := a.result(contract.RendererQualificationStateStaged, "approved_launch_not_observed")
 	if previous.State == "" {
-		if err := writeJSON(record, staged, 0o600); err != nil {
+		if err := u.writeRendererRecord(record, staged); err != nil {
 			return staged, err
 		}
 	}
@@ -228,30 +180,30 @@ func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func
 		return staged, nil
 	}
 	result := a.result(contract.RendererQualificationStateUnconfirmed, "probe_outcome_unconfirmed")
-	result.At = new(u.now().UnixMilli())
-	if err := writeJSON(record, result, 0o600); err != nil {
-		return result, err
-	}
-	checks, err := probe(a, brokerSHA)
-	if errors.Is(err, errRendererProbeNotAdmitted) {
-		// No request reached the guest. A later tick can retry admission.
-		if err := writeJSON(record, staged, 0o600); err != nil {
-			return result, err
+	claimed := false
+	checks, err := probe(a, brokerSHA, func() error {
+		result.At = new(u.now().UnixMilli())
+		if err := u.writeRendererRecord(record, result); err != nil {
+			return err
 		}
+		claimed = true
+		return nil
+	})
+	if !claimed && errors.Is(err, errRendererProbeNotAdmitted) {
 		staged.Reason = new("broker_not_admitted")
 		return staged, nil
 	}
 	if err != nil {
 		return result, err
 	}
-	if checks == nil || !checks.Cleanup {
+	if !claimed || checks == nil || !checks.Cleanup {
 		return result, errors.New("renderer probe lacks confirmed teardown")
 	}
 	result.State = contract.RendererQualificationStateChecked
 	result.Reason = nil
 	result.Checks = checks
 	result.At = new(u.now().UnixMilli())
-	if err := writeJSON(record, result, 0o600); err != nil {
+	if err := u.writeRendererRecord(record, result); err != nil {
 		return a.result(contract.RendererQualificationStateUnconfirmed, "probe_receipt_unavailable"), err
 	}
 	return result, nil
@@ -279,6 +231,9 @@ func (u *updater) rendererPass(stateDir, host, approvalFile string) error {
 		info, statErr := os.Lstat(root)
 		if statErr != nil || !info.IsDir() || !rootOwned(info) || info.Mode().Perm() != 0o700 {
 			return errors.New("untrusted renderer stage directory")
+		}
+		if err := u.rendererSyncDir(stateDir); err != nil {
+			return err
 		}
 		result, err = u.qualifyRenderer(root, a, func() ([]byte, error) {
 			current, err := readRendererOperatorFile(approvalFile)

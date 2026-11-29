@@ -107,25 +107,26 @@ type part struct {
 }
 
 type updater struct {
-	base         string // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
-	repoURL      string // git smart HTTP URL of the repository, for latestUI
-	key          ed25519.PublicKey
-	target       string // <os>-<arch>
-	client       *http.Client
-	now          func() time.Time
-	window, tick time.Duration
-	coordURL     string // coordinator health on PDS18
-	gatewayURL   string
-	guardURL     string // Access origin guard /verify on PDS18; "" skips the smoke
-	dumpCmd      func(ver, file string) error
-	migrates     func(staged string) (bool, error) // whether the staged coordinator carries a migration the database lacks
-	cacheDir     string                            // conditional GET cache (ETag and body per URL); "" caches nothing
-	bugsinkDir   string                            // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
-	published    map[string]time.Time              // release version -> publish time, when a fetch learned it cheaply (lazily made)
+	rendererSyncDir func(string) error // durable renderer stage and claim publication
+	base            string             // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
+	repoURL         string             // git smart HTTP URL of the repository, for latestUI
+	key             ed25519.PublicKey
+	target          string // <os>-<arch>
+	client          *http.Client
+	now             func() time.Time
+	window, tick    time.Duration
+	coordURL        string // coordinator health on PDS18
+	gatewayURL      string
+	guardURL        string // Access origin guard /verify on PDS18; "" skips the smoke
+	dumpCmd         func(ver, file string) error
+	migrates        func(staged string) (bool, error) // whether the staged coordinator carries a migration the database lacks
+	cacheDir        string                            // conditional GET cache (ETag and body per URL); "" caches nothing
+	bugsinkDir      string                            // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
+	published       map[string]time.Time              // release version -> publish time, when a fetch learned it cheaply (lazily made)
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
-	return &updater{base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
+	return &updater{rendererSyncDir: syncRendererDir, base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
 		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink",
@@ -290,15 +291,22 @@ func (u *updater) fetch(p *part, ver string) (string, error) {
 }
 
 func (u *updater) signedArchiveDigest(at, file string) (string, error) {
-	sums, err := u.get(at + "SHA256SUMS")
+	sums, sig, err := u.releaseSignature(at)
 	if err != nil {
 		return "", err
 	}
-	sig, err := u.get(at + "SHA256SUMS.sig")
-	if err != nil {
-		return "", err
+	return verifySignedArchiveDigest(u.key, sums, sig, file)
+}
+
+func (u *updater) releaseSignature(at string) (sums, sig []byte, err error) {
+	if sums, err = u.get(at + "SHA256SUMS"); err == nil {
+		sig, err = u.get(at + "SHA256SUMS.sig")
 	}
-	if !ed25519.Verify(u.key, sums, sig) {
+	return sums, sig, err
+}
+
+func verifySignedArchiveDigest(key ed25519.PublicKey, sums, sig []byte, file string) (string, error) {
+	if !ed25519.Verify(key, sums, sig) {
 		return "", fmt.Errorf("%w: SHA256SUMS signature does not verify", refusal("provenance"))
 	}
 	want := ""
