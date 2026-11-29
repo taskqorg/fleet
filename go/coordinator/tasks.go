@@ -656,6 +656,16 @@ func idleExecutionNeedsDecision(latest db.TaskAcceptanceExecutionRow) bool {
 // settleIdleTask reconciles offers and generated decisions against the task's current evidence.
 // Only eligible results and observed failures that need an operator can create an inbox item.
 func settleIdleTask(q *Request, id string) (bool, error) {
+	task, err := taskLoad(q, id)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
+		return false, err
+	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil {
 		return false, err
@@ -678,7 +688,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 				return false, err
 			}
 		}
-		selected, err := eligibleTaskResult(q, id, data.EarlierResult, pending, deref(question.AskedBy) == "fleet", data.Delivery)
+		selected, err := eligibleOfferedTaskResult(q, id, data, pending, deref(question.AskedBy))
 		var conflict *HTTPError
 		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
 			return false, err
@@ -719,7 +729,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if errors.As(err, &ineligible) && ineligible.Code == 409 {
 			return false, nil
 		}
-		return err == nil, err
+		if err != nil {
+			return false, err
+		}
+		return true, problemsClose(q, []string{taskRecoveryCause(id, "result"), taskRecoveryCause(id, recoveryContinuationBlocked)})
 	}
 	if latest.AutomaticStop == "deadline" {
 		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)
@@ -732,7 +745,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		}
 	}
 	options := []string{idleFail}
-	if _, err := acceptanceResult(q, id, true, false, true); err == nil {
+	if _, err := eligibleTaskResult(q, id, true, false, true, nil); err == nil {
 		options = append(options, idleAccept)
 	} else {
 		var conflict *HTTPError
@@ -749,6 +762,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	case latest.Outcome == "failed":
 		what = "The worker reported that the task is incomplete"
 	}
+	if deref(latest.Problem) == "unknown:abandoned" && len(options) == 1 {
+		return false, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), what, "abandoned")
+	}
 	next := ". Choose “fail task” to close the task without a result"
 	if t.LatestSession != nil {
 		next += ", or retry with a new message in its conversation"
@@ -763,29 +779,31 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 }
 
 func init() {
-	// At start: every idle task, one transaction each, so one bad task neither rolls back nor blocks the others.
-	onStart(func(ctx context.Context, a *App) {
-		var ids []string
-		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-			ids, err = q.db().TaskOpenIDs(q.ctx())
-			return
-		}); err != nil {
-			log.Printf("settle idle tasks: %v", err)
-			return
+	onStart(settleStartupTasks)
+}
+
+// Each idle task gets its own transaction so a failure cannot roll back other settlements.
+func settleStartupTasks(ctx context.Context, a *App) {
+	var ids []string
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		ids, err = q.db().TaskOpenIDs(q.ctx())
+		return
+	}); err != nil {
+		log.Printf("settle idle tasks: %v", err)
+		return
+	}
+	n := 0
+	for _, id := range ids {
+		asked := false
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) (err error) { asked, err = settleIdleTask(q, id); return }); err != nil {
+			log.Printf("settle idle task %s: %v", id, err)
+		} else if asked {
+			n++
 		}
-		n := 0
-		for _, id := range ids {
-			asked := false
-			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) (err error) { asked, err = settleIdleTask(q, id); return }); err != nil {
-				log.Printf("settle idle task %s: %v", id, err)
-			} else if asked {
-				n++
-			}
-		}
-		if n > 0 {
-			log.Printf("settle idle tasks: %d tasks settled", n)
-		}
-	})
+	}
+	if n > 0 {
+		log.Printf("settle idle tasks: %d tasks settled", n)
+	}
 }
 
 const idleFail, idleAccept, idleRetryResult = "fail task", "accept earlier result", "retry result"
@@ -1086,7 +1104,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err != nil {
 			return nil, err
 		}
-		selected, err := eligibleTaskResult(q, deref(cur.TaskID), data.EarlierResult, pending, deref(cur.AskedBy) == "fleet", data.Delivery)
+		selected, err := eligibleOfferedTaskResult(q, deref(cur.TaskID), data, pending, deref(cur.AskedBy))
 		if err != nil {
 			return nil, err
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,8 +36,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 
 	landedAt := time.Now().UTC().Truncate(time.Second)
 	for i, tc := range []struct {
-		name, requirements                                                               string
-		projectManual, liveCheck, rejected, missingReport, existingOffer, queuedRecovery bool
+		name, requirements                                                                              string
+		projectManual, liveCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 	}{
 		{name: "worker report", requirements: "{}"},
 		{name: "post-delivery verification", requirements: "{}", liveCheck: true},
@@ -50,6 +51,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "existing offer without work report", requirements: "{}", missingReport: true, existingOffer: true},
 		{name: "manual delivery without work report", requirements: `{"autoAccept":false}`, missingReport: true},
 		{name: "task requires live check before manual offer", requirements: `{"autoAccept":false}`, missingReport: true, liveCheck: true},
+		{name: "reportless wrapper cannot supersede verified earlier report", requirements: `{"visualImpact":"nonvisual"}`, liveCheck: true, earlierReport: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := "delivery-auto"
@@ -175,6 +177,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			unknown := pr
 			unknown.Delivered, unknown.ReleaseCovered, unknown.InstalledOn = false, false, nil
 			retain(unknown) // An observer gap cannot revoke the prior exact installation.
+			var earlierArtifact, legacyDecision string
 			if tc.liveCheck {
 				var proof db.TaskDeliveryResult
 				if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
@@ -185,9 +188,57 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 				// Use the exact retained target. A later watch turn may end without a report.
 				report("verified-"+id, landedAt.Add(2*time.Second), "succeeded", proof.VerificationKey)
+				if tc.earlierReport {
+					earlierArtifact = newID()
+					exec(t, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state)
+						VALUES($1,'prod',$2,5,'text/plain','verification.txt',$3,$4,$5,'stored')`,
+						earlierArtifact, sha256hex([]byte("proof")), "verified-"+id, id, project)
+				}
 				report("watch-"+id, landedAt.Add(3*time.Second), "", "")
 			}
+			if tc.earlierReport {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					task, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					legacyDecision, err = askQuestionAs(q, legacyDeliveryQuestion(task, "The agent process finished without a successful work report"))
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			if tc.earlierReport {
+				first := open()
+				if deref(first.ExecutionId) != "verified-"+id || !slices.Equal(jsonStrings(first.ArtifactIds), []string{earlierArtifact}) {
+					t.Fatalf("offer did not select the verification run and its artifact: %+v", first)
+				}
+				for range 2 {
+					settleStartupTasks(e.ctx, e.app)
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+						t.Fatal(err)
+					}
+					runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+					if got := open(); got.Id != first.Id || deref(got.ExecutionId) != "verified-"+id {
+						t.Fatalf("startup or replay changed the verified offer: %+v", got)
+					}
+				}
+				var withdrawn string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", legacyDecision).Scan(&withdrawn); err != nil || withdrawn != "withdrawn" {
+					t.Fatalf("legacy question state = %q, err = %v", withdrawn, err)
+				}
+				exec(t, `UPDATE execution SET data=data||'{"report":{"outcome":"failed"}}' WHERE id=$1`, "watch-"+id)
+				if status, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": first.Id, "answer": "accepted"}, headers); status != 409 {
+					t.Fatalf("contradictory report should fence acceptance: %d %s", status, body)
+				}
+				exec(t, "UPDATE execution SET data=data-'report' WHERE id=$1", "watch-"+id)
+				e.opInto(t, "question_answer", doc{"questionId": first.Id, "answer": "accepted"}, headers, &contract.QuestionRow{})
+				if got := get(); got.State != "completed" || deref(got.AcceptedBy) != testOwnerEmail {
+					t.Fatalf("earlier result was not settled through acceptance: %+v", got.NextAction)
+				}
+				return
+			}
 			if automaticExecution != "" {
 				var state, reason string
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state,data->>'automaticStop' FROM execution WHERE id=$1", automaticExecution).Scan(&state, &reason); err != nil {
@@ -199,9 +250,10 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			retain(pr) // Identical provider evidence is idempotent.
 			if tc.rejected {
-				if task := get(); task.State != "waiting" || deref(task.WaitReason) != "question" || questionCount() != 0 {
-					t.Fatalf("rejected result was reoffered or lost its recovery decision: %+v", task)
+				if task := get(); task.State == "completed" || questionCount() != 0 {
+					t.Fatalf("rejected result was reoffered or accepted: %+v", task)
 				}
+				assertTaskRecoveryProblem(t, e, id, "delivery", "previously rejected")
 				return
 			}
 			if tc.projectManual || tc.requirements != "{}" {
@@ -304,7 +356,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 							if err != nil {
 								return err
 							}
-							return deliveredTaskDecision(q, task, nil, "Latest work has no confirmed successful result")
+							_, err = askQuestionAs(q, legacyDeliveryQuestion(task, "Latest work has no confirmed successful result"))
+							return err
 						})
 						write(func(q *Request) error { _, err := settleIdleTask(q, id); return err })
 					}
@@ -312,20 +365,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
 					task := get()
 					if tc.wantRecovery != "" {
-						if task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindQuestion {
-							t.Fatalf("expected a recovery decision, got %+v", task.NextAction)
-						}
-						var decision contract.QuestionRow
-						for _, question := range task.Questions {
-							if question.Id == task.NextAction.Reference {
-								decision = question
-								break
-							}
-						}
-						if decision.State != "open" || !strings.Contains(decision.Text, tc.wantRecovery) ||
-							string(decision.Options) != `["fail task"]` {
-							t.Fatalf("wrong recovery decision: %s (%s)", decision.Text, decision.Options)
-						}
+						assertTaskRecoveryProblem(t, e, id, "delivery", tc.wantRecovery)
 					} else if task.AcceptedAt != nil || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance ||
 						task.NextAction.Reference != offer {
 						t.Fatalf("original offer must stay actionable for an explicit answer: %+v", task.NextAction)
@@ -392,6 +432,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 		}
 		// Reproduce the already-retained ambiguity and fail-only decision on an older coordinator.
+		var decision string
 		write(func(q *Request) error {
 			task, err := taskLoad(q, id)
 			if err != nil {
@@ -399,14 +440,12 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			old := deliveries[0]
 			old.Stage, old.Delivered = "ambiguous", false
-			return retainTaskDelivery(q, task, old)
+			if err := retainTaskDelivery(q, task, old); err != nil {
+				return err
+			}
+			decision, err = askQuestionAs(q, legacyDeliveryQuestion(task, "The task has an ambiguous delivery."))
+			return err
 		})
-		runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
-		task = get()
-		if task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindQuestion {
-			t.Fatalf("expected old delivery decision, got %+v", task.NextAction)
-		}
-		decision := task.NextAction.Reference
 		accept := doc{"questionId": offer, "answer": "accepted"}
 		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", accept, headers); code != 409 {
 			t.Fatalf("acceptance with old decision: %d %s", code, body)
@@ -438,6 +477,12 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			t.Fatalf("expected explicit acceptance with stored verification, got state=%s artifacts=%v", task.State, task.AcceptedArtifactIds)
 		}
 	})
+}
+
+func legacyDeliveryQuestion(task db.Task, reason string) questionAsk {
+	return questionAsk{Kind: "operator_decision", TaskID: task.ID, ProjectID: deref(task.ProjectID),
+		AskedBy: ptr("fleet"), DirectToOwner: true, Text: reason + " Review retained work before resuming in the task conversation, or choose “fail task”.",
+		Options: jsonBytes([]string{idleFail}), Data: jsonBytes(questionData{Idle: true, TaskRecovery: "delivery"})}
 }
 
 func TestSequentialGitLabDeliveryKeepsCompetingMatchesAmbiguous(t *testing.T) {

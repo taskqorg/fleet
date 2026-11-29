@@ -233,6 +233,9 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		if err != nil {
 			return taskAcceptanceResult{}, err
 		}
+		if deref(proof.ProjectID) != deref(t.ProjectID) {
+			return taskAcceptanceResult{}, fail(409, "The delivery evidence belongs to a different project")
+		}
 		pr, err := retainedDelivery(proof)
 		if err != nil {
 			return taskAcceptanceResult{}, err
@@ -280,7 +283,25 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	})
 }
 
+func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
+	if data.EarlierResult && data.Delivery != nil && askedBy == deliveryActor {
+		t, err := taskLoad(q, taskID)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		selected, earlier, err := selectDeliveredResult(q, t, *data.Delivery, pending)
+		if err == nil && !earlier {
+			err = fail(409, "The offer no longer matches the eligible result")
+		}
+		return selected, err
+	}
+	return eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
+}
+
 func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult) (string, time.Time, error) {
+	if deref(proof.ProjectID) != deref(t.ProjectID) {
+		return "delivery project mismatch", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery evidence belongs to a different project.")
+	}
 	pr, err := retainedDelivery(proof)
 	if err != nil {
 		return "", time.Time{}, err
@@ -290,6 +311,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		case "ambiguous", "closed", string(contract.DeliveryStagePrFailed), string(contract.DeliveryStageMqFailed):
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
 				"The task has an ambiguous or blocked delivery. Inspect the linked changes before continuing.")
+		}
+		if err := problemClose(q, taskRecoveryCause(t.ID, "delivery")); err != nil {
+			return "", time.Time{}, err
 		}
 		return "", now.Add(time.Minute), nil
 	}
@@ -311,6 +335,13 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 				"The delivery verification turn ended without an affirmative live check for the delivered target.")
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return "", time.Time{}, err
+		}
+		var sessionID *string
+		if e != nil {
+			sessionID = strPtr(e.SessionID)
+		}
+		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
+			return "technical recovery blocked", time.Time{}, err
 		}
 		input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Record an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. Report failure if the check fails.",
 			firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
@@ -339,7 +370,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if accepted {
-		return "delivered result settled", time.Time{}, nil
+		return "delivered result settled", time.Time{}, problemsClose(q, []string{
+			taskRecoveryCause(t.ID, "delivery"), taskRecoveryCause(t.ID, recoveryContinuationBlocked), taskRecoveryCause(t.ID, "result"),
+		})
 	}
 	return "delivery rejected", time.Time{}, deliveredTaskDecision(q, t, e, "The delivered result was previously rejected.")
 }
@@ -421,7 +454,12 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		if err != nil {
 			return false, err
 		}
-		selected, err := acceptanceResult(q, t.ID, true, pending, false)
+		var selected taskAcceptanceResult
+		if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
+			selected, err = eligibleOfferedTaskResult(q, t.ID, data, pending, deliveryActor)
+		} else {
+			selected, err = acceptanceResult(q, t.ID, true, pending, false)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -455,7 +493,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if err != nil {
 		return false, err
 	}
-	selected, err := eligibleTaskResult(q, taskID, false, pending, false, &pr)
+	selected, earlier, err := selectDeliveredResult(q, t, pr, pending)
 	if err != nil {
 		if offerErr != nil && errors.As(err, &conflict) && conflict.Code == 409 {
 			return false, offerErr
@@ -473,12 +511,12 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if pr.Release != "" {
 		offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s", pr.Number, pr.Repo, pr.Release, t.Title)
 	}
-	qid, err := requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID}, nil, &offerText, deliveryActor, &pr)
+	qid, err := requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier}, nil, &offerText, deliveryActor, &pr)
 	if err != nil {
 		return false, err
 	}
 	req, policyErr := taskAcceptancePolicy(t)
-	autoAccept := policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
+	autoAccept := !earlier && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
 		(req.AutoAccept == nil || *req.AutoAccept)
 	if !autoAccept {
 		if t.State == db.TaskStateQueued {
@@ -497,4 +535,39 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		return false, err
 	}
 	return true, audit(q, taskID, "delivery_reconciled", nil, pr, auditExtra{ProjectID: t.ProjectID, Reason: "auto_accepted"})
+}
+
+// A reportless successful tail turn cannot replace an earlier eligible work
+// report for a verified delivery. Keep the earlier result tied to its execution.
+func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending bool) (taskAcceptanceResult, bool, error) {
+	result, resultErr := eligibleTaskResult(q, t.ID, false, pending, false, &pr)
+	var conflict *HTTPError
+	if !errors.As(resultErr, &conflict) || conflict.Code != 409 {
+		return result, false, resultErr
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return taskAcceptanceResult{}, false, err
+	}
+	if latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" {
+		return result, false, resultErr
+	}
+	earlier, err := eligibleTaskResult(q, t.ID, true, pending, true, &pr)
+	if err != nil {
+		if errors.As(err, &conflict) && conflict.Code == 409 {
+			return result, false, resultErr
+		}
+		return taskAcceptanceResult{}, false, err
+	}
+	run, err := q.db().ExecutionByID(q.ctx(), earlier.id)
+	if err != nil {
+		return taskAcceptanceResult{}, false, err
+	}
+	mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
+	if err != nil || run.EndedAt == nil || run.EndedAt.Before(mergedAt) || run.TombstonedAt != nil ||
+		run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != deref(t.ProjectID) || deref(run.TaskID) != t.ID {
+		return result, false, resultErr
+	}
+	return earlier, true, nil
 }

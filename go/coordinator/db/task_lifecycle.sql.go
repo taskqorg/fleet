@@ -233,7 +233,9 @@ func (q *Queries) TaskDeliveryVerificationGet(ctx context.Context, verificationK
 
 const taskDeliveryVerified = `-- name: TaskDeliveryVerified :one
 SELECT EXISTS (
- SELECT 1 FROM execution e WHERE e.task_id=$1 AND e.kind='agent_run'
+ SELECT 1 FROM execution e JOIN task t ON t.id=e.task_id
+ WHERE e.task_id=$1 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
  AND e.data->'report'->>'outcome'='succeeded'
  AND e.data->'report'->>'liveCheck'=$2::text
@@ -420,6 +422,24 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 	return i, err
 }
 
+const taskRecoveryProblemFind = `-- name: TaskRecoveryProblemFind :one
+SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
+ AND data->>'taskId'=$1::text ORDER BY seq DESC LIMIT 1
+`
+
+type TaskRecoveryProblemFindRow struct {
+	Seq        int64
+	OwnerBotID *string
+	Text       string
+}
+
+func (q *Queries) TaskRecoveryProblemFind(ctx context.Context, taskID string) (TaskRecoveryProblemFindRow, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryProblemFind, taskID)
+	var i TaskRecoveryProblemFindRow
+	err := row.Scan(&i.Seq, &i.OwnerBotID, &i.Text)
+	return i, err
+}
+
 const taskRecoveryProgress = `-- name: TaskRecoveryProgress :many
 SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a LEFT JOIN execution e ON e.id=a.execution_id
 WHERE coalesce(a.task_id,e.task_id)=$1 AND a.state='stored' AND a.role='original'
@@ -484,6 +504,78 @@ type TaskRecoveryStartParams struct {
 func (q *Queries) TaskRecoveryStart(ctx context.Context, arg TaskRecoveryStartParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryStart, arg.TaskID, arg.ProjectID, arg.Deadline)
 	return err
+}
+
+const taskReplyRecoveryBlocked = `-- name: TaskReplyRecoveryBlocked :one
+SELECT EXISTS (
+ SELECT 1 FROM task_wake w JOIN question qq ON qq.id=w.source_id
+ WHERE w.kind='reply' AND (w.task_id=$1::text OR qq.session_id=$2::text)
+ AND w.disposition IN ('reply receipt needs recovery','asking session requires recovery','asking execution unavailable',
+   'asking turn ownership requires recovery','reply requires recovery','reconciliation exhausted')
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=$1::text AND e.kind='agent_run'
+   AND e.started_at>qq.answered_at AND e.tombstoned_at IS NULL
+   AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%')
+)::boolean
+`
+
+type TaskReplyRecoveryBlockedParams struct {
+	TaskID    string
+	SessionID *string
+}
+
+// A Problem can be closed as a duplicate while its reply receipt still needs reconciliation.
+func (q *Queries) TaskReplyRecoveryBlocked(ctx context.Context, arg TaskReplyRecoveryBlockedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskReplyRecoveryBlocked, arg.TaskID, arg.SessionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskTechnicalRecoveryQuestions = `-- name: TaskTechnicalRecoveryQuestions :many
+SELECT q.id,q.text,q.execution_id,q.session_id,coalesce(q.data->>'taskRecovery','abandoned')::text AS cause
+FROM question q
+WHERE q.task_id=$1 AND q.state='open' AND q.kind='operator_decision' AND q.asked_by='fleet'
+ AND q.data->>'idle'='true' AND q.options='["fail task"]'::jsonb
+ AND (q.data->>'taskRecovery' IN ('continuation_blocked','delivery','reply','result','wake_failed')
+  OR (NOT (q.data ? 'taskRecovery') AND EXISTS (
+   SELECT 1 FROM execution e WHERE e.id=q.execution_id AND e.task_id=q.task_id AND e.problem='unknown:abandoned'
+  )))
+ORDER BY q.seq
+`
+
+type TaskTechnicalRecoveryQuestionsRow struct {
+	ID          string
+	Text        string
+	ExecutionID *string
+	SessionID   *string
+	Cause       string
+}
+
+// Only Fleet's generated fail-only technical cards are eligible for rerouting.
+func (q *Queries) TaskTechnicalRecoveryQuestions(ctx context.Context, taskID *string) ([]TaskTechnicalRecoveryQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, taskTechnicalRecoveryQuestions, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskTechnicalRecoveryQuestionsRow
+	for rows.Next() {
+		var i TaskTechnicalRecoveryQuestionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Text,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Cause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskUnresolvableDependency = `-- name: TaskUnresolvableDependency :one
@@ -574,6 +666,9 @@ WHERE t.state IN ('waiting','in_progress')
   ))
   OR (
    NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+   AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
+    ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
+    WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
    ) OR (SELECT e.state='succeeded' AND e.kind='agent_run' AND e.observation='confirmed'
