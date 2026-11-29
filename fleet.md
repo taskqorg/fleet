@@ -251,11 +251,15 @@ After a native protocol turn ends, the executor drains its output and closes its
 
 Conversation status is the state of its latest visible agent run by execution sequence. A conversation with no visible agent run is idle. Detail, list rows, membership, status filters, group and navigation counts, entity cards and search use this rule under their existing visibility scope. Tool calls remain in conversation history and resource accounting and do not determine conversation status.
 
+Host-agent reads of queued messages and context handoffs default to the calling session. An explicit target must be that session or one it created. A bot may also target its own bot sessions and sessions attached to tasks it created or manages. A visible session outside that scope returns `403 Session belongs to another agent`. A missing or hidden target returns `404`.
+
 **Universal Code Mode** ([design](docs/designs/fleet-code-mode.md)): every supported harness (`codex`, `claude`, `antigravity`, `acp`) runs JavaScript tool orchestration through one `code`/`poll` MCP runtime over granted Fleet tools, connections and host functions within execution authority, keeping intermediate results out of model context.
 
 #### Persistent bots
 
 A bot is a saved operator with a director, allowed projects, a Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Bot settings and memory grant no new authority. Use the profile and current project grants for placement, runtime, native tools and Code Mode. Pin the settings revision, memory revision and execution project for each turn.
+
+Save bot memory with `baseRevision` set to the `bot.memoryRevision` read with the memory being edited. An identical save at the current or immediately preceding revision returns the current memory. Otherwise a stale base or an intervening save returns `409 Bot memory changed. Reload before saving`. On conflict, call `bot_get` again, reconcile the intended edits with the latest `bot.memory`, and save the reconciled text using the latest `bot.memoryRevision`.
 
 A bot's work is its conversations, one per subject (a task, question, pull request, host or trigger). Each uses the standard input queue, sender provenance, transcript, questions and execution links. Keep managed tasks in Fleet with their own histories.
 
@@ -463,6 +467,8 @@ Pull requests reach `main` only through the GitHub merge queue. A worker runs `/
 Fleet tasks declare visual impact at intake as `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). An existing task can declare or promote visual impact through `task_update.visualImpact` before its first production writer. Declared visual and unknown tasks require a sealed owner selection before a production writer can start.
 
 The Fleet designer uses an isolated preview worktree with no delivery branch or forge grant. The protected verifier classifies the actual PR and merge-group changes independently of the task declaration.
+
+The Fleet designer's session tool grant excludes queue and handoff reads. Discovery omits both, and a call through the host agent endpoint returns `403 Operation is outside the Fleet designer grant` before session binding.
 
 Every change passes `scripts/check.sh` (`pnpm run check`), the same in CI and locally ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 

@@ -16,11 +16,11 @@ import (
 )
 
 const designRework = "Request changes"
-const designProfileID = "codex-designer"
+const designProfileID = contract.FleetDesignerProfileID
 const fleetDesignRepository = "github.com/taskqorg/fleet"
 
 func fleetDesigner(project, profile string) bool {
-	return project == "fleet" && profile == designProfileID
+	return contract.IsFleetDesigner(project, profile)
 }
 
 type designSeal struct {

@@ -14,6 +14,21 @@ import (
 // ExecutorMCPServers are the MCP server names the executor gives a launch itself; a granted connection may not take one.
 var ExecutorMCPServers = []string{"fleet", "code", "design-rules", "project-browser", "project-env", "project-forge", "project-publishing"}
 
+const FleetDesignerProfileID = "codex-designer"
+
+func IsFleetDesigner(project, profile string) bool {
+	return project == "fleet" && profile == FleetDesignerProfileID
+}
+
+// FleetDesignerAgentTool reports whether the Fleet preview grant allows a call through the host agent-tools route.
+func FleetDesignerAgentTool(name string) bool {
+	switch name {
+	case "design_capture", "design_offer", "design_review_get", "execution_status", "project_context", "worker_done":
+		return true
+	}
+	return false
+}
+
 // ParseProfile decodes an agent profile (contracts/profile.schema.json) and checks the rules the schema subset cannot
 // say. It is the one validator: the coordinator runs it on config/agents/*.json, the executor before any spawn, so a
 // profile the coordinator dispatches is never refused on the host.

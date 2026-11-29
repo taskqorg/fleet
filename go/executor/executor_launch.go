@@ -344,6 +344,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		return fail(1, err.Error())
 	}
 	fleetTools := profile.FleetTools == nil || *profile.FleetTools
+	fleetDesigner := contract.IsFleetDesigner(str0(sp.ProjectId), profile.Id)
 	collaboration := profile.CollaborationTools == nil || *profile.CollaborationTools
 	if name == "codex" && !collaboration {
 		cmd.Args = append(cmd.Args, "--disable", "multi_agent", "--disable", "multi_agent_v2")
@@ -446,7 +447,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 		captureDir = dir
 		browserCfg["captureDir"] = captureDir
-		if hasW && str0(sp.ProjectId) == "fleet" && profile.Id == "codex-designer" &&
+		if hasW && fleetDesigner &&
 			sp.Branch != nil && !*sp.Branch && (sp.ReadOnly == nil || !*sp.ReadOnly) {
 			if browserAccess == nil {
 				node, err := managedBrowserRuntime(browserCfg)
@@ -544,6 +545,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			projectID = *sp.ProjectId
 		}
 		context := M{"hostId": e.host, "commandId": cid, "executionId": execution, "profiles": profiles, "projectId": projectID, "workdir": work, "tempDir": runTempDir(e.root, execution), "inputDir": inputDir, "spool": filepath.Join(e.root, "spool"), "operations": p["fleetOperations"]}
+		if fleetDesigner {
+			context["fleetDesigner"] = true
+		}
 		journal := filepath.Join(e.root, "journal.sqlite")
 		if err := os.MkdirAll(filepath.Join(e.root, "runs"), 0o700); err != nil {
 			return err

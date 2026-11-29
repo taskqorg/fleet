@@ -39,16 +39,17 @@ func init() { runMCP = mcpRun }
 
 // delegationContext: the delegation server's context (executor.go writes it at the start of a Fleet tools run).
 type delegationContext struct {
-	HostId      *string          `json:"hostId"`
-	CommandId   *string          `json:"commandId"`
-	ExecutionId jsonValue        `json:"executionId"` // a string names the execution; requests carry the value as written
-	ProjectId   *string          `json:"projectId"`
-	Workdir     *string          `json:"workdir"`
-	TempDir     *string          `json:"tempDir"` // the run's TMPDIR (runTempDir): artifact_save takes files from it too
-	InputDir    jsonValue        `json:"inputDir"`
-	Spool       *string          `json:"spool"`
-	Profiles    jsonValue        `json:"profiles"` // read through profiles()
-	Operations  []fleetOperation `json:"operations"`
+	HostId        *string          `json:"hostId"`
+	CommandId     *string          `json:"commandId"`
+	ExecutionId   jsonValue        `json:"executionId"` // a string names the execution; requests carry the value as written
+	ProjectId     *string          `json:"projectId"`
+	Workdir       *string          `json:"workdir"`
+	TempDir       *string          `json:"tempDir"` // the run's TMPDIR (runTempDir): artifact_save takes files from it too
+	InputDir      jsonValue        `json:"inputDir"`
+	Spool         *string          `json:"spool"`
+	Profiles      jsonValue        `json:"profiles"` // read through profiles()
+	Operations    []fleetOperation `json:"operations"`
+	FleetDesigner bool             `json:"fleetDesigner"`
 }
 
 // execution: the context's execution id, and whether it is a string.
@@ -213,6 +214,9 @@ func mcpTools(ctx any) M {
 	out := []any{}
 	names := []string{}
 	for _, t := range mcpToolEntries {
+		if c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
+			continue
+		}
 		entry := decM(t.raw)
 		if t.Name == "request_child" {
 			if len(c.profiles()) == 0 {
@@ -231,6 +235,9 @@ func mcpTools(ctx any) M {
 		out, names = append(out, entry), append(names, t.Name)
 	}
 	for _, o := range c.Operations { // the director's operations from the start command (profile fleetOperations)
+		if c.FleetDesigner && !contract.FleetDesignerAgentTool(o.Name) {
+			continue
+		}
 		if n := o.Name; !slices.Contains(names, n) {
 			schema := o.InputSchema.V
 			if schema == nil {
