@@ -16,7 +16,7 @@ VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb,
 -- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, data = @data::jsonb,
- owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id))
+ owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)), wake_reason = 'back'
 WHERE id = @id;
 
 -- name: ProblemSeen :exec
@@ -67,12 +67,16 @@ SELECT * FROM problem WHERE seq = $1;
 SELECT * FROM problem WHERE cause = $1 AND state = 'open';
 
 -- name: ProblemUpdate :exec
--- The owner's update: phase, note, work; a phase change resets the quiet wake count.
+-- An update counts as activity. Only changes from outside the owner bot request a wake.
 UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  phase_at = CASE WHEN sqlc.narg(phase)::text IS NOT NULL AND sqlc.narg(phase)::text <> phase THEN now() ELSE phase_at END,
  note = coalesce(sqlc.narg(note)::text, note), work = coalesce(sqlc.narg(work)::text, work),
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
- question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END
+ question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END,
+ wake_reason = CASE WHEN @wake_owner::bool AND
+  (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
+   OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL))
+  THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = @id;
 
 -- name: ProblemsSummary :many
@@ -90,15 +94,15 @@ UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_
   OR project_id = ANY(@projects::text[]));
 
 -- name: ProblemQuietWake :exec
--- The owner ran on these problems without changing them: one more quiet wake; stuck after stuck_wakes.
-UPDATE problem SET quiet_wakes = quiet_wakes + 1,
+-- A delivered batch consumes exactly its locked rows. Turning stuck here is part of that wake.
+UPDATE problem SET woken_at = now(), wake_reason = NULL, quiet_wakes = quiet_wakes + 1,
  phase = CASE WHEN quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
  phase_at = CASE WHEN quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
 WHERE id = ANY(@ids::text[]) AND state = 'open';
 
 -- name: ProblemsStale :exec
 -- Working for longer than stuck_hours: stuck.
-UPDATE problem SET phase = 'stuck', phase_at = now()
+UPDATE problem SET phase = 'stuck', phase_at = now(), wake_reason = coalesce(wake_reason, 'changed')
 WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => @stuck_hours::int);
 
 -- name: ProblemStallExists :one
@@ -128,15 +132,21 @@ UPDATE problem SET count = @count::int, seen_at = @seen_at::timestamptz, misses 
  text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
 WHERE id = @id;
 
--- name: ProblemsUnstarted :many
--- Open problems a bot owns that no wake carried yet (a problem adopted with a duty, or one whose wake was lost).
-SELECT p.id FROM problem p WHERE p.state = 'open' AND p.owner_bot_id = @bot::text AND p.woken_at IS NULL ORDER BY p.seq;
+-- name: ProblemsWakePending :one
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL);
+
+-- name: ProblemsLockWakeBatch :many
+-- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
+SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
+WHERE state = 'open' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+ORDER BY seq FOR UPDATE SKIP LOCKED;
 
 -- name: ProblemQuestionIDs :many
 -- The questions these problems asked (problemsCloseIDs withdraws the open ones).
 SELECT question_id::text FROM problem WHERE id = ANY(@ids::text[]) AND question_id IS NOT NULL;
 
 -- name: ProblemsWoken :exec
+-- A direct delivery escalation response leaves any unrelated pending batch work intact.
 UPDATE problem SET woken_at = now() WHERE id = ANY(@ids::text[]);
 
 -- name: BotRunRates :many
@@ -174,9 +184,6 @@ GROUP BY 1, 2, 3 ORDER BY 1, 3;
 -- name: BotRunsSince :one
 SELECT count(*)::int FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run'
  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > @since::timestamptz;
-
--- name: ProblemsWokenBySeq :exec
-UPDATE problem SET woken_at = now() WHERE seq = ANY(@seqs::bigint[]) AND owner_bot_id = @bot::text;
 
 -- name: OpenDeliveryProblems :many
 -- A provider observation only touches open CI/delivery problems for its bound repository.
