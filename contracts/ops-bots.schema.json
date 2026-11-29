@@ -42,7 +42,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Read the saved settings, scoped memory and runtime status of a bot by id.",
+      "description": "Read saved settings, scoped memory and runtime status by bot id. When editing bot.memory, use bot.memoryRevision as the baseRevision for bot_memory_save.",
       "changes": [
         "bot",
         "execution",
@@ -70,7 +70,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Save a new project-scoped bot memory revision."
+      "description": "Save the full project-scoped bot memory text. Set baseRevision to bot.memoryRevision from the bot_get response whose memory you edited. On 409 Bot memory changed. Reload before saving, call bot_get again, reconcile your edits with the latest bot.memory, then save the reconciled text using the latest bot.memoryRevision."
     },
     "bot_avatar_set": {
       "read": false,

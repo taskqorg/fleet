@@ -639,7 +639,6 @@
   },
   {
     "name": "session_handoffs",
-    "description": "Fleet agent session tool session_handoffs (bound to this session by the host)",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -694,7 +693,6 @@
   },
   {
     "name": "queue_list",
-    "description": "Fleet agent session tool queue_list (bound to this session by the host)",
     "inputSchema": {
       "type": "object",
       "properties": {

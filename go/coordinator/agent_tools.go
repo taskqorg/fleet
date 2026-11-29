@@ -301,6 +301,7 @@ func init() {
 		q.r = q.r.WithContext(context.WithValue(q.ctx(), actorKey{}, q.agent))
 		var focus []string                   // nil: no focus or "*"
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
+		designer := false
 		prove := func() error {
 			var e agentExecution
 			var sessionDirector string
@@ -320,14 +321,11 @@ func init() {
 			if c.ExecutionID != executionID || c.HostID != b.HostId {
 				return fail(403, "Command rejected")
 			}
+			profile, _ := profileOf(e.AgentConfig)
+			designer = fleetDesigner(e.dispatchProject(), profile.ID)
 			if rpc.Method == "tools/call" {
-				profile, _ := profileOf(e.AgentConfig)
-				if fleetDesigner(e.dispatchProject(), profile.ID) {
-					switch rpc.Params.Name {
-					case "design_capture", "design_offer", "design_review_get", "execution_status", "project_context", "worker_done":
-					default:
-						return fail(403, "Operation is outside the Fleet designer grant")
-					}
+				if designer && !contract.FleetDesignerAgentTool(rpc.Params.Name) {
+					return fail(403, "Operation is outside the Fleet designer grant")
 				}
 				bindToolHTTPSpan(q, executionID, e.ProjectID, rpc.Params.Name)
 			}
@@ -561,7 +559,7 @@ func init() {
 					return err
 				}
 				var handleErr error
-				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person), Call: func(name string, raw json.RawMessage) (any, error) {
+				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer), Call: func(name string, raw json.RawMessage) (any, error) {
 					if agentTable(name) {
 						bound, rc, err := prepareTable(q, name, raw)
 						if err != nil {
@@ -777,9 +775,12 @@ func agentMay(p *Person, name string) bool {
 }
 
 // agentTools: the agent table plus every operation the director may call, as published by tools/list.
-func agentTools(p *Person) []string {
+func agentTools(p *Person, designer bool) []string {
 	out := []string{}
 	for n := range operations {
+		if designer && !contract.FleetDesignerAgentTool(n) {
+			continue
+		}
 		if agentTable(n) || agentMay(p, n) {
 			out = append(out, n)
 		}
@@ -1016,7 +1017,7 @@ type agentOperation struct {
 // executor's tool list of a profile with fleetOperations (its MCP server forwards them to /api/hosts/agent-tools).
 func fleetOperations(p *Person) []agentOperation {
 	out := []agentOperation{}
-	for _, t := range mcpserve.List(agentTools(p)) { // the agent table too: the executor's own list predates focus_set and watch_*
+	for _, t := range mcpserve.List(agentTools(p, false)) { // the agent table too: the executor's own list predates focus_set and watch_*
 		out = append(out, agentOperation{Name: t.Name, InputSchema: t.InputSchema, Description: t.Description})
 	}
 	return out
