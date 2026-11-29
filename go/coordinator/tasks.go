@@ -729,7 +729,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if errors.As(err, &ineligible) && ineligible.Code == 409 {
 			return false, nil
 		}
-		return err == nil, err
+		if err != nil {
+			return false, err
+		}
+		return true, problemsClose(q, []string{taskRecoveryCause(id, "result"), taskRecoveryCause(id, recoveryContinuationBlocked)})
 	}
 	if latest.AutomaticStop == "deadline" {
 		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)

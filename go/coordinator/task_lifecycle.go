@@ -411,7 +411,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "result or decision offered", time.Time{}, err
 	}
 	if e != nil && latest.AutomaticStop == "deadline" && deref(recovery.ExecutionID) == latest.ID && idleExecutionNeedsDecision(latest) {
-		if blocked, err := taskRecoveryReplayBlocked(q, t.ID); err != nil || blocked {
+		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
 			return "technical recovery blocked", time.Time{}, err
 		}
 		s, err := taskContinuationSession(q, t, e)
@@ -435,7 +435,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			"The worker completed its report, but Fleet cannot offer the result under the current acceptance policy.", "result")
 	}
 	// An unresolved reply or exhausted reducer may have observed external effects.
-	if blocked, err := taskRecoveryReplayBlocked(q, t.ID); err != nil || blocked {
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
 		return "technical recovery blocked", time.Time{}, err
 	}
 	rejections, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
@@ -665,7 +665,11 @@ func taskRecoveryCause(id, kind string) string {
 	return "problem:task-recovery:" + id + ":" + kind
 }
 
-func taskRecoveryReplayBlocked(q *Request, id string) (bool, error) {
+func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, error) {
+	blocked, err := q.db().TaskReplyRecoveryBlocked(q.ctx(), db.TaskReplyRecoveryBlockedParams{TaskID: id, SessionID: sessionID})
+	if err != nil || blocked {
+		return blocked, err
+	}
 	for _, kind := range []string{"reply", "wake_failed"} {
 		if open, err := q.db().ProblemIsOpen(q.ctx(), taskRecoveryCause(id, kind)); err != nil || open {
 			return open, err

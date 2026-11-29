@@ -336,7 +336,11 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return "", time.Time{}, err
 		}
-		if blocked, err := taskRecoveryReplayBlocked(q, t.ID); err != nil || blocked {
+		var sessionID *string
+		if e != nil {
+			sessionID = strPtr(e.SessionID)
+		}
+		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
 			return "technical recovery blocked", time.Time{}, err
 		}
 		input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Record an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. Report failure if the check fails.",

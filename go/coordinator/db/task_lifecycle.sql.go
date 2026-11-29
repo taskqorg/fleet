@@ -506,6 +506,31 @@ func (q *Queries) TaskRecoveryStart(ctx context.Context, arg TaskRecoveryStartPa
 	return err
 }
 
+const taskReplyRecoveryBlocked = `-- name: TaskReplyRecoveryBlocked :one
+SELECT EXISTS (
+ SELECT 1 FROM task_wake w JOIN question qq ON qq.id=w.source_id
+ WHERE w.kind='reply' AND (w.task_id=$1::text OR qq.session_id=$2::text)
+ AND w.disposition IN ('reply receipt needs recovery','asking session requires recovery','asking execution unavailable',
+   'asking turn ownership requires recovery','reply requires recovery','reconciliation exhausted')
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=$1::text AND e.kind='agent_run'
+   AND e.started_at>qq.answered_at AND e.tombstoned_at IS NULL
+   AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%')
+)::boolean
+`
+
+type TaskReplyRecoveryBlockedParams struct {
+	TaskID    string
+	SessionID *string
+}
+
+// A Problem can be closed as a duplicate while its reply receipt still needs reconciliation.
+func (q *Queries) TaskReplyRecoveryBlocked(ctx context.Context, arg TaskReplyRecoveryBlockedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskReplyRecoveryBlocked, arg.TaskID, arg.SessionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskTechnicalRecoveryQuestions = `-- name: TaskTechnicalRecoveryQuestions :many
 SELECT q.id,q.text,q.execution_id,q.session_id,coalesce(q.data->>'taskRecovery','abandoned')::text AS cause
 FROM question q

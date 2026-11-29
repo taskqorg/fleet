@@ -456,15 +456,22 @@ func TestTaskReplyWithConflictingReceiptDoesNotReplay(t *testing.T) {
 		VALUES ($1,$2,$3,$4,'an incompatible cancelled receipt','cancelled')`, newID(), sid, taskID, "reply:"+qid)
 	runLifecycleWake(t, e, "reply:"+qid, time.Now().Add(time.Second))
 	first := assertTaskRecoveryProblem(t, e, taskID, "reply", "incompatible or cancelled message")
-	for range 2 {
+	for pass := range 2 {
 		answer()
 		settleStartupTasks(e.ctx, e.app)
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
 			t.Fatal(err)
 		}
 		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-		if got := assertTaskRecoveryProblem(t, e, taskID, "reply", "incompatible or cancelled message"); got != first {
-			t.Fatalf("answer replay replaced the Problem: %s -> %s", first, got)
+		if pass == 0 {
+			if got := assertTaskRecoveryProblem(t, e, taskID, "reply", "incompatible or cancelled message"); got != first {
+				t.Fatalf("answer replay replaced the Problem: %s -> %s", first, got)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return problemClose(q, taskRecoveryCause(taskID, "reply"))
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	var executions, sent int

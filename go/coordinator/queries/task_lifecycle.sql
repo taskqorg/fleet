@@ -49,6 +49,18 @@ SELECT EXISTS (
  AND (w.task_id=sqlc.arg(task_id) OR qq.session_id=sqlc.arg(session_id))
 )::boolean;
 
+-- name: TaskReplyRecoveryBlocked :one
+-- A Problem can be closed as a duplicate while its reply receipt still needs reconciliation.
+SELECT EXISTS (
+ SELECT 1 FROM task_wake w JOIN question qq ON qq.id=w.source_id
+ WHERE w.kind='reply' AND (w.task_id=sqlc.arg(task_id)::text OR qq.session_id=sqlc.narg(session_id)::text)
+ AND w.disposition IN ('reply receipt needs recovery','asking session requires recovery','asking execution unavailable',
+   'asking turn ownership requires recovery','reply requires recovery','reconciliation exhausted')
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=sqlc.arg(task_id)::text AND e.kind='agent_run'
+   AND e.started_at>qq.answered_at AND e.tombstoned_at IS NULL
+   AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%')
+)::boolean;
+
 -- name: TaskWakeAuditAnswers :many
 SELECT qq.id FROM question qq JOIN session s ON s.id=qq.session_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
