@@ -92,51 +92,73 @@ The earlier TypeScript/PGlite measurements explained this design choice; they do
 /<view>[/<focus>]?<key>=<value>&...      keys in alphabetical order, defaults omitted
 ```
 
-* **Views:** `tasks`, `conversations`, `hosts`, `overview`, `results`. Tasks, Conversations and Results have codec keys; other built workspace routes are selected by the app registry, not silently added to this codec.
-* **Focus (path segment):** the row shown in the detail pane. A UUID today. A code is passed through unchanged; the D17 slice decides resolution.
+* **Views and structured keys.** The [shared vocabulary](../../contracts/vocabulary.json) defines the selectors, keys, enumerated values and defaults.
+
+  | `view` selector | Optional structured keys |
+  | --- | --- |
+  | `tasks` | `group`, `preset`, `project`, `q`, `sel`, `sort`, `state` |
+  | `conversations` | `archived`, `group`, `origin`, `preset`, `project`, `q`, `sel`, `sort`, `state`, `steps` |
+  | `results` | `project`, `q`, `state` |
+  | `delivery` | `group`, `preset`, `q`, `sel`, `sort`, `state` |
+  | `projects`, `hosts`, `overview` | None |
+
+* **Common fields.** Every selector accepts `focus`, a nonempty string placed in the second path segment, and `extra`, a map of string-valued query parameters. The codec passes a focus ID or code through without resolving the record.
 * **Keys, tasks view:**
 
   | Key | Value | Default (omitted) | `task_page` input |
   | --- | --- | --- | --- |
-  | `group` | `priority`, `state`, `project`, `agent`, `host`, `none` | `priority` | `group` |
+  | `group` | `priority`, `state`, `project`, `agent`, `host`, `none` | `project` | `group` |
   | `preset` | preset name, a label only | none | not sent |
-  | `project` | comma list of project ids; `-` means "no project" | all | `filter.projectId` (array; `-` becomes `null`) |
+  | `project` | array of project IDs or `null` for work outside projects | receiver’s project focus | `filter.projectId` |
   | `q` | search text | empty | `filter.search` |
-  | `sel` | comma list of checked rows | empty | not sent |
-  | `state` | comma list of task states | all | `filter.state` |
+  | `sel` | array of checked row IDs | empty | not sent |
+  | `sort` | `changed`, `created`, or either prefixed with `-` for descending order | `-changed` | `sort` |
+  | `state` | array of task states | all | `filter.state` |
 
-* **Keys, conversations view:** `archived` (`1` or omitted → `filter.archived`), `steps` (`1` or omitted → `filter.listed: false`, the hidden pipeline and Lab steps), `origin` (a comma list of `person`, `trigger`, `task`, `telegram`, `fork`, `pipeline`, `lab`, `bot` → `filter.origin`), `group` (`project`, `state`, `agent`, `none`; default `project`, omitted), `preset`, `project` (as in the tasks view → `filter.projectId`), `q` (→ `filter.search`), `sel`, `sort` (`activity`, `created`, `-` before it descending; default `-activity`, omitted), `state` (→ `filter.state`). `toPageParams` passes group and sort to `sessions_list`.
-* **Keys, results view:** `project`, `q` and artifact `state` (`stored`, `pending`, `failed`, `deleted`). Additional Results filters (`task`, `execution`, `media`, `since`) travel in `extra`, per the [Results contract](fleet-conversations.md). The codec does not grant artifact access.
-* **Lists:** comma-separated. A comma, `%` or `&` inside a value is percent-encoded (`%2C`, `%25`, `%26`). List values are sorted and de-duplicated.
+* **Conversations.** `archived` and `steps` are booleans. The URL writes true as `1` and omits false. `steps: true` sets `filter.listed: false` to show hidden pipeline and Lab steps. `origin` and `state` are arrays of conversation origins and states. The default group is `project` and the default sort is `-activity`. `toPageParams` passes the filter, group and sort to `sessions_list`.
+* **Results.** `state` is an array of artifact states (`stored`, `pending`, `failed`, `deleted`). Additional Results filters (`task`, `execution`, `media`, `since`) and its `group` and `sort` travel in `extra`. See [Results and the artifact viewer](fleet-conversations.md#results-and-the-artifact-viewer).
+* **Delivery.** `q` searches the list and accepts a `project:fleet` search term. `state` is an array of delivery stages. The default group is `stage` and the default sort is `since`. The app also reads `range`, `at` and `release` from `extra` for its pace and release views.
+* **Lists.** JSON inputs use arrays. The URL joins their sorted, de-duplicated values with commas and encodes embedded commas, `%` and `&` as `%2C`, `%25` and `%26`. A `null` project becomes `-` in the URL. A project ID of `"-"` becomes `%2D`.
 * **Canonical form:** keys in alphabetical order, list values sorted, defaults and empty lists omitted, no trailing `?`. Two equal views produce byte-identical URLs.
 * **List key:** the canonical query string without `focus`, `sel` and `preset`, prefixed by the view (`tasks?group=agent&state=failed`). It identifies a list in the store and in IndexedDB. Checking rows, focusing and the preset label never create a new list.
 * **Focus and `sel` are independent.** The focused row need not be in `sel`; focusing does not change `sel`; checking does not change focus.
 * **Presets:** a link carries the preset expanded into explicit keys, plus `preset=<name>` as an inert label. The codec never validates it. The app's preset bar highlights a preset only when the receiver has a preset of that name whose keys equal the URL's keys (the matching that `tasks.tsx` does today); otherwise the label is ignored.
 * **History:** a discrete change (counter, grouping, preset, focus, checking a row) pushes a new entry. Search pushes one entry when the operator starts typing and replaces it while they keep typing, so one Back leaves the search. `app/src/url.ts` implements this history behavior.
-* **Unknown keys** are kept in `extra`, written back in alphabetical order with the known keys, not part of the list key. Truly unknown keys are ignored by views; Results explicitly consumes its `task`, `execution`, `media` and `since` filters from `extra`, even though the codec table does not define them. No version key is added until an incompatible change happens.
+* **Extra URL parameters.** Parsing places query parameters outside the selected view's structured keys in `extra`. Formatting writes those parameters back alongside the structured keys. Each app view decides which extra parameters to use. The codec's list key excludes `extra`. A version key requires an incompatible change to the grammar.
 * **Meaning:** a link is a live query, not a snapshot. Access is the receiver's.
 * **Length:** no fixed limit. If a real limit is hit (chat tools, Cloudflare Access, MCP transport), it is recorded and short links are designed then. URLs are never cut.
 * **Privacy:** URLs carry search text and preset names into chats and logs; the app renders them as text only.
 
-**Codec.** `packages/view-url/view-url.ts`, the import-free browser codec. The coordinator implements the equivalent codec in `go/coordinator/view_link.go`; They are separate implementations kept equal by review, not one runtime module:
+**Codec.** The [browser codec](../../packages/view-url/view-url.ts) and [coordinator codec](../../go/coordinator/view_link.go) share the vocabulary. The browser exports these helpers.
 
 ```ts
-type ViewName = 'tasks' | 'conversations' | 'hosts' | 'overview' | 'results';
-type View = { view: ViewName; focus?: string; group?: string; preset?: string; project?: (string | null)[];
-  q?: string; sel?: string[]; state?: string[]; archived?: boolean; extra?: Record<string, string> };
 parseView(input: string, opts?: { origin?: string | null }): View | null  // a path or full URL; null if not a view or a foreign origin
 viewProblem(v: unknown): string | null     // checks a view from outside (view_link): unknown keys or bad values are errors
 formatView(v: View): string                // canonical path + query, no origin; defaults omitted
 listKey(v: View): string                   // view + canonical query without focus, sel, preset, extra
-toPageParams(v: View): { filter: { state?: string[]; search?: string; projectId?: (string | null)[]; archived?: boolean }; group?: string }
+toPageParams(v: View): PageParams           // filters, grouping and sorting for the list read
 ```
-
-The allowed keys, defaults and values per view are one constant table in the module.
 
 **Agent operation `view_link`.** In the shared operation table and in the agent operation table (`agent.operations`), so it is available on `/api/ops`, `/api/tools` and the agent MCP endpoints. It is a read operation without database access.
 
-* Input `{ view }` → `{ url, path }`. Every field is checked with `viewProblem`; a bad field is a 400, never dropped. `url` uses the configured `browserOrigin`; without one, `url` is `null` and `path` is returned.
-* Input `{ url }` → `{ view }`. A path that is not a view, or a URL on another origin than `browserOrigin`, is rejected with 400 `Not a Fleet view URL` (with no origin configured, any origin is accepted). Both or neither input → 400.
+* Input `{ view }` builds a link from the view state. Unsupported selectors, keys and values in the view object return 400. The reply contains `path` and, when a browser origin is configured, an absolute `url`.
+* Input `{ url }` parses a codec path or absolute URL and returns `{ view }`. Use the path grammar above. The app can open routes and aliases outside that grammar, such as `/home`, which returns 400 `Not a Fleet view URL` here. An absolute URL from another origin returns the same error when a browser origin is configured. Supplying both inputs or neither returns 400.
+* For a specific record, call `entity_card` by code or by `kind` and `id`. Use its `path` with the Fleet origin for the in-app link. Its `url`, when provided, is the external page, such as the pull request on its forge. An execution card can link to its containing conversation or task.
+
+| Accepted `view_link` input | Returned `path` |
+| --- | --- |
+| `{"view":{"view":"delivery"}}` | `/delivery` |
+| `{"view":{"view":"projects"}}` | `/projects` |
+| `{"view":{"view":"tasks","q":"view link","project":["fleet"]}}` | `/tasks?project=fleet&q=view%20link` |
+| `{"view":{"view":"results","q":"review","project":["fleet"]}}` | `/results?project=fleet&q=review` |
+| `{"view":{"view":"conversations","q":"review","project":["fleet"]}}` | `/conversations?project=fleet&q=review` |
+
+| Rejected `view_link` input | HTTP 400 reason |
+| --- | --- |
+| `{"view":{"view":"executions"}}` | Unsupported selector |
+| `{"view":{"view":"projects","project":["fleet"]}}` | `project is not a key of the projects view` |
+| `{"view":{"view":"delivery","project":["fleet"]}}` | `project is not a key of the delivery view` |
+| `{"view":{"view":"tasks","search":"review"}}` | `search is not a key of the tasks view` |
 
 ### 2. List data path (entity store, D4)
 
