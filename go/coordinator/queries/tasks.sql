@@ -105,7 +105,7 @@ SELECT coalesce(array_agg(id),'{}')::text[] FROM question WHERE task_id=$1 AND s
 
 -- name: TaskAcceptanceExecution :one
 -- The task's latest primary run; with earlier, its latest run with a confirmed success.
-SELECT id,kind,state,observation,problem,session_id,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
+SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
  WHERE x.task_id= @task_id AND x.kind NOT IN ('child_agent','tool_run')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'

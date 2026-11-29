@@ -255,6 +255,11 @@ WHERE q.task_id=$1 AND q.state='open' AND q.kind='operator_decision' AND q.asked
   )))
 ORDER BY q.seq;
 
+-- name: TaskBindingFailureQuestions :many
+SELECT id FROM question WHERE task_id=sqlc.arg(task_id) AND execution_id=sqlc.arg(execution_id)
+ AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true'
+ AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb ORDER BY seq;
+
 -- name: TaskRecoveryProblemFind :one
 SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
  AND data->>'taskId'=sqlc.arg(task_id)::text ORDER BY seq DESC LIMIT 1;

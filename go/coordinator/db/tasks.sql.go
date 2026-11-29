@@ -143,7 +143,7 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 }
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
-SELECT id,kind,state,observation,problem,session_id,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
+SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
  WHERE x.task_id= $1 AND x.kind NOT IN ('child_agent','tool_run')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
@@ -168,6 +168,7 @@ type TaskAcceptanceExecutionRow struct {
 	Observation   Observation
 	Problem       *string
 	SessionID     *string
+	StartedAt     *time.Time
 	EndedAt       *time.Time
 	DirectedBy    *string
 	AutomaticStop string
@@ -185,6 +186,7 @@ func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanc
 		&i.Observation,
 		&i.Problem,
 		&i.SessionID,
+		&i.StartedAt,
 		&i.EndedAt,
 		&i.DirectedBy,
 		&i.AutomaticStop,
