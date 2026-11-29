@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -168,13 +170,48 @@ func TestDesignCaptureMediatedDownloadChecksBytesBeforeMaterializing(t *testing.
 }
 
 func TestDesignCapturePermitIsAbsentFromJournal(t *testing.T) {
-	command := M{"kind": "script", "id": "invented", "executionId": "invented", "payload": M{
-		"command": contract.DesignCaptureScript, "designCapturePermit": "invented single-use permit", "designCapture": M{"requestId": "synthetic"},
-	}}
-	recorded := captureJournalBody(command, typedCommand(command))
-	if strings.Contains(recorded, "invented single-use permit") || !strings.Contains(recorded, "synthetic") ||
-		!strings.Contains(enc(command), "invented single-use permit") {
-		t.Fatal("journal did not remove only the transient permit")
+	hash, commit := strings.Repeat("1", 64), strings.Repeat("2", 40)
+	jobID := newID()
+	job := contract.DesignCaptureCommand{
+		RequestID: "synthetic", OriginHost: "synthetic-origin", LaunchSHA256: hash,
+		Request: contract.DesignCaptureJobRequest{
+			DesignCaptureScope: contract.DesignCaptureScope{Project: "fleet", Task: newID(), Session: newID(), Execution: newID()},
+			Version:            1, Job: jobID, Nonce: hash, Base: commit, BaseSHA256: hash, OverlaySHA256: hash, FixtureSHA256: hash,
+		},
+		Producer: contract.DesignCaptureProducer{Commit: commit, Version: "synthetic", Target: "linux-amd64"},
+		Runtime: contract.DesignCaptureRuntime{
+			ImageSHA256: hash, FontSHA256: hash, LockSHA256: hash, Node: "synthetic", Chromium: "synthetic", Playwright: "synthetic",
+		},
+	}
+	permit := contract.DesignCapturePermit{ExpiresAt: time.Now().Add(time.Minute).Unix(), InstallationSHA256: job.InstallationDigest()}
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)) // Invented test key.
+	permit.Signature = hex.EncodeToString(ed25519.Sign(key, job.Request.PermitMessage(permit.ExpiresAt, permit.InstallationSHA256)))
+	payload := M{
+		"command": contract.DesignCaptureScript, "designCapture": job, "timeout_ms": contract.DesignCaptureTimeoutMS,
+		"inputs": []contract.InputArtifact{
+			{ArtifactId: "base", Path: "base.bundle"}, {ArtifactId: "overlay", Path: "overlay.json"}, {ArtifactId: "fixture", Path: "fixture.json"},
+		},
+	}
+	command := M{"kind": "script", "id": jobID, "executionId": jobID, "hostId": contract.DesignCaptureHost, "payload": payload}
+	want := enc(decM(enc(command)))
+	payload["designCapturePermit"] = permit
+	reply, err := decodePoll(json.RawMessage(enc(M{"commands": []M{command}})))
+	if err != nil || len(reply.Commands) != 1 || len(reply.bodies) != 1 {
+		t.Fatal("could not decode fixed capture poll reply")
+	}
+	gotJob, gotPermit, err := fixedCaptureCommand(reply.Commands[0], contract.DesignCaptureHost, jobID)
+	if err != nil || gotJob != job || gotPermit != permit {
+		t.Fatal("wire permit did not reach fixed capture preparation")
+	}
+	// The fixture executor's host deliberately differs from the renderer so no broker is contacted.
+	e, _ := scriptExecutor(t)
+	t.Cleanup(func() { _ = e.db.Close() })
+	if err := e.run(reply.bodies[0]); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, ok := e.commandBody(jobID, false); !ok || recorded != want ||
+		!strings.Contains(enc(reply.bodies[0]), permit.Signature) {
+		t.Fatal("SQLite journal did not retain exactly the permit-free command")
 	}
 }
 
