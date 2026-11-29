@@ -23,6 +23,9 @@ REQUEST = struct.Struct('>4sBB2s32sQ32s')
 RESPONSE = struct.Struct('>4sBBB1s32s32s32sQ32s')
 LIMITS = {1: (0, 1024, 25), 2: (4 + 96 * 1024 + 96 * 1024 * 1024, 24 * 1024 * 1024, 60),
           3: (32 * 1024 * 1024, 32 * 1024 * 1024, 65), 4: (64 * 1024 * 1024 + 2048, 1024, 10)}
+QUALIFY = 6
+LIMITS[QUALIFY] = (64, 9, 25)
+BROKER_SHA = hashlib.sha256(Path(__file__).read_bytes()).digest()
 MANIFEST = '/app/launch.json'
 GOLDEN = '/image/base.qcow2'
 STATE = '/state/work'
@@ -190,8 +193,11 @@ def load_manifest(client=None, *, expected_identity=None, expected_commit=None):
             for key in fields - {'version', 'releaseCommit'}) or not isinstance(obj['releaseCommit'], str) or not re.fullmatch(r'[a-f0-9]{40}', obj['releaseCommit']):
         raise ValueError('invalid launch manifest')
     identity = hashlib.sha256(raw).digest()
-    if expected_identity is not None and (identity != expected_identity or obj['releaseCommit'] != expected_commit):
-        raise ValueError('capture launch manifest or release differs')
+    if ((expected_identity is not None and identity != expected_identity) or
+            (expected_commit is not None and obj['releaseCommit'] != expected_commit)):
+        if expected_commit is not None:
+            raise ValueError('capture launch manifest or release differs')
+        raise ValueError('qualification launch manifest differs')
     image_fd = trusted_file(GOLDEN)
     try:
         if digest_file(image_fd, client) != obj['goldenSha256']:
@@ -227,6 +233,10 @@ def read_request(client, nonce, root, deadline):
     magic, version, op, reserved, got_nonce, size, expected = REQUEST.unpack(recv_exact(client, REQUEST.size, deadline))
     if magic != b'FVMQ' or version != 1 or op not in LIMITS or reserved != b'\0\0' or got_nonce != nonce or size > LIMITS[op][0]:
         raise ValueError('invalid request')
+    if op == QUALIFY:
+        _, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != 0 or size != LIMITS[QUALIFY][0]:
+            raise ValueError('qualification requires the root updater and exact identity')
     payload = tempfile.TemporaryFile(dir=root)
     try:
         h = hashlib.sha256()
@@ -420,12 +430,13 @@ def wait_guest_response(guest, qmp, process, client, op, nonce, request_hash, de
             channel_ready = select.select([guest], [], [], 0)[0]
             if channel_ready and guest.recv(1):
                 raise ValueError('guest sent extra response bytes')
-            if op == capture.OPERATION and not channel_ready:
+            if op in (capture.OPERATION, QUALIFY) and not channel_ready:
                 # Capture requires explicit EOF as well as the QMP event and
                 # process exit. A retained chardev cannot complete the job.
                 remain = deadline - time.monotonic()
                 if remain <= 0:
-                    raise TimeoutError('capture guest channel never closed')
+                    raise TimeoutError('capture guest channel never closed' if op == capture.OPERATION
+                                       else 'qualification guest channel never closed')
                 select.select([guest, client], [], [], min(remain, 0.2))
                 continue
             if process.returncode != 0:
@@ -549,7 +560,14 @@ def serve(client, manifest_loader=load_manifest, runner=run_vm, root=STATE):
         send_all(client, b'FVMB\x01\0\0\0' + nonce, time.monotonic() + 5)
         op, _, request_hash, payload = read_request(client, nonce, root, time.monotonic() + 10)
         handles.append(payload)
-        identity, launch_fd, bios_fd = manifest_loader(client)
+        if op == QUALIFY:
+            launch, broker = payload.read(32), payload.read(32)
+            if broker != BROKER_SHA:
+                raise ValueError('signed broker identity differs')
+            payload.seek(0)
+            identity, launch_fd, bios_fd = manifest_loader(client, expected_identity=launch)
+        else:
+            identity, launch_fd, bios_fd = manifest_loader(client)
         handles.extend((launch_fd, bios_fd))
         client_alive(client)
         status, result = runner(client, op, nonce, request_hash, payload, launch_fd, bios_fd, root)

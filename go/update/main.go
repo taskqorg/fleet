@@ -198,6 +198,11 @@ func (u *updater) runPDS18() error {
 	if readJSON(execSignal, &sig) && sig.HostId != "" && sig.HostId != str(st.HostId) {
 		st.HostId, hostChanged = &sig.HostId, true // the coordinator shows these results on that host's row
 	}
+	defer func() {
+		if err := u.rendererPass(s, sig.HostId, rendererApprovalFile); err != nil {
+			log.Print("renderer qualification: ", err)
+		}
+	}()
 	stage := filepath.Join(s, "stage")
 	if err := os.MkdirAll(stage, 0o700); err != nil {
 		return err

@@ -248,25 +248,9 @@ func (u *updater) fetch(p *part, ver string) (string, error) {
 	if p.uiBackend != "" {
 		at = u.base + "/download/ui-" + p.uiBackend + "-v" + ver + "/"
 	}
-	sums, err := u.get(at + "SHA256SUMS")
+	want, err := u.signedArchiveDigest(at, file)
 	if err != nil {
 		return "", err
-	}
-	sig, err := u.get(at + "SHA256SUMS.sig")
-	if err != nil {
-		return "", err
-	}
-	if !ed25519.Verify(u.key, sums, sig) {
-		return "", fmt.Errorf("%w: SHA256SUMS signature does not verify", refusal("provenance"))
-	}
-	want := ""
-	for _, line := range strings.Split(string(sums), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == file {
-			want = f[0]
-		}
-	}
-	if want == "" {
-		return "", fmt.Errorf("%w: %s not in SHA256SUMS", refusal("checksum"), file)
 	}
 	tgz := partDir + ".tgz"
 	defer os.Remove(tgz)
@@ -303,6 +287,30 @@ func (u *updater) fetch(p *part, ver string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+func (u *updater) signedArchiveDigest(at, file string) (string, error) {
+	sums, err := u.get(at + "SHA256SUMS")
+	if err != nil {
+		return "", err
+	}
+	sig, err := u.get(at + "SHA256SUMS.sig")
+	if err != nil {
+		return "", err
+	}
+	if !ed25519.Verify(u.key, sums, sig) {
+		return "", fmt.Errorf("%w: SHA256SUMS signature does not verify", refusal("provenance"))
+	}
+	want := ""
+	for _, line := range strings.Split(string(sums), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == file {
+			want = f[0]
+		}
+	}
+	if want == "" {
+		return "", fmt.Errorf("%w: %s not in SHA256SUMS", refusal("checksum"), file)
+	}
+	return want, nil
 }
 
 func (u *updater) get(url string) ([]byte, error) {
