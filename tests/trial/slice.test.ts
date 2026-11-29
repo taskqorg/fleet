@@ -186,7 +186,7 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
   assert.ok(command?.payload?.text.includes(messages[1].text), 'the host receives the answer in the continuation input');
 });
 
-nodeTest('a result retry is admitted once under the original session authority or requires a different action', {timeout: 45_000}, async () => {
+nodeTest('a result retry is admitted once under the original session authority or reports a Problem', {timeout: 45_000}, async () => {
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   for (const archiveSession of [true, false]) {
     const {id: taskId} = await op('task_create', {projectId: 'hello-world', title: 'Result retry smoke'});
@@ -201,9 +201,9 @@ nodeTest('a result retry is admitted once under the original session authority o
       platform: 'darwin', capabilities: [], stores: [], problems: [],
     })), (c: any) => c.kind === 'start' && c.sessionId === sessionId && c.executionId !== previous);
     const events = await stream(OWNER);
-    const decision = async (previous?: string) => {
+    const decision = async () => {
       const seen = await events.until(changes => changes.some(({data}) =>
-        data?.kind === 'question' && data.taskId === taskId && data.op === 'I' && data.id !== previous), 8_000);
+        data?.kind === 'question' && data.taskId === taskId && data.op === 'I'), 8_000);
       const detail = await read();
       assert.ok(seen, 'Fleet opens a recovery decision: ' + JSON.stringify({nextAction: detail.nextAction, questions: detail.questions}));
       return detail;
@@ -226,13 +226,15 @@ nodeTest('a result retry is admitted once under the original session authority o
       }
       let resumed: {id: string, executionId: string} | undefined;
       if (archiveSession) {
-        const after = await decision(retry.id);
-        const blocked = after.questions.find((q: any) => q.state === 'open');
-        assert.deepEqual(blocked?.options, ['fail task']);
-        assert.match(blocked.text, /previous task session is missing or archived/);
-        assert.match(blocked.text, /authorized task operator continue in a session linked to this task/);
-        assert.equal(after.nextAction?.reference, blocked.id);
-        assert.equal((await browser('POST', '/api/ops/question_answer', {questionId: blocked.id, answer: 'retry result'})).status, 400);
+        assert.ok(await events.until(changes => changes.some(({data}) => data?.kind === 'problem' && data.op === 'I'), 8_000));
+        const after = await read();
+        assert.equal(after.nextAction?.kind, 'reconcile');
+        assert.match(after.nextAction?.reference, /^P-\d+$/);
+        const {problem} = await op('problem_get', {id: after.nextAction.reference});
+        assert.equal(problem.data.taskId, taskId);
+        assert.equal(problem.count, 1);
+        assert.match(problem.text, /previous task session is missing or archived/);
+        assert.match(problem.text, /authorized operator can open a task-linked conversation/);
       } else {
         resumed = await continuation(first.executionId);
         assert.ok(resumed && resumed.executionId !== executionId, 'the authorized retry starts a new turn');
@@ -241,7 +243,7 @@ nodeTest('a result retry is admitted once under the original session authority o
       const after = await read();
       assert.equal(after.directedBy, OWNER);
       assert.equal(after.executions.length, archiveSession ? 2 : 3);
-      assert.equal(after.questions.length, archiveSession ? 2 : 1);
+      assert.equal(after.questions.length, 1);
       assert.equal(after.questions.filter((q: any) => q.state === 'open' && q.options?.includes('retry result')).length, 0);
       assert.equal(after.questions.find((q: any) => q.id === retry.id)?.answer, 'retry result');
       const original = await op('session_get', {sessionId});
