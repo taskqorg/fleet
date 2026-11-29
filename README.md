@@ -44,4 +44,6 @@ Working briefs and review reports stay in ignored `.egm/`; they are never commit
 
 For documentation changes: `git diff --check` and `node scripts/docs-report.ts --base origin/main`, plus link/source review of changed contracts. The docs report warns and does not fail the build.
 
+From each worktree root, run `pnpm install --frozen-lockfile` before running `pnpm run check:design` or invoking app and design tests directly with Node. Rerun the install when the lockfile changes. Worktrees can reuse pnpm's package store, and each needs its own `node_modules`.
+
 [package.json](package.json) exposes `pnpm run build`, `pnpm test`, `pnpm run check:design` and focused build commands. [fleet.md](fleet.md) defines the exact merge gate and local-test restriction: the full gate runs in CI, never on the owner's Mac. A documentation bootstrap does not qualify production services, native harnesses or deployment.
