@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { setupLandmarks } from '../../scripts/app-originals-fixture.ts';
+import { checkSetupReplyShapes } from './designer-setup-replies.mjs';
 import { imageScenarioOK, resolveImages, validateImages } from './worker/image-journey.mjs';
 
 const maxFixture = 256 * 1024;
@@ -5,10 +8,103 @@ export const maxDesignerCases = 8;
 const scope = /^[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+:[a-z0-9-]+$/;
 const states = new Set(['preparing','running','waiting','succeeded','failed','cancelled']);
 const exactKeys = (value, keys) => value && Object.keys(value).sort().join(',') === keys;
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const text = value => typeof value === 'string' && value.trim().length > 0;
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+const empty = value => Array.isArray(value) && value.length === 0;
+// Project identities follow idPattern and project_code_set. access_grant_ask uses grant:<UUIDv4>.
+const projectId = /^[a-z][a-z0-9-]{0,79}$/;
+const grantUUID = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
+const filesGrantId = new RegExp('^grant:' + grantUUID + '$');
+const setupRoute = new RegExp('^/projects/([A-Z][A-Z0-9]{1,4})/setup(?:\\?grant=(grant%3A' + grantUUID + '))?$');
+const grantStates = new Set(['asked', 'provisioning', 'ready', 'failed', 'declined', 'withdrawn', 'revoking', 'revoked']);
 
 function appRoute(path, prefix) {
   return typeof path === 'string' && path.startsWith(prefix) && path.length <= 240 &&
     !/[\\#\x00-\x20]/.test(path) && new URL(path, 'http://fleet.invalid').href === 'http://fleet.invalid' + path;
+}
+
+function checkSetupReplies(boot, context, projectsView, view, apps, project) {
+  const me = boot.me;
+  if (boot.person !== 'known' || !count(boot.cursor) || !object(me) ||
+      !text(me.email) || !(me.name === null || typeof me.name === 'string') || !strings(me.roles) ||
+      typeof me.owner !== 'boolean' || !(me.grantsVersion === null || typeof me.grantsVersion === 'string') ||
+      !count(me.changeLogRetentionDays))
+    throw new Error('Setup fixture is missing required boot identity or cursor data');
+
+  const authored = context.content?.settings;
+  if (context.id !== project || !object(context.settings) ||
+      (Object.hasOwn(context.settings, 'id') && context.settings.id !== project) ||
+      !object(authored) || authored.id !== project || !text(authored.name) || !strings(authored.contextFiles) ||
+      !Array.isArray(context.content.contextFiles) || !context.content.contextFiles.every(f => text(f?.path) && typeof f.text === 'string') ||
+      !Array.isArray(context.context) || !context.context.every(f => text(f?.path) && typeof f.text === 'string' && typeof f.sha256 === 'string') ||
+      !strings(context.unknownKeys) || !count(context.revision) || !text(context.contentSha))
+    throw new Error('Setup fixture is missing its project context or names another project');
+
+  const projectCounts = rows => Array.isArray(rows) && rows.every(row => row?.projectId === project &&
+    [row.questions, row.working, row.inFlight].every(count));
+  // This fixture compares the Files grant. Unrelated rows must use the empty operation replies.
+  if (!projectCounts(projectsView.catalogue) || !projectCounts(projectsView.lines) ||
+      !empty(projectsView.waiting) || projectsView.waitingTotal !== 0 || !empty(projectsView.delivery) ||
+      (Object.hasOwn(projectsView, 'setup') && (!object(projectsView.setup) || Object.keys(projectsView.setup).some(id => id !== project))) ||
+      !['waiting', 'decisions', 'inWork', 'pipelines', 'results', 'conversations', 'delivery'].every(key => empty(view[key])) ||
+      !['waitingTotal', 'inWorkTotal', 'resultsTotal', 'conversationsTotal', 'merged'].every(key => view[key] === 0) ||
+      view.lastMergedAt !== null || Object.hasOwn(view, 'pm') || !empty(apps.apps))
+    throw new Error('Setup fixture has incomplete or unrelated project view data');
+}
+
+function checkSetup({ scopeKey, scenario }) {
+  const { start, target, landmark, responses } = scenario;
+  const route = appRoute(target, '/projects/') && setupRoute.exec(target);
+  const state = route?.[2] ? 'files-grant' : 'overview';
+  if (!route || route[1] === 'ALL' || /[IO]/.test(route[1]) || /^[0-9A-F]+$/.test(route[1]) ||
+      start !== target || scopeKey !== 'pages/projects/setup:' + state ||
+      landmark !== setupLandmarks[state] || Object.hasOwn(scenario, 'proof'))
+    throw new Error('Setup must use its canonical project route, scope and landmark');
+
+  const [, code, encodedGrant] = route;
+  const list = responses.find(r => r.op === 'project_list');
+  const projects = list?.reply?.projects;
+  const project = Array.isArray(projects) && projects.length === 1 && projects[0];
+  if (project?.code !== code || typeof project.id !== 'string' || !projectId.test(project.id) || !text(project.name))
+    throw new Error('Setup project list must bind the route code to one project');
+  const projectRequest = { projectId: project.id };
+  const reads = [
+    ['boot', {}, true], ['project_list', {}, true], ['projects_view', {}, true],
+    ['project_context', projectRequest, true], ['project_view', projectRequest, true],
+    ['access_grants', projectRequest, true], ['project_apps', projectRequest, true],
+    ['me', {}], ['person_settings_get', {}], ['nav_counts', {}], ['system_versions', {}],
+    ['changes_since', {}], ['changes_since', { cursor: 0, limit: 1000 }],
+  ];
+  const seen = new Set();
+  for (const { op, request, reply, required } of responses) {
+    const index = reads.findIndex(([name, args]) => name === op && isDeepStrictEqual(request, args));
+    if (index < 0 || seen.has(index) || reads[index][2] && !required || !object(reply))
+      throw new Error('Setup fixture contains an invalid or duplicate read');
+    seen.add(index);
+  }
+  if (reads.some(([, , required], index) => required && !seen.has(index)))
+    throw new Error('Setup fixture is missing a required read');
+
+  const reply = op => responses.find(r => r.op === op).reply;
+  checkSetupReplies(reply('boot'), reply('project_context'), reply('projects_view'), reply('project_view'), reply('project_apps'), project.id);
+  const { grants, servers } = reply('access_grants');
+  const grant = Array.isArray(grants) && grants.length === 1 && grants[0];
+  if (!empty(servers) || grant?.projectId !== project.id || grant.kind !== 'files' || grant.level !== 'read' ||
+      typeof grant.id !== 'string' || !filesGrantId.test(grant.id) || encodedGrant && grant.id !== decodeURIComponent(encodedGrant) ||
+      !grantStates.has(grant.state) || !text(grant.server) || !text(grant.requestId) || !text(grant.askedBy) ||
+      typeof grant.reason !== 'string' || typeof grant.user !== 'string' || !count(grant.createdAt) || !strings(grant.recipe) ||
+      (Object.hasOwn(grant, 'probe') && (!count(grant.probe?.at) || typeof grant.probe.ok !== 'boolean')) ||
+      !Array.isArray(grant.scope?.paths) || !grant.scope.paths.length ||
+      !grant.scope.paths.every(path => typeof path === 'string' && path.startsWith('/')))
+    throw new Error('Setup fixture must contain the routed project’s Files grant');
+  checkSetupReplyShapes(responses);
+  const boot = reply('boot');
+  const fallback = responses.find(r => r.op === 'person_settings_get')?.reply;
+  if ((!boot.settings && !fallback) || [boot.settings, fallback].some(settings => settings && settings.email !== boot.me.email))
+    throw new Error('Setup fixture must provide a settings source for the boot identity');
+  return { id: project.id, code, grant };
 }
 
 // Synthetic database model, not a claim about production. These records model
@@ -64,6 +160,7 @@ export function checkFixture(fixture) {
       Buffer.byteLength(JSON.stringify(fixture)) > maxFixture)
     throw new Error('Expected a bounded version 1 synthetic fixture');
 
+  const setup = [];
   for (const item of fixture.cases) {
     const scenario = item?.scenario;
     if (!exactKeys(item, 'scenario,scopeKey') || typeof item.scopeKey !== 'string' || !scope.test(item.scopeKey) ||
@@ -75,6 +172,10 @@ export function checkFixture(fixture) {
           typeof f.op === 'string' && /^[a-z_]{1,60}$/.test(f.op) && f.request && typeof f.request === 'object' && !Array.isArray(f.request) &&
           Buffer.byteLength(JSON.stringify(f.request)) <= 64 * 1024))
       throw new Error('Invalid normal app case or operation replies');
+    if (scenario.flow === 'open') {
+      setup.push(checkSetup(item));
+      continue;
+    }
     const task = scenario.flow === 'task-details';
     if (!task && scenario.flow !== 'direct' ||
         ![scenario.start, scenario.target].every(path => task ?
@@ -141,6 +242,10 @@ export function checkFixture(fixture) {
           !details || details.reply.id !== resolved.reply.id || !projectList)
         throw new Error('Task route, resolved code, project and Details fixture must name the same task');
     }
+  }
+  if (setup.length === 2) {
+    if (!isDeepStrictEqual(setup[0], setup[1]))
+      throw new Error('Setup overview and selected Files grant must describe the same project and grant');
   }
 }
 

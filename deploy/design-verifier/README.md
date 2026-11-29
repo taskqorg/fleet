@@ -135,6 +135,10 @@ Set `FLEET_DESIGN_RELEASE` to the installed signed release directory. With no `-
 
 For Image viewer originals, use a version 2 synthetic fixture with an `images` map and eight cases. Each case keeps the normal version 1 route scenario and adds a `journey` with `flow`, `entry`, `resultCode`, `resultTitle`, `image`, and optional `thumbnail`. Use the `open`, `fit`, `zoom` and `returned` states under `pages/conversations/image-viewer` and `pages/tasks/image-viewer`. The cases use the same fixed gestures as the protected image driver. Every frame retains the observed focus, and returned frames also retain the observed displaced source scroll. For Conversation, use the landed `session_view.includeQuestionArtifactIds: true` request and return the selected artifact in the question. Use the same exact result, preview and operation replies when mapping selected cases in the version 2 protected policy.
 
+Use `designer.mjs fixture setup` to emit the version 1 synthetic Project Setup fixture. The two cases use the canonical project code URL and the same URL with a single encoded `grant` query. The fixed scopes are `pages/projects/setup:overview` and `pages/projects/setup:files-grant`. The project code must resolve through `project_list` to the project used by the Setup reads, and the selected grant must be that project's synthetic Files grant.
+
+The allowlisted Setup replies must follow the operation contracts. Supply the boot identity's settings in `boot.settings` or in a `person_settings_get` reply. A grant probe and its steps can be omitted. Supplied steps are an array of strings.
+
 ### Host job contract
 
 The current Fleet Design execution calls `design_capture` with a stable `requestId`:

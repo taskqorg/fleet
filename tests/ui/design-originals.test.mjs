@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { designerSource, packOverlay, hash, verifyRequestedSource } from '../../deploy/design-verifier/designer-source.mjs';
+import { checkFixture } from '../../deploy/design-verifier/designer-fixture.mjs';
+import { validateReplay } from '../../deploy/design-verifier/designer-replay.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
-import { appOriginalsFixture } from '../../scripts/app-originals-fixture.ts';
+import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
+import { appOriginalsFixture, projectSetupFixture } from '../../scripts/app-originals-fixture.ts';
 
 test('private import captures detached worktree without writing its Git metadata and replays exactly', t => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-originals-'));
@@ -73,7 +76,7 @@ test('private import captures detached worktree without writing its Git metadata
 });
 
 test('the designer fixture uses exact synthetic requests on real paths', async () => {
-  for (const { scenario } of appOriginalsFixture.cases) {
+  for (const { scenario } of [...appOriginalsFixture.cases, ...projectSetupFixture.cases]) {
     const files = { '/index.html': Buffer.from('<script type="module" src="/assets/main-test.js"></script>').toString('base64'),
       '/assets/main-test.js': Buffer.from('export const fixture = true').toString('base64') };
     const site = await openSite(files, scenario, true);
@@ -101,4 +104,133 @@ test('the designer fixture uses exact synthetic requests on real paths', async (
       await site.close();
     }
   }
+});
+
+test('Project Setup producer and replay bind the two canonical cases and their exact synthetic reads', () => {
+  const entry = new URL('../../deploy/design-verifier/designer.mjs', import.meta.url);
+  const fixture = JSON.parse(execFileSync(process.execPath, [entry.pathname, 'fixture', 'setup']));
+  assert.deepEqual(fixture, projectSetupFixture);
+  const [overview, selected] = fixture.cases;
+  assert.equal(overview.scenario.target, '/projects/TST/setup');
+  assert.match(selected.scenario.target, /^\/projects\/TST\/setup\?grant=grant%3A[0-9a-f-]+$/);
+  for (const item of fixture.cases) checkFixture({ ...fixture, cases: [item] });
+
+  const read = (item, op) => item.scenario.responses.find(row => row.op === op);
+  const badFixture = (change, error) => {
+    const copy = structuredClone(fixture);
+    change(copy.cases[1]);
+    assert.throws(() => checkFixture(copy), error);
+  };
+  const setRoute = (item, path) => { item.scenario.start = item.scenario.target = path; };
+  for (const route of [
+    '/projects/TST/access', '/projects/TST/setup/other', '/projects/tst/setup',
+    selected.scenario.target.replace('%3A', ':'), selected.scenario.target + '&facet=setup',
+    selected.scenario.target + '&grant=another', selected.scenario.target + '#access',
+  ]) badFixture(item => setRoute(item, route), /canonical project route/);
+  badFixture(item => { item.scenario.start = overview.scenario.start; }, /canonical project route/);
+  badFixture(item => { item.scopeKey = 'pages/projects/setup:other'; }, /scope and landmark/);
+  badFixture(item => { item.scenario.landmark = overview.scenario.landmark; }, /scope and landmark/);
+  badFixture(item => { read(item, 'project_list').reply.projects[0].code = 'WRG'; }, /bind the route code/);
+  badFixture(item => { read(item, 'project_context').reply.id = 'other-project'; }, /project context/);
+  badFixture(item => { delete read(item, 'project_context').reply.settings; }, /project context/);
+  badFixture(item => { read(item, 'access_grants').reply.grants[0].projectId = 'other-project'; }, /Files grant/);
+  badFixture(item => { read(item, 'access_grants').reply.grants[0].id = 'wrong-grant'; }, /Files grant/);
+  badFixture(item => { read(item, 'access_grants').reply.grants[0].kind = 'postgres'; }, /Files grant/);
+  badFixture(item => { delete read(item, 'access_grants').reply.grants[0].scope.paths; }, /Files grant/);
+  badFixture(item => { read(item, 'access_grants').reply.grants = []; }, /Files grant/);
+  badFixture(item => { read(item, 'access_grants').request.projectId = 'other-project'; }, /invalid or duplicate read/);
+  badFixture(item => { read(item, 'project_view').request.extra = true; }, /invalid or duplicate read/);
+  badFixture(item => { read(item, 'project_list').required = false; }, /invalid or duplicate read/);
+  badFixture(item => { item.scenario.responses.push(read(item, 'project_context')); }, /invalid or duplicate read/);
+  badFixture(item => { item.scenario.responses.push({ op: 'project_update', request: {}, reply: {}, required: false }); }, /invalid or duplicate read/);
+  badFixture(item => { item.scenario.responses = item.scenario.responses.filter(row => row.op !== 'project_apps'); }, /missing a required read/);
+  badFixture(item => { read(item, 'access_grants').reply.grants[0].scope.paths.push('/fixture/other'); }, /same project and grant/);
+  badFixture(item => {
+    setRoute(item, item.scenario.target.replace('/TST/', '/ALT/'));
+    read(item, 'project_list').reply.projects[0].code = 'ALT';
+  }, /same project and grant/);
+
+  const sha = 'a'.repeat(64), base = 'b'.repeat(40);
+  const runtime = { imageSha256: sha, fontSha256: sha, lockSha256: sha, node: 'fixture', chromium: 'fixture', playwright: 'fixture' };
+  const replayFor = fixture => ({ version: 1, kind: 'fleet-normal-app', base, baseTree: base, tree: base, paths: [],
+    producer: { commit: base, version: 'fixture', target: 'linux-amd64' }, runtime,
+    archiveSha256: sha, appSha256: sha, baseBundleSha256: sha, overlaySha256: sha, patchSha256: sha,
+    fixtureSha256: hash(JSON.stringify(fixture) + '\n'), fixture,
+    cases: fixture.cases.map((item, index) => ({
+      scopeKey: item.scopeKey, recipe: sha, recipeFile: `case-${index + 1}-recipe.json`, recipeSha256: sha,
+      frames: captureMatrix.map(cell => ({
+        ...cell, file: `case-${index + 1}-${cell.viewport}-${cell.theme}.png`, sha256: sha, bytes: 123, routes: [item.scenario.target],
+      })),
+    })),
+  });
+  const rejectReplay = (index, change, error) => {
+    const copy = structuredClone(fixture);
+    change(copy.cases[index]);
+    assert.throws(() => validateReplay(replayFor(copy)), error);
+  };
+  const omit = (item, op) => { item.scenario.responses = item.scenario.responses.filter(row => row.op !== op); };
+  for (const index of [0, 1]) {
+    // Rebuild the fixture digest and frame routes so admission must reject the data itself.
+    for (const code of ['ALL', 'A1B', 'PIT', 'POT']) rejectReplay(index, item => {
+      setRoute(item, item.scenario.target.replace('/TST/', `/${code}/`));
+      read(item, 'project_list').reply.projects[0].code = code;
+    }, /canonical project route/);
+    rejectReplay(index, item => {
+      const grant = read(item, 'access_grants').reply.grants[0];
+      grant.id = grant.id.replace('-4111-', '-5111-');
+      if (index === 1) setRoute(item, '/projects/TST/setup?grant=' + encodeURIComponent(grant.id));
+    }, /canonical project route|Files grant/);
+    rejectReplay(index, item => { read(item, 'project_list').reply.projects[0].id = 'bad/project'; }, /bind the route code/);
+    rejectReplay(index, item => { delete read(item, 'boot').reply.cursor; }, /boot identity or cursor/);
+    rejectReplay(index, item => { read(item, 'boot').reply.cursor = null; }, /boot identity or cursor/);
+    for (const field of ['state', 'server']) rejectReplay(index, item => {
+      delete read(item, 'access_grants').reply.grants[0][field];
+    }, /Files grant/);
+    rejectReplay(index, item => { read(item, 'project_apps').reply.apps.push({ projectId: 'other-project' }); }, /unrelated project view data/);
+    rejectReplay(index, item => { read(item, 'project_view').reply.waiting.push({ projectId: 'other-project' }); }, /unrelated project view data/);
+    rejectReplay(index, item => {
+      read(item, 'projects_view').reply.catalogue.push({ projectId: 'other-project', questions: 1, working: 0, inFlight: 0 });
+    }, /unrelated project view data/);
+    rejectReplay(index, item => { delete read(item, 'project_view').reply.conversations; }, /incomplete or unrelated/);
+    rejectReplay(index, item => { delete read(item, 'project_context').reply.contentSha; }, /project context/);
+    rejectReplay(index, item => { read(item, 'project_context').reply.content.settings.id = 'other-project'; }, /project context/);
+    rejectReplay(index, item => { read(item, 'boot').reply.settings = {}; }, /boot reply/);
+    rejectReplay(index, item => { read(item, 'boot').reply.settings.rowPins = { conversations: false }; }, /boot reply/);
+    rejectReplay(index, item => {
+      delete read(item, 'boot').reply.settings;
+      omit(item, 'person_settings_get');
+    }, /settings source/);
+    rejectReplay(index, item => {
+      delete read(item, 'boot').reply.settings;
+      read(item, 'person_settings_get').reply.focus = {};
+    }, /person_settings_get reply/);
+    rejectReplay(index, item => {
+      read(item, 'person_settings_get').reply.email = 'other@example.invalid';
+    }, /settings source/);
+    for (const steps of ['read ok', ['read ok', 1]]) rejectReplay(index, item => {
+      read(item, 'access_grants').reply.grants[0].probe.steps = steps;
+    }, /access_grants reply/);
+    rejectReplay(index, item => { read(item, 'nav_counts').reply.sections = null; }, /nav_counts reply/);
+    rejectReplay(index, item => { delete read(item, 'system_versions').reply.ui.version; }, /system_versions reply/);
+    rejectReplay(index, item => { read(item, 'changes_since').reply.changes = [null]; }, /changes_since reply/);
+    rejectReplay(index, item => { read(item, 'me').reply.managesPeople = 'true'; }, /me reply/);
+  }
+  const bootOnly = structuredClone(fixture);
+  for (const item of bootOnly.cases) {
+    omit(item, 'person_settings_get');
+    delete read(item, 'access_grants').reply.grants[0].probe;
+  }
+  validateReplay(replayFor(bootOnly));
+  const fallbackOnly = structuredClone(fixture);
+  for (const item of fallbackOnly.cases) {
+    delete read(item, 'boot').reply.settings;
+    read(item, 'access_grants').reply.grants[0].probe.steps = ['Synthetic read succeeds'];
+  }
+  validateReplay(replayFor(fallbackOnly));
+  const manifest = replayFor(fixture);
+  assert.equal(validateReplay(manifest), manifest);
+  execFileSync(process.execPath, [entry.pathname, 'validate-replay'], { input: JSON.stringify(manifest) });
+  manifest.cases[1].frames[0].routes = [overview.scenario.target];
+  assert.throws(() => validateReplay(manifest), /Replay fixture and cases differ/);
+  rejectReplay(1, item => setRoute(item, item.scenario.target + '&extra=true'), /canonical project route/);
 });
