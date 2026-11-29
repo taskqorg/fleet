@@ -889,7 +889,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	case manual:
 		cause, head = "manual", fmt.Sprintf("Fleet: manual run requested for %s (%s). Inspect your project state and handle any open work.", b.Settings.Name, b.ProjectId)
 	case len(parts) > 0:
-		cause, head = "needs_you", fmt.Sprintf("Fleet: %d changes in project %s: %s", len(parts), b.ProjectId, strings.Join(parts, "; "))
+		cause, head = "needs_you", triggerChangeText(b.ProjectId, parts)
 	case t.WhenKind == "daily":
 		head = fmt.Sprintf("Fleet: scheduled daily wake (%s %s) in project %s.", t.DailyTime, t.DailyZone, b.ProjectId)
 	}
@@ -899,11 +899,11 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	}
 	_, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, Text: head, SentBy: "Fleet", Source: "trigger",
 		CheckPause: !manual, Trigger: &t, Thread: subject})
-	if err == nil && sent && subject == problemsSubject {
-		// The problems this batch names are seen by the bot from now: marked in the transaction that sends it.
-		err = problemsMarkWoken(q, b.Id, parts)
-	}
 	return sent, err
+}
+
+func triggerChangeText(project string, parts []string) string {
+	return fmt.Sprintf("Fleet: %d changes in project %s: %s", len(parts), project, strings.Join(parts, "; "))
 }
 
 // triggerChanges: the changes after the trigger's cursor that its condition names, classified by trigger_focus.go,
@@ -976,7 +976,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		}
 	}
 	cursor := t.ChangeCursor
-	parts, seen, ownedProblems := []threadPart{}, map[string]bool{}, map[string]bool{}
+	parts, seen := []threadPart{}, map[string]bool{}
 	for {
 		page, next, resync, _, err := since(q.ctx(), q.tx, cursor, 500)
 		if err != nil {
@@ -993,18 +993,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 				continue
 			}
 			if c.Kind == "problem" {
-				// A problem wakes only its owner bot, whatever its project (problems without one included); the bot's
-				// own updates are its own (actor) and wake nobody.
-				if target.bot == nil || !slices.Contains(t.IfChanged, "problem") || seen["problem"+c.Id] || (c.Actor != nil && own[*c.Actor]) {
-					continue
-				}
-				seen["problem"+c.Id] = true
-				if part, ok, err := problemChangePart(q, c.Id, target.bot.Id); err != nil {
-					return nil, t.ChangeCursor, t.LimitsSignaled, err
-				} else if ok {
-					parts, ownedProblems[c.Id] = append(parts, part), true
-				}
-				continue
+				continue // Owned problems are selected from their durable pending state below.
 			}
 			if !slices.Contains(t.IfChanged, string(c.Kind)) || (c.Kind != "task" && seen[string(c.Kind)+c.Id]) ||
 				(c.Actor != nil && own[*c.Actor]) || (c.SessionId != nil && (children[*c.SessionId] || *c.SessionId == self)) ||
@@ -1047,11 +1036,14 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		break
 	}
 	if target.bot != nil && !target.bot.Paused && slices.Contains(t.IfChanged, "problem") { // a paused bot is woken by nothing
-		more, err := problemTriggerParts(q, target.bot.Id, seen, ownedProblems)
+		pending, err := q.db().ProblemsWakePending(q.ctx(), target.bot.Id)
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
-		parts = append(parts, more...)
+		if pending {
+			// Reserve the subject here. Admission reads the current batch while holding its locks.
+			parts = append(parts, threadPart{Thread: problemsSubject})
+		}
 	}
 	keys := t.LimitsSignaled
 	if slices.Contains(t.IfChanged, "limits") {

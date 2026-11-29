@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -493,7 +492,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		phase = ptr(string(*r.Phase))
 	}
 	if phase != nil || r.Note != nil || r.Work != nil {
-		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, Note: r.Note, Work: r.Work}); err != nil {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, Note: r.Note, Work: r.Work, WakeOwner: q.agent == ""}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
 	}
@@ -606,38 +605,37 @@ func escalationWords(kind string) string {
 	return "only you can do this"
 }
 
-// problemChangePart: a changed problem's line for its owner bot's wake, in the problem's conversation; ok is false for
-// another bot's problem or a closed one.
-func problemChangePart(q *Request, id, bot string) (threadPart, bool, error) {
-	p, err := q.db().ProblemGet(q.ctx(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return threadPart{}, false, nil
+// problemWakeBatch renders only the pending rows locked for this delivery.
+func problemWakeBatch(q *Request, bot string) ([]string, []string, error) {
+	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), bot)
+	if err != nil || len(rows) == 0 {
+		return nil, nil, err
 	}
-	if err != nil || p.OwnerBotID == nil || *p.OwnerBotID != bot || p.State != "open" {
-		return threadPart{}, false, err
+	ids := make([]string, 0, len(rows))
+	lines := make([]string, 0, len(rows)+1)
+	for _, p := range rows {
+		what := "problem " + p.Phase
+		switch p.Reason {
+		case "new":
+			what = "new problem"
+		case "back":
+			what = "problem back"
+		}
+		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
+			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
+		ids = append(ids, p.ID)
 	}
-	// Idempotent: a problem the bot was woken about and that has not opened again or changed phase since is no news.
-	if p.WokenAt != nil && !p.PhaseAt.After(*p.WokenAt) && !p.OpenedAt.After(*p.WokenAt) {
-		return threadPart{}, false, nil
-	}
-	what := "new problem"
-	switch {
-	case p.Reopened > 0 && p.Phase == "new":
-		what = "problem back"
-	case p.Phase != "new":
-		what = "problem " + p.Phase
-	}
-	if p.WokenAt == nil && p.Phase == "new" && p.Reopened == 0 {
-		what = "problem not started yet"
-	}
-	// One batch, one conversation: every problem of a pass goes to the bot's problems conversation as one message.
-	return threadPart{problemsSubject, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-		what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300))}, true, nil
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	return lines, ids, nil
+}
+
+func recordProblemWake(q *Request, ids []string) error {
+	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
 }
 
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
 // the answer itself reaches the bot in the conversation that asked.
-func problemAnswerAfter(q *Request, questionID string, data json.RawMessage) error {
+func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool) error {
 	var d struct {
 		ProblemID string `json:"problemId"`
 	}
@@ -651,7 +649,7 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage) err
 	if err != nil {
 		return err
 	}
-	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true})
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true, WakeOwner: wakeOwner})
 }
 
 // problemTalkOp: a person's message to the problem's owner bot, in the problem's conversation (created on the first
@@ -778,43 +776,6 @@ func dutyRecovered(q *Request, cause string) error {
 		return err
 	}
 	return problemsCloseIDs(q, []string{p.ID}, "cleared")
-}
-
-// problemTriggerParts: after the changes, the owner's problems it never started (adopted with a duty, or a wake that
-// was lost) join its wake, one conversation each; and every problem in this wake counts one wake, so a problem woken
-// problems.stuckWakes times with no update of its owner turns stuck (problem_update resets the count).
-func problemTriggerParts(q *Request, bot string, seen, owned map[string]bool) ([]threadPart, error) {
-	ids, err := q.db().ProblemsUnstarted(q.ctx(), bot)
-	if err != nil {
-		return nil, err
-	}
-	var parts []threadPart
-	for _, id := range ids {
-		if seen["problem"+id] {
-			continue
-		}
-		seen["problem"+id] = true
-		if part, ok, err := problemChangePart(q, id, bot); err != nil {
-			return nil, err
-		} else if ok {
-			parts, owned[id] = append(parts, part), true
-		}
-	}
-	woken := []string{}
-	for k := range seen {
-		if id, ok := strings.CutPrefix(k, "problem"); ok && owned[id] {
-			woken = append(woken, id)
-		}
-	}
-	if len(woken) > 0 {
-		if err := q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: woken, StuckWakes: problemStuckWakes}); err != nil {
-			return nil, err
-		}
-	}
-	if len(parts) > 0 || len(woken) > 0 {
-		parts = append(parts, threadPart{problemsSubject, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation."})
-	}
-	return parts, nil
 }
 
 const (
@@ -955,22 +916,4 @@ func botFailures(q *Request) error {
 		current = append(current, *agg[k])
 	}
 	return problemsSet(q, "bot-failures", "^run-failed:", current)
-}
-
-var problemCodeRe = regexp.MustCompile(`\bP-(\d+)\b`)
-
-// problemsMarkWoken: the problems a sent batch names (by code) are woken for their owner bot.
-func problemsMarkWoken(q *Request, bot string, parts []string) error {
-	var seqs []int64
-	for _, p := range parts {
-		for _, m := range problemCodeRe.FindAllStringSubmatch(p, -1) {
-			if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-				seqs = append(seqs, n)
-			}
-		}
-	}
-	if len(seqs) == 0 {
-		return nil
-	}
-	return q.db().ProblemsWokenBySeq(q.ctx(), db.ProblemsWokenBySeqParams{Seqs: seqs, Bot: bot})
 }

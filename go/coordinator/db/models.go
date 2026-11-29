@@ -1496,6 +1496,7 @@ type Problem struct {
 	CloseReason  *string
 	TombstonedAt *time.Time
 	WokenAt      *time.Time
+	WakeReason   *string
 }
 
 type ProblemDismissal struct {

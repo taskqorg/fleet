@@ -509,13 +509,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			return &rec, deref(rec.SessionId), false, err
 		}
 	}
-	text, triggerID := req.Text, ""
+	triggerID := ""
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
-		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
-		if t.Text != "" {
-			text += "\n" + t.Text
-		}
 	}
 	if req.CheckPause && b.Paused {
 		if req.Trigger == nil {
@@ -540,6 +536,28 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if err != nil {
 		return nil, "", false, err
 	}
+	text := req.Text
+	var problems []string
+	if req.Thread == problemsSubject && req.Source == "trigger" {
+		if activeExec != nil {
+			return nil, s.ID, false, nil
+		}
+		queued, err := q.db().TriggerWakeQueued(q.ctx(), s.ID)
+		if err != nil || queued {
+			return nil, s.ID, false, err
+		}
+		lines, ids, err := problemWakeBatch(q, b.Id)
+		if err != nil || len(ids) == 0 {
+			return nil, s.ID, false, err
+		}
+		text, problems = triggerChangeText(b.ProjectId, lines), ids
+	}
+	if t := req.Trigger; t != nil {
+		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
+		if t.Text != "" {
+			text += "\n" + t.Text
+		}
+	}
 	if activeExec != nil {
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID)
 		return nil, s.ID, err == nil, err
@@ -555,6 +573,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	}{botContextOf(b, req.Cause)}, "", &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID})
 	if err != nil {
 		return nil, "", false, err
+	}
+	if len(problems) > 0 {
+		if err := recordProblemWake(q, problems); err != nil {
+			return nil, "", false, err
+		}
 	}
 	if q.app != nil {
 		afterCommit(q, func() { q.app.wakeDispatch() })

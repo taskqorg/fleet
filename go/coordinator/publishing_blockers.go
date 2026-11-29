@@ -334,7 +334,7 @@ func withdrawDeliveryAuthority(q *Request, p db.Problem, data deliveryAuthorityQ
 		return err
 	}
 	if keepOpen {
-		if err := problemAnswerAfter(q, *p.QuestionID, jsonBytes(data)); err != nil {
+		if err := problemAnswerAfter(q, *p.QuestionID, jsonBytes(data), true); err != nil {
 			return err
 		}
 	}

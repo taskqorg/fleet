@@ -145,7 +145,7 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 }
 
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at FROM problem p JOIN question q ON q.id = p.question_id
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
 ORDER BY p.seq
 `
@@ -185,6 +185,7 @@ func (q *Queries) OpenDeliveryEscalations(ctx context.Context) ([]Problem, error
 			&i.CloseReason,
 			&i.TombstonedAt,
 			&i.WokenAt,
+			&i.WakeReason,
 		); err != nil {
 			return nil, err
 		}
@@ -197,7 +198,7 @@ func (q *Queries) OpenDeliveryEscalations(ctx context.Context) ([]Problem, error
 }
 
 const openDeliveryProblems = `-- name: OpenDeliveryProblems :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at FROM problem WHERE source = 'publishing-blocker' AND state = 'open'
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE source = 'publishing-blocker' AND state = 'open'
  AND ($1::text IS NULL OR data->'delivery'->>'host' = $1::text)
  AND ($2::text IS NULL OR lower(data->'delivery'->>'repo') = lower($2::text))
  AND ($3::text IS NULL OR project_id = $3::text)
@@ -246,6 +247,7 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 			&i.CloseReason,
 			&i.TombstonedAt,
 			&i.WokenAt,
+			&i.WakeReason,
 		); err != nil {
 			return nil, err
 		}
@@ -258,7 +260,7 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 }
 
 const problemBySeq = `-- name: ProblemBySeq :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at FROM problem WHERE seq = $1
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE seq = $1
 `
 
 func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) {
@@ -290,6 +292,7 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 		&i.CloseReason,
 		&i.TombstonedAt,
 		&i.WokenAt,
+		&i.WakeReason,
 	)
 	return i, err
 }
@@ -345,7 +348,7 @@ func (q *Queries) ProblemDutyHealth(ctx context.Context) ([]ProblemDutyHealthRow
 }
 
 const problemGet = `-- name: ProblemGet :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at FROM problem WHERE id = $1
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE id = $1
 `
 
 func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
@@ -377,6 +380,7 @@ func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
 		&i.CloseReason,
 		&i.TombstonedAt,
 		&i.WokenAt,
+		&i.WakeReason,
 	)
 	return i, err
 }
@@ -456,7 +460,7 @@ func (q *Queries) ProblemOpenByCause(ctx context.Context, cause string) (Problem
 }
 
 const problemOpenGet = `-- name: ProblemOpenGet :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at FROM problem WHERE cause = $1 AND state = 'open'
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE cause = $1 AND state = 'open'
 `
 
 func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, error) {
@@ -488,6 +492,7 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 		&i.CloseReason,
 		&i.TombstonedAt,
 		&i.WokenAt,
+		&i.WakeReason,
 	)
 	return i, err
 }
@@ -556,7 +561,7 @@ func (q *Queries) ProblemQuestionOpen(ctx context.Context, id string) (bool, err
 }
 
 const problemQuietWake = `-- name: ProblemQuietWake :exec
-UPDATE problem SET quiet_wakes = quiet_wakes + 1,
+UPDATE problem SET woken_at = now(), wake_reason = NULL, quiet_wakes = quiet_wakes + 1,
  phase = CASE WHEN quiet_wakes + 1 >= $1::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
  phase_at = CASE WHEN quiet_wakes + 1 >= $1::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
 WHERE id = ANY($2::text[]) AND state = 'open'
@@ -567,7 +572,7 @@ type ProblemQuietWakeParams struct {
 	Ids        []string
 }
 
-// The owner ran on these problems without changing them: one more quiet wake; stuck after stuck_wakes.
+// A delivered batch consumes exactly its locked rows. Turning stuck here is part of that wake.
 func (q *Queries) ProblemQuietWake(ctx context.Context, arg ProblemQuietWakeParams) error {
 	_, err := q.db.Exec(ctx, problemQuietWake, arg.StuckWakes, arg.Ids)
 	return err
@@ -594,7 +599,7 @@ func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClos
 const problemReopen = `-- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1, data = $2::jsonb,
- owner_bot_id = coalesce(owner_bot_id, $3)
+ owner_bot_id = coalesce(owner_bot_id, $3), wake_reason = 'back'
 WHERE id = $4
 `
 
@@ -675,8 +680,12 @@ UPDATE problem SET phase = coalesce($1::text, phase),
  phase_at = CASE WHEN $1::text IS NOT NULL AND $1::text <> phase THEN now() ELSE phase_at END,
  note = coalesce($2::text, note), work = coalesce($3::text, work),
  quiet_wakes = CASE WHEN $1::text IS NOT NULL OR $2::text IS NOT NULL OR $3::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
- question_id = CASE WHEN $4::bool THEN NULL ELSE coalesce($5::text, question_id) END
-WHERE id = $6
+ question_id = CASE WHEN $4::bool THEN NULL ELSE coalesce($5::text, question_id) END,
+ wake_reason = CASE WHEN $6::bool AND
+  (coalesce($1::text, phase) <> phase OR coalesce($2::text, note) <> note
+   OR coalesce($3::text, work) <> work OR ($4::bool AND question_id IS NOT NULL))
+  THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+WHERE id = $7
 `
 
 type ProblemUpdateParams struct {
@@ -685,10 +694,11 @@ type ProblemUpdateParams struct {
 	Work          *string
 	ClearQuestion bool
 	QuestionID    *string
+	WakeOwner     bool
 	ID            string
 }
 
-// The owner's update: phase, note, work; a phase change resets the quiet wake count.
+// An update counts as activity. Only changes from outside the owner bot request a wake.
 func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) error {
 	_, err := q.db.Exec(ctx, problemUpdate,
 		arg.Phase,
@@ -696,6 +706,7 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 		arg.Work,
 		arg.ClearQuestion,
 		arg.QuestionID,
+		arg.WakeOwner,
 		arg.ID,
 	)
 	return err
@@ -717,7 +728,7 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) er
 }
 
 const problemsList = `-- name: ProblemsList :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at FROM problem
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem
 WHERE ($1::text IS NULL OR state = $1::text)
  AND ($2::text IS NULL OR phase = $2::text)
  AND ($3::text IS NULL OR owner_bot_id = $3::text)
@@ -777,6 +788,52 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 			&i.CloseReason,
 			&i.TombstonedAt,
 			&i.WokenAt,
+			&i.WakeReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
+SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
+WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+ORDER BY seq FOR UPDATE SKIP LOCKED
+`
+
+type ProblemsLockWakeBatchRow struct {
+	ID     string
+	Seq    int64
+	Phase  string
+	Count  int32
+	Cause  string
+	Text   string
+	Reason string
+}
+
+// Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
+func (q *Queries) ProblemsLockWakeBatch(ctx context.Context, bot string) ([]ProblemsLockWakeBatchRow, error) {
+	rows, err := q.db.Query(ctx, problemsLockWakeBatch, bot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsLockWakeBatchRow
+	for rows.Next() {
+		var i ProblemsLockWakeBatchRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Phase,
+			&i.Count,
+			&i.Cause,
+			&i.Text,
+			&i.Reason,
 		); err != nil {
 			return nil, err
 		}
@@ -905,7 +962,7 @@ func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerPara
 }
 
 const problemsStale = `-- name: ProblemsStale :exec
-UPDATE problem SET phase = 'stuck', phase_at = now()
+UPDATE problem SET phase = 'stuck', phase_at = now(), wake_reason = coalesce(wake_reason, 'changed')
 WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => $1::int)
 `
 
@@ -953,50 +1010,23 @@ func (q *Queries) ProblemsSummary(ctx context.Context) ([]ProblemsSummaryRow, er
 	return items, nil
 }
 
-const problemsUnstarted = `-- name: ProblemsUnstarted :many
-SELECT p.id FROM problem p WHERE p.state = 'open' AND p.owner_bot_id = $1::text AND p.woken_at IS NULL ORDER BY p.seq
+const problemsWakePending = `-- name: ProblemsWakePending :one
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL)
 `
 
-// Open problems a bot owns that no wake carried yet (a problem adopted with a duty, or one whose wake was lost).
-func (q *Queries) ProblemsUnstarted(ctx context.Context, bot string) ([]string, error) {
-	rows, err := q.db.Query(ctx, problemsUnstarted, bot)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) ProblemsWakePending(ctx context.Context, bot string) (bool, error) {
+	row := q.db.QueryRow(ctx, problemsWakePending, bot)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const problemsWoken = `-- name: ProblemsWoken :exec
 UPDATE problem SET woken_at = now() WHERE id = ANY($1::text[])
 `
 
+// A direct delivery escalation response leaves any unrelated pending batch work intact.
 func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	_, err := q.db.Exec(ctx, problemsWoken, ids)
-	return err
-}
-
-const problemsWokenBySeq = `-- name: ProblemsWokenBySeq :exec
-UPDATE problem SET woken_at = now() WHERE seq = ANY($1::bigint[]) AND owner_bot_id = $2::text
-`
-
-type ProblemsWokenBySeqParams struct {
-	Seqs []int64
-	Bot  string
-}
-
-func (q *Queries) ProblemsWokenBySeq(ctx context.Context, arg ProblemsWokenBySeqParams) error {
-	_, err := q.db.Exec(ctx, problemsWokenBySeq, arg.Seqs, arg.Bot)
 	return err
 }

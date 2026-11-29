@@ -116,7 +116,7 @@ func (q *Queries) HomeFailedSessions(ctx context.Context, ids []string) ([]HomeF
 }
 
 const homeProblemsList = `-- name: HomeProblemsList :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated')
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated')
 ORDER BY seq DESC LIMIT $1
 `
 
@@ -156,6 +156,7 @@ func (q *Queries) HomeProblemsList(ctx context.Context, lim int32) ([]Problem, e
 			&i.CloseReason,
 			&i.TombstonedAt,
 			&i.WokenAt,
+			&i.WakeReason,
 		); err != nil {
 			return nil, err
 		}

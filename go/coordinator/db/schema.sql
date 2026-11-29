@@ -1037,7 +1037,8 @@ CREATE TABLE problem (
   "closed_at" timestamp with time zone,
   "close_reason" text,
   "tombstoned_at" timestamp with time zone,
-  "woken_at" timestamp with time zone
+  "woken_at" timestamp with time zone,
+  "wake_reason" text
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,

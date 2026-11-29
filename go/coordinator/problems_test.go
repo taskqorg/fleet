@@ -154,10 +154,10 @@ func TestProblemLifecycle(t *testing.T) {
 	if g.Count != 626 || !g.SeenAt.Equal(last) {
 		t.Fatalf("tally: count %d seen %v, want 626 at %v", g.Count, g.SeenAt, last)
 	}
-	// The owner never started it: it is unstarted until the owner has its problem conversation.
-	ids, err := q.db().ProblemsUnstarted(ctx, "hal")
-	if err != nil || !slices.Contains(ids, g.ID) {
-		t.Fatalf("unstarted %v (%v), want %s", ids, err, g.ID)
+	// An open problem its duty owner has never seen is pending.
+	rows, err := q.db().ProblemsLockWakeBatch(ctx, "hal")
+	if err != nil || !slices.ContainsFunc(rows, func(p db.ProblemsLockWakeBatchRow) bool { return p.ID == g.ID }) {
+		t.Fatalf("problem %s missing from pending batch (%v)", g.ID, err)
 	}
 
 	// The run-rate breaker: 25 runs in the last hour against no usual pauses the bot and raises one problem without an
