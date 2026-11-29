@@ -102,15 +102,17 @@ Required artifacts must be stored for that execution and the acceptance identifi
 
 Delivery reconciliation preserves an open, explicitly selected earlier-result offer while its execution, artifacts and required delivery evidence remain eligible. The offer still requires an explicit answer.
 
+When a later confirmed successful agent turn has no work report, exact verified delivery can be offered with the earlier confirmed successful work report and its eligible artifacts. The offer identifies that earlier execution and requires an explicit answer.
+
 An acceptance offer shows a short outcome and available verification from the offered result, with references to its task, selected artifacts and observed pull request and release. Missing evidence stays unknown.
 
 An operator may reject an open offer after its result loses eligibility. The rejection applies to the offered result.
 
 A missing result enters durable reconciliation. After eligible deliveries, answers and pending work have been considered, Fleet can continue the same task session.
 
-Two automatic recovery turns are allowed per episode within 90 minutes, and the second requires independently verified progress. Exhausted or unavailable recovery opens a decision for the task owner.
+Two automatic recovery turns are allowed per episode within 90 minutes, and the second requires independently verified progress. An exhausted episode can ask the owner to authorize bounded recovery when the continuation prerequisites hold.
 
-A retry can renew the recovery budget once per decision. Replaying the answer preserves that renewal. When Fleet refuses a continuation, including after a deadline stop, it names the prerequisite and offers explicit continuation under current task authority or closure in place of another retry.
+A retry can renew the recovery budget once per decision. Replaying the answer preserves that renewal. Blocked technical recovery opens a deduplicated Problem with the prerequisite and available controls. When a retained result is eligible, its offer remains an owner choice. Fleet preserves existing authority and does not replay an unknown external effect.
 
 The authorized operator can request an offer of the exact retained result when it meets the existing acceptance requirements and its remaining checks are verified.
 
@@ -122,7 +124,7 @@ Question settlement, dependency changes, confirmed turn closure and delivery obs
 
 A coordinator reducer uses existing dispatch, acceptance and session queues and retains the disposition of each wake.
 
-An independent auditor restores missing wakes from current facts. An idle task waiting on a result has a reconciliation item, a delivery watch, a result offer or a recovery decision.
+An independent auditor restores missing wakes from current facts. An idle task waiting on a result has a reconciliation item, a delivery watch, a result offer, a genuine owner decision or a Problem.
 
 #### YouTrack project handoff
 

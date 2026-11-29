@@ -126,7 +126,7 @@ The three independent fixed-header reads use one ordered batch under the same pr
 
 ## Task lifecycle
 
-The task transition owner and question answer paths retain wake records in PostgreSQL. A blocker wake fans out through the reverse dependency index. Delivery snapshots retain exact task correlations in the same transaction. Confirmed terminal agent turns record their wake before compatibility settlement. The task lifecycle work kit resolves the current facts and admits an ordinary session message, updates a delivery watch, opens an offer, or records a recovery decision.
+The task transition owner and question answer paths retain wake records in PostgreSQL. A blocker wake fans out through the reverse dependency index. Delivery snapshots retain exact task correlations in the same transaction. Confirmed terminal agent turns record their wake before compatibility settlement. The lifecycle reducer can admit an ordinary session message, update a delivery watch, offer an eligible result, ask for an owner decision or record a deduplicated technical Problem. Startup and the reducer retire Fleet-generated fail-only technical questions through normal question withdrawal.
 
 `task_get` exposes the current next action. `task_lifecycle_check` reports scoped wake health and a bounded sample of missing obligations. The independent periodic audit repairs missing wakes through the same work kit. An affirmative delivery verification reports the exact `worker_done.liveCheck` key and observed evidence. Automatic recovery retains its episode, deadline and admitted work in PostgreSQL. Dispatch and host handout recheck the deadline and task fences.
 

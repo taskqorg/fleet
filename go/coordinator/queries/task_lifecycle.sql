@@ -73,6 +73,9 @@ WHERE t.state IN ('waiting','in_progress')
   ))
   OR (
    NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+   AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
+    ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
+    WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
    ) OR (SELECT e.state='succeeded' AND e.kind='agent_run' AND e.observation='confirmed'
@@ -128,7 +131,9 @@ JOIN execution e ON e.id=v.execution_id WHERE v.task_id=$1 AND e.state IN ('prep
 
 -- name: TaskDeliveryVerified :one
 SELECT EXISTS (
- SELECT 1 FROM execution e WHERE e.task_id=sqlc.arg(task_id) AND e.kind='agent_run'
+ SELECT 1 FROM execution e JOIN task t ON t.id=e.task_id
+ WHERE e.task_id=sqlc.arg(task_id) AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
  AND e.data->'report'->>'outcome'='succeeded'
  AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
@@ -225,6 +230,22 @@ UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progr
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
 ORDER BY seq;
+
+-- name: TaskTechnicalRecoveryQuestions :many
+-- Only Fleet's generated fail-only technical cards are eligible for rerouting.
+SELECT q.id,q.text,q.execution_id,q.session_id,coalesce(q.data->>'taskRecovery','abandoned')::text AS cause
+FROM question q
+WHERE q.task_id=$1 AND q.state='open' AND q.kind='operator_decision' AND q.asked_by='fleet'
+ AND q.data->>'idle'='true' AND q.options='["fail task"]'::jsonb
+ AND (q.data->>'taskRecovery' IN ('continuation_blocked','delivery','reply','result','wake_failed')
+  OR (NOT (q.data ? 'taskRecovery') AND EXISTS (
+   SELECT 1 FROM execution e WHERE e.id=q.execution_id AND e.task_id=q.task_id AND e.problem='unknown:abandoned'
+  )))
+ORDER BY q.seq;
+
+-- name: TaskRecoveryProblemFind :one
+SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
+ AND data->>'taskId'=sqlc.arg(task_id)::text ORDER BY seq DESC LIMIT 1;
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (

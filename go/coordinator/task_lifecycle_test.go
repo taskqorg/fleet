@@ -344,6 +344,136 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	}
 }
 
+func assertTaskRecoveryProblem(t *testing.T, e *testCoordEnv, taskID, kind, reason string) string {
+	t.Helper()
+	var problemID, body string
+	var questions, count int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id,text,count,
+		(SELECT count(*) FROM question WHERE task_id=$2 AND state='open' AND options='["fail task"]'::jsonb)
+		FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(taskID, kind), taskID).Scan(&problemID, &body, &count, &questions); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, reason) || questions != 0 || count != 1 {
+		t.Fatalf("problem=%q, occurrences=%d, fail-only questions=%d, want a single incident containing %q", body, count, questions, reason)
+	}
+	return problemID
+}
+
+func TestTaskTechnicalRecoveryRouting(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, update, kind, reason string
+	}{
+		{"actor guard", "directed_by='invented-current-director'", recoveryContinuationBlocked, "different directing actors"},
+		{"project guard", "project_id='invented-other-project'", recoveryContinuationBlocked, "task or project scope"},
+		{"unknown outcome", "state='failed',observation='unconfirmed',problem='unknown:abandoned'", "abandoned", "outcome is unknown"},
+		{"confirmed work failure", `data='{"report":{"outcome":"failed"}}'`, "", "reported that the task is incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE execution SET "+tc.update+" WHERE id=$1", run)
+			h := e.ownerHeaders()
+			legacy := ""
+			if tc.kind != "" {
+				legacy = newID()
+				data := questionData{Idle: true}
+				if tc.kind != "abandoned" {
+					data.TaskRecovery = tc.kind
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := askQuestionAs(q, questionAsk{ID: legacy, Kind: "operator_decision", TaskID: taskID, ExecutionID: &run,
+						SessionID: &sid, AskedBy: ptr("fleet"), Options: jsonBytes([]string{idleFail}), Data: jsonBytes(data), Text: tc.reason})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "actor guard" {
+				e.opInto(t, "task_update", doc{"taskId": taskID, "action": "pause"}, h, &contract.TaskDetail{})
+				settleStartupTasks(e.ctx, e.app)
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				var held contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &held)
+				if held.State != "paused" || len(held.Executions) != 1 {
+					t.Fatalf("technical recovery disturbed an explicit hold: %+v", held.NextAction)
+				}
+				e.opInto(t, "task_update", doc{"taskId": taskID, "action": "resume"}, h, &contract.TaskDetail{})
+			}
+
+			var first string
+			for range 2 {
+				settleStartupTasks(e.ctx, e.app)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
+				if tc.kind == "" {
+					decision := detail.NextAction
+					if decision == nil || decision.Kind != contract.TaskNextActionKindQuestion || first != "" && first != decision.Reference {
+						t.Fatalf("a confirmed failure must keep its owner decision: %+v", decision)
+					}
+					first = decision.Reference
+					continue
+				}
+				got := assertTaskRecoveryProblem(t, e, taskID, tc.kind, tc.reason)
+				if first != "" && got != first {
+					t.Fatalf("restart/replay replaced Problem %s with %s", first, got)
+				}
+				first = got
+				for _, question := range detail.Questions {
+					if question.Id == legacy && question.State != "withdrawn" {
+						t.Fatalf("legacy prompt is %s, want withdrawn", question.State)
+					}
+				}
+				if len(detail.Executions) != 1 {
+					t.Fatalf("blocked recovery admitted another execution: %+v", detail.Executions)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskReplyWithConflictingReceiptDoesNotReplay(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, run, qid := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "succeeded")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := askQuestionAs(q, questionAsk{ID: qid, Kind: "agent_question", Text: "Which target?", TaskID: taskID,
+			SessionID: &sid, ExecutionID: &run, AskedBy: ptr("execution:" + run)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := e.ownerHeaders()
+	answer := func() {
+		e.opInto(t, "question_answer", doc{"questionId": qid, "answer": "Use the existing target"}, h, &contract.QuestionRow{})
+	}
+	answer()
+	lifecycleSQL(t, e, `INSERT INTO queued_message (id,session_id,task_id,request_id,text,state)
+		VALUES ($1,$2,$3,$4,'an incompatible cancelled receipt','cancelled')`, newID(), sid, taskID, "reply:"+qid)
+	runLifecycleWake(t, e, "reply:"+qid, time.Now().Add(time.Second))
+	first := assertTaskRecoveryProblem(t, e, taskID, "reply", "incompatible or cancelled message")
+	for range 2 {
+		answer()
+		settleStartupTasks(e.ctx, e.app)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+		if got := assertTaskRecoveryProblem(t, e, taskID, "reply", "incompatible or cancelled message"); got != first {
+			t.Fatalf("answer replay replaced the Problem: %s -> %s", first, got)
+		}
+	}
+	var executions, sent int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM execution WHERE task_id=$1),
+		(SELECT count(*) FROM message WHERE request_id=$2)`, taskID, "reply:"+qid).Scan(&executions, &sent); err != nil || executions != 1 || sent != 0 {
+		t.Fatalf("conflicting receipt replay: %d runs, %d messages, err=%v", executions, sent, err)
+	}
+}
+
 func TestTaskDependencyWake(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project = "dependency-wake-test"
