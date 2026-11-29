@@ -118,3 +118,44 @@ export const appOriginalsFixture = {
     } },
   ],
 };
+
+const filesGrant = {
+  id: 'grant:d1111111-1111-4111-8111-111111111111', projectId: project, server: 'fixture-server',
+  kind: 'files', level: 'read', state: 'ready', requestId: 'fixture-files-read', askedBy: me.email,
+  scope: { paths: ['/fixture/files'] }, reason: 'Read the synthetic sample files.',
+  recipe: [], user: 'fixture-reader', createdAt: Date.parse(date),
+  probe: { at: Date.parse(date), ok: true },
+} satisfies Ops['access_grants']['reply']['grants'][number];
+const setupSettings: Ops['project_context']['reply']['settings'] & { id: string; name: string; contextFiles: string[] } =
+  { id: project, name: 'Synthetic project', contextFiles: [] };
+const setupResponses = [
+  ...shared.map(row => ['project_list', 'projects_view'].includes(row.op) ? { ...row, required: true } : row),
+  response('project_context', { projectId: project }, {
+    id: project, name: setupSettings.name, settings: {}, content: { settings: setupSettings, contextFiles: [] },
+    unknownKeys: [], context: [], revision: 1, contentSha: '0'.repeat(64),
+  }, true),
+  response('project_view', { projectId: project }, {
+    conversations: [], conversationsTotal: 0, decisions: [], delivery: [], inWork: [], inWorkTotal: 0,
+    lastMergedAt: null, merged: 0, pipelines: [], results: [], resultsTotal: 0, waiting: [], waitingTotal: 0,
+  }, true),
+  response('access_grants', { projectId: project }, { servers: [], grants: [filesGrant] }, true),
+  response('project_apps', { projectId: project }, { apps: [] }, true),
+] satisfies FixtureResponse[];
+
+const setupPath = '/projects/TST/setup';
+const setupAccess = '[data-ui=project-setup][aria-label=Setup] [data-ui=project-access]';
+export const setupLandmarks = {
+  overview: setupAccess + ' [role=rowheader] button[aria-expanded=false]',
+  'files-grant': setupAccess + ' .access-detail',
+};
+
+export const projectSetupFixture = {
+  version: 1, clock,
+  cases: (['overview', 'files-grant'] as const).map(state => {
+    const path = state === 'overview' ? setupPath : setupPath + '?grant=' + encodeURIComponent(filesGrant.id);
+    return {
+      scopeKey: 'pages/projects/setup:' + state,
+      scenario: { start: path, target: path, flow: 'open', landmark: setupLandmarks[state], responses: setupResponses },
+    };
+  }),
+};
