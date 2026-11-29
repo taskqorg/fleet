@@ -88,7 +88,9 @@ An `mcp connection` server checks once a minute whether its executable still exi
 
 Each `top` entry is `{pid, user, command, memBytes, ageSeconds, fleet}`. Every field is filled on both platforms: `pid`, the full `user` name (not cut to eight characters) and `ageSeconds` come from the same `ps` row as the memory, and `command` is the executable's base name even when it contains spaces (`Google Chrome Helper`). `command` is the program base name only: no arguments or paths, under the telemetry no-content rule. `fleet` is true when the process carries a run marker, is a Fleet program from `fleetProcesses`, or runs as a dedicated Fleet user (a name starting with `fleet`: `fleet`, `fleet-agent`, `fleet-ci-vm` on pds18, where the CI guest of [pds18 CI](../../deploy/infrastructure/pds18-ci/README.md) holds 16 GiB by design). On macOS the Docker Desktop VM shows as its own process with its memory.
 
-The poll's `load` and the `host.heartbeat` span carry the same readings. The heartbeat keeps them in `fleet.swap_used`, `fleet.swap_total`, `fleet.mem_compressed`, `fleet.tmp_used` and `fleet.top` (a short `command:memMB` list).
+The poll's `load` and the `host.heartbeat` span carry these readings. The heartbeat keeps them in `fleet.swap_used`, `fleet.swap_total`, `fleet.mem_compressed`, `fleet.tmp_used` and `fleet.top` (a short `command:memMB` list).
+
+Linux heartbeats also report [paging and memory stalls](fleet-telemetry.md#linux-memory-activity). Swap occupancy is the space in use at sample time. Swap-in and swap-out deltas show activity during the interval, and stall deltas show time spent waiting for memory. These interval readings are diagnostic and do not feed saturation alerts or dispatch placement.
 
 ### 6. `host-saturation`
 

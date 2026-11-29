@@ -51,8 +51,9 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	obs.SetSink(appendSpan)
 	errtrack.Go("telemetry.minute", func() {
 		prev := map[int]float64{}
+		var memoryActivity hostMemoryActivity
 		for t := time.Now(); ; t = time.Now() {
-			heartbeat(root, prev)
+			heartbeat(root, prev, &memoryActivity)
 			queueSpans(db)
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
@@ -281,7 +282,7 @@ func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
 
 // heartbeat writes host.heartbeat with host readings and, as its children, one process.reading per running Fleet
 // process. prev holds each Fleet pid's CPU seconds at the previous beat.
-func heartbeat(root string, prev map[int]float64) {
+func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
@@ -306,6 +307,7 @@ func heartbeat(root string, prev map[int]float64) {
 	if len(pressure.Top) > 0 {
 		hb.Set("fleet.top", topAttr(pressure.Top))
 	}
+	memoryActivity.sample(hb)
 	var st unix.Statfs_t
 	if unix.Statfs(root, &st) == nil {
 		d := float64(st.Bavail) * float64(st.Bsize)

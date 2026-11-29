@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"fleet/obs"
 )
 
 func load1() (float64, bool) {
@@ -86,6 +88,79 @@ func swap() (used, total float64, ok bool) {
 		return 0, 0, false
 	}
 	return m["SwapTotal"] - m["SwapFree"], m["SwapTotal"], true
+}
+
+// hostMemoryActivity holds valid counters from the preceding heartbeat only.
+type hostMemoryActivity map[string]uint64
+
+func (previous *hostMemoryActivity) sample(hb *obs.Span) {
+	vmstat, vmstatErr := os.ReadFile("/proc/vmstat")
+	pressure, pressureErr := os.ReadFile("/proc/pressure/memory")
+	if vmstatErr != nil {
+		vmstat = nil
+	}
+	if pressureErr != nil {
+		pressure = nil
+	}
+	previous.record(hb, string(vmstat), string(pressure))
+}
+
+func (previous *hostMemoryActivity) record(hb *obs.Span, vmstat, pressure string) {
+	current := make(hostMemoryActivity)
+	for _, counter := range []struct{ suffix, data, row, prefix string }{
+		{"swap_in_pages", vmstat, "pswpin", ""},
+		{"swap_out_pages", vmstat, "pswpout", ""},
+		{"memory_stall_some_us", pressure, "some", "total="},
+		{"memory_stall_full_us", pressure, "full", "total="},
+	} {
+		value, valid := kernelCounter(counter.data, counter.row, counter.prefix)
+		last, hasBaseline := (*previous)[counter.suffix]
+		if valid {
+			current[counter.suffix] = value
+		}
+		missing := "missing." + counter.suffix
+		switch {
+		case !valid:
+			hb.Set(missing, "unavailable or invalid counter")
+		case !hasBaseline:
+			hb.Set(missing, "no previous sample")
+		case value < last:
+			hb.Set(missing, "counter reset")
+		default:
+			hb.Set("fleet."+counter.suffix, strconv.FormatUint(value-last, 10))
+		}
+	}
+	*previous = current
+}
+
+// kernelCounter reads a single vmstat value or the total= field of a PSI row.
+func kernelCounter(data, row, prefix string) (uint64, bool) {
+	var raw string
+	seen := false
+	for line := range strings.SplitSeq(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != row {
+			continue
+		}
+		if seen {
+			return 0, false
+		}
+		seen = true
+		if prefix == "" && len(fields) != 2 {
+			return 0, false
+		}
+		found := false
+		for _, field := range fields[1:] {
+			if value, ok := strings.CutPrefix(field, prefix); ok {
+				if found {
+					return 0, false
+				}
+				raw, found = value, true
+			}
+		}
+	}
+	value, err := strconv.ParseUint(raw, 10, 64)
+	return value, err == nil
 }
 
 // compressed: Linux has no compressor reading (zswap is counted in swap).
