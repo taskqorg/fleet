@@ -108,6 +108,37 @@ func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID str
 	return i, err
 }
 
+const taskBindingFailureQuestions = `-- name: TaskBindingFailureQuestions :many
+SELECT id FROM question WHERE task_id=$1 AND execution_id=$2
+ AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true'
+ AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb ORDER BY seq
+`
+
+type TaskBindingFailureQuestionsParams struct {
+	TaskID      *string
+	ExecutionID *string
+}
+
+func (q *Queries) TaskBindingFailureQuestions(ctx context.Context, arg TaskBindingFailureQuestionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskBindingFailureQuestions, arg.TaskID, arg.ExecutionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskDeliveryOwnedChecks = `-- name: TaskDeliveryOwnedChecks :many
 SELECT v.execution_id, v.deadline, v.verification_key FROM task_delivery_verification v
 JOIN execution e ON e.id=v.execution_id WHERE v.task_id=$1 AND e.state IN ('preparing','running','waiting')

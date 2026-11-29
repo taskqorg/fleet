@@ -2,11 +2,76 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"fleet/coordinator/db"
 )
+
+// Only the exact installed PR and a confirmed pre-start binding failure may
+// supersede the generic decision for the latest run.
+func TestInstalledDeliveryBeforeBindingFailure(t *testing.T) {
+	landed := time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)
+	task := db.Task{
+		ID: "task", ProjectID: ptr("fleet"), CreatedAt: landed.Add(-time.Hour),
+		CompletionRequirements: []byte(`{"prNumber":42,"branch":"fleet/task","liveCheck":"Check the installed service"}`),
+	}
+	run := db.TaskAcceptanceExecutionRow{
+		Kind: db.ExecutionKindAgentRun, State: db.ExecutionStateFailed, Observation: db.ObservationConfirmed,
+		Problem: ptr(nativeBindingPreparationFailure), SessionID: ptr("session"), EndedAt: ptr(landed.Add(time.Minute)),
+	}
+	pr := deliveryMergedPR{
+		Repo: githubPublicRepo, Number: 42, URL: "https://github.com/taskqorg/fleet/pull/42", Branch: "fleet/task",
+		HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40),
+		Stage: "installed", Delivered: true, ReleaseCovered: true, Release: "v1.261128.1",
+		MergedAt: landed.Add(-time.Minute).Format(time.RFC3339), DeliveredAt: landed.Format(time.RFC3339),
+		InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261128.1"}},
+	}
+	policy := deliveryProjectPolicy{repos: map[string]bool{"github.com/" + githubPublicRepo: true}}
+	proof := db.TaskDeliveryResult{TaskID: task.ID, ProjectID: task.ProjectID}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*db.Task, *db.TaskAcceptanceExecutionRow, *db.TaskDeliveryResult, *deliveryMergedPR)
+	}{
+		{name: "exact match"},
+		{name: "wrong task", mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, proof *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+			proof.TaskID = "other"
+		}},
+		{name: "wrong PR", mutate: func(t *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+			t.CompletionRequirements = []byte(`{"prNumber":43,"branch":"fleet/task","liveCheck":"Check the installed service"}`)
+		}},
+		{name: "unverified deployment", mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, pr *deliveryMergedPR) {
+			pr.InstalledOn = nil
+		}},
+		{name: "protected stage", mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, pr *deliveryMergedPR) {
+			pr.Stage = "mq_failed"
+		}},
+		{name: "unrelated failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+			run.Problem = ptr("preparation failed: unrelated error")
+		}},
+		{name: "unconfirmed failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+			run.Observation = db.ObservationUnconfirmed
+		}},
+		{name: "harness started", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+			run.StartedAt = ptr(landed)
+		}},
+		{name: "delivery after failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+			run.EndedAt = ptr(landed.Add(-time.Minute))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, run, proof, pr := task, run, proof, pr
+			if tc.mutate != nil {
+				tc.mutate(&task, &run, &proof, &pr)
+			}
+			proof.VerificationKey = deliveryCheckKey(task.ID, "Check the installed service", pr)
+			if got := installedDeliveryBeforeBindingFailure(task, run, proof, pr, policy); got != (tc.mutate == nil) {
+				t.Fatalf("matching installed proof = %v", got)
+			}
+		})
+	}
+}
 
 // Requirement: the installed coordinator and every required executor cover the release's own target.
 // Risk: counting only release tags strands coordinator-only work, while borrowing a different release's

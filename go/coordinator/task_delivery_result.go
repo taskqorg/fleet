@@ -200,6 +200,127 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 	})
 }
 
+const nativeBindingPreparationFailure = "preparation failed: native account/session binding mismatch"
+
+func isNativeBindingPreparationFailure(run db.TaskAcceptanceExecutionRow) bool {
+	return run.Kind == db.ExecutionKindAgentRun && run.State == db.ExecutionStateFailed &&
+		run.Observation == db.ObservationConfirmed && run.StartedAt == nil && run.EndedAt != nil &&
+		deref(run.SessionID) != "" && run.Outcome == "" && deref(run.Problem) == nativeBindingPreparationFailure
+}
+
+func installedDeliveryBeforeBindingFailure(t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
+	if !isNativeBindingPreparationFailure(run) || proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) ||
+		!pr.Delivered || pr.Stage != string(contract.DeliveryStageInstalled) || pr.RollbackConfirmed ||
+		!pr.ReleaseCovered || !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.HeadSHA) ||
+		!validCommitSHA(pr.MergeSHA) || pr.Number <= 0 || !deliveryRepositoryAllowed(policy, pr) ||
+		!releaseVersionRe.MatchString(releaseVersionOf(pr.Release)) || uiOnlyRelease(pr.Release) ||
+		!slices.ContainsFunc(pr.InstalledOn, func(host taskDeliveryHostProof) bool { return host.Target == "coordinator" }) {
+		return false
+	}
+	deliveredAt, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if err != nil || !deliveredAt.Before(*run.EndedAt) {
+		return false
+	}
+	requirement, err := taskLiveCheck(t)
+	if err != nil || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
+		return false
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil || req.Branch != "" && req.Branch != pr.Branch {
+		return false
+	}
+	// The retained row already correlates the PR to the task. Recheck explicit
+	// PR selectors without a session/forge fallback in case the task changed.
+	destination := deref(t.ResultDestination)
+	if req.PrNumber != nil || req.PullRequest != nil || req.PrURL != "" || len(explicitPRRefs(destination)) > 0 {
+		req.Branch = "" // A matching branch cannot substitute for an explicitly selected PR.
+		candidate := db.TaskDeliveryCandidatesRow{
+			CompletionRequirements: jsonBytes(req), ResultDestination: destination,
+		}
+		match, ok := matchTaskDeliveredPR(candidate, policy, nil, nil, []deliveryMergedPR{pr})
+		return ok && match.Stage == pr.Stage
+	}
+	return true
+}
+
+func withdrawDeliveredBindingFailureCard(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult) (bool, error) {
+	if proof.TaskID == "" || !isNativeBindingPreparationFailure(run) ||
+		(t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
+		return false, nil
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil || !installedDeliveryBeforeBindingFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+		return false, err
+	}
+	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+	if err != nil || pending {
+		return false, err
+	}
+	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
+	if err != nil || reply {
+		return reply, err
+	}
+	ids, err := q.db().TaskBindingFailureQuestions(q.ctx(), db.TaskBindingFailureQuestionsParams{TaskID: &t.ID, ExecutionID: &run.ID})
+	if err != nil {
+		return false, err
+	}
+	reason := fmt.Sprintf("The exact task delivery in PR #%d was verified installed before the native binding failure.", pr.Number)
+	withdrawal := jsonBytes(struct {
+		Reason string `json:"reason"`
+		Actor  string `json:"actor"`
+		At     int64  `json:"at"`
+	}{reason, "fleet", nowMs()})
+	for _, id := range ids {
+		moved, err := questionTransition(q, id, questionEvent{To: "withdrawn", Withdrawal: withdrawal})
+		if err != nil {
+			return false, err
+		}
+		if moved {
+			if err := audit(q, "question:"+id, "state", "open", "withdrawn", auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult) error {
+	blocked, err := waitReason(q, t.ID)
+	if err != nil || blocked != "" {
+		return err
+	}
+	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
+	if err != nil || reply {
+		return err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil {
+		return err
+	}
+	requirement, err := taskLiveCheck(t)
+	if err != nil {
+		return err
+	}
+	verified, err := taskDeliveryVerified(q, t, requirement, pr)
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("PR #%d was verified installed in %s. A later turn stopped during preparation because its native account and session binding did not match.", pr.Number, pr.Release)
+	if verified {
+		offered, err := earlierDeliveryOffer(q, t, pr)
+		var conflict *HTTPError
+		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
+			return err
+		}
+		if offered {
+			return problemClose(q, taskRecoveryCause(t.ID, "delivery"))
+		}
+	} else {
+		reason += " The required live check is still open."
+	}
+	return taskRecoveryProblem(q, t, run.ID, deref(run.SessionID), reason, "delivery")
+}
+
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
 	t, err := taskLoad(q, taskID)
 	if err != nil {

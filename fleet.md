@@ -118,6 +118,10 @@ The authorized operator can request an offer of the exact retained result when i
 
 A failed execution or explicit report of incomplete work can require an operator decision.
 
+When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
+
+Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
+
 Task details flag a missing completion report for the latest confirmed successful task-bound agent run. The note clears on continuation, an explicit offer or valid completion evidence.
 
 Question settlement, dependency changes, confirmed turn closure and delivery observations commit durable PostgreSQL wakes with their facts.

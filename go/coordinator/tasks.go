@@ -670,6 +670,22 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	var bindingFailure bool
+	var proof db.TaskDeliveryResult
+	if !pending && isNativeBindingPreparationFailure(latest) {
+		proof, err = q.db().TaskDeliveryProof(q.ctx(), id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		bindingFailure, err = withdrawDeliveredBindingFailureCard(q, task, latest, proof)
+		if err != nil {
+			return false, err
+		}
+	}
 	open, err := q.db().TaskOpenAcceptances(q.ctx(), &id)
 	if err != nil {
 		return false, err
@@ -700,10 +716,6 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err := questionsWithdraw(q, superseded); err != nil {
 		return false, err
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
 	needsDecision := idleExecutionNeedsDecision(latest)
 	if pending || !needsDecision {
 		if err := withdrawSettledIdleDecision(q, id, pending); err != nil {
@@ -712,6 +724,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if _, err := settleTask(q, id, ""); err != nil || pending {
 		return false, err
+	}
+	if bindingFailure {
+		return false, reportDeliveredBindingFailure(q, task, latest, proof)
 	}
 	if !needsDecision && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed) {
 		return false, nil

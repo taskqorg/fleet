@@ -352,6 +352,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err := withdrawResolvedTaskRecovery(q, t, proof); err != nil {
 		return "", time.Time{}, err
 	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, err
+	}
+	bindingFailure, err := withdrawDeliveredBindingFailureCard(q, t, latest, proof)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	blocked, err := waitReason(q, t.ID)
 	if err != nil {
 		return "", time.Time{}, err
@@ -377,9 +385,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if pending {
 		return "", now.Add(15 * time.Second), nil
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", time.Time{}, err
+	if bindingFailure {
+		if _, err := settleTask(q, t.ID, ""); err != nil {
+			return "", time.Time{}, err
+		}
+		return "native binding recovery", time.Time{}, reportDeliveredBindingFailure(q, t, latest, proof)
 	}
 	e, err := executionMaybe(q, latest.ID)
 	if err != nil {
