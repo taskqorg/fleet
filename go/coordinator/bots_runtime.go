@@ -551,7 +551,6 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			return nil, s.ID, false, err
 		}
 		text, problems = triggerChangeText(b.ProjectId, lines), ids
-		req.Cause = "needs_you"
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)

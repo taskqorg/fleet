@@ -899,7 +899,6 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	}
 	_, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, Text: head, SentBy: "Fleet", Source: "trigger",
 		CheckPause: !manual, Trigger: &t, Thread: subject})
-
 	return sent, err
 }
 
