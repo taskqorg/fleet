@@ -455,6 +455,7 @@ func resultBytes(q *Request) (any, error) {
 		return nil, err
 	}
 	ctx, a := context.WithoutCancel(q.ctx()), q.app
+	// Use the stored declaration for both full and partial responses.
 	media, size := x.MediaType, x.Size
 	viewable := regexp.MustCompile(`^(image|video|text)/|^application/(json|xml)`).MatchString(media)
 	head := func(h http.Header) {
