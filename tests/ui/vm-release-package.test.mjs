@@ -14,7 +14,8 @@ test('release build recipe includes the verifier, broker and guest entrypoints',
   assert.match(build, /cp "\$work\/verifier\/"\* "\$stage\/deploy\/design-verifier\/"/);
   assert.match(build, /target" = linux\/amd64[\s\S]*compare-png/);
   for (const file of ['vm-backend.mjs', 'vm-broker.py', 'vm-preflight.py', 'vm-guest.py',
-    'vm-guest-worker.mjs', 'vm-guest-worker.py', 'fleet-design-vm-worker.socket', 'fleet-design-vm-worker.service', 'fleet-design-vm.socket', 'fleet-design-vm.service', 'fleet-design-vm-guest.service',
+    'vm-guest-worker.mjs', 'vm-guest-worker.py', 'vm-readiness.py', 'worker/readiness.mjs',
+    'fleet-design-vm-worker.socket', 'fleet-design-vm-worker.service', 'fleet-design-vm.socket', 'fleet-design-vm.service', 'fleet-design-vm-guest.service',
     'fleet-design-verifier-vm.conf', 'fleet-design-vm-tmpfiles.conf', 'prepare-renderer-mounts.sh', 'VM-PROTOCOL.md']) {
     assert.ok(statSync(fileURLToPath(new URL('deploy/design-verifier/' + file, root))).isFile(), file);
   }

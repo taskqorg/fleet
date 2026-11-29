@@ -12,6 +12,8 @@ REQUEST = struct.Struct('>4sBB2s32sQ32s')
 RESPONSE = struct.Struct('>4sBBB1s32s32s32sQ32s')
 LIMITS = {1: (0, 1024, 25), 2: (4 + 96 * 1024 + 96 * 1024 * 1024, 24 * 1024 * 1024, 60),
           3: (32 * 1024 * 1024, 32 * 1024 * 1024, 65), 4: (64 * 1024 * 1024 + 2048, 1024, 10)}
+QUALIFY = 6
+LIMITS[QUALIFY] = (64, 9, 25)
 PORT = '/dev/virtio-ports/org.fleet.design-verifier'
 WORKER_SOCKET = '/run/fleet-design-vm-worker.sock'
 WORKER_REPLY = struct.Struct('>BQ')
@@ -42,7 +44,8 @@ def read_exact(stream, n):
 def read_request(stream, tempdir):
     magic, version, op, reserved, nonce, size, expected = REQUEST.unpack(read_exact(stream, REQUEST.size))
     maximum = capture.INPUT_MAX if op == capture.OPERATION else LIMITS.get(op, (-1,))[0]
-    if magic != b'FVMQ' or version != 1 or reserved != b'\0\0' or size > maximum:
+    if (magic != b'FVMQ' or version != 1 or reserved != b'\0\0' or size > maximum or
+            (op == QUALIFY and size != maximum)):
         raise ValueError('invalid request')
     hasher = hashlib.sha256()
     data = tempfile.TemporaryFile(dir=tempdir)
@@ -82,6 +85,8 @@ def worker_job(client, op, payload, maximum, seconds):
 
 def run_job(client, op, payload, tempdir):
     try:
+        if op == QUALIFY:
+            return load_sibling('vm-readiness').stage(lambda: worker_job(client, op, None, 9, 25))
         if op == capture.OPERATION:
             return load_sibling('vm-capture-guest').fixed_job(
                 capture, read_exact, payload, runner=lambda: worker_job(client, op, None, 0, 605)[0])

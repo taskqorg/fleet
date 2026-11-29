@@ -14,6 +14,8 @@ RELEASE = Path('/opt/fleet-design-verifier/current/deploy/design-verifier')
 STATE = Path('/var/lib/fleet-design-capture-job/job')
 REPLY = struct.Struct('>BQ')
 LIMITS = {1: (1024, 25), 2: (24 << 20, 60), 3: (32 << 20, 65), 4: (1024, 10)}
+QUALIFY = 6
+LIMITS[QUALIFY] = (9, 25)
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp'}
 CAPTURE_TOOLCHAIN_STATUS = 3  # Empty capture-only status in vm-capture.py.
 
@@ -37,6 +39,8 @@ def run_job(op, client):
     if op not in LIMITS:
         raise ValueError('unknown protected worker operation')
     maximum, seconds = LIMITS[op]
+    if op == QUALIFY and (client.recv(1) or (os.getuid(), os.getgid()) != (990, 990)):
+        raise ValueError('qualification requires the fixed capture worker')
     args = ['/usr/bin/node', str(RELEASE / 'vm-guest-worker.mjs'), str(op)]
     with subprocess.Popen(args, stdin=client, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env=ENV, start_new_session=True) as process:

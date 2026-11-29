@@ -41,6 +41,41 @@
         "last": {"$ref": "host-protocol.schema.json#/$defs/UpdateResult"}
       }
     },
+    "RendererQualificationState": {
+      "type": "string",
+      "enum": ["dormant", "refused", "staged", "unconfirmed", "checked"]
+    },
+    "RendererQualification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": {"$ref": "#/$defs/RendererQualificationState"},
+        "reason": {"type": "string"},
+        "requestId": {"type": "string"},
+        "releaseVersion": {"type": "string"},
+        "releaseCommit": {"type": "string"},
+        "releaseSha256": {"type": "string"},
+        "launchSha256": {"type": "string"},
+        "at": {"type": "integer"},
+        "checks": {"$ref": "#/$defs/RendererWorkerChecks"}
+      }
+    },
+    "RendererWorkerChecks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workerUid", "workerGid", "allocation", "privateTmp", "staging", "cleanup"],
+      "properties": {
+        "workerUid": {"type": "integer"},
+        "workerGid": {"type": "integer"},
+        "git": {"type": "boolean"},
+        "tar": {"type": "boolean"},
+        "allocation": {"type": "boolean"},
+        "privateTmp": {"type": "boolean"},
+        "staging": {"type": "boolean"},
+        "cleanup": {"type": "boolean"}
+      }
+    },
     "Pds18StateFile": {
       "$comment": "/var/lib/fleet-update/pds18-state.json, written by fleet-update on PDS18; the coordinator reads hostId and each part's last for that host's row",
       "type": "object",

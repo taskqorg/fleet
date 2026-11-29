@@ -24,6 +24,70 @@ func (v *Pds18StateFile) Validate() error {
 	return nil
 }
 
+type RendererQualification struct {
+	At             *int64                     `json:"at,omitempty"`
+	Checks         *RendererWorkerChecks      `json:"checks,omitempty"`
+	LaunchSha256   *string                    `json:"launchSha256,omitempty"`
+	Reason         *string                    `json:"reason,omitempty"`
+	ReleaseCommit  *string                    `json:"releaseCommit,omitempty"`
+	ReleaseSha256  *string                    `json:"releaseSha256,omitempty"`
+	ReleaseVersion *string                    `json:"releaseVersion,omitempty"`
+	RequestId      *string                    `json:"requestId,omitempty"`
+	State          RendererQualificationState `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *RendererQualification) Validate() error {
+	if v.Checks != nil {
+		if err := Check(v.Checks, "checks"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type RendererQualificationState string
+
+const (
+	RendererQualificationStateDormant     RendererQualificationState = "dormant"
+	RendererQualificationStateRefused     RendererQualificationState = "refused"
+	RendererQualificationStateStaged      RendererQualificationState = "staged"
+	RendererQualificationStateUnconfirmed RendererQualificationState = "unconfirmed"
+	RendererQualificationStateChecked     RendererQualificationState = "checked"
+)
+
+// RendererQualificationStateValues lists every RendererQualificationState in schema order.
+var RendererQualificationStateValues = []RendererQualificationState{RendererQualificationStateDormant, RendererQualificationStateRefused, RendererQualificationStateStaged, RendererQualificationStateUnconfirmed, RendererQualificationStateChecked}
+
+// Valid: v is one of the schema's values.
+func (v RendererQualificationState) Valid() bool {
+	for _, x := range RendererQualificationStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type RendererWorkerChecks struct {
+	Allocation bool  `json:"allocation"`
+	Cleanup    bool  `json:"cleanup"`
+	Git        *bool `json:"git,omitempty"`
+	PrivateTmp bool  `json:"privateTmp"`
+	Staging    bool  `json:"staging"`
+	Tar        *bool `json:"tar,omitempty"`
+	WorkerGid  int64 `json:"workerGid"`
+	WorkerUid  int64 `json:"workerUid"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *RendererWorkerChecks) Validate() error {
+	return nil
+}
+
 // UpdateSignal: <data dir>/update/update.json: written by the executor from its poll answers (temp file, then rename, only when a value other than at changes), read by fleet-update
 type UpdateSignal struct {
 	At            string  `json:"at"`

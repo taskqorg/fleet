@@ -2,6 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Coordinator operations and host CI diagnostics for unified project publishing (GitHub PR + GitLab MR parity).",
   "operations": {
+    "design_renderer_readiness": {
+      "read": true,
+      "errors": [403],
+      "auth": "person",
+      "agent": "tool",
+      "description": "Read the point-in-time PDS18 Fleet renderer qualification receipt. Returns signed release and launch identity, fixed guest checks and confirmed teardown when observed. Starts no work."
+    },
     "design_verifier_status": {
       "read": true,
       "errors": [404],
@@ -101,6 +108,8 @@
     }
   },
   "$defs": {
+    "DesignRendererReadinessRequest": {"type": "object", "additionalProperties": false, "properties": {}},
+    "DesignRendererReadinessReply": {"$ref": "host-files.schema.json#/$defs/RendererQualification"},
     "DesignVerifierStatusRequest": {"type": "object", "additionalProperties": false, "properties": {}},
     "DesignVerifierObservation": {"type": "object", "additionalProperties": false,
       "required": ["kind", "state", "revision"],

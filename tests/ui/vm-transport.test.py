@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -198,6 +199,106 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(broker.recv_exact(client, header[8], time.monotonic() + 3), b'{"ready":true}')
         self.assertEqual(client.recv(1), b'')
         client.close(); thread.join(timeout=3); self.assertFalse(thread.is_alive())
+
+    def test_qualification_requires_root_and_exact_signed_broker_and_launch(self):
+        class Peer:
+            def __init__(self, connection, uid):
+                self.connection, self.uid = connection, uid
+
+            def getsockopt(self, level, name, size):
+                self.assert_peer(level, name, size)
+                return struct.pack('3i', 1, self.uid, self.uid)
+
+            @staticmethod
+            def assert_peer(level, name, size):
+                if (level, name, size) != (socket.SOL_SOCKET, socket.SO_PEERCRED, 12):
+                    raise ValueError('expected kernel peer credentials')
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        launch, body = b'i' * 32, struct.pack('>IIB', 990, 990, 31)
+        for uid, approved_broker, approved_launch, variant in (
+            (99, broker.BROKER_SHA, launch, 'non_root'),
+            (0, b'b' * 32, launch, 'wrong_broker'),
+            (0, broker.BROKER_SHA, b'x' * 32, 'wrong_launch'),
+            (0, broker.BROKER_SHA, launch, 'wrong_golden'),
+            (0, broker.BROKER_SHA, launch, 'legacy_request'),
+            (0, broker.BROKER_SHA, launch, 'no_start'),
+            (0, broker.BROKER_SHA, launch, 'wrong_start'),
+            (0, broker.BROKER_SHA, launch, 'valid'),
+        ):
+            with self.subTest(variant=variant):
+                client, server = socket.socketpair()
+                ran, errors = [], []
+
+                def manifest(_, *, expected_identity):
+                    if expected_identity != launch:
+                        raise ValueError('launch differs')
+                    if variant == 'wrong_golden':
+                        raise ValueError('golden digest mismatch')
+                    return launch, os.open('/dev/null', os.O_RDONLY), os.open('/dev/null', os.O_RDONLY)
+
+                def run(_, op, nonce, digest, payload, fd, bios, root):
+                    ran.append(op)
+                    self.assertEqual(payload.read(), launch + broker.BROKER_SHA)
+                    return 0, body
+
+                def work():
+                    with server:
+                        try:
+                            broker.serve(Peer(server, uid), manifest, run, tempfile.gettempdir())
+                        except (ValueError, EOFError) as error:
+                            errors.append(error)
+
+                with client:
+                    thread = threading.Thread(target=work)
+                    thread.start()
+                    challenge = broker.recv_exact(client, 40, time.monotonic() + 3)
+                    request = self.request(6, challenge[8:], approved_launch + approved_broker)
+                    client.sendall(request if variant == 'legacy_request' else b'FVQP' + request[4:])
+                    if variant in ('valid', 'no_start', 'wrong_start'):
+                        ready = broker.recv_exact(client, 104, time.monotonic() + 3)
+                        self.assertEqual(ready, b'FVQA\x01\0\0\0' + challenge[8:] + launch + broker.BROKER_SHA)
+                        self.assertEqual(ran, [])
+                        if variant == 'no_start':
+                            client.shutdown(socket.SHUT_WR)
+                        elif variant == 'wrong_start':
+                            client.sendall(b'FVQG\x01\0\0\0' + bytes(32))
+                        else:
+                            client.sendall(b'FVQG\x01\0\0\0' + challenge[8:])
+                    if variant == 'valid':
+                        response = broker.RESPONSE.unpack(broker.recv_exact(client, 144, time.monotonic() + 3))
+                        self.assertEqual((response[2], response[3], response[7], response[8]), (6, 0, launch, 9))
+                        self.assertEqual(broker.recv_exact(client, 9, time.monotonic() + 3), body)
+                        self.assertEqual(ran, [6])
+                        self.assertEqual(errors, [])
+                    else:
+                        try:
+                            self.assertEqual(client.recv(1), b'')
+                        except ConnectionResetError:
+                            pass  # Rejection can close before receiving the body.
+                        self.assertEqual(ran, [])
+                        self.assertEqual(len(errors), 1)
+                    thread.join(timeout=3)
+                    self.assertFalse(thread.is_alive())
+
+    def test_qualification_guest_fixture_is_removed_on_success_and_failure(self):
+        readiness = load('readiness', 'deploy/design-verifier/vm-readiness.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            def worker():
+                fixture = state / 'readiness/input/fixture'
+                self.assertEqual(fixture.read_bytes(), b'fleet-renderer-readiness\n')
+                self.assertEqual(fixture.stat().st_mode & 0o777, 0o440)
+                self.assertEqual((state / 'readiness/results').stat().st_mode & 0o777, 0o700)
+                return 0, b'fixture'
+            with patch.object(readiness, 'STATE', state), patch.object(readiness.os, 'chown'):
+                self.assertEqual(readiness.stage(worker), (0, b'fixture'))
+                self.assertEqual(list(state.iterdir()), [])
+                with self.assertRaises(TimeoutError):
+                    readiness.stage(lambda: (_ for _ in ()).throw(TimeoutError()))
+                self.assertEqual(list(state.iterdir()), [])
 
     def test_real_js_client_and_python_broker_framing(self):
         module = Path(os.environ.get('T199_CLIENT_MODULE', str(ROOT / 'deploy/design-verifier/vm-backend.mjs')))

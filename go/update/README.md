@@ -8,6 +8,7 @@
 
 - `fleet-update executor` updates one executor host.
 - `fleet-update pds18` updates the coordinator side, PDS18 executor, and UI independently. It installs the `fleet-postgres-backup` system timer and service from the verified updater.
+- The PDS18 pass also owns the dormant [renderer qualification target](../../deploy/design-verifier/README.md#fleet-qualification-target). It stages only the exact protected approval's signed components and records one typed probe result per approved request. Active renderer cutover remains under the protected renderer procedure.
 - `fleet-update backup-postgres` is the pds18 service entry point. A first run starts after installation, then the timer runs nightly. See the [backup contract](../../docs/designs/fleet-system-management.md#backups).
 - `fleet-update install-local <verified-stage> <releases>` prepares the managed CLI cache and switches the local release under the same lock as auto-update.
 - `fleet-update selftest` verifies the compiled-in Ed25519 release-key setup.

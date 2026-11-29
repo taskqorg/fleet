@@ -71,3 +71,35 @@ func TestMergeUpdateWorseWins(t *testing.T) {
 		t.Fatalf("%v", m)
 	}
 }
+
+func TestDesignRendererReadinessRequiresFleetScopeAndReceipt(t *testing.T) {
+	dir := t.TempDir()
+	old := pds18StateFile
+	t.Cleanup(func() { pds18StateFile = old })
+	pds18StateFile = filepath.Join(dir, "pds18-state.json")
+	if err := os.WriteFile(pds18StateFile, []byte(`{"hostId":"pds18-native"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	owner := &Request{person: &Person{Owner: true}}
+	check := func(want contract.RendererQualificationState) {
+		t.Helper()
+		out, err := getDesignRendererReadiness(owner, nil)
+		if err != nil || out.State != want {
+			t.Fatalf("renderer receipt %+v %v, want %s", out, err, want)
+		}
+	}
+	check(contract.RendererQualificationStateUnconfirmed)
+	receipt := filepath.Join(dir, contract.RendererReadinessFilename)
+	if err := os.WriteFile(receipt, []byte(`{"state":"checked"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(contract.RendererQualificationStateUnconfirmed)
+	if err := os.WriteFile(receipt, []byte(`{"state":"dormant","reason":"approval_absent"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(contract.RendererQualificationStateDormant)
+	outside := &Request{person: &Person{Grants: []personGrant{{Kind: "project", ID: "other"}}}}
+	if _, err := getDesignRendererReadiness(outside, nil); err == nil {
+		t.Fatal("a different project read the receipt")
+	}
+}

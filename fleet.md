@@ -432,6 +432,12 @@ Go rules:
 - Release binaries are built with `-trimpath` in one Linux CI job, each with a SHA-256 file: the coordinator for linux/amd64, darwin/arm64 and windows/amd64; the executor and the gateway for linux/amd64 and darwin/arm64. No macOS runner.
 - Checks per change: build, static checks, fast Go and app unit tests and one smoke of the real coordinator binary over HTTP (`tests/trial/slice.test.ts` through `tests/harness.ts`) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 
+## PDS18 renderer qualification
+
+**Proposed.** The signed PDS18 updater may stage the fixed renderer qualification components and run one synthetic probe for an exact protected approval record. The record binds project `fleet`, host `pds18-native`, the signed Linux release and the approved launch manifest.
+
+The updater retains the previous signed payload and uses the existing protected renderer rotation for broker and golden activation. Qualification reports the dedicated guest worker's checks and confirmed teardown as a point-in-time observation. It grants no capture or release authority. See the [renderer procedure](deploy/design-verifier/README.md#fleet-qualification-target).
+
 ## PDS18 database backup
 
 Fleet takes a private PostgreSQL custom-format dump nightly at 03:30 UTC under `/backup/fleet/daily/`. It keeps seven daily and four Sunday dumps and qualifies the first successful run by restoring its archive into an isolated PostgreSQL instance.

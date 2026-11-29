@@ -6,6 +6,10 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+type DesignRendererReadinessReply = RendererQualification
+
+type DesignRendererReadinessRequest = map[string]json.RawMessage
+
 type DesignVerifierEvidenceReply struct {
 	Branch       string                  `json:"branch"`
 	Head         string                  `json:"head"`
@@ -1116,6 +1120,7 @@ func (v *PublishingStatusRequest) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
+		"design_renderer_readiness":       {Read: true, Long: false, Errors: []int{403}, Auth: "person", Agent: "tool", Description: "Read the point-in-time PDS18 Fleet renderer qualification receipt. Returns signed release and launch identity, fixed guest checks and confirmed teardown when observed. Starts no work.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"design_verifier_evidence":        {Read: true, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "no", Description: "Resolve an exact Fleet PR head and branch to its admitted writer and active owner decision. The protected Fleet verifier alone can request one selected original PNG, bound to this decision and the retained artifact hash.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"branch\":{\"type\":\"string\"},\"head\":{\"type\":\"string\"},\"number\":{\"type\":\"integer\"},\"original\":{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"decision\":{\"type\":\"string\"},\"sha256\":{\"type\":\"string\"}},\"required\":[\"decision\",\"artifactId\",\"sha256\"],\"type\":\"object\"}},\"required\":[\"number\",\"head\",\"branch\"],\"type\":\"object\"}")},
 		"design_verifier_observe":         {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "no", Description: "Retain the protected Fleet verifier's GitHub provider and check readbacks. Restricted to its enrolled Fleet machine identity.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"authenticatedAt\":{\"type\":\"integer\"},\"checkRunId\":{\"type\":\"integer\"},\"expiresAt\":{\"type\":\"integer\"},\"externalId\":{\"type\":\"string\"},\"head\":{\"type\":\"string\"},\"keyFingerprint\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"revision\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"required\":[\"kind\",\"state\",\"revision\"],\"type\":\"object\"}")},
 		"design_verifier_status":          {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Read Fleet's protected design issuer registration, latest provider readiness, last successful authentication and exact-head check readbacks. No credentials.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
