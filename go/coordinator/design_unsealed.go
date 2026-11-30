@@ -1,6 +1,6 @@
 // An unsealed design selection is the Fleet owner's recorded choice of a retained draft that Fleet could not seal
 // (owner decision of 2026-11-30). It admits one implementation writer like a sealed selection, is marked unsealed
-// wherever it is stored or handed over, and yields to any sealed offer answered at or after it.
+// wherever it is stored or handed over, and yields to any sealed offer answered after it.
 package main
 
 import (
@@ -15,18 +15,19 @@ import (
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const designUnsealedAnswer = "Use this unsealed draft"
 const designUnsealedLimit = 12
 
 type unsealedDesign struct {
-	Unsealed   bool                              `json:"unsealed"`
-	Revision   int                               `json:"revision"`
-	Repository string                            `json:"repository"`
-	Artifacts  []contract.DesignUnsealedArtifact `json:"artifacts"`
-	Note       string                            `json:"note,omitempty"`
+	Unsealed bool `json:"unsealed"`
+	Revision int  `json:"revision"`
+	// SealedRevision is the newest sealed offer revision when the owner chose, unanswered then; 0 when there was none.
+	SealedRevision int64                             `json:"sealedRevision"`
+	Repository     string                            `json:"repository"`
+	Artifacts      []contract.DesignUnsealedArtifact `json:"artifacts"`
+	Note           string                            `json:"note,omitempty"`
 }
 type unsealedDesignData struct {
 	Selection *unsealedDesign `json:"designUnsealedSelection,omitempty"`
@@ -43,16 +44,20 @@ func unsealedDesignRecord(row db.Question) (*unsealedDesign, error) {
 	return d.Selection, nil
 }
 
-func (s *unsealedDesign) reply(row db.Question) contract.DesignUnsealedSelectReply {
+func (s *unsealedDesign) reply(row db.Question, inForce bool) contract.DesignUnsealedSelectReply {
+	state := "selected"
+	if !inForce {
+		state = "superseded"
+	}
 	return contract.DesignUnsealedSelectReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID),
-		Repository: s.Repository, State: "selected", Unsealed: true, Owner: deref(row.AnsweredBy), Artifacts: s.Artifacts, Note: strPtr(s.Note)}
+		Repository: s.Repository, State: state, Unsealed: true, Owner: deref(row.AnsweredBy), Artifacts: s.Artifacts, Note: strPtr(s.Note)}
 }
 
 func humanFleetOwner(q *Request) bool {
 	return q.agent == "" && q.caller == nil && q.person != nil && q.person.Owner && !q.person.machine()
 }
 
-// unsealedDesignInForce answers the newest unsealed selection of task, and whether no sealed offer was answered at or after it.
+// unsealedDesignInForce answers the newest unsealed selection of task, and whether no sealed offer was answered after it.
 func unsealedDesignInForce(q *Request, task string) (db.Question, bool, error) {
 	row, err := q.db().LatestUnsealedDesignSelection(q.ctx(), &task)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -61,10 +66,11 @@ func unsealedDesignInForce(q *Request, task string) (db.Question, bool, error) {
 	if err != nil {
 		return db.Question{}, false, err
 	}
-	if row.State != db.QuestionStateAnswered || row.AnsweredAt == nil {
-		return row, false, nil
+	s, err := unsealedDesignRecord(row)
+	if err != nil || s == nil || row.State != db.QuestionStateAnswered {
+		return row, false, err
 	}
-	outranked, err := q.db().DesignSealedAnsweredSince(q.ctx(), db.DesignSealedAnsweredSinceParams{TaskID: &task, Since: pgtype.Timestamptz{Time: *row.AnsweredAt, Valid: true}})
+	outranked, err := q.db().DesignSealedAnsweredFrom(q.ctx(), db.DesignSealedAnsweredFromParams{TaskID: &task, Revision: s.SealedRevision})
 	return row, err == nil && !outranked, err
 }
 
@@ -143,9 +149,9 @@ func (s *unsealedDesign) inputs(prefix string) []contract.InputArtifact {
 // unsealedDesignNotice is the mark the writer's turn text carries instead of the sealed selection line.
 func unsealedDesignNotice(row db.Question, s *unsealedDesign) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n\nUNSEALED design selection: the Fleet owner (%s) chose this unsealed draft for the task (decision %s). ", deref(row.AnsweredBy), row.ID)
+	fmt.Fprintf(&b, "\n\nUNSEALED design selection: the Fleet owner chose this unsealed draft for the task (decision %s). ", firstString(deref(row.Code), row.ID))
 	b.WriteString("Fleet did not seal it: no digest of sealed originals and no four-frame references exist to verify against. ")
-	b.WriteString("Use these owner-selected draft inputs for the current turn, and wherever the pull request cites the design selection, name it an unsealed owner selection with that decision ID.\n")
+	b.WriteString("Use these owner-selected draft inputs for the current turn, and wherever the pull request cites the design selection, name it an unsealed owner selection with that decision code.\n")
 	if s.Note != "" {
 		fmt.Fprintf(&b, "\nOwner note: %s\n", s.Note)
 	}
@@ -198,6 +204,17 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if err == nil && sealed.State == db.QuestionStateAnswered {
 		return out, fail(409, "The task's sealed design offer is already answered and takes precedence")
 	}
+	var sealedRevision int64
+	if err == nil {
+		seal, err := designRecord(sealed)
+		if err != nil {
+			return out, err
+		}
+		if seal == nil {
+			return out, fail(409, "Previous design offer is unreadable")
+		}
+		sealedRevision = int64(seal.Revision)
+	}
 	artifacts, ok, err := unsealedDesignArtifacts(q, "fleet", t.ID, r.ArtifactIds)
 	if err != nil {
 		return out, err
@@ -205,7 +222,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if !ok {
 		return out, fail(409, "Each selected artifact must be a stored artifact of this task")
 	}
-	s := unsealedDesign{Unsealed: true, Revision: 1, Repository: fleetDesignRepository, Artifacts: artifacts, Note: note}
+	s := unsealedDesign{Unsealed: true, Revision: 1, SealedRevision: sealedRevision, Repository: fleetDesignRepository, Artifacts: artifacts, Note: note}
 	prior, inForce, err := unsealedDesignInForce(q, t.ID)
 	if err != nil {
 		return out, err
@@ -221,14 +238,29 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 		s.Revision = p.Revision
 		// A retry of the same choice by the same owner answers the record while it is still in force.
 		if inForce && deref(prior.AnsweredBy) == q.person.Email && string(jsonBytes(*p)) == string(jsonBytes(s)) {
-			return p.reply(prior), nil
+			return p.reply(prior, true), nil
 		}
 		s.Revision++
+		// A replacement would strand the writer of the earlier selection, as createDesignOffer refuses for a seal.
+		writers, err := q.db().UnsealedDesignWriters(q.ctx(), &t.ID)
+		if err != nil {
+			return out, err
+		}
+		for _, writer := range writers {
+			build, err := getExecution(q, writer)
+			if err != nil {
+				return out, err
+			}
+			if !build.terminal() {
+				return out, fail(409, "Stop the active implementation before replacing its design")
+			}
+		}
 	}
 	owner := q.person.Email
-	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: "fleet", TaskID: t.ID, AskedBy: &owner,
-		Text: unsealedDesignQuestion(t, &s), Options: jsonBytes([]string{designUnsealedAnswer}), Data: jsonBytes(unsealedDesignData{Selection: &s}), DirectToOwner: true})
-	if err != nil {
+	// The decision is answered in the transaction that asks it: it never blocks the task, so the task is not settled.
+	id := newID()
+	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: id, Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
+		Text: unsealedDesignQuestion(t, &s), Options: jsonBytes([]string{designUnsealedAnswer}), AskedBy: &owner, Data: jsonBytes(unsealedDesignData{Selection: &s})}); err != nil {
 		return out, err
 	}
 	if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: id}); err != nil {
@@ -244,9 +276,6 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if err := audit(q, "task:"+t.ID, "designUnsealedSelection", nil, s, auditExtra{ProjectID: t.ProjectID, Note: "question:" + id}); err != nil {
 		return out, err
 	}
-	if _, err := settleTask(q, t.ID, ""); err != nil {
-		return out, err
-	}
 	if err := wakeTask(q, t.ID); err != nil {
 		return out, err
 	}
@@ -254,7 +283,33 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if err != nil {
 		return out, err
 	}
-	return s.reply(row), nil
+	return s.reply(row, true), nil
 }
 
-func init() { op("design_unsealed_select", selectUnsealedDesign) }
+func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contract.DesignUnsealedGetReply, error) {
+	var out contract.DesignUnsealedGetReply
+	t, err := taskLoad(q, r.TaskId)
+	if err != nil {
+		return out, err
+	}
+	if !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+		return out, errNotFound
+	}
+	row, inForce, err := unsealedDesignInForce(q, t.ID)
+	if err != nil {
+		return out, err
+	}
+	s, err := unsealedDesignRecord(row)
+	if err != nil {
+		return out, err
+	}
+	if s == nil {
+		return out, errNotFound
+	}
+	return contract.DesignUnsealedGetReply(s.reply(row, inForce)), nil
+}
+
+func init() {
+	op("design_unsealed_select", selectUnsealedDesign)
+	op("design_unsealed_get", getUnsealedDesign)
+}

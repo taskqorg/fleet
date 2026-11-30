@@ -10,7 +10,7 @@ import (
 )
 
 // Requirement (owner decision of 2026-11-30): the Fleet owner's recorded choice of an unsealed draft admits one
-// writer with the named artifacts and an unsealed mark; nobody else can record it; a sealed answer at or after it wins.
+// writer with the named artifacts and an unsealed mark; nobody else can record it; a sealed answer after it wins.
 func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	exec := func(sql string, args ...any) {
@@ -123,13 +123,23 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		inputs[1] != (contract.InputArtifact{ArtifactId: source, Path: prefix + "unsealed-2-source.tar.gz"}) {
 		t.Fatalf("writer inputs are not the selected artifacts: %+v", inputs)
 	}
-	for _, mark := range []string{"UNSEALED design selection", selection, "no digest of sealed originals and no four-frame references", "Owner note: Option one as drawn."} {
+	for _, mark := range []string{"UNSEALED design selection", "decision "+deref(row.Code)+")", "no digest of sealed originals and no four-frame references", "Owner note: Option one as drawn."} {
 		if !strings.Contains(notice, mark) {
 			t.Fatalf("writer notice lacks %q: %q", mark, notice)
 		}
 	}
 	if got := wait(claim(writer(), "c2")); got != "Another execution is implementing this design" {
 		t.Fatalf("two writers on one unsealed selection: %q", got)
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{draft}}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("a replacement stranded the running writer: %d", code)
+	}
+	var read contract.DesignUnsealedGetReply
+	var now contract.TaskDetail
+	e.opInto(t, "design_unsealed_get", doc{"taskId": task.Id}, e.ownerHeaders(), &read)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &now)
+	if read.QuestionId != selection || !read.Unsealed || read.State != "selected" || now.State != task.State {
+		t.Fatalf("wrong read of the selection, or the record moved the task from %s to %s: %+v", task.State, now.State, read)
 	}
 	publish := func(id string) error {
 		return as(owner, "", func(q *Request) error { return checkDesignPublication(q, task.Id, id, repo) })
@@ -158,6 +168,10 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	}
 	if err := publish(first); err == nil {
 		t.Fatal("the writer published after sealed rework")
+	}
+	e.opInto(t, "design_unsealed_get", doc{"taskId": task.Id}, e.ownerHeaders(), &read)
+	if read.State != "superseded" {
+		t.Fatalf("an outranked selection still reads as %s", read.State)
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{draft}}, e.ownerHeaders()); code != 409 {
 		t.Fatalf("an unsealed selection replaced an answered sealed offer: %d", code)

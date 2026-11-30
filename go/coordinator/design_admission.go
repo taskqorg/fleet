@@ -79,7 +79,7 @@ func activeDesignOffer(q *Request, task string) (db.Question, error) {
 	if err != nil || !needsDesignSelection(t) {
 		return db.Question{}, err
 	}
-	// The owner's unsealed selection admits until a sealed offer is answered at or after it (design_unsealed.go).
+	// The owner's unsealed selection admits until a sealed offer is answered after it (design_unsealed.go).
 	if unsealed, ok, err := unsealedDesignInForce(q, task); err != nil || ok {
 		return unsealed, err
 	}
@@ -139,14 +139,9 @@ func designWriter(row db.Question) (string, error) {
 
 const designInputDirectory = "design-review"
 
-// claimDesignBuild runs in the transaction that creates a start. The claim belongs to the
+// claimDesignInputs runs in the transaction that creates a start. The claim belongs to the
 // execution, and a replacement command for that execution needs fresh exclusive targets.
-func claimDesignBuild(q *Request, task, id, commandID, repo string) ([]contract.InputArtifact, error) {
-	inputs, _, err := claimDesignInputs(q, task, id, commandID, repo)
-	return inputs, err
-}
-
-// claimDesignInputs also answers the notice of an unsealed selection; a sealed selection has none.
+// It also answers the notice of an unsealed selection; a sealed selection has none.
 func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract.InputArtifact, string, error) {
 	row, err := activeDesignOffer(q, task)
 	if err != nil || row.ID == "" {

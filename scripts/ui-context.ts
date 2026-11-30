@@ -153,7 +153,7 @@ export function context(page: string): string {
     '- Before design and after deploy, walk the live page and neighbours in dark and light at 1440×900 and 390×844. Record routes, version and real-data cases.',
     '- Mark each difference as code (the UI lacks it), data (the UI is right, prod data differs) or missing field (the model has no such field). Record unobserved cases explicitly.',
     '- In private preview sources, compose 1–3 options from packages/ui. Capture four original PNGs per reviewed state, inspect each at full size and record a visual critique.',
-    '- Store the originals, critique and exact recipe. Obtain the Fleet owner’s selection of one sealed option before production coding, including for restorations.',
+    '- Store the originals, critique and exact recipe. Obtain the Fleet owner’s selection of one sealed option before production coding, including for restorations. Only the owner can instead record an unsealed selection (README.md#unsealed-owner-selection).',
     '- In the PR, link the decision and approved recipe, compare the app and its neighbours, and attach the post-deploy observations.', '');
   // Data (docs/designs/fleet-data-layer.md): how this page gets its data, so a change keeps it instant.
   L.push('Data (docs/designs/fleet-data-layer.md):',

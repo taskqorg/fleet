@@ -39,10 +39,12 @@ WHERE id=sqlc.arg(question_id) AND state='answered' AND data ? 'designOffer';
 SELECT * FROM question WHERE task_id=sqlc.arg(task_id) AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
 ORDER BY (data->'designUnsealedSelection'->>'revision')::bigint DESC LIMIT 1;
 
--- name: DesignSealedAnsweredSince :one
--- A sealed offer answered at or after an unsealed selection, with an option or with rework, outranks it.
+-- name: DesignSealedAnsweredFrom :one
+-- A sealed offer answered after an unsealed selection, with an option or with rework, outranks it. The selection
+-- stores the newest sealed revision of its time, which was unanswered; both writes hold the task lock, so only a
+-- later answer reaches that revision or a newer one.
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=sqlc.arg(task_id) AND data ? 'designOffer' AND state='answered'
- AND answered_at >= sqlc.arg(since)::timestamptz);
+ AND (data->'designOffer'->>'revision')::bigint >= sqlc.arg(revision)::bigint);
 
 -- name: UnsealedDesignWriters :many
 -- Every execution that claimed an unsealed selection of the task: a later claim waits for each to end.

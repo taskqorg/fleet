@@ -7,8 +7,6 @@ package db
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const approvalByRequest = `-- name: ApprovalByRequest :one
@@ -203,19 +201,21 @@ func (q *Queries) DesignOfferRequest(ctx context.Context, arg DesignOfferRequest
 	return i, err
 }
 
-const designSealedAnsweredSince = `-- name: DesignSealedAnsweredSince :one
+const designSealedAnsweredFrom = `-- name: DesignSealedAnsweredFrom :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'designOffer' AND state='answered'
- AND answered_at >= $2::timestamptz)
+ AND (data->'designOffer'->>'revision')::bigint >= $2::bigint)
 `
 
-type DesignSealedAnsweredSinceParams struct {
-	TaskID *string
-	Since  pgtype.Timestamptz
+type DesignSealedAnsweredFromParams struct {
+	TaskID   *string
+	Revision int64
 }
 
-// A sealed offer answered at or after an unsealed selection, with an option or with rework, outranks it.
-func (q *Queries) DesignSealedAnsweredSince(ctx context.Context, arg DesignSealedAnsweredSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, designSealedAnsweredSince, arg.TaskID, arg.Since)
+// A sealed offer answered after an unsealed selection, with an option or with rework, outranks it. The selection
+// stores the newest sealed revision of its time, which was unanswered; both writes hold the task lock, so only a
+// later answer reaches that revision or a newer one.
+func (q *Queries) DesignSealedAnsweredFrom(ctx context.Context, arg DesignSealedAnsweredFromParams) (bool, error) {
+	row := q.db.QueryRow(ctx, designSealedAnsweredFrom, arg.TaskID, arg.Revision)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
