@@ -490,7 +490,7 @@ Pull requests reach `main` only through the GitHub merge queue. A worker runs `/
 
 **Target — visual delivery.** Every visible Fleet UI change follows [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). Owner selection of a retained preview recipe precedes production implementation. A trusted `design-approval` check covers the exact PR head and the combined merge-queue tree. Cutover requires qualified decision, admission, issuer and host evidence.
 
-Fleet tasks declare visual impact at intake as `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). An existing task can declare or promote visual impact through `task_update.visualImpact` before its first production writer. Declared visual and unknown tasks require a sealed owner selection, or the owner's recorded [unsealed selection](docs/design-system/README.md#unsealed-owner-selection), before a production writer can start.
+Fleet tasks declare visual impact at intake as `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). An existing task can declare or promote visual impact through `task_update.visualImpact` before its first production writer. Declared visual and unknown tasks require the owner's sealed or recorded unsealed selection before a production writer can start.
 
 The Fleet designer uses an isolated preview worktree with no delivery branch or forge grant. The protected verifier classifies the actual PR and merge-group changes independently of the task declaration.
 
