@@ -17,6 +17,7 @@ type attemptContext struct {
 	Core    string
 	Index   string
 	Sources []any
+	Runtime string
 }
 
 func sourceRemoteIdentity(remote string) string {
@@ -232,6 +233,7 @@ func assembledInstructions(instructions string, skills any, projectInstructions 
 	if projectInstructions != "" {
 		text += "\n\n# Frozen project context (overrides shared rules on conflict)\n" + projectInstructions
 	}
+	text += context.Runtime
 	return text
 }
 

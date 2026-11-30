@@ -576,6 +576,22 @@ func commandRegistry(dir, native string, p0 map[string]any, path string) (*exec.
 	return c, nil, nil
 }
 
+func claudeLaunchInstructions(cmd *exec.Cmd, inputDir, outputDir string) string {
+	text := "\n\n# Fleet launch context\nDecode these JSON strings to get the absolute paths for file tools.\nFLEET_INPUT_DIR: " + enc(inputDir) + "\nFLEET_OUTPUT_DIR: " + enc(outputDir)
+	// Read the final native list after Code Mode and read-only filtering.
+	if index := slices.Index(cmd.Args, "--tools"); index >= 0 && index+1 < len(cmd.Args) {
+		tools := cmd.Args[index+1]
+		if tools == "" {
+			tools = "(none)"
+		}
+		text += "\nEffective native Claude tools: " + tools + ". Use only these native tools, within the task's instructions. MCP grants are separate."
+		if !slices.Contains(strings.Split(tools, ","), "Bash") {
+			text += " Native Bash is unavailable in this launch. Use granted tools or report shell-dependent checks as unverified."
+		}
+	}
+	return text
+}
+
 // claudeExtraTools: built-in Claude tools a run adds to its grant: web only with `webRoute: builtin` (R3.4), Skill when
 // the profile grants skills.
 func claudeExtraTools(p any) []string {

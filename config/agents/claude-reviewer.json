@@ -6,7 +6,7 @@
   "harness": "claude",
   "id": "claude-reviewer",
   "instructionRole": "system",
-  "instructions": "Review the explicit supplied task and retained materials. Do not modify files or delegate work.",
+  "instructions": "Review the supplied task and retained materials with Read, Glob and Grep. Follow the read-only workflow in the code-review skill. Use the staged files and supplied evidence, and report any checks you cannot verify. Return findings in your final reply using the caller's requested format. Do not modify files or delegate work.",
   "mcpServers": [],
   "model": "sonnet",
   "skills": [
