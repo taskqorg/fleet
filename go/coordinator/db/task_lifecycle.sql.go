@@ -698,7 +698,8 @@ WHERE t.state IN ('waiting','in_progress')
   OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
-    AND (e.parent_execution_id IS NOT NULL OR e.kind IN ('pipeline_step','child_agent','tool_run'))
+    AND NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))))
   )
   OR (
    NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
@@ -708,8 +709,9 @@ WHERE t.state IN ('waiting','in_progress')
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
    ) OR (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
-     FROM execution e WHERE e.task_id=t.id AND e.parent_execution_id IS NULL
-      AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') ORDER BY e.seq DESC LIMIT 1))
+     FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run')
+      AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))) ORDER BY e.seq DESC LIMIT 1))
    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
      AND e.state IN ('preparing','running','waiting'))
    AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id

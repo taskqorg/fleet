@@ -144,7 +144,9 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= $1 AND x.parent_execution_id IS NULL AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
@@ -176,6 +178,9 @@ type TaskAcceptanceExecutionRow struct {
 }
 
 // The task's latest primary run; with earlier, its latest run with a confirmed success.
+// Primary task work has no parent, or is an agent run whose parent agent run is not work of the same task:
+// the director that started the worker (session_start with the task) from its own conversation.
+// A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
 func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanceExecutionParams) (TaskAcceptanceExecutionRow, error) {
 	row := q.db.QueryRow(ctx, taskAcceptanceExecution, arg.TaskID, arg.Earlier)
 	var i TaskAcceptanceExecutionRow
@@ -1022,7 +1027,9 @@ func (q *Queries) TaskHistory(ctx context.Context, id string) ([]TaskHistoryRow,
 const taskIdle = `-- name: TaskIdle :one
 SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l.state::text,'')::text AS latest,l.session_id AS latest_session
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
- WHERE x.task_id=t.id AND x.parent_execution_id IS NULL AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
@@ -1760,7 +1767,8 @@ func (q *Queries) TaskTraceOf(ctx context.Context, id string) (string, error) {
 const taskUnsupportedAcceptanceOffers = `-- name: TaskUnsupportedAcceptanceOffers :many
 SELECT q.id,q.project_id FROM question q JOIN execution x ON x.id=q.execution_id
 WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
- AND (x.parent_execution_id IS NOT NULL OR x.kind IN ('pipeline_step','child_agent','tool_run'))
+ AND NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id))))
 `
 
 type TaskUnsupportedAcceptanceOffersRow struct {
@@ -1768,7 +1776,7 @@ type TaskUnsupportedAcceptanceOffersRow struct {
 	ProjectID *string
 }
 
-// Offers created before primary execution selection was enforced.
+// Open offers for executions that are not primary task work (TaskAcceptanceExecution).
 func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *string) ([]TaskUnsupportedAcceptanceOffersRow, error) {
 	rows, err := q.db.Query(ctx, taskUnsupportedAcceptanceOffers, taskID)
 	if err != nil {
