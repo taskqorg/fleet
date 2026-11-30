@@ -2,12 +2,60 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Coordinator operations of the analytics domain (docs/designs/fleet-analytics.md); the rules are in ops.schema.json $comment and contracts/README.md.",
   "operations": {
+    "analytics_live_indices": {"read": true, "view": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "problem", "trigger"], "description": "Hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and unknown coverage. Quote the last point of each series for the current values."},
     "analytics_query": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "description": "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows"},
     "analytics_work_report": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "delivery"], "description": "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded."},
     "list_spend": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "session", "definition", "api-connection"], "description": "Cumulative visible spend for a batch of task, conversation or project list rows"},
     "spend_summary": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task"], "description": "Spend breakdown for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD) and what it bought (completed tasks, conversation runs, per-project cost per task)"}
   },
   "$defs": {
+    "AnalyticsLiveIndicesRequest": {
+      "type": "object", "unevaluatedProperties": false,
+      "properties": {
+        "window": {"$ref": "#/$defs/AnalyticsWindow", "description": "Only complete hours inside these bounds are returned."},
+        "projectId": {"type": "string", "description": "Optional project filter within the caller's existing scope."}
+      }
+    },
+    "AnalyticsLiveIndicesReply": {
+      "type": "object", "additionalProperties": false, "required": ["from", "to", "flow", "cost", "notes"],
+      "properties": {
+        "from": {"type": "string"}, "to": {"type": "string"},
+        "flow": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowPoint"}},
+        "cost": {"type": "array", "items": {"$ref": "#/$defs/LiveCostPoint"}},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "LiveFlowPoint": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "eligible", "moving", "inferredOpen", "reasons", "excluded", "share"],
+      "properties": {
+        "from": {"type": "string", "description": "Start of this hour."},
+        "eligible": {"type": "integer"}, "moving": {"type": "integer"}, "inferredOpen": {"type": "integer"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowReason"}},
+        "excluded": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "share": {"type": ["number", "null"], "description": "Moving / eligible. Null when no eligible tasks."}
+      }
+    },
+    "LiveFlowReason": {
+      "type": "object", "additionalProperties": false, "required": ["reason", "tasks"],
+      "properties": {"reason": {"type": "string"}, "tasks": {"type": "integer"}, "waitReason": {"type": "string"}}
+    },
+    "LiveCostPoint": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "to", "completedTasks", "servedBotRequests", "knownUsd", "knownBotUsd", "unpricedRuns", "runsMissingTurns", "baselineDaysKnown", "costPerResultUsd", "baselineMeanUsd", "index", "stepPriceUsd", "stepPriceIndex", "turnsPerResult", "botSpendShare"],
+      "properties": {
+        "from": {"type": "string"}, "to": {"type": "string"},
+        "completedTasks": {"type": "integer"}, "servedBotRequests": {"type": "integer"},
+        "knownUsd": {"type": ["number", "null"], "description": "Subtotal of known USD price figures, including partial figures and subscription list-price equivalents. Null when none is known."},
+        "knownBotUsd": {"type": ["number", "null"], "description": "Known bot subtotal with the same USD basis."},
+        "unpricedRuns": {"type": "integer"}, "runsMissingTurns": {"type": "integer"},
+        "baselineDaysKnown": {"type": "integer"}, "costPerResultUsd": {"type": ["number", "null"]},
+        "baselineMeanUsd": {"type": ["number", "null"]}, "index": {"type": ["number", "null"]},
+        "stepPriceUsd": {"type": ["number", "null"], "description": "USD per turn, weighted by the previous seven days' profile mix."},
+        "stepPriceIndex": {"type": ["number", "null"], "description": "Step price with the previous seven days' price for the same basket fixed at 100."},
+        "turnsPerResult": {"type": ["number", "null"]}, "botSpendShare": {"type": ["number", "null"]}
+      }
+    },
     "WorkReportPrCost": {"type": "object", "required": ["projectId", "mergedPrs", "cost"], "properties": {"projectId": {"type": "string"}, "mergedPrs": {"type": "integer"}, "cost": {"$ref": "#/$defs/WorkReportCost", "$comment": "The project's agent-run spend in the window."}, "costPerMergedPr": {"type": "number", "$comment": "cost.usd / mergedPrs; absent without known USD. A run is not linked to a pull request, so this is a ratio of the project's totals."}}, "additionalProperties": false},
     "WorkReportRepricing": {"type": "object", "required": ["runs", "tokensInput", "tokensOutput", "tokensCacheRead"], "properties": {"runs": {"type": "integer"}, "tokensInput": {"type": "integer"}, "tokensOutput": {"type": "integer"}, "tokensCacheRead": {"type": "integer"}}, "additionalProperties": false, "$comment": "The window's runs whose cost is not in any usd of the report because their cost row waits to be priced again, with their tokens; apart from unpriced runs."},
     "AnalyticsWorkReportThresholds": {"type": "object", "required": [], "properties": {"repeatedFailures": {"type": "integer", "minimum": 1, "$comment": "A failed-launch reason seen more often than this is flagged repeated; default 5."}, "smallRunOutputTokens": {"type": "integer", "minimum": 0, "$comment": "A bot run with fewer output tokens than this is a small run (polling); default 300."}, "cacheReadPerTurn": {"type": "integer", "minimum": 0, "$comment": "A run with more cache-read tokens per turn than this is context-heavy; default 400000."}, "sessionsPerTask": {"type": "integer", "minimum": 2, "$comment": "A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2."}, "reviewSessionsPerTask": {"type": "integer", "minimum": 1, "$comment": "A task with at least this many review sessions in the window is counted; default 2."}, "stuckHours": {"type": "number", "minimum": 0, "$comment": "An agent run not started for longer than this is stuck; default 2."}, "reviewProfile": {"type": "string", "$comment": "A profile is a review profile when a part of its id (between - or _) starts with this text; default review."}}, "additionalProperties": false, "$comment": "Every threshold is a parameter; the reply returns the values it used."},

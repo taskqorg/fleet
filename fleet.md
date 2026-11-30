@@ -419,6 +419,8 @@ PMs apply the project's effective rules when preparing tasks. Executing agents a
 
 ### Observation and evaluation
 
+The [Live work indices](docs/designs/fleet-analytics.md#live-work-indices) expose hourly queue flow and rolling cost per completed result through one authorized read for agents and, after design approval, Live. The read reports gaps in task history and pricing. HAL0 quotes both current values in its daily work report.
+
 - Live execution: agents, locations, progress, waits and problems.
 - History and evidence: retain every execution in full, without default expiry: session history, agent output, actions, tool calls, questions, results and verification materials. This is the source for analysis and pipeline improvement.
 - Changes: operators and architects can inspect diffs between skill and agent configuration revisions using existing version-control and diff tools.
