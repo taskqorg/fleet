@@ -251,10 +251,8 @@ func (q *Queries) DeliveryPrPayloads(ctx context.Context) ([][]byte, error) {
 
 const deliveryPrPut = `-- name: DeliveryPrPut :exec
 
-INSERT INTO delivery_pr(id, payload, project_id, number, merged_at)
-VALUES ($1, $2::jsonb, $3, $4, $5::pg_catalog.timestamptz)
-ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, merged_at = EXCLUDED.merged_at, updated_at = now()
-WHERE delivery_pr.payload IS DISTINCT FROM EXCLUDED.payload OR delivery_pr.merged_at IS DISTINCT FROM EXCLUDED.merged_at
+INSERT INTO delivery_pr(id, payload, project_id, number) VALUES ($1, $2::jsonb, $3, $4)
+ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now() WHERE delivery_pr.payload IS DISTINCT FROM EXCLUDED.payload
 `
 
 type DeliveryPrPutParams struct {
@@ -262,21 +260,17 @@ type DeliveryPrPutParams struct {
 	Payload   []byte
 	ProjectID string
 	Number    int64
-	MergedAt  *time.Time
 }
 
 // Delivery (delivery.go, delivery_history.go): the status pass's state and samples, and the history's records (pull
 // requests, merge-queue runs, releases, baselines, the check), settings and pass state. An equal record is not written
 // again, so the change stream (kind delivery) carries only real changes.
-// merged_at is the payload's merge time as a column, for reads by window (WorkReportMergedPrs); the caller parses it,
-// so a record with a time that does not parse is stored without one.
 func (q *Queries) DeliveryPrPut(ctx context.Context, arg DeliveryPrPutParams) error {
 	_, err := q.db.Exec(ctx, deliveryPrPut,
 		arg.ID,
 		arg.Payload,
 		arg.ProjectID,
 		arg.Number,
-		arg.MergedAt,
 	)
 	return err
 }

@@ -101,14 +101,7 @@ func dhPut(q *Request, kind, id string, v any) error {
 		if err != nil {
 			return err
 		}
-		var at struct{ Merged string }
-		var merged *time.Time
-		if json.Unmarshal(payload, &at) == nil {
-			if t, err := time.Parse(time.RFC3339, at.Merged); err == nil {
-				merged = &t
-			}
-		}
-		return d.DeliveryPrPut(q.ctx(), db.DeliveryPrPutParams{ID: id, Payload: payload, ProjectID: ciProject, Number: n, MergedAt: merged})
+		return d.DeliveryPrPut(q.ctx(), db.DeliveryPrPutParams{ID: id, Payload: payload, ProjectID: ciProject, Number: n})
 	case "delivery-run":
 		n, err := number()
 		if err != nil {

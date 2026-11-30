@@ -12,13 +12,13 @@ import (
 
 const workReportMergedPrs = `-- name: WorkReportMergedPrs :many
 SELECT project_id, payload FROM delivery_pr
-WHERE merged_at >= $1::pg_catalog.timestamptz AND merged_at < $2::pg_catalog.timestamptz
-ORDER BY merged_at, id
+WHERE payload->>'merged' >= $1::text AND payload->>'merged' < $2::text
+ORDER BY id
 `
 
 type WorkReportMergedPrsParams struct {
-	WinFrom time.Time
-	WinTo   time.Time
+	MergedFrom string
+	MergedTo   string
 }
 
 type WorkReportMergedPrsRow struct {
@@ -26,10 +26,10 @@ type WorkReportMergedPrsRow struct {
 	Payload   []byte
 }
 
-// The delivery history's pull requests merged in [win_from, win_to), with their project; served by
-// delivery_pr_merged under row-level security too, so the read does not grow with the history.
+// The delivery history's pull requests merged in [merged_from, merged_to) (RFC 3339 UTC text of whole seconds, as the
+// records keep it), with their project. No index: a scan of the records, 1,330 in 2.5 ms on production (2026-11-30).
 func (q *Queries) WorkReportMergedPrs(ctx context.Context, arg WorkReportMergedPrsParams) ([]WorkReportMergedPrsRow, error) {
-	rows, err := q.db.Query(ctx, workReportMergedPrs, arg.WinFrom, arg.WinTo)
+	rows, err := q.db.Query(ctx, workReportMergedPrs, arg.MergedFrom, arg.MergedTo)
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +282,7 @@ LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND e.started_at >= $1::pg_catalog.timestamptz
   AND e.started_at < $2::pg_catalog.timestamptz
+ORDER BY e.started_at, e.id
 `
 
 type WorkReportRunsParams struct {

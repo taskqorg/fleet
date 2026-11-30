@@ -956,7 +956,6 @@ type DeliveryPr struct {
 	ProjectID     string
 	UpdatedAt     time.Time
 	TombstonedAt  *time.Time
-	MergedAt      *time.Time
 }
 
 type DeliveryRelease struct {

@@ -26,7 +26,8 @@ LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
-  AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz;
+  AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+ORDER BY e.started_at, e.id;
 
 -- name: WorkReportNotStarted :many
 -- Agent runs that failed or were cancelled before they started (no started_at, so outside WorkReportRuns), by when
@@ -76,8 +77,8 @@ GROUP BY 1, 2
 ORDER BY 1, 2;
 
 -- name: WorkReportMergedPrs :many
--- The delivery history's pull requests merged in [win_from, win_to), with their project; served by
--- delivery_pr_merged under row-level security too, so the read does not grow with the history.
+-- The delivery history's pull requests merged in [merged_from, merged_to) (RFC 3339 UTC text of whole seconds, as the
+-- records keep it), with their project. No index: a scan of the records, 1,330 in 2.5 ms on production (2026-11-30).
 SELECT project_id, payload FROM delivery_pr
-WHERE merged_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND merged_at < sqlc.arg(win_to)::pg_catalog.timestamptz
-ORDER BY merged_at, id;
+WHERE payload->>'merged' >= sqlc.arg(merged_from)::text AND payload->>'merged' < sqlc.arg(merged_to)::text
+ORDER BY id;

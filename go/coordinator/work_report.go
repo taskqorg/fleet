@@ -187,7 +187,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		in.delivery, in.refreshedAt = err == nil, st.RefreshedAt
 	}
 	if in.delivery {
-		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{WinFrom: in.from, WinTo: in.to})
+		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{MergedFrom: in.from.Format(time.RFC3339), MergedTo: in.to.Format(time.RFC3339)})
 		if err != nil {
 			return out, err
 		}
@@ -380,9 +380,9 @@ func (t workTotals) reply() contract.WorkReportTotals {
 	out := contract.WorkReportTotals{Runs: t.runs, NotStarted: t.notStarted, Sessions: int64(len(t.sessions)), TokensInput: t.tokensIn,
 		TokensOutput: t.tokensOut, TokensCacheRead: t.cacheRead, WallHours: math.Round(float64(t.wallMs)/36_000) / 100, Cost: t.cost.figure(),
 		Failed: t.failed, Cancelled: t.cancelled}
-	if all := t.runs + t.notStarted; all > 0 {
-		out.FailedShare = math.Round(float64(t.failed)/float64(all)*1000) / 1000
-		out.CancelledShare = math.Round(float64(t.cancelled)/float64(all)*1000) / 1000
+	if t.runs > 0 {
+		out.FailedShare = math.Round(float64(t.failed)/float64(t.runs)*1000) / 1000
+		out.CancelledShare = math.Round(float64(t.cancelled)/float64(t.runs)*1000) / 1000
 	}
 	return out
 }
@@ -527,14 +527,9 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		if !r.Current {
 			t = &prev
 		}
-		t.notStarted += r.N
-		if r.State == "failed" {
-			t.failed += r.N
-		} else {
-			t.cancelled += r.N
-		}
+		t.notStarted += r.N // apart from failed and cancelled, which are started runs in totals and in every group
 		if r.State != "failed" {
-			continue // cancelled before it started: in totals, not a failed launch
+			continue // cancelled before it started: not a failed launch
 		}
 		f := failure(r.State, r.Problem)
 		if r.Current {

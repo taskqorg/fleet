@@ -73,10 +73,10 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_at) VALUES ('wr-q2', 'operator_decision', 'fleet', 'b?', $1)`, now.Add(-5*time.Hour))
 
 	// One pull request of the delivery history merged in the window, ten minutes from opening to merge.
-	exec(`INSERT INTO delivery_pr (id, number, payload, project_id, merged_at) VALUES ('delivery-pr:7', 7, $1, 'fleet', ($1::jsonb->>'merged')::timestamptz)`, jsonBytes(contract.DeliveryPr{Number: 7,
+	exec(`INSERT INTO delivery_pr (id, number, payload, project_id) VALUES ('delivery-pr:7', 7, $1, 'fleet')`, jsonBytes(contract.DeliveryPr{Number: 7,
 		Merged: now.Add(-time.Hour).Format(time.RFC3339), Durations: map[string]int64{"lead": 600_000}, Installed: map[string]string{}, QueueRuns: 2, QueueRemovals: 1, Flakes: 1}))
 
-	exec(`INSERT INTO delivery_pr (id, number, payload, project_id, merged_at) VALUES ('delivery-pr:6', 6, $1, 'fleet', ($1::jsonb->>'merged')::timestamptz)`, jsonBytes(contract.DeliveryPr{Number: 6,
+	exec(`INSERT INTO delivery_pr (id, number, payload, project_id) VALUES ('delivery-pr:6', 6, $1, 'fleet')`, jsonBytes(contract.DeliveryPr{Number: 6,
 		Merged: now.Add(-30 * time.Hour).Format(time.RFC3339), Durations: map[string]int64{"lead": 900_000}, Installed: map[string]string{}}))
 	exec(`INSERT INTO delivery_history_state (id, project_id, refreshed_at) VALUES ('delivery-history', 'fleet', $1) ON CONFLICT DO NOTHING`, now.Format(time.RFC3339))
 	// A price change marked one run's cost row stale; a measured child agent ran beside the runs.
@@ -92,7 +92,7 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	e.opInto(t, "analytics_work_report", map[string]any{}, e.ownerHeaders(), &out)
 
 	tt := out.Totals
-	if tt.Runs != 7 || tt.NotStarted != 2 || tt.Sessions != 5 || tt.Failed != 3 || tt.FailedShare != 0.333 || tt.TokensOutput != 25050 || tt.WallHours != 7 {
+	if tt.Runs != 7 || tt.NotStarted != 2 || tt.Sessions != 5 || tt.Failed != 1 || tt.FailedShare != 0.143 || tt.TokensOutput != 25050 || tt.WallHours != 7 {
 		t.Fatalf("totals %+v", tt)
 	}
 	if tt.Cost.Usd != 33.5 || tt.Cost.Basis != "subscription" || tt.Cost.Unpriced != 1 {
@@ -158,21 +158,6 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	}
 	if !slices.ContainsFunc(out.Notes, func(n string) bool { return strings.Contains(n, "left out: 1 in the window, 7.00 USD") }) {
 		t.Fatalf("notes %q", out.Notes)
-	}
-
-	// The merged-pull-request read can use delivery_pr_merged under row-level security: its cost follows the window.
-	tx, err := e.ownerStore.pool.Begin(e.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(e.ctx)
-	var plan string
-	if _, err := tx.Exec(e.ctx, "SET LOCAL enable_seqscan = off"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(e.ctx, `EXPLAIN (FORMAT JSON) SELECT project_id, payload FROM delivery_pr WHERE merged_at >= $1 AND merged_at < $2`,
-		now.Add(-48*time.Hour), now).Scan(&plan); err != nil || !strings.Contains(plan, "delivery_pr_merged") {
-		t.Fatalf("plan %s %v", plan, err)
 	}
 
 	// Thresholds are parameters: a lower one flags the repeated launch failure, a higher one drops the heavy run.

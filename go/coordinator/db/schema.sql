@@ -535,8 +535,7 @@ CREATE TABLE delivery_pr (
   "last_error" text,
   "project_id" text NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
-  "tombstoned_at" timestamp with time zone,
-  "merged_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone
 );
 CREATE TABLE delivery_release (
   "id" text NOT NULL,

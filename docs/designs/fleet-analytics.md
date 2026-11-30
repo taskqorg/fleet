@@ -91,7 +91,10 @@ window's totals. Measured child agents are their own executions: they are not ru
 count and cost in the window.
 
 **Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.
-Failed launches are failed runs, started or not; a run cancelled before it started counts in `totals` only.
+`failed` and `cancelled` are started runs, in `totals` and in every group, so the groups add up to the totals; a
+run that failed or was cancelled before it started counts in `notStarted` only, and `waste.failedLaunches` lists the
+failed ones with `started` 0. `hours` has no upper bound: the read takes one row per agent run, so its cost grows
+with the window.
 
 **Thresholds** are request parameters; the reply returns the values it used.
 
@@ -110,8 +113,9 @@ Failed launches are failed runs, started or not; a run cancelled before it start
 
 **Query cost** (production, 2026-11-30, 1,628 agent runs in 48 hours among 100,000 gateway calls, read role without
 row-level security): the runs read, child agents included, 51 ms, never-started launches 7 ms, preparing runs 5 ms, queue wait 10 ms,
-questions 3 ms, merged pull requests 3 ms as a scan of 1,330 records before the column `delivery_pr.merged_at` and its index
-`delivery_pr_merged`, which bound the read to the window under row-level security. Not measured as `fleet_app` under row-level security.
+questions 3 ms, merged pull requests 2.5 ms as a scan of all 1,330 delivery records. At these costs the reads get
+no new index or column; the scans grow with history and are to be looked at again when that shows in `EXPLAIN`.
+Not measured as `fleet_app` under row-level security.
 
 ## System activity
 
