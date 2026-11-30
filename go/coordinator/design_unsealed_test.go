@@ -1,0 +1,174 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+// Requirement (owner decision of 2026-11-30): the Fleet owner's recorded choice of an unsealed draft admits one
+// writer with the named artifacts and an unsealed mark; nobody else can record it; a sealed answer at or after it wins.
+func TestDesignUnsealedOwnerSelection(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const project, repo = "fleet", fleetDesignRepository
+	var created projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "unsealed-design-project", "id": project, "content": doc{
+		"settings":     doc{"id": project, "name": "Fleet", "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented unsealed design fixture."}},
+	}}, e.ownerHeaders(), &created)
+	var task, other contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Build from a draft", "projectId": project}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"title": "Another task", "projectId": project}, e.ownerHeaders(), &other)
+	artifact := func(taskID, name, hash string) string {
+		id := newID()
+		exec("INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,state) VALUES ($1,$2,'prod',$3,9,'text/html',$4,$5,'stored')", id, project, strings.Repeat(hash, 64), name, taskID)
+		return id
+	}
+	draft, source := artifact(task.Id, "owner-review/review selection.html", "a"), artifact(task.Id, "owner-review/../source.tar.gz", "b")
+	foreign := artifact(other.Id, "foreign.html", "c")
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	as := func(person *Person, agent string, fn func(q *Request) error) error {
+		return e.appStore.Write(e.ctx, &Request{app: e.app, person: person, agent: agent}, nil, fn)
+	}
+	wait := func(err error) string {
+		var pending *designBuildWait
+		if errors.As(err, &pending) {
+			return pending.reason
+		}
+		return ""
+	}
+	session := newID()
+	e.registerHost(t, "unsealed-host")
+	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,$2,$3,$4)", session, project, task.Id, testOwnerEmail)
+	writer := func() string {
+		id := newID()
+		exec("INSERT INTO execution (id,kind,state,host_id,project_id,session_id,task_id,harness,started_at,data,observation,config_ref) VALUES ($1,'agent_run','running','unsealed-host',$2,$3,$4,'codex',now(),'{}','confirmed','{}')", id, project, session, task.Id)
+		return id
+	}
+	var inputs []contract.InputArtifact
+	var notice string
+	claim := func(id, command string) error {
+		return as(owner, "", func(q *Request) (err error) {
+			inputs, notice, err = claimDesignInputs(q, task.Id, id, command, repo)
+			return err
+		})
+	}
+	first := writer()
+	if got := wait(claim(first, "c1")); got != "Waiting for the first sealed design offer" {
+		t.Fatalf("a task without any decision did not keep its sealed wait: %q", got)
+	}
+
+	request := contract.DesignUnsealedSelectRequest{TaskId: task.Id, ArtifactIds: []string{draft, source}, Note: ptr("  Option one as drawn.  ")}
+	var reply contract.DesignUnsealedSelectReply
+	record := func(person *Person, agent string, r contract.DesignUnsealedSelectRequest) error {
+		return as(person, agent, func(q *Request) (err error) { reply, err = selectUnsealedDesign(q, &r); return err })
+	}
+	for name, err := range map[string]error{
+		"an agent run directed by the owner": record(owner, "execution:"+first, request),
+		"a machine identity":                 record(&Person{Email: "site-agents", Owner: true}, "", request),
+		"a person who is not the owner":      record(&Person{Email: "builder@example.com", Roles: []string{"architect"}}, "", request),
+	} {
+		var refused *HTTPError
+		if !errors.As(err, &refused) || refused.Code != 403 {
+			t.Fatalf("%s recorded an unsealed selection: %v", name, err)
+		}
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{foreign}}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("an artifact of another task was selected: %d", code)
+	}
+	if got := wait(claim(first, "c1")); got != "Waiting for the first sealed design offer" {
+		t.Fatalf("a refused selection changed admission: %q", got)
+	}
+
+	e.opInto(t, "design_unsealed_select", request, e.ownerHeaders(), &reply)
+	selection := reply.QuestionId
+	if !reply.Unsealed || reply.State != "selected" || reply.Owner != testOwnerEmail || deref(reply.Note) != "Option one as drawn." ||
+		len(reply.Artifacts) != 2 || reply.Artifacts[0].ArtifactId != draft || reply.Artifacts[1].Sha256 != strings.Repeat("b", 64) {
+		t.Fatalf("wrong stored selection: %+v", reply)
+	}
+	e.opInto(t, "design_unsealed_select", request, e.ownerHeaders(), &reply)
+	if reply.QuestionId != selection {
+		t.Fatal("a retry recorded a second selection")
+	}
+	var row db.Question
+	var audits int
+	if err := as(owner, "", func(q *Request) (err error) {
+		if row, err = q.db().TaskQuestion(q.ctx(), selection); err != nil {
+			return err
+		}
+		return q.tx.QueryRow(q.ctx(), "SELECT count(*) FROM audit_log WHERE target=$1 AND field='designUnsealedSelection'", "task:"+task.Id).Scan(&audits)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if row.State != db.QuestionStateAnswered || deref(row.AnsweredBy) != testOwnerEmail || deref(row.AddressedTo) != testOwnerEmail ||
+		!strings.HasPrefix(row.Text, "UNSEALED design selection") || audits != 1 {
+		t.Fatalf("the selection is not a marked, audited owner decision: %+v, audits %d", row, audits)
+	}
+
+	if err := claim(first, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "design-review/" + first + "/c1/"
+	if len(inputs) != 2 || inputs[0] != (contract.InputArtifact{ArtifactId: draft, Path: prefix + "unsealed-1-review-selection.html"}) ||
+		inputs[1] != (contract.InputArtifact{ArtifactId: source, Path: prefix + "unsealed-2-source.tar.gz"}) {
+		t.Fatalf("writer inputs are not the selected artifacts: %+v", inputs)
+	}
+	for _, mark := range []string{"UNSEALED design selection", selection, "no digest of sealed originals and no four-frame references", "Owner note: Option one as drawn."} {
+		if !strings.Contains(notice, mark) {
+			t.Fatalf("writer notice lacks %q: %q", mark, notice)
+		}
+	}
+	if got := wait(claim(writer(), "c2")); got != "Another execution is implementing this design" {
+		t.Fatalf("two writers on one unsealed selection: %q", got)
+	}
+	publish := func(id string) error {
+		return as(owner, "", func(q *Request) error { return checkDesignPublication(q, task.Id, id, repo) })
+	}
+	if err := publish(first); err != nil {
+		t.Fatalf("the admitted writer cannot publish: %v", err)
+	}
+	if err := publish(newID()); err == nil {
+		t.Fatal("an execution without the claim published")
+	}
+	exec("UPDATE artifact SET content_hash=$2 WHERE id=$1", source, strings.Repeat("d", 64))
+	if got := wait(claim(first, "c3")); got != "Selected design evidence has changed" {
+		t.Fatalf("a changed draft kept its admission: %q", got)
+	}
+	exec("UPDATE artifact SET content_hash=$2 WHERE id=$1", source, strings.Repeat("b", 64))
+
+	// A sealed offer answered after the selection governs, with rework as with an option, also once it is replaced.
+	sealed := newID()
+	exec(`INSERT INTO question (id,kind,project_id,task_id,text,asked_by,addressed_to,data) VALUES ($1,'operator_decision',$2,$3,'Choose a design','execution:designer',$4,'{"designOffer":{"revision":1,"requestId":"r","digest":"x","request":{"repository":"github.com/taskqorg/fleet"}}}')`, sealed, project, task.Id, testOwnerEmail)
+	if err := claim(first, "c4"); err != nil {
+		t.Fatalf("an open sealed offer displaced the owner's selection: %v", err)
+	}
+	exec("UPDATE question SET state='answered',answer=$2,answered_by=$3,answered_at=now() WHERE id=$1", sealed, designRework, testOwnerEmail)
+	if got := wait(claim(first, "c5")); got != "Waiting for the Fleet owner's design selection" {
+		t.Fatalf("sealed rework did not block the unsealed selection: %q", got)
+	}
+	if err := publish(first); err == nil {
+		t.Fatal("the writer published after sealed rework")
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{draft}}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("an unsealed selection replaced an answered sealed offer: %d", code)
+	}
+	exec("UPDATE question SET answer='A' WHERE id=$1", sealed)
+	var active db.Question
+	if err := as(owner, "", func(q *Request) (err error) { active, err = activeDesignOffer(q, task.Id); return err }); err != nil || active.ID != sealed {
+		t.Fatalf("a later sealed selection did not take precedence: %s, %v", active.ID, err)
+	}
+	exec(`INSERT INTO question (id,kind,project_id,task_id,text,asked_by,addressed_to,data) VALUES ($1,'operator_decision',$2,$3,'Choose a design','execution:designer',$4,'{"designOffer":{"revision":2,"requestId":"r2","digest":"x","request":{"repository":"github.com/taskqorg/fleet"}}}')`, newID(), project, task.Id, testOwnerEmail)
+	if got := wait(claim(first, "c6")); got != "Waiting for the Fleet owner's design selection" {
+		t.Fatalf("a replacement offer revived the outranked unsealed selection: %q", got)
+	}
+}

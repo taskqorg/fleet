@@ -462,6 +462,57 @@ func (v *DesignReviewOption) Validate() error {
 	return nil
 }
 
+type DesignUnsealedArtifact struct {
+	ArtifactId string  `json:"artifactId"`
+	Code       *string `json:"code,omitempty"`
+	Name       string  `json:"name"`
+	Sha256     string  `json:"sha256"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DesignUnsealedArtifact) Validate() error {
+	return nil
+}
+
+type DesignUnsealedSelectReply struct {
+	Artifacts  []DesignUnsealedArtifact `json:"artifacts"`
+	Note       *string                  `json:"note,omitempty"`
+	Owner      string                   `json:"owner"`
+	ProjectId  string                   `json:"projectId"`
+	QuestionId string                   `json:"questionId"`
+	Repository string                   `json:"repository"`
+	State      string                   `json:"state"`
+	TaskId     string                   `json:"taskId"`
+	Unsealed   bool                     `json:"unsealed"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DesignUnsealedSelectReply) Validate() error {
+	if v.Artifacts == nil {
+		return Missing("artifacts")
+	}
+	for i := range v.Artifacts {
+		if err := Check(&v.Artifacts[i], "artifacts"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type DesignUnsealedSelectRequest struct {
+	ArtifactIds []string `json:"artifactIds"`
+	Note        *string  `json:"note,omitempty"`
+	TaskId      string   `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DesignUnsealedSelectRequest) Validate() error {
+	if v.ArtifactIds == nil {
+		return Missing("artifactIds")
+	}
+	return nil
+}
+
 // DirectSearchReply: A pipeline run with its steps, state and results (pipelineRun).
 type DirectSearchReply = map[string]json.RawMessage
 
@@ -2617,6 +2668,7 @@ func init() {
 		"design_capture":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "tool", Description: "For the active Fleet Design execution only. Start the fixed capture with requestId and the execution's stored overlay and fixture artifact IDs. Reuse requestId to check status, verify the archive for same-execution artifact_get, or cancel. The approved host and base are selected by Fleet.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"start\",\"status\",\"stage\",\"cancel\"],\"type\":\"string\"},\"fixtureArtifactId\":{\"type\":\"string\"},\"overlayArtifactId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"action\",\"requestId\"],\"type\":\"object\"}")},
 		"design_offer":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Offer retained scene sources, live observations, recipes and four original PNGs per case to the Fleet owner. Execution and task must match the submitting design run. Supply the current question ID to replace an offer.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"options\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"cases\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"frames\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"critique\":{\"type\":\"string\"},\"sha256\":{\"type\":\"string\"},\"theme\":{\"type\":\"string\"},\"viewport\":{\"type\":\"string\"}},\"required\":[\"viewport\",\"theme\",\"artifactId\",\"sha256\",\"critique\"],\"type\":\"object\"},\"type\":\"array\"},\"recipe\":{\"type\":\"string\"},\"recipeArtifactId\":{\"type\":\"string\"},\"scopeKey\":{\"type\":\"string\"}},\"required\":[\"scopeKey\",\"recipeArtifactId\",\"recipe\",\"frames\"],\"type\":\"object\"},\"type\":\"array\"},\"key\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"sourceArtifactId\":{\"type\":\"string\"}},\"required\":[\"key\",\"label\",\"sourceArtifactId\",\"cases\"],\"type\":\"object\"},\"type\":\"array\"},\"replaces\":{\"type\":\"string\"},\"repository\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"walkArtifactId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"repository\",\"walkArtifactId\",\"options\"],\"type\":\"object\"}")},
 		"design_review_get":       {Read: true, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Read the latest design offer and exact selected option. Pass the task UUID as taskId. Use the linked task UUID or find the display code (such as T-FLT-42) with search or task_page and use the task row's id. A 404 can mean the task is missing or hidden, or no review offer is available yet. If task_get is available, use the same UUID there to confirm task visibility. Before the first sealed offer, check the linked designer's progress. The active designer submits retained evidence with design_offer. An open offer awaits the owner's choice. Revalidates stored evidence. A selection alone does not attest production parity.", Changes: []string{"question", "task", "artifact"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"design_unsealed_select":  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Fleet owner only, never an agent or machine identity. Record the owner's explicit choice of an unsealed design draft for one declared visual Fleet task: taskId (task UUID), artifactIds (one to twelve stored artifacts of that task the owner looked at) and an optional note. Fleet keeps the choice as an answered owner decision marked unsealed and admits one implementation writer with those artifacts as inputs. No seal exists for it: no digest of sealed originals and no four-frame references. An answered sealed offer takes precedence, and a task whose sealed offer is already answered refuses it.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"note\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"artifactIds\"],\"type\":\"object\"}")},
 		"direct_search":           {Read: false, Long: true, Errors: []int{}, Auth: "project:projectId", Agent: "tool", Description: "Run a direct search using an enabled method from catalogue for the selected project. Omit methodId to use the project recommendation. Idempotent by requestId.", InputSchema: json.RawMessage("{\"$comment\":\"Runs the project's method for a capability (pipeline_run) or a direct search; idempotent by requestId.\",\"additionalProperties\":false,\"properties\":{\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"query\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"message_send":            {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "bound:session", Description: "Send a message to a session. For a host agent, allowed targets are its current session and sessions created by that session. Fleet bots may also target their own bot conversations and sessions linked to tasks they created or manage. Omit sessionId to target the host agent's current session. Omit delivery for an ordinary message, which starts a turn when the session is ready and queues for a later turn when it is busy. Set delivery to steer to steer an eligible running turn. Where the input schema includes attachments, pass artifact IDs from the target session's project (artifact_save output or an operator upload). The receiving agent gets those files under FLEET_INPUT_DIR/attachments and sees them listed in its turn. Messages with attachments use ordinary delivery.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"attachments\":{\"$comment\":\"Artifact ids (artifact_upload_begin, artifact_save) of the session project; the executor stages them under FLEET_INPUT_DIR/attachments and lists them in the turn.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"composer\":{\"$comment\":\"The open conversation and displayed target execution (null for Message). A new write fails if the composer target changed. A retained requestId reconciles against the original destination.\",\"additionalProperties\":false,\"properties\":{\"conversationId\":{\"type\":\"string\"},\"executionId\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"conversationId\",\"executionId\"],\"type\":\"object\"},\"delivery\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"sentBy\":{\"$comment\":\"Accepted and ignored: the sender is the caller (or Fleet for its own timer, change and wake inputs), never an argument.\"},\"sessionId\":{\"type\":\"string\"},\"setup\":{},\"source\":{\"$comment\":\"Accepted and ignored from a caller: Fleet sets it for its own inputs.\"},\"text\":{\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"recommendation_set":      {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Set the recommended method of a project's capability (projectId, methodId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"methodId\"],\"type\":\"object\"}")},

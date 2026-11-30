@@ -705,3 +705,10 @@ Coordinator-approved bounded plan: New experiment opens a work-area form over th
 ## 2026-11-27: Host-independent Design-First UI
 
 The owner selected Option A in [T-FLT-144](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-144). The approved [architecture](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-147) and [adoption request](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-146) define [OR-62 and OR-69](owner-rules.md#rules). Render task-private scene options with Fleet’s actual UI library and retain the exact selected recipe and four-frame evidence in Fleet. Use the same procedure for restorations and other visible changes on Linux, Windows and Mac. Preserve the Brilliant canvases as historical references at cutover.
+
+## 2026-11-30: Owner selection of an unsealed draft
+
+* **Question:** declared visual tasks waited without end for a sealed offer: the signed capture covers only the Conversation and Task Details routes, and the PDS18 renderer is not approved.
+* **Options:** keep waiting for the sealed procedure; let tasks be declared nonvisual; or give the owner's explicit choice of an unsealed draft the force to admit production.
+* **Choice (owner):** the third. Only the Fleet owner records it, per task, naming the retained draft artifacts; it is stored, audited and marked unsealed everywhere, and the sealed path stays the main path and wins when it is answered. [Procedure](README.md#unsealed-owner-selection).
+* **Reason:** the owner's decision must have force while the sealed procedure is not operational end to end.

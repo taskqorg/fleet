@@ -33,3 +33,23 @@ SELECT * FROM artifact WHERE id=$1 AND tombstoned_at IS NULL AND state='stored' 
 -- Mutable build ownership is outside the sealed designOffer. The task lock serializes retries and replacements.
 UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb(sqlc.arg(execution_id)::text))
 WHERE id=sqlc.arg(question_id) AND state='answered' AND data ? 'designOffer';
+
+-- name: LatestUnsealedDesignSelection :one
+-- The owner's newest recorded choice of an unsealed draft (design_unsealed.go). It is never a sealed offer.
+SELECT * FROM question WHERE task_id=sqlc.arg(task_id) AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
+ORDER BY (data->'designUnsealedSelection'->>'revision')::bigint DESC LIMIT 1;
+
+-- name: DesignSealedAnsweredSince :one
+-- A sealed offer answered at or after an unsealed selection, with an option or with rework, outranks it.
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=sqlc.arg(task_id) AND data ? 'designOffer' AND state='answered'
+ AND answered_at >= sqlc.arg(since)::timestamptz);
+
+-- name: UnsealedDesignWriters :many
+-- Every execution that claimed an unsealed selection of the task: a later claim waits for each to end.
+SELECT (data->>'designBuildExecution')::text AS execution_id FROM question
+WHERE task_id=sqlc.arg(task_id) AND data ? 'designUnsealedSelection' AND data ? 'designBuildExecution';
+
+-- name: AssignUnsealedDesignWriter :exec
+-- Build ownership of an unsealed owner selection, serialized by the task lock like AssignDesignWriter.
+UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb(sqlc.arg(execution_id)::text))
+WHERE id=sqlc.arg(question_id) AND state='answered' AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer';

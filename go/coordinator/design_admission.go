@@ -79,11 +79,28 @@ func activeDesignOffer(q *Request, task string) (db.Question, error) {
 	if err != nil || !needsDesignSelection(t) {
 		return db.Question{}, err
 	}
+	// The owner's unsealed selection admits until a sealed offer is answered at or after it (design_unsealed.go).
+	if unsealed, ok, err := unsealedDesignInForce(q, task); err != nil || ok {
+		return unsealed, err
+	}
 	row, err := q.db().LatestDesignOffer(q.ctx(), &task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Question{}, &designBuildWait{"Waiting for the first sealed design offer"}
 	}
 	return row, err
+}
+
+// admittedDesign checks the active decision of row for repo: a sealed selected option, or the owner's unsealed selection.
+func admittedDesign(q *Request, row db.Question, repo string) (*contract.DesignReviewOption, *unsealedDesign, error) {
+	unsealed, err := unsealedDesignRecord(row)
+	if err != nil {
+		return nil, nil, err
+	}
+	if unsealed != nil {
+		return nil, unsealed, unsealedBuildSource(q, row, unsealed, repo)
+	}
+	selected, err := selectedBuildSource(q, row, repo)
+	return selected, nil, err
 }
 
 func selectedBuildSource(q *Request, row db.Question, repo string) (*contract.DesignReviewOption, error) {
@@ -125,38 +142,60 @@ const designInputDirectory = "design-review"
 // claimDesignBuild runs in the transaction that creates a start. The claim belongs to the
 // execution, and a replacement command for that execution needs fresh exclusive targets.
 func claimDesignBuild(q *Request, task, id, commandID, repo string) ([]contract.InputArtifact, error) {
+	inputs, _, err := claimDesignInputs(q, task, id, commandID, repo)
+	return inputs, err
+}
+
+// claimDesignInputs also answers the notice of an unsealed selection; a sealed selection has none.
+func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract.InputArtifact, string, error) {
 	row, err := activeDesignOffer(q, task)
 	if err != nil || row.ID == "" {
-		return nil, err
+		return nil, "", err
 	}
-	selected, err := selectedBuildSource(q, row, repo)
+	selected, unsealed, err := admittedDesign(q, row, repo)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	writer, err := designWriter(row)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if writer != "" && writer != id {
-		previous, err := getExecution(q, writer)
+	// A writer of an unsealed selection keeps the task exclusive after a newer decision replaces its admission.
+	others, err := q.db().UnsealedDesignWriters(q.ctx(), &task)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, other := range append([]string{writer}, others...) {
+		if other == "" || other == id {
+			continue
+		}
+		previous, err := getExecution(q, other)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if !previous.terminal() {
-			return nil, &designBuildWait{"Another execution is implementing this design"}
-		}
-	}
-	if writer != id {
-		if err := q.db().AssignDesignWriter(q.ctx(), db.AssignDesignWriterParams{QuestionID: row.ID, ExecutionID: id}); err != nil {
-			return nil, err
+			return nil, "", &designBuildWait{"Another execution is implementing this design"}
 		}
 	}
 	prefix := designInputDirectory + "/" + id + "/" + commandID + "/"
+	if unsealed != nil {
+		if writer != id {
+			if err := q.db().AssignUnsealedDesignWriter(q.ctx(), db.AssignUnsealedDesignWriterParams{QuestionID: row.ID, ExecutionID: id}); err != nil {
+				return nil, "", err
+			}
+		}
+		return unsealed.inputs(prefix), unsealedDesignNotice(row, unsealed), nil
+	}
+	if writer != id {
+		if err := q.db().AssignDesignWriter(q.ctx(), db.AssignDesignWriterParams{QuestionID: row.ID, ExecutionID: id}); err != nil {
+			return nil, "", err
+		}
+	}
 	inputs := []contract.InputArtifact{{ArtifactId: selected.SourceArtifactId, Path: prefix + "selected-source"}}
 	for i, c := range selected.Cases {
 		inputs = append(inputs, contract.InputArtifact{ArtifactId: c.RecipeArtifactId, Path: prefix + fmt.Sprintf("case-%d-recipe.json", i+1)})
 	}
-	return inputs, nil
+	return inputs, "", nil
 }
 
 func attachDesignSources(q *Request, task string, e *dispatchExecution, host, commandID string, p *contract.StartPayload) error {
@@ -168,7 +207,7 @@ func attachDesignSources(q *Request, task string, e *dispatchExecution, host, co
 	_ = lenientDecode(e.ProjectSnapshot, &snap)
 	_ = lenientDecode(snap.Settings, &settings)
 	ref, _ := forgeSelectedRepoRef(settings, host)
-	inputs, err := claimDesignBuild(q, task, e.ID, commandID, ref.Host+"/"+ref.Slug)
+	inputs, notice, err := claimDesignInputs(q, task, e.ID, commandID, ref.Host+"/"+ref.Slug)
 	if err != nil || len(inputs) == 0 {
 		return err
 	}
@@ -180,7 +219,10 @@ func attachDesignSources(q *Request, task string, e *dispatchExecution, host, co
 	p.Inputs = append(p.Inputs, inputs...)
 	var text strings.Builder
 	text.WriteString(deref(p.Text))
-	text.WriteString("\n\nUse these selected design inputs for the current turn.\n")
+	if notice == "" {
+		notice = "\n\nUse these selected design inputs for the current turn.\n"
+	}
+	text.WriteString(notice)
 	for _, input := range inputs {
 		fmt.Fprintf(&text, "\n- `$FLEET_INPUT_DIR/%s`", input.Path)
 	}
@@ -198,7 +240,7 @@ func checkDesignPublication(q *Request, task, id, repo string) error {
 		err = activeDesignTask(q, task, deref(row.ProjectID))
 	}
 	if err == nil {
-		_, err = selectedBuildSource(q, row, repo)
+		_, _, err = admittedDesign(q, row, repo)
 	}
 	var pending *designBuildWait
 	if errors.As(err, &pending) {
