@@ -4,6 +4,7 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
+import { botReturnView } from '../bot-conversation-route.ts';
 import {
   Ago, Avatar, Button, CatalogueTree, Choice, ContextMenu, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, HarnessMark,
   KvRow, ListDetail, LiveRow, OfflineMarker, ProblemRow, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
@@ -129,7 +130,7 @@ const runsRight = (runs: number) => runs > 0 ? <span class="mono muted" data-tip
 export function Library(props: { section?: LibrarySection; id?: string; suspended?: boolean; search?: string }) {
   const section = () => props.section ?? 'idle';
   const [, go] = useLocation();
-  const [q, setQ] = createSignal('');
+  const [q, setQ] = createSignal(botReturnView()?.query ?? '');
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal<{ severity: 'warning' | 'failure'; title: string; facts: string } | null>(null);
   const [previewRepoKeys, setPreviewRepoKeys] = createSignal<DefinitionKey[] | null>(null);
@@ -526,6 +527,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
 
   return (
     <ListDetail
+      hidden={props.suspended}
       list={listPane}
       detailKey={detail() ? `${section()}:${props.id ?? ''}` : undefined}
       idle={idleSummary}
@@ -556,7 +558,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
             <Switch fallback={<Skeleton rows={4} />}>
               <Match when={chosenBot.data}>{d => (
                 <Show when={d().bot.id} keyed>{_id => <BotDetail bot={chosenBot.data!.bot} onClose={close} onReload={() => chosenBot.reload()} projectNames={projectNames()} projects={projectNodes()}
-                  suspended={props.suspended} search={props.search} />}</Show>
+                  suspended={props.suspended} search={props.search} libraryQuery={q()} />}</Show>
               )}</Match>
               <Match when={chosenBot.error ?? resolvedCode.error}>{err => <ErrorBanner text={err()} onRetry={() => { void resolvedCode.reload(); void chosenBot.reload(); }} />}</Match>
             </Switch>

@@ -727,6 +727,8 @@ function VersionPanel(p: { v: VersionInfo; at: { left: number; bottom: number };
 /** Control column and work area (patterns/list-detail.md). With nothing open the work area says so; when narrow only one of the two shows. */
 export function ListDetail(p: {
   list: JSX.Element; detail?: JSX.Element; detailKey?: string | number;
+  /** Hide a retained list and detail while a full-width child route is open. */
+  hidden?: boolean;
   /** What the work area shows while nothing is open, in place of the default line (the section's own reference page). */
   idle?: JSX.Element;
 }) {
@@ -739,7 +741,8 @@ export function ListDetail(p: {
     if (key !== undefined) queueMicrotask(() => ref?.querySelector<HTMLElement>('[data-ui=detail]')?.focus({ preventScroll: true }));
   });
   return (
-    <div ref={el => { ref = el; }} data-ui="list-detail" class={['split-view', { 'has-detail': !!detail() }]}>
+    <div ref={el => { ref = el; }} data-ui="list-detail" class={['split-view', { 'has-detail': !!detail() }]}
+      hidden={p.hidden} style={p.hidden ? { display: 'none' } : undefined}>
       <div class="split-list">{p.list}</div>
       <Divider name="ctl" />
       {detail() ?? <div class={['work-idle', { 'work-empty': !idle() }]}>{idle() ?? <Empty text="Pick a row to open it here." />}</div>}

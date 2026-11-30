@@ -404,7 +404,7 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
   const libSection = createMemo(() => { const m = libMatch(); return m ? (m[1] ?? 'idle') as LibrarySection : null; });
   const libId = createMemo(() => { const m = libMatch(); return m?.[2] ? decodeSegment(m[2]) : undefined; });
   const botConversation = createMemo(() => botConversationRoute(loc()));
-  const suspendedLibrary = createMemo(() => loc().startsWith('/conversations/') ? botConversationOrigin() : null);
+  const suspendedLibrary = createMemo(() => (search(), loc().startsWith('/conversations/') ? botConversationOrigin() : null));
   const infraSection = createMemo(() => infraRoute()?.section ?? null);
   const infraId = createMemo(() => infraRoute()?.id);
   // Projects (pages/projects.md): the catalogue and its facets render in one view.
@@ -422,20 +422,16 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
   const itemId = createMemo(() => projectsMatch()?.[2] ? decodeSegment(projectsMatch()![2]) : screenMatch()?.id);
   return (
     <Loading fallback={<Empty text="Loading…" />}>
+      <Show when={!!(libSection() || suspendedLibrary())}>
+        <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
+          suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />
+      </Show>
       <Switch fallback={<Empty text="This page does not exist." action={<Button label="Home" icon="house" onClick={() => props.go('/home')} />} />}>
         <Match when={codesPending()}>
           <Empty text="Loading…" />
         </Match>
-        <Match when={!!(libSection() || botConversation() || suspendedLibrary())}>
-          <Show when={!!(libSection() || suspendedLibrary())}>
-            <div hidden={!!suspendedLibrary()} style={{ display: suspendedLibrary() ? 'none' : 'contents' }}>
-              <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
-                suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />
-            </div>
-          </Show>
-          <Show when={botConversation()} keyed>{route => <BotConversation {...route} />}</Show>
-          <Show when={suspendedLibrary() && !botConversation()}><Conversations id={itemId()} /></Show>
-        </Match>
+        <Match when={libSection()}>{null}</Match>
+        <Match when={botConversation()} keyed>{route => <BotConversation {...route} />}</Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}
         </Match>

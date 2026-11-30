@@ -1,10 +1,10 @@
 // A persistent bot's definition in Library (pages/library.md, Bots root): runtime controls, automations, tasks, runs and
 // settings. Its open questions show on Home; its cost is a purpose on System > Spend (OR-54).
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, useContext, untrack } from 'solid-js';
 import { useLocation } from '../router.ts';
-import { openBotConversation } from '../bot-conversation-route.ts';
+import { botReturnView, openBotConversation } from '../bot-conversation-route.ts';
 import {
-  Ago, Avatar, Button, Choice, DataTable, DetailSection, Empty, EntityCode, EntityPicker, ErrorBanner,
+  Ago, Avatar, Button, Choice, DataTable, DetailSection, Empty, EntityCards, EntityCode, EntityPicker, ErrorBanner,
   KvRow, ListEnd, ProblemRow, Skeleton, StateBadge, TabBar, TextField, states as uiStates, causeOf, type Pager,
   type StateOf,
 } from '../../../packages/ui/src/index.ts';
@@ -66,23 +66,31 @@ export function BotDetail(props: {
   onReload: () => void;
   suspended?: boolean;
   search?: string;
+  libraryQuery: string;
 }) {
   const [, go] = useLocation();
   // The bot's pin (nav-rail.md, Pinned): its Library pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.bots);
   const params = createMemo(() => new URLSearchParams(props.search));
+  const entities = useContext(EntityCards);
+  const conversationRef = createMemo(() => {
+    const id = props.bot.conversationId;
+    return id ? untrack(() => entities?.live?.({ kind: 'conversation', id })) : undefined;
+  });
+  createEffect(conversationRef, ref => () => ref?.release());
   let pane: HTMLElement | undefined;
-  let originView: { detail: number; tree: number; work: number; opener: string } | undefined;
   const tree = () => pane?.closest('[data-ui=list-detail]')?.querySelector<HTMLElement>('[data-ui=catalogue-tree] .vl');
   const work = () => pane?.closest('main');
   const openConversation = (session: string, standalone = false) => {
-    originView = { detail: pane?.scrollTop ?? 0, tree: tree()?.scrollTop ?? 0, work: work()?.scrollTop ?? 0,
-      opener: standalone ? '.bot-standalone' : '.bot-talk' };
-    openBotConversation(session, standalone ? undefined : props.bot.code || props.bot.id);
+    openBotConversation(conversationRef()?.read()?.code ?? session, {
+      detail: pane?.scrollTop ?? 0, tree: tree()?.scrollTop ?? 0, work: work()?.scrollTop ?? 0,
+      standalone, query: props.libraryQuery,
+    }, standalone ? undefined : props.bot.code || props.bot.id);
   };
   const restoreOpener = () => {
     if (props.suspended || !pane?.isConnected) return;
-    pane.querySelector<HTMLElement>(originView?.opener ?? '.bot-talk')?.focus({ preventScroll: true });
+    const originView = botReturnView();
+    pane.querySelector<HTMLElement>(originView?.standalone ? '.bot-standalone' : '.bot-talk')?.focus({ preventScroll: true });
     if (!originView) return;
     pane.scrollTop = originView.detail;
     const list = tree();
@@ -90,15 +98,6 @@ export function BotDetail(props: {
     const main = work();
     if (main) main.scrollTop = originView.work;
   };
-  createEffect(() => props.suspended, (suspended, previous) => {
-    if (!suspended && previous) requestAnimationFrame(restoreOpener);
-  });
-  onSettled(() => {
-    if (history.state?.focusTalkToBot) {
-      history.replaceState(null, '');
-      requestAnimationFrame(restoreOpener);
-    }
-  });
   const tab = () => BOT_TABS.find(t => t.id === params().get('tab'))?.id ?? 'activity';
   const showTab = (tab: BotTab, extra: Record<string, string> = {}) => {
     go(tab === 'activity' ? path(props.bot)
@@ -125,6 +124,13 @@ export function BotDetail(props: {
     page: r => ({ rows: r.tasks, next: r.nextAfter ?? null }), after: after => ({ after }), key: t => t.taskId,
   });
   const tasksOp = tasksPaged.first;
+  const originReady = createMemo(() => !!((tasksOp.data || tasksOp.error) && (runsOp.data || runsOp.error)));
+  createEffect(() => !props.suspended && originReady(), ready => {
+    if (!ready || (!botReturnView() && !history.state?.focusTalkToBot)) return;
+    // The revealed split view and virtual tree need one layout before restoring their scroll ranges.
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(restoreOpener); });
+    return () => cancelAnimationFrame(frame);
+  });
 
   const reloadAll = () => {
     props.onReload();
@@ -400,7 +406,7 @@ function BotTasksTable(props: { tasks: BotTask[]; projectNames: Map<string, stri
             <td><EntityCode kind="task" code={t.taskCode} id={t.taskId} /></td>
             <td><StateBadge family="task" state={asTaskState(t.state)} reason={t.waitReason ?? t.pauseReason ?? undefined} /></td>
             <td>
-              <Button label={t.title} rowLink onClick={() => go('/tasks/' + encodeURIComponent(t.taskId))} />
+              <Button label={t.title} rowLink cls="bot-task-title" onClick={() => go('/tasks/' + encodeURIComponent(t.taskId))} />
               <div class="muted">{props.projectNames.get(t.projectId) ?? t.projectId}</div>
             </td>
             <td><span class="badge t-neutral">{t.linkKind}</span></td>

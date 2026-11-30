@@ -118,6 +118,7 @@
   .sv-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; font-size: var(--font-size-sm); }
   .sv-name { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-lg); font-weight: var(--font-weight-bold); }
   .sv-head .sdot { flex: none; }
+  .bot-task-title.btn { max-inline-size: 100%; block-size: auto; white-space: normal; overflow-wrap: anywhere; text-align: start; }
   .sv-hits { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--fg-muted); font-size: var(--font-size-sm); }
   /* A panel under the head never pushes the composer out of view: it scrolls within half the column. */
   .sv-panel { display: flex; flex-direction: column; gap: var(--space-2); flex: none; max-block-size: 50%; overflow-y: auto; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); }

@@ -8,7 +8,7 @@
 * `/conversations/C-FLT-12/from/B-FLT-1`: opened from **Talk to it** in a Library bot's detail; the rail and shell title identify Library.
 * `/conversations/<uuid>` (the current route) redirects to the code URL ([OR-38](../owner-rules.md), UR-69).
 
-These URLs render the same session view in their respective [frames](#frames).
+These URLs render the same session view in their respective [frames](#frames). Library entry uses the conversation code when available and accepts the session id when the code has yet to load.
 
 **Purpose.** The one place where a person works with a bot, a project PM or a task run ([principles](../owner-rules.md#principles-card) 2). It answers "what is this session doing, what does it need from me, and what has it done?" in that order.
 
@@ -17,6 +17,7 @@ These URLs render the same session view in their respective [frames](#frames).
 From top to bottom, then the context panel on the right:
 
 1. **Session head** (one line under the [shell header](../patterns/app-shell.md)):
+   * Library entry starts with a labelled return arrow. Its Actions menu also offers the Library return and the standalone conversation.
    * the avatar (a bot's mark, or `P` in the project's colour for a PM), the session's name and its project chip;
    * the [state dot and word](../controls/state-badge.md#dot-and-word) (OR-55);
    * while the session has a timer, the [timer chip](../controls/context-panel.md#timer-chip) (`5m · in 3m`, `paused · 5m`); a click opens Context (owner pick A, 2026-11-25);
