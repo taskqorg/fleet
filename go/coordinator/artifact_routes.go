@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"fleet/projectpublisher"
 	"io"
 	"log"
@@ -648,7 +649,20 @@ func currentLimitReading(raw json.RawMessage, host *string, at time.Time, seq in
 
 // latestReadings keeps proven shared readings and separate route-local evidence.
 func latestReadings(ctx context.Context, a *App, links quotaLinks) (map[string][]Reading, map[string][]Reading, error) {
+	return latestReadingsWithTrace(ctx, a, links, nil)
+}
+
+func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, traceCtx context.Context) (map[string][]Reading, map[string][]Reading, error) {
+	start := func(name string) *obs.Span {
+		if traceCtx == nil {
+			return nil
+		}
+		_, span := obs.Start(traceCtx, name, obs.KindInternal)
+		return span
+	}
+	latest := start("dispatch.context.quota-route-latest")
 	rows, err := connDB(ctx, a).ArtLimitReadings(ctx)
+	latest.End(err)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -663,7 +677,9 @@ func latestReadings(ctx context.Context, a *App, links quotaLinks) (map[string][
 		}
 	}
 	if len(links.members) != 0 {
+		history := start("dispatch.context.quota-verified-history")
 		verified, err := quotaReadings(ctx, a, links, time.Time{})
+		history.End(err)
 		if err != nil {
 			return nil, nil, err
 		}
