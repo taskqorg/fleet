@@ -202,6 +202,19 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 
 **Measure.** Before (pull requests #171 to #270): merge commits per pull request 0.96 (93 of 97), queue entries by the orchestrator 77 of 77, conflict removals 15, relayed "landed" and "released" messages about two per pull request. After, over the next 100 pull requests, by the same GraphQL query (kept in the description of the pull request that adds this section): merge commits per pull request at most half of before; queue entries by the orchestrator only after a veto; time from "auto-merge enabled" to "on hosts" from `watch-landing.sh` output, median and worst case, against the 15-minute target.
 
+### 9. Work converges
+
+Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root causes to 9 pull requests to 28 proposed follow-ups. Code review ran up to 10 rounds on one pull request, and each round produced new items. While the system is worked on, the number of open tasks goes down.
+
+* **A finding is not a task.** A finding from a review, a report or an investigation stays as text in the pull request description or the report. It becomes a task only with measured harm: cost, failures or blocked work visible in [`analytics_work_report`](fleet-analytics.md#agent-work-report) or in [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner). A finding that belongs to a known outage class also becomes a task.
+* **One task per cause.** Never one per symptom or per review remark.
+* **Divergence is declared.** The task count grows only in a named brainstorm or design phase. Outside it, a wave of work closes more tasks than it opens. Whoever presents follow-ups triages them first (drop, wait for measurement, merge) and reports the counts.
+* **Scope holds during review.** A pull request's scope does not widen in review. A new idea found there is text in the pull request, not an added change.
+* **Review stops.** A defect is wrong behaviour, lost data, an access hole or a crash; it is fixed before merge. Every other remark is one line in the pull request description and needs no push. Every push is still reviewed before it is pushed ([section 8](#8-workers-merge-and-watch-their-own-pull-requests)), so a defect fix gets one review of that fix. No further round is started after it.
+* **No backlog of findings.** A finding that does not show again in the report is gone.
+* **Watching.** HAL0 reads `analytics_work_report` daily; divergence shows there. It is a signal for the orchestrator and the PM bot, not a CI gate.
+* Not built: tasks opened and closed per window and review rounds per pull request in `analytics_work_report` (YouTrack FLT-73).
+
 ## Alternatives Considered
 
 * **Keep the serial merge script.** Rejected by author: every pull request waits for CI twice, and the queue gives the same "tested on top of `main`" guarantee with one run.
