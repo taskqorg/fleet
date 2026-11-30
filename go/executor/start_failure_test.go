@@ -147,7 +147,7 @@ func TestNativeSpawnReceiptRollsBackToLegacyCoordinator(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if got.NativeSpawn != nil {
 					w.WriteHeader(http.StatusBadRequest)
-					w.Write([]byte(`{"statusCode":400,"error":"Bad Request","message":"Unknown field nativeSpawn"}`))
+					w.Write([]byte(`{"statusCode":400,"error":"Bad Request","message":"Invalid body"}`))
 					return
 				}
 				var durable string

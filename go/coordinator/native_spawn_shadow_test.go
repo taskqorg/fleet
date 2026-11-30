@@ -14,6 +14,39 @@ import (
 	"fleet/coordinator/db"
 )
 
+// The legacy Receipt from before nativeSpawn was added used strict host-body decoding.
+type legacySpawnReceipt struct {
+	Artifacts       []string               `json:"artifacts,omitempty"`
+	CommandId       string                 `json:"commandId"`
+	Error           *string                `json:"error,omitempty"`
+	ExecutionId     string                 `json:"executionId"`
+	HostId          string                 `json:"hostId"`
+	NativeSessionId *string                `json:"nativeSessionId,omitempty"`
+	Status          contract.ReceiptStatus `json:"status"`
+}
+
+func (r *legacySpawnReceipt) Validate() error {
+	return (&contract.Receipt{Status: r.Status}).Validate()
+}
+
+func TestNativeSpawnLegacyDecoderRefusal(t *testing.T) {
+	receipt := contract.Receipt{HostId: "fixture", CommandId: "cmd", ExecutionId: "run", Status: contract.ReceiptStatusFailed,
+		NativeSpawn: &contract.NativeSpawnEvidence{Stage: contract.NativeSpawnStageNativeProcessSpawn, Errno: ptr(contract.NativeSpawnErrnoE2BIG)}}
+	_, err := decodeValid[legacySpawnReceipt](jsonBytes(receipt), true)
+	if err == nil {
+		t.Fatal("legacy decoder accepted the extra field")
+	}
+	code, msg, _ := errorAnswer(err)
+	if code != 400 || msg != "Invalid body" {
+		t.Fatalf("legacy decoder refusal = %d %q", code, msg)
+	}
+	receipt.NativeSpawn = nil
+	got, err := decodeValid[legacySpawnReceipt](jsonBytes(receipt), true)
+	if err != nil || got.CommandId != receipt.CommandId || got.Status != receipt.Status {
+		t.Fatalf("legacy lifecycle receipt = %+v, %v", got, err)
+	}
+}
+
 // Exercise real trigger submission, dispatch, receipt settlement and pending-message promotion.
 func TestNativeSpawnShadowSettlement(t *testing.T) {
 	e := openTestCoordinator(t, false)

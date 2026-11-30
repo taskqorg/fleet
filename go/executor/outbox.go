@@ -844,10 +844,10 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			hold(true)
 			return nil
 		case answerReject:
-			// A rolled-back coordinator rejects the optional field during decoding, before touching the command.
-			// Keep the same row and lifecycle receipt. Persist the downgrade before retrying it once.
+			// A rolled-back coordinator replies "Invalid body" when strict decoding rejects the extra field.
+			// Persist a metadata-only downgrade on the same row before retrying it once.
 			if r.route == contract.RouteReceipts.Path && a.status == http.StatusBadRequest &&
-				typedRaw[contract.OpError]([]byte(a.text)).Message == "Unknown field nativeSpawn" {
+				typedRaw[contract.OpError]([]byte(a.text)).Message == "Invalid body" {
 				var body string
 				err := db.QueryRow(`UPDATE outbox SET body=json_remove(body,'$.nativeSpawn')
 					WHERE rowid=? AND json_type(body,'$.nativeSpawn')='object' RETURNING body`, r.n).Scan(&body)
