@@ -17,19 +17,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const youtrackOverlap = 2 * time.Minute
+const (
+	youtrackOverlap = 2 * time.Minute
+	// A workflow rule reads neither the activity's ID nor its timestamp: a hint without eventRef carries the time the
+	// rule ran, which matches an activity of its kind this close to it.
+	youtrackHintSkew = 10 * time.Second
+	// The edge guard replaces Authorization with its own credential, so a sender behind it names the bearer here.
+	youtrackHookToken = "X-Fleet-Webhook-Token"
+)
 
 var youtrackActivityID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,200}$`)
 
 type youtrackSignal struct {
-	IssueID  string `json:"issueId"`
+	IssueID  string `json:"issueId"` // immutable ID; the webhook also takes the readable key and resolves it
 	Signal   string `json:"signal"`
 	Revision int64  `json:"revision"`
 	EventRef string `json:"eventRef,omitempty"` // activity ID, or the immutable comment ID for a comment
 }
 
 func (s youtrackSignal) valid() bool {
-	return youtrackEntityID.MatchString(s.IssueID) && s.Revision > 0 &&
+	return (youtrackEntityID.MatchString(s.IssueID) || youtrackIssueKey.MatchString(s.IssueID)) && s.Revision > 0 &&
 		(s.Signal == "assignment" || s.Signal == "comment") &&
 		(s.EventRef == "" || youtrackActivityID.MatchString(s.EventRef))
 }
@@ -40,7 +47,10 @@ func (s youtrackSignal) key() string {
 
 func (a *App) youtrackWebhook(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	bearer, ok := r.Header.Get(youtrackHookToken), true
+	if bearer == "" {
+		bearer, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
 	id := r.PathValue("binding")
 	if !ok || len(bearer) < 32 || !botIDPattern.MatchString(id) {
 		writeError(w, &HTTPError{Code: 401, Msg: "Unauthorized", Refused: true})
@@ -62,6 +72,12 @@ func (a *App) youtrackWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fail(400, "Invalid YouTrack signal"))
 		return
 	}
+	if youtrackIssueKey.MatchString(s.IssueID) {
+		if s.IssueID, err = a.youtrackIssueID(ctx, b, s.IssueID); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	if !youtrackScopeContains(b, s.IssueID) {
 		writeError(w, errNotFound)
 		return
@@ -71,6 +87,20 @@ func (a *App) youtrackWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// youtrackIssueID resolves the readable key a workflow rule sends to the immutable issue ID, inside the bound project.
+func (a *App) youtrackIssueID(ctx context.Context, b db.YoutrackBinding, key string) (string, error) {
+	if prefix, _, _ := strings.Cut(key, "-"); !strings.EqualFold(prefix, b.RemoteProjectKey) {
+		return "", errNotFound
+	}
+	call, release, err := youtrackOpen(ctx, a, b.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	issue, err := youtrackResolveIssue(ctx, call, b, key)
+	return issue.ID, err
 }
 
 func (a *App) youtrackBinding(ctx context.Context, id string) (db.YoutrackBinding, error) {
@@ -220,7 +250,7 @@ func (s youtrackSignal) matches(e youtrackActivity) bool {
 	if s.EventRef != "" {
 		return s.EventRef == e.ID || s.Signal == "comment" && s.EventRef == e.Target.ID
 	}
-	return s.Revision == e.At
+	return max(s.Revision-e.At, e.At-s.Revision) <= youtrackHintSkew.Milliseconds()
 }
 
 type youtrackPage[T any] struct {

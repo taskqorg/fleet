@@ -13,6 +13,10 @@
       "read": false, "errors": [400,404,409], "auth": "owner", "agent": "tool",
       "description": "Disconnect the YouTrack webhook and reconciliation at baseRevision. Retain correlated tasks. Reconnect or rotate through youtrack_project_connect with the latest revision."
     },
+    "youtrack_hooks_connect": {
+      "read": false, "long": true, "errors": [400,403,404,409,503], "auth": "owner", "agent": "tool",
+      "description": "Turn on the webhook half of a connected YouTrack binding at baseRevision. Fleet installs or updates its fleet-handoff app in YouTrack, attaches it to the bound project, generates a new webhook bearer, writes it with the webhook URL and the edge access pair into the app's project settings, and rotates the binding verifier. No secret is taken or returned. The youtrack connection must grant project_apps and project_app_attach. Running it again with the returned revision repeats every step safely and rotates the bearer. A 409 names the current revision. The reply lists what to verify."
+    },
     "youtrack_comment_sync": {
       "read": false,
       "errors": [400,403,404,409],
@@ -217,6 +221,22 @@
     "YoutrackProjectDisconnectReply": {
       "type": "object", "additionalProperties": false, "required": ["revision"],
       "properties": {"revision": {"type": "integer"}}
+    },
+    "YoutrackHooksConnectRequest": {
+      "type": "object", "additionalProperties": false, "required": ["bindingId", "baseRevision"],
+      "properties": {"bindingId": {"type": "string"}, "baseRevision": {"type": "integer"}}
+    },
+    "YoutrackHooksConnectReply": {
+      "type": "object", "additionalProperties": false,
+      "required": ["bindingId", "revision", "webhookUrl", "appId", "appVersion", "installed", "attached", "active", "verify"],
+      "properties": {
+        "bindingId": {"type": "string"}, "revision": {"type": "integer"}, "webhookUrl": {"type": "string"},
+        "appId": {"type": "string"}, "appVersion": {"type": "string"},
+        "installed": {"type": "boolean", "$comment": "This call uploaded the app package."},
+        "attached": {"type": "boolean", "$comment": "This call attached the app to the project."},
+        "active": {"type": "boolean", "$comment": "YouTrack reports the project attachment active with no required setting missing."},
+        "verify": {"type": "array", "items": {"type": "string"}}
+      }
     },
     "YoutrackCommentSyncRequest": {
       "type": "object", "additionalProperties": false, "required": ["taskId", "milestoneId"],

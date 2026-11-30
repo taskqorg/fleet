@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "title": "Fleet handoff",
+  "description": "Written by Fleet (youtrack_hooks_connect), one set per project. Do not edit by hand: Fleet keeps only the hash of the token.",
+  "properties": {
+    "webhookUrl": {"type": "string", "title": "Fleet webhook URL"},
+    "bearer": {"type": "string", "title": "Fleet webhook token", "format": "secret"},
+    "accessClientId": {"type": "string", "title": "Edge access client ID"},
+    "accessClientSecret": {"type": "string", "title": "Edge access client secret", "format": "secret"}
+  },
+  "required": ["webhookUrl", "bearer"]
+}

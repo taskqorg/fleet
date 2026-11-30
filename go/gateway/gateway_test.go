@@ -821,7 +821,7 @@ func TestYouTrackCatalogue(t *testing.T) {
 		t.Fatalf("numeric skip: %d", status)
 	}
 	expect(t, (<-got).skip, "100", "numeric skip")
-	if len(tools) != 11 {
+	if len(tools) != 16 {
 		t.Fatalf("youtrack tools: %v", tools)
 	}
 	// The model never gets a signed URL: issue_get asks for attachment ids, not urls.
