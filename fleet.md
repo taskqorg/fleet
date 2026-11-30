@@ -27,13 +27,13 @@ Deliver the operator and architect interfaces on the web first, across all proje
 
 The navigation has seven sections (Home, Live, Conversations, Projects, Lab, Library, System); Bots are in Library for every signed-in person, and the owner also sees System › People. See [information architecture](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) for the full section map.
 
-Chromium must be able to install each built workspace with its Fleet name and shared Fleet icon, launch its start URL standalone, and keep navigation between built workspaces in the installed window (manifest scope `/`). The page advertises the current workspace's manifest on direct entry and after in-app navigation, including browser Back and Forward.
+Chromium installs each built workspace with its Fleet name and shared Fleet icon and launches its start URL standalone. Manifest scope `/` keeps workspace navigation in the installed window. The app advertises the current workspace's manifest on direct entry, in-app navigation, Back and Forward.
 
-Manifest requests include the existing sign-in credentials through Cloudflare Access; installation does not grant access or cache authenticated API data.
+Manifest requests use the current Cloudflare Access credentials. Installing grants no access and caches no authenticated API data.
 
-Conversation with a product manager (PM) is the primary way to discuss and assign work. A PM is an ordinary conversation in a chosen agent with role-specific instructions, tools and project access. Conversations may span related projects; they are not permanent project channels. Conversation has no separate request object.
+Use a product manager (PM) conversation as the primary way to discuss and assign work. The chosen agent has role-specific instructions, tools and project access. Conversations can span related projects and are distinct from permanent project channels. A conversation has no separate request object.
 
-From Library › Bots, **Talk to it** opens the bot's conversation across the work area and identifies Library as its source. The labelled return link and browser Back restore the source bot, focus and scroll. Standalone conversation links and Home keep their own frames. See [Session frames](docs/design-system/pages/session.md#frames).
+[Session frames](docs/design-system/pages/session.md#frames) define Library bot entry and return.
 
 - Projects and tasks: create and configure projects, describe work and set priorities.
 - Execution: balance work and track progress.
