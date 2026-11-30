@@ -136,12 +136,17 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.hours > math.MaxInt64/int64(2*time.Hour) {
 		return out, fail(400, "hours is longer than a time span can hold")
 	}
+	// Whole seconds: the delivery records keep their times so, and one clock splits the windows everywhere.
+	in.to = in.to.Truncate(time.Second)
 	var err error
 	if in.th, err = workReportDefaults.with(r.Thresholds); err != nil {
 		return out, err
 	}
 	in.mid = in.to.Add(-time.Duration(in.hours) * time.Hour)
 	in.from = in.mid.Add(-time.Duration(in.hours) * time.Hour)
+	if in.to.Year() > 9999 || in.from.Year() < 1 {
+		return out, fail(400, "the window is outside the years 1 to 9999")
+	}
 
 	d, ctx := q.db(), q.ctx()
 	if in.runs, err = d.WorkReportRuns(ctx, db.WorkReportRunsParams{WinFrom: in.from, WinTo: in.to}); err != nil {
@@ -314,11 +319,12 @@ func workTaskState(r db.WorkReportRunsRow) string {
 
 var (
 	workProblemPath   = regexp.MustCompile(`(^|[\s"'(=:])/[^\s"')]+`)
-	workProblemID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\b[0-9a-f]{8,}\b|\d+`)
+	workProblemID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\b[0-9a-f]{8,}\b|\d{5,}`)
 	workProblemSpaces = regexp.MustCompile(`\s+`)
 )
 
-// workProblem: a run's problem with what differs between runs of one cause (paths, ids, numbers) replaced by #.
+// workProblem: a run's problem with what differs between runs of one cause (paths, ids, long numbers) replaced by #;
+// a short number (a status or exit code) stays, it tells causes apart.
 func workProblem(s string) string {
 	s = workProblemPath.ReplaceAllString(s, "${1}#")
 	s = workProblemID.ReplaceAllString(s, "#")
@@ -458,7 +464,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		if r.BotID != "" {
 			byBot.add(r.BotID, r)
 			botRuns++
-			if r.State == "succeeded" && r.TokensOutput < th.smallRunOutputTokens {
+			if r.State == "succeeded" && r.TokensInput > 0 && r.TokensOutput < th.smallRunOutputTokens {
 				smallN++
 				small.add(r)
 				smallBy.add(r.ProfileID, r)
@@ -487,8 +493,10 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 				s = &workSession{row: r, top: -1}
 				sessions[r.SessionID] = s
 			}
-			if r.CostValue > s.top {
-				s.row, s.top = r, r.CostValue
+			var own workCost // the USD this run adds to the report names the session's profile
+			own.add(r)
+			if own.usd() > s.top {
+				s.row, s.top = r, own.usd()
 			}
 			s.runs, s.turns = s.runs+1, s.turns+r.TurnCount
 			s.cost.add(r)
@@ -604,8 +612,11 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	}
 	w.Stuck = stuck
 	for _, x := range in.queue {
-		w.QueueWait = append(w.QueueWait, contract.WorkReportQueueWait{Source: x.Source, Messages: x.Messages, Started: x.Started,
-			P50Ms: int64(math.Round(x.P50Ms)), P95Ms: int64(math.Round(x.P95Ms))})
+		row := contract.WorkReportQueueWait{Source: x.Source, Messages: x.Messages, Started: x.Started}
+		if x.Started > 0 { // no run started: no wait measured, never zero
+			row.P50Ms, row.P95Ms = ptr(int64(math.Round(x.P50Ms))), ptr(int64(math.Round(x.P95Ms)))
+		}
+		w.QueueWait = append(w.QueueWait, row)
 	}
 	out.Waste = w
 

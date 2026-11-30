@@ -7,7 +7,7 @@
 -- no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
 -- which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
 -- The reply groups them.
-SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
+SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
   coalesce(t.model, e.model, '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
   coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
@@ -31,7 +31,7 @@ WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND
 -- name: WorkReportNotStarted :many
 -- Agent runs that failed or were cancelled before they started (no started_at, so outside WorkReportRuns), by when
 -- they ended, grouped by state, problem, project and profile; current: in the later half [win_mid, win_to).
-SELECT e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem, coalesce(e.project_id, '')::text AS project_id,
+SELECT e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem, coalesce(e.project_id, '')::text AS project_id,
   coalesce(e.profile_id, '')::text AS profile_id,
   (coalesce(e.ended_at, e.updated_at) >= sqlc.arg(win_mid)::pg_catalog.timestamptz)::bool AS current, count(*)::bigint AS n
 FROM execution e

@@ -142,7 +142,7 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	if w.Stuck.Count != 1 || w.Stuck.Runs[0].ExecutionId != "wr-stuck" || w.Stuck.Runs[0].Hours != 3 {
 		t.Fatalf("stuck %+v", w.Stuck)
 	}
-	if len(w.QueueWait) != 1 || w.QueueWait[0].Source != "wake" || w.QueueWait[0].Started != 1 || w.QueueWait[0].P50Ms != 60_000 {
+	if len(w.QueueWait) != 1 || w.QueueWait[0].Source != "wake" || w.QueueWait[0].Started != 1 || *w.QueueWait[0].P50Ms != 60_000 {
 		t.Fatalf("queue wait %+v", w.QueueWait)
 	}
 	if d := out.Delivery; d == nil || d.MergedPrs != 1 || d.Flakes != 1 || d.QueueRemovals != 1 || len(d.Stats) != 3 || d.Stats[2].Key != "lead" || d.Stats[2].P95Ms != 600_000 {

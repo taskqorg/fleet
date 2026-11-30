@@ -49,7 +49,7 @@ func (q *Queries) WorkReportMergedPrs(ctx context.Context, arg WorkReportMergedP
 }
 
 const workReportNotStarted = `-- name: WorkReportNotStarted :many
-SELECT e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem, coalesce(e.project_id, '')::text AS project_id,
+SELECT e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem, coalesce(e.project_id, '')::text AS project_id,
   coalesce(e.profile_id, '')::text AS profile_id,
   (coalesce(e.ended_at, e.updated_at) >= $1::pg_catalog.timestamptz)::bool AS current, count(*)::bigint AS n
 FROM execution e
@@ -262,7 +262,7 @@ func (q *Queries) WorkReportQueueWait(ctx context.Context, arg WorkReportQueueWa
 
 const workReportRuns = `-- name: WorkReportRuns :many
 
-SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
+SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
   coalesce(t.model, e.model, '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
   coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
