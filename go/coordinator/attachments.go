@@ -94,6 +94,11 @@ func startAttachments(executionID string, list []any) ([]contract.InputArtifact,
 		}
 		used[strings.ToLower(name)] = true
 		rel := "attachments/" + executionID + "/" + name
+		// Executors classify native image attachments by their base type.
+		if strings.HasPrefix(m.MediaType, "image/") {
+			base, _, _ := strings.Cut(m.MediaType, ";")
+			m.MediaType = strings.TrimRight(base, " \t")
+		}
 		inputs = append(inputs, contract.InputArtifact{ArtifactId: m.ArtifactID, Path: rel})
 		out = append(out, contract.StartAttachment{ArtifactId: m.ArtifactID, Path: rel, Name: name, MediaType: m.MediaType, Size: m.Size})
 	}

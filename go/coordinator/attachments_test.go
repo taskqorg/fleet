@@ -34,6 +34,10 @@ func TestAttachmentName(t *testing.T) {
 	if inputs[0].Path != "attachments/x1/a.txt" || inputs[1].Path != "attachments/x1/2-a.txt" || inputs[2].Path != "attachments/x1/x" || list[2].Name != "x" {
 		t.Fatal(inputs, list)
 	}
+	_, images := startAttachments("x1", []any{doc{"artifactId": "image", "name": "preview.png", "mediaType": "image/png; x=y"}})
+	if len(images) != 1 || images[0].MediaType != "image/png" {
+		t.Fatalf("native image attachments = %+v", images)
+	}
 	// Unique whatever the file system's case rule, and a taken prefixed name is skipped.
 	inputs, _ = startAttachments("x1", []any{doc{"name": "Report.pdf"}, doc{"name": "report.pdf"}, doc{"name": "a.txt"}, doc{"name": "4-a.txt"}, doc{"name": "a.txt"}, doc{"name": strings.Repeat("n", 255)}, doc{"name": strings.Repeat("n", 255)}})
 	seen := map[string]bool{}

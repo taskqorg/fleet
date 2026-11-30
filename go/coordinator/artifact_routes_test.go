@@ -141,6 +141,8 @@ func TestRawResultMediaType(t *testing.T) {
 		{name: "legacy.md", id: uploadFixture("legacy.md", legacyType, legacyBody), want: legacyType, body: legacyBody},
 		{name: "unlabeled.txt", id: refID, want: "text/plain", body: legacyBody + " (SFTP)"},
 		{name: "unknown.md", given: "text/markdown", want: "text/markdown", body: report},
+		{name: "invalid.txt", id: uploadFixture("invalid.txt", "text/plain; *=utf-8''x", "bad parameter"),
+			want: "text/plain", body: "bad parameter"},
 		{name: "declared.xml", id: uploadFixture("declared.xml", "application/xml; charset=windows-1251", "<text>"+legacyBody+"</text>"),
 			want: "application/xml; charset=windows-1251", body: "<text>" + legacyBody + "</text>"},
 		{name: "binary.dat", given: "application/octet-stream", want: "application/octet-stream", body: "\x00\xff\x01",
