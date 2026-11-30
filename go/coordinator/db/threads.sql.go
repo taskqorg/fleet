@@ -451,6 +451,51 @@ func (q *Queries) ThreadQuestionsSearch(ctx context.Context, arg ThreadQuestions
 	return items, nil
 }
 
+const threadReplyRows = `-- name: ThreadReplyRows :many
+SELECT execution_id, coalesce(markdown, '')::text AS markdown, delta_of FROM (
+ SELECT e.execution_id::text AS execution_id, e.seq, b.ord, b.block->>'markdown' AS markdown, NULL::text AS delta_of
+ FROM event e
+ CROSS JOIN LATERAL jsonb_path_query(e.payload, '$.data.fleetNormalized.blocks[*] ? (@.kind == "text")') WITH ORDINALITY b(block, ord)
+ WHERE NOT e.delta AND e.execution_id = ANY($1::text[])
+   AND b.block->'kind' = '"text"'::jsonb
+   AND jsonb_typeof(b.block->'markdown') = 'string' AND b.block->>'markdown' <> ''
+   AND (jsonb_typeof(b.block->'role') IS DISTINCT FROM 'string' OR b.block->>'role' IN ('', 'agent'))
+ UNION ALL
+ SELECT e.execution_id::text, e.seq, 0, NULL::text,
+   coalesce(CASE WHEN jsonb_typeof(e.payload->'data'->'fleetNormalized'->'deltaOf') = 'string'
+     THEN e.payload->'data'->'fleetNormalized'->>'deltaOf' END, '')
+ FROM event e WHERE e.delta AND e.execution_id = ANY($1::text[])
+   AND e.payload->'data'->'fleetNormalized'->>'opens' = 'true'
+) parts ORDER BY seq, ord
+`
+
+type ThreadReplyRowsRow struct {
+	ExecutionID string
+	Markdown    string
+	DeltaOf     *string
+}
+
+// Read the reply parts for a handoff in one batch. An open stream sorts at its first delta, like the thread view.
+func (q *Queries) ThreadReplyRows(ctx context.Context, ids []string) ([]ThreadReplyRowsRow, error) {
+	rows, err := q.db.Query(ctx, threadReplyRows, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ThreadReplyRowsRow
+	for rows.Next() {
+		var i ThreadReplyRowsRow
+		if err := rows.Scan(&i.ExecutionID, &i.Markdown, &i.DeltaOf); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const threadRowsAfter = `-- name: ThreadRowsAfter :many
 WITH pick AS (
  SELECT x.seq, x.src, x.rid FROM (
