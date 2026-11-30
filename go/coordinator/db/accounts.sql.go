@@ -341,43 +341,58 @@ func (q *Queries) AccountInspections(ctx context.Context, accountID *string) ([]
 	return items, nil
 }
 
-const accountLimitProbe = `-- name: AccountLimitProbe :one
-SELECT c.host_id, c.execution_id, c.payload, c.status,
- (c.status IN ('pending','accepted','started') OR coalesce(c.updated_at >= $1::timestamptz, false))::boolean AS reuse
+const accountLimitProbes = `-- name: AccountLimitProbes :many
+SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
+ ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+ OR coalesce(c.updated_at >= $1::timestamptz, false))::boolean AS reuse
  FROM execution x JOIN command c ON c.execution_id=x.id
  WHERE x.account_id= $2::text AND x.kind IN ('host_job','tool_run')
  AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
  AND ($3::text[] IS NULL OR c.host_id=ANY($3::text[]))
- AND ($1::timestamptz IS NOT NULL OR c.status IN ('pending','accepted','started'))
- ORDER BY reuse DESC, c.seq DESC LIMIT 1
+ AND ($1::timestamptz IS NOT NULL OR
+      (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
+ ORDER BY c.host_id, reuse DESC, c.seq DESC
 `
 
-type AccountLimitProbeParams struct {
+type AccountLimitProbesParams struct {
 	Since     pgtype.Timestamptz
 	AccountID string
 	Hosts     []string
 }
 
-type AccountLimitProbeRow struct {
+type AccountLimitProbesRow struct {
 	HostID      *string
 	ExecutionID *string
 	Payload     []byte
-	Status      CommandStatus
+	Seq         int64
 	Reuse       bool
 }
 
-// An outstanding read, a recent attempt, or the last eligible attempt for automatic binding selection.
-func (q *Queries) AccountLimitProbe(ctx context.Context, arg AccountLimitProbeParams) (AccountLimitProbeRow, error) {
-	row := q.db.QueryRow(ctx, accountLimitProbe, arg.Since, arg.AccountID, arg.Hosts)
-	var i AccountLimitProbeRow
-	err := row.Scan(
-		&i.HostID,
-		&i.ExecutionID,
-		&i.Payload,
-		&i.Status,
-		&i.Reuse,
-	)
-	return i, err
+// The outstanding, recent, or last eligible attempt for each binding host.
+func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbesParams) ([]AccountLimitProbesRow, error) {
+	rows, err := q.db.Query(ctx, accountLimitProbes, arg.Since, arg.AccountID, arg.Hosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountLimitProbesRow
+	for rows.Next() {
+		var i AccountLimitProbesRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.ExecutionID,
+			&i.Payload,
+			&i.Seq,
+			&i.Reuse,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const accountNameTaken = `-- name: AccountNameTaken :one

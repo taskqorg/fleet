@@ -3,13 +3,12 @@ package main
 // subscription_limits_refresh (docs/designs/fleet-people-access.md section 8 "Read without a run").
 
 import (
+	"cmp"
 	"encoding/json"
-	"errors"
 	"math"
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
@@ -123,29 +122,30 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 
 func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding, seen map[string]float64, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
 	sent := contract.LimitRefreshSent{SubscriptionId: id}
-	params := db.AccountLimitProbeParams{AccountID: id, Hosts: hosts,
+	params := db.AccountLimitProbesParams{AccountID: id, Hosts: hosts,
 		Since: pgtype.Timestamptz{Time: since, Valid: !since.IsZero()}}
-	probe, err := q.db().AccountLimitProbe(q.ctx(), params)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	probes, err := q.db().AccountLimitProbes(q.ctx(), params)
+	if err != nil {
 		return sent, "", err
 	}
-	if probe.Reuse {
-		var p struct {
-			Payload struct {
-				Binding string `json:"binding"`
-			} `json:"payload"`
-		}
-		_ = json.Unmarshal(probe.Payload, &p)
-		sent.HostId, sent.Binding, sent.ExecutionId = deref(probe.HostID), p.Payload.Binding, deref(probe.ExecutionID)
-		return sent, "", nil
-	}
-	if probe.Status == db.CommandStatusFailed && len(bindings) > 1 {
-		for i, b := range bindings {
-			if deref(b.HostID) == deref(probe.HostID) {
-				bindings = slices.Concat(bindings[:i], bindings[i+1:], bindings[i:i+1])
-				break
+	lastAttempt := map[string]int64{}
+	for _, probe := range probes {
+		if probe.Reuse {
+			var p struct {
+				Payload struct {
+					Binding string `json:"binding"`
+				} `json:"payload"`
 			}
+			_ = json.Unmarshal(probe.Payload, &p)
+			sent.HostId, sent.Binding, sent.ExecutionId = deref(probe.HostID), p.Payload.Binding, deref(probe.ExecutionID)
+			return sent, "", nil
 		}
+		lastAttempt[deref(probe.HostID)] = probe.Seq
+	}
+	if len(lastAttempt) > 0 {
+		slices.SortStableFunc(bindings, func(a, b accountBinding) int {
+			return cmp.Compare(lastAttempt[deref(a.HostID)], lastAttempt[deref(b.HostID)])
+		})
 	}
 	now := float64(nowMs())
 	reason := "no binding on any host; connect the subscription first"
