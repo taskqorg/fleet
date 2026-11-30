@@ -235,7 +235,9 @@ test('retained source and the guest job receipt bind the requested original byte
   assert.deepEqual(receipt.source, { sha256: hash(source), baseTree: measured.baseTree, tree: measured.tree,
     patchSha256: measured.patchSha256, archiveSha256: measured.archiveSha256 });
   assert.deepEqual(execFileSync('/usr/bin/tar', ['-tf', join(root, 'capture.tar')], { encoding: 'utf8' }).trim().split('\n'), members);
-  await assert.rejects(validateSource(build(manifest), { sourceSha256: hash(build(manifest)), producer: manifest.producer, cases }, { ...request, verifySource: undefined }), /Trusted isolated/);
+  // One build for the bytes and their digest: two tars of rewritten files differ when a second passes between them.
+  const unverified = build(manifest);
+  await assert.rejects(validateSource(unverified, { sourceSha256: hash(unverified), producer: manifest.producer, cases }, { ...request, verifySource: undefined }), /Trusted isolated/);
   const extraFrame = structuredClone(manifest); extraFrame.cases[0].frames[0].extra = 'unexpected';
   await assert.rejects(check(build(extraFrame), extraFrame.cases), /fixture and cases/);
   for (const key of ['width', 'height', 'bytes', 'routes']) {
