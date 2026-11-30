@@ -80,7 +80,7 @@ function Session(props: { id: string; frame: SessionFrame; onClose?: () => void;
   // session's execution changes many times a second; the view rereads at most once a second.
   // The conversation's pin (nav-rail.md, Pinned): the Conversations pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.conversations);
-  const sDoc = useView('session_view', () => ({ sessionId: props.id }), { quiet: 1000 });
+  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), { quiet: 1000 });
   const [verifiedTarget, setVerifiedTarget] = createSignal<string | null>(null, { ownedWrite: true });
   createEffect(() => [sDoc.data, sDoc.restored, props.id] as const, ([s, restored, id]) => { if (s && !restored) setVerifiedTarget(id); });
   const s = () => sDoc.data?.head;
@@ -477,12 +477,14 @@ function Session(props: { id: string; frame: SessionFrame; onClose?: () => void;
 
             {/* The open question, pinned above the transcript (OR-53); a failed run asks to retry (UR-63). */}
             {/* Keyed by question: a live reread updates the card in place (its typed answer and focus stay). */}
-            <For each={openQs()} keyed={q => q.id}>
-              {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()) }} answers={answers} />}
-            </For>
-            <Show when={life() === 'failed' && !openQs().length}>
-              <QuestionCard tone="danger" question={`The last run failed${runError() ? `: ${runError()}` : ''}`} choices={[{ label: 'Retry', primary: true }]} onAnswer={retryLast} />
-            </Show>
+            <div class="sv-questions" tabindex={0} aria-label="Open questions">
+              <For each={openQs()} keyed={q => q.id}>
+                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()) }} answers={answers} showImages />}
+              </For>
+              <Show when={life() === 'failed' && !openQs().length}>
+                <QuestionCard tone="danger" question={`The last run failed${runError() ? `: ${runError()}` : ''}`} choices={[{ label: 'Retry', primary: true }]} onAnswer={retryLast} />
+              </Show>
+            </div>
 
             <div class="sv-status" role="status">
               <Show when={failure()} keyed fallback={
