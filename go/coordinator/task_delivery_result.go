@@ -500,9 +500,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 
 func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string) error {
 	if e == nil {
-		return askTaskRecovery(q, t, "", "", reason, "delivery")
+		return taskRecoveryProblem(q, t, "", "", reason, "delivery")
 	}
-	return askTaskRecovery(q, t, e.ID, e.SessionID, reason, "delivery")
+	return taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "delivery")
 }
 
 // Idle settlement also runs at startup, before a delivery wake can clear a
@@ -564,7 +564,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 	}
 	for _, offer := range offers {
 		var data questionData
-		if json.Unmarshal(offer.Data, &data) != nil || !data.EarlierResult {
+		if json.Unmarshal(offer.Data, &data) != nil || !(data.EarlierResult || data.HumanOnly) {
 			continue
 		}
 		if !deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) ||
@@ -579,7 +579,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
 			selected, err = eligibleOfferedTaskResult(q, t.ID, data, pending, deliveryActor)
 		} else {
-			selected, err = acceptanceResult(q, t.ID, true, pending, false)
+			selected, err = acceptanceResult(q, t.ID, data.EarlierResult, pending, false)
 		}
 		if err != nil {
 			return false, err

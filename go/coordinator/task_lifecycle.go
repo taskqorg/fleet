@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -150,7 +149,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 			return kitSchedule(q, taskWakeQueue, w.ID, now.Add(time.Minute))
 		}
 		if err == nil && openTask[string(t.State)] {
-			if err := askTaskRecovery(q, t, "", "", "Fleet could not reconcile this task after repeated failures.", "wake_failed"); err != nil {
+			if err := taskRecoveryProblem(q, t, "", "", "Fleet could not reconcile this task after repeated failures.", "wake_failed"); err != nil {
 				return err
 			}
 		}
@@ -166,7 +165,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "task":
 		disposition, due, err = decideTaskAction(q, now, w)
 		if err == nil && disposition != "" && disposition != "operator pause" {
-			err = clearSupersededContinuationProblem(q, w.SourceID)
+			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}
 	}
 	if err != nil {
@@ -241,14 +240,14 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 	}
 	if conflict {
-		return "reply receipt needs recovery", time.Time{}, askTaskRecovery(q, t, deref(question.ExecutionID), sid,
+		return "reply receipt needs recovery", time.Time{}, taskRecoveryProblem(q, t, deref(question.ExecutionID), sid,
 			"The answer is retained, but an incompatible or cancelled message occupies its delivery receipt.", "reply")
 	}
 	if s == nil || !taskSessionAuthorized(q, s) ||
 		(t.ID != "" && deref(t.ProjectID) != s.ProjectID) ||
 		firstString(deref(question.ProjectID), s.ProjectID) != s.ProjectID ||
 		firstString(s.DeliveryID, s.TaskID, taskID) != taskID {
-		return "asking session requires recovery", time.Time{}, askTaskRecovery(q, t, deref(question.ExecutionID), sid,
+		return "asking session requires recovery", time.Time{}, taskRecoveryProblem(q, t, deref(question.ExecutionID), sid,
 			"The answer is retained, but the asking session is unavailable or its authority changed.", "reply")
 	}
 	asking, err := executionMaybe(q, deref(question.ExecutionID))
@@ -256,7 +255,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	if asking == nil || asking.SessionID != sid {
-		return "asking execution unavailable", time.Time{}, askTaskRecovery(q, t, deref(question.ExecutionID), sid,
+		return "asking execution unavailable", time.Time{}, taskRecoveryProblem(q, t, deref(question.ExecutionID), sid,
 			"The answer is retained, but Fleet cannot prove ownership of the asking execution.", "reply")
 	}
 	if taskID != "" && firstString(s.DeliveryID, s.TaskID) != taskID {
@@ -266,7 +265,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 	}
 	if asking.unconfirmed() && !now.Before(w.CreatedAt.Add(recoveryWindow)) {
-		return "asking turn ownership requires recovery", time.Time{}, askTaskRecovery(q, t, asking.ID, sid,
+		return "asking turn ownership requires recovery", time.Time{}, taskRecoveryProblem(q, t, asking.ID, sid,
 			"The answer is retained and the asking execution's closure is still unconfirmed.", "reply")
 	}
 	busy, err := taskSessionBusy(q, sid)
@@ -277,7 +276,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && he.Code < 500 {
-			return "reply requires recovery", time.Time{}, askTaskRecovery(q, t, asking.ID, sid, he.Msg, "reply")
+			return "reply requires recovery", time.Time{}, taskRecoveryProblem(q, t, asking.ID, sid, he.Msg, "reply")
 		}
 		return "", time.Time{}, err
 	}
@@ -334,9 +333,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if err := rerouteTechnicalTaskQuestions(q, t); err != nil {
-		return "", time.Time{}, err
-	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
 	}
@@ -353,10 +349,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	if t.State == db.TaskStatePaused {
-		return "operator pause", deadlineWake, nil
-	}
-	if err := withdrawResolvedTaskRecovery(q, t, proof); err != nil {
-		return "", time.Time{}, err
+		return "operator pause", deadlineWake, rerouteTechnicalTaskQuestions(q, t)
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -366,18 +359,27 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if err := rerouteTechnicalTaskQuestions(q, t); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := withdrawResolvedTaskRecovery(q, t, proof); err != nil {
+		return "", time.Time{}, err
+	}
 	blocked, err := waitReason(q, t.ID)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if blocked == "dependency" {
-		unresolvable, err := q.db().TaskUnresolvableDependency(q.ctx(), t.ID)
+	if blocked != "question" {
+		unresolvable, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), t.ID) })
 		if err != nil {
 			return "", time.Time{}, err
 		}
 		if unresolvable {
-			return "dependency decision", deadlineWake, askTaskRecovery(q, t, "", "",
+			return "dependency recovery", deadlineWake, taskRecoveryProblem(q, t, "", "",
 				"A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task.", "dependency")
+		}
+		if err := closeTaskRecoveryKind(q, t.ID, "dependency"); err != nil {
+			return "", time.Time{}, err
 		}
 	}
 	if blocked != "" {
@@ -434,10 +436,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if err != nil {
 			return blockedResultContinuation(q, t, e, err)
 		}
-		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+		if err := closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked); err != nil {
 			return "", time.Time{}, err
 		}
-		return "recovery decision", time.Time{}, askTaskRecovery(q, t, e.ID, s.ID,
+		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, s.ID,
 			"Fleet stopped the automatic recovery at its deadline.", "missing_result")
 	}
 	if latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
@@ -450,7 +452,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "acceptance pending", time.Time{}, err
 	}
 	if latest.Outcome == "succeeded" {
-		return "result requires recovery", time.Time{}, askTaskRecovery(q, t, e.ID, e.SessionID,
+		return "result requires recovery", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID,
 			"The worker completed its report, but Fleet cannot offer the result under the current acceptance policy.", "result")
 	}
 	// An unresolved reply or exhausted reducer may have observed external effects.
@@ -462,7 +464,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	if slices.ContainsFunc(rejections, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == e.ID }) {
-		return "result rejected", time.Time{}, askTaskRecovery(q, t, e.ID, e.SessionID,
+		return "result rejected", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID,
 			"The latest result was rejected. Any new offer requires an eligible result.", "result")
 	}
 	return recoverMissingTaskResult(q, now, t, e, recovery)
@@ -473,50 +475,66 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
 	}
-	if r.TaskID == "" {
-		// The episode begins when the task is eligible. A dependency or operator hold cannot spend its first slot's time.
-		if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{
-			TaskID: t.ID, ProjectID: t.ProjectID, Deadline: now.Add(recoveryWindow),
-		}); err != nil {
-			return "", time.Time{}, err
-		}
-		r, err = q.db().TaskRecoveryGet(q.ctx(), t.ID)
-		if err != nil {
-			return "", time.Time{}, err
-		}
-	}
-	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
+	r, progress, err := taskRecoveryBudget(q, now, t, r)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if reason := recoveryStopReason(now, r, progress); reason != "" {
-		// The session check passed: the owner's decision replaces the continuation Problem.
-		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+		// The session check passed: the missing-result Problem replaces the continuation Problem.
+		if err := closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked); err != nil {
 			return "", time.Time{}, err
 		}
-		return "recovery decision", time.Time{}, askTaskRecovery(q, t, e.ID, e.SessionID, reason, "missing_result")
+		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "missing_result")
 	}
-	input := fmt.Sprintf("Fleet recovery for task %s. Turn %s ended without a completion report. Resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Automatic recovery turn %d of %d.",
-		firstString(deref(t.Code), t.Title), e.ID, r.Turns+1, recoveryLimit)
-	continued, err := submitTaskContinuation(q, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input)
+	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress)
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
 	}
 	if continued == nil {
 		return "", now.Add(5 * time.Second), nil
 	}
-	if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
-		return "", time.Time{}, err
+	for _, kind := range []string{recoveryContinuationBlocked, "missing_result"} {
+		if err := closeTaskRecoveryKind(q, t.ID, kind); err != nil {
+			return "", time.Time{}, err
+		}
+	}
+	return "", now.Add(5 * time.Second), nil
+}
+
+func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
+	if r.TaskID == "" {
+		// The episode starts only after the task and continuation are eligible.
+		if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{
+			TaskID: t.ID, ProjectID: t.ProjectID, Deadline: now.Add(recoveryWindow),
+		}); err != nil {
+			return r, nil, err
+		}
+		var err error
+		r, err = q.db().TaskRecoveryGet(q.ctx(), t.ID)
+		if err != nil {
+			return r, nil, err
+		}
+	}
+	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
+	return r, progress, err
+}
+
+func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string) (*agentExecution, error) {
+	input := fmt.Sprintf("Fleet recovery for task %s. Resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Recovery turn %d of %d.",
+		firstString(deref(t.Code), t.Title), r.Turns+1, recoveryLimit)
+	continued, err := submitTaskContinuation(q, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input)
+	if err != nil || continued == nil {
+		return continued, err
 	}
 	err = q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress})
-	return "", now.Add(5 * time.Second), err
+	return continued, err
 }
 
 func blockedResultContinuation(q *Request, t db.Task, e *agentExecution, err error) (string, time.Time, error) {
 	var he *HTTPError
 	if errors.As(err, &he) && he.Code < 500 {
 		// The old execution remains the evidence link. The old session is not a recovery target.
-		return "continuation prerequisite", time.Time{}, askTaskRecovery(q, t, e.ID, "", he.Msg, recoveryContinuationBlocked)
+		return "continuation prerequisite", time.Time{}, taskRecoveryProblem(q, t, e.ID, "", he.Msg, recoveryContinuationBlocked)
 	}
 	return "", time.Time{}, err
 }
@@ -656,56 +674,27 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 	return d.execution, err
 }
 
-func askTaskRecovery(q *Request, t db.Task, eid, sid, reason, kind string) error {
-	switch kind {
-	case "dependency", "missing_result":
-		if _, err := q.db().TaskRecoveryDecision(q.ctx(), db.TaskRecoveryDecisionParams{TaskID: &t.ID, Cause: kind}); !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	default:
-		return taskRecoveryProblem(q, t, eid, sid, reason, kind)
-	}
-	text := reason + " Review retained work before resuming in the task conversation, or choose “fail task”."
-	if kind == "dependency" {
-		text = reason + " Choose “fail task” to close without a result."
-	}
-	options := []string{idleFail}
-	if kind == "missing_result" {
-		options = append(options, idleRetryResult)
-		text = reason + " Choose “retry result” to authorize a new bounded recovery, or “fail task” to close without a result."
-	}
-	_, err := askQuestionAs(q, questionAsk{
-		Kind: "operator_decision", TaskID: t.ID, ProjectID: deref(t.ProjectID), SessionID: strPtr(sid),
-		ExecutionID: strPtr(eid), AskedBy: ptr("fleet"), DirectToOwner: true, Text: text,
-		Options: jsonBytes(options), Data: jsonBytes(questionData{Idle: true, TaskRecovery: kind}),
-	})
-	return err
-}
-
-// clearSupersededContinuationProblem: the continuation Problem describes the task's latest run. A block of that run
-// has just rewritten it in place (taskRecoveryProblem); one that still names an earlier run is closed, because the
-// reducer settled the later run another way.
-func clearSupersededContinuationProblem(q *Request, taskID string) error {
-	cause := taskRecoveryCause(taskID, recoveryContinuationBlocked)
-	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+// Clear recovery evidence that now belongs to an older run, while retaining open human escalations.
+func clearSupersededTaskRecovery(q *Request, taskID string) error {
+	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
+	if err != nil || len(rows) == 0 {
 		return err
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	var data map[string]string
-	if json.Unmarshal(open.Data, &data) != nil || data["executionId"] == latest.ID {
-		return nil
+	var stale []string
+	for _, row := range rows {
+		if row.QuestionID != nil || row.ExecutionID == "" || row.ExecutionID == latest.ID {
+			continue
+		}
+		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
+		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result":
+			stale = append(stale, row.ID)
+		}
 	}
-	return problemClose(q, cause)
+	return problemsCloseIDs(q, stale, "cleared")
 }
 
 func taskRecoveryCause(id, kind string) string {
@@ -728,7 +717,7 @@ func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, 
 func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) error {
 	cause := taskRecoveryCause(firstString(t.ID, sid, eid), kind)
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
-	next := " Inspect the retained execution and delivery evidence. An authorized operator can open a task-linked conversation after resolving the blocker."
+	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
 	switch kind {
 	case recoveryContinuationBlocked:
 		// A question here would be withdrawn by the next run and asked again after it: one Problem per task instead.
@@ -738,7 +727,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 			return err
 		}
 	case "result":
-		next = " Check the retained report and required artifacts. An authorized operator can request acceptance when the result meets the task policy."
+		next = " Check the retained report and required artifacts. The duty bot can offer a result that meets the task policy."
 	case "reply":
 		next = " Inspect the retained answer and its message receipt. Confirm any external effects before authorizing corrective work."
 	case "abandoned", "wake_failed":
@@ -749,17 +738,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if err == nil {
-		var previous map[string]string
-		if open.Text == text && json.Unmarshal(open.Data, &previous) == nil &&
-			previous["executionId"] == eid && previous["sessionId"] == sid {
-			return nil
-		}
-		updated, err := problemData("task-recovery", p)
-		if err != nil {
-			return err
-		}
-		p.Count = int64(open.Count)
-		return problemTally(q, open.ID, p, &text, updated)
+		return refreshTaskRecoveryProblem(q, open, p)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -767,25 +746,40 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 }
 
 func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {
-	if t.State == db.TaskStatePaused || !openTask[string(t.State)] {
-		return nil
-	}
 	legacy, err := q.db().TaskTechnicalRecoveryQuestions(q.ctx(), &t.ID)
 	if err != nil || len(legacy) == 0 {
 		return err
 	}
-	ids := make([]string, 0, len(legacy))
 	for _, row := range legacy {
 		reason, _, _ := strings.Cut(row.Text, " Review retained work before resuming")
 		reason, _, _ = strings.Cut(reason, " Have an authorized task operator")
-		reason, _, _ = strings.Cut(reason, ". Choose “fail task”")
+		reason, _, _ = strings.Cut(reason, ". Choose “")
 		if err := taskRecoveryProblem(q, t, deref(row.ExecutionID), deref(row.SessionID), reason, row.Cause); err != nil {
 			return err
 		}
-		ids = append(ids, row.ID)
+		cause := taskRecoveryCause(t.ID, row.Cause)
+		problem, err := q.db().ProblemOpenGet(q.ctx(), cause)
+		if err != nil {
+			return err
+		}
+		why := "Technical recovery moved to " + problemCode(problem.Seq) + "."
+		withdrawal := jsonBytes(struct {
+			Reason string `json:"reason"`
+			Actor  string `json:"actor"`
+			At     int64  `json:"at"`
+		}{why, "fleet", nowMs()})
+		moved, err := questionTransition(q, row.ID, questionEvent{To: "withdrawn", Withdrawal: withdrawal})
+		if err != nil {
+			return err
+		}
+		if moved {
+			if err := audit(q, "question:"+row.ID, "state", "open", "withdrawn", auditExtra{ProjectID: t.ProjectID, Reason: why}); err != nil {
+				return err
+			}
+		}
 	}
-	if err := questionsWithdraw(q, ids); err != nil {
-		return err
+	if !openTask[string(t.State)] {
+		return closeUnescalatedTaskRecovery(q, t.ID)
 	}
 	_, err = settleTask(q, t.ID, "")
 	return err

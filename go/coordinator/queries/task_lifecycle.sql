@@ -251,16 +251,16 @@ SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
 ORDER BY seq;
 
+-- name: TaskRecoveryTaskLock :one
+-- Serialize recovery controls with the task share lock acquired by new messages.
+SELECT id FROM task WHERE id=$1 FOR UPDATE;
+
 -- name: TaskTechnicalRecoveryQuestions :many
--- Only Fleet's generated fail-only technical cards are eligible for rerouting.
-SELECT q.id,q.text,q.execution_id,q.session_id,coalesce(q.data->>'taskRecovery','abandoned')::text AS cause
-FROM question q
-WHERE q.task_id=$1 AND q.state='open' AND q.kind='operator_decision' AND q.asked_by='fleet'
- AND q.data->>'idle'='true' AND q.options='["fail task"]'::jsonb
- AND (q.data->>'taskRecovery' IN ('continuation_blocked','delivery','reply','result','wake_failed')
-  OR (NOT (q.data ? 'taskRecovery') AND EXISTS (
-   SELECT 1 FROM execution e WHERE e.id=q.execution_id AND e.task_id=q.task_id AND e.problem='unknown:abandoned'
-  )))
+-- Fleet's structured recovery markers identify the cards independently of their prose or options.
+SELECT q.id,q.text,q.execution_id,q.session_id,
+ task_recovery_question_cause(q.kind::text,q.asked_by,q.data,e.problem,e.data->'report'->>'outcome',e.data->>'automaticStop')::text AS cause
+FROM question q LEFT JOIN execution e ON e.id=q.execution_id AND e.task_id=q.task_id
+WHERE q.task_id=$1 AND q.state='open' AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL
 ORDER BY q.seq;
 
 -- name: TaskBindingFailureQuestions :many

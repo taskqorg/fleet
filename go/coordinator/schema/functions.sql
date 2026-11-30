@@ -1895,6 +1895,27 @@ CREATE OR REPLACE FUNCTION public.task_derived_values(p_task text)
 AS $function$ SELECT (SELECT t.project_id FROM task t WHERE t.id = p_task), (SELECT e.harness FROM execution e WHERE e.task_id = p_task AND e.state IN ('preparing', 'running') ORDER BY e.seq DESC LIMIT 1), (SELECT e.host_id FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1), (SELECT min(e.started_at) FROM execution e WHERE e.task_id = p_task), (SELECT count(*)::int FROM question q WHERE q.task_id = p_task AND q.state = 'open'), (SELECT count(*)::int FROM execution e WHERE e.task_id = p_task AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL), (SELECT e.harness FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1) $function$;
 REVOKE ALL ON FUNCTION task_derived_values(p_task text) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION public.task_recovery_question_cause(kind text, asked_by text, data jsonb, failure text DEFAULT NULL::text, outcome text DEFAULT NULL::text, stop text DEFAULT NULL::text)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT CASE
+  WHEN kind = 'operator_decision' AND asked_by = 'fleet' AND data->>'idle' = 'true' THEN
+   CASE
+    WHEN data->>'taskRecovery' IN ('missing_result','dependency','continuation_blocked','delivery','result','reply','wake_failed','abandoned','run_failed','worker_incomplete')
+     THEN data->>'taskRecovery'
+    WHEN NOT (data ? 'taskRecovery') THEN
+     CASE
+      WHEN failure = 'unknown:abandoned' THEN 'abandoned'
+      WHEN stop = 'deadline' THEN 'missing_result'
+      WHEN outcome = 'failed' THEN 'worker_incomplete'
+      ELSE 'run_failed'
+     END
+   END
+ END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.touch_updated_at()
  RETURNS trigger
  LANGUAGE plpgsql

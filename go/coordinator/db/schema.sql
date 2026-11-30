@@ -1919,3 +1919,4 @@ CREATE FUNCTION resource_reasons_merge(old jsonb, delta jsonb) RETURNS jsonb LAN
 CREATE FUNCTION task_derived_drift() RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_recompute(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_values(p_task text) RETURNS TABLE(project_id text, agent text, host text, started_at timestamp with time zone, open_questions integer, executions integer, last_agent text) LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION task_recovery_question_cause(kind text, asked_by text, data jsonb, failure text DEFAULT NULL::text, outcome text DEFAULT NULL::text, stop text DEFAULT NULL::text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;

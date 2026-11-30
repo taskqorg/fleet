@@ -105,8 +105,12 @@ AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='op
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
  AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id);
 
--- name: TaskOpenIDs :many
-SELECT id FROM task WHERE state IN ('in_progress','waiting') ORDER BY created_at;
+-- name: TaskStartupSettlementIDs :many
+SELECT t.id FROM task t WHERE t.state IN ('in_progress','waiting') OR EXISTS (
+ SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open'
+  AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL
+)
+ORDER BY t.created_at,t.id;
 
 -- name: TaskIdleDecisions :one
 SELECT coalesce(array_agg(id),'{}')::text[] FROM question WHERE task_id=$1 AND state='open'
@@ -195,7 +199,10 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(kind)::text IS NULL OR kind::text = sqlc.narg(kind))
  AND (sqlc.narg(projects)::text[] IS NULL OR project_id = ANY(sqlc.narg(projects)::text[]) OR (@projects_null::boolean AND project_id IS NULL))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
- AND (NOT @people_only::boolean OR coalesce(addressed_to, '') NOT LIKE 'bot:%')
+ AND (NOT @people_only::boolean OR (
+  coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
+ ))
 ORDER BY seq
 LIMIT sqlc.narg(lim)::bigint;
 

@@ -1,0 +1,253 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func init() {
+	op("problem_recover", problemRecoverOp)
+}
+
+func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	reason := strings.TrimSpace(r.Reason)
+	if reason == "" || len([]rune(reason)) > 4000 {
+		return out, fail(400, "Expected a reason of 1 to 4000 characters")
+	}
+	if err := kitLock(q, DISPATCH); err != nil {
+		return out, err
+	}
+	p, err := problemFind(q, r.Id, "")
+	if err != nil {
+		return out, err
+	}
+	bot, _ := problemCaller(q)
+	if bot == "" || bot != deref(p.OwnerBotID) || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
+		return out, fail(403, "Only the assigned duty bot with access to this project can recover the task")
+	}
+	if err := kitLock(q, "bot:"+bot); err != nil {
+		return out, err
+	}
+	duty, err := problemOwner(q, deref(p.ProjectID))
+	if err != nil {
+		return out, err
+	}
+	if bot != deref(duty) {
+		return out, fail(403, "The bot no longer holds recovery duty for this project")
+	}
+	var evidence struct {
+		TaskID      string `json:"taskId"`
+		ExecutionID string `json:"executionId"`
+	}
+	if p.Source != "task-recovery" || p.State != "open" ||
+		json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
+		return out, fail(409, "Expected an open task recovery Problem")
+	}
+	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), evidence.TaskID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errNotFound
+		}
+		return out, err
+	}
+	t, err := taskLoad(q, evidence.TaskID)
+	if err != nil {
+		return out, err
+	}
+	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
+	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused {
+		return out, fail(409, "The Problem no longer matches an open, unpaused task")
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return out, err
+	}
+	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID {
+		return out, fail(409, "The Problem describes an earlier execution")
+	}
+	if err := recoveryControlReady(q, t, latest, kind, string(r.Action)); err != nil {
+		return out, err
+	}
+	switch string(r.Action) {
+	case "retry":
+		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind)
+	case "offer":
+		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
+	case "fail":
+		if t.State == db.TaskStateQueued && kind != "dependency" {
+			return out, fail(409, "The task is queued for work")
+		}
+		_, err = taskTransition(q, t.ID, "recovery_fail", "")
+	}
+	if err != nil {
+		return out, err
+	}
+	if err := audit(q, "task:"+t.ID, "recovery", nil, string(r.Action),
+		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason}); err != nil {
+		return out, err
+	}
+	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
+		return out, err
+	}
+	if err := problemClose(q, p.Cause); err != nil {
+		return out, err
+	}
+	p, err = q.db().ProblemGet(q.ctx(), p.ID)
+	if err == nil {
+		out.Problem = problemOut(q, p)
+	}
+	return out, err
+}
+
+func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string) error {
+	linked, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	for _, item := range linked {
+		if item.QuestionID == nil {
+			continue
+		}
+		open, err := q.db().ProblemQuestionOpen(q.ctx(), *item.QuestionID)
+		if err != nil {
+			return err
+		}
+		if open {
+			return fail(409, "A human decision is pending on this task's recovery")
+		}
+	}
+	pending, err := unscoped(q, func() (bool, error) {
+		if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+			return pending, err
+		}
+		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), &t.ID)
+		return len(active) != 0, err
+	})
+	if err != nil {
+		return err
+	}
+	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID})
+	if err != nil {
+		return err
+	}
+	if pending || reply {
+		return fail(409, "Task work or an answer continuation is pending")
+	}
+	if action != "offer" {
+		stages, err := taskDeliveryStages(q, []string{t.ID})
+		if err != nil {
+			return err
+		}
+		switch stages[t.ID] {
+		case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait,
+			contract.DeliveryStageMqCi, contract.DeliveryStageReleasing, contract.DeliveryStageInstalling:
+			return fail(409, "The task's delivery is still pending")
+		}
+	}
+	blocked, err := waitReason(q, t.ID)
+	if err != nil {
+		return err
+	}
+	if blocked != "" && !(blocked == "dependency" && kind == "dependency" && action == "fail") {
+		return fail(409, "The task has an unresolved "+blocked)
+	}
+	if kind == "dependency" {
+		failed, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), t.ID) })
+		if err != nil {
+			return err
+		}
+		if !failed {
+			return fail(409, "The failed dependency is no longer current")
+		}
+	}
+	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+	if err != nil {
+		return err
+	}
+	if len(offers) > 0 && action != "offer" {
+		return fail(409, "A result is already awaiting acceptance")
+	}
+	return nil
+}
+
+func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*string, error) {
+	switch kind {
+	case "missing_result", "run_failed", "worker_incomplete", recoveryContinuationBlocked:
+	default:
+		return nil, fail(409, "This recovery cause does not authorize a retry")
+	}
+	if latest.Kind != db.ExecutionKindAgentRun || latest.Observation != db.ObservationConfirmed ||
+		deref(latest.Problem) == "unknown:abandoned" {
+		return nil, fail(409, "The previous agent turn must have a confirmed terminal observation")
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
+		if err == nil {
+			err = fail(409, "An unreconciled receipt prevents retry")
+		}
+		return nil, err
+	}
+	e, err := executionMaybe(q, latest.ID)
+	if err != nil {
+		return nil, err
+	}
+	if e != nil {
+		e.DirectedBy = deref(latest.DirectedBy)
+	}
+	s, err := taskContinuationSession(q, t, e)
+	if err != nil {
+		return nil, err
+	}
+	if s.PendingTransition != nil {
+		return nil, fail(409, "A session transition is pending")
+	}
+	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	now := time.Now()
+	r, progress, err := taskRecoveryBudget(q, now, t, r)
+	if err != nil {
+		return nil, err
+	}
+	if stop := recoveryStopReason(now, r, progress); stop != "" {
+		return nil, fail(409, stop)
+	}
+	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress)
+	if err != nil {
+		return nil, err
+	}
+	if continued == nil {
+		return nil, fail(409, "The task session is busy")
+	}
+	return &continued.ID, nil
+}
+
+func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (*string, error) {
+	earlier := idleExecutionNeedsDecision(latest)
+	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	if result.id == "" {
+		return nil, fail(409, "There is no retained execution result")
+	}
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == result.id }) {
+		return nil, fail(409, "The retained result was already rejected")
+	}
+	id, err := requestAcceptance(q, acceptTask{
+		ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, HumanOnly: true,
+	}, result.artifacts, nil, actor(q, "fleet"))
+	return &id, err
+}

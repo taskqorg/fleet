@@ -254,11 +254,10 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 	receipt(first, contract.ReceiptStatusFailed)
 	tick(launch.RunId)
 	runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
-	if len(questions("acceptance")) != 0 || len(questions("operator_decision")) != 1 {
-		var run contract.PipelineRunReply
-		e.opInto(t, "pipeline_get", doc{"runId": launch.RunId}, owner, &run)
-		t.Fatalf("failed pipeline state=%s observation=%v result=%s decisions=%+v", run.State, derefAny(run.Observation), run.Result, questions("operator_decision"))
+	if len(questions("acceptance")) != 0 || len(questions("operator_decision")) != 0 {
+		t.Fatalf("failed pipeline produced questions: acceptance=%+v operator=%+v", questions("acceptance"), questions("operator_decision"))
 	}
+	assertTaskRecoveryProblem(t, e, task.Id, "run_failed", "failed")
 	rerun := func(id, mode, request string) contract.PipelineRerunReply {
 		t.Helper()
 		var reply, duplicate contract.PipelineRerunReply

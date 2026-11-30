@@ -320,12 +320,10 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 				var offer string
 				if tc.selectEarlier {
-					write(func(q *Request) error { _, err := settleIdleTask(q, id); return err })
-					decision := get().NextAction
-					if decision == nil || decision.Kind != contract.TaskNextActionKindQuestion {
-						t.Fatalf("expected initial failure decision, got %+v", decision)
-					}
-					answer(decision.Reference, idleAccept)
+					write(func(q *Request) error {
+						_, err := requestAcceptance(q, acceptTask{ID: id, Title: id, ProjectID: ptr(project), EarlierResult: true}, nil, nil, testOwnerEmail)
+						return err
+					})
 					action := get().NextAction
 					if action == nil || action.Kind != contract.TaskNextActionKindAcceptance {
 						t.Fatalf("expected earlier acceptance offer, got %+v", action)

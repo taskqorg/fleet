@@ -128,6 +128,15 @@ SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open');
 -- A problem owner's display name (problemOut): one light read, not the bot page's.
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
 
+-- name: TaskRecoveryProblems :many
+SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id
+FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
+
+-- name: ProblemRefreshRecovery :exec
+UPDATE problem SET text = @text,data = @data::jsonb,owner_bot_id = sqlc.narg(owner_bot_id)::text,seen_at=now(),
+ wake_reason=CASE WHEN question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes=0 WHERE id = @id AND state='open';
+
 -- name: ProblemTally :exec
 -- A source that counts its own occurrences (agent gaps): count and last seen are the source's, not one per pass.
 UPDATE problem SET count = @count::int, seen_at = @seen_at::timestamptz, misses = 0,

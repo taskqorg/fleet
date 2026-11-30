@@ -120,15 +120,13 @@ An operator may reject an open offer after its result loses eligibility. The rej
 
 A missing result enters durable reconciliation. After eligible deliveries, answers and pending work have been considered, Fleet can continue the same task session.
 
-Two automatic recovery turns are allowed per episode within 90 minutes, and the second requires independently verified progress. An exhausted episode can ask the owner to authorize bounded recovery when the continuation prerequisites hold.
+Recovery allows two turns in 90 minutes and requires independently verified progress for the second. Duty retries share that budget. A legacy retry answer can renew it once. Replays keep that renewal.
 
-A retry can renew the recovery budget once per decision. Replaying the answer preserves that renewal. Fleet preserves existing authority and does not replay an unknown external effect.
+Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet refreshes it in place and records the replacement when it withdraws a legacy card.
 
-Blocked technical recovery, including a blocked continuation, opens one deduplicated Problem per task and cause with the prerequisite and available controls. Later runs update it and raise no owner question. When a retained result is eligible, the Problem says so and its offer remains an explicit operator request.
+The project duty bot can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on tasks it does not manage. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects. See [task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner).
 
-The authorized operator can request an offer of the exact retained result when it meets the existing acceptance requirements and its remaining checks are verified.
-
-A failed execution or explicit report of incomplete work can require an operator decision.
+The people's queue includes acceptances, undecided product choices, owner-only acts and authority decisions. Home and Needs you use coordinator eligibility.
 
 When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
 
@@ -318,7 +316,7 @@ The Fleet operations bot uses the display name HAL0 (digit zero); bot display na
 
 - **HAL0-DUTY-1.** Work each problem in its problem conversation. Read the evidence (`problem_get`, `telemetry_findings`, `telemetry_trace`, `agent_gaps`, `delivery_history`, Bugsink) and match it to existing tasks, pull requests and problems.
   Continue or create one linked fix and set the phase (`working`, `review`, `watching`). Verify the fix on the affected surface before closing as fixed; close a proved duplicate with the other problem named. Never wait for a person to approve a technical fix.
-- **HAL0-DUTY-2.** Ask the owner only through `problem_escalate`, of kind `only-you`, `product` or `authority`, with a one-line diagnosis, what was tried, a recommendation and options. Never ask whether to investigate.
+- **HAL0-DUTY-2.** Use `problem_recover` for technical recovery and eligible human acceptance offers. Use `problem_escalate` for `only-you`, `product` or `authority` choices. Give the diagnosis, prior actions, options and recommendation. Never ask whether to investigate.
 - **HAL0-DUTY-3.** The daily reconciliation reports in HAL0's conversation, quietly: problems opened, fixed and stuck since the last one, open escalations, and any uncovered interval. Unknown, stale or partial telemetry stays unknown with its reason.
 - **HAL0-DUTY-4.** Preserve active runs, explicit holds and dependencies; reread the task and current execution before acting. A wake that changes nothing records a quiet pass.
 

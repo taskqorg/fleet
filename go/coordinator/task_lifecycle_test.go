@@ -193,11 +193,7 @@ func TestTaskMissingResultRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-	var decision contract.QuestionsListReply
-	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "operator_decision"}, e.ownerHeaders(), &decision)
-	if len(decision.Questions) != 1 {
-		t.Fatalf("want one visible no-progress decision, got %+v", decision.Questions)
-	}
+	assertTaskRecoveryProblem(t, e, taskID, "missing_result", "without new verified progress")
 
 	// A missed historic answer is repaired by the independent source scan.
 	taskID, sid, run = newID(), newID(), newID()
@@ -262,7 +258,10 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{TaskID: taskID, Deadline: time.Now().Add(recoveryWindow)}); err != nil {
 			return err
 		}
-		return askTaskRecovery(q, task, run, sid, "The previous session is unavailable.", "missing_result")
+		_, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: task.ID, ExecutionID: &run, SessionID: &sid,
+			AskedBy: ptr("fleet"), Text: "The previous session is unavailable.", Options: jsonBytes([]string{idleFail, idleRetryResult}),
+			Data: jsonBytes(questionData{Idle: true, TaskRecovery: "missing_result"})})
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -323,21 +322,20 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return withdrawIdleDecision(q, taskID) }); err != nil {
 		t.Fatal(err)
 	}
-	// A card asked before this routing keeps its retained-result answer.
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		_, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: taskID, ExecutionID: &run, AskedBy: ptr("fleet"),
-			Options: jsonBytes([]string{idleFail, idleOfferRetainedResult}), Text: "The previous run and session have different directing actors.",
-			Data: jsonBytes(questionData{Idle: true, TaskRecovery: recoveryContinuationBlocked})})
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	// A card asked before this routing keeps its retained-result answer until reconciliation withdraws it.
+	legacyOffer := func() contract.QuestionRow {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			_, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: taskID, ExecutionID: &run, AskedBy: ptr("fleet"),
+				Options: jsonBytes([]string{idleFail, idleOfferRetainedResult}), Text: "The previous run and session have different directing actors.",
+				Data: jsonBytes(questionData{Idle: true, TaskRecovery: recoveryContinuationBlocked})})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return openQuestion("operator_decision")
 	}
-	blocked := openQuestion("operator_decision")
-	answer(retry.Id, idleRetryResult)
-	reconcile()
-	if got := openQuestion("operator_decision"); got.Id != blocked.Id {
-		t.Fatalf("replay replaced the prerequisite: %s -> %s", blocked.Id, got.Id)
-	}
+	blocked := legacyOffer()
 
 	assertOfferBlocked := func() {
 		t.Helper()
@@ -352,6 +350,7 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	e.opInto(t, "task_update", doc{"taskId": taskID, "action": "pause"}, h, &contract.TaskDetail{})
 	assertOfferBlocked()
 	e.opInto(t, "task_update", doc{"taskId": taskID, "action": "resume"}, h, &contract.TaskDetail{})
+	blocked = legacyOffer()
 	lifecycleSQL(t, e, "UPDATE task SET expected_outcome='Landing: wait — live check: verify production' WHERE id=$1", taskID)
 	assertOfferBlocked()
 	lifecycleSQL(t, e, "UPDATE task SET expected_outcome=NULL WHERE id=$1", taskID)
@@ -374,7 +373,7 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		FROM task_recovery WHERE task_id=$1`, taskID).Scan(&generation, &turns, &runs, &decisions, &acceptedAt); err != nil {
 		t.Fatal(err)
 	}
-	// Decisions: the retry card, the later run's failure card and the earlier continuation card.
+	// Only the three seeded compatibility cards were created.
 	if generation != 2 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
 		t.Fatalf("want one renewed budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
 			generation, turns, runs, decisions, acceptedAt)
@@ -447,7 +446,8 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		{"actor guard", "directed_by='invented-current-director'", recoveryContinuationBlocked, "different directing actors"},
 		{"project guard", "project_id='invented-other-project'", recoveryContinuationBlocked, "task or project scope"},
 		{"unknown outcome", "state='failed',observation='unconfirmed',problem='unknown:abandoned'", "abandoned", "outcome is unknown"},
-		{"confirmed work failure", `data='{"report":{"outcome":"failed"}}'`, "", "reported that the task is incomplete"},
+		{"confirmed work failure", `data='{"report":{"outcome":"failed"}}'`, "worker_incomplete", "reported that the task is incomplete"},
+		{"failed run", "state='failed'", "run_failed", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			taskID, sid, run := newID(), newID(), newID()
@@ -458,12 +458,12 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 			if tc.kind != "" {
 				legacy = newID()
 				data := questionData{Idle: true}
-				if tc.kind != "abandoned" {
+				if !slices.Contains([]string{"abandoned", "run_failed", "worker_incomplete"}, tc.kind) {
 					data.TaskRecovery = tc.kind
 				}
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					_, err := askQuestionAs(q, questionAsk{ID: legacy, Kind: "operator_decision", TaskID: taskID, ExecutionID: &run,
-						SessionID: &sid, AskedBy: ptr("fleet"), Options: jsonBytes([]string{idleFail}), Data: jsonBytes(data), Text: tc.reason})
+						SessionID: &sid, AskedBy: ptr("fleet"), Options: jsonBytes([]string{idleFail, idleOfferRetainedResult}), Data: jsonBytes(data), Text: tc.reason})
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -490,14 +490,6 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 				var detail contract.TaskDetail
 				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
-				if tc.kind == "" {
-					decision := detail.NextAction
-					if decision == nil || decision.Kind != contract.TaskNextActionKindQuestion || first != "" && first != decision.Reference {
-						t.Fatalf("a confirmed failure must keep its owner decision: %+v", decision)
-					}
-					first = decision.Reference
-					continue
-				}
 				got := assertTaskRecoveryProblem(t, e, taskID, tc.kind, tc.reason)
 				if first != "" && got != first {
 					t.Fatalf("restart/replay replaced Problem %s with %s", first, got)
@@ -505,15 +497,164 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 				first = got
 				for _, question := range detail.Questions {
 					if question.Id == legacy && question.State != "withdrawn" {
-						t.Fatalf("legacy prompt is %s, want withdrawn", question.State)
+						t.Fatalf("legacy prompt has no audited replacement: %+v", question)
 					}
 				}
 				if len(detail.Executions) != 1 {
 					t.Fatalf("blocked recovery admitted another execution: %+v", detail.Executions)
 				}
 			}
+			var audits int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log
+				WHERE target=$1 AND field='state' AND payload->>'reason' LIKE 'Technical recovery moved to P-%'`,
+				"question:"+legacy).Scan(&audits); err != nil || audits != 1 {
+				t.Fatalf("want one audited replacement, got %d, %v", audits, err)
+			}
+
 		})
 	}
+
+	t.Run("duty controls and people inbox", func(t *testing.T) {
+		const bot, dutyRun, otherRun = "recovery-duty", "duty-run", "other-run"
+		lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,'fleet',$2,1)`, bot, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you,duty)
+			VALUES ($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, bot)
+		lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, observation, bot_id, directed_by)
+			VALUES ($1,'agent_run','running','confirmed',$3,$4),($2,'agent_run','running','confirmed',NULL,$4)`, dutyRun, otherRun, bot, testOwnerEmail)
+		taskID, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, taskID, sid, run, "succeeded")
+		acceptTaskID, acceptSession, acceptRun := newID(), newID(), newID()
+		lifecycleTask(t, e, acceptTaskID, acceptSession, acceptRun, "succeeded")
+		lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, acceptRun)
+		h := e.ownerHeaders()
+		var acceptance contract.QuestionRow
+		e.opInto(t, "task_request_acceptance", doc{"taskId": acceptTaskID}, h, &acceptance)
+		human := []string{acceptance.Id}
+		for _, decision := range []string{"product", "only-you", "authority"} {
+			id := newID()
+			human = append(human, id)
+			lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,text,asked_by,data)
+				VALUES($1,'operator_decision','open','Human choice','fleet',jsonb_build_object('escalation',$2::text))`, id, decision)
+		}
+		legacy := newID()
+		lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,task_id,session_id,execution_id,text,asked_by,data)
+			VALUES($1,'operator_decision','open',$2,$3,$4,'Retained result needs recovery','fleet',
+			'{"idle":true,"taskRecovery":"continuation_blocked"}')`, legacy, taskID, sid, run)
+		inbox := func() {
+			t.Helper()
+			var questions contract.QuestionsListReply
+			var home contract.HomeViewReply
+			e.opInto(t, "questions_list", doc{"state": "open", "forPeople": true}, h, &questions)
+			e.opInto(t, "home_view", doc{}, h, &home)
+			for _, rows := range [][]contract.QuestionRow{questions.Questions, home.Questions} {
+				for _, id := range human {
+					if !slices.ContainsFunc(rows, func(row contract.QuestionRow) bool { return row.Id == id }) {
+						t.Fatalf("human question %s missing from inbox", id)
+					}
+				}
+				if slices.ContainsFunc(rows, func(row contract.QuestionRow) bool { return row.Id == legacy }) {
+					t.Fatal("legacy technical card appeared in a people inbox")
+				}
+			}
+		}
+		inbox()
+		lifecycleSQL(t, e, "UPDATE execution SET directed_by='invented-current-director' WHERE id=$1", run)
+		settleStartupTasks(e.ctx, e.app)
+		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+		inbox()
+		problem := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "different directing actors")
+		recover := func(caller, id, action string, want int) contract.ProblemRecoverReply {
+			t.Helper()
+			var result any
+			err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				q.person = &Person{Email: testOwnerEmail, Owner: true}
+				if caller != "" {
+					q.agent = "execution:" + caller
+				}
+				var err error
+				result, err = e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": id, "action": action, "reason": "Verified local fixture evidence"}), nil)
+				return err
+			})
+			if want != 200 {
+				var rejected *HTTPError
+				if !errors.As(err, &rejected) || rejected.Code != want {
+					t.Fatalf("%s by %s: want %d, got %v", action, caller, want, err)
+				}
+				return contract.ProblemRecoverReply{}
+			}
+			if err != nil {
+				t.Fatalf("%s by %s: %v", action, caller, err)
+			}
+			return result.(contract.ProblemRecoverReply)
+		}
+		recover("", problem, "fail", 403)
+		recover(otherRun, problem, "fail", 403)
+		recover(dutyRun, problem, "retry", 409)
+		e.opInto(t, "task_update", doc{"taskId": taskID, "action": "pause"}, h, &contract.TaskDetail{})
+		recover(dutyRun, problem, "fail", 409)
+		e.opInto(t, "task_update", doc{"taskId": taskID, "action": "resume"}, h, &contract.TaskDetail{})
+		lifecycleSQL(t, e, `UPDATE task SET expected_outcome='Landing: wait — live check: verify production' WHERE id=$1`, taskID)
+		recover(dutyRun, problem, "offer", 409)
+		lifecycleSQL(t, e, "UPDATE task SET expected_outcome=NULL WHERE id=$1", taskID)
+		offered := recover(dutyRun, problem, "offer", 200)
+		if offered.QuestionId == nil || offered.Problem.State != "closed" {
+			t.Fatalf("missing human result offer or Problem settlement: %+v", offered)
+		}
+		var qrows contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, h, &qrows)
+		if len(qrows.Questions) != 1 || qrows.Questions[0].Id != *offered.QuestionId || deref(qrows.Questions[0].ExecutionId) != run {
+			t.Fatalf("exact retained result missing from the people inbox: %+v", qrows)
+		}
+
+		taskID, sid, run = newID(), newID(), newID()
+		lifecycleTask(t, e, taskID, sid, run, "failed")
+		settleStartupTasks(e.ctx, e.app)
+		problem = assertTaskRecoveryProblem(t, e, taskID, "run_failed", "failed")
+		retried := recover(dutyRun, problem, "retry", 200)
+		if retried.ExecutionId == nil {
+			t.Fatal("bounded recovery did not return the new execution")
+		}
+		var director, session string
+		var turns int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.directed_by,x.session_id,r.turns FROM execution x
+			JOIN task_recovery r ON r.execution_id=x.id WHERE x.id=$1`, *retried.ExecutionId).Scan(&director, &session, &turns); err != nil ||
+			director != testOwnerEmail || session != sid || turns != 1 {
+			t.Fatalf("retry changed authority, session or budget: %s, %s, %d, %v", director, session, turns, err)
+		}
+		recover(dutyRun, problem, "retry", 409)
+		lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE id=$1", *retried.ExecutionId)
+		settleStartupTasks(e.ctx, e.app)
+		var reopened int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT reopened FROM problem WHERE id=$1 AND state='open'", problem).Scan(&reopened); err != nil || reopened != 1 {
+			t.Fatalf("the new failure did not reopen the same Problem: %d, %v", reopened, err)
+		}
+		recover(dutyRun, problem, "retry", 409) // second turn needs verified progress
+		failed := recover(dutyRun, problem, "fail", 200)
+		var detail contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
+		if detail.State != "failed" || failed.Problem.Note != "Verified local fixture evidence" {
+			t.Fatalf("idle failure or its reason was not retained: %s, %+v", detail.State, failed.Problem)
+		}
+
+		var prerequisite, blockedTask contract.TaskDetail
+		e.opInto(t, "task_create", doc{"title": "Prerequisite"}, h, &prerequisite)
+		e.opInto(t, "task_create", doc{"title": "Dependent", "dependsOn": []string{prerequisite.Id}}, h, &blockedTask)
+		lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", prerequisite.Id)
+		dependencyCard := newID()
+		lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,task_id,text,asked_by,data)
+			VALUES ($1,'operator_decision','open',$2,'Dependency needs recovery','fleet','{"idle":true,"taskRecovery":"dependency"}')`,
+			dependencyCard, blockedTask.Id)
+		settleStartupTasks(e.ctx, e.app)
+		runLifecycleWake(t, e, "task:"+blockedTask.Id, time.Now().Add(time.Second))
+		problem = assertTaskRecoveryProblem(t, e, blockedTask.Id, "dependency", "required task failed")
+		recover(dutyRun, problem, "retry", 409)
+		recover(dutyRun, problem, "fail", 200)
+		var edge bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM task_dependency
+			WHERE task_id=$1 AND depends_on_task_id=$2 AND kind='blocks')`, blockedTask.Id, prerequisite.Id).Scan(&edge); err != nil || !edge {
+			t.Fatalf("recovery removed the dependency: %v, %v", edge, err)
+		}
+	})
 }
 
 func TestTaskReplyWithConflictingReceiptDoesNotReplay(t *testing.T) {

@@ -773,6 +773,10 @@
         },
         "summary": {
           "type": "string"
+        },
+        "liveCheck": {
+          "type": "string",
+          "description": "Exact Fleet delivery verification key for a successful live check. Include observed evidence in summary."
         }
       },
       "required": [
