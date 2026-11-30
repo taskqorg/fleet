@@ -573,10 +573,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		// wakes of 12 children drained as 131 turns). A trigger message between them keeps its own turn, and the
 		// wakes sent after it run before it. Any other message (a person's, a board wake) ends the scan: no wake sent
 		// after it runs before it.
-		// A joined wake needs no terminal check of its own: boardWakeTerminal answers a child wake by its session,
-		// as it just did for m.
+		// A joined wake takes the pass's terminal answer for it (q.wakeTerminal, read per message before the locks).
+		// Without that read, boardWakeTerminal answers a child wake by its session, as it just did for m.
 		turn := []int{i}
-		text, requestID := m.Text, m.RequestID
 		if foldable(m) {
 			for j := i + 1; j < len(queued); j++ {
 				x := queued[j]
@@ -586,22 +585,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				if !foldable(x) {
 					break
 				}
-				turn = append(turn, j)
 				folded[x.ID] = true
+				if q.wakeTerminal != nil && q.wakeTerminal[x.ID] {
+					x.State, queued[j].State = "cancelled", "cancelled"
+					if err := queuedMessagePut(q, &x); err != nil {
+						return err
+					}
+					continue
+				}
+				turn = append(turn, j)
 			}
-		}
-		if len(turn) > 1 {
-			notices := make([]agentQueued, len(turn))
-			for k, j := range turn {
-				notices[k] = queued[j]
-			}
-			// A request id of its own: each wake keeps its text under its own request id in queued_message, where a
-			// repeated send finds it, so the sent message with the combined text never answers one as a conflict.
-			// The turn continues the trace of the oldest wake; the others' traces end at their queue rows.
-			if text, err = foldedText(q, notices); err != nil {
-				return err
-			}
-			requestID = "fold:" + m.ID
 		}
 		var promotedBot *botFull
 		var isBotHome bool
@@ -620,6 +613,21 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				promotedBot = &b
 			} else if err := refreshProfile(q, &s); err != nil {
 				return agentExecution{}, err
+			}
+			// The text is built once the session can take a turn: a session that cannot costs no reads per waiting wake.
+			text, requestID := m.Text, m.RequestID
+			if len(turn) > 1 {
+				notices := make([]agentQueued, len(turn))
+				for k, j := range turn {
+					notices[k] = queued[j]
+				}
+				// A request id of its own: each wake keeps its text under its own request id in queued_message, where
+				// a repeated send finds it, so the sent message with the combined text never answers one as a conflict.
+				// The turn continues the trace of the oldest wake; the others' traces end at their queue rows.
+				if text, err = foldedText(q, notices); err != nil {
+					return agentExecution{}, err
+				}
+				requestID = "fold:" + m.ID
 			}
 			var attachments []any
 			json.Unmarshal(m.Attachments, &attachments)
@@ -692,7 +700,7 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 			byKey[key] = n
 		} else { // the child's entry moves to its latest finish
 			entries = slices.DeleteFunc(entries, func(x *entry) bool { return x == n })
-			n.earlier = append(n.earlier, wakeResult(n.text))
+			n.earlier = append(n.earlier, strings.ReplaceAll(wakeResult(n.text), "\n", "\n     ")) // a summary of several lines stays under its bullet
 		}
 		entries = append(entries, n)
 		n.text = m.Text
