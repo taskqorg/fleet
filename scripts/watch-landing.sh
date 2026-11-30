@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Watch one pull request from the merge queue to the hosts (docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests).
+# Operator tool using the operator's GitHub CLI. Managed runs use Fleet Publishing.
 # Usage: scripts/watch-landing.sh <pr> [timeout-minutes, default 45]
 # Prints one line per stage: merged <sha>, released v<version>, on hosts. Exit 0 when every polling host with auto-update on
 # runs that release or a newer one; exit 1 when the pull request leaves the queue unmerged; exit 2 on timeout; exit 3 after
 # the release when there is no site access.
 # Hosts are read through the deployed app as site-agents (AGENTS.md); without ~/.config/ufobe-agents/site-access.env it stops after the release.
 set -euo pipefail
+if [ -n "${FLEET_EXECUTION_ID:-}" ]; then
+  echo "Operator tool. In a managed run, use project-publishing status or publishing_status for delivery." >&2
+  exit 64
+fi
 pr=$1
 deadline=$(( $(date +%s) + ${2:-45} * 60 ))
 repo=taskqorg/fleet

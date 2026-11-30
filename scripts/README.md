@@ -23,7 +23,7 @@ Build, CI, documentation, Lab import and delivery tools run from the repository 
 | [host-secret.sh](host-secret.sh) | Create a host-secret file without overwriting it; print only its SHA-256. |
 | [key-add.sh](key-add.sh) | Read one provider key from stdin and call `connections_key_add`; print the projected fingerprint/state reply. |
 | [delivery-latency.sh](delivery-latency.sh) | Report merged PR stage times from GitHub, current host updates and the PDS18 journal. |
-| [watch-landing.sh](watch-landing.sh), [watch-landings.sh](watch-landings.sh) | Observe one PR, or concurrent open/queued/recently merged PRs, through release and host/site installation; after a landing, `watch-landings.sh` prints the J1–J5 walk report ([tests/journeys/walk.ts](../tests/journeys/walk.ts)) without changing its exit. |
+| [watch-landing.sh](watch-landing.sh), [watch-landings.sh](watch-landings.sh) | Operator tools using the operator's GitHub CLI. Observe one PR, or concurrent open/queued/recently merged PRs, through release and host/site installation. Managed runs use Fleet Publishing. After a landing, `watch-landings.sh` prints the J1–J5 walk report ([tests/journeys/walk.ts](../tests/journeys/walk.ts)) without changing its exit. |
 | [lab/](lab/README.md) | Shipped pipeline scripts and Blender artifact processing. |
 
 ## Invariants
