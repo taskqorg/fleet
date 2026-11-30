@@ -8,18 +8,18 @@ import "testing"
 func TestSoonestResetOrder(t *testing.T) {
 	pf := func(v float64) *float64 { return &v }
 	sub := func(id string) *candidateSubscription { return &candidateSubscription{ID: id} }
-	cs := []*candidate{{Subscription: sub("late")}, {Subscription: sub("skip"), Skipped: "offline"}, {Subscription: sub("full")}, {Subscription: sub("soon")}, {Subscription: sub("none")}}
+	cs := []*candidate{{Subscription: sub("late")}, {Subscription: sub("skip"), Skipped: "offline"}, {Subscription: sub("full")}, {Subscription: sub("soon-alias")}, {Subscription: sub("none")}}
 	readings := map[string][]Reading{
 		"late": {{Period: "weekly", Pct: pf(10), ResetsAt: pf(9e12), State: "known"}},
 		"full": {{Period: "weekly", Pct: pf(100), ResetsAt: pf(1e12), State: "known"}},
 		"soon": {{Period: "weekly-opus", Pct: pf(50), ResetsAt: pf(2e12), State: "known"}},
 	}
-	soonestReset(cs, readings)
+	soonestReset(cs, readings, map[string]string{"soon-alias": "soon"})
 	got := ""
 	for _, c := range cs {
 		got += c.Subscription.ID + " "
 	}
-	if got != "soon skip late full none " {
+	if got != "soon-alias skip late full none " {
 		t.Fatal(got)
 	}
 }
@@ -33,7 +33,7 @@ func TestSoonestResetSkipsUsedUpWeekly(t *testing.T) {
 	soonestReset(cs, map[string][]Reading{
 		"a": {{Period: "weekly", Pct: pf(100), ResetsAt: pf(5e12), State: "known"}, {Period: "weekly-opus", Pct: pf(50), ResetsAt: pf(1e12), State: "known"}},
 		"b": {{Period: "weekly", Pct: pf(10), ResetsAt: pf(3e12), State: "known"}},
-	})
+	}, nil)
 	if cs[0].Subscription.ID != "b" {
 		t.Fatal(cs[0].Subscription.ID)
 	}

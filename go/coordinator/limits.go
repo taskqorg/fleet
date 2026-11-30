@@ -43,19 +43,18 @@ type limitObs struct {
 }
 
 // limitHistory: every limit_reading since `since`, per subscription and period, oldest first.
-func limitHistory(ctx context.Context, a *App, since int64) (map[string]map[string][]limitObs, error) {
+func limitHistory(ctx context.Context, a *App, since int64, links quotaLinks) (map[string]map[string][]limitObs, error) {
 	rs, err := connDB(ctx, a).LimitReadingsSince(ctx, time.UnixMilli(since))
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]map[string][]limitObs{}
-	for _, r := range rs {
-		account := r.AccountID
+	add := func(account string, reading json.RawMessage, at int64) {
 		var v limitReading
-		if json.Unmarshal(r.Reading, &v) != nil {
-			continue
+		if json.Unmarshal(reading, &v) != nil {
+			return
 		}
-		o := limitObs{at: r.UpdatedAt.UnixMilli(), source: "execution"}
+		o := limitObs{at: at, source: "execution"}
 		period, _ := jsonAs[string](v.Period)
 		if period == "" {
 			period = "unknown"
@@ -63,17 +62,31 @@ func limitHistory(ctx context.Context, a *App, since int64) (map[string]map[stri
 		if p, ok := jsonAs[float64](v.Pct); ok && p >= 0 && p <= 100 {
 			o.pct = &p
 		}
-		if s, ok := jsonAs[string](v.Status); ok {
-			o.status = &s
+		if status, ok := jsonAs[string](v.Status); ok {
+			o.status = &status
 		}
-		if t, ok := jsonAs[float64](v.ResetsAt); ok {
-			n := int64(t)
-			o.resetsAt = &n
+		if reset, ok := jsonAs[float64](v.ResetsAt); ok {
+			t := int64(reset)
+			o.resetsAt = &t
 		}
 		if out[account] == nil {
 			out[account] = map[string][]limitObs{}
 		}
 		out[account][period] = append(out[account][period], o)
+	}
+	for _, r := range rs {
+		if links.members[r.AccountID] == "" {
+			add(r.AccountID, r.Reading, r.UpdatedAt.UnixMilli())
+		}
+	}
+	if len(links.members) != 0 {
+		verified, err := quotaReadings(ctx, a, links, time.UnixMilli(since))
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range verified {
+			add(quotaAccountID(r.AccountID, links.aliases), r.Reading, r.UpdatedAt.UnixMilli())
+		}
 	}
 	return out, nil
 }
@@ -439,14 +452,18 @@ func limitsReply(q *Request, o limitOptions) (contract.SubscriptionLimitsReply, 
 	var none contract.SubscriptionLimitsReply
 	now := o.now
 	ctx := withTx(q)
+	links, err := activeQuotaLinks(q)
+	if err != nil {
+		return none, err
+	}
 	done := phase(ctx, "limits.latest")
-	latest, err := latestReadings(ctx, q.app)
+	latest, _, err := latestReadings(ctx, q.app, links)
 	done()
 	if err != nil {
 		return none, err
 	}
 	done = phase(ctx, "limits.history")
-	hist, err := limitHistory(ctx, q.app, min(o.from, now-int64(o.windowHours*hourMs)))
+	hist, err := limitHistory(ctx, q.app, min(o.from, now-int64(o.windowHours*hourMs)), links)
 	done()
 	if err != nil {
 		return none, err
@@ -461,6 +478,7 @@ func limitsReply(q *Request, o limitOptions) (contract.SubscriptionLimitsReply, 
 	periods := map[string][]contract.LimitPeriod{}
 	reply := contract.SubscriptionLimitsReply{ServerNow: now, WindowHours: o.windowHours, From: o.from, To: o.to, Subscriptions: []contract.LimitSubscription{}}
 	for _, x := range rows {
+		quotaID := quotaAccountID(x.ID, links.aliases)
 		a := limitAccount{id: x.ID, harness: deref(x.Harness), weight: 1}
 		if w, ok := jsonAs[float64](x.PlanWeight); ok && w > 0 {
 			a.weight = w
@@ -468,9 +486,11 @@ func limitsReply(q *Request, o limitOptions) (contract.SubscriptionLimitsReply, 
 		if l, ok := jsonAs[float64](x.LowPct); ok {
 			a.lowPct = &l
 		}
-		accounts = append(accounts, a)
-		periods[a.id] = limitPeriods(a, hist[a.id], o)
-		readings, err := asT[[]contract.SubscriptionReading](latest[a.id]) // Reading's JSON is the contract's SubscriptionReading
+		if quotaID == x.ID {
+			accounts = append(accounts, a)
+		}
+		periods[a.id] = limitPeriods(a, hist[quotaID], o)
+		readings, err := asT[[]contract.SubscriptionReading](latest[quotaID]) // Reading's JSON is the contract's SubscriptionReading
 		if err != nil {
 			return none, err
 		}
@@ -481,7 +501,7 @@ func limitsReply(q *Request, o limitOptions) (contract.SubscriptionLimitsReply, 
 		if v, ok := jsonAs[float64](x.SwitchPct); ok {
 			sw = &v
 		}
-		reply.Subscriptions = append(reply.Subscriptions, contract.LimitSubscription{Id: a.id, Name: jsonBytes(x.Name), Harness: a.harness, Holder: jsonBytes(x.Holder),
+		reply.Subscriptions = append(reply.Subscriptions, contract.LimitSubscription{Id: a.id, QuotaAccountId: strPtr(links.aliases[a.id]), Name: jsonBytes(x.Name), Harness: a.harness, Holder: jsonBytes(x.Holder),
 			Intake: jsonBytes(x.Intake), SwitchPct: sw, PlanWeight: a.weight, LowPct: a.lowPct, Readings: readings, Periods: periods[a.id]})
 	}
 	reply.Pools = limitPools(accounts, periods, o)

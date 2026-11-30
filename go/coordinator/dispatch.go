@@ -269,17 +269,20 @@ type candidate struct {
 }
 
 type dispatchContext struct {
-	hostIDs  []string                // the ids of hosts in host order
-	hosts    map[string]dispatchHost // registered execution hosts (roles empty)
-	seen     map[string]float64
-	caps     map[string][]string
-	roots    map[string][]string
-	conns    map[string][]string             // git connection names each host reported; absent: unknown
-	loads    map[string]*hostLoadObservation // latest reported load/CPU/memory per host
-	running  map[string]int64                // active executions (preparing/running) per host, updated in-pass
-	accounts []dispatchAccountRec
-	readings map[string][]Reading
-	orders   map[string]contract.DispatchOrder // the directors' order setting, read once per pass
+	hostIDs       []string                // the ids of hosts in host order
+	hosts         map[string]dispatchHost // registered execution hosts (roles empty)
+	seen          map[string]float64
+	caps          map[string][]string
+	roots         map[string][]string
+	conns         map[string][]string             // git connection names each host reported; absent: unknown
+	loads         map[string]*hostLoadObservation // latest reported load/CPU/memory per host
+	running       map[string]int64                // active executions (preparing/running) per host, updated in-pass
+	accounts      []dispatchAccountRec
+	readings      map[string][]Reading
+	localReadings map[string][]Reading
+	quotaAliases  map[string]string
+	quotaMembers  map[string]string
+	orders        map[string]contract.DispatchOrder // the directors' order setting, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -386,8 +389,16 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 	k.accounts = accounts
 	// The dispatch transaction's own connection: a second pool connection, taken while this transaction holds the
 	// global lock, waits forever once every other pool connection waits for that lock.
-	k.readings, err = latestReadings(withTx(q), q.app)
-	return k, err
+	links, err := activeQuotaLinks(q)
+	if err != nil {
+		return nil, err
+	}
+	k.quotaAliases, k.quotaMembers = links.aliases, links.members
+	k.readings, k.localReadings, err = latestReadings(withTx(q), q.app, links)
+	if err != nil {
+		return nil, err
+	}
+	return k, nil
 }
 
 // boundElsewhere: where the usable subscriptions are bound when none is bound to host ("claude-owner on windows"); ""
@@ -925,12 +936,17 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					skip(he.Msg, causeOf(*s, id, he.Msg))
 					continue
 				}
+				if b != nil {
+					b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
+				}
 				c.binding = b
 				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}
-				over, since := placementLimit(s.SwitchPct, k.readings[s.ID], limitNow, limitInterval)
+				quota := quotaAccountID(s.ID, k.quotaAliases)
+				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], s.SwitchPct)
+				over, since := placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
 				}
@@ -988,11 +1004,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 			order, k.orders[dir] = o, o
 		}
 		if order == contract.DispatchOrderSoonestReset {
-			soonestReset(out, k.readings)
+			soonestReset(out, k.readings, k.quotaAliases)
 			subs := map[string]bool{}
 			for _, c := range out {
 				if c.Skipped == "" && c.Subscription != nil {
-					subs[c.Subscription.ID] = true
+					subs[quotaAccountID(c.Subscription.ID, k.quotaAliases)] = true
 				}
 			}
 			for _, c := range out {
@@ -1022,7 +1038,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		ids := map[string]bool{}
 		for _, o := range live {
 			if sameText(o.Subscription.Holder, c.Subscription.Holder) {
-				ids[o.Subscription.ID] = true
+				ids[quotaAccountID(o.Subscription.ID, k.quotaAliases)] = true
 			}
 		}
 		if len(ids) > 1 {
@@ -1224,7 +1240,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		if err := refreshPlacementLimits(q, cs, k.seen); err != nil {
+		if err := refreshPlacementLimits(q, cs, k.seen, k.quotaAliases); err != nil {
 			return err
 		}
 		var best *candidate
@@ -1802,6 +1818,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if liveSession.Account != nil || binding != nil {
 		if binding != nil {
 			p.Account = strPtr(binding.Binding)
+			if binding.verifyQuotaIdentity {
+				p.VerifyQuotaIdentity = ptr(true)
+			}
 		} else {
 			p.Account = strPtr(liveSession.Account)
 		}

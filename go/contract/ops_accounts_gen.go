@@ -856,6 +856,51 @@ func (v *AccountLoginHandoffRequest) Validate() error {
 	return nil
 }
 
+type AccountQuotaLink struct {
+	AccountId      string  `json:"accountId"`
+	QuotaAccountId *string `json:"quotaAccountId,omitempty"`
+	Unlink         *bool   `json:"unlink,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountQuotaLink) Validate() error {
+	return nil
+}
+
+type AccountQuotasLinkReply struct {
+	Links []AccountQuotaLink `json:"links"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountQuotasLinkReply) Validate() error {
+	if v.Links == nil {
+		return Missing("links")
+	}
+	for i := range v.Links {
+		if err := Check(&v.Links[i], "links"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type AccountQuotasLinkRequest struct {
+	Links []AccountQuotaLink `json:"links"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountQuotasLinkRequest) Validate() error {
+	if v.Links == nil {
+		return Missing("links")
+	}
+	for i := range v.Links {
+		if err := Check(&v.Links[i], "links"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // AccountUpdateReply: A managed-account record: id, name, harness, holder, kind, plan, intake, take, switchPct, comment, bindings and times.
 type AccountUpdateReply = map[string]json.RawMessage
 
@@ -2032,16 +2077,17 @@ func (v *LimitReset) Validate() error {
 }
 
 type LimitSubscription struct {
-	Harness    string                `json:"harness"`
-	Holder     json.RawMessage       `json:"holder"`
-	Id         string                `json:"id"`
-	Intake     json.RawMessage       `json:"intake"`
-	LowPct     *float64              `json:"lowPct"`
-	Name       json.RawMessage       `json:"name"`
-	Periods    []LimitPeriod         `json:"periods"`
-	PlanWeight float64               `json:"planWeight"`
-	Readings   []SubscriptionReading `json:"readings"`
-	SwitchPct  *float64              `json:"switchPct"`
+	Harness        string                `json:"harness"`
+	Holder         json.RawMessage       `json:"holder"`
+	Id             string                `json:"id"`
+	Intake         json.RawMessage       `json:"intake"`
+	LowPct         *float64              `json:"lowPct"`
+	Name           json.RawMessage       `json:"name"`
+	Periods        []LimitPeriod         `json:"periods"`
+	PlanWeight     float64               `json:"planWeight"`
+	QuotaAccountId *string               `json:"quotaAccountId,omitempty"`
+	Readings       []SubscriptionReading `json:"readings"`
+	SwitchPct      *float64              `json:"switchPct"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2409,6 +2455,7 @@ func (v *SubscriptionLimitsRefreshReply) Validate() error {
 
 // SubscriptionLimitsRefreshRequest: fleet-people-access.md section 8 "Read without a run": one subscription, or every one the caller holds (the owner: all)
 type SubscriptionLimitsRefreshRequest struct {
+	HostId         *string `json:"hostId,omitempty"`
 	SubscriptionId *string `json:"subscriptionId,omitempty"`
 }
 
@@ -2603,6 +2650,7 @@ func init() {
 		"account_hosts":               {Read: true, Long: false, Errors: []int{}, Auth: "holder:account", Agent: "tool", Description: "harness default codex; accountId takes the account's harness.", InputSchema: json.RawMessage("{\"$comment\":\"harness default codex; accountId takes the account's harness.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"account_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Managed subscription accounts with their inspections, checks and setting history, and each host's native account catalogue", Changes: []string{"host", "managed-account"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"account_login_handoff":       {Read: true, Long: false, Errors: []int{409}, Auth: "holder:account", Agent: "tool", Description: "What a person runs on a host to log a binding of an account in (accountId, hostId, binding); Fleet changes no authentication itself", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"hostId\"],\"type\":\"object\"}")},
+		"account_quotas_link":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Apply an approved set of Codex quota links after native identity verification. Use unlink: true to explicitly unlink a routing record.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"links\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"quotaAccountId\":{\"type\":\"string\"},\"unlink\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"links\"],\"type\":\"object\"}")},
 		"account_update":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "holder:account", Agent: "tool", Description: "Holder or owner; switchPct null clears it; take {projects}; holder: owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner; switchPct null clears it; take {projects}; holder: owner only.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"},\"lowPct\":{\"$comment\":\"warn when left falls below this percent in any period; null is off (default)\",\"type\":[\"number\",\"null\"]},\"plan\":{\"type\":\"string\"},\"planWeight\":{\"$comment\":\"plan size relative to a base plan (default 1)\",\"type\":\"number\"},\"switchPct\":{\"type\":[\"number\",\"null\"]},\"take\":{}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
 		"budget_ask":                  {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks the owner to raise a budget above its current limit.", InputSchema: json.RawMessage("{\"$comment\":\"Asks the owner to raise a budget above its current limit.\",\"additionalProperties\":true,\"properties\":{\"budgetId\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"budgetId\",\"limit\"],\"type\":\"object\"}")},
 		"budget_delete":               {Read: false, Long: false, Errors: []int{403, 404}, Auth: "owner", Agent: "tool", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
@@ -2632,7 +2680,7 @@ func init() {
 		"price_refresh":               {Read: false, Long: true, Errors: []int{400, 403, 409}, Auth: "architect", Agent: "tool", Description: "Preview official standard provider API rate changes without writes. Apply a verified preview with its planId. Report provider gaps, proposed changes and appended IDs for prices_list and setting_changes readback.", InputSchema: json.RawMessage("{\"properties\":{\"planId\":{\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"prices_list":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Recorded prices, optionally of one subject", InputSchema: json.RawMessage("{\"properties\":{\"subject\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"subscription_limits":         {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Subscription limit windows and usage per account: windowHours or from/to, paceMargin", Changes: []string{"managed-account", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"from\":{\"$comment\":\"history start, ms (default 7 days back)\",\"type\":\"integer\"},\"paceMargin\":{\"$comment\":\"pace margin in points (default 5)\",\"type\":\"number\"},\"to\":{\"$comment\":\"projection end, ms (default 7 days ahead)\",\"type\":\"integer\"},\"windowHours\":{\"$comment\":\"burn window, hours (screen: 1, 3 or 6; default 3)\",\"type\":\"number\"}},\"required\":[],\"type\":\"object\"}")},
-		"subscription_limits_refresh": {Read: false, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Read subscription limits now, without a run: one subscription (subscriptionId), or every one the caller holds (the owner: all)", InputSchema: json.RawMessage("{\"$comment\":\"fleet-people-access.md section 8 \\\"Read without a run\\\": one subscription, or every one the caller holds (the owner: all)\",\"additionalProperties\":false,\"properties\":{\"subscriptionId\":{\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}")},
+		"subscription_limits_refresh": {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Read subscription limits now, without a run: one subscription (subscriptionId), or every one the caller holds (the owner: all)", InputSchema: json.RawMessage("{\"$comment\":\"fleet-people-access.md section 8 \\\"Read without a run\\\": one subscription, or every one the caller holds (the owner: all)\",\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"subscriptionId\":{\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}")},
 		"transport_authorize":         {Read: false, Long: false, Errors: []int{400, 409}, Auth: "architect", Agent: "tool", Description: "Exactly these four keys (the request signature is their hash).", InputSchema: json.RawMessage("{\"$comment\":\"Exactly these four keys (the request signature is their hash).\",\"additionalProperties\":false,\"properties\":{\"conflictId\":{\"type\":\"string\"},\"executionId\":{\"type\":\"string\"},\"frameSha256\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"conflictId\",\"executionId\",\"frameSha256\",\"requestId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"transport_inspect":           {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Transport state of an execution's PM conversation (executionId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 	} {

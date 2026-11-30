@@ -71,19 +71,28 @@ type accountFields struct {
 
 // accountBinding: one host binding of a subscription (accountReport writes it).
 type accountBinding struct {
-	Binding    *string         `json:"binding"`
-	HostID     *string         `json:"hostId"`
-	LastCheck  json.RawMessage `json:"lastCheck"`
-	ObservedAt json.RawMessage `json:"observedAt"`
-	Platform   *string         `json:"platform"`
-	Readiness  *string         `json:"readiness"`
-	Roots      json.RawMessage `json:"roots"`
+	Binding            *string         `json:"binding"`
+	HostID             *string         `json:"hostId"`
+	LastCheck          json.RawMessage `json:"lastCheck"`
+	ObservedAt         json.RawMessage `json:"observedAt"`
+	QuotaIdentityAfter *int64          `json:"quotaIdentityAfter"`
+	Platform           *string         `json:"platform"`
+	Readiness          *string         `json:"readiness"`
+	Roots              json.RawMessage `json:"roots"`
 	// J5: the models the host's probe found (nil: not probed) and the models a run proved it rejects (model -> ms).
 	Models           []string                     `json:"models"`
 	ModelsObservedAt *int64                       `json:"modelsObservedAt"`
 	RejectedModels   map[string]int64             `json:"rejectedModels"`
 	Login            *contract.AccountLoginPrompt `json:"login"`
 	raw              json.RawMessage              // the binding as stored
+}
+
+func (b accountBinding) quotaIdentityAfter() int64 {
+	if b.QuotaIdentityAfter != nil {
+		return *b.QuotaIdentityAfter
+	}
+	at, _ := jsonAs[int64](b.ObservedAt)
+	return at
 }
 
 // accountOf decodes a row's payload; a binding that is not an object is left out.
@@ -99,6 +108,49 @@ func accountOf(r db.ManagedAccount) account {
 		a.Bindings = bindingsIn(bs)
 	}
 	return a
+}
+
+type quotaLinks struct {
+	aliases map[string]string
+	members map[string]string // routing account ID to its group's verified native fingerprint
+}
+
+func activeQuotaLinks(q *Request) (quotaLinks, error) {
+	rows, err := q.db().AccountQuotaAliases(q.ctx())
+	if err != nil {
+		return quotaLinks{}, err
+	}
+	links := quotaLinks{aliases: make(map[string]string, len(rows)), members: make(map[string]string)}
+	identities := map[string]string{}
+	for _, r := range rows {
+		expected := deref(r.QuotaIdentityFingerprint)
+		if expected == "" {
+			continue
+		}
+		for _, id := range []string{r.ID, r.QuotaAccountID} {
+			if _, read := identities[id]; !read {
+				a, err := quotaLinkAccount(q, id)
+				if err != nil {
+					return quotaLinks{}, err
+				}
+				fingerprint, err := quotaIdentity(q, a)
+				if err != nil {
+					return quotaLinks{}, err
+				}
+				identities[id] = fingerprint
+			}
+		}
+		if identities[r.ID] == expected && identities[r.QuotaAccountID] == expected {
+			links.aliases[r.ID] = r.QuotaAccountID
+			links.members[r.ID] = expected
+			links.members[r.QuotaAccountID] = expected
+		}
+	}
+	return links, nil
+}
+
+func quotaAccountID(id string, aliases map[string]string) string {
+	return firstString(aliases[id], id)
 }
 
 // takeProjects: the projects of the subscription's take rule.
@@ -1084,7 +1136,8 @@ type accountBindingOut struct {
 	RejectedModels   map[string]int64 `json:"rejectedModels,omitempty"`
 	// The sign-in link and code of a login the owner started on this host (System › Access); the next status inspection
 	// drops it.
-	Login *contract.AccountLoginPrompt `json:"login,omitempty"`
+	Login              *contract.AccountLoginPrompt `json:"login,omitempty"`
+	QuotaIdentityAfter *int64                       `json:"quotaIdentityAfter,omitempty"`
 }
 
 // accountReport: a host's observation of one binding of a subscription.
@@ -1147,9 +1200,13 @@ func accountReport(q *Request, b *contract.AccountObservation, host string) (any
 	if retained {
 		readiness, basis = "ready", "Prior qualified ready binding retained; catalogue is not new authentication proof"
 	}
+	identityAfter := observedAt
+	if retained {
+		identityAfter = previous.quotaIdentityAfter()
+	}
 	last := accountLastCheck{Readiness: b.Readiness, Reason: reason, NativeLoginObserved: b.NativeLoginObserved, Quota: "unknown", ObservedAt: observedAt}
 	binding := accountBindingOut{HostID: host, Binding: b.Binding, Platform: b.Platform, Readiness: readiness, ObservedAt: observedAt, Roots: roots,
-		LastCheck: last, ReadinessBasis: basis, Authority: "host-owned native registry; no credentials transferred", Login: b.Login}
+		QuotaIdentityAfter: &identityAfter, LastCheck: last, ReadinessBasis: basis, Authority: "host-owned native registry; no credentials transferred", Login: b.Login}
 	switch {
 	case b.Models != nil:
 		// A malformed name is dropped, never the observation: readiness still counts.
@@ -1235,13 +1292,14 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (an
 
 // resolvedAccount: the binding resolveAccount chose (dispatch.go reads it as startBinding).
 type resolvedAccount struct {
-	AccountID   string          `json:"accountId"`
-	AccountName string          `json:"accountName"`
-	Binding     *string         `json:"binding"`
-	HostID      string          `json:"hostId"`
-	ObservedAt  json.RawMessage `json:"observedAt"`
-	Holder      string          `json:"holder"`
-	Taken       bool            `json:"taken"`
+	AccountID           string          `json:"accountId"`
+	AccountName         string          `json:"accountName"`
+	Binding             *string         `json:"binding"`
+	HostID              string          `json:"hostId"`
+	ObservedAt          json.RawMessage `json:"observedAt"`
+	Holder              string          `json:"holder"`
+	Taken               bool            `json:"taken"`
+	verifyQuotaIdentity bool
 }
 
 // resolveAccount: the ready binding of a subscription on a host for this director; nil when none applies. director and

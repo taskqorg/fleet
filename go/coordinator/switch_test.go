@@ -116,3 +116,30 @@ func TestPlacementLimitRefreshAtReset(t *testing.T) {
 		t.Fatalf("expired full reading: skip %q, due %v", reason, due)
 	}
 }
+
+// An unverified full reading can request a probe for the reporting account.
+// A later verified reading supersedes it; expired evidence
+// cannot remove an independent, current shared block.
+func TestPlacementReadingsRetainLocalBlockingSignal(t *testing.T) {
+	now := time.Now().UnixMilli()
+	reset := float64(now + hourMs)
+	expired := float64(now - 1)
+	host := "windows"
+	shared := Reading{Period: "weekly", Pct: ptr(20.0), At: now - hourMs, ResetsAt: &reset, State: "known", eventSeq: 10}
+	local := Reading{Period: "weekly", Pct: ptr(100.0), At: now - hourMs, HostID: &host, ResetsAt: &reset, State: "known", eventSeq: 11}
+	read := func(s, l Reading) (string, time.Time) {
+		return placementLimit(nil, placementReadings([]Reading{s}, []Reading{l}, nil), now, 5*time.Minute)
+	}
+	if blocked, due := read(shared, local); blocked == "" || due.IsZero() {
+		t.Fatalf("local full reading should block and request a native probe: %q, %v", blocked, due)
+	}
+	shared.eventSeq = 12
+	if blocked, due := read(shared, local); blocked != "" || !due.IsZero() {
+		t.Fatalf("an older local signal survived a newer verified reading: %q, %v", blocked, due)
+	}
+	shared.Pct = ptr(100.0)
+	local.eventSeq, local.ResetsAt, local.State = 13, &expired, "unknown"
+	if blocked, _ := read(shared, local); blocked == "" {
+		t.Fatal("an expired local signal removed a current verified block")
+	}
+}

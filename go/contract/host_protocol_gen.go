@@ -2102,13 +2102,14 @@ func (v *Item) Validate() error {
 
 // LimitReading: fleet-people-access.md section 8: one reading per provider window
 type LimitReading struct {
-	Harness        string          `json:"harness"`
-	HostId         *string         `json:"hostId,omitempty"`
-	Native         json.RawMessage `json:"native,omitempty"`
-	Readings       []LimitWindow   `json:"readings"`
-	Source         *LimitSource    `json:"source,omitempty"`
-	SubscriptionId *string         `json:"subscriptionId,omitempty"`
-	Type           *string         `json:"type,omitempty"`
+	Harness                  string          `json:"harness"`
+	HostId                   *string         `json:"hostId,omitempty"`
+	Native                   json.RawMessage `json:"native,omitempty"`
+	QuotaIdentityFingerprint *string         `json:"quotaIdentityFingerprint,omitempty"`
+	Readings                 []LimitWindow   `json:"readings"`
+	Source                   *LimitSource    `json:"source,omitempty"`
+	SubscriptionId           *string         `json:"subscriptionId,omitempty"`
+	Type                     *string         `json:"type,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -3567,32 +3568,33 @@ func (v *StartCommand) Validate() error {
 
 // StartPayload: start and input. Named fields; lane A replaces the coordinator's merge of a free payload over them.
 type StartPayload struct {
-	Account            *string                    `json:"account,omitempty"`
-	AgentConfig        map[string]json.RawMessage `json:"agentConfig,omitempty"`
-	Attachments        []StartAttachment          `json:"attachments,omitempty"`
-	Branch             *bool                      `json:"branch,omitempty"`
-	Connections        []json.RawMessage          `json:"connections,omitempty"`
-	Effort             *string                    `json:"effort,omitempty"`
-	FleetOperations    []json.RawMessage          `json:"fleetOperations,omitempty"`
-	Fork               map[string]json.RawMessage `json:"fork,omitempty"`
-	GitNetwork         *bool                      `json:"gitNetwork,omitempty"`
-	Harness            *string                    `json:"harness,omitempty"`
-	Inputs             []InputArtifact            `json:"inputs,omitempty"`
-	Instructions       *string                    `json:"instructions,omitempty"`
-	Model              *string                    `json:"model,omitempty"`
-	NativeSessionId    *string                    `json:"nativeSessionId,omitempty"`
-	ObserveNativeSpawn *bool                      `json:"observeNativeSpawn,omitempty"`
-	Project            map[string]json.RawMessage `json:"project,omitempty"`
-	ProjectId          *string                    `json:"projectId,omitempty"`
-	ReadOnly           *bool                      `json:"readOnly,omitempty"`
-	RunToken           *string                    `json:"runToken,omitempty"`
-	Setup              *string                    `json:"setup,omitempty"`
-	Skills             []json.RawMessage          `json:"skills,omitempty"`
-	Text               *string                    `json:"text,omitempty"`
-	Turn               json.RawMessage            `json:"turn,omitempty"`
-	WebRoute           *string                    `json:"webRoute,omitempty"`
-	WorkingDirectory   *string                    `json:"workingDirectory,omitempty"`
-	WorkspaceKey       *string                    `json:"workspaceKey,omitempty"`
+	Account             *string                    `json:"account,omitempty"`
+	AgentConfig         map[string]json.RawMessage `json:"agentConfig,omitempty"`
+	Attachments         []StartAttachment          `json:"attachments,omitempty"`
+	Branch              *bool                      `json:"branch,omitempty"`
+	Connections         []json.RawMessage          `json:"connections,omitempty"`
+	Effort              *string                    `json:"effort,omitempty"`
+	FleetOperations     []json.RawMessage          `json:"fleetOperations,omitempty"`
+	Fork                map[string]json.RawMessage `json:"fork,omitempty"`
+	GitNetwork          *bool                      `json:"gitNetwork,omitempty"`
+	Harness             *string                    `json:"harness,omitempty"`
+	Inputs              []InputArtifact            `json:"inputs,omitempty"`
+	Instructions        *string                    `json:"instructions,omitempty"`
+	Model               *string                    `json:"model,omitempty"`
+	NativeSessionId     *string                    `json:"nativeSessionId,omitempty"`
+	ObserveNativeSpawn  *bool                      `json:"observeNativeSpawn,omitempty"`
+	Project             map[string]json.RawMessage `json:"project,omitempty"`
+	ProjectId           *string                    `json:"projectId,omitempty"`
+	ReadOnly            *bool                      `json:"readOnly,omitempty"`
+	RunToken            *string                    `json:"runToken,omitempty"`
+	Setup               *string                    `json:"setup,omitempty"`
+	Skills              []json.RawMessage          `json:"skills,omitempty"`
+	Text                *string                    `json:"text,omitempty"`
+	Turn                json.RawMessage            `json:"turn,omitempty"`
+	VerifyQuotaIdentity *bool                      `json:"verifyQuotaIdentity,omitempty"`
+	WebRoute            *string                    `json:"webRoute,omitempty"`
+	WorkingDirectory    *string                    `json:"workingDirectory,omitempty"`
+	WorkspaceKey        *string                    `json:"workspaceKey,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }

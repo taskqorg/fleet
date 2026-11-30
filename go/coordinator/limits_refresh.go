@@ -29,12 +29,18 @@ func limitRefreshInterval() time.Duration {
 	return d
 }
 
-func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string]float64) error {
+type quotaProbeBinding struct {
+	accountID string
+	accountBinding
+}
+
+func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string]float64, aliases map[string]string) error {
 	type request struct {
 		harness  string
 		since    time.Time
-		bindings []accountBinding
+		bindings []quotaProbeBinding
 		hosts    []string
+		accounts []string
 	}
 	byAccount := map[string]request{}
 	var ordered []string
@@ -46,19 +52,26 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string
 		}
 		switch harness := accountHarness(*s); harness {
 		case "codex", "claude", "antigravity":
-			r, ok := byAccount[s.ID]
+			group := quotaAccountID(s.ID, aliases)
+			r, ok := byAccount[group]
 			if !ok {
 				r = request{harness: harness, since: c.probeSince}
-				ordered = append(ordered, s.ID)
+				ordered = append(ordered, group)
 			}
-			r.bindings = append(r.bindings, bindingOn(s, c.Host))
+			r.bindings = append(r.bindings, quotaProbeBinding{s.ID, bindingOn(s, c.Host)})
+			if !slices.Contains(r.accounts, s.ID) {
+				r.accounts = append(r.accounts, s.ID)
+			}
+			if c.probeSince.After(r.since) {
+				r.since = c.probeSince
+			}
 			r.hosts = append(r.hosts, c.Host)
-			byAccount[s.ID] = r
+			byAccount[group] = r
 		}
 	}
 	for _, id := range ordered {
 		r := byAccount[id]
-		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, seen, r.hosts, r.since); err != nil {
+		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, seen, r.accounts, r.hosts, r.since); err != nil {
 			return err
 		}
 	}
@@ -70,6 +83,9 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string
 // execution. The holder or the owner may ask.
 func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefreshRequest) (contract.SubscriptionLimitsRefreshReply, error) {
 	reply := contract.SubscriptionLimitsRefreshReply{Sent: []contract.LimitRefreshSent{}, Skipped: []contract.LimitRefreshSkipped{}}
+	if req.HostId != nil && req.SubscriptionId == nil {
+		return reply, fail(400, "A host-targeted probe requires a subscription")
+	}
 	accounts, err := accountsAll(q)
 	if err != nil {
 		return reply, err
@@ -107,7 +123,17 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 		seen[o.ID] = q.app.effectiveHostSeen(o.ID, at)
 	}
 	for _, a := range targets {
-		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), a.Bindings, seen, nil, time.Time{})
+		var hosts []string
+		var bindings []quotaProbeBinding
+		if req.HostId != nil {
+			hosts = []string{*req.HostId}
+		}
+		for _, b := range a.Bindings {
+			if req.HostId == nil || deref(b.HostID) == *req.HostId {
+				bindings = append(bindings, quotaProbeBinding{a.ID, b})
+			}
+		}
+		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), bindings, seen, []string{a.ID}, hosts, time.Time{})
 		if err != nil {
 			return reply, err
 		}
@@ -120,9 +146,9 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 	return reply, nil
 }
 
-func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding, seen map[string]float64, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
+func requestLimitProbe(q *Request, id, harness string, bindings []quotaProbeBinding, seen map[string]float64, accountIDs, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
 	sent := contract.LimitRefreshSent{SubscriptionId: id}
-	params := db.AccountLimitProbesParams{AccountID: id, Hosts: hosts,
+	params := db.AccountLimitProbesParams{AccountIds: accountIDs, Hosts: hosts,
 		Since: pgtype.Timestamptz{Time: since, Valid: !since.IsZero()}}
 	probes, err := q.db().AccountLimitProbes(q.ctx(), params)
 	if err != nil {
@@ -143,7 +169,7 @@ func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding
 		lastAttempt[deref(probe.HostID)] = probe.Seq
 	}
 	if len(lastAttempt) > 0 {
-		slices.SortStableFunc(bindings, func(a, b accountBinding) int {
+		slices.SortStableFunc(bindings, func(a, b quotaProbeBinding) int {
 			return cmp.Compare(lastAttempt[deref(a.HostID)], lastAttempt[deref(b.HostID)])
 		})
 	}
@@ -166,7 +192,7 @@ func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding
 			if !since.IsZero() {
 				trigger = "placement"
 			}
-			eid, err := accountInspectionJob(q, host, contract.AccountInspectPayload{AccountId: id, Harness: harness, Binding: &binding, NativeHostId: &host, Mode: &mode}, trigger)
+			eid, err := accountInspectionJob(q, host, contract.AccountInspectPayload{AccountId: b.accountID, Harness: harness, Binding: &binding, NativeHostId: &host, Mode: &mode}, trigger)
 			sent.HostId, sent.Binding, sent.ExecutionId = host, binding, eid
 			return sent, "", err
 		}

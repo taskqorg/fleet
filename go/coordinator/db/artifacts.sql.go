@@ -510,7 +510,7 @@ func (q *Queries) ArtLeasesExpired(ctx context.Context) ([]ArtLeasesExpiredRow, 
 }
 
 const artLimitReadings = `-- name: ArtLimitReadings :many
-SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading, l.updated_at
+SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading, l.updated_at, l.event_seq
 FROM limit_reading_latest l
 ORDER BY l.account_id, l.period, l.event_seq DESC
 `
@@ -520,6 +520,7 @@ type ArtLimitReadingsRow struct {
 	HostID    *string
 	Reading   []byte
 	UpdatedAt time.Time
+	EventSeq  int64
 }
 
 // The latest visible limit reading per subscription and period, at any age (limit_reading_latest holds the latest per
@@ -538,6 +539,7 @@ func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, 
 			&i.HostID,
 			&i.Reading,
 			&i.UpdatedAt,
+			&i.EventSeq,
 		); err != nil {
 			return nil, err
 		}

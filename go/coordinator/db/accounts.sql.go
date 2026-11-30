@@ -12,6 +12,47 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accountBindingQuotaIdentity = `-- name: AccountBindingQuotaIdentity :one
+SELECT coalesce(CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,quotaIdentityFingerprint}'
+  WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+  THEN encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
+  END, '')::text AS fingerprint,
+  (CASE WHEN x.kind='agent_run' AND x.started_at IS NOT NULL
+    THEN (extract(epoch FROM x.started_at)*1000)::bigint
+    WHEN jsonb_typeof(x.data->'createdAt') = 'number'
+    THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
+ FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ WHERE x.account_id = $1::text AND c.host_id = $2::text AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,binding}' = $3::text AND c.payload #>> '{payload,mode}'='limits'
+       AND e.payload #>> '{data,source}'='probe')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = $3::text
+      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'))
+ ORDER BY c.seq DESC, e.seq DESC LIMIT 1
+`
+
+type AccountBindingQuotaIdentityParams struct {
+	AccountID string
+	HostID    string
+	Binding   string
+}
+
+type AccountBindingQuotaIdentityRow struct {
+	Fingerprint    string
+	ProbeStartedAt int64
+}
+
+// Use only a native limits response for this exact account, host and binding.
+func (q *Queries) AccountBindingQuotaIdentity(ctx context.Context, arg AccountBindingQuotaIdentityParams) (AccountBindingQuotaIdentityRow, error) {
+	row := q.db.QueryRow(ctx, accountBindingQuotaIdentity, arg.AccountID, arg.HostID, arg.Binding)
+	var i AccountBindingQuotaIdentityRow
+	err := row.Scan(&i.Fingerprint, &i.ProbeStartedAt)
+	return i, err
+}
+
 const accountBindingRejectModel = `-- name: AccountBindingRejectModel :execrows
 UPDATE managed_account SET updated_at = now(), payload = jsonb_set(payload, '{bindings}', (
   SELECT jsonb_agg(CASE WHEN b->>'hostId' = $1::text
@@ -346,7 +387,7 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
  ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
  OR coalesce(c.updated_at >= $1::timestamptz, false))::boolean AS reuse
  FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id= $2::text AND x.kind IN ('host_job','tool_run')
+ WHERE x.account_id=ANY($2::text[]) AND x.kind IN ('host_job','tool_run')
  AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
  AND ($3::text[] IS NULL OR c.host_id=ANY($3::text[]))
  AND ($1::timestamptz IS NOT NULL OR
@@ -355,9 +396,9 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
 `
 
 type AccountLimitProbesParams struct {
-	Since     pgtype.Timestamptz
-	AccountID string
-	Hosts     []string
+	Since      pgtype.Timestamptz
+	AccountIds []string
+	Hosts      []string
 }
 
 type AccountLimitProbesRow struct {
@@ -370,7 +411,7 @@ type AccountLimitProbesRow struct {
 
 // The outstanding, recent, or last eligible attempt for each binding host.
 func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbesParams) ([]AccountLimitProbesRow, error) {
-	rows, err := q.db.Query(ctx, accountLimitProbes, arg.Since, arg.AccountID, arg.Hosts)
+	rows, err := q.db.Query(ctx, accountLimitProbes, arg.Since, arg.AccountIds, arg.Hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -440,8 +481,137 @@ func (q *Queries) AccountPut(ctx context.Context, arg AccountPutParams) error {
 	return err
 }
 
+const accountQuotaAliases = `-- name: AccountQuotaAliases :many
+SELECT a.id, p.id AS quota_account_id, a.quota_identity_fingerprint
+ FROM managed_account a JOIN managed_account p ON p.id=a.quota_account_id
+ WHERE a.tombstoned_at IS NULL AND p.tombstoned_at IS NULL AND p.quota_account_id IS NULL
+ AND a.harness='codex' AND p.harness='codex' AND a.holder = p.holder
+`
+
+type AccountQuotaAliasesRow struct {
+	ID                       string
+	QuotaAccountID           string
+	QuotaIdentityFingerprint *string
+}
+
+func (q *Queries) AccountQuotaAliases(ctx context.Context) ([]AccountQuotaAliasesRow, error) {
+	rows, err := q.db.Query(ctx, accountQuotaAliases)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountQuotaAliasesRow
+	for rows.Next() {
+		var i AccountQuotaAliasesRow
+		if err := rows.Scan(&i.ID, &i.QuotaAccountID, &i.QuotaIdentityFingerprint); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const accountQuotaHasAliases = `-- name: AccountQuotaHasAliases :one
+SELECT EXISTS(SELECT 1 FROM managed_account
+ WHERE quota_account_id = $1::text AND tombstoned_at IS NULL)
+`
+
+func (q *Queries) AccountQuotaHasAliases(ctx context.Context, accountID string) (bool, error) {
+	row := q.db.QueryRow(ctx, accountQuotaHasAliases, accountID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const accountQuotaLinkSet = `-- name: AccountQuotaLinkSet :execrows
+UPDATE managed_account SET quota_account_id=$1::text,
+ quota_identity_fingerprint=$2::text, updated_at=now()
+ WHERE id = $3::text AND tombstoned_at IS NULL
+`
+
+type AccountQuotaLinkSetParams struct {
+	QuotaAccountID           *string
+	QuotaIdentityFingerprint *string
+	AccountID                string
+}
+
+func (q *Queries) AccountQuotaLinkSet(ctx context.Context, arg AccountQuotaLinkSetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, accountQuotaLinkSet, arg.QuotaAccountID, arg.QuotaIdentityFingerprint, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const accountQuotaReadings = `-- name: AccountQuotaReadings :many
+WITH readings AS (
+ SELECT x.account_id::text AS account_id, x.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
+  row_number() OVER (PARTITION BY x.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
+ FROM execution x
+ JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+ WHERE x.account_id=ANY($2::text[]) AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,mode}'='limits' AND e.payload #>> '{data,source}'='probe'
+       AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>x.account_id))
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}'=($3::jsonb->>x.account_id)))
+ AND ($1::timestamptz IS NULL OR e.updated_at >= $1::timestamptz)
+)
+SELECT account_id, host_id, reading, updated_at, event_seq FROM readings
+ WHERE $1::timestamptz IS NOT NULL OR recency=1
+ ORDER BY updated_at,event_seq
+`
+
+type AccountQuotaReadingsParams struct {
+	Since     pgtype.Timestamptz
+	MemberIds []string
+	Members   []byte
+}
+
+type AccountQuotaReadingsRow struct {
+	AccountID string
+	HostID    *string
+	Reading   []byte
+	UpdatedAt time.Time
+	EventSeq  int64
+}
+
+// Share only events with native proof for these verified group members. Keep caller visibility.
+func (q *Queries) AccountQuotaReadings(ctx context.Context, arg AccountQuotaReadingsParams) ([]AccountQuotaReadingsRow, error) {
+	rows, err := q.db.Query(ctx, accountQuotaReadings, arg.Since, arg.MemberIds, arg.Members)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountQuotaReadingsRow
+	for rows.Next() {
+		var i AccountQuotaReadingsRow
+		if err := rows.Scan(
+			&i.AccountID,
+			&i.HostID,
+			&i.Reading,
+			&i.UpdatedAt,
+			&i.EventSeq,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accountRowOf = `-- name: AccountRowOf :one
-SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at FROM managed_account WHERE id=$1
+SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at, quota_account_id, quota_identity_fingerprint FROM managed_account WHERE id=$1
 `
 
 func (q *Queries) AccountRowOf(ctx context.Context, id string) (ManagedAccount, error) {
@@ -459,12 +629,14 @@ func (q *Queries) AccountRowOf(ctx context.Context, id string) (ManagedAccount, 
 		&i.Seq,
 		&i.UpdatedAt,
 		&i.TombstonedAt,
+		&i.QuotaAccountID,
+		&i.QuotaIdentityFingerprint,
 	)
 	return i, err
 }
 
 const accountRows = `-- name: AccountRows :many
-SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at FROM managed_account ORDER BY seq
+SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at, quota_account_id, quota_identity_fingerprint FROM managed_account ORDER BY seq
 `
 
 // Every subscription, in insertion order.
@@ -489,6 +661,8 @@ func (q *Queries) AccountRows(ctx context.Context) ([]ManagedAccount, error) {
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.QuotaAccountID,
+			&i.QuotaIdentityFingerprint,
 		); err != nil {
 			return nil, err
 		}

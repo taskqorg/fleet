@@ -30,7 +30,7 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
  ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
  OR coalesce(c.updated_at >= sqlc.narg(since)::timestamptz, false))::boolean AS reuse
  FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id= @account_id::text AND x.kind IN ('host_job','tool_run')
+ WHERE x.account_id=ANY(@account_ids::text[]) AND x.kind IN ('host_job','tool_run')
  AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
  AND (sqlc.narg(hosts)::text[] IS NULL OR c.host_id=ANY(sqlc.narg(hosts)::text[]))
  AND (sqlc.narg(since)::timestamptz IS NOT NULL OR
@@ -40,6 +40,66 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
 -- name: AccountTakesWork :one
 -- A subscription, by id or name, that takes new work (intake all).
 SELECT EXISTS (SELECT 1 FROM managed_account WHERE intake='all' AND (id= @account::text OR name= @account::text));
+
+-- name: AccountQuotaAliases :many
+SELECT a.id, p.id AS quota_account_id, a.quota_identity_fingerprint
+ FROM managed_account a JOIN managed_account p ON p.id=a.quota_account_id
+ WHERE a.tombstoned_at IS NULL AND p.tombstoned_at IS NULL AND p.quota_account_id IS NULL
+ AND a.harness='codex' AND p.harness='codex' AND a.holder = p.holder;
+
+-- name: AccountQuotaLinkSet :execrows
+UPDATE managed_account SET quota_account_id=sqlc.narg(quota_account_id)::text,
+ quota_identity_fingerprint=sqlc.narg(quota_identity_fingerprint)::text, updated_at=now()
+ WHERE id = @account_id::text AND tombstoned_at IS NULL;
+
+-- name: AccountQuotaHasAliases :one
+SELECT EXISTS(SELECT 1 FROM managed_account
+ WHERE quota_account_id = @account_id::text AND tombstoned_at IS NULL);
+
+-- name: AccountBindingQuotaIdentity :one
+-- Use only a native limits response for this exact account, host and binding.
+SELECT coalesce(CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,quotaIdentityFingerprint}'
+  WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+  THEN encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
+  END, '')::text AS fingerprint,
+  (CASE WHEN x.kind='agent_run' AND x.started_at IS NOT NULL
+    THEN (extract(epoch FROM x.started_at)*1000)::bigint
+    WHEN jsonb_typeof(x.data->'createdAt') = 'number'
+    THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
+ FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits'
+       AND e.payload #>> '{data,source}'='probe')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
+      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'))
+ ORDER BY c.seq DESC, e.seq DESC LIMIT 1;
+
+-- name: AccountQuotaReadings :many
+-- Share only events with native proof for these verified group members. Keep caller visibility.
+WITH readings AS (
+ SELECT x.account_id::text AS account_id, x.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
+  row_number() OVER (PARTITION BY x.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
+ FROM execution x
+ JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+ WHERE x.account_id=ANY(@member_ids::text[]) AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,mode}'='limits' AND e.payload #>> '{data,source}'='probe'
+       AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=(@members::jsonb->>x.account_id))
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}'=(@members::jsonb->>x.account_id)))
+ AND (sqlc.narg(since)::timestamptz IS NULL OR e.updated_at >= sqlc.narg(since)::timestamptz)
+)
+SELECT account_id, host_id, reading, updated_at, event_seq FROM readings
+ WHERE sqlc.narg(since)::timestamptz IS NOT NULL OR recency=1
+ ORDER BY updated_at,event_seq;
 
 -- name: AccountRows :many
 -- Every subscription, in insertion order.

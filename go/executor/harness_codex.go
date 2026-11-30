@@ -238,6 +238,8 @@ type codexSession struct {
 	nextID                           float64
 	version                          any
 	turnStartedAtMs                  int64
+	quotaReadPending                 bool
+	quotaReadAgain                   bool
 }
 
 // instructionsSum: the mark of one developer instructions text.
@@ -317,6 +319,30 @@ type codexResumeRejected string
 
 func (e codexResumeRejected) Error() string { return string(e) }
 
+const codexQuotaReadID = 5
+
+// A notification's windows may lack identity. Ask the running native session
+// for its current windows and identity without changing the turn's lifecycle.
+func (s *codexSession) quotaRead() []M {
+	if !jIsTrue(s.profile, "verifyQuotaIdentity") {
+		return nil
+	}
+	if s.quotaReadPending {
+		s.quotaReadAgain = true
+		return nil
+	}
+	s.quotaReadPending = true
+	return []M{{"id": codexQuotaReadID, "method": "account/rateLimits/read"}}
+}
+
+func codexLimitResult(v M) M {
+	limits := jAt(v, "result", "rateLimits")
+	if limits == nil {
+		limits = jAt(v, "result")
+	}
+	return codexLimitReading(limits, v)
+}
+
 func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]any, bool, error) {
 	f := typed[rpcFrame](v)
 	if f.request() {
@@ -327,6 +353,26 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 			delete(s.steers, id)
 			return nil, M{"type": "steer.result", "commandId": cmd, "ok": !f.Error.Set, "native": v}, false, nil
 		}
+	}
+	if f.isID(codexQuotaReadID) && s.quotaReadPending {
+		s.quotaReadPending = false
+		if s.quotaReadAgain {
+			s.quotaReadAgain = false
+			return s.quotaRead(), nil, false, nil
+		}
+		if f.Error.Set {
+			return nil, nil, false, nil
+		}
+		id, ok := str(jAt(v, "result", "accountId"))
+		if !ok || id == "" {
+			return nil, nil, false, nil
+		}
+		reading := codexLimitResult(v)
+		delete(reading, "native")
+		fingerprint := sha256.Sum256([]byte(id))
+		reading["quotaIdentityFingerprint"] = hex.EncodeToString(fingerprint[:])
+		reading["source"] = string(contract.LimitSourceExecution)
+		return nil, reading, false, nil
 	}
 	if f.Error.Set {
 		if f.isID(2) && s.stage == 1 && s.resume != "" {
@@ -358,7 +404,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		} else if s.fork != "" {
 			method, params["threadId"] = "thread/fork", s.fork
 		}
-		return []M{{"method": "initialized"}, {"id": 2, "method": method, "params": params}}, nil, false, nil
+		next := []M{{"method": "initialized"}, {"id": 2, "method": method, "params": params}}
+		return append(next, s.quotaRead()...), nil, false, nil
 	case f.isID(2) && s.stage == 1:
 		if r.Thread.ID == nil {
 			return nil, nil, false, errors.New("missing native thread")
@@ -402,7 +449,7 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 	method := f.method()
 	// Limit readings (people-access §8): the account-wide notification carries no thread.
 	if method == "account/rateLimits/updated" {
-		return nil, codexLimitReading(p.RateLimits, v), false, nil
+		return s.quotaRead(), codexLimitReading(p.RateLimits, v), false, nil
 	}
 	if p.ThreadID == nil || s.thread == "" || *p.ThreadID != s.thread {
 		return nil, nil, false, nil
@@ -453,7 +500,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v}, false, nil
 	case method == "thread/tokenUsage/updated":
 		return nil, M{"type": "usage.observation", "usage": p.TokenUsage, "native": v}, false, nil
-	case method == "turn/completed" && s.turn != "" && p.Turn.ID == s.turn:
+	case method == "turn/completed" && s.stage != 5 && s.turn != "" && p.Turn.ID == s.turn:
+		s.stage = 5
 		t := "turn.failed"
 		if p.Turn.Status == "completed" {
 			t = "turn.completed"

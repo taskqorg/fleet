@@ -27,6 +27,14 @@ type wire struct {
 	log     *os.File
 }
 
+// closeInput is called with the wire mutex held.
+func (w *wire) closeInput() {
+	if w.stdin != nil {
+		w.stdin.Close()
+		w.stdin = nil
+	}
+}
+
 // writeFrame persists intent bytes before sending; a successful pipe write is not native acceptance.
 func writeFrame(w io.Writer, log *os.File, v M) (M, error) {
 	b := []byte(enc(v) + "\n")
@@ -74,6 +82,15 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 	defer r.Close()
 	defer rawLog.Close()
 	acpComplete := false
+	var quotaDrain *time.Timer
+	defer func() {
+		if quotaDrain != nil {
+			quotaDrain.Stop()
+			w.mu.Lock()
+			w.closeInput()
+			w.mu.Unlock()
+		}
+	}()
 	sc := bufio.NewReader(r)
 	for {
 		line, err := sc.ReadString('\n')
@@ -107,13 +124,16 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 			derr = errors.New("frame is not an object")
 		}
 		if derr != nil {
+			if quotaDrain != nil {
+				w.mu.Unlock()
+				return
+			}
 			var rejected codexResumeRejected
 			resumeRejected := errors.As(derr, &rejected)
 			msg := "native protocol outcome unconfirmed; no replay"
 			if resumeRejected {
 				msg = "native resume failed before the turn started"
-				w.stdin.Close()
-				w.stdin = nil
+				w.closeInput()
 			}
 			w.mu.Unlock()
 			out <- protocolFailed(msg, derr.Error(), resumeRejected)
@@ -123,6 +143,9 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 			meta, err := writeFrame(w.stdin, w.log, req)
 			if err != nil {
 				w.mu.Unlock()
+				if quotaDrain != nil {
+					return
+				}
 				out <- protocolFailed("outbound delivery unknown; no replay", "", false)
 				return
 			}
@@ -131,10 +154,23 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 		if event != nil {
 			out <- enc(event)
 		}
-		if done {
+		codex, _ := w.session.(*codexSession)
+		if done && !acpComplete {
 			acpComplete = true
-			w.stdin.Close()
-			w.stdin = nil
+			if codex != nil && codex.quotaReadPending {
+				// Keep this below the worker's protocol shutdown grace. The
+				// turn outcome is already retained, even if quota is unavailable.
+				quotaDrain = time.AfterFunc(2*time.Second, func() {
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					w.closeInput()
+				})
+			} else {
+				w.closeInput()
+			}
+		} else if quotaDrain != nil && codex != nil && !codex.quotaReadPending {
+			quotaDrain.Stop()
+			w.closeInput()
 		}
 		w.mu.Unlock()
 		if err != nil {

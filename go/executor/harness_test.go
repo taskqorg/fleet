@@ -143,6 +143,73 @@ func TestCodexSession(t *testing.T) {
 		`[{"period":"weekly","pct":29,"resetsAt":1794330000000,"status":"allowed"}]`)
 }
 
+// A quota notification is retained immediately. An enabled session coalesces
+// native reads and retains a fingerprint without the provider's raw identity.
+func TestCodexSessionVerifiesQuotaIdentity(t *testing.T) {
+	s := &codexSession{profile: M{"verifyQuotaIdentity": true}}
+	next, _, _, err := s.Receive(M{"id": 1, "result": M{}})
+	if err != nil || len(next) != 3 || next[2]["method"] != "account/rateLimits/read" {
+		t.Fatalf("linked session did not request identity: %v, %v", next, err)
+	}
+	frame := j(`{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080}}}}`)
+	next, raw, _, err := s.Receive(frame)
+	if err != nil || len(next) != 0 || jAt(raw, "quotaIdentityFingerprint") != nil {
+		t.Fatalf("notification should be retained once and remain unverified: %v, %v, %v", next, raw, err)
+	}
+	earlier := j(`{"id":5,"result":{"accountId":"invented-provider-account","rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":10080}}}}`)
+	if next, stale, _, err := s.Receive(earlier); err != nil || len(next) != 1 || stale != nil {
+		t.Fatalf("the superseded native reply must not overwrite the newer notification: %v, %v, %v", next, stale, err)
+	}
+	reply := j(`{"id":5,"result":{"accountId":"invented-provider-account","rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080}}}}`)
+	_, proven, _, err := s.Receive(reply)
+	hash, _ := str(proven["quotaIdentityFingerprint"])
+	if err != nil || proven["source"] != "execution" || proven["native"] != nil || len(hash) != 64 {
+		t.Fatalf("run quota proof must retain only a fingerprint: %v, %v", proven, err)
+	}
+	eq(t, proven["readings"], `[{"period":"weekly","pct":100}]`)
+	if next, _, _, err := s.Receive(frame); err != nil || len(next) != 1 {
+		t.Fatalf("next change should re-read the native quota: %v, %v", next, err)
+	}
+	if _, event, done, err := s.Receive(j(`{"id":5,"error":{"code":-32601}}`)); err != nil || done || event != nil {
+		t.Fatalf("an unsupported quota read must not interrupt the turn: %v, %v, %v", event, done, err)
+	}
+}
+
+// Native stdout may deliver the quota response after its terminal turn frame.
+func TestCodexProtocolDrainsQuotaAfterTurn(t *testing.T) {
+	open := func(name string) *os.File {
+		t.Helper()
+		f, err := os.Create(filepath.Join(t.TempDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	stdout := open("stdout")
+	frames := `{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}
+{"id":5,"result":{"accountId":"invented-provider-account","rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080}}}}
+`
+	if _, err := stdout.WriteString(frames); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdout.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	w := &wire{session: &codexSession{profile: M{"verifyQuotaIdentity": true}, stage: 3, thread: "thread", turn: "turn", quotaReadPending: true},
+		stdin: open("stdin"), log: open("outbound")}
+	out := make(chan string, 4)
+	readStdout(stdout, open("raw"), w, false, out)
+	var events []M
+	for line := range out {
+		events = append(events, j(line))
+	}
+	if len(events) != 2 || events[0]["type"] != "turn.completed" ||
+		events[1]["type"] != "limit_reading" || events[1]["quotaIdentityFingerprint"] == nil || w.stdin != nil {
+		t.Fatalf("terminal outcome, late proof and EOF must all be retained: %v", events)
+	}
+}
+
 // Risk: ACP prompts without the qualified protocol version (any runtime release of protocol 1 runs), the requested model or mode, or answers client permission requests.
 func TestACPSession(t *testing.T) {
 	profile := j(`{"model":"g","text":"task","agentConfig":{"instructions":"explicit user","settings":{"mode":"accept-edits"}}}`)
