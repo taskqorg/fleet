@@ -139,15 +139,15 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				var sentences []string
 				if s.Repeated > 0 {
 					sentences = append(sentences,
-						fmt.Sprintf("Host %s reported cleanup candidates in two consecutive recorded inventories, with %d recurring.", h, s.Repeated),
-						"Each recurring candidate received a teardown or unknown response in both inventories. Cleanup outcomes are recorded separately.",
+						fmt.Sprintf("Recurring worktree cleanup candidates on %s (%d).", h, s.Repeated),
+						"The coordinator classified each candidate as teardown or unknown in both of the host's last two recorded inventories. Host receipt and removal require separate evidence.",
 					)
 					if s.LeftoverBytes != nil {
 						sentences = append(sentences, fmt.Sprintf("The latest inventory recorded %s GB across all cleanup candidates.", gb(*s.LeftoverBytes)))
 					}
 				}
 				if s.Kept > 0 {
-					sentences = append(sentences, fmt.Sprintf("On %s, cleanup.keepWhen retained worktrees for %d of the settled sessions.", h, s.Kept))
+					sentences = append(sentences, fmt.Sprintf("On %s, cleanup.keepWhen retained worktrees from settled sessions (%d).", h, s.Kept))
 				}
 				sentences = append(sentences, "The default cleanup.keepWhen can retain worktrees for uncommitted changes, unpushed commits, or a failed teardown script.")
 				text(&f, strings.Join(sentences, " "))
