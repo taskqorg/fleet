@@ -579,7 +579,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		// to the queue (agentCommandReceipt): it ends the scan like a queued one, at its place by creation time.
 		turn := []int{i}
 		if foldable(m) {
-			barrier, sought := int64(0), false // the creation time of the session's oldest unsettled steer after m
+			barrier, sought := int64(0), false // the creation time of the session's oldest unsettled steer
 			for j := i + 1; j < len(queued); j++ {
 				x := queued[j]
 				if x.SessionID != sid || x.State != "queued" || x.Source == "trigger" {
@@ -596,7 +596,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 							return err
 						}
 						for _, h := range held {
-							if h.CreatedAt >= m.CreatedAt && (barrier == 0 || h.CreatedAt < barrier) {
+							if barrier == 0 || h.CreatedAt < barrier { // one older than m ends the scan at once
 								barrier = h.CreatedAt
 							}
 						}
