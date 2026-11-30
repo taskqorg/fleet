@@ -475,7 +475,7 @@ function QuestionImageAttachment(p: { data: EntityLive; src: (id: string) => str
       </Show>
       <span class="qiv-file"><strong>{p.data.title}</strong></span>
       <Button label="Open image" name={`Open image: ${p.data.title}`} icon="maximize-2" onClick={open} />
-      <OriginalImageLink href={original()} questionId={p.questionId} label={p.data.mediaType === 'image/png' ? 'Open original PNG' : 'Open original'} />
+      <OriginalImageLink href={original()} questionId={p.questionId} label={p.data.mediaType?.split(';', 1)[0].trimEnd() === 'image/png' ? 'Open original PNG' : 'Open original'} />
       <Show when={blocked()}><span class="qiv-blocked" role="status">Fullscreen is unavailable here. Use the original file link.</span></Show>
     </div>
   );
