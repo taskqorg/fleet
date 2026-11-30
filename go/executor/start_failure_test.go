@@ -28,8 +28,9 @@ func TestNativeSpawnE2BIGReceipt(t *testing.T) {
 	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the Linux per-argument and macOS aggregate limits with the same fixture.
 	account := M{"harness": "codex", "home": home, "nativeHome": nativeHome, "executable": harness,
-		"mcpServers": M{"fixture": M{"transport": "stdio", "command": exe(), "args": []string{strings.Repeat("x", 512<<10)}}}}
+		"mcpServers": M{"fixture": M{"transport": "stdio", "command": exe(), "args": []string{strings.Repeat("x", 2<<20)}}}}
 	if err := os.WriteFile(registry, []byte(enc(M{"fixture": account})), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +126,45 @@ func TestNativeSpawnGenerationUsesSizeAndBuild(t *testing.T) {
 	executorVersion = "1.261130.1"
 	if generation(path, "turn-a", "NAME=first") == first {
 		t.Fatal("executor generation change was ignored")
+	}
+}
+
+func TestClaudeSpawnGenerationWithStagedPrompt(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("comparable direct ELF launch is measured on Linux")
+	}
+	root := t.TempDir()
+	asset := harnessrelease.Asset{SHA256: strings.Repeat("a", 64)}
+	path := filepath.Join(root, asset.Executable("claude"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe(), path); err != nil {
+		t.Fatal(err)
+	}
+	release := harnessRelease{root: root, assets: map[string]harnessrelease.Asset{"claude": asset}}
+	prompt := func() string {
+		t.Helper()
+		p, err := stageClaudeSystemPrompt(root, M{"agentConfig": M{"instructions": "fixture"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(filepath.Base(p)) != len("claude-system-prompt-")+10 {
+			t.Fatalf("expected a fixed-width prompt path, got %q", filepath.Base(p))
+		}
+		return p
+	}
+	first, second := prompt(), prompt()
+	if first == second {
+		t.Fatal("prompt paths must remain independently owned")
+	}
+	generation := func(prompt string) string {
+		cmd := exec.Command(path, "--system-prompt-file", prompt)
+		cmd.Env = []string{"NAME=first"}
+		return str0(nativeLaunchGeneration(cmd, "claude", release, "1.261130.0"))
+	}
+	if want, got := generation(first), generation(second); want == "" || want != got {
+		t.Fatalf("otherwise identical Claude launches must compare: %q, %q", want, got)
 	}
 }
 

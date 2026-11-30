@@ -4,7 +4,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -134,9 +133,7 @@ func openMCPOwner(db *sql.DB, local *workerMCPStore, execution string) (*mcpOwne
 // MCP socket paths enter native argv. Keep their random portion a fixed width within the old maximum.
 func mcpOwnerDir() (string, error) {
 	for {
-		var random [5]byte
-		rand.Read(random[:])
-		dir := filepath.Join(os.TempDir(), fmt.Sprintf("fleet-mcp-%x", random))
+		dir := nativeTempPath(os.TempDir(), "fleet-mcp-")
 		err := os.Mkdir(dir, 0700)
 		if !os.IsExist(err) {
 			return dir, err
