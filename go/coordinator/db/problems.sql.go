@@ -609,6 +609,29 @@ func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClos
 	return id, err
 }
 
+const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
+UPDATE problem SET text = $1,data = $2::jsonb,owner_bot_id = $3::text,seen_at=now(),
+ wake_reason=CASE WHEN question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes=0 WHERE id = $4 AND state='open'
+`
+
+type ProblemRefreshRecoveryParams struct {
+	Text       string
+	Data       []byte
+	OwnerBotID *string
+	ID         string
+}
+
+func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefreshRecoveryParams) error {
+	_, err := q.db.Exec(ctx, problemRefreshRecovery,
+		arg.Text,
+		arg.Data,
+		arg.OwnerBotID,
+		arg.ID,
+	)
+	return err
+}
+
 const problemReopen = `-- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1, data = $2::jsonb,
@@ -1050,4 +1073,41 @@ UPDATE problem SET woken_at = now() WHERE id = ANY($1::text[])
 func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	_, err := q.db.Exec(ctx, problemsWoken, ids)
 	return err
+}
+
+const taskRecoveryProblems = `-- name: TaskRecoveryProblems :many
+SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id
+FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=$1::text
+`
+
+type TaskRecoveryProblemsRow struct {
+	ID          string
+	ExecutionID string
+	Cause       string
+	QuestionID  *string
+}
+
+func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]TaskRecoveryProblemsRow, error) {
+	rows, err := q.db.Query(ctx, taskRecoveryProblems, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskRecoveryProblemsRow
+	for rows.Next() {
+		var i TaskRecoveryProblemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExecutionID,
+			&i.Cause,
+			&i.QuestionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -1289,30 +1289,6 @@ func (q *Queries) TaskOpenAcceptances(ctx context.Context, taskID *string) ([]Ta
 	return items, nil
 }
 
-const taskOpenIDs = `-- name: TaskOpenIDs :many
-SELECT id FROM task WHERE state IN ('in_progress','waiting') ORDER BY created_at
-`
-
-func (q *Queries) TaskOpenIDs(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskOpenIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
 SELECT id FROM question WHERE task_id= $1 AND execution_id= $2 AND state='open'
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery')
@@ -1511,7 +1487,10 @@ WHERE ($1::text IS NULL OR id = $1)
  AND ($5::text IS NULL OR kind::text = $5)
  AND ($6::text[] IS NULL OR project_id = ANY($6::text[]) OR ($7::boolean AND project_id IS NULL))
  AND NOT coalesce(project_id = ANY($8::text[]), false) AND (NOT $9::boolean OR project_id IS NOT NULL)
- AND (NOT $10::boolean OR coalesce(addressed_to, '') NOT LIKE 'bot:%')
+ AND (NOT $10::boolean OR (
+  coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
+ ))
 ORDER BY seq
 LIMIT $11::bigint
 `
@@ -1657,6 +1636,34 @@ func (q *Queries) TaskSetState(ctx context.Context, arg TaskSetStateParams) erro
 		arg.ID,
 	)
 	return err
+}
+
+const taskStartupSettlementIDs = `-- name: TaskStartupSettlementIDs :many
+SELECT t.id FROM task t WHERE t.state IN ('in_progress','waiting') OR EXISTS (
+ SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open'
+  AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL
+)
+ORDER BY t.created_at,t.id
+`
+
+func (q *Queries) TaskStartupSettlementIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskStartupSettlementIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskStateForShare = `-- name: TaskStateForShare :one

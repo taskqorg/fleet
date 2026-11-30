@@ -537,6 +537,18 @@ func (q *Queries) TaskRecoveryStart(ctx context.Context, arg TaskRecoveryStartPa
 	return err
 }
 
+const taskRecoveryTaskLock = `-- name: TaskRecoveryTaskLock :one
+SELECT id FROM task WHERE id=$1 FOR UPDATE
+`
+
+// Serialize recovery controls with the task share lock acquired by new messages.
+func (q *Queries) TaskRecoveryTaskLock(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryTaskLock, id)
+	var id_2 string
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const taskReplyRecoveryBlocked = `-- name: TaskReplyRecoveryBlocked :one
 SELECT EXISTS (
  SELECT 1 FROM task_wake w JOIN question qq ON qq.id=w.source_id
@@ -563,14 +575,10 @@ func (q *Queries) TaskReplyRecoveryBlocked(ctx context.Context, arg TaskReplyRec
 }
 
 const taskTechnicalRecoveryQuestions = `-- name: TaskTechnicalRecoveryQuestions :many
-SELECT q.id,q.text,q.execution_id,q.session_id,coalesce(q.data->>'taskRecovery','abandoned')::text AS cause
-FROM question q
-WHERE q.task_id=$1 AND q.state='open' AND q.kind='operator_decision' AND q.asked_by='fleet'
- AND q.data->>'idle'='true' AND q.options='["fail task"]'::jsonb
- AND (q.data->>'taskRecovery' IN ('continuation_blocked','delivery','reply','result','wake_failed')
-  OR (NOT (q.data ? 'taskRecovery') AND EXISTS (
-   SELECT 1 FROM execution e WHERE e.id=q.execution_id AND e.task_id=q.task_id AND e.problem='unknown:abandoned'
-  )))
+SELECT q.id,q.text,q.execution_id,q.session_id,
+ task_recovery_question_cause(q.kind::text,q.asked_by,q.data,e.problem,e.data->'report'->>'outcome',e.data->>'automaticStop')::text AS cause
+FROM question q LEFT JOIN execution e ON e.id=q.execution_id AND e.task_id=q.task_id
+WHERE q.task_id=$1 AND q.state='open' AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL
 ORDER BY q.seq
 `
 
@@ -582,7 +590,7 @@ type TaskTechnicalRecoveryQuestionsRow struct {
 	Cause       string
 }
 
-// Only Fleet's generated fail-only technical cards are eligible for rerouting.
+// Fleet's structured recovery markers identify the cards independently of their prose or options.
 func (q *Queries) TaskTechnicalRecoveryQuestions(ctx context.Context, taskID *string) ([]TaskTechnicalRecoveryQuestionsRow, error) {
 	rows, err := q.db.Query(ctx, taskTechnicalRecoveryQuestions, taskID)
 	if err != nil {

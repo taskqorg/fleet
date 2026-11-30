@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,6 +101,58 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		return id, err
 	}
 	return id, problemTally(q, id, p, nil, nil)
+}
+
+// refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.
+func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
+	owner, err := problemOwner(q, p.ProjectID)
+	if err != nil {
+		return err
+	}
+	data, err := problemData("task-recovery", p)
+	if err != nil {
+		return err
+	}
+	var previous map[string]string
+	var current map[string]string
+	if open.Text == p.Text && deref(open.OwnerBotID) == deref(owner) &&
+		json.Unmarshal(open.Data, &previous) == nil && json.Unmarshal(data, &current) == nil && maps.Equal(previous, current) {
+		return nil
+	}
+	if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
+		ID: open.ID, Text: p.Text, Data: data, OwnerBotID: owner,
+	}); err != nil {
+		return err
+	}
+	if q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
+	return nil
+}
+
+func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
+	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, row := range rows {
+		if row.QuestionID == nil {
+			ids = append(ids, row.ID)
+		}
+	}
+	return problemsCloseIDs(q, ids, "cleared")
+}
+
+func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, kind))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || p.QuestionID != nil {
+		return err
+	}
+	return problemsCloseIDs(q, []string{p.ID}, "cleared")
 }
 
 // problemTally: the source's own count and last occurrence on the problem.
@@ -625,7 +678,7 @@ func problemWakeBatch(q *Request, bot string) ([]string, []string, error) {
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
 		ids = append(ids, p.ID)
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For task recovery, use problem_recover to apply the evidence-based decision. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
 	return lines, ids, nil
 }
 

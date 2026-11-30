@@ -49,7 +49,7 @@ type taskRule struct {
 // taskTransitions: the states (schema.sql, task_state) a task may move each state to.
 // A paused task resumes or releases to its state before pause (queued, in_progress or waiting).
 var taskTransitions = map[string][]string{
-	"queued":      {"in_progress", "waiting", "paused", "completed", "cancelled"},
+	"queued":      {"in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"in_progress": {"in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"paused":      {"queued", "in_progress", "waiting", "cancelled"},
@@ -64,6 +64,7 @@ var taskRules = map[string]taskRule{
 	"unblocked":           {[]string{"waiting"}, "in_progress"},
 	"dependency_released": {[]string{"waiting"}, "queued"},
 	"accepted":            {[]string{"queued", "in_progress", "waiting"}, "completed"},
+	"recovery_fail":       {[]string{"queued", "in_progress", "waiting"}, "failed"},
 	"operator_fail":       {[]string{"in_progress", "waiting"}, "failed"},
 	"pause":               {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"hold":                {[]string{"queued"}, "paused"},
@@ -336,9 +337,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		return "", err
 	}
 	switch trigger {
-	case "accepted", "operator_fail", "cancel":
+	case "accepted", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
-		if err := problemClose(q, taskRecoveryCause(id, recoveryContinuationBlocked)); err != nil {
+		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
 			return "", err
 		}
 		_, err = unscoped(q, func() (struct{}, error) {
@@ -698,9 +699,6 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
-		return false, err
-	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, id); err != nil {
 		return false, err
 	}
@@ -723,6 +721,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+	}
+	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
+		return false, err
 	}
 	open, err := q.db().TaskOpenAcceptances(q.ctx(), &id)
 	if err != nil {
@@ -785,7 +786,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		return true, problemsClose(q, []string{taskRecoveryCause(id, "result"), taskRecoveryCause(id, recoveryContinuationBlocked)})
+		return true, errors.Join(closeTaskRecoveryKind(q, id, "result"), closeTaskRecoveryKind(q, id, recoveryContinuationBlocked), closeTaskRecoveryKind(q, id, "missing_result"))
 	}
 	if latest.AutomaticStop == "deadline" {
 		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)
@@ -797,38 +798,16 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			return false, wakeTask(q, id)
 		}
 	}
-	options := []string{idleFail}
-	if _, err := eligibleTaskResult(q, id, true, false, true, nil); err == nil {
-		options = append(options, idleAccept)
-	} else {
-		var conflict *HTTPError
-		if !errors.As(err, &conflict) || conflict.Code != 409 {
-			return false, err
-		}
-	}
-	what := "The last run of " + t.Title + " " + t.Latest
+	reason, cause := "The last run of "+t.Title+" "+t.Latest, "run_failed"
 	switch {
 	case deref(latest.Problem) == "unknown:abandoned":
-		what = "The last run was abandoned. Its outcome is unknown"
+		reason, cause = "The last run was abandoned. Its outcome is unknown", "abandoned"
 	case latest.AutomaticStop == "deadline":
-		what = "Fleet stopped the automatic turn after its recovery deadline"
+		reason, cause = "Fleet stopped the automatic turn after its recovery deadline", "missing_result"
 	case latest.Outcome == "failed":
-		what = "The worker reported that the task is incomplete"
+		reason, cause = "The worker reported that the task is incomplete", "worker_incomplete"
 	}
-	if deref(latest.Problem) == "unknown:abandoned" && len(options) == 1 {
-		return false, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), what, "abandoned")
-	}
-	next := ". Choose “fail task” to close the task without a result"
-	if t.LatestSession != nil {
-		next += ", or retry with a new message in its conversation"
-	}
-	if slices.Contains(options, idleAccept) {
-		next += ". Choose “accept earlier result” to review the earlier result"
-	}
-	_, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: id, ProjectID: deref(t.ProjectID), ExecutionID: strPtr(t.LatestID), SessionID: t.LatestSession,
-		AskedBy: strPtr("fleet"), Options: jsonBytes(options), Data: []byte(`{"idle":true}`),
-		Text: what + next + "."})
-	return err == nil, err
+	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
 }
 
 func init() {
@@ -839,8 +818,8 @@ func init() {
 func settleStartupTasks(ctx context.Context, a *App) {
 	var ids []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		ids, err = q.db().TaskOpenIDs(q.ctx())
-		return
+		ids, err = q.db().TaskStartupSettlementIDs(q.ctx())
+		return err
 	}); err != nil {
 		log.Printf("settle idle tasks: %v", err)
 		return
@@ -1004,6 +983,7 @@ type acceptTask struct {
 	ID, Title     string
 	ProjectID     *string
 	EarlierResult bool
+	HumanOnly     bool
 }
 
 // requestAcceptance asks the task's acceptance question with the given artifacts (default: its stored originals). An open
@@ -1045,7 +1025,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		if len(question.Data) > 0 {
 			decodeErr = json.Unmarshal(question.Data, &data)
 		}
-		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult {
+		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult && (!t.HumanOnly || data.HumanOnly) {
 			if delivery != nil && selected.matches(data.ArtifactIds) {
 				if data.Delivery == nil {
 					return question.ID, q.db().TaskAcceptanceRecordDelivery(q.ctx(), db.TaskAcceptanceRecordDeliveryParams{
@@ -1057,7 +1037,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 				}
 			}
 			if delivery == nil && slices.Equal(data.ArtifactIds, ids) {
-				if data.Delivery != nil {
+				if data.Delivery != nil || data.HumanOnly {
 					return question.ID, nil
 				}
 				return question.ID, q.db().TaskAcceptanceAskAgain(q.ctx(), db.TaskAcceptanceAskAgainParams{ID: question.ID, Text: body, ArtifactIds: jsonBytes(ids), AskedBy: &askedBy})
@@ -1070,8 +1050,9 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	data := struct {
 		ArtifactIds   []string          `json:"artifactIds"`
 		EarlierResult *bool             `json:"earlierResult"`
+		HumanOnly     bool              `json:"humanOnly,omitempty"`
 		Delivery      *deliveryMergedPR `json:"delivery,omitempty"`
-	}{ArtifactIds: ids, Delivery: delivery}
+	}{ArtifactIds: ids, Delivery: delivery, HumanOnly: t.HumanOnly}
 	if t.EarlierResult {
 		data.EarlierResult = &t.EarlierResult
 	}
@@ -1084,12 +1065,13 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		return "", err
 	}
 	return askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
-		DirectToOwner: human, AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)})
+		DirectToOwner: human || t.HumanOnly, AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)})
 }
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
 	EarlierResult bool              `json:"earlierResult"`
+	HumanOnly     bool              `json:"humanOnly"`
 	Idle          bool              `json:"idle"`
 	TaskRecovery  string            `json:"taskRecovery,omitempty"`
 	ArtifactIds   []string          `json:"artifactIds"`
@@ -1165,6 +1147,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if cur.Kind == db.QuestionKindAcceptance && answer != "accepted" && answer != "rejected" {
 		return nil, fail(400, "Acceptance answer is accepted or rejected")
+	}
+	if cur.Kind == db.QuestionKindAcceptance && data.HumanOnly && (q.agent != "" || q.person == nil || by == deliveryActor) {
+		return nil, fail(403, "This result requires a human decision")
 	}
 	if cur.Kind == db.QuestionKindAcceptance && answer == "accepted" {
 		if decodeErr != nil {

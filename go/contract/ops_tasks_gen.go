@@ -609,6 +609,34 @@ func (v ProblemPhase) Valid() bool {
 	return false
 }
 
+type ProblemRecoverReply struct {
+	ExecutionId *string    `json:"executionId,omitempty"`
+	Problem     ProblemRow `json:"problem"`
+	QuestionId  *string    `json:"questionId,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemRecoverReply) Validate() error {
+	if err := Check(&v.Problem, "problem"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ProblemRecoverRequest struct {
+	Action string `json:"action"`
+	Id     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemRecoverRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ProblemRecoverRequest) Closed() bool { return true }
+
 // ProblemRow: One problem (problems.go); docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner.
 type ProblemRow struct {
 	Cause          string          `json:"cause"`
@@ -3402,6 +3430,7 @@ func init() {
 		"entity_resolve_many":     {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Resolve every entity code in a text to its kind and id", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"],\"type\":\"object\"}")},
 		"problem_escalate":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "For a CI or delivery problem, supply deliveryAuthority and a genuine owner-only choice. The owner bot asks the owner one question about a problem: kind only-you (a key, account, money, vendor act), product (no requirement picks between outcomes) or authority (irreversible, deletes data, overrides the owner's setting). Never to ask whether to look.", InputSchema: json.RawMessage("{\"properties\":{\"deliveryAuthority\":{\"additionalProperties\":false,\"properties\":{\"attempts\":{\"type\":\"string\"},\"authority\":{\"enum\":[\"project_grant\",\"project_policy\",\"external_authority\",\"product_decision\"],\"type\":\"string\"},\"check\":{\"$comment\":\"The affected check or delivery operation, in plain words.\",\"type\":\"string\"},\"choices\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"consequence\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"label\",\"consequence\"],\"type\":\"object\"},\"type\":\"array\"},\"diagnosis\":{\"type\":\"string\"},\"recommendation\":{\"$comment\":\"The recommended choice's label.\",\"type\":\"string\"},\"uncertainty\":{\"type\":\"string\"},\"waiting\":{\"type\":\"string\"}},\"required\":[\"authority\",\"check\",\"diagnosis\",\"attempts\",\"uncertainty\",\"waiting\",\"choices\",\"recommendation\"],\"type\":\"object\"},\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"kind\":{\"enum\":[\"only-you\",\"product\",\"authority\"],\"type\":\"string\"},\"options\":{\"$comment\":\"at most 4; omit when deliveryAuthority is set\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"text\":{\"$comment\":\"the precise choice when deliveryAuthority is set; otherwise diagnosis, attempts and recommendation\",\"type\":\"string\"}},\"required\":[\"id\",\"kind\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problem_get":             {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Get one problem. When given a P-code (such as P-12) or problem UUID, pass it as id and omit cause. A cause lookup requires the exact stored cause key of a currently open problem visible to you. Raw execution errors are diagnostic text only. A cause lookup returns HTTP 404 when there is no visible open match. Use problems_list or agent_gaps to discover existing problem records.", Changes: []string{"problem"}, InputSchema: json.RawMessage("{\"properties\":{\"cause\":{\"$comment\":\"Exact stored cause key of a currently open problem visible to you. Raw execution errors are diagnostic text only. HTTP 404 means no visible open match. Discover existing records with problems_list or agent_gaps.\",\"type\":\"string\"},\"id\":{\"$comment\":\"Preferred for a known problem. Pass its supplied P-code (such as P-12) or UUID and omit cause.\",\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"problem_recover":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Apply bounded task recovery as the current duty bot for an open task recovery Problem. Retry the existing session within its recovery budget, offer an eligible retained result for human acceptance, or fail idle work with a reason. Preserves the director, grants, Holds, dependencies, pending work and unknown external effects.", InputSchema: json.RawMessage("{\"properties\":{\"action\":{\"enum\":[\"retry\",\"offer\",\"fail\"],\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"id\",\"action\",\"reason\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problem_talk":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "no", Description: "A person writes to the bot that owns a problem, in that problem's conversation (created on the first message). This is how a person reacts to an anomaly; there is no Investigate button.", InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"id\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problem_update":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "The owner bot (or the owner) sets a problem's phase, note or linked work, or closes it as fixed or as a duplicate of another problem.", InputSchema: json.RawMessage("{\"properties\":{\"close\":{\"enum\":[\"fixed\",\"duplicate\"],\"type\":\"string\"},\"duplicateOf\":{\"$comment\":\"with close duplicate: the other problem's id or code\",\"type\":\"string\"},\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"phase\":{\"enum\":[\"working\",\"review\",\"watching\",\"stuck\"],\"type\":\"string\"},\"work\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problems_list":           {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Problems (anomalies with a bot owner), newest first; open by default.", Changes: []string{"problem"}, InputSchema: json.RawMessage("{\"properties\":{\"before\":{\"$comment\":\"the code of the last row of the previous page\",\"type\":\"string\"},\"limit\":{\"$comment\":\"1 to 200, default 50\",\"type\":\"integer\"},\"ownerBotId\":{\"type\":\"string\"},\"phase\":{\"enum\":[\"new\",\"working\",\"review\",\"watching\",\"stuck\",\"escalated\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"state\":{\"enum\":[\"open\",\"closed\",\"all\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
