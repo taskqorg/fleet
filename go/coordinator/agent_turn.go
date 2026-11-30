@@ -450,7 +450,8 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	return agentSubmitted{queued: &m, view: v}, err
 }
 
-// agentPromote starts the oldest queued message of every idle session (call after an execution ends).
+// agentPromote starts the oldest queued message of every idle session (call after an execution ends). When that
+// message is a notice (foldable), the session's other waiting notices join its turn (foldedText).
 // It acquires canonical session:<id> locks in order to serialize with concurrent message_send calls.
 func agentPromote(q *Request) error { return agentPromoteOnly(q) }
 
@@ -512,10 +513,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 	// every queued message on every pass under DISPATCH (2026-11-26: promote.terminal-check p95 22 s). Its messages are
 	// checked when the session is idle.
 	active := map[string]bool{}
+	folded := map[string]bool{} // notices that joined an earlier notice's turn in this pass
 	for i := range queued {
 		m := queued[i]
 		sid := m.SessionID
-		if !txHasLock(q.tx, "session:"+sid) {
+		if !txHasLock(q.tx, "session:"+sid) || folded[m.ID] {
 			continue
 		}
 		busy, seen := active[sid]
@@ -559,6 +561,46 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		} else if a != nil {
 			continue
 		}
+		// The session's other waiting notices join this notice's turn: a parent that was busy or stalled otherwise
+		// answers each of them in a turn of its own, re-reading its whole thread every time (2026-11-30: 131 child
+		// wakes of 12 children drained as 131 turns). A person's message stays its own turn.
+		turn := []int{i}
+		text, requestID, triggerID := m.Text, m.RequestID, m.TriggerID
+		if foldable(m) {
+			for j := i + 1; j < len(queued); j++ {
+				x := queued[j]
+				if x.SessionID != sid || x.State != "queued" || !foldable(x) {
+					continue
+				}
+				if skip, err := boardWakeTerminal(q, x); err != nil {
+					return err
+				} else if skip {
+					x.State, queued[j].State = "cancelled", "cancelled"
+					if err := queuedMessagePut(q, &x); err != nil {
+						return err
+					}
+					folded[x.ID] = true
+					continue
+				}
+				turn = append(turn, j)
+				folded[x.ID] = true
+				if x.TriggerID != triggerID {
+					triggerID = ""
+				}
+			}
+		}
+		if len(turn) > 1 {
+			notices := make([]agentQueued, len(turn))
+			for k, j := range turn {
+				notices[k] = queued[j]
+			}
+			// A request id of its own: each notice keeps its text under its own request id in queued_message, where a
+			// repeated send finds it, so the sent message with the combined text never answers one as a conflict.
+			if text, err = foldedText(q, notices); err != nil {
+				return err
+			}
+			requestID = "fold:" + m.ID
+		}
 		var promotedBot *botFull
 		var isBotHome bool
 		_, es := obs.Start(q.ctx(), "promote.enqueue", obs.KindInternal)
@@ -586,25 +628,83 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 					BotContext *botExecutionContext `json:"botContext,omitempty"`
 				}{botContextOf(promotedBot, "")}
 			}
-			return agentEnqueue(q, &s, m.Text, m.RequestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID})
+			return agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: triggerID})
 		}()
 		es.End(err)
-		if err != nil {
-			if pgCode(err) != "" {
+		if err != nil && pgCode(err) != "" {
+			return err
+		}
+		for _, j := range turn { // the notices of one turn share its outcome
+			x := queued[j]
+			if err != nil {
+				x.Error = err.Error()
+				if isBotHome {
+					x.State = "failed"
+				}
+			} else {
+				x.State, x.ExecutionID, x.Error = "started", e.ID, ""
+			}
+			if err := queuedMessagePut(q, &x); err != nil {
 				return err
 			}
-			m.Error = err.Error()
-			if isBotHome {
-				m.State = "failed"
-			}
-		} else {
-			m.State, m.ExecutionID, m.Error = "started", e.ID, ""
-		}
-		if err := queuedMessagePut(q, &m); err != nil {
-			return err
 		}
 	}
 	return nil
+}
+
+// foldable: a notice Fleet wrote (a wake or a trigger message) without files. Several waiting notices of a session go
+// to its agent as one turn; a person's message never joins them.
+func foldable(m agentQueued) bool {
+	return (m.Source == "wake" || m.Source == "trigger") && len(m.AttachmentRequest) == 0
+}
+
+// foldedText: the text of one turn for several waiting notices, oldest first. The finished turns of one child session
+// are one entry: the latest notice in full and the earlier executions by id. Notices with the same text are one entry
+// with their count. Nothing is cut: the text grows with the children and the distinct notices, not with their repeats.
+func foldedText(q *Request, notices []agentQueued) (string, error) {
+	type entry struct {
+		text    string
+		count   int
+		last    string   // a child's latest finished execution
+		earlier []string // and its earlier ones, oldest first
+	}
+	var entries []*entry
+	byKey := map[string]*entry{}
+	for _, m := range notices {
+		key, eid := "text:"+m.Text, ""
+		if id, ok := strings.CutPrefix(m.RequestID, "wake:"); ok { // wake: one notice per finished child execution
+			x, err := executionMaybe(q, id)
+			if err != nil {
+				return "", err
+			}
+			if x != nil {
+				key, eid = "child:"+x.SessionID, id
+			}
+		}
+		n := byKey[key]
+		if n == nil {
+			n = &entry{}
+			byKey[key] = n
+			entries = append(entries, n)
+		}
+		if n.last != "" {
+			n.earlier = append(n.earlier, n.last)
+		}
+		n.text, n.last = m.Text, eid
+		n.count++
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Fleet: %d notices waited while this session was busy. They are below, oldest first, as one message.", len(notices))
+	for i, n := range entries {
+		fmt.Fprintf(&b, "\n\n%d. %s", i+1, n.text)
+		switch {
+		case len(n.earlier) > 0:
+			fmt.Fprintf(&b, " Earlier executions of that session finished too (this is its latest): %s.", strings.Join(n.earlier, ", "))
+		case n.count > 1:
+			fmt.Fprintf(&b, " (sent %d times)", n.count)
+		}
+	}
+	return b.String(), nil
 }
 
 // agentCommandReceipt: steer queue state, the completion wake and handoff delivery state for a receipt (status legacy).
