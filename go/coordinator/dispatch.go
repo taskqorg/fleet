@@ -1870,7 +1870,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
 	if e.BotContext != nil {
-		p.Instructions = ptr(formatBotInstructions(deref(p.Instructions), e.BotContext))
+		applyBotContext(p, e.BotContext)
 	}
 	// agentDecorateStart completes the payload for the session's dispatch project/checkout and clears any pending handoff.
 	sess := agentSession{ID: liveSession.ID, AgentConfig: liveSession.AgentConfig, Account: deref(liveSession.Account),
