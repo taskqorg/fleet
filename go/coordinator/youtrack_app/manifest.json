@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json.schemastore.org/youtrack-app.json",
+  "name": "fleet-handoff",
+  "title": "Fleet handoff",
+  "description": "Tells Fleet that an issue was assigned or commented. Sends the issue ID, the signal and a timestamp; no issue text and no user details.",
+  "version": "1.0.0",
+  "minYouTrackVersion": "2026.2.0",
+  "vendor": {"name": "Fleet"}
+}

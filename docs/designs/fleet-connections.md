@@ -116,6 +116,37 @@ Grant `project_create` explicitly with `connections_set_tools`, keeping the exis
 
 Use [`command`](https://www.jetbrains.com/help/youtrack/server/command-reference.html#projects) with `query: "move to project DAM"` and `issues: [{idReadable: "LBG2-124"}]` to move an issue in place. YouTrack assigns a new readable ID. Check the destination's fields before moving and read the issue and comments back afterwards.
 
+#### Handoff hooks
+
+Agents configure the webhook half of the [YouTrack project handoff](../../go/coordinator/README.md#youtrack-project-handoff) through this connection (owner decision, 2026-11-30): no personal token and no step for the owner in YouTrack.
+
+**YouTrack calls.** The REST reference has no page for apps. These are the calls of JetBrains' own command-line client `@jetbrains/youtrack-apps-tools` ([commands](https://github.com/JetBrains/youtrack-apps/blob/main/packages/apps-tools/README.md), [client source](https://github.com/JetBrains/youtrack-apps/blob/main/packages/apps-tools/src/cli/youtrack/youtrack-apps-client.ts), [upload source](https://github.com/JetBrains/youtrack-apps/blob/main/packages/apps-tools/src/cli/upload.ts)), which [Upload the App to YouTrack](https://www.jetbrains.com/help/youtrack/devportal/apps-quick-start-guide.html#add-app-to-youtrack) tells developers to use. None was run against a YouTrack server before this text was written.
+
+| Need | Call | Client command |
+|---|---|---|
+| Apps attached to a project | `GET /api/admin/projects/{project}/appConfigurations` | `project apps` |
+| One app, its usages and rule problems | `GET /api/admin/apps/{app}` | `app info`, `app usages`, `app requirement-errors` |
+| Install or update | `POST /api/admin/apps/import`, multipart part `file` with the ZIP | `app upload` |
+| Attach | `POST /api/admin/projects/{project}/appConfigurations` with `{app: {id}}` | `app attach` |
+| Detach | `DELETE /api/admin/projects/{project}/appConfigurations/{id}` | `app detach` |
+| Settings, secrets included | `POST /api/admin/projects/{project}/appConfigurations/{id}` with `{enabled, projectSettings}`; `projectSettings` is a JSON object as a string | `app settings-set --project` |
+| Recent errors | `GET /api/admin/apps/{app}/logs?$top=N` | `app logs` |
+
+**Limits of the API, and the design around them.**
+
+*   An app arrives only as a ZIP. The gateway's upload tool already sends one multipart part named `file` ([§9](#9-files)), so the coordinator builds the ZIP from `go/coordinator/youtrack_app/` and sends it itself; no agent uploads app code.
+*   A stored secret setting is not readable ([App Settings](https://www.jetbrains.com/help/youtrack/devportal/app-settings.html)). Fleet never merges with a read: it writes the whole project settings object each time, with a new bearer.
+*   A workflow rule reads neither the immutable issue ID nor an activity's ID or timestamp ([Issue](https://www.jetbrains.com/help/youtrack/devportal/v1-Issue.html)). The rule sends the readable ID and the time it ran. The webhook resolves the readable ID through the connection, and a hint without `eventRef` matches a verified activity of its kind within 10 seconds of that time.
+*   The rule sends after the transaction with `postAsync` ([Asynchronous Functions](https://www.jetbrains.com/help/youtrack/devportal/async-functions.html), [Connection](https://www.jetbrains.com/help/youtrack/devportal/v1-Connection.html#postAsync)), available since YouTrack 2026.2; the manifest names that as the minimum version.
+
+**Permission.** `fleet-agents` needs a role with **Update Project** and **Update App Content** in each bound YouTrack project (FLT, DAM) and nowhere else ([Authentication for Apps](https://www.jetbrains.com/help/youtrack/devportal/apps-authentication.html)): Update App Content in one project uploads a new app and in every attached project updates it; Update Project attaches it and writes its project settings. The app has only project-scoped rules, so Low-level Admin Write is not needed. Which permission reads the app log is not documented; a 403 there reaches the caller.
+
+**The app** (`fleet-handoff`, [`handoff.js`](../../go/coordinator/youtrack_app/handoff.js)): one on-change rule. On an assignee change or an added comment it posts `{issueId, signal, revision}` to `webhookUrl` with the bearer in `X-Fleet-Webhook-Token` and the edge access pair in `CF-Access-Client-Id` and `CF-Access-Client-Secret`. The body has no issue text and no user details. A reply other than 202 is one warning in the app log. The site's Caddy removes `Authorization` and the access guard sets its own ([people access](fleet-people-access.md)), so the webhook takes the bearer from `X-Fleet-Webhook-Token` first. The edge access pair is the `fleet-apps` service token of [project apps](fleet-project-apps.md), the site's existing machine access.
+
+**Catalogue tools**, each granted explicitly with `connections_set_tools` and each call in the spool: `project_apps {project}`, `app_status {app}`, `app_logs {app}`, `project_app_attach {project, app: {id}}`, `project_app_detach {project, configuration}`. Their paths fix the `fields`, so no reply carries setting values. A 403 passes to the caller and is not recorded on the shared key. No agent tool writes settings: an agent that sent a secret would have read it.
+
+**Cutover.** `youtrack_hooks_connect {bindingId, baseRevision}` (owner authority, agent tool) runs for one binding: read the app, upload it when missing or at another version, attach it to the bound project when not attached, generate a bearer, write the settings, then rotate the binding verifier at `baseRevision`. The coordinator's steps use internal `handoff_app*` tools under the project-scoped handoff identity; they need the connection's `project_apps` and `project_app_attach` grants. The bearer and the edge secret exist only in the coordinator's memory and in the gateway request to YouTrack: the spool records no request body, and the operation's replies and errors carry no provider text. Each step reads before it writes, so a second run with the returned revision repeats safely and rotates the bearer. YouTrack holds the new bearer before the binding does; if the last step fails, signals answer 401, the one-minute reconciliation keeps working and the next run converges. The reply lists what to verify.
+
 ### 8a. Telegram
 
 The `telegram` catalogue entry is the Bot API of Fleet's Telegram channel; its key rides in the URL path (`keyPath: /bot`). The coordinator's channel is its only caller; see [Telegram channel](fleet-telegram.md).

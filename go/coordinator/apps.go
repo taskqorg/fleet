@@ -466,14 +466,17 @@ func projectAppKeyTake(q *Request, r *contract.ProjectAppKeyTakeRequest) (contra
 	return out, nil
 }
 
-// appsBaseURL: the app route's base on the deployed site.
-func appsBaseURL() string {
+// siteOrigin: the deployed site as machine senders reach it.
+func siteOrigin() string {
 	o := browserOrigin
 	if o == "" {
 		o = "https://fleet.ufobe.com"
 	}
-	return strings.TrimRight(o, "/") + "/api/apps"
+	return strings.TrimRight(o, "/")
 }
+
+// appsBaseURL: the app route's base on the deployed site.
+func appsBaseURL() string { return siteOrigin() + "/api/apps" }
 
 func projectAppRotate(q *Request, r *contract.ProjectAppRotateRequest) (contract.ProjectAppRotateReply, error) {
 	app, err := q.db().ProjectAppLock(q.ctx(), r.AppId)
