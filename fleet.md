@@ -198,26 +198,19 @@ Neither pause nor cancellation rolls back completed external effects. Rollback r
 
 #### Project publishing
 
-Fleet models repository change publication through one shared **Publishing** contract (`project-publishing` / `publishing_*`) across GitHub pull requests and GitLab merge requests, including self-hosted GitLab.
+GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing contract (`project-publishing` / `publishing_*`).
 
-- **Distinct lifecycle stages:** separate `publish draft` (push branch and open or reuse draft PR/MR), `code review` (verify exact-SHA review evidence), `ready`, `merge` (request or cancel provider merge), `release` and `host landing`.
-- **Distinct boundaries:** keep ordinary Git access (deploy keys), read-only provider facts (PR/MR, checks, releases) and publication support (`project-publishing` authority) separate.
-- **Branch status:** `project-publishing/status` and `project-forge delivery/status` return `state: "UNPUBLISHED"`, `published: false`, and the provider, host, repository, request kind and branch when a provider confirms absence.
-  GitHub keeps its branch PR view, including closed and merged PRs, and confirms absence with an empty all-state list scoped to the repository owner and head branch.
-  GitLab looks up open MRs by source branch first, then uses the all-state list for the same branch when there are no open MRs.
-  Existing requests retain their status facts and exact-head comparison. An unpublished reply echoes an optional `expectedHeadSha` with `headMatchesExpected: false`. Provider, authorization and malformed-response failures return errors.
-- **Authority and secret isolation:** publication authority is the intersection of host capability, project repo/profile grant and active execution branch; credentials stay inside host mediators and never reach harnesses or tool results.
-- **Fleet publishing identity:** `github.com/taskqorg/fleet` requires the repository-only `taskqorg-fleet-publisher` App on PDS18.
-  The coordinator authorizes scoped operations. The dedicated publisher service verifies the installation and renews its token.
-  The host systemd socket unit owns the Unix listener. The publisher requires that listener at startup and checks the accepted connection's Linux peer UID for every request.
-  Readiness and status identify the App and repository. Missing App readiness blocks publication.
-  Fleet coding hosts can use the coordinator route to that publisher. A remote draft supplies a verified Git object pack from its source execution through Fleet artifact transport.
-  Placement requires a host with the repository grant and pack transport, and a ready PDS18 publisher.
-  See [remote Fleet publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing).
-  The design approval issuer and CI recovery grants remain separate. See the [operator procedure](deploy/infrastructure/README.md#fleet-publishing-identity).
-- **Failed-job logs:** Both publishing MCP servers expose the read-only `ci_logs` tool. It takes a provider job ID and the exact SHA of the granted execution branch's live head. The failed provider job must match the bound repository, branch and SHA. The job ID identifies the specific job attempt. Report the workflow attempt number where the provider supplies it.
-  Return failed step or stage metadata, selected error windows and the job tail in a structured reply of at most 16 KiB after JSON encoding. Flag omitted content, unavailable sources and incomplete scans. Label the end of an incomplete scan explicitly.
-  Apply credential redaction before selecting windows, including matches spanning reads and partial matches at a scan cut. Provider errors expose only classified reasons.
+- **Lifecycle:** publish draft (push branch and open or reuse draft PR/MR), record review (verify exact-SHA evidence), mark ready, request or cancel merge, release, host landing.
+- **Access:** keep ordinary Git deploy keys, read-only provider facts (PR/MR, checks, releases), and publishing authority separate. Publication requires host capability, a project repo/profile grant and the active execution branch. Credentials stay in host mediators, outside harnesses and tool results.
+- **Branch status:** `project-publishing/status` and `project-forge delivery/status` return the provider, host, repository, request kind and branch with `state: "UNPUBLISHED"` and `published: false` on confirmed absence.
+  Existing requests retain status facts and exact-head comparison. An unpublished reply echoes optional `expectedHeadSha` with `headMatchesExpected: false`. Provider, authorization and malformed-response failures return errors.
+  GitHub keeps its branch PR view, including closed and merged PRs. An empty all-state list scoped to repository owner and head branch confirms absence. GitLab checks open MRs by source branch, then all states for that branch if empty.
+- **Fleet identity:** the repository-only `taskqorg-fleet-publisher` App on PDS18 publishes `github.com/taskqorg/fleet`. Readiness and status identify the App and repository. Publication requires readiness.
+  The coordinator authorizes scoped operations. The publisher verifies the installation, renews its token, requires the systemd-owned Unix listener at startup and checks Linux peer UID on each request. The design approval issuer and CI recovery grants are separate.
+  Remote Fleet drafts supply a verified source-execution Git pack through artifact transport. Placement needs the source repo grant and pack capability plus the ready PDS18 publisher. See [remote publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing) and the [operator procedure](deploy/infrastructure/README.md#fleet-publishing-identity).
+- **Failed-job logs:** both MCP servers offer read-only `ci_logs` by provider job ID and exact live branch SHA. The failed job must match repository, branch and SHA. The job ID pins the attempt. Include the workflow attempt number when supplied.
+  Return failed step or stage metadata, error windows and job tail within 16 KiB of JSON. Flag omissions, unavailable sources and incomplete scans. Label an incomplete scan's end.
+  Redact credentials before selecting windows, including matches spanning reads or cut by the scan. Expose only classified provider errors.
 - **PR-head CI recovery.** Projects opt in through the owner-granted `integration.ciRerun` policy. It names one repository, the exact blob of a non-deployment workflow, its required jobs and eligible worker profiles. The pilot covers Fleet’s GitHub `ci.yml` and jobs `go` and `app`.
   A worker with evidence of a transient failure requests `project-publishing rerun_failed` with the PR, exact head, run, observed attempt and reason.
   The coordinator journals the request and gives an eligible host a single dispatch claim per repository, PR and exact head. The source execution stays active through that claim. It rechecks active task, execution, actor and policy before granting the claim. An ambiguous POST permits readback only. A definite rate-limit rejection permits a fresh check when due.
