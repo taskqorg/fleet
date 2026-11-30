@@ -163,7 +163,8 @@ WHERE tombstoned_at IS NULL
  AND (sqlc.narg(execution_id)::text IS NULL OR execution_id=sqlc.narg(execution_id)::text)
  AND (sqlc.narg(task_id)::text IS NULL OR task_id=sqlc.narg(task_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id=sqlc.narg(project_id)::text)
- AND (sqlc.narg(media_type)::text IS NULL OR media_type=sqlc.narg(media_type)::text)
+ AND (sqlc.narg(media_type)::text IS NULL OR media_type=sqlc.narg(media_type)::text
+      OR strpos(sqlc.narg(media_type)::text, ';')=0 AND rtrim(split_part(media_type,';',1))=sqlc.narg(media_type)::text)
  AND (sqlc.narg(media_like)::text IS NULL OR media_type LIKE sqlc.narg(media_like)::text)
  AND (sqlc.narg(project_ids)::text[] IS NULL OR project_id=ANY(sqlc.narg(project_ids)::text[]) OR sqlc.arg(project_ids_null)::boolean AND project_id IS NULL)
  AND (sqlc.narg(exclude_ids)::text[] IS NULL OR NOT coalesce(project_id=ANY(sqlc.narg(exclude_ids)::text[]),false))
@@ -187,7 +188,8 @@ WHERE tombstoned_at IS NULL
  AND (sqlc.narg(execution_id)::text IS NULL OR execution_id=sqlc.narg(execution_id)::text)
  AND (sqlc.narg(task_id)::text IS NULL OR task_id=sqlc.narg(task_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id=sqlc.narg(project_id)::text)
- AND (sqlc.narg(media_type)::text IS NULL OR media_type=sqlc.narg(media_type)::text)
+ AND (sqlc.narg(media_type)::text IS NULL OR media_type=sqlc.narg(media_type)::text
+      OR strpos(sqlc.narg(media_type)::text, ';')=0 AND rtrim(split_part(media_type,';',1))=sqlc.narg(media_type)::text)
  AND (sqlc.narg(media_like)::text IS NULL OR media_type LIKE sqlc.narg(media_like)::text)
  AND (sqlc.narg(project_ids)::text[] IS NULL OR project_id=ANY(sqlc.narg(project_ids)::text[]) OR sqlc.arg(project_ids_null)::boolean AND project_id IS NULL)
  AND (sqlc.narg(exclude_ids)::text[] IS NULL OR NOT coalesce(project_id=ANY(sqlc.narg(exclude_ids)::text[]),false))

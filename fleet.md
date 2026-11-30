@@ -80,6 +80,12 @@ Own work from task creation to an accepted result:
 - Execution: agent and environment assignment, state and execution history.
 - Questions: retain context with the related work, route to an authorized person or agent and deliver the answer to the relevant execution. Show the addressee and waiting reason; follow [communication rules](docs/system-operations.md#agent-communication).
 - Results: retain accessible materials and checks linked to their task and execution. Projects choose repositories, file or object storage, or external systems as destinations; Fleet need not store every artifact itself.
+- Raw result responses use the artifact's stored media type, including declared charset and other MIME parameters.
+  The same media type applies to full and partial content without changing the bytes or access rules.
+  Bare media type filters and preview classification use the base type.
+- A producer that establishes a text encoding records it with the media type. Fleet records UTF-8 for Markdown review
+  reports decoded from structured JSON. File names, text media types and byte ranges alone provide no encoding evidence.
+  File references whose type comes from an extension retain the base type.
 - Remote artifact verification preserves the upload owner’s spool until a copy is verified. With no open verifier, check for existing promotion before allowing the owner to retry from the spool when staging and the destination are missing.
 - Legacy digest callbacks acknowledge durable verification work before the coordinator rereads the reserved bytes. See the [write protocol](docs/designs/fleet-data-foundation.md#3-artifact-store).
 - Completion: distinguish creation, verification and publication; enforce the task's requirements under project rules.

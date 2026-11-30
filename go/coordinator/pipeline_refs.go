@@ -316,7 +316,9 @@ func pipelineRefStore(q *Request, projectID, file string, meta refFile) (string,
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		u, err = uploadInsert(q, p.Email, meta.Name, meta.MimeType, size, nil, &projectID)
+		// files_get infers the type from the file name. Older gateways include Go's default charset.
+		mediaType, _, _ := strings.Cut(meta.MimeType, ";")
+		u, err = uploadInsert(q, p.Email, meta.Name, mediaType, size, nil, &projectID)
 		return err
 	}); err != nil || found != "" {
 		return found, size, err

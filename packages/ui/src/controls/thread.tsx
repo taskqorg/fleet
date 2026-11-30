@@ -175,11 +175,13 @@ export function ResultViewer(p: ResultProps) {
 export type ArtifactMeta = { id: string; name: string; mediaType: string; size: number };
 const TEXTUAL = /^(text\/|application\/(json|xml|x-ndjson|javascript|x-yaml|yaml|toml|sql|x-sh))/;
 /** Which view a stored media type gets: image, video, text, or download only. HTML and SVG are text with a rendered preview. */
-export const viewOf = (mediaType: string): 'image' | 'video' | 'text' | 'download' =>
-  /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(mediaType) ? 'image' : /^video\//.test(mediaType) ? 'video' : TEXTUAL.test(mediaType) || mediaType === 'image/svg+xml' ? 'text' : 'download';
+export const viewOf = (mediaType: string): 'image' | 'video' | 'text' | 'download' => {
+  const base = mediaType.split(';', 1)[0].trimEnd();
+  return /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(base) ? 'image' : /^video\//.test(base) ? 'video' : TEXTUAL.test(base) || base === 'image/svg+xml' ? 'text' : 'download';
+};
 /** The rendered view a text format has, if any. YAML has none: its source is already its readable form. */
 export const renderOf = (mediaType: string, name: string): 'html' | 'svg' | 'markdown' | 'json' | 'jsonl' | 'csv' | 'diff' | null =>
-  /^text\/html/.test(mediaType) ? 'html' : mediaType === 'image/svg+xml' ? 'svg' : /^text\/markdown/.test(mediaType) || /\.md$/i.test(name) ? 'markdown'
+  /^text\/html/.test(mediaType) ? 'html' : mediaType.split(';', 1)[0].trimEnd() === 'image/svg+xml' ? 'svg' : /^text\/markdown/.test(mediaType) || /\.md$/i.test(name) ? 'markdown'
     : /^application\/(x-)?ndjson/.test(mediaType) || /\.(jsonl|ndjson)$/i.test(name) ? 'jsonl'
       : /^application\/json/.test(mediaType) || /\.json$/i.test(name) ? 'json' : /^text\/csv/.test(mediaType) ? 'csv'
         : /^text\/x-(diff|patch)/.test(mediaType) || /\.(diff|patch)$/i.test(name) ? 'diff' : null;

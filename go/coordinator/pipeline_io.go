@@ -528,7 +528,8 @@ func pipelineAgentOutput(ctx context.Context, a *App, run *runRecord, i int, art
 	}
 	var output json.RawMessage
 	if review != nil {
-		if _, _, err := saveObject(ctx, a, run.ProjectID, run.scope(), run.row(i), "review.md", []byte(review.Report), "text/markdown"); err != nil {
+		// The structured review reply is decoded from JSON before its report is written.
+		if _, _, err := saveObject(ctx, a, run.ProjectID, run.scope(), run.row(i), "review.md", []byte(review.Report), "text/markdown; charset=utf-8"); err != nil {
 			return nil, "", err
 		}
 		output = jsonBytes(review.pipelineReviewSummary)

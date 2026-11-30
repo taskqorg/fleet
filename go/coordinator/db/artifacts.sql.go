@@ -555,7 +555,8 @@ WHERE tombstoned_at IS NULL
  AND ($1::text IS NULL OR execution_id=$1::text)
  AND ($2::text IS NULL OR task_id=$2::text)
  AND ($3::text IS NULL OR project_id=$3::text)
- AND ($4::text IS NULL OR media_type=$4::text)
+ AND ($4::text IS NULL OR media_type=$4::text
+      OR strpos($4::text, ';')=0 AND rtrim(split_part(media_type,';',1))=$4::text)
  AND ($5::text IS NULL OR media_type LIKE $5::text)
  AND ($6::text[] IS NULL OR project_id=ANY($6::text[]) OR $7::boolean AND project_id IS NULL)
  AND ($8::text[] IS NULL OR NOT coalesce(project_id=ANY($8::text[]),false))
@@ -939,7 +940,8 @@ WHERE tombstoned_at IS NULL
  AND ($1::text IS NULL OR execution_id=$1::text)
  AND ($2::text IS NULL OR task_id=$2::text)
  AND ($3::text IS NULL OR project_id=$3::text)
- AND ($4::text IS NULL OR media_type=$4::text)
+ AND ($4::text IS NULL OR media_type=$4::text
+      OR strpos($4::text, ';')=0 AND rtrim(split_part(media_type,';',1))=$4::text)
  AND ($5::text IS NULL OR media_type LIKE $5::text)
  AND ($6::text[] IS NULL OR project_id=ANY($6::text[]) OR $7::boolean AND project_id IS NULL)
  AND ($8::text[] IS NULL OR NOT coalesce(project_id=ANY($8::text[]),false))
