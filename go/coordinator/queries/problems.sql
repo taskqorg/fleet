@@ -32,9 +32,9 @@ UPDATE problem SET misses = 0, seen_at = now(), text = coalesce(sqlc.narg(text),
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses WHERE id = @id;
 
--- name: ProblemsClose :exec
+-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text
-WHERE id = ANY(@ids::text[]) AND state = 'open';
+WHERE id = ANY(@ids::text[]) AND state = 'open' RETURNING id;
 
 -- name: ProblemsOpenOf :many
 -- Open problems holding one of causes, a cause starting with prefix, or a cause matching pattern.

@@ -216,7 +216,11 @@ func problemsCloseIDs(q *Request, ids []string, reason string) error {
 	if err != nil {
 		return err
 	}
-	if err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason}); err != nil {
+	closed, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason})
+	if err != nil {
+		return err
+	}
+	if err := wakeFixedProblems(q, closed); err != nil {
 		return err
 	}
 	return questionsWithdraw(q, asked)

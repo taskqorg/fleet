@@ -140,6 +140,12 @@ A coordinator reducer uses existing dispatch, acceptance and session queues and 
 
 An independent auditor restores missing wakes from current facts. An idle task waiting on a result has a reconciliation item, a delivery watch, a result offer, a genuine owner decision or a Problem.
 
+A Problem closure or a confirmed landing of its linked fix records one durable wake per affected task whose latest primary work report names the Problem code. Landing, closure and retries share the same receipt. The wake says which Problem changed and uses the existing task session and authority. A hold or legitimate wait defers delivery. An unsafe continuation goes to task recovery.
+
+The lifecycle auditor routes tasks idle for `FLEET_TASK_LIVENESS_IDLE_MS` (default two hours) to one duty-owned recovery Problem when no execution, queued message, lifecycle wake, delivery watch or human question is carrying the work. Holds, dependencies and genuine permission waits retain their authority. This audit does not gate admission or change the recovery budget.
+
+A managing bot must answer an acceptance offer it receives during its pass or the coordinator returns the same open offer to people when the pass ends. A bot-addressed offer that never reaches a pass follows the idle-task recovery path. A duty bot can hand the retained offer to people without changing the selected result. Human-required acceptance stays with people.
+
 Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 
 #### YouTrack project handoff

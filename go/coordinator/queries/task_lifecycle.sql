@@ -94,6 +94,7 @@ WHERE t.state IN ('waiting','in_progress')
    AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
     ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
     WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)
+   AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
    ) OR (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
@@ -280,3 +281,82 @@ SELECT e.id FROM (
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
 ORDER BY automatic.deadline,e.id LIMIT $1;
+
+-- name: TaskProblemWake :many
+INSERT INTO task_wake(id,kind,source_id,project_id)
+SELECT 'problem:'||p.id,'problem',p.id,p.project_id
+FROM problem p WHERE p.id=ANY(sqlc.arg(problem_ids)::text[])
+ON CONFLICT (id) DO NOTHING RETURNING id;
+
+-- name: TaskLandedProblems :many
+SELECT p.id FROM problem p
+WHERE (p.project_id IS NULL OR p.project_id=ANY(sqlc.arg(project_ids)::text[])) AND p.state='open'
+ AND p.work=ANY(sqlc.arg(fixes)::text[])
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='problem:'||p.id);
+
+-- name: TaskProblemDependents :many
+SELECT t.id FROM problem p JOIN task t ON p.project_id IS NULL OR t.project_id=p.project_id
+JOIN LATERAL (
+ SELECT x.data->'report'->>'summary' AS summary FROM execution x
+ WHERE x.task_id=t.id AND x.kind='agent_run' AND x.tombstoned_at IS NULL AND x.data ? 'report'
+  AND (x.parent_execution_id IS NULL OR (x.delegation IS NULL AND EXISTS (
+   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
+ ORDER BY x.seq DESC LIMIT 1
+) report ON report.summary ~ ('\mP-'||p.seq||'\M')
+WHERE p.id=sqlc.arg(problem_id)::text AND t.id>sqlc.arg(after_id)::text
+ AND t.state IN ('queued','waiting','in_progress','paused') AND t.tombstoned_at IS NULL
+ORDER BY t.id LIMIT sqlc.arg(batch_size)::int;
+
+-- name: TaskProblemDependentWake :exec
+INSERT INTO task_wake(id,kind,source_id,task_id,project_id,created_at)
+SELECT 'problem-task:'||w.source_id||':'||t.id,'problem-task',w.source_id,t.id,t.project_id,w.created_at
+FROM task_wake w CROSS JOIN task t
+WHERE w.id=sqlc.arg(wake_id)::text AND t.id=sqlc.arg(task_id)::text
+ON CONFLICT (id) DO NOTHING;
+
+-- name: TaskLivenessDue :many
+SELECT t.id FROM task t
+WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+ AND t.updated_at<=sqlc.arg(idle_before)::timestamptz
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
+   AND (e.state IN ('preparing','running','waiting') OR e.updated_at>sqlc.arg(idle_before)::timestamptz))
+ AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
+   WHERE s.task_id=t.id AND e.task_id IS NULL AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting'))
+ AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+   WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=t.id AND w.disposition IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
+   WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+ AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
+   AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
+    OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>sqlc.arg(idle_before)::timestamptz))
+ AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id)
+ AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
+   AND p.closed_at>sqlc.arg(idle_before)::timestamptz)
+ORDER BY t.updated_at,t.id;
+
+-- name: TaskBotAcceptancesInPass :many
+SELECT DISTINCT qq.id,qq.project_id,qq.task_id,qq.addressed_to
+FROM execution e JOIN message m ON m.execution_id=e.id JOIN session s ON s.id=e.session_id
+JOIN question qq ON qq.project_id IS NOT DISTINCT FROM e.project_id
+WHERE e.id=$1 AND e.bot_id IS NOT NULL AND m.source='trigger'
+ AND qq.kind='acceptance' AND qq.state='open' AND qq.tombstoned_at IS NULL
+ AND qq.addressed_to LIKE 'bot:%' AND qq.asked_at<=m.updated_at
+ AND (
+  (s.subject='task:'||qq.task_id AND qq.addressed_to='bot:'||e.bot_id
+   AND strpos(m.text,'question '||qq.id||' on task '||qq.task_id)>0)
+  OR (s.subject='problems' AND EXISTS (
+   SELECT 1 FROM problem p WHERE p.owner_bot_id=e.bot_id AND p.state='open'
+    AND p.cause='problem:task-recovery:'||qq.task_id||':stalled'
+    AND p.opened_at<=m.updated_at AND strpos(m.text,' P-'||p.seq||' ×')>0))
+ );
+
+-- name: TaskReturnBotAcceptance :execrows
+UPDATE question SET addressed_to=NULL,updated_at=now(),
+ data=data||'{"humanOnly":true}'::jsonb
+WHERE id=sqlc.arg(id) AND state='open' AND kind='acceptance' AND addressed_to=sqlc.narg(holder);
+
+-- name: TaskBotAcceptance :one
+SELECT id,project_id,execution_id,data,asked_by,addressed_to FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'
+ AND addressed_to LIKE 'bot:%' AND tombstoned_at IS NULL ORDER BY seq LIMIT 1;

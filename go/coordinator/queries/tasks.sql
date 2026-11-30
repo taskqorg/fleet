@@ -179,6 +179,10 @@ UPDATE question SET data=coalesce(data,'{}'::jsonb)||jsonb_build_object('deliver
 -- name: TaskQuestion :one
 SELECT * FROM question WHERE id=$1;
 
+-- name: TaskQuestionForAnswer :one
+-- Serialize acceptance authority checks with an in-place change of addressee.
+SELECT * FROM question WHERE id=$1 FOR UPDATE;
+
 -- name: TaskAccept :exec
 UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[] WHERE id= @id;
 

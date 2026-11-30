@@ -748,9 +748,9 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 	return err
 }
 
-const problemsClose = `-- name: ProblemsClose :exec
+const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text
-WHERE id = ANY($2::text[]) AND state = 'open'
+WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
 `
 
 type ProblemsCloseParams struct {
@@ -758,9 +758,24 @@ type ProblemsCloseParams struct {
 	Ids    []string
 }
 
-func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) error {
-	_, err := q.db.Exec(ctx, problemsClose, arg.Reason, arg.Ids)
-	return err
+func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const problemsList = `-- name: ProblemsList :many

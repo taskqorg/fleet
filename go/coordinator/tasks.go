@@ -1085,7 +1085,7 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
 // runAnswerChecks and runAnswerAfter apply the Lab and budget rules of the question. The reply is the question's record.
 func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.RawMessage, error) {
-	cur, err := q.db().TaskQuestion(q.ctx(), id)
+	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

@@ -36,7 +36,7 @@ func init() {
 	})
 	onStart(func(ctx context.Context, a *App) {
 		everyWake(ctx, "task-lifecycle-audit", time.Minute, nil, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLifecycle(ctx, a))
+			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
 		})
 	})
 }
@@ -158,6 +158,10 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	var disposition string
 	var due time.Time
 	switch w.Kind {
+	case "problem":
+		disposition, due, err = fanOutProblemWake(q, now, w)
+	case "problem-task":
+		disposition, due, err = deliverProblemWake(q, now, w)
 	case "blocker":
 		disposition, due, err = wakeDependents(q, now, w)
 	case "reply":
@@ -690,7 +694,7 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 			continue
 		}
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
-		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result":
+		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result", "stalled":
 			stale = append(stale, row.ID)
 		}
 	}
