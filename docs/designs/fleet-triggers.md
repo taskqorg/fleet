@@ -53,6 +53,8 @@ One single-flight pass runs every `FLEET_TRIGGER_TICK_MS` (default 15000; a sett
 
 A task change records its state at creation and when its state, pause reason or wait reason changes. Each recorded transition follows the target's cursor. Title, dependency and derived updates still refresh views. For older rows, only the first change for the task in its latest state transaction can carry that state. A retained trigger message reporting the state to the same target since that transition counts as delivery.
 
+A task change wakes on entry into `waiting`, `held`, `paused`, `completed`, `failed` or `cancelled`. Entry into `queued` or `in_progress` wakes nobody and is not listed: the scheduler makes these steps and they leave nothing to decide. The cursor still moves past them. The target reads the current state of its tasks with `task_page` at its next wake. Measured on prod over 48 hours to 2026-11-30: 99 of 154 `focus-changes` messages in one conversation reported only such steps, and 156 of 166 resulting runs wrote under 1k output tokens.
+
 An execution change wakes on entry into the current actionable state (`failed` or `unknown`). The change log records that transition when it happens. Execution details and totals updates still refresh views. Each target consumes the transition through its own cursor. For older rows without recorded transitions, a retained trigger message reporting the current signal to the same target counts as delivery.
 
 The source of a message is `source: trigger` plus `payload.triggerId`, not a request-id prefix. Queries that ask "is a trigger wake still queued" read `payload->>'triggerId'`.

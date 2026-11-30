@@ -90,6 +90,14 @@ func (s *watchSession) focus() []string {
 	return out
 }
 
+// taskStateWakes: whether a task's entry into state is a change to report (fleet-pm-agent.md §5 table). queued and
+// in_progress are the scheduler's own steps with nothing to decide: on prod (2026-11-28..30, C-DAM-570) 99 of 154
+// focus-changes wakes were such steps and 156 of 166 resulting runs answered nothing. The reader gets the current
+// state of every task from task_page at its next wake.
+func taskStateWakes(state string) bool {
+	return state != "queued" && state != "in_progress"
+}
+
 // classify: one scoped change; "" drops it (§5 table).
 func classify(q *Request, c change, target triggerTarget) (string, error) {
 	switch c.Kind {
@@ -98,7 +106,7 @@ func classify(q *Request, c change, target triggerTarget) (string, error) {
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !t.StateChanged {
 			return "", nil
 		}
-		if err != nil {
+		if err != nil || !taskStateWakes(t.State) {
 			return "", err
 		}
 		line := "task " + c.Id + " now " + t.State

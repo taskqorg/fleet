@@ -76,3 +76,15 @@ func TestTaskWatchStateOnlyStateChanges(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: a task entering queued or in_progress wakes nobody; every state a PM acts on (and any new one) does.
+func TestTaskStateWakes(t *testing.T) {
+	for state, want := range map[string]bool{
+		"queued": false, "in_progress": false,
+		"waiting": true, "held": true, "paused": true, "completed": true, "failed": true, "cancelled": true, "new_state": true,
+	} {
+		if got := taskStateWakes(state); got != want {
+			t.Errorf("taskStateWakes(%q) = %v, want %v", state, got, want)
+		}
+	}
+}
