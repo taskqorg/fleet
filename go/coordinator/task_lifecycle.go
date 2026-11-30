@@ -165,6 +165,9 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
 		disposition, due, err = decideTaskAction(q, now, w)
+		if err == nil && disposition != "" && disposition != "operator pause" {
+			err = clearSupersededContinuationProblem(q, w.SourceID)
+		}
 	}
 	if err != nil {
 		return err
@@ -431,6 +434,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if err != nil {
 			return blockedResultContinuation(q, t, e, err)
 		}
+		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+			return "", time.Time{}, err
+		}
 		return "recovery decision", time.Time{}, askTaskRecovery(q, t, e.ID, s.ID,
 			"Fleet stopped the automatic recovery at its deadline.", "missing_result")
 	}
@@ -484,6 +490,10 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 		return "", time.Time{}, err
 	}
 	if reason := recoveryStopReason(now, r, progress); reason != "" {
+		// The session check passed: the owner's decision replaces the continuation Problem.
+		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+			return "", time.Time{}, err
+		}
 		return "recovery decision", time.Time{}, askTaskRecovery(q, t, e.ID, e.SessionID, reason, "missing_result")
 	}
 	input := fmt.Sprintf("Fleet recovery for task %s. Turn %s ended without a completion report. Resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Automatic recovery turn %d of %d.",
@@ -614,7 +624,7 @@ func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSe
 	if s == nil || s.ArchivedAt != nil {
 		return nil, fail(409, "The previous task session is missing or archived.")
 	}
-	if e.DirectedBy != s.DirectedBy {
+	if !continuationSameDirector(q, e, s) {
 		return nil, fail(409, "The previous run and session have different directing actors.")
 	}
 	if !taskSessionAuthorized(q, s) {
@@ -627,6 +637,17 @@ func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSe
 	return s, nil
 }
 
+// continuationSameDirector: the run and its session answer to one principal. A run that dispatch placed on the owner's
+// subscription is recorded under the owner with its real director in takenFrom (people-access §5, full access); it
+// still belongs to the session's director while that director holds full access. Every other mismatch is refused.
+func continuationSameDirector(q *Request, e *agentExecution, s *agentSession) bool {
+	if e.DirectedBy == s.DirectedBy {
+		return true
+	}
+	director := q.peopleSnapshot().person(s.DirectedBy)
+	return director != nil && fullAccess(director) && e.TakenFrom == s.DirectedBy && e.DirectedBy != "" && e.DirectedBy == ownerEmail(q)
+}
+
 func submitTaskContinuation(q *Request, s *agentSession, requestID, input string) (*agentExecution, error) {
 	if busy, err := taskSessionBusy(q, s.ID); err != nil || busy {
 		return nil, err
@@ -637,7 +658,7 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 
 func askTaskRecovery(q *Request, t db.Task, eid, sid, reason, kind string) error {
 	switch kind {
-	case "dependency", "missing_result", recoveryContinuationBlocked:
+	case "dependency", "missing_result":
 		if _, err := q.db().TaskRecoveryDecision(q.ctx(), db.TaskRecoveryDecisionParams{TaskID: &t.ID, Cause: kind}); !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -653,25 +674,38 @@ func askTaskRecovery(q *Request, t db.Task, eid, sid, reason, kind string) error
 		options = append(options, idleRetryResult)
 		text = reason + " Choose “retry result” to authorize a new bounded recovery, or “fail task” to close without a result."
 	}
-	if kind == recoveryContinuationBlocked {
-		text = reason + " Have an authorized task operator continue in a session linked to this task with the required project access, or choose “fail task”."
-		if _, err := retainedRecoveryResult(q, t.ID, eid); err == nil {
-			options = append(options, idleOfferRetainedResult)
-			text += " If the retained result satisfies all task checks, choose “offer retained result” to send it for acceptance."
-		} else {
-			var conflict *HTTPError
-			if !errors.As(err, &conflict) || conflict.Code != 409 {
-				return err
-			}
-			return taskRecoveryProblem(q, t, eid, sid, reason, kind)
-		}
-	}
 	_, err := askQuestionAs(q, questionAsk{
 		Kind: "operator_decision", TaskID: t.ID, ProjectID: deref(t.ProjectID), SessionID: strPtr(sid),
 		ExecutionID: strPtr(eid), AskedBy: ptr("fleet"), DirectToOwner: true, Text: text,
 		Options: jsonBytes(options), Data: jsonBytes(questionData{Idle: true, TaskRecovery: kind}),
 	})
 	return err
+}
+
+// clearSupersededContinuationProblem: the continuation Problem describes the task's latest run. A block of that run
+// has just rewritten it in place (taskRecoveryProblem); one that still names an earlier run is closed, because the
+// reducer settled the later run another way.
+func clearSupersededContinuationProblem(q *Request, taskID string) error {
+	cause := taskRecoveryCause(taskID, recoveryContinuationBlocked)
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	var data map[string]string
+	if json.Unmarshal(open.Data, &data) != nil || data["executionId"] == latest.ID {
+		return nil
+	}
+	return problemClose(q, cause)
 }
 
 func taskRecoveryCause(id, kind string) string {
@@ -696,6 +730,13 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
 	next := " Inspect the retained execution and delivery evidence. An authorized operator can open a task-linked conversation after resolving the blocker."
 	switch kind {
+	case recoveryContinuationBlocked:
+		// A question here would be withdrawn by the next run and asked again after it: one Problem per task instead.
+		if _, err := retainedRecoveryResult(q, t.ID, eid); err == nil {
+			next += " The retained result is eligible: an authorized operator can request its acceptance."
+		} else if conflict := (*HTTPError)(nil); !errors.As(err, &conflict) || conflict.Code != 409 {
+			return err
+		}
 	case "result":
 		next = " Check the retained report and required artifacts. An authorized operator can request acceptance when the result meets the task policy."
 	case "reply":

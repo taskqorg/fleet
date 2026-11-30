@@ -122,7 +122,9 @@ A missing result enters durable reconciliation. After eligible deliveries, answe
 
 Two automatic recovery turns are allowed per episode within 90 minutes, and the second requires independently verified progress. An exhausted episode can ask the owner to authorize bounded recovery when the continuation prerequisites hold.
 
-A retry can renew the recovery budget once per decision. Replaying the answer preserves that renewal. Blocked technical recovery opens a deduplicated Problem with the prerequisite and available controls. When a retained result is eligible, its offer remains an owner choice. Fleet preserves existing authority and does not replay an unknown external effect.
+A retry can renew the recovery budget once per decision. Replaying the answer preserves that renewal. Fleet preserves existing authority and does not replay an unknown external effect.
+
+Blocked technical recovery, including a blocked continuation, opens one deduplicated Problem per task and cause with the prerequisite and available controls. Later runs update it and raise no owner question. When a retained result is eligible, the Problem says so and its offer remains an explicit operator request.
 
 The authorized operator can request an offer of the exact retained result when it meets the existing acceptance requirements and its remaining checks are verified.
 

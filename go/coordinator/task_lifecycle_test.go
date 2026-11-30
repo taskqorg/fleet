@@ -290,13 +290,49 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	retry := openQuestion("operator_decision")
 	answer(retry.Id, idleRetryResult)
 	reconcile()
-	blocked := openQuestion("operator_decision")
-	var options []string
-	if err := json.Unmarshal(blocked.Options, &options); err != nil ||
-		!slices.Equal(options, []string{idleFail, idleOfferRetainedResult}) ||
-		!strings.Contains(blocked.Text, "different directing actors") {
-		t.Fatalf("want an actionable authority prerequisite, got %+v, %v", blocked, err)
+	// A blocked continuation is one Problem per task: replays update it and ask the owner nothing.
+	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "different directing actors")
+	reconcile()
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "retained result is eligible"); got != problem {
+		t.Fatalf("replay replaced Problem %s with %s", problem, got)
 	}
+	var asked int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data->>'taskRecovery'=$2`,
+		taskID, recoveryContinuationBlocked).Scan(&asked); err != nil || asked != 0 {
+		t.Fatalf("blocked continuation asked %d owner questions, %v", asked, err)
+	}
+	// The Problem follows the task's state: a new reason rewrites it in place, and it closes once a later run
+	// settles another way.
+	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
+	reconcile()
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "missing or archived"); got != problem {
+		t.Fatalf("a new reason replaced Problem %s with %s", problem, got)
+	}
+	lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
+	later := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at)
+		VALUES($1,'agent_run','running','confirmed',$2,$3,$4,now())`, later, taskID, sid, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed',ended_at=now(),data='{"report":{"outcome":"failed"}}' WHERE id=$1`, later)
+	reconcile()
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(taskID, recoveryContinuationBlocked)).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("a Problem about an earlier run stayed open: %d, %v", open, err)
+	}
+	lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", later)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return withdrawIdleDecision(q, taskID) }); err != nil {
+		t.Fatal(err)
+	}
+	// A card asked before this routing keeps its retained-result answer.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: taskID, ExecutionID: &run, AskedBy: ptr("fleet"),
+			Options: jsonBytes([]string{idleFail, idleOfferRetainedResult}), Text: "The previous run and session have different directing actors.",
+			Data: jsonBytes(questionData{Idle: true, TaskRecovery: recoveryContinuationBlocked})})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := openQuestion("operator_decision")
 	answer(retry.Id, idleRetryResult)
 	reconcile()
 	if got := openQuestion("operator_decision"); got.Id != blocked.Id {
@@ -338,9 +374,53 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		FROM task_recovery WHERE task_id=$1`, taskID).Scan(&generation, &turns, &runs, &decisions, &acceptedAt); err != nil {
 		t.Fatal(err)
 	}
-	if generation != 2 || turns != 0 || runs != 1 || decisions != 2 || acceptedAt != nil {
+	// Decisions: the retry card, the later run's failure card and the earlier continuation card.
+	if generation != 2 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
 		t.Fatalf("want one renewed budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
 			generation, turns, runs, decisions, acceptedAt)
+	}
+}
+
+// Requirement: a task continues in its session only under one directing actor; a run the full-access rule placed on
+// the owner's subscription still belongs to its session's full-access director (fleet-people-access §5).
+// Risk: one principal continues another's work, or every such run stops at a continuation prerequisite.
+func TestTaskContinuationDirector(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const full, scoped = "agents@trial.test", "member@trial.test"
+	for _, tc := range []struct {
+		name, session, run, takenFrom string
+		allowed                       bool
+	}{
+		{"owner subscription run of a full-access director", full, testOwnerEmail, full, true},
+		{"director without full access", scoped, testOwnerEmail, scoped, false},
+		{"run not taken from the session director", full, testOwnerEmail, "", false},
+		{"run on another holder's subscription", full, scoped, full, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,directed_by) VALUES($1,$1,'in_progress',$2)", taskID, tc.run)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", sid, taskID, tc.session)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 minute',now(),
+				jsonb_strip_nulls(jsonb_build_object('takenFrom',nullif($5,''))))`, run, taskID, sid, tc.run, tc.takenFrom)
+			err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, taskID)
+				if err != nil {
+					return err
+				}
+				x, err := executionMaybe(q, run)
+				if err != nil {
+					return err
+				}
+				x.DirectedBy = tc.run
+				_, err = taskContinuationSession(q, task, x)
+				return err
+			})
+			var refused *HTTPError
+			if tc.allowed && err != nil || !tc.allowed && (!errors.As(err, &refused) || !strings.Contains(refused.Msg, "different directing actors")) {
+				t.Fatalf("allowed=%t, got %v", tc.allowed, err)
+			}
+		})
 	}
 }
 

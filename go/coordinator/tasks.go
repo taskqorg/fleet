@@ -337,6 +337,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	switch trigger {
 	case "accepted", "operator_fail", "cancel":
+		// A closed task has no continuation left to unblock.
+		if err := problemClose(q, taskRecoveryCause(id, recoveryContinuationBlocked)); err != nil {
+			return "", err
+		}
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
@@ -2202,6 +2206,10 @@ func init() {
 		}
 		qid, err := requestAcceptance(q, acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}, r.ArtifactIds, r.Text, actor(q, "operator"))
 		if err != nil {
+			return none, err
+		}
+		// The blocked continuation's Problem names this request as its control.
+		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
 			return none, err
 		}
 		return questionRow(q, id, qid)
