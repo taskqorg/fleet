@@ -609,12 +609,18 @@ type Reading struct {
 }
 
 // latestReadings: the latest limit_reading per (subscription, period); one whose resetsAt has passed is unknown.
-func latestReadings(ctx context.Context, a *App) (map[string][]Reading, error) {
+func latestReadings(ctx context.Context, a *App, aliases map[string]string) (map[string][]Reading, error) {
 	rs, err := connDB(ctx, a).ArtLimitReadings(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string][]Reading{}
+	type key struct{ account, period string }
+	type winner struct {
+		index int
+		seq   int64
+	}
+	winning := map[key]winner{}
 	for _, x := range rs {
 		var v struct {
 			Period   any `json:"period"`
@@ -639,7 +645,17 @@ func latestReadings(ctx context.Context, a *App) (map[string][]Reading, error) {
 				r.State = "unknown"
 			}
 		}
-		out[x.AccountID] = append(out[x.AccountID], r)
+		id := quotaAccountID(x.AccountID, aliases)
+		k := key{id, r.Period}
+		if prior, ok := winning[k]; ok {
+			if x.EventSeq > prior.seq {
+				out[id][prior.index] = r
+				winning[k] = winner{prior.index, x.EventSeq}
+			}
+			continue
+		}
+		winning[k] = winner{len(out[id]), x.EventSeq}
+		out[id] = append(out[id], r)
 	}
 	return out, nil
 }

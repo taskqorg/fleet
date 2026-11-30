@@ -30,7 +30,7 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
  ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
  OR coalesce(c.updated_at >= sqlc.narg(since)::timestamptz, false))::boolean AS reuse
  FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id= @account_id::text AND x.kind IN ('host_job','tool_run')
+ WHERE x.account_id=ANY(@account_ids::text[]) AND x.kind IN ('host_job','tool_run')
  AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
  AND (sqlc.narg(hosts)::text[] IS NULL OR c.host_id=ANY(sqlc.narg(hosts)::text[]))
  AND (sqlc.narg(since)::timestamptz IS NOT NULL OR
@@ -40,6 +40,30 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
 -- name: AccountTakesWork :one
 -- A subscription, by id or name, that takes new work (intake all).
 SELECT EXISTS (SELECT 1 FROM managed_account WHERE intake='all' AND (id= @account::text OR name= @account::text));
+
+-- name: AccountQuotaAliases :many
+SELECT a.id, p.id AS quota_account_id, a.quota_identity_fingerprint
+ FROM managed_account a JOIN managed_account p ON p.id=a.quota_account_id
+ WHERE a.tombstoned_at IS NULL AND p.tombstoned_at IS NULL AND p.quota_account_id IS NULL
+ AND a.harness='codex' AND p.harness='codex' AND a.holder = p.holder;
+
+-- name: AccountQuotaLinkSet :execrows
+UPDATE managed_account SET quota_account_id=sqlc.narg(quota_account_id)::text,
+ quota_identity_fingerprint=sqlc.narg(quota_identity_fingerprint)::text, updated_at=now()
+ WHERE id = @account_id::text AND tombstoned_at IS NULL;
+
+-- name: AccountQuotaHasAliases :one
+SELECT EXISTS(SELECT 1 FROM managed_account
+ WHERE quota_account_id = @account_id::text AND tombstoned_at IS NULL);
+
+-- name: AccountBindingQuotaIdentity :one
+-- Only a limit response retained on a native probe for this exact account, host and binding can establish quota identity.
+SELECT coalesce(encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex'), '')::text AS fingerprint, e.updated_at
+ FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.kind='account-inspect'
+ AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits'
+ AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
+ ORDER BY e.seq DESC LIMIT 1;
 
 -- name: AccountRows :many
 -- Every subscription, in insertion order.

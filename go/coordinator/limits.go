@@ -43,14 +43,14 @@ type limitObs struct {
 }
 
 // limitHistory: every limit_reading since `since`, per subscription and period, oldest first.
-func limitHistory(ctx context.Context, a *App, since int64) (map[string]map[string][]limitObs, error) {
+func limitHistory(ctx context.Context, a *App, since int64, aliases map[string]string) (map[string]map[string][]limitObs, error) {
 	rs, err := connDB(ctx, a).LimitReadingsSince(ctx, time.UnixMilli(since))
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]map[string][]limitObs{}
 	for _, r := range rs {
-		account := r.AccountID
+		account := quotaAccountID(r.AccountID, aliases)
 		var v limitReading
 		if json.Unmarshal(r.Reading, &v) != nil {
 			continue
@@ -439,14 +439,18 @@ func limitsReply(q *Request, o limitOptions) (contract.SubscriptionLimitsReply, 
 	var none contract.SubscriptionLimitsReply
 	now := o.now
 	ctx := withTx(q)
+	aliases, err := quotaAliases(q)
+	if err != nil {
+		return none, err
+	}
 	done := phase(ctx, "limits.latest")
-	latest, err := latestReadings(ctx, q.app)
+	latest, err := latestReadings(ctx, q.app, aliases)
 	done()
 	if err != nil {
 		return none, err
 	}
 	done = phase(ctx, "limits.history")
-	hist, err := limitHistory(ctx, q.app, min(o.from, now-int64(o.windowHours*hourMs)))
+	hist, err := limitHistory(ctx, q.app, min(o.from, now-int64(o.windowHours*hourMs)), aliases)
 	done()
 	if err != nil {
 		return none, err
@@ -461,6 +465,9 @@ func limitsReply(q *Request, o limitOptions) (contract.SubscriptionLimitsReply, 
 	periods := map[string][]contract.LimitPeriod{}
 	reply := contract.SubscriptionLimitsReply{ServerNow: now, WindowHours: o.windowHours, From: o.from, To: o.to, Subscriptions: []contract.LimitSubscription{}}
 	for _, x := range rows {
+		if aliases[x.ID] != "" {
+			continue
+		}
 		a := limitAccount{id: x.ID, harness: deref(x.Harness), weight: 1}
 		if w, ok := jsonAs[float64](x.PlanWeight); ok && w > 0 {
 			a.weight = w

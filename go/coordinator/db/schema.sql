@@ -889,7 +889,9 @@ CREATE TABLE managed_account (
   "payload" jsonb NOT NULL,
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "quota_account_id" text,
+  "quota_identity_fingerprint" text
 );
 CREATE TABLE message (
   "id" text NOT NULL,

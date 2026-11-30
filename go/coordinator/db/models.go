@@ -1325,17 +1325,19 @@ type LimitReadingLatest struct {
 }
 
 type ManagedAccount struct {
-	ID           string
-	Name         *string
-	Holder       *string
-	Intake       *string
-	Harness      *string
-	Provider     *string
-	ProjectID    *string
-	Payload      []byte
-	Seq          int64
-	UpdatedAt    time.Time
-	TombstonedAt *time.Time
+	ID                       string
+	Name                     *string
+	Holder                   *string
+	Intake                   *string
+	Harness                  *string
+	Provider                 *string
+	ProjectID                *string
+	Payload                  []byte
+	Seq                      int64
+	UpdatedAt                time.Time
+	TombstonedAt             *time.Time
+	QuotaAccountID           *string
+	QuotaIdentityFingerprint *string
 }
 
 type Message struct {

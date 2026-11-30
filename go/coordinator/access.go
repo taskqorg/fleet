@@ -157,7 +157,11 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 	// of limit reads. Same rule as subscription_limits' periods: a reading of the default window (limitsDefaults) whose
 	// period has not reset. Latest is by event order (limit_reading_latest), as everywhere latestReadings is read.
 	done = phase(q.baseCtx(), "readings")
-	latest, err := latestReadings(withTx(q), q.app)
+	aliases, err := quotaAliases(q)
+	if err != nil {
+		return nil, err
+	}
+	latest, err := latestReadings(withTx(q), q.app, aliases)
 	done()
 	if err != nil {
 		return nil, err
@@ -170,7 +174,7 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 	}
 	out := []contract.AccessItem{}
 	for _, a := range as {
-		out = append(out, accessSubscription(a, left[a.ID], profiles))
+		out = append(out, accessSubscription(a, left[quotaAccountID(a.ID, aliases)], profiles))
 	}
 	return out, nil
 }

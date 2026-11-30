@@ -255,7 +255,7 @@ WHERE execution_id= @execution_id AND host_id= @host_id AND kind IN ('start','sc
 -- name: ArtLimitReadings :many
 -- The latest visible limit reading per subscription and period, at any age (limit_reading_latest holds the latest per
 -- visibility scope; row-level security leaves the caller's).
-SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading, l.updated_at
+SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading, l.updated_at, l.event_seq
 FROM limit_reading_latest l
 ORDER BY l.account_id, l.period, l.event_seq DESC;
 

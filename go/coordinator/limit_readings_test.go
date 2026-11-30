@@ -42,7 +42,7 @@ func TestLatestReadingsAnyAge(t *testing.T) {
 		}
 		return -1
 	}
-	all, err := latestReadings(e.ctx, e.app)
+	all, err := latestReadings(e.ctx, e.app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

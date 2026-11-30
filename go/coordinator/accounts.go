@@ -101,6 +101,42 @@ func accountOf(r db.ManagedAccount) account {
 	return a
 }
 
+func quotaAliases(q *Request) (map[string]string, error) {
+	rows, err := q.db().AccountQuotaAliases(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	aliases := make(map[string]string, len(rows))
+	identities := map[string]string{}
+	for _, r := range rows {
+		expected := deref(r.QuotaIdentityFingerprint)
+		if expected == "" {
+			continue
+		}
+		for _, id := range []string{r.ID, r.QuotaAccountID} {
+			if _, read := identities[id]; !read {
+				a, err := quotaLinkAccount(q, id)
+				if err != nil {
+					return nil, err
+				}
+				fingerprint, err := quotaIdentity(q, a)
+				if err != nil {
+					return nil, err
+				}
+				identities[id] = fingerprint
+			}
+		}
+		if identities[r.ID] == expected && identities[r.QuotaAccountID] == expected {
+			aliases[r.ID] = r.QuotaAccountID
+		}
+	}
+	return aliases, nil
+}
+
+func quotaAccountID(id string, aliases map[string]string) string {
+	return firstString(aliases[id], id)
+}
+
 // takeProjects: the projects of the subscription's take rule.
 func (a account) takeProjects() []string {
 	t, _ := jsonAs[struct {
