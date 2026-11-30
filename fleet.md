@@ -420,11 +420,11 @@ PMs apply the project's effective rules when preparing tasks. Executing agents a
 ### Observation and evaluation
 
 - Live execution: agents, locations, progress, waits and problems.
-- History and evidence: retain every execution in full, without default expiry: session history, agent output, actions, tool calls, questions, results and verification materials. This is the source for analysis and pipeline improvement.
-- Changes: operators and architects can inspect diffs between skill and agent configuration revisions using existing version-control and diff tools.
-- Compatibility: checked combinations of harnesses, models, skills, tools and environments, stored as versioned facts. Confirmed incompatibility blocks launch; incomplete or unchecked results are visible, not treated as incompatibility.
-- Quality: compare agents, methods and methodologies through [experiments](docs/designs/fleet-lab.md), including numeric evaluations and budgeted iterative improvement at step, task or project scope.
-- Operation: retain invocation counts, duration, cost, CPU, memory, disk usage, failures and recovery across agents, tools, Fleet components and infrastructure, including preparation and cleanup. Link records to components, tools, working areas and runs where applicable; expose missing observations.
+- Retain full execution history without default expiry, including session history, agent output, actions, tool calls, questions, results and verification materials. Use it for analysis and pipeline improvement.
+- Operators and architects inspect skill and agent configuration revisions with existing version-control and diff tools.
+- Store compatibility checks for combinations of harnesses, models, skills, tools and environments as versioned facts. Only confirmed incompatibility blocks launch. Show incomplete and unchecked results.
+- Compare agents, methods and methodologies through [experiments](docs/designs/fleet-lab.md) with numeric evaluation and budgeted iteration at step, task or project scope.
+- Record invocation counts, duration, cost, CPU, memory, disk usage, failures and recovery for agents, tools, Fleet components and infrastructure, including preparation and cleanup. Link records to components, tools, working areas and runs where applicable. Show missing observations.
 - Host diagnosis retains the first command-poll send and outcome and first decisive updater probe. Use existing retention and grants. Correlate by host, release and attempt. Use fixed outcomes, preserve unknowns and omit payloads and credentials.
 - Disk-growth problems retain the exact baseline and current aggregate observations used by the rule. See [disk-growth evidence](docs/designs/fleet-host-cleanup.md#disk-growth-evidence).
 
@@ -432,7 +432,7 @@ Three records: a run with its conditions and results; an assessment of runs with
 
 Architects and assisting agents write assessments. Recommendation changes require architect authority, which may be delegated to an agent; otherwise the agent proposes the change as a question. Updating a recommendation preserves earlier runs and assessments; new work reads current recommendations when choosing a method.
 
-Agents query recommendations by kind of work and project with scope fallback and usage conditions resolved; assessments remain reachable. Humans and agents use [work analysis](docs/designs/fleet-lab.md#work-analysis) to inspect the full work cycle, attribute resources and identify improvements to rules, tools and configurations.
+Agents query recommendations by work kind and project with scope fallback and resolved usage conditions. Assessments remain accessible. People and agents use [work analysis](docs/designs/fleet-lab.md#work-analysis) to inspect the work cycle, attribute resources and improve rules, tools and configurations. The [Live work indices](docs/designs/fleet-analytics.md#live-work-indices) serve HAL0, agents and the future Live charts.
 
 Observation confidence is separate from execution state. Lost contact means current execution is unconfirmed, not failed or cancelled; show the last known state and the uncertainty.
 

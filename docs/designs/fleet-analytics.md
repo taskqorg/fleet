@@ -108,14 +108,23 @@ with the window.
 | `reviewProfile` | `review` | A profile is a review profile when a part of its id (between `-` or `_`) starts with this text. |
 | `stuckHours` | 2 | An agent run still preparing and never started for longer is stuck. |
 
-**Daily use.** HAL0 reads it once a day from a trigger in its Automations, as it does the
-[pricing refresh](#provider-pricing-refresh), and reports what stands out; the trigger is not configured yet.
+**Daily use.** HAL0's Daily agent work report trigger reads it once a day and reports what stands out.
+The [pricing refresh](#provider-pricing-refresh) uses its own trigger.
 
 **Query cost** (production, 2026-11-30, 1,628 agent runs in 48 hours among 100,000 gateway calls, read role without
 row-level security): the runs read, child agents included, 51 ms, never-started launches 7 ms, preparing runs 5 ms, queue wait 10 ms,
 questions 3 ms, merged pull requests 2.5 ms as a scan of all 1,330 delivery records. At these costs the reads get
 no new index or column; the scans grow with history and are to be looked at again when that shows in `EXPLAIN`.
 Not measured as `fleet_app` under row-level security.
+
+## Live work indices
+
+`analytics_live_indices {window?, projectId?}` returns hourly flow and cost points through the caller's normal row-level security. The default is the last seven days of complete UTC hours. An optional window selects complete UTC hours inside the supplied bounds. HAL0's Daily agent work report includes the latest point from each series with coverage or an unavailable reason.
+
+- Flow divides the number of eligible tasks with an overlapping observed agent-run interval by the number of eligible tasks open at the start of the hour. A zero denominator leaves the share unavailable. Exclude open human decisions (an explicit person or the default operator) and an enabled, unconditional timed wake linked to an idle task's session and still scheduled at the observation. Acceptance offers remain in the reason band. The remaining eligible tasks each have one reason: paused or held, awaiting acceptance, linked Problem, preparing with its recorded wait reason when available, pending wake, no run or wake, or unknown state.
+- Reconstruct the task state from durable Activity transitions and the 24-hour change feed, which also distinguishes holds. Use the current state if there is no retained transition and the current transition predates the point. If the retained task already existed and its first known state is newer, count it as provisionally open. Historical classifications can miss older holds, preparation, prior wait reason text and timer revisions. Deleted or purged tasks are excluded. The reply exposes the count of inferred open tasks.
+- Cost counts started agent runs by start time and results by completion time. A result is a completed task or a distinct direct message, steer or manual request from a recorded person in a bot conversation without a task whose linked run confirmed success. The read uses sent and queued receipts, excludes trigger and known generated requests, and uses the recorded sender and source for older receipts that lack separate actor provenance. Bot spend follows the run's or its conversation's bot identity, including bot conversations attached to a task. Use the available USD price basis from the work report, including list-price equivalent subscription usage. Expose known subtotals for reconciliation and omit the derived total-cost figures when any included run's cost is missing, stale, multi-valued, partial, or in another currency.
+- Each cost point covers the preceding 24 hours. Its index is 100 times its cost per result divided by the mean cost per result of the seven preceding non-overlapping 24-hour periods. All seven must have complete cost and a result, and the mean must be positive. The step price weights the current cost per turn for each profile by that profile's share of turns in the seven-day baseline. The step-price index sets that basket's baseline price to 100. Missing profile, price or turn data for the basket leaves its price or index unavailable. Turns per result and bot spend share are available independently where their inputs are complete and their denominators positive.
 
 ## System activity
 

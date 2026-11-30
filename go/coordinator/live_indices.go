@@ -1,0 +1,259 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+const (
+	liveCostHours = 24
+	liveBaseDays  = 7
+)
+
+func init() {
+	op("analytics_live_indices", analyticsLiveIndices)
+}
+
+func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (contract.AnalyticsLiveIndicesReply, error) {
+	var out contract.AnalyticsLiveIndicesReply
+	now := time.Now().UTC().Truncate(time.Hour)
+	from, to := now.Add(-7*24*time.Hour), now
+	if r.Window != nil {
+		first, err := parseAnalyticsBound(r.Window.From)
+		if err != nil {
+			return out, err
+		}
+		last, err := parseAnalyticsBound(r.Window.To)
+		if err != nil {
+			return out, err
+		}
+		from, to = first.Truncate(time.Hour), last.Truncate(time.Hour)
+		if from.Before(first) {
+			from = from.Add(time.Hour)
+		}
+		if to.After(now) {
+			to = now
+		}
+	}
+	historyFrom := from.Add(-(liveCostHours*(liveBaseDays+1) - 1) * time.Hour)
+	if !from.Before(to) || historyFrom.Year() < 1 || to.Year() > 9999 {
+		return out, fail(400, "window must contain a complete past UTC hour and its baseline must be within years 1 to 9999")
+	}
+	if r.ProjectId != nil && strings.TrimSpace(*r.ProjectId) == "" {
+		return out, fail(400, "projectId must not be empty")
+	}
+	d, ctx := q.db(), q.ctx()
+	flow, err := d.LiveFlowByReason(ctx, db.LiveFlowByReasonParams{WinFrom: from, WinTo: to, ProjectID: r.ProjectId})
+	if err != nil {
+		return out, err
+	}
+	spend, err := d.LiveIndexSpend(ctx, db.LiveIndexSpendParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+	if err != nil {
+		return out, err
+	}
+	results, err := d.LiveIndexResults(ctx, db.LiveIndexResultsParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+	if err != nil {
+		return out, err
+	}
+	out = contract.AnalyticsLiveIndicesReply{
+		From: from.Format(time.RFC3339), To: to.Format(time.RFC3339),
+		Flow: liveFlowPoints(flow), Cost: liveCostPoints(from, to, spend, results),
+		Notes: []string{
+			"Flow uses retained task activity and recent change events. Inferred open tasks were created before the hour but have no retained state at its start. Deleted work and older hold, timer, preparation and wait state may be missing.",
+			"Known USD combines metered estimates and subscription list-price equivalents. Partial amounts are subtotals. Unpriced runs make total cost and bot spend share unavailable.",
+			"Index requires complete cost and at least one result in the current window and in each of the seven preceding 24-hour windows. Step price also requires a current price per turn for every profile in the baseline basket.",
+		},
+	}
+	return out, nil
+}
+
+func liveFlowPoints(rows []db.LiveFlowByReasonRow) []contract.LiveFlowPoint {
+	points := []contract.LiveFlowPoint{}
+	for _, r := range rows {
+		at := r.HourAt.UTC().Format(time.RFC3339)
+		if len(points) == 0 || points[len(points)-1].From != at {
+			points = append(points, contract.LiveFlowPoint{
+				From: at, Reasons: []contract.LiveFlowReason{}, Excluded: map[string]int64{},
+			})
+		}
+		p := &points[len(points)-1]
+		p.InferredOpen += r.Inferred
+		switch r.Reason {
+		case "":
+			continue
+		case "human_decision", "scheduled_observation":
+			p.Excluded[r.Reason] = r.Tasks
+			continue
+		case "moving":
+			p.Moving = r.Tasks
+		default:
+			p.Reasons = append(p.Reasons, contract.LiveFlowReason{Reason: r.Reason, Tasks: r.Tasks, WaitReason: optStr(r.WaitReason)})
+		}
+		p.Eligible += r.Tasks
+	}
+	for i := range points {
+		p := &points[i]
+		p.Share = liveRatio(float64(p.Moving), float64(p.Eligible))
+	}
+	return points
+}
+
+type liveSpend struct {
+	usd                              float64
+	priced, unpriced, turns, noTurns int64
+}
+
+func (s *liveSpend) add(row db.LiveIndexSpendRow) {
+	s.include(liveSpend{
+		usd: row.KnownUsd, priced: row.PricedRuns, unpriced: row.UnpricedRuns,
+		turns: row.Turns, noTurns: row.RunsMissingTurns,
+	})
+}
+
+func (s *liveSpend) include(other liveSpend) {
+	s.usd += other.usd
+	s.priced += other.priced
+	s.unpriced += other.unpriced
+	s.turns += other.turns
+	s.noTurns += other.noTurns
+}
+
+func (s liveSpend) subtotal() *float64 {
+	if s.priced == 0 {
+		return nil
+	}
+	return &s.usd
+}
+
+type liveCostWindow struct {
+	total, bot      liveSpend
+	profiles        map[string]liveSpend
+	tasks, requests int64
+}
+
+func (w liveCostWindow) costPerResult() *float64 {
+	if w.total.unpriced > 0 {
+		return nil
+	}
+	return liveRatio(w.total.usd, float64(w.tasks+w.requests))
+}
+
+func liveRatio(n, d float64) *float64 {
+	if d <= 0 {
+		return nil
+	}
+	value := n / d
+	return &value
+}
+
+func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []db.LiveIndexResultsRow) []contract.LiveCostPoint {
+	spendByHour := make(map[int64][]db.LiveIndexSpendRow)
+	for _, row := range spend {
+		hour := row.HourAt.Unix()
+		spendByHour[hour] = append(spendByHour[hour], row)
+	}
+	resultsByHour := make(map[int64]db.LiveIndexResultsRow)
+	for _, row := range results {
+		resultsByHour[row.HourAt.Unix()] = row
+	}
+	// A daily window is reused by up to eight chart points.
+	windows := make(map[int64]liveCostWindow)
+	day := liveCostHours * time.Hour
+	window := func(end time.Time) liveCostWindow {
+		if w, ok := windows[end.Unix()]; ok {
+			return w
+		}
+		w := liveCostWindow{profiles: map[string]liveSpend{}}
+		for hour := end.Add(-day); hour.Before(end); hour = hour.Add(time.Hour) {
+			counts := resultsByHour[hour.Unix()]
+			w.tasks += counts.CompletedTasks
+			w.requests += counts.ServedBotRequests
+			for _, row := range spendByHour[hour.Unix()] {
+				w.total.add(row)
+				if row.Bot {
+					w.bot.add(row)
+				}
+				group := w.profiles[row.Profile]
+				group.add(row)
+				w.profiles[row.Profile] = group
+			}
+		}
+		windows[end.Unix()] = w
+		return w
+	}
+
+	points := []contract.LiveCostPoint{}
+	for end := from.Add(time.Hour); !end.After(to); end = end.Add(time.Hour) {
+		current := window(end)
+		p := contract.LiveCostPoint{
+			From: end.Add(-day).Format(time.RFC3339), To: end.Format(time.RFC3339),
+			CompletedTasks: current.tasks, ServedBotRequests: current.requests,
+			KnownUsd: current.total.subtotal(), KnownBotUsd: current.bot.subtotal(),
+			UnpricedRuns: current.total.unpriced, RunsMissingTurns: current.total.noTurns,
+			CostPerResultUsd: current.costPerResult(),
+		}
+		if current.total.unpriced == 0 {
+			p.BotSpendShare = liveRatio(current.bot.usd, current.total.usd)
+		}
+		if current.total.noTurns == 0 {
+			p.TurnsPerResult = liveRatio(float64(current.total.turns), float64(current.tasks+current.requests))
+		}
+		var baselineUsd float64
+		var baselineMissingTurns int64
+		basket := map[string]liveSpend{}
+		for d := 1; d <= liveBaseDays; d++ {
+			before := window(end.Add(-time.Duration(d) * day))
+			if value := before.costPerResult(); value != nil {
+				p.BaselineDaysKnown++
+				baselineUsd += *value
+			}
+			baselineMissingTurns += before.total.noTurns
+			for profile, group := range before.profiles {
+				base := basket[profile]
+				base.include(group)
+				basket[profile] = base
+			}
+		}
+		if p.BaselineDaysKnown == liveBaseDays {
+			p.BaselineMeanUsd = liveRatio(baselineUsd, liveBaseDays)
+			if p.CostPerResultUsd != nil {
+				p.Index = liveRatio(100**p.CostPerResultUsd, *p.BaselineMeanUsd)
+			}
+		}
+		if baselineMissingTurns == 0 {
+			p.StepPriceUsd = liveStepPrice(current.profiles, basket)
+			if price := liveStepPrice(basket, basket); price != nil && p.StepPriceUsd != nil {
+				p.StepPriceIndex = liveRatio(100**p.StepPriceUsd, *price)
+			}
+		}
+		points = append(points, p)
+		delete(windows, end.Add(-liveBaseDays*day).Unix())
+	}
+	return points
+}
+
+func liveStepPrice(current, basket map[string]liveSpend) *float64 {
+	profiles := make([]string, 0, len(basket))
+	for profile, spend := range basket {
+		if spend.turns > 0 {
+			profiles = append(profiles, profile)
+		}
+	}
+	slices.Sort(profiles)
+	var totalTurns int64
+	var weightedUSD float64
+	for _, profile := range profiles {
+		g := current[profile]
+		if profile == "" || g.unpriced > 0 || g.noTurns > 0 || g.turns <= 0 {
+			return nil
+		}
+		turns := basket[profile].turns
+		weightedUSD += g.usd / float64(g.turns) * float64(turns)
+		totalTurns += turns
+	}
+	return liveRatio(weightedUSD, float64(totalTurns))
+}
