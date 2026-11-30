@@ -134,17 +134,9 @@ Required live checks, eligible earlier results, pending work, delivery gates, Ho
 
 Task details flag a missing completion report for the latest confirmed successful task-bound agent run. The note clears on continuation, an explicit offer or valid completion evidence.
 
-Question settlement, dependency changes, confirmed turn closure and delivery observations commit durable PostgreSQL wakes with their facts.
+Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
-A coordinator reducer uses existing dispatch, acceptance and session queues and retains the disposition of each wake.
-
-An independent auditor restores missing wakes from current facts. An idle task waiting on a result has a reconciliation item, a delivery watch, a result offer, a genuine owner decision or a Problem.
-
-A Problem closure or a confirmed landing of its linked fix records one durable wake per affected task whose latest primary work report names the Problem code. Landing, closure and retries share the same receipt. The wake says which Problem changed and uses the existing task session and authority. A hold or legitimate wait defers delivery. An unsafe continuation goes to task recovery.
-
-The lifecycle auditor routes tasks idle for `FLEET_TASK_LIVENESS_IDLE_MS` (default two hours) to one duty-owned recovery Problem when no execution, queued message, lifecycle wake, delivery watch or human question is carrying the work. Holds, dependencies and genuine permission waits retain their authority. This audit does not gate admission or change the recovery budget.
-
-A managing bot must answer an acceptance offer it receives during its pass or the coordinator returns the same open offer to people when the pass ends. A bot-addressed offer that never reaches a pass follows the idle-task recovery path. A duty bot can hand the retained offer to people without changing the selected result. Human-required acceptance stays with people.
+[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work after a blocker clears, routes idle tasks to duty and returns unanswered bot acceptances to people.
 
 Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 
