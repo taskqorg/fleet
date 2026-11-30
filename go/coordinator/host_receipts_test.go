@@ -109,7 +109,9 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 }
 
 // Requirement: a run under another subscription than the one its native session lives under starts a fresh native
-// session with the whole bounded handoff; the same subscription resumes; a binding mismatch resets the thread.
+// session with the whole bounded handoff; the same subscription resumes; a binding mismatch resets the thread, and so
+// does a teardown that removed the worktree since the last run (T-FLT-197: the host swept the session directory with
+// the binding marker and refused seven launches).
 // Risk: the run resumes the other account's session and the executor refuses it on every launch ("native
 // account/session binding mismatch": 42 failed launches in 48 hours), or the fresh session starts from a session
 // transition's pending delta alone.
@@ -191,6 +193,21 @@ func TestAccountChangeStartsFreshNative(t *testing.T) {
 	turn("b", "thread-b", "", "thread-b")       // the same account resumes
 	turn("b", "thread-b", "", "")               // the executor refuses the binding: the session forgets the thread
 	turn("b", "", "native_reset", "thread-b2")
+	// A teardown that kept the worktree changes nothing; one that removed it after the last run does: the next run
+	// does not ask the host to resume thread-b2.
+	teardown := func(id, data string) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO event (id,execution_id,session_id,delta,type,event_seq,payload)
+		 SELECT $1,id,session_id,false,'teardown',99,jsonb_build_object('data',$2::jsonb)
+		 FROM execution WHERE session_id='accounts' AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1`, id, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	teardown("kept", `{"removed":false,"reason":"uncommitted"}`)
+	turn("b", "thread-b2", "", "thread-b2")
+	teardown("torn-down", `{"removed":true}`)
+	turn("b", "", "native_reset", "thread-b3")
+	turn("b", "thread-b3", "", "thread-b3") // the new worktree's thread resumes
 }
 
 // Requirement: a bounded handoff (native_reset at ingest, host_move and account_change at dispatch) reads the reply

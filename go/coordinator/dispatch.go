@@ -1742,6 +1742,19 @@ func nativeAccount(q *Request, s *dispatchSession, last *string) (string, error)
 	return deref(last), nil
 }
 
+// nativeReporter: the run that last reported the session's native session.
+func nativeReporter(s *dispatchSession) string {
+	var natives map[string]agentNative
+	_ = json.Unmarshal(s.rest["nativeSessions"], &natives)
+	var last agentNative
+	for _, n := range natives {
+		if n.NativeSessionID == deref(s.NativeSessionID) && n.ExecutionID != "" && (last.ExecutionID == "" || n.CapturedAt > last.CapturedAt) {
+			last = n
+		}
+	}
+	return last.ExecutionID
+}
+
 // accountMoved: the run starts under another subscription than the one its session's native session lives under. That
 // session is in the account's harness home, so the executor refuses to resume it under this one, as on another host.
 func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
@@ -1966,7 +1979,18 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		accountChange = accountMoved(under, binding)
 	}
-	if d.NativeStale || accountChange {
+	// A teardown removed the worktree since the run that last reported the native session. The host sweeps a session
+	// directory without a worktree a day later, and with it the account binding marker, so it would refuse this resume
+	// (T-FLT-197: seven failed launches). The reset does not wait for the sweep: the branch and checkout the native
+	// session worked in are gone either way. It holds until a run reports a new native session.
+	worktreeGone := false
+	if reporter := nativeReporter(&liveSession); p.NativeSessionId != nil && reporter != "" && !bot {
+		if worktreeGone, err = q.db().DispWorktreeRemoved(q.ctx(), db.DispWorktreeRemovedParams{
+			SessionID: liveSession.ID, HostID: host, WorkspaceKey: deref(d.WorkspaceKey), ReportedBy: reporter}); err != nil {
+			return none, err
+		}
+	}
+	if d.NativeStale || accountChange || worktreeGone {
 		p.NativeSessionId = nil
 	}
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
@@ -2006,6 +2030,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		strategy, source := "host_move", "session "+sess.ID+" on "+deref(d.Last)
 		if accountChange { // the same host: the worktree is still here, only the native session is not
 			strategy, source = "account_change", "session "+sess.ID+" under another account"
+		}
+		if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
+			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
 		}
 		if _, err := makeHandoff(q, &sess, turns, strategy, source); err != nil {
 			return none, err

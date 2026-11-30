@@ -132,6 +132,17 @@ ORDER BY seq;
 -- name: DispStartNeverHandedOut :one
 SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','script') AND status='pending' AND handed_out=false)::boolean;
 
+-- name: DispWorktreeRemoved :one
+-- A teardown removed the session's worktree on this host and workspace after the run that last reported its native
+-- session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
+-- binding marker, so it refuses to resume that native session. Both times are taken on the coordinator's side (the
+-- event's arrival and the run's start or end receipt), not on the host.
+SELECT EXISTS(SELECT 1 FROM event ev JOIN execution e ON e.id=ev.execution_id
+ WHERE e.session_id=sqlc.arg(session_id)::text AND e.host_id=sqlc.arg(host_id)::text
+  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=sqlc.arg(workspace_key)::text
+  AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+  AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=sqlc.arg(reported_by)::text))::boolean;
+
 -- name: DispLatestReconciliation :one
 SELECT jsonb_build_object('id', id, 'at', (extract(epoch FROM at) * 1000)::bigint, 'items', payload)::jsonb FROM reconciliation ORDER BY seq DESC LIMIT 1;
 
