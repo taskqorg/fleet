@@ -2354,6 +2354,7 @@ type YoutrackBinding struct {
 	Revision         int32
 	Disconnected     bool
 	TombstonedAt     *time.Time
+	AgentHandoff     bool
 }
 
 type YoutrackCommentWork struct {

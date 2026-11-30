@@ -141,6 +141,9 @@ func TestYoutrackHooksConnectPostgres(t *testing.T) {
 		len(bearer) < 32 || verifier() != sha256hex([]byte(bearer)) || len(first.Verify) == 0 {
 		t.Fatalf("cutover result %+v, settings keys %d, imports %d", first, len(provider.settings), provider.imports)
 	}
+	if rotated, err := e.app.youtrackBinding(e.ctx, bindingID); err != nil || !bound.AgentHandoff || !rotated.AgentHandoff {
+		t.Fatalf("the verifier rotation reset agent handoff: %+v, %v", rotated, err)
+	}
 	if strings.Contains(body, bearer) || strings.Contains(body, ytTestEdgeSecret) {
 		t.Fatal("the reply carries a secret")
 	}

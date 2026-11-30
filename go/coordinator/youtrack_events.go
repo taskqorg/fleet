@@ -508,7 +508,7 @@ func youtrackApply(q *Request, b db.YoutrackBinding, issue youtrackIssue, events
 		}
 	}
 	for _, e := range events {
-		if hint != nil && !hint.matches(e) || hint == nil && e.Author.ID != b.ReviewerUserID {
+		if hint != nil && !hint.matches(e) || hint == nil && e.Author.ID != b.ReviewerUserID && e.ID != wokeEvent {
 			continue
 		}
 		if err := youtrackReceipt(q, b, issue.ID, "event:"+e.ID, e.At, e.ID == wokeEvent); err != nil {
@@ -548,21 +548,38 @@ func youtrackHandoffByReviewer(b db.YoutrackBinding, assignment *youtrackActivit
 	return assignment != nil && assignment.Author.ID == b.ReviewerUserID && assignment.assignedTo(b.BotUserID)
 }
 
+// With agent handoff on, the connection identity's own assignment to itself is a handoff too: the owner's agents
+// act in YouTrack as that identity.
+func youtrackHandoff(b db.YoutrackBinding, assignment *youtrackActivity) bool {
+	return youtrackHandoffByReviewer(b, assignment) || b.AgentHandoff && assignment != nil &&
+		assignment.Author.ID == b.BotUserID && assignment.assignedTo(b.BotUserID)
+}
+
 func youtrackChoose(b db.YoutrackBinding, link db.YoutrackTask, assignment *youtrackActivity, events []youtrackActivity, hint *youtrackSignal) *youtrackActivity {
-	if assignment != nil && !youtrackHandoffByReviewer(b, assignment) {
+	if assignment != nil && !youtrackHandoff(b, assignment) {
 		return nil
 	}
-	if assignment != nil && assignment.At >= link.AssignmentMs && assignment.At > link.DecisionMs &&
+	// The bound bot writes as the connection identity, so that identity's assignment starts an issue's task once
+	// and never wakes an existing one. Otherwise a bot that assigns the issue to itself would wake itself.
+	wakes := assignment != nil && (link.TaskID == nil || youtrackHandoffByReviewer(b, assignment))
+	if wakes && assignment.At >= link.AssignmentMs && assignment.At > link.DecisionMs &&
 		(hint == nil || hint.matches(*assignment)) {
 		return assignment
 	}
-	if link.TaskID == nil || !link.AssignmentAuthorized || assignment != nil && assignment.At > link.DecisionMs {
+	// The identity's re-assignment of an existing task authorizes the reviewer's later comments in this same pass:
+	// youtrackObserve records it only afterwards, and a comment passed over here keeps its receipt.
+	authorized := link.AssignmentAuthorized || assignment != nil && !wakes && assignment.At >= link.AssignmentMs
+	if link.TaskID == nil || !authorized || wakes && assignment.At > link.DecisionMs {
 		return nil
+	}
+	since := max(link.DecisionMs, link.AssignmentMs)
+	if assignment != nil {
+		since = max(since, assignment.At) // a reviewer comment counts only after the connection identity's re-assignment
 	}
 	var last *youtrackActivity
 	for i := range events {
 		e := &events[i]
-		if e.kind() == "comment" && e.Author.ID == b.ReviewerUserID && e.At > max(link.DecisionMs, link.AssignmentMs) &&
+		if e.kind() == "comment" && e.Author.ID == b.ReviewerUserID && e.At > since &&
 			(hint == nil || hint.matches(*e)) && (last == nil || e.At > last.At || e.At == last.At && e.ID > last.ID) {
 			last = e
 		}
@@ -573,7 +590,7 @@ func youtrackChoose(b db.YoutrackBinding, link db.YoutrackTask, assignment *yout
 func youtrackObserve(q *Request, b db.YoutrackBinding, link db.YoutrackTask, issue youtrackIssue, assignment *youtrackActivity, active, ambiguous bool) error {
 	observedMs, authorized := link.AssignmentMs, active && link.AssignmentAuthorized
 	if assignment != nil && assignment.At >= observedMs {
-		observedMs, authorized = assignment.At, active && !ambiguous && youtrackHandoffByReviewer(b, assignment)
+		observedMs, authorized = assignment.At, active && !ambiguous && youtrackHandoff(b, assignment)
 	}
 	if observedMs == link.AssignmentMs && authorized == link.AssignmentAuthorized && issue.Updated == link.IssueUpdatedMs {
 		return nil

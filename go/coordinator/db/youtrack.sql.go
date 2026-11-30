@@ -35,8 +35,8 @@ func (q *Queries) YoutrackBindingAdvance(ctx context.Context, arg YoutrackBindin
 const youtrackBindingConfigure = `-- name: YoutrackBindingConfigure :one
 UPDATE youtrack_binding SET token_sha256 = $1, reviewer_user_id = $2, reviewer_person = $3,
   remote_project_key = $4, issue_ids = $5, started_ms = $6, cursor_ms = $7,
-  disconnected=false, revision=revision+1
-WHERE id = $8 AND revision = $9 RETURNING revision
+  agent_handoff = $8, disconnected=false, revision=revision+1
+WHERE id = $9 AND revision = $10 RETURNING revision
 `
 
 type YoutrackBindingConfigureParams struct {
@@ -47,6 +47,7 @@ type YoutrackBindingConfigureParams struct {
 	IssueIds         []string
 	StartedMs        int64
 	CursorMs         int64
+	AgentHandoff     bool
 	ID               string
 	Revision         int32
 }
@@ -60,6 +61,7 @@ func (q *Queries) YoutrackBindingConfigure(ctx context.Context, arg YoutrackBind
 		arg.IssueIds,
 		arg.StartedMs,
 		arg.CursorMs,
+		arg.AgentHandoff,
 		arg.ID,
 		arg.Revision,
 	)
@@ -86,7 +88,7 @@ func (q *Queries) YoutrackBindingDisconnect(ctx context.Context, arg YoutrackBin
 }
 
 const youtrackBindingGet = `-- name: YoutrackBindingGet :one
-SELECT id, project_id, bot_id, instance, remote_project_id, remote_project_key, issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, revision, disconnected, tombstoned_at FROM youtrack_binding WHERE id = $1
+SELECT id, project_id, bot_id, instance, remote_project_id, remote_project_key, issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, revision, disconnected, tombstoned_at, agent_handoff FROM youtrack_binding WHERE id = $1
 `
 
 func (q *Queries) YoutrackBindingGet(ctx context.Context, id string) (YoutrackBinding, error) {
@@ -109,14 +111,15 @@ func (q *Queries) YoutrackBindingGet(ctx context.Context, id string) (YoutrackBi
 		&i.Revision,
 		&i.Disconnected,
 		&i.TombstonedAt,
+		&i.AgentHandoff,
 	)
 	return i, err
 }
 
 const youtrackBindingInsert = `-- name: YoutrackBindingInsert :exec
 INSERT INTO youtrack_binding(id, project_id, bot_id, instance, remote_project_id, remote_project_key, issue_ids,
-    bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+    bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, agent_handoff)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13)
 `
 
 type YoutrackBindingInsertParams struct {
@@ -132,6 +135,7 @@ type YoutrackBindingInsertParams struct {
 	ReviewerPerson   string
 	TokenSha256      string
 	StartedMs        int64
+	AgentHandoff     bool
 }
 
 func (q *Queries) YoutrackBindingInsert(ctx context.Context, arg YoutrackBindingInsertParams) error {
@@ -148,12 +152,13 @@ func (q *Queries) YoutrackBindingInsert(ctx context.Context, arg YoutrackBinding
 		arg.ReviewerPerson,
 		arg.TokenSha256,
 		arg.StartedMs,
+		arg.AgentHandoff,
 	)
 	return err
 }
 
 const youtrackBindingsActive = `-- name: YoutrackBindingsActive :many
-SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at FROM youtrack_binding b
+SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at, b.agent_handoff FROM youtrack_binding b
 JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
 JOIN bot ON bot.id = b.bot_id
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
@@ -191,6 +196,7 @@ func (q *Queries) YoutrackBindingsActive(ctx context.Context) ([]YoutrackBinding
 			&i.YoutrackBinding.Revision,
 			&i.YoutrackBinding.Disconnected,
 			&i.YoutrackBinding.TombstonedAt,
+			&i.YoutrackBinding.AgentHandoff,
 		); err != nil {
 			return nil, err
 		}
