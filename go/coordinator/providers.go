@@ -1305,7 +1305,37 @@ const providersJSON = `
    "send_rich_message": {"forbiddenIsCall": true, "method": "POST", "path": "/sendRichMessage", "unit": "calls", "idempotent": false, "description": "Send a rich message (rich_message.markdown: GitHub Flavored Markdown up to 32768 characters) to a chat.", "inputSchema": {"type": "object", "required": ["chat_id", "rich_message"], "properties": {"chat_id": {"type": "integer"}, "message_thread_id": {"type": "integer"}, "rich_message": {"type": "object"}, "reply_parameters": {"type": "object"}, "reply_markup": {"type": "object"}}}},
    "send_rich_message_draft": {"forbiddenIsCall": true, "method": "POST", "path": "/sendRichMessageDraft", "unit": "calls", "idempotent": true, "description": "Show a private chat a passing preview of a message still being written (draft_id names it; the final message is sent separately).", "inputSchema": {"type": "object", "required": ["chat_id", "draft_id", "rich_message"], "properties": {"chat_id": {"type": "integer"}, "message_thread_id": {"type": "integer"}, "draft_id": {"type": "integer"}, "rich_message": {"type": "object"}}}},
    "edit_message_text": {"forbiddenIsCall": true, "method": "POST", "path": "/editMessageText", "unit": "calls", "idempotent": true, "description": "Replace the text or rich message (and buttons) of a message the bot sent.", "inputSchema": {"type": "object", "required": ["chat_id", "message_id"], "properties": {"chat_id": {"type": "integer"}, "message_id": {"type": "integer"}, "text": {"type": "string"}, "rich_message": {"type": "object"}, "parse_mode": {"type": "string"}, "reply_markup": {"type": "object"}}}},
-   "set_my_commands": {"method": "POST", "path": "/setMyCommands", "unit": "calls", "idempotent": true, "description": "Set the command menu the bot shows for a scope and language.", "inputSchema": {"type": "object", "required": ["commands"], "properties": {"commands": {"type": "array"}, "scope": {"type": "object"}, "language_code": {"type": "string"}}}},
+   "set_my_commands": {
+    "method": "POST", "path": "/setMyCommands", "unit": "calls", "idempotent": true,
+    "description": "Set up to 100 bot commands for a Telegram scope and language. Omit scope for the default scope. Omit language_code or pass an empty string to set the fallback for users in that scope whose language has no dedicated commands.",
+    "inputSchema": {
+     "type": "object", "required": ["commands"],
+     "properties": {
+      "commands": {"type": "array", "maxItems": 100, "items": {
+       "type": "object", "required": ["command", "description"],
+       "properties": {
+        "command": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-z0-9_]+$", "description": "Command name using lowercase English letters, digits and underscores."},
+        "description": {"type": "string", "minLength": 1, "maxLength": 256},
+        "is_ephemeral": {"type": "boolean", "description": "Whether only the sender and the bot can see the command."}
+       }
+      }},
+      "scope": {
+       "type": "object", "required": ["type"],
+       "properties": {
+        "type": {"type": "string"},
+        "chat_id": {"description": "Numeric chat ID or @username of a supergroup. Channel chats and channel direct messages are unsupported.", "anyOf": [{"type": "integer"}, {"type": "string", "pattern": "^@[A-Za-z0-9_]+$"}]},
+        "user_id": {"type": "integer", "description": "ID of the member of the target group or supergroup."}
+       },
+       "oneOf": [
+        {"properties": {"type": {"enum": ["default", "all_private_chats", "all_group_chats", "all_chat_administrators"]}}},
+        {"required": ["chat_id"], "properties": {"type": {"enum": ["chat", "chat_administrators"]}}},
+        {"required": ["chat_id", "user_id"], "properties": {"type": {"const": "chat_member"}}}
+       ]
+      },
+      "language_code": {"type": "string", "maxLength": 2, "pattern": "^([a-z]{2})?$", "description": "Two-letter ISO 639-1 language code. Empty or omitted means the fallback for this scope."}
+     }
+    }
+   },
    "set_message_reaction": {"forbiddenIsCall": true, "method": "POST", "path": "/setMessageReaction", "unit": "calls", "idempotent": true, "description": "Set the bot's reaction on a message (the receipt).", "inputSchema": {"type": "object", "required": ["chat_id", "message_id"], "properties": {"chat_id": {"type": "integer"}, "message_id": {"type": "integer"}, "reaction": {"type": "array"}}}},
    "send_chat_action": {"forbiddenIsCall": true, "method": "POST", "path": "/sendChatAction", "unit": "calls", "idempotent": true, "description": "Show typing in a chat for about 5 seconds.", "inputSchema": {"type": "object", "required": ["chat_id", "action"], "properties": {"chat_id": {"type": "integer"}, "message_thread_id": {"type": "integer"}, "action": {"type": "string"}}}},
    "answer_callback_query": {"forbiddenIsCall": true, "method": "POST", "path": "/answerCallbackQuery", "unit": "calls", "idempotent": true, "description": "Acknowledge a button tap, optionally with a short notice.", "inputSchema": {"type": "object", "required": ["callback_query_id"], "properties": {"callback_query_id": {"type": "string"}, "text": {"type": "string"}}}}

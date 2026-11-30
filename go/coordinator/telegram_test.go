@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -120,6 +124,80 @@ func TestTelegramCommandRegistry(t *testing.T) {
 	}
 	if !strings.Contains(telegramHelp("ru", "private"), "/new: начать новый разговор") || strings.Contains(telegramHelp("ru", "supergroup"), "/new") {
 		t.Error("ru help: /new is offered only in private chats")
+	}
+}
+
+func TestTelegramMenuPublication(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO telegram_person (email, telegram_user_id, language) VALUES
+		  ('ann@example.com', 42, 'ru'), ('bob@example.com', 43, 'en');
+		INSERT INTO telegram_room (id, chat_id, thread_id, kind) VALUES
+		  ('-100:0', -100, 0, 'supergroup'), ('-100:3', -100, 3, 'supergroup'),
+		  ('-200:0', -200, 0, 'group'), ('42:0', 42, 0, 'private');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, rejection, wantError string }{
+		{"unavailable member", "Bad Request: member not found", ""},
+		{"unexpected rejection", "Bad Request: BOT_COMMAND_INVALID", "BOT_COMMAND_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := telegramCall
+			t.Cleanup(func() { telegramCall = original })
+			type target struct {
+				scope tgScope
+				lang  string
+			}
+			calls := map[target]int{}
+			telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
+				var payload struct {
+					Commands     []struct{ Command, Description string }
+					Scope        tgScope
+					LanguageCode string `json:"language_code"`
+				}
+				if err := json.Unmarshal(jsonBytes(args), &payload); err != nil {
+					t.Fatal(err)
+				}
+				if tool != "set_my_commands" || len(payload.Commands) == 0 || len(payload.Commands) > 100 ||
+					payload.Commands[0].Command == "" || payload.Commands[0].Description == "" {
+					t.Fatalf("unexpected menu call %s: %+v", tool, payload)
+				}
+				scope := payload.Scope
+				calls[target{scope, payload.LanguageCode}]++
+				description := ""
+				switch {
+				case scope.Type == "chat" && scope.ChatID == 42, scope.ChatID == -200:
+					description = "Bad Request: chat not found"
+				case scope.ChatID == -100 && scope.UserID == 42:
+					description = tc.rejection
+				}
+				if description != "" {
+					return contract.CallLine{Status: 400, Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400"),
+						Output: jsonBytes(map[string]any{"ok": false, "description": description})}
+				}
+				return contract.CallLine{Status: 200, Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":true}`)}
+			}
+			err := telegramMenu(e.ctx, e.app)
+			if (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
+				t.Errorf("menu error = %v, want %q", err, tc.wantError)
+			}
+			want := map[target]int{
+				{scope: tgScope{Type: "chat", ChatID: 42}}:                      1,
+				{scope: tgScope{Type: "chat", ChatID: 43}}:                      1,
+				{scope: tgScope{Type: "chat_member", ChatID: -100, UserID: 42}}: 1,
+				{scope: tgScope{Type: "chat_member", ChatID: -100, UserID: 43}}: 1,
+				{scope: tgScope{Type: "chat_member", ChatID: -200, UserID: 42}}: 1,
+			}
+			for _, scope := range []string{"all_private_chats", "all_group_chats"} {
+				for _, lang := range []string{"", "en", "ru"} {
+					want[target{tgScope{Type: scope}, lang}] = 1
+				}
+			}
+			if !maps.Equal(calls, want) {
+				t.Errorf("menu calls = %v, want %v", calls, want)
+			}
+		})
 	}
 }
 

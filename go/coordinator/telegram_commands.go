@@ -284,10 +284,7 @@ func telegramMenu(ctx context.Context, a *App) error {
 			groups[r.ChatID] = true
 		}
 	}
-	set := func(kind, lang string, scope tgScope, code string) error {
-		_, err := tgParse(telegramCall(ctx, a, "set_my_commands", tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code}))
-		return err
-	}
+	var failures []error
 	for _, p := range people {
 		if p.TelegramUserID == 0 {
 			continue
@@ -295,23 +292,40 @@ func telegramMenu(ctx context.Context, a *App) error {
 		lang := or(p.Language, "en")
 		// A person who never opened the bot's private chat has no chat for the scope: Telegram answers "chat not
 		// found". The defaults below still give them a menu, so the refusal is skipped, not retried every pass.
-		if err := set("private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}, ""); err != nil && !tgChatNotFound(err) {
-			return err
+		if _, err := telegramSetMenu(ctx, a, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}, ""); err != nil {
+			return errors.Join(append(failures, err)...)
 		}
 		for g := range groups {
-			// A group the person is not in refuses the scope; that is no reason to stop the menu. A group the bot
-			// left is not found for anyone, so it is not asked again for the next person.
-			if err := set("group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID}, ""); tgChatNotFound(err) {
+			missingChat, err := telegramSetMenu(ctx, a, "group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID}, "")
+			if missingChat {
 				delete(groups, g)
+			}
+			if err != nil {
+				failures = append(failures, err)
 			}
 		}
 	}
-	return telegramMenuDefaults(ctx, a)
+	return errors.Join(append(failures, telegramMenuDefaults(ctx, a))...)
 }
 
-// tgChatNotFound: Telegram refused a call because the bot has no such chat (never opened, left or deleted).
-func tgChatNotFound(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "chat not found")
+// telegramSetMenu treats only Telegram's explicit missing-target replies as skips. A missing member
+// leaves other members of the group eligible, while a missing chat can be skipped for the whole pass.
+func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgScope, code string) (missingChat bool, err error) {
+	line := telegramCall(ctx, a, "set_my_commands", tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code})
+	reply, err := tgParse(line)
+	if line.Status == 400 && !reply.OK {
+		switch reply.Description {
+		case "Bad Request: chat not found":
+			if scope.Type == "chat" || scope.Type == "chat_member" {
+				return true, nil
+			}
+		case "Bad Request: member not found", "Bad Request: user not found":
+			if scope.Type == "chat_member" {
+				return false, nil
+			}
+		}
+	}
+	return false, err
 }
 
 // tgScope: a BotCommandScope.
@@ -329,13 +343,12 @@ func telegramMenuDefaults(ctx context.Context, a *App) error {
 	}
 	sort.Strings(langs)
 	for _, kind := range []string{"private", "group"} {
-		scope := map[string]string{"type": "all_private_chats"}
+		scope := tgScope{Type: "all_private_chats"}
 		if kind == "group" {
-			scope["type"] = "all_group_chats"
+			scope.Type = "all_group_chats"
 		}
 		for _, lang := range append([]string{""}, langs...) {
-			args := tgArgs{Commands: tgMenuCommands(kind, or(lang, "en")), Scope: scope, LanguageCode: lang}
-			if _, err := tgParse(telegramCall(ctx, a, "set_my_commands", args)); err != nil {
+			if _, err := telegramSetMenu(ctx, a, kind, or(lang, "en"), scope, lang); err != nil {
 				return err
 			}
 		}
