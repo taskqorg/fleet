@@ -391,8 +391,15 @@ def prompt(args):
     root, paths, frame_paths = files()
     names = [str(p.relative_to(root)) for p in paths]
     frame_names = [p.name for p in frame_paths]
-    agent = ('The files are in $FLEET_INPUT_DIR/example/. Look at every image yourself (open each file with your image '
-             'viewing tool); do not run OCR programs or send the files anywhere. Write the JSON object to '
+    agent = ('The files are in $FLEET_INPUT_DIR/example/. Resolve staged image paths to absolute paths, then open each '
+             'image directly with your native image tool: view_image in Codex, Read in Claude, or read_file in '
+             'Antigravity. Use it first for each original image, each staged PDF page and each listed scene frame. '
+             'If the native tool opens the image, skip Pillow, ImageMagick and any other shell image probes or '
+             'conversions. If the native tool cannot open an image, use an existing local fallback only if your '
+             'profile permits it. For unreadable documents, follow the instructions below. Use the original PDF '
+             'filename when reporting an unreadable PDF and never list individual pages as files. An unreadable '
+             'scene frame provides no evidence and belongs in neither documents nor the unreadable-file list. '
+             'Do not run OCR programs or send the files anywhere. Write the JSON object to '
              '$FLEET_OUTPUT_DIR/output.json and stop.\n\n')
     pdfs = [x for x in expanded(root, paths, out() / 'pages') if x[0].lower().endswith('.pdf')]
     if pdfs:
