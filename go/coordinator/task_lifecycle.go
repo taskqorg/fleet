@@ -717,7 +717,7 @@ func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, 
 func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) error {
 	cause := taskRecoveryCause(firstString(t.ID, sid, eid), kind)
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
-	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
+	next := " Read the current task, execution and scoped publishing status. Follow problem_recover eligibility before applying a control."
 	switch kind {
 	case recoveryContinuationBlocked:
 		// A question here would be withdrawn by the next run and asked again after it: one Problem per task instead.

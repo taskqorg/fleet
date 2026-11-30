@@ -126,6 +126,8 @@ Missing results, failed runs, incomplete reports, spent budgets, failed dependen
 
 The project duty bot can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on tasks it does not manage. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects. See [task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner).
 
+Before calling `problem_recover`, read the current task, its latest execution and publishing status scoped to that task. Skip retry and fail while linked delivery is open (including drafts), in PR CI, waiting in the merge queue, in merge CI, releasing or installing. An offer follows the retained-result eligibility and human acceptance rules. Retry also requires remaining recovery budget and reconciled receipts. Wait for the blocking condition to change before repeating a deterministically refused action. Repeating retry cannot restore an exhausted budget.
+
 The people's queue includes acceptances, undecided product choices, owner-only acts and authority decisions. Home and Needs you use coordinator eligibility.
 
 When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
