@@ -394,7 +394,7 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		PackArtifactId: &packID, Lease: optStr(op.Lease),
 	}
 	cmdID := fmt.Sprintf("publishing-pack-%x", sha256.Sum256([]byte(g.source+"\x00"+firstString(g.request, packID))))
-	if err := acquireTxLock(q, cmdID); err != nil {
+	if err := acquireTxLock(q, "execution:"+g.source); err != nil {
 		return "", err
 	}
 	c, err := commandGet(q, cmdID)

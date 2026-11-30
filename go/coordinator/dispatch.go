@@ -801,7 +801,8 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 	}
 	dp := x.payload()
-	appReady := deref(projectID) == "fleet" && k.seen[projectpublisher.Executor] > float64(nowMs()-hostStaleMs) &&
+	appReady := deref(projectID) == "fleet" && k.hosts[projectpublisher.Executor].ID != "" &&
+		k.seen[projectpublisher.Executor] > float64(nowMs()-hostStaleMs) &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	for _, s := range subs {
