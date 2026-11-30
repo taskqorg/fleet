@@ -322,11 +322,12 @@ type dispatchAccountRec struct {
 }
 
 func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchContext, err error) {
+	var phaseCtx context.Context
 	var phase *obs.Span
 	advance := func(name string) {
 		phase.End(nil)
 		if obs.From(traceCtx) != nil {
-			_, phase = obs.Start(traceCtx, name, obs.KindInternal)
+			phaseCtx, phase = obs.Start(traceCtx, name, obs.KindInternal)
 		}
 	}
 	defer func() { phase.End(err) }()
@@ -346,11 +347,11 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		k.hostIDs = append(k.hostIDs, v.ID)
 		k.hosts[v.ID] = v
 	}
-	obs, err := q.db().HostObservations(q.ctx())
+	hostObservations, err := q.db().HostObservations(q.ctx())
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range obs {
+	for _, r := range hostObservations {
 		var o hostSeen
 		if err := lenientDecode(r.Payload, &o); err != nil {
 			return nil, err
@@ -401,14 +402,18 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	k.accounts = accounts
 
 	advance("dispatch.context.quota-readings")
-	// The dispatch transaction's own connection: a second pool connection, taken while this transaction holds the
-	// global lock, waits forever once every other pool connection waits for that lock.
+	// Read links, proof, and readings on this transaction's connection and snapshot.
+	var linkRead *obs.Span
+	if phaseCtx != nil {
+		_, linkRead = obs.Start(phaseCtx, "dispatch.context.quota-links", obs.KindInternal)
+	}
 	links, err := activeQuotaLinks(q)
+	linkRead.End(err)
 	if err != nil {
 		return nil, err
 	}
 	k.quotaAliases, k.quotaMembers = links.aliases, links.members
-	k.readings, k.localReadings, err = latestReadings(withTx(q), q.app, links)
+	k.readings, k.localReadings, err = latestReadingsWithTrace(withTx(q), q.app, links, phaseCtx)
 	if err != nil {
 		return nil, err
 	}
