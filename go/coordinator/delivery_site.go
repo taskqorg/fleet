@@ -20,12 +20,21 @@ const deliverySiteCoverageStep = 3 * deliverySiteInterval
 
 func startDeliverySiteObservations(ctx context.Context, a *App) {
 	everyWake(ctx, "delivery-site", deliverySiteInterval, nil, true, func(ctx context.Context, _ bool) error {
-		return recordDeliverySite(ctx, a, version, uiServed(), time.Now().UTC())
+		return observeDeliverySite(ctx, a, time.Now().UTC())
 	})
 }
 
-// A committed observation at listener readiness also proves database access,
-// which is the local coordinator health check. This pass makes no forge calls.
+func observeDeliverySite(ctx context.Context, a *App, at time.Time) error {
+	// The database can answer before the updater has passed the gateway
+	// and Access guard probes. A previous release's marker cannot qualify this one.
+	if !runningReleaseHealthy(releaseDir()) {
+		return nil
+	}
+	return recordDeliverySite(ctx, a, version, uiServed(), at)
+}
+
+// A committed sighting also proves the coordinator can write to the database.
+// This pass makes no forge calls.
 func recordDeliverySite(ctx context.Context, a *App, coordinator, ui string, at time.Time) error {
 	if !releaseVersionRe.MatchString(coordinator) || !releaseVersionRe.MatchString(ui) {
 		return nil

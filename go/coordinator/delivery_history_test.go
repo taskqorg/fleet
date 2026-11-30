@@ -2,13 +2,97 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+// Requirement: delivery timing starts with a healthy coordinator. Risk: an
+// unqualified release serves locally, rolls back, and enters install metrics.
+func TestDeliverySiteSkipsUnhealthyCandidate(t *testing.T) {
+	t.Setenv("FLEET_UI_ROOT", "")
+	name := "fleet_go_test_" + strconv.Itoa(os.Getpid()) + "_delivery_health"
+	cloneTestDB(t, name)
+	socket, port, _ := ensureTestPostgres(t)
+	store, err := openStore(t.Context(), testPGURL("fleet_app", name, socket, port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	app := &App{store: store}
+	app.ensureRuntime()
+
+	root := t.TempDir()
+	previous, candidate := filepath.Join(root, "previous"), filepath.Join(root, "candidate")
+	for _, dir := range []string{previous, candidate} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(previous, "healthy"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(previous, "release.json"), []byte(`{"version":"1.261126.13"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldDir, oldVersion := releaseDir, version
+	t.Cleanup(func() { releaseDir, version = oldDir, oldVersion })
+	at := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	observe := func(dir, v string, offset time.Duration) {
+		t.Helper()
+		releaseDir, version = func() string { return dir }, v
+		if err := observeDeliverySite(t.Context(), app, at.Add(offset)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(previous, "1.261126.13", 0)
+	observe(candidate, "1.261126.14", time.Minute)
+	observe(previous, "1.261126.13", 2*time.Minute) // rolled back
+	read := func(check func(deliverySiteEvidence)) {
+		t.Helper()
+		if err := store.Read(t.Context(), nil, func(q *Request) error {
+			sightings, err := readDeliverySiteEvidence(q)
+			if err != nil {
+				return err
+			}
+			check(sightings)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := func() contract.DeliveryRelease {
+		return contract.DeliveryRelease{Tag: "v1.261126.14", Published: at.Add(time.Second).Format(time.RFC3339)}
+	}
+	read(func(sightings deliverySiteEvidence) {
+		if len(sightings.observations) != 1 || !sightings.observations[0].LastSeen.Equal(at.Add(2*time.Minute)) {
+			t.Fatalf("rollback left more than the healthy release's observation: %+v", sightings.observations)
+		}
+		r := release()
+		sightings.reconcile(&r, at.Format(time.RFC3339))
+		if r.Installed["coordinator"] != "" || r.Available["coordinator"] != "" || r.UiOnSite != nil {
+			t.Fatalf("unqualified candidate has a delivery time: %+v", r)
+		}
+	})
+	if err := os.WriteFile(filepath.Join(candidate, "healthy"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	observe(candidate, "1.261126.14", 3*time.Minute)
+	read(func(sightings deliverySiteEvidence) {
+		r := release()
+		sightings.reconcile(&r, at.Format(time.RFC3339))
+		confirmed := at.Add(3 * time.Minute).Format(time.RFC3339)
+		if r.Installed["coordinator"] != confirmed || r.Available["coordinator"] != confirmed || deref(r.UiOnSite) != confirmed {
+			t.Fatalf("healthy candidate was not measured from its first qualifying observation: %+v", r)
+		}
+	})
+}
 
 // Requirement: each merged pull request gets its stage times, release and queue removals from the recorded runs and
 // releases, and a stage whose last 24 h are past the baseline's P50 by the ratio is a regression naming the first
