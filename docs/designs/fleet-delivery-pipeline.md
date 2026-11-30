@@ -165,7 +165,7 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 
 **Review gate.**
 
-* A worker runs `/code-review` on its whole branch (`git fetch origin`, then the diff `origin/main...HEAD`) before the first push and fixes the findings there; only then does it push and open the pull request. Reviewed after opening, each review fix was another push and another PR CI run while the pull request waited: in `delivery_history`, `pr_ci` rose from about 140 s to about 1000 s on 2026-11-16 and 17, while the CI run on the final head stayed about 160 s.
+* A worker runs `/code-review` on its whole branch (`git fetch origin`, then the diff `origin/main...HEAD`) before the first push and fixes the defects there ([section 9](#9-work-converges)); only then does it push and open the pull request. Reviewed after opening, each review fix was another push and another PR CI run while the pull request waited: in `delivery_history`, `pr_ci` rose from about 140 s to about 1000 s on 2026-11-16 and 17, while the CI run on the final head stayed about 160 s.
 * Once the pull request is open, the worker posts the commit status `code-review` = `success` on its head, the commit it reviewed: `gh api repos/taskqorg/fleet/statuses/<sha> -f state=success -f context=code-review -f description="<review level, findings fixed>"`.
 * The ruleset requires `code-review` next to `go` and `app`, so the queue refuses a pull request without it. A status belongs to one commit: any new push (a CI fix, a conflict rebase) drops it, so the worker reviews the whole branch again before that push and posts the status on the new head.
 * In the queue, `.github/workflows/review-gate.yml` (only `on: merge_group`) reports a job named `code-review` on the group commit. It does not review anything: the pull request could only enter the queue with the status on its head. It runs on no other event, so no skipped `code-review` check ever satisfies the rule on a pull request.
@@ -201,6 +201,19 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 * `contracts/ops.schema.json` is split by domain into `contracts/ops-<domain>.schema.json` (types only one domain reaches; shared ones stay in `ops.schema.json`, [contracts/README.md](../../contracts/README.md)), each generating `go/contract/ops_<domain>_gen.go` and `contracts/generated/ops-<domain>.ts`. The generators merge the domain files into the one `Operations` map and `Ops` type, so callers do not change.
 
 **Measure.** Before (pull requests #171 to #270): merge commits per pull request 0.96 (93 of 97), queue entries by the orchestrator 77 of 77, conflict removals 15, relayed "landed" and "released" messages about two per pull request. After, over the next 100 pull requests, by the same GraphQL query (kept in the description of the pull request that adds this section): merge commits per pull request at most half of before; queue entries by the orchestrator only after a veto; time from "auto-merge enabled" to "on hosts" from `watch-landing.sh` output, median and worst case, against the 15-minute target.
+
+### 9. Work converges
+
+Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root causes to 9 pull requests to 28 proposed follow-ups. Code review ran up to 10 rounds on one pull request, and each round produced new items. While the system is worked on, the number of open tasks goes down.
+
+* **A finding is not a task.** A finding from a review, a report or an investigation stays as text in the pull request description or the report. It becomes a task only with measured harm: cost, failures or blocked work visible in [`analytics_work_report`](fleet-analytics.md#agent-work-report) or in [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner). A finding that belongs to a known outage class also becomes a task.
+* **One task per cause.** Never one per symptom or per review remark.
+* **Divergence is declared.** The task count grows only in a named brainstorm or design phase. Outside it, a wave of work closes more tasks than it opens. Whoever presents follow-ups triages them first (drop, wait for measurement, merge) and reports the counts.
+* **Scope holds during review.** A pull request's scope does not widen in review. A new idea found there is text in the pull request, not an added change.
+* **Review stops.** A defect is wrong behaviour, lost data, an access hole or a crash; it is fixed before merge. Every other remark is one line in the pull request description and needs no push. Every push is still reviewed before it is pushed ([section 8](#8-workers-merge-and-watch-their-own-pull-requests)). A defect fix is a push, so the branch is reviewed once more before it, to check the fix. The other remarks of that review start no further round.
+* **No backlog of findings.** A finding that does not show again in the report is gone.
+* **Watching.** HAL0 reads `analytics_work_report` daily. Divergence is a signal there for the orchestrator and the PM bot, not a CI gate.
+* Not built: the figures that show divergence in `analytics_work_report`, tasks opened and closed per window and review rounds per pull request (YouTrack FLT-73).
 
 ## Alternatives Considered
 
