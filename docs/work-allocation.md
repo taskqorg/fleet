@@ -85,6 +85,8 @@ For each subscription period with a reading, `expectedUnused = left − projecte
    3. Host: today's order (explicit, the session's last host, the coordinator, creation order).
 4. Start the first candidate that can start now. Reevaluate queued work when availability, load or balance state changes. Record the candidates, skips and winner in `route_decision`; with no candidate, the execution waits with the first skip as its reason.
 
+Placement requests a [native quota probe](designs/fleet-people-access.md#limit-history-pool-and-projection) when a blocking reading reaches the configured age or its reported reset.
+
 A task may permit several harnesses or require a specific one. Changing a preference does not relax a requirement. If the only required resource is unavailable or out, the work waits with the reason visible rather than moving.
 
 ### E2BIG
