@@ -687,7 +687,9 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 	for i, m := range notices {
 		ids[i] = strings.TrimPrefix(m.RequestID, "wake:")
 	}
-	rows, err := q.db().ExecutionSessions(q.ctx(), ids)
+	// Unscoped, as boardWakeTerminal reads: a child of another project is still this parent's child when a person's
+	// request promotes.
+	rows, err := unscoped(q, func() ([]db.ExecutionSessionsRow, error) { return q.db().ExecutionSessions(q.ctx(), ids) })
 	if err != nil {
 		return "", err
 	}
@@ -724,7 +726,7 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 	for i, n := range entries {
 		fmt.Fprintf(&b, "\n\n%d. %s", i+1, strings.ReplaceAll(n.text, "\n", "\n   ")) // a text of several lines stays under its number
 		if len(n.earlier) > 0 {
-			fmt.Fprintf(&b, " This is the latest finish of that session. Its earlier executions finished too, oldest first:\n   - %s", strings.Join(n.earlier, "\n   - "))
+			fmt.Fprintf(&b, " This is the latest of these notices for that session. The earlier ones, oldest first:\n   - %s", strings.Join(n.earlier, "\n   - "))
 		}
 	}
 	return b.String(), nil
