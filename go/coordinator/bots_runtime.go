@@ -61,7 +61,11 @@ func botContextOf(b *botFull, cause string) *botExecutionContext {
 	}
 }
 
-func formatBotInstructions(base string, bc *botExecutionContext) string {
+// formatBotInstructions: the bot's part of a turn's developer instructions. A fresh native thread gets the memory body
+// once. A resumed thread holds that body and the bot's own saves, so its text names no memory revision and no memory
+// save changes it: the executor appends changed instructions to a resumed thread whole, and every copy stays in the
+// thread's history. applyBotContext names the revision in the turn's request instead.
+func formatBotInstructions(base string, bc *botExecutionContext, resumed bool) string {
 	if bc == nil {
 		return base
 	}
@@ -70,6 +74,9 @@ func formatBotInstructions(base string, bc *botExecutionContext) string {
 		parts = append(parts, s)
 	}
 	header := fmt.Sprintf("Bot %s (id %s, settings rev %d, memory rev %d, project %s)", bc.Name, bc.BotID, bc.BotRevision, bc.MemoryRevision, bc.ProjectID)
+	if resumed {
+		header = fmt.Sprintf("Bot %s (id %s, settings rev %d, project %s)", bc.Name, bc.BotID, bc.BotRevision, bc.ProjectID)
+	}
 	if strings.TrimSpace(bc.Purpose) != "" {
 		header += ": " + strings.TrimSpace(bc.Purpose)
 	}
@@ -80,10 +87,27 @@ func formatBotInstructions(base string, bc *botExecutionContext) string {
 	if strings.TrimSpace(bc.Soul) != "" {
 		parts = append(parts, "Bot SOUL:\n"+strings.TrimSpace(bc.Soul))
 	}
-	if strings.TrimSpace(bc.Memory) != "" {
-		parts = append(parts, fmt.Sprintf("Bot project memory (%s):\n%s", bc.ProjectID, strings.TrimSpace(bc.Memory)))
+	read := fmt.Sprintf("bot_get {\"botId\":\"%s\"} returns the current text (bot.memory) and its revision (bot.memoryRevision); bot_memory_save saves it.", bc.BotID)
+	switch {
+	case resumed:
+		parts = append(parts, fmt.Sprintf("Bot project memory (%s) is not repeated in this thread: the thread holds the memory given when it started and your own saves. "+
+			"Each request names the current memory revision. When that revision is newer than the last one you read or saved in this thread, read the memory before relying on it. %s",
+			bc.ProjectID, read))
+	case strings.TrimSpace(bc.Memory) != "":
+		parts = append(parts, fmt.Sprintf("Bot project memory (%s), revision %d. Later turns of this thread do not repeat it; each names the current revision. %s\n%s",
+			bc.ProjectID, bc.MemoryRevision, read, strings.TrimSpace(bc.Memory)))
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// applyBotContext adds the bot's settings and memory to a turn's start payload: a fresh native thread gets the memory
+// body in its instructions, a resumed one a stable pointer to it and the memory revision ahead of its request.
+func applyBotContext(p *contract.StartPayload, bc *botExecutionContext) {
+	resumed := deref(p.NativeSessionId) != ""
+	p.Instructions = ptr(formatBotInstructions(deref(p.Instructions), bc, resumed))
+	if resumed {
+		p.Text = ptr(fmt.Sprintf("[Fleet: bot memory is at revision %d.]\n\n%s", bc.MemoryRevision, deref(p.Text)))
+	}
 }
 
 func resolvePersonLive(q *Request, email string) (*Person, error) {
