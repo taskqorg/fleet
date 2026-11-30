@@ -63,7 +63,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, err
 	}
 	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
-	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused {
+	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return out, fail(409, "The Problem no longer matches an open, unpaused task")
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
@@ -141,14 +141,29 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if pending || reply {
 		return fail(409, "Task work or an answer continuation is pending")
 	}
+	if kind == "stalled" {
+		offering := false
+		if action == "offer" {
+			_, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			offering = err == nil
+		}
+		pending, err := q.db().TaskLivenessWakePending(q.ctx(), db.TaskLivenessWakePendingParams{TaskID: t.ID, Offering: offering})
+		if err != nil {
+			return err
+		}
+		if pending {
+			return fail(409, "A task lifecycle wake is pending")
+		}
+	}
 	if action != "offer" {
 		stages, err := taskDeliveryStages(q, []string{t.ID})
 		if err != nil {
 			return err
 		}
-		switch stages[t.ID] {
-		case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait,
-			contract.DeliveryStageMqCi, contract.DeliveryStageReleasing, contract.DeliveryStageInstalling:
+		if deliveryInFlight(stages[t.ID]) {
 			return fail(409, "The task's delivery is still pending")
 		}
 	}
@@ -180,7 +195,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 
 func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*string, error) {
 	switch kind {
-	case "missing_result", "run_failed", "worker_incomplete", recoveryContinuationBlocked:
+	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
 	default:
 		return nil, fail(409, "This recovery cause does not authorize a retry")
 	}
@@ -231,6 +246,31 @@ func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionR
 }
 
 func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (*string, error) {
+	existing, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
+	if err == nil {
+		var data questionData
+		if json.Unmarshal(existing.Data, &data) != nil {
+			return nil, fail(409, "The acceptance has invalid result data")
+		}
+		selected, err := eligibleOfferedTaskResult(q, t.ID, data, false, deref(existing.AskedBy))
+		if err != nil {
+			return nil, err
+		}
+		if selected.id != deref(existing.ExecutionID) || !selected.matches(data.ArtifactIds) {
+			return nil, fail(409, "The acceptance no longer matches the eligible result")
+		}
+		moved, err := returnBotAcceptance(q, existing.ID, existing.ProjectID, existing.AddressedTo, "The duty bot handed the existing acceptance to people.")
+		if err != nil {
+			return nil, err
+		}
+		if !moved {
+			return nil, fail(409, "The acceptance changed while recovery was in progress")
+		}
+		return &existing.ID, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	earlier := idleExecutionNeedsDecision(latest)
 	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
 	if err != nil {

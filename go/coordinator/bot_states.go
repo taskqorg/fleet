@@ -32,6 +32,11 @@ func settleBotRun(q *Request, executionID string) error {
 			return err
 		}
 	}
+	if e.terminal() && !e.unconfirmed() {
+		if err := settleBotAcceptancePass(q, executionID); err != nil {
+			return err
+		}
+	}
 	if e.terminal() && q.app != nil {
 		afterCommit(q, func() { q.app.wakeBots() })
 	}

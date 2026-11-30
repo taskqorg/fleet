@@ -134,11 +134,9 @@ Required live checks, eligible earlier results, pending work, delivery gates, Ho
 
 Task details flag a missing completion report for the latest confirmed successful task-bound agent run. The note clears on continuation, an explicit offer or valid completion evidence.
 
-Question settlement, dependency changes, confirmed turn closure and delivery observations commit durable PostgreSQL wakes with their facts.
+Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
-A coordinator reducer uses existing dispatch, acceptance and session queues and retains the disposition of each wake.
-
-An independent auditor restores missing wakes from current facts. An idle task waiting on a result has a reconciliation item, a delivery watch, a result offer, a genuine owner decision or a Problem.
+[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work after a blocker clears, routes idle tasks to duty and returns unanswered bot acceptances to people.
 
 Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 

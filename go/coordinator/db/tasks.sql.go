@@ -1417,6 +1417,41 @@ func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error)
 	return i, err
 }
 
+const taskQuestionForAnswer = `-- name: TaskQuestionForAnswer :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 FOR UPDATE
+`
+
+// Serialize acceptance authority checks with an in-place change of addressee.
+func (q *Queries) TaskQuestionForAnswer(ctx context.Context, id string) (Question, error) {
+	row := q.db.QueryRow(ctx, taskQuestionForAnswer, id)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const taskQuestionInsert = `-- name: TaskQuestionInsert :exec
 INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
 VALUES( $1, $2,$3,$4,$5,$6, $7,$8,

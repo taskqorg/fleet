@@ -27,6 +27,9 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			candidates = append(candidates, pr)
 			projects[pr.URL] = repo.projects
 		}
+		if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
+			return err
+		}
 		for _, it := range repo.items {
 			switch it.Stage {
 			case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStagePrFailed,
@@ -98,8 +101,18 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		TaskID: t.ID, ProjectID: t.ProjectID, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}),
 		VerificationKey: key,
 	})
-	if err != nil || n == 0 {
+	if err != nil {
 		return err
+	}
+	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
+		fix := pr
+		fix.URL = *t.Code
+		if err := wakeLandedProblemFixes(q, []string{*t.ProjectID}, []deliveryMergedPR{fix}); err != nil {
+			return err
+		}
+	}
+	if n == 0 {
+		return nil
 	}
 	return wakeTask(q, t.ID)
 }

@@ -140,12 +140,16 @@ func confirmedRolloutRollback(previous deliveryMergedPR, observed []taskDelivery
 	return false
 }
 
-// Qualify only current task candidates, outside PostgreSQL write locks. Timestamp ordering provides a candidate
+// Qualify current task candidates and linked Problem fixes outside PostgreSQL write locks. Timestamp ordering provides a candidate
 // release. GitHub's compare response or exact commit equality supplies the ancestry evidence used for acceptance.
 func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, prs []deliveryMergedPR, rollout taskDeliveryRollout) error {
 	var matches []taskDeliveryMatch
+	var fixLinks []db.TaskLandedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		matches, err = findTaskDeliveryMatches(q, prs)
+		if err == nil {
+			fixLinks, err = linkedProblemLandings(q, projects, prs)
+		}
 		return err
 	}); err != nil {
 		return err
@@ -154,6 +158,11 @@ func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, 
 	for _, match := range matches {
 		if slices.Contains(projects, match.projectID) {
 			candidates[match.pr.Number] = true
+		}
+	}
+	for _, pr := range prs {
+		if slices.ContainsFunc(fixLinks, func(row db.TaskLandedProblemsRow) bool { return row.Work == pr.URL }) {
+			candidates[pr.Number] = true
 		}
 	}
 	var failures error
