@@ -14,6 +14,8 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 `design_renderer_readiness` reads the PDS18 updater's typed, point-in-time renderer qualification receipt for project `fleet`. Agent reads are fenced to executions assigned to PDS18. The read starts no renderer work.
 
+`host_diagnosis` and `host_diagnose` expose the existing retained report's executor log and first decisive executor update probe. For PDS18, [`host_diagnose.go`](host_diagnose.go) associates the probe in local updater state with the authenticated report for that host.
+
 - [`design_review.go`](design_review.go) seals a Fleet designer's stored source and complete capture matrix into an addressed owner decision. `design_offer` binds to the submitting execution. `design_review_get` revalidates the active task evidence. [`design_admission.go`](design_admission.go) fences declared visual and unknown tasks under the task lock, admits one implementation execution and stages its selected source and recipes. The Design preset resolves the project's official `designer` role to `codex-designer`. Its detached checkout supports preview writes and has no project connection token or forge access.
 - [`design_capture.go`](design_capture.go) binds the fixed PDS18 renderer job and return to the active Fleet Design role, exact execution and immutable artifacts. [Capture host contract](../../deploy/design-verifier/README.md#host-job-contract)
 

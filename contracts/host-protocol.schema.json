@@ -510,7 +510,7 @@
         }
       }
     },
-    "HostDiagnosis": {"type": "object", "required": ["at", "logTail", "outbox", "outboxFailed", "transfersFailed", "commands"], "$comment": "What a person used to read on the host (docs/designs/fleet-system-management.md#hosts, host_diagnose): built by the executor (diagnose.go), credentials redacted.", "properties": {"at": {"$comment": "when the executor built it, ms", "type": "integer"}, "pid": {"type": "integer"}, "startedAt": {"$comment": "when this executor process started, ms", "type": "integer"}, "logPath": {"$comment": "the log file the tail is from", "type": "string"}, "logTail": {"$comment": "the last lines of the executor log, oldest first, each with its UTC time", "type": "array", "items": {"type": "string"}}, "outbox": {"$ref": "#/$defs/DiagnosisOutbox"}, "outboxFailed": {"$comment": "the outbox rows the coordinator refused in the last day (journal outbox_failed), newest first, at most 20", "type": "array", "items": {"$ref": "#/$defs/DiagnosisOutboxFailed"}}, "transfersFailed": {"$comment": "artifact transfers that failed in the last day, newest first", "type": "array", "items": {"$ref": "#/$defs/DiagnosisTransfer"}}, "commands": {"$comment": "commands in the journal that are not settled, oldest first", "type": "array", "items": {"$ref": "#/$defs/DiagnosisCommand"}}, "inventory": {"$ref": "#/$defs/DiagnosisInventory"}}},
+    "HostDiagnosis": {"type": "object", "required": ["at", "logTail", "outbox", "outboxFailed", "transfersFailed", "commands"], "$comment": "What a person used to read on the host (docs/designs/fleet-system-management.md#hosts, host_diagnose): built by the executor (diagnose.go), credentials redacted.", "properties": {"at": {"$comment": "when the executor built it, ms", "type": "integer"}, "pid": {"type": "integer"}, "startedAt": {"$comment": "when this executor process started, ms", "type": "integer"}, "logPath": {"$comment": "the log file the tail is from", "type": "string"}, "logTail": {"$comment": "the last lines of the executor log, oldest first, each with its UTC time", "type": "array", "items": {"type": "string"}}, "outbox": {"$ref": "#/$defs/DiagnosisOutbox"}, "outboxFailed": {"$comment": "the outbox rows the coordinator refused in the last day (journal outbox_failed), newest first, at most 20", "type": "array", "items": {"$ref": "#/$defs/DiagnosisOutboxFailed"}}, "transfersFailed": {"$comment": "artifact transfers that failed in the last day, newest first", "type": "array", "items": {"$ref": "#/$defs/DiagnosisTransfer"}}, "commands": {"$comment": "commands in the journal that are not settled, oldest first", "type": "array", "items": {"$ref": "#/$defs/DiagnosisCommand"}}, "inventory": {"$ref": "#/$defs/DiagnosisInventory"}, "firstExecutorProbe": {"$ref": "#/$defs/ExecutorProbeEvidence"}}},
     "DiagnosisOutbox": {"type": "object", "required": ["rows", "routes"], "properties": {"rows": {"type": "integer"}, "oldestAt": {"$comment": "the oldest queued row's time, ms; absent when empty or unknown", "type": "integer"}, "routes": {"type": "array", "items": {"$ref": "#/$defs/DiagnosisRoute"}}}},
     "DiagnosisRoute": {"type": "object", "required": ["route", "rows"], "properties": {"route": {"type": "string"}, "rows": {"type": "integer"}}},
     "DiagnosisOutboxFailed": {"type": "object", "required": ["route", "status", "reason", "at"], "properties": {"route": {"type": "string"}, "status": {"type": "integer"}, "reason": {"type": "string"}, "at": {"type": "integer"}, "executionId": {"type": "string"}, "artifactId": {"type": "string"}}},
@@ -652,6 +652,25 @@
         "expected": {"type": "string", "$comment": "the release's pin; absent while tool pins are off"},
         "observed": {"type": ["string", "null"], "$comment": "x.y.z from <tool> --version; null when missing or unreadable"}
       }
+    },
+    "ExecutorProbeEvidence": {
+      "$comment": "First decisive updater probe for the latest probed executor release. The authenticated diagnosis supplies the host identity.",
+      "type": "object",
+      "required": ["release", "attemptAt", "at", "outcome"],
+      "properties": {
+        "release": {"type": "string", "$comment": "expected executor release"},
+        "attemptAt": {"type": "integer", "$comment": "probe window start in UTC milliseconds"},
+        "at": {"type": "integer", "$comment": "decisive read time in UTC milliseconds"},
+        "outcome": {"$ref": "#/$defs/ExecutorProbeOutcome"},
+        "observedRelease": {"type": "string", "$comment": "release in the signal, when known"},
+        "signalAt": {"type": "integer", "$comment": "signal write time in UTC milliseconds, when known"},
+        "executorStartedAt": {"type": "integer", "$comment": "UTC microseconds, only for a signal from the expected release with a known process start"},
+        "status": {"type": "integer", "$comment": "known HTTP failure status from the signal"}
+      }
+    },
+    "ExecutorProbeOutcome": {
+      "type": "string",
+      "enum": ["poll-ok", "poll-network", "poll-server-error", "poll-unsuccessful", "signal-unavailable", "signal-version-mismatch", "signal-outcome-unknown"]
     },
     "UpdateResult": {
       "$comment": "last of the host's update-state.json, written by fleet-update",

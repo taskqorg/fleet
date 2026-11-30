@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
+
+	"fleet/obs"
 )
 
 // Requirement: typed poll replies keep the complete old command identity across executor updates.
@@ -21,7 +25,27 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES(?,?,1)", "retained", body); err != nil {
 		t.Fatal(err)
 	}
+	// Both records travel through the existing diagnosis tail. The send must already be visible
+	// while the coordinator holds the reply, since that process can leave without an outcome.
+	f, err := os.CreateTemp(t.TempDir(), "executor.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	oldLog, oldPath := executorLog, logPath
+	executorLog, logPath = &logSink{path: f.Name(), file: f, orig: os.Stderr}, f.Name()
+	defer func() { executorLog, logPath = oldLog, oldPath }()
+	e.startedAt = 1796057875324000
+	ctx, span := obs.Start(t.Context(), "test.poll", obs.KindClient)
+	e.stopCtx = ctx
+	firstPollKey := "host=\"fake\" release=\"" + version + "\" executorStartedAt=1796057875324000 traceId=" + span.TraceID
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == pollRoute && r.URL.Query().Has("wait") {
+			tail := strings.Join(logTail(f.Name(), 10), "\n")
+			if !strings.Contains(tail, "first command poll send: "+firstPollKey) {
+				t.Errorf("the send receipt was missing while the request was in flight: %q", tail)
+			}
+		}
 		json.NewEncoder(w).Encode(M{"commands": []any{original}, "target": "1.2.3", "autoUpdate": "off"})
 	}))
 	defer server.Close()
@@ -37,8 +61,17 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if len(e.live) != 0 || count(e.db, "launches") != 0 || count(e.db, "outbox") != 0 {
 		t.Fatal("terminal replay caused work or a new receipt")
 	}
-	if lastSignal == nil || lastSignal.Target == nil || *lastSignal.Target != "1.2.3" || lastSignal.AutoUpdate != "off" {
+	if lastSignal == nil || lastSignal.Target == nil || *lastSignal.Target != "1.2.3" || lastSignal.AutoUpdate != "off" ||
+		lastSignal.ExecutorStartedAt == nil || *lastSignal.ExecutorStartedAt != e.startedAt {
 		t.Fatal("typed poll lost update fields")
+	}
+	if _, err := e.poll(); err != nil {
+		t.Fatal(err)
+	}
+	tail := strings.Join(diagnosis(e.db).LogTail, "\n")
+	if strings.Count(tail, "first command poll") != 2 || !strings.Contains(tail, "first command poll outcome: "+firstPollKey+" outcome=ok status=200") ||
+		strings.Contains(tail, "exit 99") {
+		t.Fatalf("first command poll evidence: %q", tail)
 	}
 }
 

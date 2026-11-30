@@ -33,6 +33,7 @@ const (
 
 var (
 	logPath      string // the executor log file; empty until startLog
+	executorLog  *logSink
 	logStarted   = time.Now()
 	diagnoseNext atomic.Bool // the last poll reply asked for a report
 )
@@ -57,8 +58,28 @@ func startLog(root string) {
 	orig := os.Stderr
 	l := &logSink{path: path, file: f, orig: orig}
 	logPath = path
+	executorLog = l
 	os.Stderr = w
 	errtrack.Go("log.copy", func() { l.copy(r) })
+}
+
+// Poll evidence uses the same rotating log, written before a restart can discard the stderr pipe.
+func (e *executor) logFirstPoll(event, traceID, outcome string, status int) {
+	line := fmt.Sprintf("first command poll %s: host=%q release=%q executorStartedAt=%d", event, e.host, version, e.startedAt)
+	if traceID != "" {
+		line += " traceId=" + traceID
+	}
+	if outcome != "" {
+		line += " outcome=" + outcome
+	}
+	if status != 0 {
+		line += fmt.Sprintf(" status=%d", status)
+	}
+	if executorLog != nil {
+		executorLog.line(line)
+	} else {
+		fmt.Fprintln(os.Stderr, line)
+	}
 }
 
 type logSink struct {

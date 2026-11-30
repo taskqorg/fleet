@@ -21,6 +21,10 @@
           "type": "string"
         },
         "running": {"type": "string"},
+        "executorStartedAt": {
+          "$comment": "executor process start in UTC microseconds, shared with the first command-poll log lines",
+          "type": "integer"
+        },
         "pollOk": {"type": "boolean"},
         "pollError": {
           "$comment": "network or http-<status> of the last failed poll; absent when the poll succeeded",
@@ -38,7 +42,8 @@
           "type": "object",
           "additionalProperties": {"type": "string"}
         },
-        "last": {"$ref": "host-protocol.schema.json#/$defs/UpdateResult"}
+        "last": {"$ref": "host-protocol.schema.json#/$defs/UpdateResult"},
+        "firstExecutorProbe": {"$ref": "host-protocol.schema.json#/$defs/ExecutorProbeEvidence"}
       }
     },
     "RendererQualificationState": {

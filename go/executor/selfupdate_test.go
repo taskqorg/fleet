@@ -48,14 +48,27 @@ func TestUpdateSignalWrittenOnChange(t *testing.T) {
 	}
 }
 
-func TestLastUpdate(t *testing.T) {
+func TestLocalUpdateState(t *testing.T) {
 	root := t.TempDir()
-	if lastUpdate(root) != nil {
+	if st := localUpdateState(root); st.Last != nil || st.FirstExecutorProbe != nil {
 		t.Fatal("no state file")
 	}
 	os.MkdirAll(filepath.Join(root, "update"), 0o700)
-	os.WriteFile(filepath.Join(root, "update", "update-state.json"), []byte(`{"last":{"version":"1.261111.0","state":"ok","at":"x"}}`), 0o600)
-	if u := lastUpdate(root); u == nil || u.State != "ok" || u.Version != "1.261111.0" {
-		t.Fatalf("%v", lastUpdate(root))
+	file := filepath.Join(root, "update", "update-state.json")
+	for _, c := range []struct {
+		probe string
+		known bool
+	}{
+		{`null`, false},
+		{`{"release":"1.261111.0","attemptAt":1,"at":"invalid","outcome":"poll-ok"}`, false},
+		{`{"release":"1.261111.0","attemptAt":1,"at":2,"outcome":"poll-ok"}`, true},
+	} {
+		if err := os.WriteFile(file, []byte(`{"last":{"version":"1.261111.0","state":"ok","at":"x"},"firstExecutorProbe":`+c.probe+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st := localUpdateState(root)
+		if st.Last == nil || st.Last.State != "ok" || st.Last.Version != "1.261111.0" || (st.FirstExecutorProbe != nil) != c.known {
+			t.Fatalf("update state for probe %s: %+v", c.probe, st)
+		}
 	}
 }

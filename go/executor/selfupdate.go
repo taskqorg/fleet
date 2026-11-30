@@ -135,14 +135,39 @@ func pollFields(a answer) (bool, *string) {
 	return ok, &perr
 }
 
-// lastUpdate: last of <data dir>/update/update-state.json (written by fleet-update), nil when absent.
-func lastUpdate(root string) *contract.UpdateResult {
-	var st contract.UpdateStateFile
+// localUpdateState: <data dir>/update/update-state.json (written by fleet-update), empty when unavailable.
+func localUpdateState(root string) contract.UpdateStateFile {
+	var st struct {
+		Last               *contract.UpdateResult `json:"last"`
+		FirstExecutorProbe json.RawMessage        `json:"firstExecutorProbe"`
+	}
 	b, err := os.ReadFile(filepath.Join(root, "update", "update-state.json"))
 	if err != nil || json.Unmarshal(b, &st) != nil {
-		return nil
+		return contract.UpdateStateFile{}
 	}
-	return st.Last
+	out := contract.UpdateStateFile{Last: st.Last}
+	var probe contract.ExecutorProbeEvidence
+	if json.Unmarshal(st.FirstExecutorProbe, &probe) == nil && probe.Outcome.Valid() {
+		out.FirstExecutorProbe = &probe
+	}
+	return out
+}
+
+func commandPollOutcome(a answer) string {
+	switch {
+	case a.kind == answerOK:
+		return "ok"
+	case a.timeout:
+		return "timeout"
+	case a.status == 0:
+		return "transport-error"
+	case a.kind == answerEdge:
+		return "edge"
+	case a.kind == answerRetry:
+		return "retryable-http"
+	default:
+		return "refused"
+	}
 }
 
 // selftest: no network; an in-memory journal opens and the harness table is loaded.

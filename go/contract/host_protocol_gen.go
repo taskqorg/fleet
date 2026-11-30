@@ -1526,6 +1526,51 @@ func (v *ExecutionResourceSummary) Validate() error {
 	return nil
 }
 
+// ExecutorProbeEvidence: First decisive updater probe for the latest probed executor release. The authenticated diagnosis supplies the host identity.
+type ExecutorProbeEvidence struct {
+	At                int64                `json:"at"`
+	AttemptAt         int64                `json:"attemptAt"`
+	ExecutorStartedAt *int64               `json:"executorStartedAt,omitempty"`
+	ObservedRelease   *string              `json:"observedRelease,omitempty"`
+	Outcome           ExecutorProbeOutcome `json:"outcome"`
+	Release           string               `json:"release"`
+	SignalAt          *int64               `json:"signalAt,omitempty"`
+	Status            *int64               `json:"status,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutorProbeEvidence) Validate() error {
+	if err := Check(&v.Outcome, "outcome"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ExecutorProbeOutcome string
+
+const (
+	ExecutorProbeOutcomePollOk                ExecutorProbeOutcome = "poll-ok"
+	ExecutorProbeOutcomePollNetwork           ExecutorProbeOutcome = "poll-network"
+	ExecutorProbeOutcomePollServerError       ExecutorProbeOutcome = "poll-server-error"
+	ExecutorProbeOutcomePollUnsuccessful      ExecutorProbeOutcome = "poll-unsuccessful"
+	ExecutorProbeOutcomeSignalUnavailable     ExecutorProbeOutcome = "signal-unavailable"
+	ExecutorProbeOutcomeSignalVersionMismatch ExecutorProbeOutcome = "signal-version-mismatch"
+	ExecutorProbeOutcomeSignalOutcomeUnknown  ExecutorProbeOutcome = "signal-outcome-unknown"
+)
+
+// ExecutorProbeOutcomeValues lists every ExecutorProbeOutcome in schema order.
+var ExecutorProbeOutcomeValues = []ExecutorProbeOutcome{ExecutorProbeOutcomePollOk, ExecutorProbeOutcomePollNetwork, ExecutorProbeOutcomePollServerError, ExecutorProbeOutcomePollUnsuccessful, ExecutorProbeOutcomeSignalUnavailable, ExecutorProbeOutcomeSignalVersionMismatch, ExecutorProbeOutcomeSignalOutcomeUnknown}
+
+// Valid: v is one of the schema's values.
+func (v ExecutorProbeOutcome) Valid() bool {
+	for _, x := range ExecutorProbeOutcomeValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 // FleetEventType: Event types the executor itself originates. Native harness records keep their own open type. Readers log an unknown type as a problem, never fail (hosts may run another release during self-update).
 type FleetEventType string
 
@@ -1716,16 +1761,17 @@ func (v *HostConsumer) Validate() error {
 
 // HostDiagnosis: What a person used to read on the host (docs/designs/fleet-system-management.md#hosts, host_diagnose): built by the executor (diagnose.go), credentials redacted.
 type HostDiagnosis struct {
-	At              int64                   `json:"at"`
-	Commands        []DiagnosisCommand      `json:"commands"`
-	Inventory       *DiagnosisInventory     `json:"inventory,omitempty"`
-	LogPath         *string                 `json:"logPath,omitempty"`
-	LogTail         []string                `json:"logTail"`
-	Outbox          DiagnosisOutbox         `json:"outbox"`
-	OutboxFailed    []DiagnosisOutboxFailed `json:"outboxFailed"`
-	Pid             *int64                  `json:"pid,omitempty"`
-	StartedAt       *int64                  `json:"startedAt,omitempty"`
-	TransfersFailed []DiagnosisTransfer     `json:"transfersFailed"`
+	At                 int64                   `json:"at"`
+	Commands           []DiagnosisCommand      `json:"commands"`
+	FirstExecutorProbe *ExecutorProbeEvidence  `json:"firstExecutorProbe,omitempty"`
+	Inventory          *DiagnosisInventory     `json:"inventory,omitempty"`
+	LogPath            *string                 `json:"logPath,omitempty"`
+	LogTail            []string                `json:"logTail"`
+	Outbox             DiagnosisOutbox         `json:"outbox"`
+	OutboxFailed       []DiagnosisOutboxFailed `json:"outboxFailed"`
+	Pid                *int64                  `json:"pid,omitempty"`
+	StartedAt          *int64                  `json:"startedAt,omitempty"`
+	TransfersFailed    []DiagnosisTransfer     `json:"transfersFailed"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1735,6 +1781,11 @@ func (v *HostDiagnosis) Validate() error {
 	}
 	for i := range v.Commands {
 		if err := Check(&v.Commands[i], "commands"); err != nil {
+			return err
+		}
+	}
+	if v.FirstExecutorProbe != nil {
+		if err := Check(v.FirstExecutorProbe, "firstExecutorProbe"); err != nil {
 			return err
 		}
 	}
