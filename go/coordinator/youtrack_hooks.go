@@ -281,8 +281,10 @@ func youtrackHooksConnect(q *Request, r *contract.YoutrackHooksConnectRequest) (
 		out.Revision = int64(next)
 		return audit(q, "trigger:"+saved.ID, "youtrackBindingRevision", saved.Revision, next, auditExtra{ProjectID: &saved.ProjectID})
 	})
-	if refused := (*HTTPError)(nil); errors.As(err, &refused) && refused.Code == 409 {
-		return out, fail(409, refused.Msg+". YouTrack already holds a new bearer: signals answer 401 until this operation succeeds")
+	if refused := (*HTTPError)(nil); errors.As(err, &refused) {
+		late := *refused
+		late.Msg += ". YouTrack already holds a new bearer: signals answer 401 until a later youtrack_hooks_connect succeeds"
+		return out, &late
 	}
 	if err != nil {
 		return out, err
