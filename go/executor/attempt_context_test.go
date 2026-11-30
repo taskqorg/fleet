@@ -69,8 +69,8 @@ func TestAttemptInstructionAssemblyAcrossHarnessShapes(t *testing.T) {
 			}
 			switch name {
 			case "codex":
-				if !strings.Contains(strings.Join(cmd.Args, "\x00"), "developer_instructions="+enc(text)) {
-					t.Fatal("CLI mismatch")
+				if strings.Contains(strings.Join(cmd.Args, "\x00"), "developer_instructions") {
+					t.Fatal("instructions in argv; only the protocol carries them")
 				}
 				s := &codexSession{profile: runtime, root: "/work", stage: 0}
 				frames, _, _, err := s.Receive(M{"id": 1, "result": M{"userAgent": "fixture"}})

@@ -121,12 +121,6 @@ func profileInstructions(v any) string {
 	}](v).Instructions
 }
 
-// profileApply: JSON string quoting is also valid TOML basic-string quoting for these values.
-func profileApply(c *exec.Cmd, instructions string) {
-	c.Args = append(c.Args, "-c", "developer_instructions="+enc(instructions))
-
-}
-
 func profilePrepare(v any, account string, skills any) (M, M, error) {
 	profile, err := contract.ParseProfile([]byte(enc(v)))
 	if err != nil {
@@ -178,11 +172,11 @@ func profilePrepareParsed(profile contract.Profile, v any, account string, skill
 			"mcpServerSha256":     sha(bin)}}, selected, nil
 }
 
-// Apply the same executor-resolved text used by the native protocol and preparation receipt.
+// Apply the same executor-resolved text used by the native protocol and preparation receipt. Codex gets it only over
+// the app-server protocol on stdin (developerInstructions and thread/inject_items, codexSession.Receive), never in
+// argv: the text has no size limit (attempt context, bot memory), and one argument over the operating system's limit
+// (128 KiB on Linux) fails the spawn with E2BIG.
 func applyResolvedInstructions(cmd *exec.Cmd, harness, text string) {
-	if harness == "codex" {
-		profileApply(cmd, text)
-	}
 	if harness == "claude" {
 		for i := 1; i+1 < len(cmd.Args); i++ {
 			if cmd.Args[i] == "--system-prompt" {
