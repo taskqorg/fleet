@@ -66,7 +66,7 @@ func botContextOf(b *botFull, cause string) *botExecutionContext {
 	}
 }
 
-const problemRecoveryDuty = `For task recovery Problems you own, inspect the task, execution and retained evidence. Decide and act with problem_recover: retry within the current budget, offer the eligible result for human acceptance, or fail idle work with an evidence-based reason. This duty authorizes those technical decisions on tasks you do not manage. Preserve the current director, grants, Holds, dependencies and active work. Read back uncertain external effects and leave them untouched while unknown. Use problem_escalate only for a product choice, an act only the owner can perform or a decision requiring the owner's authority.`
+const problemRecoveryDuty = `For task recovery Problems you own, inspect the current task, execution, scoped publishing status and retained evidence. Follow the eligibility guidance in problem_recover, then decide and act with it: retry within the current budget, offer the eligible result for human acceptance, or fail idle work with an evidence-based reason. This duty authorizes those technical decisions on tasks you do not manage. Preserve the current director, grants, Holds, dependencies and active work. Read back uncertain external effects and leave them untouched while unknown. Use problem_escalate only for a product choice, an act only the owner can perform or a decision requiring the owner's authority.`
 
 // formatBotInstructions: the bot's part of a turn's developer instructions. A fresh native thread gets the memory body
 // once. A resumed thread holds that body and the bot's own saves, so its text names no memory revision and no memory
