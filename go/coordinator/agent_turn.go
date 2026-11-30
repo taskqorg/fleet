@@ -631,7 +631,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		var promotedBot *botFull
 		var isBotHome bool
-		_, es := obs.Start(q.ctx(), "promote.enqueue", obs.KindInternal)
+		enqueueCtx, es := obs.Start(q.ctx(), "promote.enqueue", obs.KindInternal)
 		e, err := func() (agentExecution, error) {
 			s, err := sessionLocked(q, sid)
 			if err != nil {
@@ -671,7 +671,10 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 					BotContext *botExecutionContext `json:"botContext,omitempty"`
 				}{botContextOf(promotedBot, "")}
 			}
-			return agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID})
+			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID})
+			call.End(err)
+			return e, err
 		}()
 		es.End(err)
 		if err != nil {
