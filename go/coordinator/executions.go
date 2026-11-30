@@ -541,7 +541,9 @@ func executionPutRaw(q *Request, e rawObject) error {
 		return err
 	}
 	parent := firstString(e.text("parentExecutionId"), e.text("continuationOf"), e.text("pipelineStepId"), e.text("pipelineRunId"))
-	if parent == "" && handoff != nil && len(handoff.Turns) > 0 {
+	// Only a fork takes ancestry from its handoff. Same-session handoffs carry
+	// context for an existing turn, which can itself appear in the transcript.
+	if parent == "" && handoff != nil && handoff.Strategy == "fork_summary" && len(handoff.Turns) > 0 {
 		parent = handoff.Turns[len(handoff.Turns)-1]
 	}
 	if parent == "" {

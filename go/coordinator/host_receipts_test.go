@@ -7,19 +7,21 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // T-FLT-141: after an unbound host move, dispatch must hand off the retained
-// context. The new thread binds to its own run and fences subsequent receipts.
+// context. The new thread binds to its own primary run and fences subsequent receipts.
 func TestHostMoveNativeReceipt(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host, session = "windows", "moved"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO session (id,payload) VALUES
-	 ('moved','{"nativeSessionId":"prior-thread","nativeSessions":{"codex::::":{"nativeSessionId":"prior-thread","executionId":"prior-run","seen":1}}}');
-	 INSERT INTO execution (id,kind,state,observation,session_id,host_id,harness,started_at,data)
-	 VALUES ('prior-run','agent_run','succeeded','confirmed','moved','pds18-native','codex',now(),'{"startedAt":1}'),
-	        ('abandoned-run','agent_run','failed','unconfirmed','moved','windows','codex',now(),'{"startedAt":2}')`); err != nil {
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO task (id,title,state) VALUES ('moved-task','Moved task','in_progress');
+	 INSERT INTO session (id,task_id,payload) VALUES
+	 ('moved','moved-task','{"nativeSessionId":"prior-thread","nativeSessions":{"codex::::":{"nativeSessionId":"prior-thread","executionId":"prior-run","seen":1}}}');
+	 INSERT INTO execution (id,kind,state,observation,session_id,task_id,host_id,harness,started_at,data)
+	 VALUES ('prior-run','agent_run','succeeded','confirmed','moved','moved-task','pds18-native','codex',now(),'{"startedAt":1}'),
+	        ('abandoned-run','agent_run','failed','unconfirmed','moved','moved-task','windows','codex',now(),'{"startedAt":2}')`); err != nil {
 		t.Fatal(err)
 	}
 	start := func(text, wantNative string) dispatchStartCommand {
@@ -77,6 +79,18 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 	}
 	if state != "succeeded" || native != "windows-thread" {
 		t.Fatalf("got %s / %s, want succeeded / windows-thread", state, native)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		primary, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: ptr("moved-task")})
+		if err != nil {
+			return err
+		}
+		if primary.ID != moved.ExecutionID {
+			t.Fatalf("primary task run = %s, want the moved turn %s", primary.ID, moved.ExecutionID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	sameHost := start("resume the Windows thread", "windows-thread")
