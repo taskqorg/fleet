@@ -164,9 +164,9 @@ func (u *updater) runExecutor() error {
 	}
 	defer r.Close()
 	p := &part{r: r, name: "executor", root: root, stage: root, dataDir: executorDataDir(), selfExec: true, bins: []string{"fleet-executor", "fleet-update"},
-		restart: command(restart...), health: u.executorHealth(signal), st: st}
+		restart: command(restart...), executorSignal: signal, st: st}
 	var in signalFile
-	if !readJSON(signal, &in) {
+	if !readUpdateSignal(signal, &in) {
 		log.Print("no update.json yet: the executor has not polled")
 		return nil
 	}
@@ -195,7 +195,7 @@ func (u *updater) runPDS18() error {
 	const execSignal = "/home/fleet-agent/.local/state/fleet/executor/update/update.json"
 	var sig signalFile
 	hostChanged := false
-	if readJSON(execSignal, &sig) && sig.HostId != "" && sig.HostId != str(st.HostId) {
+	if readUpdateSignal(execSignal, &sig) && sig.HostId != "" && sig.HostId != str(st.HostId) {
 		st.HostId, hostChanged = &sig.HostId, true // the coordinator shows these results on that host's row
 	}
 	defer func() {
@@ -231,8 +231,8 @@ func (u *updater) runPDS18() error {
 		restart: command("systemctl", "--user", "-M", "fleet@", "restart", "fleet", "fleet-gateway", "fleet-access-guard"),
 		health:  u.coordinatorHealth, st: &st.Coordinator}
 	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: filepath.Dir(filepath.Dir(execSignal)), selfExec: true, bins: []string{"fleet-executor"},
-		restart: command("systemctl", "--user", "-M", "fleet-agent@", "restart", "fleet-executor"),
-		health:  u.executorHealth(execSignal), st: &st.Executor}
+		restart:        command("systemctl", "--user", "-M", "fleet-agent@", "restart", "fleet-executor"),
+		executorSignal: execSignal, st: &st.Executor}
 	// The host's autoUpdate holds its executor only. The coordinator side (coordinator, gateway, guard, UI) serves every
 	// host, so a hold on PDS18's work host must not freeze it: 2026-11-26 a hold set to let pds18-native's executor take
 	// work kept a coordinator fix from the hosts that needed it. FLEET_RELEASE_PAUSE stops new releases for all.
@@ -260,7 +260,7 @@ func (u *updater) runPDS18() error {
 	// change waits for an idle executor (release pacing, docs/designs/fleet-host-updates.md section 7).
 	offered := func() string {
 		var s signalFile
-		if !readJSON(execSignal, &s) {
+		if !readUpdateSignal(execSignal, &s) {
 			return ""
 		}
 		return str(s.Target)

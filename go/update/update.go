@@ -64,6 +64,22 @@ type State = contract.UpdateStateFile
 // signalFile is <data dir>/update/update.json (contracts/host-files.schema.json), written by the executor.
 type signalFile = contract.UpdateSignal
 
+// readUpdateSignal treats malformed optional diagnostic metadata as unknown.
+func readUpdateSignal(path string, s *signalFile) bool {
+	in := struct {
+		*signalFile
+		ExecutorStartedAt json.RawMessage `json:"executorStartedAt"`
+	}{signalFile: s}
+	if !readJSON(path, &in) {
+		return false
+	}
+	var started int64
+	if json.Unmarshal(in.ExecutorStartedAt, &started) == nil && started > 0 {
+		s.ExecutorStartedAt = &started
+	}
+	return true
+}
+
 // str: an optional field's value, "" when absent.
 func str(p *string) string {
 	if p == nil {
@@ -103,6 +119,7 @@ type part struct {
 	selfExec          bool   // true lets an executor poller self-exec into cand before falling back to unit restart
 	restart           func() error
 	health            func(ver string) probe
+	executorSignal    string // executor health comes from this update.json
 	st                *State
 }
 
@@ -489,7 +506,7 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 			allowSelfExec = false
 			grace := min(5*time.Second, u.window/2)
 			for end := u.now().Add(grace); u.now().Before(end); {
-				if p.health(ver) == up {
+				if result, _ := p.checkHealth(ver); result == up {
 					restart = false
 					break
 				}
@@ -502,7 +519,11 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 			}
 		}
 		restart = true
-		switch u.probe(p, ver) {
+		result, evidence := u.probe(p, ver)
+		if prior := p.st.FirstExecutorProbe; evidence != nil && (prior == nil || prior.Release != ver) {
+			p.st.FirstExecutorProbe = evidence
+		}
+		switch result {
 		case up:
 			p.r.Remove(startsFile)
 			now := u.now()
@@ -543,11 +564,16 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 	}
 }
 
-func (u *updater) probe(p *part, ver string) probe {
-	last := down
-	for end := u.now().Add(u.window); ; {
-		if last = p.health(ver); last == up || !u.now().Before(end) {
-			return last
+func (u *updater) probe(p *part, ver string) (probe, *contract.ExecutorProbeEvidence) {
+	start := u.now()
+	for {
+		result, evidence := p.checkHealth(ver)
+		at := u.now()
+		if result == up || !at.Before(start.Add(u.window)) {
+			if evidence != nil {
+				evidence.AttemptAt, evidence.At = start.UnixMilli(), at.UnixMilli()
+			}
+			return result, evidence
 		}
 		time.Sleep(u.tick)
 	}
@@ -609,20 +635,56 @@ func (u *updater) smoke(c *http.Client) probe {
 	return up
 }
 
-func (u *updater) executorHealth(signal string) func(string) probe {
-	return func(ver string) probe {
-		var s signalFile
-		if !readJSON(signal, &s) || s.Running != ver {
-			return down
-		}
-		if s.PollOk {
-			return up
-		}
-		if str(s.PollError) == "network" || strings.HasPrefix(str(s.PollError), "http-5") {
-			return waiting
-		}
-		return down
+func (p *part) checkHealth(ver string) (probe, *contract.ExecutorProbeEvidence) {
+	if p.executorSignal != "" {
+		return executorHealth(p.executorSignal, ver)
 	}
+	return p.health(ver), nil
+}
+
+func executorHealth(signal, ver string) (probe, *contract.ExecutorProbeEvidence) {
+	e := &contract.ExecutorProbeEvidence{Release: ver, Outcome: contract.ExecutorProbeOutcomeSignalUnavailable}
+	var s signalFile
+	if !readUpdateSignal(signal, &s) {
+		return down, e
+	}
+	if verRe.MatchString(s.Running) || s.Running == "dev" {
+		e.ObservedRelease = &s.Running
+	}
+	if at, err := time.Parse(time.RFC3339, s.At); err == nil {
+		ms := at.UnixMilli()
+		e.SignalAt = &ms
+	}
+	if s.Running == "" {
+		return down, e
+	}
+	if s.Running != ver {
+		e.Outcome = contract.ExecutorProbeOutcomeSignalVersionMismatch
+		return down, e
+	}
+	e.ExecutorStartedAt = s.ExecutorStartedAt
+	perr := str(s.PollError)
+	if raw, ok := strings.CutPrefix(perr, "http-"); ok && len(raw) == 3 {
+		if status, err := strconv.ParseInt(raw, 10, 64); err == nil && status >= 100 && status <= 599 {
+			e.Status = &status
+		}
+	}
+	switch {
+	case s.PollOk:
+		e.Outcome = contract.ExecutorProbeOutcomePollOk
+		return up, e
+	case perr == "network":
+		e.Outcome = contract.ExecutorProbeOutcomePollNetwork
+		return waiting, e
+	case strings.HasPrefix(perr, "http-5"):
+		e.Outcome = contract.ExecutorProbeOutcomePollServerError
+		return waiting, e
+	case e.Status != nil:
+		e.Outcome = contract.ExecutorProbeOutcomePollUnsuccessful
+	default:
+		e.Outcome = contract.ExecutorProbeOutcomeSignalOutcomeUnknown
+	}
+	return down, e
 }
 
 func (u *updater) latest() string {

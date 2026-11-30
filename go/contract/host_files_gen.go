@@ -90,14 +90,15 @@ func (v *RendererWorkerChecks) Validate() error {
 
 // UpdateSignal: <data dir>/update/update.json: written by the executor from its poll answers (temp file, then rename, only when a value other than at changes), read by fleet-update
 type UpdateSignal struct {
-	At            string  `json:"at"`
-	AutoUpdate    string  `json:"autoUpdate"`
-	HostId        string  `json:"hostId"`
-	PollError     *string `json:"pollError,omitempty"`
-	PollOk        bool    `json:"pollOk"`
-	RestartTarget *string `json:"restartTarget,omitempty"`
-	Running       string  `json:"running"`
-	Target        *string `json:"target"`
+	At                string  `json:"at"`
+	AutoUpdate        string  `json:"autoUpdate"`
+	ExecutorStartedAt *int64  `json:"executorStartedAt,omitempty"`
+	HostId            string  `json:"hostId"`
+	PollError         *string `json:"pollError,omitempty"`
+	PollOk            bool    `json:"pollOk"`
+	RestartTarget     *string `json:"restartTarget,omitempty"`
+	Running           string  `json:"running"`
+	Target            *string `json:"target"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -107,12 +108,18 @@ func (v *UpdateSignal) Validate() error {
 
 // UpdateStateFile: <data dir>/update/update-state.json, written by fleet-update; the executor reads last and sends it in its poll. fleet-update keeps the same shape per part in pds18-state.json and in ui-state.json
 type UpdateStateFile struct {
-	Last    *UpdateResult     `json:"last,omitempty"`
-	Refused map[string]string `json:"refused,omitempty"`
+	FirstExecutorProbe *ExecutorProbeEvidence `json:"firstExecutorProbe,omitempty"`
+	Last               *UpdateResult          `json:"last,omitempty"`
+	Refused            map[string]string      `json:"refused,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *UpdateStateFile) Validate() error {
+	if v.FirstExecutorProbe != nil {
+		if err := Check(v.FirstExecutorProbe, "firstExecutorProbe"); err != nil {
+			return err
+		}
+	}
 	if v.Last != nil {
 		if err := Check(v.Last, "last"); err != nil {
 			return err

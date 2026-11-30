@@ -23,6 +23,7 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/harnessrelease"
+	"fleet/obs"
 )
 
 var shutdown atomic.Bool
@@ -45,6 +46,8 @@ type executor struct {
 	browserHealth productionBrowserHealth
 	siteHealth    siteAccessHealth
 	lastInventory atomic.Pointer[contract.DiagnosisInventory]
+	startedAt     int64 // UTC microseconds, stable for this process image, including after an in-place exec
+	firstPollSent atomic.Bool
 	loadMu        sync.Mutex
 	loadMemAt     time.Time
 	loadMemFree   float64
@@ -215,7 +218,7 @@ func runExecutor() error {
 		sessions = filepath.Join(root, "sessions")
 	}
 	logStatus(db, host)
-	e := &executor{db: db, ex: db, root: root, url: url, token: token, host: host, live: map[string]*live{}, sessions: sessions, harnessCache: map[string]M{}, storeCfg: storeConfig()}
+	e := &executor{db: db, ex: db, root: root, url: url, token: token, host: host, live: map[string]*live{}, sessions: sessions, harnessCache: map[string]M{}, storeCfg: storeConfig(), startedAt: logStarted.UnixMicro()}
 	if err := requeueUnauthorized(db); err != nil {
 		return err
 	}
@@ -423,27 +426,44 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
 	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
-		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: managedVersions(), ToolVersions: toolVersions(), Update: lastUpdate(e.root),
+		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: managedVersions(), ToolVersions: toolVersions(),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, Load: e.sampleHostLoad()}
+	update := localUpdateState(e.root)
+	body.Update = update.Last
 	if diagnoseNext.Swap(false) {
 		body.Diagnosis = diagnosis(e.db)
 		body.Diagnosis.Inventory = e.lastInventory.Load()
+		body.Diagnosis.FirstExecutorProbe = update.FirstExecutorProbe
 	}
 	var a answer
+	var pollOutcome string
+	if e.startedAt != 0 && e.firstPollSent.CompareAndSwap(false, true) {
+		traceID, _, _ := obs.ParseTraceparent(obs.Traceparent(ctx))
+		e.logFirstPoll("send", traceID, "", 0)
+		defer func() {
+			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
+		}()
+	}
 	if wait > 0 {
 		a = sendPoll(ctx, e.url, e.token, pollRoute+"?wait="+wait.String(), body)
 	} else {
 		a = sendWithClient(ctx, outboxClient, e.url, e.token, pollRoute, pollRoute, body)
 	}
+	pollOutcome = commandPollOutcome(a)
 	if a.status == 410 && strings.Contains(a.text, "host-removed") {
+		pollOutcome = "host-removed"
 		return nil, nil, errHostRemoved
 	}
 	if err := ctx.Err(); err != nil && a.kind == answerRetry {
+		pollOutcome = "cancelled"
 		// The exchange cancelled its own heartbeat poll (or the executor stops): not a poll failure for update.json.
 		return nil, nil, err
 	}
 	signalMu.Lock()
 	sig := updateSignal{HostId: e.host, Running: version, AutoUpdate: "on"}
+	if e.startedAt != 0 {
+		sig.ExecutorStartedAt = &e.startedAt
+	}
 	if lastSignal != nil {
 		sig.Target, sig.AutoUpdate = lastSignal.Target, lastSignal.AutoUpdate
 	}
@@ -453,6 +473,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		var err error
 		reply, err = decodePoll(a.value)
 		if err != nil {
+			pollOutcome = "invalid-reply"
 			a.kind, a.text = answerRetry, "invalid poll reply: "+err.Error()
 			sig.PollOk, sig.PollError = pollFields(a)
 		} else {

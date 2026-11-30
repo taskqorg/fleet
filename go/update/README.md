@@ -13,6 +13,7 @@
 - `fleet-update install-local <verified-stage> <releases>` prepares the managed CLI cache and switches the local release under the same lock as auto-update.
 - `fleet-update selftest` verifies the compiled-in Ed25519 release-key setup.
 - The files it shares with the executor are declared in [`contracts/host-files.schema.json`](../../contracts/host-files.schema.json) and generated into `contract`: `update.json` (`contract.UpdateSignal`, written by the executor), `update-state.json` (`contract.UpdateStateFile`, whose `last` the executor sends in its poll), and on PDS18 `pds18-state.json` (`contract.Pds18StateFile`, read by the coordinator). Hosts run mixed versions during an update, so these shapes change only compatibly.
+- The same state file holds the first decisive executor probe for the latest probed release. A matching signal can identify its writer's process start. Missing signals and signals from another release leave that join unknown. The result is read through the existing host diagnosis.
 
 ## Invariants
 

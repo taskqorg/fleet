@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fleet/harnessrelease"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -19,6 +18,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"fleet/contract"
+	"fleet/harnessrelease"
 )
 
 func TestNewer(t *testing.T) {
@@ -164,22 +166,67 @@ func TestHeld(t *testing.T) {
 }
 
 func TestExecutorHealth(t *testing.T) {
-	sig := filepath.Join(t.TempDir(), "update.json")
-	h := newUpdater(nil).executorHealth(sig)
+	const version = "1.261111.1"
 	for _, c := range []struct {
-		body string
-		want probe
+		name, body string
+		state      contract.UpdateState
+		outcome    contract.ExecutorProbeOutcome
+		status     int64
+		attempt    bool
 	}{
-		{`{"running":"1.261111.0","pollOk":true}`, up},
-		{`{"running":"1.261111.0","pollError":"network"}`, waiting},
-		{`{"running":"1.261111.0","pollError":"http-503"}`, waiting},
-		{`{"running":"1.261111.0","pollError":"http-401"}`, down},
-		{`{"running":"1.261110.0","pollOk":true}`, down},
+		{"success", `{"running":"1.261111.1","pollOk":true,"executorStartedAt":1796057875324000}`, "ok", "poll-ok", 0, true},
+		{"waiting-network", `{"running":"1.261111.1","pollError":"network","executorStartedAt":1796057875324000}`, "pending", "poll-network", 0, true},
+		{"waiting-server", `{"running":"1.261111.1","pollError":"http-503"}`, "pending", "poll-server-error", 503, false},
+		{"refused", `{"running":"1.261111.1","pollError":"http-401","executorStartedAt":1796057875324000}`, "refused", "poll-unsuccessful", 401, true},
+		{"unavailable", "", "refused", "signal-unavailable", 0, false},
+		{"stale-version", `{"running":"1.261111.0","pollOk":true,"executorStartedAt":1796057875324000}`, "refused", "signal-version-mismatch", 0, false},
+		{"legacy", `{"running":"1.261111.1","pollOk":true}`, "ok", "poll-ok", 0, false},
+		{"malformed-attempt", `{"running":"1.261111.1","pollOk":true,"executorStartedAt":"unknown"}`, "ok", "poll-ok", 0, false},
 	} {
-		os.WriteFile(sig, []byte(c.body), 0o600)
-		if got := h("1.261111.0"); got != c.want {
-			t.Errorf("%s: %v", c.body, got)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.u.window = 0 // Decide on the fixture's one signal read, without a real-time wait.
+			f.release("1.261111.0", 0)
+			if r := f.run("1.261111.0"); r == nil || r.State != "ok" {
+				t.Fatalf("baseline release: %+v", r)
+			}
+			f.release(version, 0)
+			f.p.executorSignal = filepath.Join(t.TempDir(), "update.json")
+			if c.body != "" {
+				if err := os.WriteFile(f.p.executorSignal, []byte(c.body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := f.run(version)
+			if r == nil || r.State != c.state {
+				t.Fatalf("update health changed: %+v, want %s", r, c.state)
+			}
+			stateFile := filepath.Join(filepath.Dir(f.p.executorSignal), "update-state.json")
+			if err := writeJSON(stateFile, f.p.st, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var retained State
+			if !readJSON(stateFile, &retained) {
+				t.Fatal("update state unreadable")
+			}
+			p := retained.FirstExecutorProbe
+			if p == nil || p.Release != version || p.Outcome != c.outcome || p.AttemptAt <= 0 || p.At < p.AttemptAt ||
+				(p.ExecutorStartedAt != nil) != c.attempt || (p.Status == nil) != (c.status == 0) || p.Status != nil && *p.Status != c.status {
+				t.Fatalf("retained probe: %+v", p)
+			}
+			if c.state == "refused" && (f.current() != "1.261111.0" || f.restarts != 5) {
+				t.Fatalf("rollback: current %s, restart count %d", f.current(), f.restarts)
+			}
+			if c.state == "pending" {
+				f.p.st = &retained
+				if err := os.WriteFile(f.p.executorSignal, []byte(`{"running":"1.261111.1","pollOk":true}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if settled := f.run(version); settled == nil || settled.State != "ok" || retained.FirstExecutorProbe != p || f.restarts != 2 {
+					t.Fatalf("pending resume: %+v, probe %+v, restarts %d", settled, retained.FirstExecutorProbe, f.restarts)
+				}
+			}
+		})
 	}
 }
 

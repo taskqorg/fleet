@@ -157,6 +157,21 @@ func recordDiagnosis(q *Request, host string, r *contract.HostDiagnosis) error {
 	if r == nil || host == "" {
 		return nil
 	}
+	// PDS18's updater keeps its executor result on the coordinator side. Retain it with the same
+	// authenticated host report as the executor's first-poll log and under the same reader grant.
+	if st, ok := readPDS18State(); ok && deref(st.HostId) == host {
+		r.FirstExecutorProbe = st.Executor.FirstExecutorProbe
+	}
+	if p := r.FirstExecutorProbe; p != nil {
+		if !releaseVersionRe.MatchString(p.Release) || !p.Outcome.Valid() || p.AttemptAt <= 0 || p.At < p.AttemptAt {
+			r.FirstExecutorProbe = nil
+		} else if v := deref(p.ObservedRelease); v != p.Release {
+			p.ExecutorStartedAt = nil
+			if v != "dev" && !releaseVersionRe.MatchString(v) {
+				p.ObservedRelease = nil
+			}
+		}
+	}
 	return connDB(q.ctx(), q.app).HostDiagnosisPut(q.ctx(), db.HostDiagnosisPutParams{HostID: host, Report: jsonBytes(r)})
 }
 
