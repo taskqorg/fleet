@@ -192,3 +192,52 @@ func TestAccountChangeStartsFreshNative(t *testing.T) {
 	turn("b", "thread-b", "", "")               // the executor refuses the binding: the session forgets the thread
 	turn("b", "", "native_reset", "thread-b2")
 }
+
+// Requirement: a bounded handoff (native_reset at ingest, host_move and account_change at dispatch) reads the reply
+// text of the turns it keeps only, and renders the same text as one made from the whole transcript.
+// Risk: the handoff for a refused resume reads every reply of a long conversation inside the host's event request, the
+// request outlasts the executor's delivery deadline, and the batch is rolled back and resent without end (C-FLT-941:
+// 961 runs, the run's end held in the host's outbox for two hours).
+func TestBoundedHandoffReadsRecentRepliesOnly(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const session, runs = "long", hostMoveTurns + 3
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO session (id,project_id,payload) VALUES ('long','specq','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range runs {
+		id := fmt.Sprintf("long-%02d", i)
+		if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO execution (id,kind,state,observation,session_id,project_id,host_id,harness,started_at,data)
+		 VALUES ($1,'agent_run','succeeded','confirmed','long','specq','windows','codex',now()+make_interval(secs => $2),jsonb_build_object('startedAt',$2::int))`, id, i); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO event (id,execution_id,session_id,project_id,delta,type,event_seq,payload)
+		 VALUES ($1,$2,'long','specq',false,'item.completed',1,
+		  jsonb_build_object('data',jsonb_build_object('fleetNormalized',jsonb_build_object('blocks',jsonb_build_array(jsonb_build_object('kind','text','role','agent','markdown','reply of '||$2))))))`,
+			"event:"+id+":1", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var whole, recent []agentTurn
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+		if whole, err = transcriptForProject(q, session, "specq"); err != nil {
+			return err
+		}
+		recent, err = transcriptRecent(q, session, "specq")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(whole) != runs || len(recent) != runs || len(whole[0].assistant) != 1 {
+		t.Fatalf("turns: whole %d, recent %d, first reply %v", len(whole), len(recent), whole[0].assistant)
+	}
+	for i, turn := range recent {
+		if kept := i >= runs-hostMoveTurns; kept != (len(turn.assistant) == 1) || turn.executionID != whole[i].executionID {
+			t.Fatalf("turn %d (%s): reply read %v, want %v", i, turn.executionID, turn.assistant, kept)
+		}
+	}
+	for _, strategy := range []string{"native_reset", "account_change", "host_move"} {
+		if got, want := renderHandoff(recent, strategy, "s"), renderHandoff(whole, strategy, "s"); got != want || !strings.Contains(got, fmt.Sprintf("reply of long-%02d", runs-1)) {
+			t.Fatalf("%s handoff differs from the whole transcript's:\n%s", strategy, got)
+		}
+	}
+}

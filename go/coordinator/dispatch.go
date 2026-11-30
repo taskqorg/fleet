@@ -1963,7 +1963,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// Off the native session's host or account the new native session knows nothing: hand it the earlier turns, as a fork
 	// without a native fork does.
 	if moved && sess.PendingHandoffID == "" {
-		turns, err := transcriptForProject(q, sess.ID, sess.ProjectID)
+		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID)
 		if err != nil {
 			return none, err
 		}

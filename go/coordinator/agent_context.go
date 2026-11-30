@@ -186,7 +186,7 @@ func forgetRejectedNative(q *Request, executionID string) error {
 		}
 		if s.PendingHandoffID == "" {
 			project := firstString(e.dispatchProject(), s.ProjectID)
-			turns, err := transcriptForProject(q, s.ID, project)
+			turns, err := transcriptRecent(q, s.ID, project)
 			if err != nil {
 				return err
 			}
@@ -327,19 +327,36 @@ type agentTurn struct {
 
 // transcript: retained turns of a session as untrusted context.
 func transcript(q *Request, sid string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, nil)
+	return transcriptScoped(q, sid, nil, 0)
 }
 
 // transcriptForProject: retained turns of a session scoped to a single execution project so bot handoffs never leak
 // cross-project transcript context.
 func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID)
+	return transcriptScoped(q, sid, &projectID, 0)
 }
 
-func transcriptScoped(q *Request, sid string, projectID *string) ([]agentTurn, error) {
-	es, err := agentExecutions(q, sid)
+// transcriptRecent: transcriptForProject for a bounded handoff (host_move, account_change, native_reset). Every turn is
+// listed, so the handoff counts and names them all; the reply text is read for the last hostMoveTurns only, the ones
+// renderHandoff keeps. A reply is read from the run's stored events, so reading every turn walks the conversation's
+// whole event store (2026-11-30, C-FLT-941: 961 runs, 255 MB of events; the native_reset handoff made at ingest
+// outlasted the executor's delivery deadline on every attempt, so the batch was rolled back and resent for two hours
+// and the run's end stayed behind it in the host's outbox).
+func transcriptRecent(q *Request, sid, projectID string) ([]agentTurn, error) {
+	return transcriptScoped(q, sid, &projectID, hostMoveTurns)
+}
+
+// transcriptScoped: replies > 0 reads the reply text of the last replies turns only.
+func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([]agentTurn, error) {
+	all, err := agentExecutions(q, sid)
 	if err != nil {
 		return nil, err
+	}
+	es := make([]agentExecution, 0, len(all))
+	for _, e := range all {
+		if projectID == nil || firstString(e.ProjectID, e.dispatchProject()) == *projectID {
+			es = append(es, e)
+		}
 	}
 	msgs, err := messagesBySession(q, sid, nil)
 	if err != nil {
@@ -350,10 +367,7 @@ func transcriptScoped(q *Request, sid string, projectID *string) ([]agentTurn, e
 		return nil, err
 	}
 	out := []agentTurn{}
-	for _, e := range es {
-		if projectID != nil && firstString(e.ProjectID, e.dispatchProject()) != *projectID {
-			continue
-		}
+	for i, e := range es {
 		user := ""
 		for _, m := range msgs {
 			if m.ExecutionID == e.ID {
@@ -361,9 +375,11 @@ func transcriptScoped(q *Request, sid string, projectID *string) ([]agentTurn, e
 				break
 			}
 		}
-		reply, err := replyText(q, e.ID)
-		if err != nil {
-			return nil, err
+		var reply []string
+		if replies <= 0 || i >= len(es)-replies {
+			if reply, err = replyText(q, e.ID); err != nil {
+				return nil, err
+			}
 		}
 		t := agentTurn{executionID: e.ID, state: e.State, harness: harnessOfProfile(e.AgentConfig), user: user, assistant: reply}
 		for _, a := range arts {
