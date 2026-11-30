@@ -50,7 +50,7 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 				return err
 			}
 		}
-		queue("w1", "wake:child-run-1", "wake", "first finish")
+		queue("w1", "wake:child-run-1", "wake", `Fleet: your session fold-child finished execution child-run-1: failed. worker_done blocked: no key. Read it with execution_status {sessionId:"fold-child"}.`)
 		queue("t1", "trigger:tr:1", "trigger", "check the board")
 		queue("w2", "wake:child-run-2", "wake", "second finish")
 		queue("t2", "trigger:tr:2", "trigger", "check the board")
@@ -98,16 +98,16 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 			return sent[0].Text
 		}
 		text := turn("fold:w1", 4, "w1", "w2")
-		for _, want := range []string{"2 notices", "(1)", "1. second finish", "child-run-1 (state succeeded)"} {
+		for _, want := range []string{"2 notices", "(1)", "1. second finish", "\n   - child-run-1: failed. worker_done blocked: no key."} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("the turn's text lacks %q:\n%s", want, text)
 			}
 		}
-		if strings.Contains(text, "first finish") {
-			t.Fatalf("a child's earlier finish is named by id only:\n%s", text)
+		if strings.Count(text, "Fleet: your session") != 0 {
+			t.Fatalf("a child's earlier finish is its result line only:\n%s", text)
 		}
 		// A repeated send of a folded notice finds its queue row: its run, no conflict, no second delivery.
-		again, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &parent.ID, RequestId: ptr("wake:child-run-1"), Text: ptr("first finish")}, "wake")
+		again, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &parent.ID, RequestId: ptr("wake:child-run-1"), Text: ptr(row("w1").Text)}, "wake")
 		if err != nil || again.execution == nil || again.execution.ID != row("w1").ExecutionID {
 			t.Fatalf("a repeated wake answers its run: %v %v", again, err)
 		}
@@ -123,6 +123,40 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 		}
 		if text := turn("wake:child-run-3", 0, "w3"); text != "a finish after the question" {
 			t.Fatalf("a single wake keeps its text and request id, got %q", text)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Risk: a turn that cannot start takes every joined wake with it, and none is tried again.
+func TestFailedFoldKeepsJoinedWakes(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		// A profile that is not in the store: the turn cannot start (refreshProfile).
+		parent := agentSession{ID: "fold-fails", AgentConfig: []byte(`{"harness":"codex"}`)}
+		if err := sessionPut(q, &parent); err != nil {
+			return err
+		}
+		for i, id := range []string{"f1", "f2"} {
+			m := agentQueued{ID: id, SessionID: parent.ID, RequestID: "wake:gone-" + id, Text: id, State: "queued", CreatedAt: nowMs() + int64(i), SentBy: "Fleet", Source: "wake"}
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+		}
+		if err := agentPromoteOnly(q, parent.ID); err != nil {
+			return err
+		}
+		ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &parent.ID})
+		if err != nil || len(ms) != 2 {
+			t.Fatalf("two queue rows, got %d (%v)", len(ms), err)
+		}
+		if ms[0].State != "queued" || ms[0].Error == "" {
+			t.Fatalf("the oldest wake takes the error and waits, got %s %q", ms[0].State, ms[0].Error)
+		}
+		if ms[1].State != "queued" || ms[1].Error != "" || ms[1].ExecutionID != "" {
+			t.Fatalf("the joined wake stays queued and untouched, got %s %q %s", ms[1].State, ms[1].Error, ms[1].ExecutionID)
 		}
 		return nil
 	}); err != nil {

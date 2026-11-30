@@ -344,8 +344,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return none, fail(409, "Request identity conflict")
 		}
 		if queued[0].State == "started" && queued[0].ExecutionID != "" { // sent in a turn of several child wakes (agentPromoteOnly)
-			e, err := getExecution(q, queued[0].ExecutionID)
-			return agentSubmitted{execution: &e}, err
+			if e, err := executionMaybe(q, queued[0].ExecutionID); err != nil {
+				return none, err
+			} else if e != nil {
+				return agentSubmitted{execution: e}, nil
+			}
 		}
 		v, err := queueView(q, queued[0])
 		return agentSubmitted{queued: &queued[0], view: v}, err
@@ -567,8 +570,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		// The session's other waiting child wakes join this wake's turn: a parent that was busy or stalled otherwise
 		// answers each of them in a turn of its own, re-reading its whole thread every time (2026-11-30: 131 child
-		// wakes of 12 children drained as 131 turns). A trigger message between them keeps its own turn and its
-		// place. Any other message (a person's, a board wake) ends the scan: no wake sent after it runs before it.
+		// wakes of 12 children drained as 131 turns). A trigger message between them keeps its own turn, and the
+		// wakes sent after it run before it. Any other message (a person's, a board wake) ends the scan: no wake sent
+		// after it runs before it.
 		// A joined wake needs no terminal check of its own: boardWakeTerminal answers a child wake by its session,
 		// as it just did for m.
 		turn := []int{i}
@@ -662,29 +666,25 @@ func foldable(m agentQueued) bool {
 }
 
 // foldedText: the text of one turn for several waiting child wakes, oldest first. The finished turns of one child
-// session are one entry, at the place of the latest: that wake in full, and each earlier execution by id with its
-// state and worker_done report. Nothing is cut or lost; the text has no line repeated per finish but those.
+// session are one entry, at the place of the latest: that wake in full, and under it the result of each earlier
+// execution as its own wake gave it (wakeResult). Nothing is cut: the text has one notice per child session and one
+// result line per earlier finish.
 func foldedText(q *Request, notices []agentQueued) (string, error) {
 	type entry struct {
 		text    string
-		earlier []string // the child's earlier finished executions, oldest first
-		last    string   // and its latest, as earlier names it
+		earlier []string // the results of the child's earlier finished executions, oldest first
 	}
 	var entries []*entry
 	byKey := map[string]*entry{}
 	for _, m := range notices {
 		id := strings.TrimPrefix(m.RequestID, "wake:")
-		key, name := "wake:"+id, id
+		key := "wake:" + id
 		x, err := executionMaybe(q, id)
 		if pgCode(err) != "" {
 			return "", err
 		}
 		if err == nil && x != nil { // an execution that cannot be read keeps an entry of its own: promotion goes on
-			key, name = "child:"+x.SessionID, fmt.Sprintf("%s (state %s", id, x.State)
-			if r := x.Report; r != nil {
-				name += fmt.Sprintf(", worker_done %s: %s", r.Outcome, deref(r.Summary))
-			}
-			name += ")"
+			key = "child:" + x.SessionID
 		}
 		n := byKey[key]
 		if n == nil {
@@ -692,20 +692,33 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 			byKey[key] = n
 		} else { // the child's entry moves to its latest finish
 			entries = slices.DeleteFunc(entries, func(x *entry) bool { return x == n })
-			n.earlier = append(n.earlier, n.last)
+			n.earlier = append(n.earlier, wakeResult(n.text))
 		}
 		entries = append(entries, n)
-		n.text, n.last = m.Text, name
+		n.text = m.Text
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below, oldest first, one entry per child session (%d).", len(notices), len(entries))
 	for i, n := range entries {
 		fmt.Fprintf(&b, "\n\n%d. %s", i+1, n.text)
 		if len(n.earlier) > 0 {
-			fmt.Fprintf(&b, " This is the latest finish of that session. Its earlier executions finished too, with these results: %s.", strings.Join(n.earlier, ", "))
+			fmt.Fprintf(&b, " This is the latest finish of that session. Its earlier executions finished too, oldest first:\n   - %s", strings.Join(n.earlier, "\n   - "))
 		}
 	}
 	return b.String(), nil
+}
+
+// The words around an execution's result in a child wake's text (wake writes them, wakeResult reads them).
+const wakeResultOpen, wakeResultClose = " finished execution ", " Read it with execution_status "
+
+// wakeResult: the result part of a child wake's text, "<execution>: <status>. worker_done <outcome>: <summary>"; the
+// whole text when it is not in wake's form.
+func wakeResult(text string) string {
+	i, j := strings.Index(text, wakeResultOpen), strings.LastIndex(text, wakeResultClose)
+	if i < 0 || j < i+len(wakeResultOpen) {
+		return text
+	}
+	return text[i+len(wakeResultOpen) : j]
 }
 
 // agentCommandReceipt: steer queue state, the completion wake and handoff delivery state for a receipt (status legacy).
@@ -800,7 +813,7 @@ func wake(q *Request, e *agentExecution, status string) error {
 		report = fmt.Sprintf(" worker_done %s: %s", r.Outcome, deref(r.Summary))
 	}
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: ptr("wake:" + e.ID),
-		Text: ptr(fmt.Sprintf(`Fleet: your session %s%s finished execution %s: %s.%s Read it with execution_status {sessionId:"%s"}.`, s.ID, role, e.ID, status, report, s.ID))}, "wake")
+		Text: ptr(fmt.Sprintf(`Fleet: your session %s%s`+wakeResultOpen+`%s: %s.%s`+wakeResultClose+`{sessionId:"%s"}.`, s.ID, role, e.ID, status, report, s.ID))}, "wake")
 	if pgCode(err) != "" {
 		return err
 	}
