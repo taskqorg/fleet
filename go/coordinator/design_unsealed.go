@@ -18,7 +18,6 @@ import (
 )
 
 const designUnsealedAnswer = "Use this unsealed draft"
-const designUnsealedLimit = 12
 
 type unsealedDesign struct {
 	Unsealed bool `json:"unsealed"`
@@ -90,6 +89,29 @@ func unsealedDesignArtifacts(q *Request, project, task string, ids []string) ([]
 	return out, true, nil
 }
 
+func sameUnsealedArtifact(a, b contract.DesignUnsealedArtifact) bool {
+	return a.ArtifactId == b.ArtifactId && a.Sha256 == b.Sha256
+}
+
+// unsealedWriterStopped refuses a decision that would take the admission from a running writer of an unsealed
+// selection: a newer unsealed selection or a sealed answer, as createDesignOffer refuses to replace a built seal.
+func unsealedWriterStopped(q *Request, task string) error {
+	writers, err := q.db().UnsealedDesignWriters(q.ctx(), &task)
+	if err != nil {
+		return err
+	}
+	for _, writer := range writers {
+		build, err := getExecution(q, writer)
+		if err != nil {
+			return err
+		}
+		if !build.terminal() {
+			return fail(409, "Stop the active implementation before replacing its design")
+		}
+	}
+	return nil
+}
+
 // unsealedBuildSource rechecks the owner's unsealed selection at every claim and publication, as selectedBuildSource does for a seal.
 func unsealedBuildSource(q *Request, row db.Question, s *unsealedDesign, repo string) error {
 	owner := q.peopleSnapshot().person(deref(row.AnsweredBy))
@@ -108,9 +130,7 @@ func unsealedBuildSource(q *Request, row db.Question, s *unsealedDesign, repo st
 	if err != nil {
 		return err
 	}
-	if !ok || len(current) == 0 || !slices.EqualFunc(current, s.Artifacts, func(a, b contract.DesignUnsealedArtifact) bool {
-		return a.ArtifactId == b.ArtifactId && a.Sha256 == b.Sha256
-	}) {
+	if !ok || len(current) == 0 || !slices.EqualFunc(current, s.Artifacts, sameUnsealedArtifact) {
 		return &designBuildWait{"Selected design evidence has changed"}
 	}
 	return nil
@@ -178,8 +198,8 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	note := strings.TrimSpace(deref(r.Note))
 	ids := slices.Clone(r.ArtifactIds)
 	slices.Sort(ids)
-	if strings.TrimSpace(r.TaskId) == "" || len(r.ArtifactIds) < 1 || len(r.ArtifactIds) > designUnsealedLimit || len(slices.Compact(ids)) != len(r.ArtifactIds) || len(note) > 2000 {
-		return out, fail(400, "Provide a task ID, one to twelve distinct artifact IDs and a note of at most 2000 bytes")
+	if strings.TrimSpace(r.TaskId) == "" || len(r.ArtifactIds) < 1 || len(slices.Compact(ids)) != len(r.ArtifactIds) {
+		return out, fail(400, "Provide a task ID and at least one artifact ID, each named once")
 	}
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {
@@ -237,23 +257,12 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 		}
 		s.Revision = p.Revision
 		// A retry of the same choice by the same owner answers the record while it is still in force.
-		if inForce && deref(prior.AnsweredBy) == q.person.Email && string(jsonBytes(*p)) == string(jsonBytes(s)) {
+		if inForce && deref(prior.AnsweredBy) == q.person.Email && p.Note == s.Note && slices.EqualFunc(p.Artifacts, s.Artifacts, sameUnsealedArtifact) {
 			return p.reply(prior, true), nil
 		}
 		s.Revision++
-		// A replacement would strand the writer of the earlier selection, as createDesignOffer refuses for a seal.
-		writers, err := q.db().UnsealedDesignWriters(q.ctx(), &t.ID)
-		if err != nil {
+		if err := unsealedWriterStopped(q, t.ID); err != nil {
 			return out, err
-		}
-		for _, writer := range writers {
-			build, err := getExecution(q, writer)
-			if err != nil {
-				return out, err
-			}
-			if !build.terminal() {
-				return out, fail(409, "Stop the active implementation before replacing its design")
-			}
 		}
 	}
 	owner := q.person.Email

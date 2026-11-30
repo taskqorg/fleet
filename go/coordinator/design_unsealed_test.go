@@ -162,6 +162,9 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	if err := claim(first, "c4"); err != nil {
 		t.Fatalf("an open sealed offer displaced the owner's selection: %v", err)
 	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": sealed, "answer": designRework}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("a sealed answer took the admission from the running writer: %d", code)
+	}
 	exec("UPDATE question SET state='answered',answer=$2,answered_by=$3,answered_at=now() WHERE id=$1", sealed, designRework, testOwnerEmail)
 	if got := wait(claim(first, "c5")); got != "Waiting for the Fleet owner's design selection" {
 		t.Fatalf("sealed rework did not block the unsealed selection: %q", got)
