@@ -93,23 +93,46 @@ func sameUnsealedArtifact(a, b contract.DesignUnsealedArtifact) bool {
 	return a.ArtifactId == b.ArtifactId && a.Sha256 == b.Sha256
 }
 
+// sameUnsealedChoice: the same artifacts in any order with the same note.
+func sameUnsealedChoice(a, b *unsealedDesign) bool {
+	sorted := func(s *unsealedDesign) []contract.DesignUnsealedArtifact {
+		out := slices.Clone(s.Artifacts)
+		slices.SortFunc(out, func(x, y contract.DesignUnsealedArtifact) int { return strings.Compare(x.ArtifactId, y.ArtifactId) })
+		return out
+	}
+	return a.Note == b.Note && slices.EqualFunc(sorted(a), sorted(b), sameUnsealedArtifact)
+}
+
 // unsealedWriterStopped refuses a decision that would take the admission from a running writer of an unsealed
 // selection: a newer unsealed selection or a sealed answer, as createDesignOffer refuses to replace a built seal.
 func unsealedWriterStopped(q *Request, task string) error {
+	active, err := unsealedWriterActive(q, task, "")
+	if err == nil && active {
+		err = fail(409, "Stop the active implementation before replacing its design")
+	}
+	return err
+}
+
+// unsealedWriterActive: an execution other than except still runs on an unsealed selection of task. A deleted
+// execution has ended: its selection outlives it on the task.
+func unsealedWriterActive(q *Request, task, except string) (bool, error) {
 	writers, err := q.db().UnsealedDesignWriters(q.ctx(), &task)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, writer := range writers {
-		build, err := getExecution(q, writer)
-		if err != nil {
-			return err
+		if writer == "" || writer == except {
+			continue
 		}
-		if !build.terminal() {
-			return fail(409, "Stop the active implementation before replacing its design")
+		build, err := executionMaybe(q, writer)
+		if err != nil {
+			return false, err
+		}
+		if build != nil && !build.terminal() {
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // unsealedBuildSource rechecks the owner's unsealed selection at every claim and publication, as selectedBuildSource does for a seal.
@@ -171,10 +194,11 @@ func unsealedDesignNotice(row db.Question, s *unsealedDesign) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n\nUNSEALED design selection: the Fleet owner chose this unsealed draft for the task (decision %s). ", firstString(deref(row.Code), row.ID))
 	b.WriteString("Fleet did not seal it: no digest of sealed originals and no four-frame references exist to verify against. ")
-	b.WriteString("Use these owner-selected draft inputs for the current turn, and wherever the pull request cites the design selection, name it an unsealed owner selection with that decision code.\n")
+	b.WriteString("Wherever the pull request cites the design selection, name it an unsealed owner selection with that decision code.\n")
 	if s.Note != "" {
 		fmt.Fprintf(&b, "\nOwner note: %s\n", s.Note)
 	}
+	b.WriteString("\nUse these owner-selected draft inputs for the current turn.\n")
 	return b.String()
 }
 
@@ -242,6 +266,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if !ok {
 		return out, fail(409, "Each selected artifact must be a stored artifact of this task")
 	}
+	var replaced any
 	s := unsealedDesign{Unsealed: true, Revision: 1, SealedRevision: sealedRevision, Repository: fleetDesignRepository, Artifacts: artifacts, Note: note}
 	prior, inForce, err := unsealedDesignInForce(q, t.ID)
 	if err != nil {
@@ -257,10 +282,11 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 		}
 		s.Revision = p.Revision
 		// A retry of the same choice by the same owner answers the record while it is still in force.
-		if inForce && deref(prior.AnsweredBy) == q.person.Email && p.Note == s.Note && slices.EqualFunc(p.Artifacts, s.Artifacts, sameUnsealedArtifact) {
+		if inForce && deref(prior.AnsweredBy) == q.person.Email && sameUnsealedChoice(p, &s) {
 			return p.reply(prior, true), nil
 		}
 		s.Revision++
+		replaced = *p
 		if err := unsealedWriterStopped(q, t.ID); err != nil {
 			return out, err
 		}
@@ -282,7 +308,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if !moved {
 		return out, fail(409, "The unsealed design selection could not be recorded")
 	}
-	if err := audit(q, "task:"+t.ID, "designUnsealedSelection", nil, s, auditExtra{ProjectID: t.ProjectID, Note: "question:" + id}); err != nil {
+	if err := audit(q, "task:"+t.ID, "designUnsealedSelection", replaced, s, auditExtra{ProjectID: t.ProjectID, Note: "question:" + id}); err != nil {
 		return out, err
 	}
 	if err := wakeTask(q, t.ID); err != nil {
@@ -315,7 +341,12 @@ func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contra
 	if s == nil {
 		return out, errNotFound
 	}
-	return contract.DesignUnsealedGetReply(s.reply(row, inForce)), nil
+	reply := s.reply(row, inForce)
+	switch t.State {
+	case db.TaskStatePaused, db.TaskStateCancelled, db.TaskStateFailed:
+		reply.State = "inactive"
+	}
+	return contract.DesignUnsealedGetReply(reply), nil
 }
 
 func init() {

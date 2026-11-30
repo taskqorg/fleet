@@ -155,22 +155,21 @@ func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract
 	if err != nil {
 		return nil, "", err
 	}
-	// A writer of an unsealed selection keeps the task exclusive after a newer decision replaces its admission.
-	others, err := q.db().UnsealedDesignWriters(q.ctx(), &task)
-	if err != nil {
-		return nil, "", err
-	}
-	for _, other := range append([]string{writer}, others...) {
-		if other == "" || other == id {
-			continue
-		}
-		previous, err := getExecution(q, other)
+	if writer != "" && writer != id {
+		previous, err := getExecution(q, writer)
 		if err != nil {
 			return nil, "", err
 		}
 		if !previous.terminal() {
 			return nil, "", &designBuildWait{"Another execution is implementing this design"}
 		}
+	}
+	// A writer of an unsealed selection keeps the task exclusive after a newer decision replaces its admission.
+	if active, err := unsealedWriterActive(q, task, id); err != nil || active {
+		if err == nil {
+			err = &designBuildWait{"Another execution is implementing this design"}
+		}
+		return nil, "", err
 	}
 	prefix := designInputDirectory + "/" + id + "/" + commandID + "/"
 	if unsealed != nil {
