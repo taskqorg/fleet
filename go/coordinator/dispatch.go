@@ -321,7 +321,17 @@ type dispatchAccountRec struct {
 	parsedBindings []accountBinding
 }
 
-func loadDispatchContext(q *Request) (*dispatchContext, error) {
+func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchContext, err error) {
+	var phase *obs.Span
+	advance := func(name string) {
+		phase.End(nil)
+		if obs.From(traceCtx) != nil {
+			_, phase = obs.Start(traceCtx, name, obs.KindInternal)
+		}
+	}
+	defer func() { phase.End(err) }()
+
+	advance("dispatch.context.host-snapshots")
 	hs, err := hostsLive(q)
 	if err != nil {
 		return nil, err
@@ -364,6 +374,7 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 			}
 		}
 	}
+	advance("dispatch.context.running-counts")
 	runningRows, err := q.db().DispRunningByHost(q.ctx())
 	if err != nil {
 		return nil, err
@@ -371,6 +382,7 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 	for _, r := range runningRows {
 		k.running[r.HostID] = int64(r.N)
 	}
+	advance("dispatch.context.accounts")
 	accountRows, err := q.db().AccountRows(q.ctx())
 	if err != nil {
 		return nil, err
@@ -387,6 +399,8 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 		accounts = append(accounts, a)
 	}
 	k.accounts = accounts
+
+	advance("dispatch.context.quota-readings")
 	// The dispatch transaction's own connection: a second pool connection, taken while this transaction holds the
 	// global lock, waits forever once every other pool connection waits for that lock.
 	links, err := activeQuotaLinks(q)
@@ -1131,8 +1145,8 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		_, contextRead := obs.Start(q.ctx(), "dispatch.context-read", obs.KindInternal)
-		k, err = loadDispatchContext(q)
+		traceCtx, contextRead := obs.Start(q.ctx(), "dispatch.context-read", obs.KindInternal)
+		k, err = loadDispatchContext(q, traceCtx)
 		contextRead.End(err)
 		return err
 	}); err != nil {

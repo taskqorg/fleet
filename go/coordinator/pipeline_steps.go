@@ -72,7 +72,7 @@ type pipelineScriptPayload struct {
 // who may run the project's work, online, accepting work, able to run scripts, not overloaded or full, in host order with the default host first; a spare host
 // only when no other host qualifies (fleet-people-access.md §7). With none, the default host, as before.
 func scriptHost(q *Request, projectID, director string) (string, error) {
-	k, err := loadDispatchContext(q)
+	k, err := loadDispatchContext(q, context.Background())
 	if err != nil {
 		return "", err
 	}
