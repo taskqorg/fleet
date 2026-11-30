@@ -440,7 +440,8 @@ type teardownOptions struct {
 	roots                                                 []string
 }
 
-// fleetOwned: w is a real directory (not a link) whose real path is under one of roots and not under .claude/worktrees.
+// fleetOwned: w is a real directory (not a link) whose real path is under one of roots and, below that root, not
+// under .claude/worktrees. The root's own location does not count.
 func fleetOwned(w string, roots []string) bool {
 	m, err := os.Lstat(w)
 	if err != nil || m.Mode()&os.ModeSymlink != 0 || !m.IsDir() {
@@ -450,11 +451,12 @@ func fleetOwned(w string, roots []string) bool {
 	if err != nil {
 		return false
 	}
-	if strings.Contains(filepath.ToSlash(c)+"/", "/.claude/worktrees/") {
-		return false
-	}
 	for _, r := range roots {
-		if rc, err := canon(r); err == nil && under(c, rc) {
+		rc, err := canon(r)
+		if err != nil || !under(c, rc) {
+			continue
+		}
+		if !strings.Contains(filepath.ToSlash(strings.TrimPrefix(c, rc))+"/", "/.claude/worktrees/") {
 			return true
 		}
 	}
@@ -473,7 +475,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		delete(keep, "uncommitted")
 	}
 	w := filepath.Join(dir, "worktree")
-	if exists(w) && !fleetOwned(w, opt.roots) {
+	if _, err := os.Lstat(w); err == nil && !fleetOwned(w, opt.roots) { // Lstat: a dangling link is refused too
 		// The inventory report has no outcome of its own for this refusal: it is not a Fleet worktree.
 		return refusedTeardown("outside-fleet-roots"), contract.InventoryOutcomeNoWorktree
 	}

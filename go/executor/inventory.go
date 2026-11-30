@@ -32,12 +32,13 @@ type inventoryEntry struct {
 
 // worktreesIn: the worktree directories of a session directory (its own and its workspaces'); set-aside copies
 // (worktree-stale-*) are not worktrees git knows, so they are left to teardown's removeStale.
-// A link is never one: Fleet makes its worktrees as real directories.
-func worktreesIn(p string) []string {
+// Only a real directory under root counts (fleetOwned): Fleet makes its worktrees as real directories, so a link, or
+// a workspace that links out of the root, is never listed, measured or torn down.
+func worktreesIn(p, root string) []string {
 	var out []string
 	ws, _ := filepath.Glob(filepath.Join(p, "workspaces", "*", "worktree"))
 	for _, w := range append([]string{filepath.Join(p, "worktree")}, ws...) {
-		if st, err := os.Lstat(w); err == nil && st.IsDir() && exists(filepath.Join(w, ".git")) {
+		if fleetOwned(w, []string{root}) && exists(filepath.Join(w, ".git")) {
 			out = append(out, w)
 		}
 	}
@@ -62,7 +63,7 @@ func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
 				continue
 			}
 			size := treeSize(p)
-			ws := worktreesIn(p)
+			ws := worktreesIn(p, root)
 			if len(ws) == 0 {
 				otherBytes += float64(size)
 				otherCount++
