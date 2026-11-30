@@ -341,6 +341,45 @@ func (q *Queries) AccountInspections(ctx context.Context, accountID *string) ([]
 	return items, nil
 }
 
+const accountLimitProbe = `-- name: AccountLimitProbe :one
+SELECT c.host_id, c.execution_id, c.payload, c.status,
+ (c.status IN ('pending','accepted','started') OR coalesce(c.updated_at >= $1::timestamptz, false))::boolean AS reuse
+ FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id= $2::text AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND ($3::text[] IS NULL OR c.host_id=ANY($3::text[]))
+ AND ($1::timestamptz IS NOT NULL OR c.status IN ('pending','accepted','started'))
+ ORDER BY reuse DESC, c.seq DESC LIMIT 1
+`
+
+type AccountLimitProbeParams struct {
+	Since     pgtype.Timestamptz
+	AccountID string
+	Hosts     []string
+}
+
+type AccountLimitProbeRow struct {
+	HostID      *string
+	ExecutionID *string
+	Payload     []byte
+	Status      CommandStatus
+	Reuse       bool
+}
+
+// An outstanding read, a recent attempt, or the last eligible attempt for automatic binding selection.
+func (q *Queries) AccountLimitProbe(ctx context.Context, arg AccountLimitProbeParams) (AccountLimitProbeRow, error) {
+	row := q.db.QueryRow(ctx, accountLimitProbe, arg.Since, arg.AccountID, arg.Hosts)
+	var i AccountLimitProbeRow
+	err := row.Scan(
+		&i.HostID,
+		&i.ExecutionID,
+		&i.Payload,
+		&i.Status,
+		&i.Reuse,
+	)
+	return i, err
+}
+
 const accountNameTaken = `-- name: AccountNameTaken :one
 
 SELECT EXISTS (SELECT 1 FROM managed_account WHERE name=$1)
@@ -456,32 +495,6 @@ func (q *Queries) AccountTakesWork(ctx context.Context, account string) (bool, e
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const inflightLimitRead = `-- name: InflightLimitRead :one
-SELECT c.host_id, c.execution_id, c.payload FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id= $1::text AND x.kind IN ('host_job','tool_run')
- AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
- AND (c.status IN ('pending','accepted','started') OR c.updated_at >= $2::timestamptz) LIMIT 1
-`
-
-type InflightLimitReadParams struct {
-	AccountID string
-	Since     pgtype.Timestamptz
-}
-
-type InflightLimitReadRow struct {
-	HostID      *string
-	ExecutionID *string
-	Payload     []byte
-}
-
-// An outstanding read, or a recent attempt when placement supplies a retry cutoff.
-func (q *Queries) InflightLimitRead(ctx context.Context, arg InflightLimitReadParams) (InflightLimitReadRow, error) {
-	row := q.db.QueryRow(ctx, inflightLimitRead, arg.AccountID, arg.Since)
-	var i InflightLimitReadRow
-	err := row.Scan(&i.HostID, &i.ExecutionID, &i.Payload)
-	return i, err
 }
 
 const limitReadingsSince = `-- name: LimitReadingsSince :many

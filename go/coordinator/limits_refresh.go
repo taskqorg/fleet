@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,18 +31,36 @@ func limitRefreshInterval() time.Duration {
 }
 
 func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string]float64) error {
-	requested := map[string]bool{}
+	type request struct {
+		harness  string
+		since    time.Time
+		bindings []accountBinding
+		hosts    []string
+	}
+	byAccount := map[string]request{}
+	var ordered []string
+	now := float64(nowMs())
 	for _, c := range candidates {
 		s := c.limitAccount
-		if s == nil || requested[s.ID] {
+		if s == nil || now-seen[c.Host] >= onlineMs {
 			continue
 		}
 		switch harness := accountHarness(*s); harness {
 		case "codex", "claude", "antigravity":
-			if _, _, err := requestLimitProbe(q, s.ID, harness, s.parsedBindings, seen, c.probeSince); err != nil {
-				return err
+			r, ok := byAccount[s.ID]
+			if !ok {
+				r = request{harness: harness, since: c.probeSince}
+				ordered = append(ordered, s.ID)
 			}
-			requested[s.ID] = true
+			r.bindings = append(r.bindings, bindingOn(s, c.Host))
+			r.hosts = append(r.hosts, c.Host)
+			byAccount[s.ID] = r
+		}
+	}
+	for _, id := range ordered {
+		r := byAccount[id]
+		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, seen, r.hosts, r.since); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -89,7 +108,7 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 		seen[o.ID] = q.app.effectiveHostSeen(o.ID, at)
 	}
 	for _, a := range targets {
-		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), a.Bindings, seen, time.Time{})
+		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), a.Bindings, seen, nil, time.Time{})
 		if err != nil {
 			return reply, err
 		}
@@ -102,23 +121,31 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 	return reply, nil
 }
 
-func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding, seen map[string]float64, since time.Time) (contract.LimitRefreshSent, string, error) {
+func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding, seen map[string]float64, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
 	sent := contract.LimitRefreshSent{SubscriptionId: id}
-	params := db.InflightLimitReadParams{AccountID: id,
+	params := db.AccountLimitProbeParams{AccountID: id, Hosts: hosts,
 		Since: pgtype.Timestamptz{Time: since, Valid: !since.IsZero()}}
-	inflight, err := q.db().InflightLimitRead(q.ctx(), params)
-	if err == nil {
+	probe, err := q.db().AccountLimitProbe(q.ctx(), params)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return sent, "", err
+	}
+	if probe.Reuse {
 		var p struct {
 			Payload struct {
 				Binding string `json:"binding"`
 			} `json:"payload"`
 		}
-		_ = json.Unmarshal(inflight.Payload, &p)
-		sent.HostId, sent.Binding, sent.ExecutionId = deref(inflight.HostID), p.Payload.Binding, deref(inflight.ExecutionID)
+		_ = json.Unmarshal(probe.Payload, &p)
+		sent.HostId, sent.Binding, sent.ExecutionId = deref(probe.HostID), p.Payload.Binding, deref(probe.ExecutionID)
 		return sent, "", nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return sent, "", err
+	if probe.Status == db.CommandStatusFailed && len(bindings) > 1 {
+		for i, b := range bindings {
+			if deref(b.HostID) == deref(probe.HostID) {
+				bindings = slices.Concat(bindings[:i], bindings[i+1:], bindings[i:i+1])
+				break
+			}
+		}
 	}
 	now := float64(nowMs())
 	reason := "no binding on any host; connect the subscription first"

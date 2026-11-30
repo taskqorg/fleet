@@ -35,10 +35,12 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host, accountID = "windows", "quota-account"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	e.registerHost(t, "offline")
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
 	 VALUES ('windows',now(),'{}') ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-	 VALUES ($1,$1,'codex',$2,'all','{"bindings":[{"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, testOwnerEmail)
+	 VALUES ($1,$1,'codex',$2,'all','{"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
+	 {"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 	 VALUES ('full-run','agent_run','succeeded',$1,'windows','{}')`, accountID)
 	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
@@ -47,6 +49,12 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	 'period','weekly','pct',100,'resetsAt',extract(epoch FROM now()+interval '1 hour')*1000)))))`)
 	var runID string
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		offline, mode := "offline", "limits"
+		// A manual probe was stranded before the first placement pass.
+		if _, err := accountInspectionJob(q, offline, contract.AccountInspectPayload{AccountId: accountID, Harness: "codex",
+			Binding: ptr("old-login"), NativeHostId: &offline, Mode: &mode}, ""); err != nil {
+			return err
+		}
 		s := agentSession{ID: "quota-session", DirectedBy: testOwnerEmail, Account: accountID}
 		if err := sessionPut(q, &s); err != nil {
 			return err
