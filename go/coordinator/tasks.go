@@ -337,6 +337,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	switch trigger {
 	case "accepted", "operator_fail", "cancel":
+		// A closed task has no continuation left to unblock.
+		if err := problemClose(q, taskRecoveryCause(id, recoveryContinuationBlocked)); err != nil {
+			return "", err
+		}
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
