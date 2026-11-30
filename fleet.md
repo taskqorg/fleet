@@ -343,6 +343,8 @@ An environment provides:
   Hosts probe production readiness before launches. Generic file bindings send the configured same-origin
   request directly and reject redirects. Fleet's navigation and identity check is also reported in host observations.
   Preview grants remain separate. See [coding execution](docs/configuration.md#coding-execution).
+  Browser tool errors retain a redacted outcome, reason and next action. A refused operation preserves a healthy page.
+  An uncertain operation is never replayed. Loss of the origin fence closes the browser.
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.

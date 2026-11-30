@@ -6,16 +6,51 @@ const net = require('node:net');
 const { createHash, randomUUID } = require('node:crypto');
 const runFile = require('node:util').promisify(require('node:child_process').execFile);
 const cfg = JSON.parse(process.argv[1]);
-const {chromium} = require(cfg.module);
+const {chromium, errors} = require(cfg.module);
 const damOrigin = cfg.damVerification && cfg.production?.origin === 'https://revilio.com'
   ? cfg.production.origin : undefined;
 let browser, context, page, launched;
 let activeScene;
 const timeout=cfg.timeoutMs || 60000;
+const problems = {
+  deniedOrigin: ['denied', 'origin-denied', 'Use a granted URL. Close the private scene first if one is open.'],
+  deniedTool: ['denied', 'tool-or-route-denied', 'Use a tool and route allowed by the current grant.'],
+  deniedCapture: ['denied', 'capture-denied', 'Open a private scene or a granted loopback preview in a fresh browser.'],
+  authority: ['denied', 'authority-changed', 'Verify the project browser grant before opening the page again.'],
+  noPage: ['failed', 'page-not-open', 'Open a granted URL or private scene first.'],
+  closed: ['failed', 'target-closed', 'Open the page again and inspect its state before another action.'],
+  crash: ['failed', 'page-crashed', 'Open the page again and inspect its state before another action.'],
+  scope: ['denied', 'page-outside-scope', 'Open a granted page and inspect its state before another action.'],
+  launch: ['failed', 'launch-failed', 'Check project-browser host readiness before opening the page again.'],
+  protocol: ['failed', 'browser-protocol-failed', 'Open the page again and inspect its state before another action.'],
+  disconnected: ['failed', 'browser-disconnected', 'Open the page again and inspect its state before another action.'],
+  timeout: ['timed out', 'operation-timeout', 'Inspect page state before deciding whether to issue a new action.'],
+  navigationTimeout: ['timed out', 'navigation-timeout', 'Check the destination and inspect page state before another action.'],
+  navigation: ['failed', 'navigation-failed', 'Check the destination and inspect page state before another action.'],
+  evaluate: ['failed', 'page-evaluation-failed', 'Check the expression and inspect page state before another action.'],
+  interact: ['failed', 'page-interaction-failed', 'Open the page and verify the target before another action.'],
+  read: ['failed', 'page-read-failed', 'Open the page again and verify that it has rendered.'],
+  capture: ['failed', 'capture-failed', 'Check preview readiness and the capture target before capturing again.'],
+  emulate: ['failed', 'emulation-failed', 'Open the page again and check its viewport and color scheme.'],
+  scene: ['failed', 'scene-open-failed', 'Check the scene build and recipe before opening it again.'],
+  rejected: ['denied', 'site-access-rejected', 'Verify project site access before opening the page again.'],
+  invalid: ['failed', 'invalid-arguments', 'Correct the tool arguments before another call.'],
+  close: ['failed', 'cleanup-failed', 'Check project-browser host readiness before opening the page again.'],
+  unknown: ['failed', 'unclassified', 'Inspect the tool arguments and open a granted page before another action.']
+};
+class BrowserProblem extends Error {
+  constructor(reason, beforeAction = false) {
+    super(reason);
+    this.reason = reason;
+    this.beforeAction = beforeAction;
+  }
+}
+let browserFault;
+const crashedPages = new WeakSet();
 function bounded(promise, onTimeout) {
  let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>{
    onTimeout?.();
-   reject(Error('browser-timeout-unknown-no-replay'));
+   reject(new BrowserProblem('timeout'));
  },timeout);})]).finally(()=>clearTimeout(timer));
 }
 const previews = new Set(cfg.previewOrigins);
@@ -76,7 +111,7 @@ async function openScene(args, signal) {
   const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   if (!cfg.privateScenes || Object.keys(args).length !== 3 ||
       typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name) ||
-      !digest(recipeDigest) || !digest(htmlSha256)) throw Error('invalid private scene arguments');
+      !digest(recipeDigest) || !digest(htmlSha256)) throw new BrowserProblem('invalid', true);
   const {stdout} = await runFile(cfg.ownedExecutor, ['mcp', 'project-browser', 'read-scene', name, htmlSha256],
     {maxBuffer: 8 << 20, signal});
   const bundle = JSON.parse(stdout);
@@ -86,7 +121,7 @@ async function openScene(args, signal) {
   if (recipe.version !== 1 || typeof recipe.path !== 'string' || !/^\/[a-z0-9_/-]*$/i.test(recipe.path) ||
       storedDigest !== recipeDigest || storedHTML !== htmlSha256 || hash(html) !== htmlSha256 ||
       hash('fleet:preview-recipe:v1\0' + JSON.stringify(recipe)) !== recipeDigest ||
-      !html.includes('data-preview-recipe="' + recipeDigest + '"')) throw Error('private scene recipe or SHA mismatch');
+      !html.includes('data-preview-recipe="' + recipeDigest + '"')) throw new BrowserProblem('scene', true);
 
   await close();
   signal.throwIfAborted();
@@ -106,6 +141,7 @@ async function openScene(args, signal) {
   context = await browser.newContext({deviceScaleFactor:1, serviceWorkers:'block', acceptDownloads:false});
   const current = await context.newPage();
   page = current;
+  observePage(current);
   await context.route('**/*', async route => {
     const request = route.request();
     if (request.url() !== scene.documentURL || request.method() !== 'GET' ||
@@ -215,8 +251,8 @@ async function requireGeneration() {
   const socket=control;
   generationCheck ??= ownerGeneration().catch(()=>false).finally(()=>{ generationCheck=undefined; });
   if(!await generationCheck) {
-    if(productionContext && control===socket)failClosed();
-    throw Error('browser authority changed');
+    if(productionContext && control===socket)failClosed('authority');
+    throw new BrowserProblem('authority');
   }
 }
 const pending = new Map();
@@ -228,7 +264,7 @@ async function close() {
     const isolated=activeScene && browser;
     activeScene=undefined;
     browser=context=page=launched=profileDir=undefined;
-    for(const {reject} of pending.values())reject(Error('browser-closed'));
+    for(const {reject} of pending.values())reject(new BrowserProblem('closed'));
     pending.clear();
     // The owned dependency wrapper can exit before its Chromium group has stopped.
     const disconnected=socket && socket.readyState===WebSocket.OPEN
@@ -249,17 +285,17 @@ async function close() {
       if(!disconnected)socket?.close();
     }
     if(directory)await fs.promises.rm(directory,{recursive:true,force:true,maxRetries:20,retryDelay:100});
-    if(failed)throw Error('browser-close-failed');
+    if(failed)throw new BrowserProblem('close');
   })();
   try {await closing;}finally{closing=undefined;}
 }
 function targetSend(sessionId,method,params={}) {
   return new Promise((resolve,reject)=>{
     const id=++nextCommand;
-    const timer=setTimeout(()=>{pending.delete(id);reject(Error('browser-timeout-unknown-no-replay'));failClosed();},timeout);
-    pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
+    const timer=setTimeout(()=>{pending.delete(id);reject(new BrowserProblem('timeout'));failClosed('timeout');},timeout);
+    pending.set(id,{method,resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
     try {control.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));}
-    catch {const waiter=pending.get(id);pending.delete(id);waiter.reject(Error('browser-protocol-failed'));}
+    catch {const waiter=pending.get(id);pending.delete(id);waiter.reject(new BrowserProblem('protocol'));}
   });
 }
 async function paused(sessionId,event) {
@@ -329,21 +365,35 @@ async function attached(event) {
   await targetSend(sessionId,'Runtime.runIfWaitingForDebugger');
   if(targetInfo.targetId===primaryTarget)initialResolve();
 }
+const fetchResolutions = new Set(['Fetch.continueRequest','Fetch.continueResponse','Fetch.failRequest']);
 async function targetMessage(event) {
   const message=JSON.parse(event.data);
   if('id' in message) {
     const waiter=pending.get(message.id);if(!waiter)return;
     pending.delete(message.id);
-    if(message.error)waiter.reject(Error('browser-protocol-failed'));else waiter.resolve(message.result);
+    // A navigation can destroy an intercepted request before Chromium handles its resolution.
+    // This reply means there is no request left to release. Other errors still fail closed.
+    if(message.error && !(fetchResolutions.has(waiter.method) &&
+      message.error.code === -32602 && message.error.message === 'Invalid InterceptionId.')) {
+      waiter.reject(new BrowserProblem('protocol'));
+    } else waiter.resolve(message.result);
   } else if(message.method==='Fetch.requestPaused') await paused(message.sessionId,message.params);
   else if(message.method==='Target.attachedToTarget') await attached(message.params);
 }
-function failClosed() {
+function failClosed(reason = 'protocol') {
   if(closing)return;
-  if(initialReject)initialReject(Error('browser-protocol-failed'));
+  browserFault ??= reason;
+  if(initialReject)initialReject(new BrowserProblem(reason));
   // The origin fence may already be down on transport loss.
   launched?.kill('SIGKILL');
   close().catch(()=>{});
+}
+async function prepareBrowser(production) {
+  try { await open(production); }
+  catch (error) {
+    if (error instanceof BrowserProblem) throw error;
+    throw new BrowserProblem('launch');
+  }
 }
 async function open(production = false) {
   if(closing)await closing;
@@ -364,7 +414,7 @@ async function open(production = false) {
   if(!executable)throw Error('browser-owned-dependency-unready');
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
   launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profileDir,'about:blank'],{stdio:'ignore',...(owned?{argv0:'fleet-browser-chromium'}:{})});
-  launched.on('error',failClosed);
+  launched.on('error',()=>failClosed('launch'));
   const endpointFile=path.join(profileDir,'DevToolsActivePort');
   let watcher;
   try {
@@ -386,15 +436,17 @@ async function open(production = false) {
   const failSocket=()=>{if(control===socket)failClosed();};
   await bounded(new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',()=>reject(Error('browser-protocol-failed')),{once:true});}));
   socket.addEventListener('message',event=>{if(control===socket)targetMessage(event).catch(failSocket);});
-  socket.addEventListener('error',failSocket);
-  socket.addEventListener('close',failSocket);
+  const disconnected=()=>{if(control===socket)failClosed('disconnected');};
+  socket.addEventListener('error',disconnected);
+  socket.addEventListener('close',disconnected);
   const initialReady=new Promise((resolve,reject)=>{initialResolve=resolve;initialReject=reject;});
   initialReady.catch(()=>{});
   await targetSend(null,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
   await bounded(initialReady);
   await targetSend(null,'Browser.setDownloadBehavior',{behavior:'deny'});
-  await context.routeWebSocket('**/*',socket=>{try {socket.close().catch(failClosed);}catch {failClosed();}});
+  await context.routeWebSocket('**/*',socket=>{try {socket.close().catch(()=>failClosed());}catch {failClosed();}});
   page=context.pages()[0] || await context.newPage();
+  observePage(page);
 }
 const tools = [
   {name:'navigate', description:'Open an explicitly granted project preview or production URL. Other origins, popups, downloads and WebSockets are blocked.', inputSchema:{type:'object',properties:{url:{type:'string'}},required:['url'],additionalProperties:false}},
@@ -485,16 +537,21 @@ async function damAssert(current, args) {
   }
 }
 function requireScopedPage(current) {
-  if (!current || current !== page || !(activeScene ? isSceneURL(current.url()) : permitted(current.url()))) throw Error('page outside scope');
+  if (crashedPages.has(current)) throw new BrowserProblem('crash');
+  if (!current || current !== page || current.isClosed?.()) throw new BrowserProblem('closed');
+  if (!(activeScene ? isSceneURL(current.url()) : permitted(current.url()))) throw new BrowserProblem('scope');
+}
+function observePage(current) {
+  current.on?.('crash', () => crashedPages.add(current));
 }
 async function press(current, {key, selector}) {
-  if (typeof key !== 'string' || !key || (selector !== undefined && (typeof selector !== 'string' || !selector))) throw Error('invalid press arguments');
+  if (typeof key !== 'string' || !key || (selector !== undefined && (typeof selector !== 'string' || !selector))) throw new BrowserProblem('invalid', true);
   if (selector !== undefined) await current.locator(selector).focus({timeout});
   requireScopedPage(current);
   await current.keyboard.press(key);
 }
 async function drag(current, {source, target, steps = 10}) {
-  if (typeof source !== 'string' || !source || typeof target !== 'string' || !target || !Number.isSafeInteger(steps) || steps < 1) throw Error('invalid drag arguments');
+  if (typeof source !== 'string' || !source || typeof target !== 'string' || !target || !Number.isSafeInteger(steps) || steps < 1) throw new BrowserProblem('invalid', true);
   const destination = current.locator(target);
   // Resolve a unique visible destination before pressing the mouse button.
   await destination.waitFor({state:'visible',timeout});
@@ -508,8 +565,9 @@ async function emulate(args) {
   const {viewport, colorScheme} = args;
   if ((viewport !== 'desktop' && viewport !== 'mobile') ||
       (colorScheme !== 'dark' && colorScheme !== 'light') ||
-      Object.keys(args).length !== 2) throw Error('invalid emulation arguments');
-  await open();
+      Object.keys(args).length !== 2) throw new BrowserProblem('invalid', true);
+  // Keep the current page's production or preview context when changing viewport.
+  await prepareBrowser(productionContext && Boolean(page));
   const current = page;
   if(current.url()!=='about:blank') requireScopedPage(current);
   const size = viewport === 'desktop' ? {width:1440,height:900} : {width:390,height:844};
@@ -518,12 +576,12 @@ async function emulate(args) {
   if(current !== page || current.url()!=='about:blank') requireScopedPage(current);
   return textResult({...size,colorScheme,deviceScaleFactor:1});
 }
-function requirePreview(current) {
+function requirePreview(current, beforeCapture = false) {
   requireScopedPage(current);
   if (activeScene) return;
   const origin = new URL(current.url());
   if(usedProduction || !previews.has(origin.origin) || origin.protocol!=='http:' ||
-      !['localhost','127.0.0.1'].includes(origin.hostname)) throw Error('preview capture denied');
+      !['localhost','127.0.0.1'].includes(origin.hostname)) throw new BrowserProblem('deniedCapture', beforeCapture);
 }
 function savePNG(png) {
   const root = cfg.captureDir;
@@ -546,8 +604,8 @@ function savePNG(png) {
 async function screenshot(current, args) {
   const {selector} = args;
   if(Object.keys(args).some(key=>key!=='selector') ||
-      (selector !== undefined && (typeof selector !== 'string' || !selector.trim()))) throw Error('invalid screenshot arguments');
-  requirePreview(current);
+      (selector !== undefined && (typeof selector !== 'string' || !selector.trim()))) throw new BrowserProblem('invalid', true);
+  requirePreview(current, true);
   let navigated = false;
   const onNavigation = frame => {if(frame === current.mainFrame()) navigated = true;};
   current.on('framenavigated',onNavigation);
@@ -574,16 +632,16 @@ async function call(req, signal) {
     if (damOrigin && (productionContext || !previews.size)) return textResult({closed:true});
     return {content:[{type:'text',text:'Browser closed'}]};
   }
-  if(name==='navigate' && !(activeScene ? isSceneURL(a.url) : permitted(a.url))) throw Error('origin denied');
+  if(name==='navigate' && !(activeScene ? isSceneURL(a.url) : permitted(a.url))) throw new BrowserProblem('deniedOrigin', true);
   const production = name === 'navigate' ? requestOrigin(a.url) === cfg.production?.origin : productionContext;
   if(production && productionContext && browser)await requireGeneration();
   if (damOrigin && production) {
-    if (name !== 'navigate' && name !== 'assert') throw Error('DAM tool denied');
+    if (name !== 'navigate' && name !== 'assert') throw new BrowserProblem('deniedTool', true);
     if (name === 'navigate') {
-      if (!damPage(a.url) || Object.keys(a).length !== 1) throw Error('DAM route denied');
-      await open(true);
+      if (!damPage(a.url) || Object.keys(a).length !== 1) throw new BrowserProblem('deniedTool', true);
+      await prepareBrowser(true);
     }
-    if (!page) throw Error('DAM page unavailable');
+    if (!page) throw new BrowserProblem('noPage', true);
     const current = page;
     const url = current.url();
     const result = await (name === 'navigate' ? damNavigate(current,a.url) : damAssert(current,a));
@@ -593,16 +651,18 @@ async function call(req, signal) {
       throw Error('DAM page changed');
     return textResult(result);
   }
-  if(!tools.some(t=>t.name===name)) throw Error('unknown tool');
+  if(!tools.some(t=>t.name===name)) throw new BrowserProblem('deniedTool', true);
   if(name==='emulate') return emulate(a);
+  if(name!=='navigate' && (!page || page.url() === 'about:blank')) throw new BrowserProblem('noPage', true);
   if(name==='screenshot') return screenshot(page,a);
-  await open(production);
+  if(name==='navigate') await prepareBrowser(production);
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   const current = page;
   if(name!=='navigate') requireScopedPage(current);
   let evaluated;
   if(name==='navigate') {
     const response = await current.goto(a.url,{waitUntil:'domcontentloaded'});
+    if (production && [401,403].includes(response?.status?.())) throw new BrowserProblem('rejected');
     if(activeScene && !response) await current.reload({waitUntil:'domcontentloaded'});
   }
   else if(name==='evaluate') evaluated=await current.evaluate(a.expression);
@@ -618,6 +678,22 @@ async function call(req, signal) {
   requireScopedPage(current);
   return {content:[{type:'text',text:redactedJSON({result:evaluated,url:current.url(),title,text:body})}]};
 }
+function describeFailure(error, name, previousPage) {
+  if (browserFault) return new BrowserProblem(browserFault === 'timeout' && name === 'navigate' ? 'navigationTimeout' : browserFault);
+  if (error instanceof BrowserProblem && error.reason !== 'timeout') return error;
+  const current = page ?? previousPage;
+  if (crashedPages.has(current)) return new BrowserProblem('crash');
+  if (current?.isClosed?.()) return new BrowserProblem('closed');
+  if (error instanceof BrowserProblem || (errors?.TimeoutError && error instanceof errors.TimeoutError)) {
+    return new BrowserProblem(name === 'navigate' ? 'navigationTimeout' : 'timeout');
+  }
+  return new BrowserProblem(operationFailures.get(name) ?? 'unknown');
+}
+const operationFailures = new Map([
+  ['navigate','navigation'], ['open_scene','scene'], ['close','close'], ['evaluate','evaluate'],
+  ['click','interact'], ['fill','interact'], ['press','interact'], ['drag','interact'],
+  ['screenshot','capture'], ['read','read'], ['assert','read'], ['emulate','emulate'],
+]);
 async function checkGenericProduction(grant) {
   const {path,method,status,identityField,expectedIdentity} = readinessProbe;
   const url = new URL(path, grant.origin);
@@ -705,7 +781,18 @@ async function checkProduction(grant) {
    if(!('id' in req))continue;
    let reply={jsonrpc:'2.0',id:req.id};
    const abort = new AbortController();
-   try { reply.result=await bounded(call(req,abort.signal),()=>abort.abort()); } catch {try {await close();}catch {}reply.error={code:-32602,message:'Browser operation failed, denied or timed out; outcome unknown, no replay performed'};}
+   const previousPage = page;
+   try {
+     reply.result=await bounded(call(req,abort.signal),()=>abort.abort());
+   } catch (error) {
+     const problem = describeFailure(error, req.params?.name, previousPage);
+     if (!problem.beforeAction) try {await close();} catch {}
+     const [outcome, reason, next] = problems[problem.reason];
+     const effect = problem.beforeAction ? 'Action refused before dispatch.' : 'Outcome unknown. No replay performed.';
+     reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}`};
+   } finally {
+     browserFault = undefined;
+   }
    process.stdout.write(JSON.stringify(reply)+'\n');
  }} finally{await close();}
 })().catch(async()=>{try {await close();}catch {}process.exitCode=1;});
