@@ -71,11 +71,11 @@ export function SessionView(props: SessionProps) {
   const resolved = useOp('entity_resolve', () => (code() ? { code: code()! } : null));
   const sessionId = createMemo(() => (code() ? (resolved.data?.type === 'C' ? resolved.data.id : undefined) : props.id));
   return (
-    <Switch fallback={<article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+    <Switch fallback={<article class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
       <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label="Return to bot in Library" />}</Show><Skeleton rows={6} /></div>
     </article>}>
       <Match when={code() && resolved.error}>
-        <article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+        <article class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
           <div class="sv-main">
             <Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label="Return to bot in Library" />}</Show>
             <ErrorBanner text={`${props.id} not found: ${resolved.error}`} onRetry={resolved.reload} />
@@ -191,7 +191,7 @@ function Session(props: SessionProps) {
 
   // The URL a link to this session takes, in the frame it is open in.
   const here = (c: string) => `/${props.frame === 'home' ? 'home' : 'conversations'}/${encodeURIComponent(c)}`;
-  // A new session (a fork, a handoff) opens in the same frame: Home keeps Home highlighted.
+  // Home keeps its frame. Another conversation from the Library bot thread opens in the standalone frame.
   const openSession = (sid: string) => (props.frame === 'home' ? go(here(sid)) : go(nextUrl(currentUrl(), 'conversations', { focus: sid })));
 
   // Search in the transcript (thread_search): an icon until used (OR-31); a hit replaces the window around it.
@@ -591,14 +591,14 @@ function Session(props: SessionProps) {
       }
     >
       <Match when={sDoc.error && !s()}>
-        <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+        <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
           <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
             <ErrorBanner text={`Session did not load: ${sDoc.error}`} onRetry={sDoc.reload} />
           </div>
         </article>
       </Match>
       <Match when={!s()}>
-        <article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+        <article class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
           <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show><Skeleton rows={6} /></div>
         </article>
       </Match>

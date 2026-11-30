@@ -404,7 +404,11 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
   const libSection = createMemo(() => { const m = libMatch(); return m ? (m[1] ?? 'idle') as LibrarySection : null; });
   const libId = createMemo(() => { const m = libMatch(); return m?.[2] ? decodeSegment(m[2]) : undefined; });
   const botConversation = createMemo(() => botConversationRoute(loc()));
-  const suspendedLibrary = createMemo(() => (search(), loc().startsWith('/conversations/') ? botConversationOrigin() : null));
+  const suspendedLibrary = createMemo<ReturnType<typeof botConversationOrigin>>(previous => {
+    search();
+    const path = loc();
+    return path === '/conversations' || path.startsWith('/conversations/') ? botConversationOrigin() ?? previous ?? null : null;
+  });
   const infraSection = createMemo(() => infraRoute()?.section ?? null);
   const infraId = createMemo(() => infraRoute()?.id);
   // Projects (pages/projects.md): the catalogue and its facets render in one view.

@@ -49,6 +49,8 @@ From top to bottom, then the context panel on the right:
 | Library › Bots › Talk to it | `/conversations/C-…/from/B-…` | Full width with a labelled return arrow and a Library return action in the menu. Browser Back and the return action restore the bot's tab, opener focus and scroll for an in-app visit. A direct link can return to the bot's Overview. The menu can open the standalone conversation. |
 | A phone (390 px) | any session frame | The view fills the screen above the bottom bar. The context panel is a sheet opened from the Context toggle in the shell header ([OR-60](../owner-rules.md)). |
 
+The Library frame applies to the conversation opened from **Talk to it**. Opening another conversation from its thread uses that conversation’s standalone frame.
+
 ## States
 
 * **Working:** the newest tool line shows its running form; the composer says "queued" or "steers".

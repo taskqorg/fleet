@@ -712,3 +712,7 @@ The owner selected Option A in [T-FLT-144](https://fleet.ufobe.com/projects/FLT/
 * **Options:** keep waiting for the sealed procedure; let tasks be declared nonvisual; or give the owner's explicit choice of an unsealed draft the force to admit production.
 * **Choice (owner):** the third. Only the Fleet owner records it, per task, naming the retained draft artifacts; it is stored, audited and marked unsealed everywhere, and the sealed path stays the main path and wins when it is answered. [Procedure](README.md#unsealed-owner-selection).
 * **Reason:** the owner's decision must have force while the sealed procedure is not operational end to end.
+
+## 2026-11-30: Open a bot conversation from Library
+
+**Unsealed owner selection Q-FLT-941** for [T-FLT-180](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-180). The owner chose option A, a full-width conversation with a return link. Option B kept the Library tree alongside the conversation. The production note says to label the return arrow and show the source in the title and menu. See [Session frames](pages/session.md#frames).
