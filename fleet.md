@@ -445,15 +445,15 @@ Observation confidence is separate from execution state. Lost contact means curr
 
 ## System requirements
 
-- Reliability: preserve accepted work and results. After failure, check the original operation's state and outcome before resuming, retrying safely or seeking a decision. Uncertain external outcomes give no retry authority.
+- Reliability: preserve accepted work and results. After failure, check the original operation's state and outcome before resuming, retrying safely or seeking a decision. Uncertain outcomes never authorize repeating external actions.
 - [Humans administration](docs/designs/fleet-people-access.md#humans-administration) is owner-only and synchronizes human email rules in the Cloudflare Access group. Personal Lab is independently grantable, and promotion to shared Fleet requires architect authority.
 - [Machine service access](docs/designs/fleet-project-access.md#machine-service-access) lets the owner enroll and renew an approved one-project viewer at the existing Fleet Access application.
   Fleet verifies the attached policy, provider token identity and effective viewer binding before refreshing the existing token.
   The trusted service proves credential readiness through a live sign-in. Reconciliation and renewal evidence are durable.
   Initial provider provisioning, encrypted credential installation and secret rotation use the trusted host operator boundary.
-- Authority: architects grant shared capabilities and connections to projects. Operators work within those grants. Execution permissions intersect the project grant, agent configuration and explicit task choices. Instructions define behavior without granting permissions. One person may hold both roles.
+- Authority: architects grant projects shared capabilities and connections. Operators act within project grants. Execution permissions are the intersection of project grants, agent configuration and explicit task choices. Instructions define behavior without granting permissions. One person may hold both roles.
 - History access: execution history is project data. Operators read it within project grants. Architects can read all execution history for evaluation.
-- Resources: account for CPU, memory, disk, provider quotas and budgets for concurrent work, including lab runs and preparation. [Balance work](docs/work-allocation.md) across eligible hosts and agents and show selection and wait reasons. Operators steer placement, harness use and concurrency via interfaces or authorized agents.
+- Resources: account for CPU, memory, disk, provider quotas and budgets in concurrent work, including lab runs and preparation. [Balance work](docs/work-allocation.md) across eligible hosts and agents. Show selection and wait reasons. Operators steer placement, harness use and concurrency via interfaces or authorized agents.
 - [E2BIG shadow](docs/work-allocation.md#e2big) leaves placement intact.
 
 Routine work advances automatically. People resolve substantive decisions and exceptions beyond the system's authority; project acceptance rules still apply.
