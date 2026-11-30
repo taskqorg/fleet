@@ -187,7 +187,10 @@ SELECT coalesce(c.task_watch_state, CASE WHEN t.pause_reason = 'held' THEN 'held
               WHERE earlier.xid = c.xid AND earlier.seq < c.seq AND earlier.kind = 'task'
                 AND earlier.id = c.id AND earlier.at = c.at)
             ELSE false END::bool AS state_changed,
-       (c.task_watch_state IS NULL)::bool AS legacy, t.state_at
+       (c.task_watch_state IS NULL)::bool AS legacy, t.state_at,
+       -- Queued work Fleet does not start itself: its start failed (wait_reason), or its bot starts it (DispStartableTasks).
+       (t.wait_reason IS NOT NULL OR EXISTS (
+          SELECT 1 FROM bot_task bt WHERE bt.task_id = t.id AND bt.link_kind = 'managed'))::bool AS needs_start
 FROM task t JOIN change c ON c.seq = $1::bigint AND c.kind = 'task' AND c.id = t.id
 WHERE t.id = $2::text
 `
@@ -202,6 +205,7 @@ type TaskWatchStateRow struct {
 	StateChanged bool
 	Legacy       bool
 	StateAt      time.Time
+	NeedsStart   bool
 }
 
 // NULL marks pre-upgrade rows. Only the first row for that task in its latest state transaction can serve as a
@@ -214,6 +218,7 @@ func (q *Queries) TaskWatchState(ctx context.Context, arg TaskWatchStateParams) 
 		&i.StateChanged,
 		&i.Legacy,
 		&i.StateAt,
+		&i.NeedsStart,
 	)
 	return i, err
 }

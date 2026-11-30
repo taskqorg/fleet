@@ -90,6 +90,13 @@ func (s *watchSession) focus() []string {
 	return out
 }
 
+// taskStateWakes: whether a task's entry into state is reported (fleet-triggers.md "Pass", with the measurement).
+// in_progress and queued are Fleet's own steps with nothing to decide, except a queued task Fleet does not start
+// itself (needsStart: its start failed, or its bot starts it).
+func taskStateWakes(state string, needsStart bool) bool {
+	return state != "in_progress" && (state != "queued" || needsStart)
+}
+
 // classify: one scoped change; "" drops it (§5 table).
 func classify(q *Request, c change, target triggerTarget) (string, error) {
 	switch c.Kind {
@@ -98,7 +105,7 @@ func classify(q *Request, c change, target triggerTarget) (string, error) {
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !t.StateChanged {
 			return "", nil
 		}
-		if err != nil {
+		if err != nil || !taskStateWakes(t.State, t.NeedsStart) {
 			return "", err
 		}
 		line := "task " + c.Id + " now " + t.State
