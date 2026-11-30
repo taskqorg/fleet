@@ -34,6 +34,10 @@ func projectRepositorySetup(q *Request, id string, p runSettings, hosts []projec
 	if len(p.Repos) == 0 {
 		return result
 	}
+	appReady := id == "fleet" && slices.ContainsFunc(hosts, func(h projectSetupHost) bool {
+		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, id) &&
+			publishingAppExecutorReady(h.capabilities)
+	})
 	var gitAt, connAt, publishAt int64
 	for _, repo := range p.Repos {
 		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
@@ -44,8 +48,8 @@ func projectRepositorySetup(q *Request, id string, p runSettings, hosts []projec
 		app := projectpublisher.Required(ref)
 		var foundGit, foundConnection, foundPublishing int64
 		for _, h := range hosts {
-			if (app && (id != "fleet" || h.id != projectpublisher.Executor)) ||
-				!hostHolderAllowsProject(q, h.holder, id) || !hostCapsHaveRepo(h.capabilities, ref) {
+			if (app && id != "fleet") || !hostHolderAllowsProject(q, h.holder, id) ||
+				!publishingHostHasRoute(h.capabilities, ref, h.id, appReady) {
 				continue
 			}
 			foundGit = max(foundGit, h.seen)

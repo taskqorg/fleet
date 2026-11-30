@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -58,6 +59,7 @@ type forgeContext struct {
 	ReportPublishing bool   `json:"reportPublishing,omitempty"`
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
+	openPublishingPack   func() (io.ReadCloser, error)
 }
 
 func resolveGlabStore(store string) string {
@@ -1954,7 +1956,10 @@ func publishingReadiness(remote, forgeHint, hostHint string) string {
 	}
 	if projectpublisher.Required(ref) {
 		if os.Getenv("FLEET_HOST_ID") != projectpublisher.Executor {
-			return "repository-app-publisher-requires-pds18"
+			if _, err := exec.LookPath("git"); err != nil {
+				return "repository-app-source-git-unavailable"
+			}
+			return ""
 		}
 		if v := appProbe(5 * time.Second); !v.Ready {
 			return firstStr(v.Reason, "repository-app-publisher-unready")
@@ -1995,7 +2000,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 	if p.Number != nil {
 		num = *p.Number
 	}
-	skipHead := p.Action != "publish_draft" && p.Action != "record_code_review"
+	skipHead := (p.Action != "publish_draft" && p.Action != "record_code_review") || p.PackArtifactId != nil
 	workdir := os.TempDir()
 	var sourceErr error
 	if !skipHead {
@@ -2037,6 +2042,12 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 			return reply, nil
 		},
 	}
+	if p.PackArtifactId != nil {
+		ctx.openPublishingPack = func() (io.ReadCloser, error) {
+			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
+			return client.publishingPack(cid, *p.PackArtifactId, str0(p.SourceExecutionId))
+		}
+	}
 	var mergeMethod *string
 	if p.MergeMethod != "" {
 		mergeMethod = &p.MergeMethod
@@ -2055,6 +2066,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 			Description:       p.Description,
 			MergeMethod:       mergeMethod,
 			SourceExecutionId: p.SourceExecutionId,
+			leaseSHA:          str0(p.Lease),
 		})
 	}
 	rec := contract.PublishingHostRecord{

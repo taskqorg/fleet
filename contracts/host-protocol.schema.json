@@ -49,6 +49,7 @@
         "lease": {"type":"string"},
         "mergeMethod": {"type":"string"},
         "artifactId": {"type":"string"},
+        "packArtifactId": {"type":"string"},
         "description": {"type":"string"}
       }
     },
@@ -56,6 +57,7 @@
       "type": "object",
       "properties": {
         "ticket": {"type":"string"},
+        "pending": {"type":"boolean"},
         "result": {},
         "error": {"type":"string"}
       }
@@ -2991,6 +2993,8 @@
         "title": {"type": "string"},
         "body": {"type": "string"},
         "artifactId": {"type": "string"},
+        "packArtifactId": {"type": "string"},
+        "lease": {"type": "string"},
         "description": {"type": "string"},
         "ciRecovery": {"$ref": "#/$defs/PublishingCICommand"}
       }

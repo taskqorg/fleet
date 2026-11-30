@@ -535,6 +535,12 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 		servers["project-publishing"] = M{"command": exe(), "args": []any{"mcp", "project-publishing", enc(context)}, "tools": []any{"capabilities", "publish_draft", "status", "ci_logs", "rerun_failed", "ci_recovery", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}}
 		servers["project-forge"] = M{"command": exe(), "args": []any{"mcp", "project-forge", enc(context)}, "tools": []any{"publish_draft", "delivery", "ci_logs"}}
+		if projectpublisher.Required(ref) && e.host != projectpublisher.Executor {
+			// The native call covers packing, stored artifact upload and journaled relay readback.
+			for _, server := range []string{"project-publishing", "project-forge"} {
+				servers[server].(M)["toolTimeoutSec"] = 360
+			}
+		}
 	}
 	profiles := anyStrings(profile.DelegationProfiles)
 	fleetMCP := []any{}

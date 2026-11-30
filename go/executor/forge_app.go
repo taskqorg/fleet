@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,11 +22,11 @@ func appProbe(wait time.Duration) projectpublisher.Readiness {
 }
 
 func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args publishingArgs) (M, error) {
-	if ctx.ProjectId != "fleet" || ctx.HostId != projectpublisher.Executor ||
+	if ctx.ProjectId != "fleet" || ctx.HostId == "" ||
 		!contract.ForgeRepoGranted(ctx.Repositories, ref) {
 		return nil, errors.New("repository App publication authority unavailable")
 	}
-	if action == "capabilities" {
+	if action == "capabilities" && ctx.HostId == projectpublisher.Executor {
 		out := publishingCapabilitiesReply(ctx, ref, githubAdapter{host: ref.Host})
 		out["publicationIdentity"], out["providerActor"] = projectpublisher.Mode, projectpublisher.Actor
 		ready := appProbe(3 * time.Second)
@@ -34,7 +36,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 		return out, nil
 	}
-	if ctx.ReadOnly && action != "status" {
+	if ctx.ReadOnly && action != "status" && action != "capabilities" {
 		return nil, errors.New("project-forge-read-only")
 	}
 	sourceContext := ctx
@@ -55,7 +57,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 	}
 	if action == "publish_draft" {
-		if ctx.SkipWorktreeHead || args.Title == nil || args.Body == nil || strings.TrimSpace(*args.Title) == "" {
+		if (ctx.SkipWorktreeHead && ctx.openPublishingPack == nil) || args.Title == nil || args.Body == nil || strings.TrimSpace(*args.Title) == "" {
 			return nil, errors.New("invalid App draft publication")
 		}
 		if head == "" {
@@ -76,14 +78,34 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			return appJournalRequest(ctx, r)
 		}
 	}
-	reply, err := request(req)
-	if err != nil {
-		return nil, err
+	if action == "publish_draft" && ctx.HostId != projectpublisher.Executor {
+		id, err := uploadPublishingPack(ctx, source, head)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAppLocalHead(ctx, head, true); err != nil {
+			return nil, err
+		}
+		req.PackArtifactId = &id
 	}
-	if reply.Error != nil {
-		return nil, errors.New(*reply.Error)
+	var reply contract.PublishingAppReply
+	for deadline := time.Now().Add(2 * time.Minute); ; {
+		reply, err = request(req)
+		if err != nil {
+			return nil, err
+		}
+		if reply.Error != nil {
+			return nil, errors.New(*reply.Error)
+		}
+		if reply.Pending == nil || !*reply.Pending {
+			break
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("repository App draft unconfirmed; inspect live status before retry")
+		}
+		req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
 	}
-	if action == "publish_draft" {
+	if action == "publish_draft" && req.PackArtifactId == nil {
 		if reply.Ticket == nil || *reply.Ticket == "" {
 			return nil, errors.New("repository App push ticket missing")
 		}
@@ -97,6 +119,15 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	out, ok := value.(M)
 	if err != nil || !ok {
 		return nil, errors.New("repository publisher returned an invalid result")
+	}
+	if action == "capabilities" {
+		capabilities := publishingCapabilitiesReply(ctx, ref, githubAdapter{host: ref.Host})
+		capabilities["publicationIdentity"], capabilities["providerActor"] = projectpublisher.Mode, projectpublisher.Actor
+		capabilities["appReadiness"] = out
+		if !typed[bool](out["ready"]) {
+			capabilities["actions"] = []string{"capabilities", "ci_logs"}
+		}
+		return capabilities, nil
 	}
 	if args.RequestId != nil {
 		out["requestId"] = *args.RequestId
@@ -166,26 +197,96 @@ func checkAppLocalHead(ctx forgeContext, expected string, fence bool) error {
 }
 
 func appPush(ctx forgeContext, head, ticket string) (projectpublisher.Reply, error) {
-	var none projectpublisher.Reply
-	if err := checkAppLocalHead(ctx, head, true); err != nil {
-		return none, err
+	open := ctx.openPublishingPack
+	if open == nil {
+		open = func() (io.ReadCloser, error) {
+			return createPublishingPack(ctx, head, "")
+		}
 	}
-	pack, err := os.CreateTemp("", "fleet-publish-pack-")
+	pack, err := open()
 	if err != nil {
-		return none, errors.New("cannot stage execution objects")
+		return projectpublisher.Reply{}, err
 	}
 	defer pack.Close()
-	defer os.Remove(pack.Name())
-	cmd := appLocalGit(ctx, "pack-objects", "--stdout", "--revs", "--compression=2")
-	cmd.Stdin, cmd.Stdout = strings.NewReader(head+"\n"), pack
-	job, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 45 * time.Second, KillLeftovers: true})
-	if err != nil || job.Wait() != nil || job.TimedOut() {
-		return none, errors.New("cannot pack execution objects")
-	}
-	if _, err := pack.Seek(0, 0); err != nil {
-		return none, errors.New("cannot read execution objects")
+	if file, ok := pack.(*os.File); ok {
+		defer os.Remove(file.Name())
 	}
 	c, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	defer cancel()
 	return projectpublisher.Push(c, ticket, pack)
+}
+
+func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) {
+	if err := checkAppLocalHead(ctx, head, true); err != nil {
+		return nil, err
+	}
+	pack, err := os.CreateTemp(dir, "fleet-publish-pack-")
+	if err != nil {
+		return nil, errors.New("cannot stage execution objects")
+	}
+	cmd := appLocalGit(ctx, "pack-objects", "--stdout", "--revs", "--compression=2")
+	cmd.Stdin, cmd.Stdout = strings.NewReader(head+"\n"), pack
+	job, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 45 * time.Second, KillLeftovers: true})
+	if err == nil && job.Wait() == nil && !job.TimedOut() {
+		if _, err := pack.Seek(0, 0); err == nil {
+			return pack, nil
+		}
+	}
+	pack.Close()
+	os.Remove(pack.Name())
+	return nil, errors.New("cannot pack execution objects")
+}
+
+func uploadPublishingPack(ctx forgeContext, source, head string) (string, error) {
+	db, err := openJournal(ctx.Journal)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	dir := filepath.Join(filepath.Dir(ctx.Journal), "spool")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	pack, err := createPublishingPack(ctx, head, dir)
+	if err != nil {
+		return "", err
+	}
+	path := pack.Name()
+	pack.Close()
+	id := newID()
+	body := M{"path": path, "spool": true, "name": "publishing-" + head + ".pack",
+		"mediaType": projectpublisher.PackMediaType, "executionId": source}
+	if err := enqueue(db, id, "upload", body); err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	r, err := wait(db, "transfers", id, 120, false)
+	if err != nil {
+		return "", err
+	}
+	if r == nil {
+		return "", errors.New("publishing pack upload unconfirmed")
+	}
+	result := typed[struct{ ArtifactId, State, Error string }](r.Value)
+	if result.State != "stored" || result.ArtifactId == "" {
+		return "", errors.New(firstStr(result.Error, "publishing pack unavailable"))
+	}
+	return result.ArtifactId, nil
+}
+
+func (c *transferClient) publishingPack(command, artifact, source string) (io.ReadCloser, error) {
+	r, f := transferReply(c, contract.RouteArtifactsGet, contract.HostArtifactGetRequest{
+		HostId: c.host, ArtifactId: artifact, CommandId: &command,
+	})
+	if f != nil {
+		return nil, f
+	}
+	if r.Id != artifact || str0(r.ExecutionId) != source || r.State != "stored" || r.Url == nil {
+		return nil, errors.New("publishing pack does not match the granted execution")
+	}
+	pack, f := c.get(*r.Url)
+	if f != nil {
+		return nil, f
+	}
+	return pack, nil
 }

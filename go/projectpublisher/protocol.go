@@ -16,15 +16,17 @@ import (
 )
 
 const (
-	Repo       = "taskqorg/fleet"
-	Host       = "github.com"
-	RepoID     = 1450484391
-	Mode       = "github_app"
-	Slug       = "taskqorg-fleet-publisher"
-	Actor      = Slug + "[bot]"
-	Executor   = "pds18-native"
-	Socket     = "/run/fleet-project-publisher/publisher.sock"
-	Capability = "publishing-app:github:github.com:taskqorg/fleet"
+	Repo             = "taskqorg/fleet"
+	Host             = "github.com"
+	RepoID           = 1450484391
+	Mode             = "github_app"
+	Slug             = "taskqorg-fleet-publisher"
+	Actor            = Slug + "[bot]"
+	Executor         = "pds18-native"
+	Socket           = "/run/fleet-project-publisher/publisher.sock"
+	Capability       = "publishing-app:github:github.com:taskqorg/fleet"
+	SourceCapability = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
+	PackMediaType    = "application/x-git-packed-objects"
 )
 
 func Required(ref contract.RepoRef) bool {

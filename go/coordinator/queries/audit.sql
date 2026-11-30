@@ -36,3 +36,9 @@ ORDER BY field, seq DESC;
 SELECT DISTINCT ON (target) target, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target', target, 'field', field, 'actor', actor,
  'onBehalfOf', on_behalf_of, 'holder', holder, 'projectId', project_id, 'at', (extract(epoch FROM at) * 1000)::bigint)))::jsonb AS data
 FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
+
+-- name: AuditAppPackResult :one
+SELECT value FROM audit_log
+WHERE target = 'publishing:taskqorg/fleet' AND field = 'publish_draft' AND project_id = 'fleet'
+  AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
+ORDER BY seq DESC LIMIT 1;

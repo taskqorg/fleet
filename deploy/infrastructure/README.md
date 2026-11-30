@@ -78,8 +78,8 @@ UID and GID. Remove the temporary units and sockets.
    the dedicated service and receives its own authorization check. The
    executor requires its existing repository grant for `taskqorg/fleet`.
 4. Read the project publishing capability. It must name the App actor
-   `taskqorg-fleet-publisher[bot]` and list only `pds18-native` as eligible for
-   this repository. In an authorized coding execution, read MCP `capabilities`
+   `taskqorg-fleet-publisher[bot]` and list repository-granted coding hosts
+   that can reach the ready PDS18 publisher. In an authorized coding execution, read MCP `capabilities`
    for App IDs, readiness, verification time and expiry.
 5. From an authorized execution, run `project-publishing/status` for its
    managed branch. This exercises the coordinator's confined connection and

@@ -215,6 +215,14 @@ Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root caus
 * **Watching.** HAL0 reads `analytics_work_report` daily. Divergence is a signal there for the orchestrator and the PM bot, not a CI gate.
 * Not built: the figures that show divergence in `analytics_work_report`, tasks opened and closed per window and review rounds per pull request (YouTrack FLT-73).
 
+### Remote Fleet publishing
+
+Fleet coding workers on a registered host use the existing publishing tools through the authenticated coordinator route. The source host provides its repository grant, managed checkout, Git, and Fleet artifact transport. For a draft, the executor checks the branch and exact local commit and transfers its Git object pack as a verified artifact of the active source execution. The coordinator binds that artifact and the operation to the calling host, command, execution, project and managed branch. The dedicated PDS18 publisher imports the pack, checks the commit and pushes that commit to the bound branch before creating or updating the draft. Other PR operations use the same coordinator authorization and carry no pack.
+
+An ordinary Git push followed by App-mediated PR operations would require a separate branch write grant on each worker host and would change the identity responsible for the push. Transferring the pack reuses the existing App push path, exact-head and lease checks, and artifact transport. The App credentials, installation checks, GitHub writes and Unix peer checks stay on PDS18. Local executors retain their ticket flow. The coordinator assigns one durable publishing command for the verified pack to the PDS18 executor. That executor reads the pack under the command grant and redeems the single-use ticket over the existing executor socket path. The coordinator reads the result from the existing publishing audit after a restart and returns it to the source worker. Remote draft relay serves the coding worker's MCP tool. Operator host jobs keep their existing PDS18 placement. A request ID follows one command. After definitive failure, use a new request ID only when live status confirms the proposed retry is safe.
+
+Publishing placement requires either local App readiness or both the source host's repository-scoped pack capability and the ready PDS18 publisher. Existing project, repository, role, execution, review and merge checks still apply. A missing route or pack leaves the draft unpublished or its outcome unconfirmed, with status readback before retry. The design capture route has its own admission.
+
 ## Alternatives Considered
 
 * **Keep the serial merge script.** Rejected by author: every pull request waits for CI twice, and the queue gives the same "tested on top of `main`" guarantee with one run.

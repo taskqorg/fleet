@@ -9,6 +9,20 @@ import (
 	"context"
 )
 
+const auditAppPackResult = `-- name: AuditAppPackResult :one
+SELECT value FROM audit_log
+WHERE target = 'publishing:taskqorg/fleet' AND field = 'publish_draft' AND project_id = 'fleet'
+  AND value->>'commandId' = $1::text AND value->>'hostId' = 'pds18-native'
+ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, auditAppPackResult, commandID)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
 const auditInsert = `-- name: AuditInsert :exec
 
 INSERT INTO audit_log(id, target, field, previous, value, actor, on_behalf_of, holder, project_id, payload)
