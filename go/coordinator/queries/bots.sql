@@ -167,6 +167,24 @@ WHERE session_id = $1 AND id <> $2 AND tombstoned_at IS NULL AND kind = 'agent_r
 ORDER BY seq DESC
 LIMIT 1;
 
+-- name: BotAccountLastDispatch :one
+-- The account binding's latest run of the conversation, as BotLastSessionDispatch reads a run, with its native thread.
+-- A run records the thread it was asked to resume even when the resume was refused, so the caller needs succeeded.
+SELECT id,
+       coalesce(project_id, data->'dispatch'->>'projectId', '')::text AS project_id,
+       coalesce(host_id, '')::text AS host_id,
+       coalesce(harness, data->'dispatch'->>'harness', '')::text AS harness,
+       coalesce(data->'dispatch'->>'workspaceKey', '')::text AS workspace_key,
+       coalesce(data->'dispatch'->>'workingDirectory', data->'workspaceSnapshot'->>'workingDirectory', '')::text AS working_directory,
+       coalesce(data->'workspaceSnapshot'->'project', '{}'::jsonb)::jsonb AS workspace_project,
+       coalesce(data->>'nativeSessionId', '')::text AS native_session_id,
+       (state = 'succeeded' AND observation = 'confirmed')::boolean AS succeeded
+FROM execution
+WHERE session_id = @session_id AND id <> @id AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
+  AND data->'effectiveAccount'->>'binding' = @binding::text
+ORDER BY seq DESC
+LIMIT 1;
+
 -- name: BotNativeWorkspaceSession :one
 -- The retained execution snapshot names the session directory used by the host.
 -- Migration 117 moved the relational session IDs while leaving the launch snapshot intact.

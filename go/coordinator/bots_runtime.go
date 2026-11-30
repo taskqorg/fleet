@@ -434,6 +434,25 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	case workspaceChanged:
 		source = "workspace change"
 	}
+	// An account change alone keeps the account's own native thread of this conversation, as a session transition
+	// does (sessionTransition): resume it with the turns since its last run.
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
+		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
+		if err != nil {
+			return err
+		}
+		if native != "" {
+			h, err := makeHandoff(q, &sess, since, "delta_since_target_last_seen", source)
+			if err != nil {
+				return err
+			}
+			liveSession.NativeSessionID = &native
+			if h != nil {
+				liveSession.PendingHandoffID = h.ID
+			}
+			return dispatchSessionPut(q, liveSession)
+		}
+	}
 	h, err := makeHandoff(q, &sess, turns, "bot_compatibility_handoff", source)
 	if err != nil {
 		return err
@@ -451,6 +470,52 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		liveSession.PendingHandoffID = h.ID
 	}
 	return dispatchSessionPut(q, liveSession)
+}
+
+// botAccountThread: the native thread the account binding's latest run of this conversation ran a turn on, when that
+// run was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns
+// after it; "" when the account has no such thread. Only a succeeded latest run proves the thread: a failed run
+// records the thread it was asked to resume even when the harness refused it.
+func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
+	sid := s.ID
+	x, err := q.db().BotAccountLastDispatch(q.ctx(), db.BotAccountLastDispatchParams{SessionID: &sid, ID: e.ID, Binding: binding})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, nil
+	} else if err != nil {
+		return "", nil, err
+	}
+	if !x.Succeeded || x.NativeSessionID == "" || x.HostID != host || x.ProjectID != deref(d.ProjectID) || x.Harness != d.Harness || x.WorkspaceKey != deref(d.WorkspaceKey) ||
+		effectiveBotWorkingDir(x.WorkingDirectory, x.WorkspaceProject, x.HostID) != dir {
+		return "", nil, nil
+	}
+	if s.row.Subject != nil { // as the caller checks the session's current thread
+		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{SessionID: &sid, NativeID: x.NativeSessionID})
+		if err != nil || workspaceSession != "" && workspaceSession != sid {
+			return "", nil, err
+		}
+	}
+	since, ok := turnsSince(turns, x.ID, e.ID)
+	if !ok {
+		return "", nil, nil
+	}
+	return x.NativeSessionID, since, nil
+}
+
+// turnsSince: the turns after the run `after`, without the run now starting (its request follows the handoff); false
+// when the transcript does not hold `after`.
+func turnsSince(turns []agentTurn, after, current string) ([]agentTurn, bool) {
+	for i, t := range turns {
+		if t.executionID == after {
+			since := []agentTurn{}
+			for _, t := range turns[i+1:] {
+				if t.executionID != current {
+					since = append(since, t)
+				}
+			}
+			return since, true
+		}
+	}
+	return nil, false
 }
 
 func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.BotRunRecord {

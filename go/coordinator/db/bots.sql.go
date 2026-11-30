@@ -12,6 +12,60 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const botAccountLastDispatch = `-- name: BotAccountLastDispatch :one
+SELECT id,
+       coalesce(project_id, data->'dispatch'->>'projectId', '')::text AS project_id,
+       coalesce(host_id, '')::text AS host_id,
+       coalesce(harness, data->'dispatch'->>'harness', '')::text AS harness,
+       coalesce(data->'dispatch'->>'workspaceKey', '')::text AS workspace_key,
+       coalesce(data->'dispatch'->>'workingDirectory', data->'workspaceSnapshot'->>'workingDirectory', '')::text AS working_directory,
+       coalesce(data->'workspaceSnapshot'->'project', '{}'::jsonb)::jsonb AS workspace_project,
+       coalesce(data->>'nativeSessionId', '')::text AS native_session_id,
+       (state = 'succeeded' AND observation = 'confirmed')::boolean AS succeeded
+FROM execution
+WHERE session_id = $1 AND id <> $2 AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
+  AND data->'effectiveAccount'->>'binding' = $3::text
+ORDER BY seq DESC
+LIMIT 1
+`
+
+type BotAccountLastDispatchParams struct {
+	SessionID *string
+	ID        string
+	Binding   string
+}
+
+type BotAccountLastDispatchRow struct {
+	ID               string
+	ProjectID        string
+	HostID           string
+	Harness          string
+	WorkspaceKey     string
+	WorkingDirectory string
+	WorkspaceProject []byte
+	NativeSessionID  string
+	Succeeded        bool
+}
+
+// The account binding's latest run of the conversation, as BotLastSessionDispatch reads a run, with its native thread.
+// A run records the thread it was asked to resume even when the resume was refused, so the caller needs succeeded.
+func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLastDispatchParams) (BotAccountLastDispatchRow, error) {
+	row := q.db.QueryRow(ctx, botAccountLastDispatch, arg.SessionID, arg.ID, arg.Binding)
+	var i BotAccountLastDispatchRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.HostID,
+		&i.Harness,
+		&i.WorkspaceKey,
+		&i.WorkingDirectory,
+		&i.WorkspaceProject,
+		&i.NativeSessionID,
+		&i.Succeeded,
+	)
+	return i, err
+}
+
 const botAvatarSet = `-- name: BotAvatarSet :execrows
 UPDATE bot SET avatar_artifact_id = $1, avatar_still_artifact_id = $2,
        avatar_glow = $3
