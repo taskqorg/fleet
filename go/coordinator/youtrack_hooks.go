@@ -270,7 +270,8 @@ func youtrackHooksConnect(q *Request, r *contract.YoutrackHooksConnectRequest) (
 		}
 		next, err := q.db().YoutrackBindingConfigure(q.ctx(), db.YoutrackBindingConfigureParams{ID: saved.ID, Revision: saved.Revision,
 			TokenSha256: sha256hex([]byte(bearer)), ReviewerUserID: saved.ReviewerUserID, ReviewerPerson: saved.ReviewerPerson,
-			RemoteProjectKey: saved.RemoteProjectKey, IssueIds: saved.IssueIds, StartedMs: saved.StartedMs, CursorMs: saved.CursorMs})
+			RemoteProjectKey: saved.RemoteProjectKey, IssueIds: saved.IssueIds, StartedMs: saved.StartedMs, CursorMs: saved.CursorMs,
+			AgentHandoff: saved.AgentHandoff})
 		if err != nil {
 			return err
 		}
