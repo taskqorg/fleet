@@ -358,6 +358,17 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 			es = append(es, e)
 		}
 	}
+	if replies <= 0 || replies > len(es) {
+		replies = len(es)
+	}
+	ids := make([]string, 0, replies)
+	for _, e := range es[len(es)-replies:] {
+		ids = append(ids, e.ID)
+	}
+	text, err := transcriptReplies(q, ids)
+	if err != nil {
+		return nil, err
+	}
 	msgs, err := messagesBySession(q, sid, nil)
 	if err != nil {
 		return nil, err
@@ -367,7 +378,7 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 		return nil, err
 	}
 	out := []agentTurn{}
-	for i, e := range es {
+	for _, e := range es {
 		user := ""
 		for _, m := range msgs {
 			if m.ExecutionID == e.ID {
@@ -375,13 +386,7 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 				break
 			}
 		}
-		var reply []string
-		if replies <= 0 || i >= len(es)-replies {
-			if reply, err = replyText(q, e.ID); err != nil {
-				return nil, err
-			}
-		}
-		t := agentTurn{executionID: e.ID, state: e.State, harness: harnessOfProfile(e.AgentConfig), user: user, assistant: reply}
+		t := agentTurn{executionID: e.ID, state: e.State, harness: harnessOfProfile(e.AgentConfig), user: user, assistant: text[e.ID]}
 		for _, a := range arts {
 			if deref(a.ExecutionID) == e.ID {
 				t.results = append(t.results, a)
@@ -390,6 +395,32 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// Dispatch builds compatibility handoffs under DISPATCH. Read the retained replies directly so a handoff does not
+// page through tools, questions and results once per historical execution while other writes wait on that lock.
+func transcriptReplies(q *Request, ids []string) (map[string][]string, error) {
+	rows, err := q.db().ThreadReplyRows(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	replies := make(map[string][]string, len(ids))
+	for _, row := range rows {
+		eid, md := row.ExecutionID, row.Markdown
+		if row.DeltaOf != nil && !strings.HasPrefix(*row.DeltaOf, "reasoning:") {
+			text, open, err := streamText(q, eid, *row.DeltaOf)
+			if err != nil {
+				return nil, err
+			}
+			if open {
+				md = text
+			}
+		}
+		if md != "" {
+			replies[eid] = append(replies[eid], md)
+		}
+	}
+	return replies, nil
 }
 
 func renderHandoff(turns []agentTurn, strategy, source string) string {

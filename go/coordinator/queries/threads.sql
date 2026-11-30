@@ -135,6 +135,24 @@ SELECT EXISTS (SELECT 1 FROM event WHERE NOT delta AND execution_id= @execution_
 SELECT (payload->'data'->'fleetNormalized'->'blocks')::jsonb AS blocks FROM event
 WHERE delta AND execution_id= @execution_id::text AND payload->'data'->'fleetNormalized'->>'deltaOf'= @delta_of::text ORDER BY seq;
 
+-- name: ThreadReplyRows :many
+-- Read the reply parts for a handoff in one batch. An open stream sorts at its first delta, like the thread view.
+SELECT execution_id, coalesce(markdown, '')::text AS markdown, delta_of FROM (
+ SELECT e.execution_id::text AS execution_id, e.seq, b.ord, b.block->>'markdown' AS markdown, NULL::text AS delta_of
+ FROM event e
+ CROSS JOIN LATERAL jsonb_path_query(e.payload, '$.data.fleetNormalized.blocks[*] ? (@.kind == "text")') WITH ORDINALITY b(block, ord)
+ WHERE NOT e.delta AND e.execution_id = ANY(@ids::text[])
+   AND b.block->'kind' = '"text"'::jsonb
+   AND jsonb_typeof(b.block->'markdown') = 'string' AND b.block->>'markdown' <> ''
+   AND (jsonb_typeof(b.block->'role') IS DISTINCT FROM 'string' OR b.block->>'role' IN ('', 'agent'))
+ UNION ALL
+ SELECT e.execution_id::text, e.seq, 0, NULL::text,
+   coalesce(CASE WHEN jsonb_typeof(e.payload->'data'->'fleetNormalized'->'deltaOf') = 'string'
+     THEN e.payload->'data'->'fleetNormalized'->>'deltaOf' END, '')
+ FROM event e WHERE e.delta AND e.execution_id = ANY(@ids::text[])
+   AND e.payload->'data'->'fleetNormalized'->>'opens' = 'true'
+) parts ORDER BY seq, ord;
+
 -- name: ThreadTotal :one
 -- The blocks of executions @ids, without the execution starts and open streams: messages, event blocks, questions and
 -- the result block of each ended execution with stored artifacts or a linked publishing observation.
