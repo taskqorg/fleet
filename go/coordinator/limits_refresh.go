@@ -3,11 +3,13 @@ package main
 // subscription_limits_refresh (docs/designs/fleet-people-access.md section 8 "Read without a run").
 
 import (
+	"cmp"
 	"encoding/json"
-	"errors"
 	"math"
+	"slices"
+	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -17,9 +19,55 @@ func init() {
 	op("subscription_limits_refresh", subscriptionLimitsRefresh)
 }
 
+const defaultLimitRefreshMs = 300_000
+
+func limitRefreshInterval() time.Duration {
+	d := envMs("FLEET_LIMIT_REFRESH_INTERVAL_MS", defaultLimitRefreshMs)
+	if d <= 0 {
+		return defaultLimitRefreshMs * time.Millisecond
+	}
+	return d
+}
+
+func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string]float64) error {
+	type request struct {
+		harness  string
+		since    time.Time
+		bindings []accountBinding
+		hosts    []string
+	}
+	byAccount := map[string]request{}
+	var ordered []string
+	now := float64(nowMs())
+	for _, c := range candidates {
+		s := c.limitAccount
+		if s == nil || now-seen[c.Host] >= onlineMs {
+			continue
+		}
+		switch harness := accountHarness(*s); harness {
+		case "codex", "claude", "antigravity":
+			r, ok := byAccount[s.ID]
+			if !ok {
+				r = request{harness: harness, since: c.probeSince}
+				ordered = append(ordered, s.ID)
+			}
+			r.bindings = append(r.bindings, bindingOn(s, c.Host))
+			r.hosts = append(r.hosts, c.Host)
+			byAccount[s.ID] = r
+		}
+	}
+	for _, id := range ordered {
+		r := byAccount[id]
+		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, seen, r.hosts, r.since); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // subscriptionLimitsRefresh (section 8 "Read without a run"): an account-inspect command in mode limits to one host
 // with a ready binding of each subscription; the host's vendor CLI answers with a probe limit_reading on that
-// execution. The holder or the owner may ask; Fleet sets no refresh interval.
+// execution. The holder or the owner may ask.
 func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefreshRequest) (contract.SubscriptionLimitsRefreshReply, error) {
 	reply := contract.SubscriptionLimitsRefreshReply{Sent: []contract.LimitRefreshSent{}, Skipped: []contract.LimitRefreshSkipped{}}
 	accounts, err := accountsAll(q)
@@ -42,6 +90,10 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 	if req.SubscriptionId != nil && len(targets) == 0 {
 		return reply, fail(404, "Unknown subscription")
 	}
+	// Serialize probe admission with dispatch, which uses the same command lookup.
+	if err := acquireTxLock(q, DISPATCH); err != nil {
+		return reply, err
+	}
 	obs, err := q.db().AccountHostSeen(q.ctx())
 	if err != nil {
 		return reply, err
@@ -55,53 +107,69 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 		seen[o.ID] = q.app.effectiveHostSeen(o.ID, at)
 	}
 	for _, a := range targets {
-		id, harness := a.ID, deref(a.Harness)
-		// A read already on its way is the answer to a repeated refresh.
-		inflight, err := q.db().InflightLimitRead(q.ctx(), db.InflightLimitReadParams{Kind: string(contract.CommandKindAccountInspect), AccountID: id})
-		if err == nil {
+		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), a.Bindings, seen, nil, time.Time{})
+		if err != nil {
+			return reply, err
+		}
+		if reason != "" {
+			reply.Skipped = append(reply.Skipped, contract.LimitRefreshSkipped{SubscriptionId: a.ID, Reason: reason})
+		} else {
+			reply.Sent = append(reply.Sent, sent)
+		}
+	}
+	return reply, nil
+}
+
+func requestLimitProbe(q *Request, id, harness string, bindings []accountBinding, seen map[string]float64, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
+	sent := contract.LimitRefreshSent{SubscriptionId: id}
+	params := db.AccountLimitProbesParams{AccountID: id, Hosts: hosts,
+		Since: pgtype.Timestamptz{Time: since, Valid: !since.IsZero()}}
+	probes, err := q.db().AccountLimitProbes(q.ctx(), params)
+	if err != nil {
+		return sent, "", err
+	}
+	lastAttempt := map[string]int64{}
+	for _, probe := range probes {
+		if probe.Reuse {
 			var p struct {
 				Payload struct {
 					Binding string `json:"binding"`
 				} `json:"payload"`
 			}
-			_ = json.Unmarshal(inflight.Payload, &p)
-			reply.Sent = append(reply.Sent, contract.LimitRefreshSent{SubscriptionId: id, HostId: deref(inflight.HostID), Binding: p.Payload.Binding, ExecutionId: deref(inflight.ExecutionID)})
-			continue
+			_ = json.Unmarshal(probe.Payload, &p)
+			sent.HostId, sent.Binding, sent.ExecutionId = deref(probe.HostID), p.Payload.Binding, deref(probe.ExecutionID)
+			return sent, "", nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return reply, err
-		}
-		var host, binding, reason string
-		reason = "no binding on any host; connect the subscription first"
-		for _, b := range a.Bindings {
-			h := deref(b.HostID)
-			allowed, err := harnessAllowed(q, h, harness)
-			switch {
-			case err != nil:
-				return reply, err
-			case deref(b.Readiness) != "ready":
-				reason = "binding " + deref(b.Binding) + " on " + h + " is not ready; login needed"
-				continue
-			case !allowed:
-				reason = harness + " is not allowed on host " + h
-				continue
-			case float64(nowMs())-seen[h] >= onlineMs:
-				reason = "host " + h + " is offline"
-				continue
-			}
-			host, binding = h, deref(b.Binding)
-			break
-		}
-		if host == "" {
-			reply.Skipped = append(reply.Skipped, contract.LimitRefreshSkipped{SubscriptionId: id, Reason: reason})
-			continue
-		}
-		mode := "limits"
-		eid, err := accountInspectionJob(q, host, contract.AccountInspectPayload{AccountId: id, Harness: harness, Binding: &binding, NativeHostId: &host, Mode: &mode})
-		if err != nil {
-			return reply, err
-		}
-		reply.Sent = append(reply.Sent, contract.LimitRefreshSent{SubscriptionId: id, HostId: host, Binding: binding, ExecutionId: eid})
+		lastAttempt[deref(probe.HostID)] = probe.Seq
 	}
-	return reply, nil
+	if len(lastAttempt) > 0 {
+		slices.SortStableFunc(bindings, func(a, b accountBinding) int {
+			return cmp.Compare(lastAttempt[deref(a.HostID)], lastAttempt[deref(b.HostID)])
+		})
+	}
+	now := float64(nowMs())
+	reason := "no binding on any host; connect the subscription first"
+	for _, b := range bindings {
+		host, binding := deref(b.HostID), deref(b.Binding)
+		allowed, err := harnessAllowed(q, host, harness)
+		switch {
+		case err != nil:
+			return sent, "", err
+		case deref(b.Readiness) != "ready":
+			reason = "binding " + binding + " on " + host + " is not ready; login needed"
+		case !allowed:
+			reason = harness + " is not allowed on host " + host
+		case now-seen[host] >= onlineMs:
+			reason = "host " + host + " is offline"
+		default:
+			mode, trigger := "limits", ""
+			if !since.IsZero() {
+				trigger = "placement"
+			}
+			eid, err := accountInspectionJob(q, host, contract.AccountInspectPayload{AccountId: id, Harness: harness, Binding: &binding, NativeHostId: &host, Mode: &mode}, trigger)
+			sent.HostId, sent.Binding, sent.ExecutionId = host, binding, eid
+			return sent, "", err
+		}
+	}
+	return sent, reason, nil
 }

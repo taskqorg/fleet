@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const accountBindingRejectModel = `-- name: AccountBindingRejectModel :execrows
@@ -339,6 +341,60 @@ func (q *Queries) AccountInspections(ctx context.Context, accountID *string) ([]
 	return items, nil
 }
 
+const accountLimitProbes = `-- name: AccountLimitProbes :many
+SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
+ ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+ OR coalesce(c.updated_at >= $1::timestamptz, false))::boolean AS reuse
+ FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id= $2::text AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND ($3::text[] IS NULL OR c.host_id=ANY($3::text[]))
+ AND ($1::timestamptz IS NOT NULL OR
+      (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
+ ORDER BY c.host_id, reuse DESC, c.seq DESC
+`
+
+type AccountLimitProbesParams struct {
+	Since     pgtype.Timestamptz
+	AccountID string
+	Hosts     []string
+}
+
+type AccountLimitProbesRow struct {
+	HostID      *string
+	ExecutionID *string
+	Payload     []byte
+	Seq         int64
+	Reuse       bool
+}
+
+// The outstanding, recent, or last eligible attempt for each binding host.
+func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbesParams) ([]AccountLimitProbesRow, error) {
+	rows, err := q.db.Query(ctx, accountLimitProbes, arg.Since, arg.AccountID, arg.Hosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountLimitProbesRow
+	for rows.Next() {
+		var i AccountLimitProbesRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.ExecutionID,
+			&i.Payload,
+			&i.Seq,
+			&i.Reuse,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accountNameTaken = `-- name: AccountNameTaken :one
 
 SELECT EXISTS (SELECT 1 FROM managed_account WHERE name=$1)
@@ -454,30 +510,6 @@ func (q *Queries) AccountTakesWork(ctx context.Context, account string) (bool, e
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const inflightLimitRead = `-- name: InflightLimitRead :one
-SELECT host_id, execution_id, payload FROM command WHERE kind= $1::text AND payload->'payload'->>'mode'='limits'
- AND payload->'payload'->>'accountId'= $2::text AND status IN ('pending','accepted','started') LIMIT 1
-`
-
-type InflightLimitReadParams struct {
-	Kind      string
-	AccountID string
-}
-
-type InflightLimitReadRow struct {
-	HostID      *string
-	ExecutionID *string
-	Payload     []byte
-}
-
-// A limits read already on its way for a subscription.
-func (q *Queries) InflightLimitRead(ctx context.Context, arg InflightLimitReadParams) (InflightLimitReadRow, error) {
-	row := q.db.QueryRow(ctx, inflightLimitRead, arg.Kind, arg.AccountID)
-	var i InflightLimitReadRow
-	err := row.Scan(&i.HostID, &i.ExecutionID, &i.Payload)
-	return i, err
 }
 
 const limitReadingsSince = `-- name: LimitReadingsSince :many

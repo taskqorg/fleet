@@ -24,10 +24,18 @@ SELECT x.account_id::text AS account_id, r.value::jsonb AS reading, w.updated_at
  WHERE x.account_id IS NOT NULL
  ORDER BY w.updated_at, w.seq;
 
--- name: InflightLimitRead :one
--- A limits read already on its way for a subscription.
-SELECT host_id, execution_id, payload FROM command WHERE kind= @kind::text AND payload->'payload'->>'mode'='limits'
- AND payload->'payload'->>'accountId'= @account_id::text AND status IN ('pending','accepted','started') LIMIT 1;
+-- name: AccountLimitProbes :many
+-- The outstanding, recent, or last eligible attempt for each binding host.
+SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
+ ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+ OR coalesce(c.updated_at >= sqlc.narg(since)::timestamptz, false))::boolean AS reuse
+ FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id= @account_id::text AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (sqlc.narg(hosts)::text[] IS NULL OR c.host_id=ANY(sqlc.narg(hosts)::text[]))
+ AND (sqlc.narg(since)::timestamptz IS NOT NULL OR
+      (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
+ ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
 -- name: AccountTakesWork :one
 -- A subscription, by id or name, that takes new work (intake all).
