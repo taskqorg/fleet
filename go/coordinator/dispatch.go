@@ -392,10 +392,13 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 		return nil, err
 	}
 	k.readings, err = latestReadings(withTx(q), q.app, k.quotaAliases)
+	if err != nil {
+		return nil, err
+	}
 	for alias, quota := range k.quotaAliases {
 		k.readings[alias] = k.readings[quota]
 	}
-	return k, err
+	return k, nil
 }
 
 // boundElsewhere: where the usable subscriptions are bound when none is bound to host ("claude-owner on windows"); ""
