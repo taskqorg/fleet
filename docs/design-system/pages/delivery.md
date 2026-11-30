@@ -31,6 +31,6 @@
 
 **Norms per stage** ([D: owner, 2026-11-17](../decisions.md)). Red means past the stage's P90 over the last 14 days, from `delivery_baseline`: PR checks (`pr_ci`), Waiting in queue and Queue checks (`queue`: both are time in the merge queue), Releasing (`release`), Installing (`install`; for a UI-only release `ui_install`, publication to the UI on site); the P50 and P90 rows under Open to installed use `total`. Open has no norm (people work there); Checks failed and Queue failed always need a look. The norms are the fleet repository's history, so they apply to its pull requests only; other repositories' times are never red. Without a baseline no time is red.
 
-**Unknown is not zero.** When some GitHub reads failed, the stage counters are unknown (`?`), an alert names the failure, and the rows are the last ones read, said so.
+**Unknown is not zero.** When some GitHub reads failed, the stage counters are unknown (`?`), an alert names the failure, and the rows are the last ones read, said so. Historical pull requests with unknown delivery timing and no recorded install show as Merged. Their detail shows lead time through merge and identifies the missing install or first site timing. Pace counts them as unmeasured. The live rollout stage still uses current evidence.
 
 **Open.** Workers waiting to land is no longer shown; Fleet keeps no record of the waiting worker itself. On a narrow screen the work area shows only an opened pull request, so Pace is not reachable there yet.

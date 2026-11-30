@@ -78,10 +78,19 @@ func healthyTarget() *string {
 	return v
 }
 
+// runningReleaseHealthy requires the running release's own updater marker.
+func runningReleaseHealthy(dir string) bool {
+	if dir == "" || !releaseVersionRe.MatchString(version) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "healthy"))
+	return err == nil
+}
+
 // healthyRelease: healthyTarget with that release's release.json.
 func healthyRelease() (*string, releaseInfo) {
 	dir := releaseDir()
-	if _, err := os.Stat(filepath.Join(dir, "healthy")); err == nil && releaseVersionRe.MatchString(version) {
+	if runningReleaseHealthy(dir) {
 		v := version
 		return &v, ownRelease()
 	}

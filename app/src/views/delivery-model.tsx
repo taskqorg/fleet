@@ -90,9 +90,8 @@ export const alertOf = (n: Norms, it: Item) => { const x = n.stage(it); return x
 
 /** Released before install times were recorded: its install is unknown, never measured. */
 export const unrecorded = (x: HistoryPr, installsFrom: number | null) => !!installsFrom && !!x.released && ms(x.released) < installsFrom;
-/** Due a measure: it has one, or it reached the hosts (installed), or recording had not begun. One not installed yet is
- *  on its way (or stuck before the hosts), not unmeasured; the rule reads the data only, never the clock. */
-export const due = (x: HistoryPr, installsFrom: number | null) => typeof x.durations.total === 'number' || !!doneAt(x) || unrecorded(x, installsFrom);
+/** Include completed deliveries and gaps in measuring coverage. A pending install is still on its way. */
+export const due = (x: HistoryPr, installsFrom: number | null) => typeof x.durations.total === 'number' || !!doneAt(x) || !!x.timingUnknown || unrecorded(x, installsFrom);
 /** When it was delivered: on the PDS18 coordinator, or for a UI-only release when the site served its UI. */
 export const doneAt = (x: HistoryPr) => uiOnly(x.release) ? x.uiOnSite : x.installed?.coordinator;
 /** A stage duration, a UI-only release's UI on site standing for the install it does not have. */
@@ -100,9 +99,8 @@ export const stageMs = (x: HistoryPr, k: string) => k === 'install' && uiOnly(x.
 
 /** A recorded (merged) pull request as a list row: its stage from how far it got. */
 export function fromHistory(x: HistoryPr, installsFrom?: string): Item {
-  // Released before installs were recorded: its install is unknown, so it is done (merged), not installing for weeks.
-  const unrec = unrecorded(x, installsFrom ? ms(installsFrom) : null);
-  const done = doneAt(x), stage: Stage = done ? 'installed' : unrec ? 'merged' : x.released ? 'installing' : 'releasing';
+  const unknown = x.timingUnknown || unrecorded(x, installsFrom ? ms(installsFrom) : null);
+  const done = doneAt(x), stage: Stage = done ? 'installed' : unknown ? 'merged' : x.released ? 'installing' : 'releasing';
   return { projectId: 'fleet', repo: FLEET, number: x.number, title: x.title, url: x.url, stage, since: (done ?? x.released ?? x.merged) as string, opened: x.opened, merged: x.merged, release: x.release };
 }
 
@@ -117,6 +115,7 @@ export function totalMark(prs: HistoryPr[], b: Bucket, installsFrom: number | nu
   // Why none is measured, the most specific first: installed but its install time not matched, recording not begun, on its way.
   // An installed one without a measure: its hosts took a later release, or its install was not matched to this one.
   if (!xs.length) return { v: null, missing: prs.some(x => !!doneAt(x)) ? 'installed with a later release, or not matched to its own'
+    : prs.some(x => x.timingUnknown) ? 'delivery timing unknown'
     : installsFrom && (b.end <= installsFrom || prs.some(x => unrecorded(x, installsFrom))) ? `install times recorded from ${day(installsFrom)} ${hourLabel(installsFrom)}`
     : 'not installed yet' };
   const n = prs.filter(x => due(x, installsFrom)).length;

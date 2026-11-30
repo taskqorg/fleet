@@ -180,14 +180,16 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
   const steps = createMemo<(readonly [string, Stage, string | undefined, string | undefined])[]>(() => {
     const cur = x();
     if (!cur) return [];
-    const qs = qStart();
+    const qs = qStart(), installed = doneAt(cur);
     return [
       ['PR checks', 'pr_ci', cur.opened, cur.prCiDone],
       ...(qs && cur.enqueued ? [['Waiting in queue', 'mq_wait', cur.enqueued, qs], ['Queue checks', 'mq_ci', qs, cur.mqCiDone ?? cur.merged]] as const : [['Merge queue', 'mq_ci', cur.enqueued, cur.mqCiDone ?? cur.merged]] as const),
-      ['Releasing', 'releasing', cur.merged, cur.released], [uiOnly(cur.release) ? 'UI on site' : 'Installing', 'installing', cur.released, doneAt(cur)],
+      ['Releasing', 'releasing', cur.merged, cur.released],
+      ...(cur.timingUnknown && !installed ? [] : [[uiOnly(cur.release) ? 'UI on site' : 'Installing', 'installing', cur.released, installed]] as const),
     ];
   });
   const done = createMemo(() => { const cur = x(); return cur ? doneAt(cur) : undefined; });
+  const leadEnd = createMemo(() => ms(done() ?? (x()?.timingUnknown ? x()?.merged : undefined)) || props.now);
   const rel = createMemo(() => props.item?.release || x()?.release);
   // A stage without its own end ends where a later one starts; only the last stage reached runs to now.
   const known = createMemo(() => steps().filter(([, , a]) => a));
@@ -276,7 +278,7 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
         </>}</Show>
       }>{cur => <>
         <Totals items={[
-          { label: done() ? 'Open to installed' : 'Lead so far', m: sec((ms(done()) || props.now) - ms(cur().opened)), kind: 'duration' },
+          { label: done() ? 'Open to installed' : cur().timingUnknown ? 'Lead' : 'Lead so far', m: sec(leadEnd() - ms(cur().opened)), kind: 'duration' },
           { label: 'Queue runs', m: { value: cur().queueRuns, basis: 'measured' }, kind: 'count' },
           { label: 'Removed', m: { value: cur().queueRemovals, basis: 'measured' }, kind: 'count', note: cur().flakes ? `${cur().flakes} flaky` : undefined },
         ]} />
@@ -300,11 +302,12 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
         </DetailSection>
         <DetailSection title="Installed">
           <Show when={!uiOnly(cur().release)} fallback={
-            <Show when={cur().uiOnSite} fallback={<Empty text={`UI-only release: hosts install nothing; ${unrecorded(cur(), h().data?.installsFrom ? ms(h().data!.installsFrom!) : null) ? `its UI on site was not recorded (recorded from ${day(ms(h().data!.installsFrom!), props.now)})` : 'the site does not serve it yet'}.`} />}>
+            <Show when={cur().uiOnSite} fallback={<Empty text={cur().timingUnknown ? 'First time on site unknown.' : `UI-only release: hosts install nothing; ${unrecorded(cur(), h().data?.installsFrom ? ms(h().data!.installsFrom!) : null) ? `its UI on site was not recorded (recorded from ${day(ms(h().data!.installsFrom!), props.now)})` : 'the site does not serve it yet'}.`} />}>
               {onSite => <KvRow icon="panels-top-left" label="Site" meta="serves this UI or a newer one" value={<AgeChip t={ms(onSite())} />} />}
             </Show>
           }>
-            <Show when={Object.keys(cur().installed ?? {}).length > 0} fallback={<Empty text={cur().released ? 'Not installed on any host yet.' : 'Not released yet.'} />}>
+            <Show when={Object.keys(cur().installed ?? {}).length > 0} fallback={<Empty text={cur().timingUnknown ? 'Install timing unknown.' : cur().released ? 'Not installed on any host yet.' : 'Not released yet.'} />}>
+              <Show when={cur().timingUnknown && !done()}><Empty text="Coordinator install timing unknown." /></Show>
               <For each={Object.entries(cur().installed)}>{([host, t]) => (
                 <KvRow icon="terminal" label={host} meta={cur().installedVersions?.[host]} value={<AgeChip t={ms(t)} />} />
               )}</For>
