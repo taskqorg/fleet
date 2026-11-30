@@ -239,6 +239,7 @@ type codexSession struct {
 	version                          any
 	turnStartedAtMs                  int64
 	quotaReadPending                 bool
+	quotaReadAgain                   bool
 }
 
 // instructionsSum: the mark of one developer instructions text.
@@ -323,7 +324,11 @@ const codexQuotaReadID = 5
 // A notification's windows may lack identity. Ask the running native session
 // for its current windows and identity without changing the turn's lifecycle.
 func (s *codexSession) quotaRead() []M {
-	if !jIsTrue(s.profile, "verifyQuotaIdentity") || s.quotaReadPending {
+	if !jIsTrue(s.profile, "verifyQuotaIdentity") {
+		return nil
+	}
+	if s.quotaReadPending {
+		s.quotaReadAgain = true
 		return nil
 	}
 	s.quotaReadPending = true
@@ -351,6 +356,10 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 	}
 	if f.isID(codexQuotaReadID) && s.quotaReadPending {
 		s.quotaReadPending = false
+		if s.quotaReadAgain {
+			s.quotaReadAgain = false
+			return s.quotaRead(), nil, false, nil
+		}
 		if f.Error.Set {
 			return nil, nil, false, nil
 		}
@@ -491,7 +500,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v}, false, nil
 	case method == "thread/tokenUsage/updated":
 		return nil, M{"type": "usage.observation", "usage": p.TokenUsage, "native": v}, false, nil
-	case method == "turn/completed" && s.turn != "" && p.Turn.ID == s.turn:
+	case method == "turn/completed" && s.stage != 5 && s.turn != "" && p.Turn.ID == s.turn:
+		s.stage = 5
 		t := "turn.failed"
 		if p.Turn.Status == "completed" {
 			t = "turn.completed"
