@@ -1355,6 +1355,37 @@ func (q *Queries) DispWaitReason(ctx context.Context, arg DispWaitReasonParams) 
 	return err
 }
 
+const dispWorktreeRemoved = `-- name: DispWorktreeRemoved :one
+SELECT EXISTS(SELECT 1 FROM event ev JOIN execution e ON e.id=ev.execution_id
+ WHERE e.session_id=$1::text AND e.host_id=$2::text
+  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=$3::text
+  AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+  AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=$4::text))::boolean
+`
+
+type DispWorktreeRemovedParams struct {
+	SessionID    string
+	HostID       string
+	WorkspaceKey string
+	ReportedBy   string
+}
+
+// A teardown removed the session's worktree on this host and workspace after the run that last reported its native
+// session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
+// binding marker, so it refuses to resume that native session. Both times are taken on the coordinator's side (the
+// event's arrival and the run's start or end receipt), not on the host.
+func (q *Queries) DispWorktreeRemoved(ctx context.Context, arg DispWorktreeRemovedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dispWorktreeRemoved,
+		arg.SessionID,
+		arg.HostID,
+		arg.WorkspaceKey,
+		arg.ReportedBy,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const hostsDraining = `-- name: HostsDraining :many
 SELECT id, coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(payload->'activeExecutions') = 'array' THEN payload->'activeExecutions' END), 0)::int AS runs
 FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
