@@ -434,6 +434,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if err != nil {
 			return blockedResultContinuation(q, t, e, err)
 		}
+		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+			return "", time.Time{}, err
+		}
 		return "recovery decision", time.Time{}, askTaskRecovery(q, t, e.ID, s.ID,
 			"Fleet stopped the automatic recovery at its deadline.", "missing_result")
 	}
@@ -487,6 +490,10 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 		return "", time.Time{}, err
 	}
 	if reason := recoveryStopReason(now, r, progress); reason != "" {
+		// The session check passed: the owner's decision replaces the continuation Problem.
+		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+			return "", time.Time{}, err
+		}
 		return "recovery decision", time.Time{}, askTaskRecovery(q, t, e.ID, e.SessionID, reason, "missing_result")
 	}
 	input := fmt.Sprintf("Fleet recovery for task %s. Turn %s ended without a completion report. Resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Automatic recovery turn %d of %d.",
