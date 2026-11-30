@@ -164,4 +164,15 @@ func TestYoutrackHooksConnectPostgres(t *testing.T) {
 		second.Revision != first.Revision+1 || provider.settings["bearer"] == bearer || verifier() != sha256hex([]byte(provider.settings["bearer"])) {
 		t.Fatalf("repeat %d: %s", status, body)
 	}
+
+	// One YouTrack project's app settings hold one webhook: a second connected binding on it stops the cutover.
+	provider.issues[ytTestMissed] = ytTestIssue(ytTestMissed, ytTestProject, ytTestReviewer, nowMs())
+	var sibling contract.YoutrackProjectConnectReply
+	e.opInto(t, "youtrack_project_connect", contract.YoutrackProjectConnectRequest{BindingId: newID(), ProjectId: "yt-hooks",
+		YoutrackProjectId: ytTestProject, IssueIds: []string{ytTestMissed}, ReviewerUserId: strPtr(ytTestReviewer), ReviewerPerson: testOwnerEmail,
+		WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true}, e.ownerHeaders(), &sibling)
+	if status, body := hooks(second.Revision); status != 409 || !strings.Contains(body, "Another connected binding") || provider.settings["bearer"] == "" ||
+		verifier() != sha256hex([]byte(provider.settings["bearer"])) {
+		t.Fatalf("shared YouTrack project %d: %s", status, body)
+	}
 }

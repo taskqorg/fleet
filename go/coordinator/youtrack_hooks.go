@@ -158,6 +158,23 @@ func youtrackHooksLive(q *Request, r *contract.YoutrackHooksConnectRequest) (db.
 	if int64(b.Revision) != r.BaseRevision {
 		return b, fail(409, "Binding is at revision "+strconv.Itoa(int(b.Revision))+". Use it as baseRevision")
 	}
+	// The app's settings are one set per YouTrack project: one webhook URL and one bearer.
+	shared, err := q.db().YoutrackBindingsForSelector(q.ctx(), db.YoutrackBindingsForSelectorParams{Instance: b.Instance, RemoteProjectID: b.RemoteProjectID})
+	if err != nil {
+		return b, err
+	}
+	for _, row := range shared {
+		if row.ID == b.ID {
+			continue
+		}
+		other, err := q.db().YoutrackBindingGet(q.ctx(), row.ID)
+		if err != nil {
+			return b, err
+		}
+		if !other.Disconnected {
+			return b, fail(409, "Another connected binding uses this YouTrack project, and the app sends one project's signals to one binding")
+		}
+	}
 	return b, youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0)
 }
 
@@ -264,6 +281,9 @@ func youtrackHooksConnect(q *Request, r *contract.YoutrackHooksConnectRequest) (
 		out.Revision = int64(next)
 		return audit(q, "trigger:"+saved.ID, "youtrackBindingRevision", saved.Revision, next, auditExtra{ProjectID: &saved.ProjectID})
 	})
+	if refused := (*HTTPError)(nil); errors.As(err, &refused) && refused.Code == 409 {
+		return out, fail(409, refused.Msg+". YouTrack already holds a new bearer: signals answer 401 until this operation succeeds")
+	}
 	if err != nil {
 		return out, err
 	}
