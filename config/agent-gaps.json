@@ -43,7 +43,7 @@
     {"source": "agent", "match": "Could not resolve host|Temporary failure in name resolution|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|Network is unreachable|nodename nor servname", "class": "sandbox-network"},
     {"source": "agent", "match": "No such tool available: ([\\w-]+)", "class": "tool-unavailable:{1}"},
     {"source": "agent", "match": "user denied permission to run command", "class": "approval-denied"},
-    {"source": "agent", "shell": false, "match": "Browser operation failed, denied or timed out|Executable doesn't exist at .*ms-playwright|browserType\\.launch", "class": "browser-unready"},
+    {"source": "agent", "shell": false, "match": "Browser operation (failed, denied or timed out|(failed|denied|timed out) \\[)|Executable doesn't exist at .*ms-playwright|browserType\\.launch", "class": "browser-unready"},
     {"source": "agent", "shell": false, "match": "model is not supported|model_not_found|does not have access to (?:the )?model", "class": "model-unsupported"},
     {"source": "agent", "shell": false, "match": "\"outcome\":\"unknown\",\"tool\":\"([\\w.]+)\"", "class": "fleet-unconfirmed:{1}"},
     {"source": "agent", "shell": false, "match": "Outcome unknown; (?:use agent_tool_result|inspect this request)|-delivery-unconfirmed", "class": "fleet-unconfirmed:{tool}"},
