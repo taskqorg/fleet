@@ -396,7 +396,9 @@ def prompt(args):
              'Antigravity. Use it first for each original image, each staged PDF page and each listed scene frame. '
              'If the native tool opens the image, skip Pillow, ImageMagick and any other shell image probes or '
              'conversions. If the native tool cannot open an image, use an existing local fallback only if your '
-             'profile permits it. If the image is still unreadable, follow the unreadable-file instructions below. '
+             'profile permits it. For unreadable documents, follow the instructions below. Use the original PDF '
+             'filename when reporting an unreadable PDF and never list individual pages as files. An unreadable '
+             'scene frame provides no evidence and belongs in neither documents nor the unreadable-file list. '
              'Do not run OCR programs or send the files anywhere. Write the JSON object to '
              '$FLEET_OUTPUT_DIR/output.json and stop.\n\n')
     pdfs = [x for x in expanded(root, paths, out() / 'pages') if x[0].lower().endswith('.pdf')]
