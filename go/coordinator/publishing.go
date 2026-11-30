@@ -1219,6 +1219,7 @@ func insertPublishingCommand(q *Request, targetHost, cmdID string, payload contr
 		ProjectID:   payload.ProjectId,
 		Kind:        string(contract.CommandKindPublishing),
 		Status:      "pending",
+		HandedOut:   ptr(false), // App callbacks can arrive before the host's receipt.
 		Payload:     jsonBytes(payload),
 	}); err != nil {
 		return err
