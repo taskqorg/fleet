@@ -18,12 +18,16 @@ const diff = git('diff', '--unified=0', '--no-color', '--no-renames', `${mergeBa
 const ranges = new Map<string, [number, number][]>();
 const prDel = new Map<string, Set<string>>(), prAdd = new Map<string, Set<string>>();
 const lineKey = (l: string) => l.slice(1).trim();
-let file = '';
+// A file's header lines (---, +++) come before its first hunk; after it a line that starts with -- or ++ is content
+// (a deleted SQL comment reads "--- text").
+let file = '', inHunk = false;
 for (const line of diff.split('\n')) {
-  if (line.startsWith('--- ')) file = line.startsWith('--- a/') ? line.slice(6) : '';
-  else if (file && line.startsWith('-') && lineKey(line)) prDel.set(file, (prDel.get(file) ?? new Set()).add(lineKey(line)));
-  else if (file && line.startsWith('+') && !line.startsWith('+++') && lineKey(line)) prAdd.set(file, (prAdd.get(file) ?? new Set()).add(lineKey(line)));
+  if (line.startsWith('diff --git ')) { file = ''; inHunk = false; continue; }
+  if (!inHunk && line.startsWith('--- ')) file = line.startsWith('--- a/') ? line.slice(6) : '';
+  else if (inHunk && file && line.startsWith('-') && lineKey(line)) prDel.set(file, (prDel.get(file) ?? new Set()).add(lineKey(line)));
+  else if (inHunk && file && line.startsWith('+') && lineKey(line)) prAdd.set(file, (prAdd.get(file) ?? new Set()).add(lineKey(line)));
   const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(line);
+  if (h) inHunk = true;
   if (h && file) {
     const start = Number(h[1]), n = h[2] === undefined ? 1 : Number(h[2]);
     if (n > 0) ranges.set(file, [...(ranges.get(file) ?? []), [start, start + n - 1]]);
@@ -67,9 +71,11 @@ for (const [pr, c] of candidates) {
     let d = '';
     try { d = git('diff', '--unified=0', '--no-color', `${c.sha}^1`, c.sha, '--', f); } catch { continue; }
     const added = new Set<string>(), removed = new Set<string>();
+    let hunk = false; // one file: its header lines end at the first hunk
     for (const l of d.split('\n')) {
-      if (l.startsWith('+') && !l.startsWith('+++') && lineKey(l)) added.add(lineKey(l));
-      if (l.startsWith('-') && !l.startsWith('---') && lineKey(l)) removed.add(lineKey(l));
+      if (l.startsWith('@@ ')) hunk = true;
+      else if (hunk && l.startsWith('+') && lineKey(l)) added.add(lineKey(l));
+      else if (hunk && l.startsWith('-') && lineKey(l)) removed.add(lineKey(l));
     }
     const gone = [...added].filter(x => prDel.get(f)?.has(x)).length;
     const back = [...removed].filter(x => prAdd.get(f)?.has(x)).length;
