@@ -155,7 +155,8 @@ func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract
 	if err != nil {
 		return nil, "", err
 	}
-	if writer != "" && writer != id {
+	// An unsealed selection's own writer is among those unsealedWriterActive checks, where a deleted one has ended.
+	if writer != "" && writer != id && unsealed == nil {
 		previous, err := getExecution(q, writer)
 		if err != nil {
 			return nil, "", err

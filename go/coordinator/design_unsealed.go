@@ -171,12 +171,15 @@ func unsealedInputName(name string) string {
 			b.WriteByte('-')
 		}
 	}
-	out := strings.TrimLeft(b.String(), ".-")
+	out := strings.TrimLeft(b.String(), "-")
 	if len(out) > 120 {
 		out = out[len(out)-120:]
 	}
-	if out == "" {
+	if strings.Trim(out, ".") == "" {
 		return "artifact"
+	}
+	if out[0] == '.' { // a name with no ASCII stem keeps its extension
+		return "artifact" + out
 	}
 	return out
 }
@@ -206,7 +209,11 @@ func unsealedDesignQuestion(task db.Task, s *unsealedDesign) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "UNSEALED design selection for %s. The Fleet owner chose this unsealed draft for the production stage. Fleet holds no seal for it: no digest of sealed originals and no four-frame references.", firstString(deref(task.Code), task.Title))
 	for _, a := range s.Artifacts {
-		fmt.Fprintf(&b, "\n%s · %s", firstString(deref(a.Code), a.ArtifactId), a.Name)
+		if code := deref(a.Code); code != "" {
+			fmt.Fprintf(&b, "\n%s · %s", code, a.Name)
+		} else {
+			fmt.Fprintf(&b, "\n%s", a.Name)
+		}
 	}
 	if s.Note != "" {
 		fmt.Fprintf(&b, "\n\nOwner note: %s", s.Note)
