@@ -389,6 +389,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err != nil {
 		return fail(1, err.Error())
 	}
+	if name == "claude" {
+		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
+	}
 	p, evidence = prepareInstructions(name, p, str0(sp.Instructions), resolved, evidence)
 	if err := e.event(c, 0, contract.FleetEventTypePreparation, evidence); err != nil {
 		return err
