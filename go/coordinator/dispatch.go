@@ -1315,7 +1315,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				cause = first.Cause
 			}
 		}
-		pinned := pinnedHostLacks(&e, cs)
+		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
+		// was queued is read by then. A Lab trial keeps its own rule and wording.
+		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason && pinnedHostLacks(&e, cs)
 		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
 			// reason, so the trial reads why instead of waiting until someone cancels it without a cause (DAM Lab,
