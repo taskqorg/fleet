@@ -343,6 +343,10 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		if queued[0].Text != text || strings.Join(queued[0].AttachmentRequest, ",") != strings.Join(ids, ",") {
 			return none, fail(409, "Request identity conflict")
 		}
+		if queued[0].State == "started" && queued[0].ExecutionID != "" { // sent in a turn of several notices (agentPromoteOnly)
+			e, err := getExecution(q, queued[0].ExecutionID)
+			return agentSubmitted{execution: &e}, err
+		}
 		v, err := queueView(q, queued[0])
 		return agentSubmitted{queued: &queued[0], view: v}, err
 	}
@@ -561,15 +565,22 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		} else if a != nil {
 			continue
 		}
-		// The session's other waiting notices join this notice's turn: a parent that was busy or stalled otherwise
+		// The waiting notices of the same kind join this notice's turn: a parent that was busy or stalled otherwise
 		// answers each of them in a turn of its own, re-reading its whole thread every time (2026-11-30: 131 child
-		// wakes of 12 children drained as 131 turns). A person's message stays its own turn.
+		// wakes of 12 children drained as 131 turns). Only the notices of one source and trigger join, so the sent
+		// message keeps both; a person's message stays its own turn, and no notice sent after it runs before it.
 		turn := []int{i}
-		text, requestID, triggerID := m.Text, m.RequestID, m.TriggerID
+		text, requestID := m.Text, m.RequestID
 		if foldable(m) {
 			for j := i + 1; j < len(queued); j++ {
 				x := queued[j]
-				if x.SessionID != sid || x.State != "queued" || !foldable(x) {
+				if x.SessionID != sid || x.State != "queued" {
+					continue
+				}
+				if x.Source != "wake" && x.Source != "trigger" {
+					break
+				}
+				if !foldable(x) || x.Source != m.Source || x.TriggerID != m.TriggerID {
 					continue
 				}
 				if skip, err := boardWakeTerminal(q, x); err != nil {
@@ -584,9 +595,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				turn = append(turn, j)
 				folded[x.ID] = true
-				if x.TriggerID != triggerID {
-					triggerID = ""
-				}
 			}
 		}
 		if len(turn) > 1 {
@@ -628,22 +636,26 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 					BotContext *botExecutionContext `json:"botContext,omitempty"`
 				}{botContextOf(promotedBot, "")}
 			}
-			return agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: triggerID})
+			return agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID})
 		}()
 		es.End(err)
-		if err != nil && pgCode(err) != "" {
-			return err
-		}
-		for _, j := range turn { // the notices of one turn share its outcome
-			x := queued[j]
-			if err != nil {
-				x.Error = err.Error()
-				if isBotHome {
-					x.State = "failed"
-				}
-			} else {
-				x.State, x.ExecutionID, x.Error = "started", e.ID, ""
+		if err != nil {
+			if pgCode(err) != "" {
+				return err
 			}
+			// Only the oldest notice takes the failure: the others stay queued and a later pass tries them.
+			m.Error = err.Error()
+			if isBotHome {
+				m.State = "failed"
+			}
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, j := range turn { // every notice of the turn is consumed by its one execution
+			x := queued[j]
+			x.State, x.ExecutionID, x.Error = "started", e.ID, ""
 			if err := queuedMessagePut(q, &x); err != nil {
 				return err
 			}
@@ -652,15 +664,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 	return nil
 }
 
-// foldable: a notice Fleet wrote (a wake or a trigger message) without files. Several waiting notices of a session go
-// to its agent as one turn; a person's message never joins them.
+// foldable: a short notice Fleet wrote, without files: a child session's finished turn (wake) or a trigger message.
+// Several waiting ones go to the session's agent as one turn. A person's message never joins them; a board wake, which
+// carries a whole post, keeps its own turn.
 func foldable(m agentQueued) bool {
-	return (m.Source == "wake" || m.Source == "trigger") && len(m.AttachmentRequest) == 0
+	return (m.Source == "trigger" || m.Source == "wake" && strings.HasPrefix(m.RequestID, "wake:")) && len(m.AttachmentRequest) == 0
 }
 
 // foldedText: the text of one turn for several waiting notices, oldest first. The finished turns of one child session
-// are one entry: the latest notice in full and the earlier executions by id. Notices with the same text are one entry
-// with their count. Nothing is cut: the text grows with the children and the distinct notices, not with their repeats.
+// are one entry, at the place of the latest: that notice in full and the earlier executions by id. Notices with the
+// same text are one entry with their count. Nothing is cut: the text grows with the children and the distinct notices,
+// not with their repeats.
 func foldedText(q *Request, notices []agentQueued) (string, error) {
 	type entry struct {
 		text    string
@@ -686,8 +700,8 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 			n = &entry{}
 			byKey[key] = n
 			entries = append(entries, n)
-		}
-		if n.last != "" {
+		} else if eid != "" { // the child's entry moves to its latest finish
+			entries = append(slices.DeleteFunc(entries, func(x *entry) bool { return x == n }), n)
 			n.earlier = append(n.earlier, n.last)
 		}
 		n.text, n.last = m.Text, eid

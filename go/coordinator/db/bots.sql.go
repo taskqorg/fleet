@@ -503,8 +503,13 @@ func (q *Queries) BotRunActive(ctx context.Context, botID *string) (string, erro
 }
 
 const botRunByRequest = `-- name: BotRunByRequest :one
-SELECT m.execution_id::text FROM message m JOIN session s ON s.id = m.session_id
-WHERE s.bot_id = $1 AND m.request_id = $2 AND m.execution_id IS NOT NULL
+SELECT r.execution_id::text FROM (
+ SELECT m.execution_id FROM message m JOIN session s ON s.id = m.session_id
+ WHERE s.bot_id = $1 AND m.request_id = $2 AND m.execution_id IS NOT NULL
+ UNION ALL
+ SELECT w.execution_id FROM queued_message w JOIN session s ON s.id = w.session_id
+ WHERE s.bot_id = $1 AND w.request_id = $2 AND w.state = 'started' AND w.execution_id IS NOT NULL
+) r
 LIMIT 1
 `
 
@@ -513,12 +518,13 @@ type BotRunByRequestParams struct {
 	RequestID *string
 }
 
-// The run a bot wake with this request id (its dedup key) started in one of the bot's conversations.
+// The run a bot wake with this request id (its dedup key) started in one of the bot's conversations. A wake sent in a
+// turn of several notices (agentPromoteOnly) keeps its request id on its started queue row, not on the sent message.
 func (q *Queries) BotRunByRequest(ctx context.Context, arg BotRunByRequestParams) (string, error) {
 	row := q.db.QueryRow(ctx, botRunByRequest, arg.BotID, arg.RequestID)
-	var m_execution_id string
-	err := row.Scan(&m_execution_id)
-	return m_execution_id, err
+	var r_execution_id string
+	err := row.Scan(&r_execution_id)
+	return r_execution_id, err
 }
 
 const botRunSetQuiet = `-- name: BotRunSetQuiet :exec
