@@ -87,6 +87,18 @@ For each subscription period with a reading, `expectedUnused = left − projecte
 
 A task may permit several harnesses or require a specific one. Changing a preference does not relax a requirement. If the only required resource is unavailable or out, the work waits with the reason visible rather than moving.
 
+### E2BIG
+
+Fleet retains typed `E2BIG` from the native harness spawn boundary on the original execution. A shadow comparison groups confirmed
+failures by logical trigger, destination conversation, host and comparable launch generation, independent of request and schedule slot IDs.
+The first comparable failure is the reference for later comparisons. A matching successful spawn exposes a possible false positive and
+leaves that reference intact. An alternate host remains independently eligible. Missing generation or comparison evidence stays unknown.
+Legacy failure text is eligible only for historical replay.
+
+The observation has no authority over placement, starts, queued intents or cursor advancement. Before enforcement, verify that an
+unhanded start returns to placement when the failure settles first. When first handoff wins and the reply is lost, reconcile the same command.
+Keep each affected subject durable before advancing a shared cursor. Reconcile uncertain preparation effects before retry or alternate placement.
+
 ## Operations
 
 Agents get every capability first (fleet.md R7); the web screen uses the same operations.

@@ -454,20 +454,9 @@ Observation confidence is separate from execution state. Lost contact means curr
 - Authority: architects grant projects shared capabilities and connections; operators work within the grant. An execution's permissions are the intersection of the project grant, the agent configuration and explicit task choices. Instructions define behavior but do not grant permissions. Operator and architect are roles; one person may hold both.
 - History access: execution history is project data. Operators read history within their project grants; architects can read all execution history for evaluation.
 - Resources: account for CPU, memory, disk, provider quotas and budgets across concurrent work, including laboratory runs and preparation. [Balance work](docs/work-allocation.md) across eligible hosts and agents; expose selection and waiting reasons. Operators steer placement, harness use and concurrency through interfaces or authorized agents.
+- [E2BIG shadow](docs/work-allocation.md#e2big) leaves placement intact.
 
 Routine work advances automatically. People resolve substantive decisions and exceptions beyond the system's authority; project acceptance rules still apply.
-
-### Native launch failure observation
-
-Fleet retains typed `E2BIG` from the native harness spawn boundary on the original execution. A shadow comparison groups confirmed
-failures by logical trigger, destination conversation, host and comparable launch generation, independent of request and schedule slot IDs.
-The first comparable failure is the reference for later comparisons. A matching successful spawn exposes a possible false positive and
-leaves that reference intact. An alternate host remains independently eligible. Missing generation or comparison evidence stays unknown.
-Legacy failure text is eligible only for historical replay.
-
-The observation has no authority over placement, starts, queued intents or cursor advancement. Before enforcement, verify that an
-unhanded start returns to placement when the failure settles first. When first handoff wins and the reply is lost, reconcile the same command.
-Keep each affected subject durable before advancing a shared cursor. Reconcile uncertain preparation effects before retry or alternate placement.
 
 ## Stack
 
