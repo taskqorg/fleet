@@ -436,12 +436,12 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	}
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
-	if accountChanged && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
-		es, err := agentExecutions(q, liveSession.ID)
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
+		native, since, err := botAccountThread(q, e, liveSession.ID, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
 		}
-		if native, since := botAccountThread(es, turns, e.ID, effectiveAccount, host, pid, d); native != "" {
+		if native != "" {
 			h, err := makeHandoff(q, &sess, since, "delta_since_target_last_seen", source)
 			if err != nil {
 				return err
@@ -472,29 +472,46 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	return dispatchSessionPut(q, liveSession)
 }
 
-// botAccountThread: the native thread the account binding last ran this conversation on, in the dispatch's host,
-// project, harness and workspace, and the turns after that run; "" when the account has no such thread.
-func botAccountThread(es []agentExecution, turns []agentTurn, current, binding, host, projectID string, d dispatchSpec) (string, []agentTurn) {
-	if binding == "" {
-		return "", nil
+// botAccountThread: the native thread the account binding's latest run of this conversation started on, when that run
+// was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns after
+// it; "" when the account has no such thread (its latest run never started on one, as after a refused resume).
+func botAccountThread(q *Request, e *dispatchExecution, sid, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
+	x, err := q.db().BotAccountLastDispatch(q.ctx(), db.BotAccountLastDispatchParams{SessionID: &sid, ID: e.ID, Binding: binding})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, nil
+	} else if err != nil {
+		return "", nil, err
 	}
-	for i := len(es) - 1; i >= 0; i-- {
-		x := es[i]
-		if x.ID == current || x.NativeSessionID == "" || x.Dispatch == nil || jsonPathString(x.EffectiveAccount, "binding") != binding {
-			continue
-		}
-		if deref(x.HostID) != host || firstString(x.ProjectID, x.dispatchProject()) != projectID || x.Dispatch.Harness != d.Harness ||
-			deref(x.Dispatch.WorkspaceKey) != deref(d.WorkspaceKey) || deref(x.Dispatch.WorkingDirectory) != deref(d.WorkingDirectory) {
-			return "", nil
-		}
-		for j, t := range turns {
-			if t.executionID == x.ID {
-				return x.NativeSessionID, turns[j+1:]
+	if x.NativeSessionID == "" || x.HostID != host || x.ProjectID != deref(d.ProjectID) || x.Harness != d.Harness || x.WorkspaceKey != deref(d.WorkspaceKey) ||
+		effectiveBotWorkingDir(x.WorkingDirectory, x.WorkspaceProject, x.HostID) != dir {
+		return "", nil, nil
+	}
+	workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{SessionID: &sid, NativeID: x.NativeSessionID})
+	if err != nil || workspaceSession != "" && workspaceSession != sid {
+		return "", nil, err
+	}
+	since, ok := turnsSince(turns, x.ID, e.ID)
+	if !ok {
+		return "", nil, nil
+	}
+	return x.NativeSessionID, since, nil
+}
+
+// turnsSince: the turns after the run `after`, without the run now starting (its request follows the handoff); false
+// when the transcript does not hold `after`.
+func turnsSince(turns []agentTurn, after, current string) ([]agentTurn, bool) {
+	for i, t := range turns {
+		if t.executionID == after {
+			since := []agentTurn{}
+			for _, t := range turns[i+1:] {
+				if t.executionID != current {
+					since = append(since, t)
+				}
 			}
+			return since, true
 		}
-		return "", nil
 	}
-	return "", nil
+	return nil, false
 }
 
 func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.BotRunRecord {

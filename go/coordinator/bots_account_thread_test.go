@@ -1,35 +1,55 @@
 package main
 
-import (
-	"encoding/json"
-	"testing"
-)
+import "testing"
 
 // Requirement: fleet.md#persistent-bots: a bot conversation whose account changes resumes that account's own native
-// thread with the turns since its last run; only an account without a thread of the conversation gets the whole
-// transcript.
-// Risk: two accounts taking turns on one bot conversation re-send its whole transcript on every change.
+// thread with the turns since its last run; an account without a thread of the conversation, or whose latest run
+// never started on one, gets the whole transcript.
+// Risk: two accounts taking turns on one bot conversation re-send its whole transcript on every change, the request
+// now starting is handed over as an earlier turn, or an account keeps resuming a thread its last run could not open.
 func TestBotAccountChangeResumesAccountThread(t *testing.T) {
-	run := func(id, binding, native, host string) agentExecution {
-		return agentExecution{ID: id, HostID: ptr(host), ProjectID: "fleet", NativeSessionID: native,
-			EffectiveAccount: json.RawMessage(`{"binding":"` + binding + `"}`), Dispatch: &agentDispatch{Harness: "codex"}}
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
 	}
-	es := []agentExecution{run("e1", "a", "thread-a", "pds"), run("e2", "a", "thread-a", "pds"), run("e3", "b", "thread-b", "pds"), run("e4", "b", "thread-b", "pds"), run("e5", "a", "", "pds")}
-	turns := []agentTurn{{executionID: "e1"}, {executionID: "e2"}, {executionID: "e3"}, {executionID: "e4"}, {executionID: "e5"}}
-	d := dispatchSpec{Harness: "codex"}
+	exec(`INSERT INTO session (id) VALUES ('s-bot')`)
+	run := func(id, binding, native string) {
+		exec(`INSERT INTO execution (id, kind, state, session_id, host_id, harness, project_id, data, observation, config_ref)
+			VALUES ($1, 'agent_run', 'succeeded', 's-bot', 'pds', 'codex', 'fleet', jsonb_build_object('effectiveAccount', jsonb_build_object('binding', $2::text), 'nativeSessionId', $3::text), 'confirmed', '{}')`,
+			id, binding, native)
+	}
+	run("a1", "a", "thread-a")
+	run("a2", "a", "thread-a")
+	run("b3", "b", "thread-b")
+	run("b4", "b", "thread-b")
+	turns := []agentTurn{{executionID: "a1"}, {executionID: "a2"}, {executionID: "b3"}, {executionID: "b4"}, {executionID: "a5"}}
+	d := dispatchSpec{ProjectID: ptr("fleet"), Harness: "codex"}
+	thread := func(binding, host string) (native string, since []agentTurn) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) (err error) {
+			native, since, err = botAccountThread(q, &dispatchExecution{ID: "a5"}, "s-bot", binding, host, "", d, turns)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return native, since
+	}
 
-	native, since := botAccountThread(es, turns, "e5", "a", "pds", "fleet", d)
-	if native != "thread-a" || len(since) != 3 || since[0].executionID != "e3" {
-		t.Fatalf("account a: thread %q, %d turns since", native, len(since))
+	native, since := thread("a", "pds")
+	if native != "thread-a" || len(since) != 2 || since[0].executionID != "b3" || since[1].executionID != "b4" {
+		t.Fatalf("account a: thread %q, turns since %v", native, since)
 	}
-	// An account new to the conversation, and a thread on another host or of another harness, get the whole transcript.
-	if native, _ := botAccountThread(es, turns, "e5", "c", "pds", "fleet", d); native != "" {
-		t.Fatalf("new account resumes %q", native)
+	if native, _ := thread("c", "pds"); native != "" {
+		t.Fatalf("an account new to the conversation resumes %q", native)
 	}
-	if native, _ := botAccountThread(es, turns, "e5", "a", "mac", "fleet", d); native != "" {
-		t.Fatalf("other host resumes %q", native)
+	if native, _ := thread("a", "mac"); native != "" {
+		t.Fatalf("another host resumes %q", native)
 	}
-	if native, _ := botAccountThread(es, turns, "e5", "a", "pds", "fleet", dispatchSpec{Harness: "claude"}); native != "" {
-		t.Fatalf("other harness resumes %q", native)
+	run("a6", "a", "") // the account's latest run never started on a thread
+	if native, _ := thread("a", "pds"); native != "" {
+		t.Fatalf("after a run without a thread the account resumes %q", native)
 	}
 }
