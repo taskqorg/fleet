@@ -165,7 +165,7 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 
 **Review gate.**
 
-* A worker runs `/code-review` on its whole branch (`git fetch origin`, then the diff `origin/main...HEAD`) before the first push and fixes the findings there; only then does it push and open the pull request. Reviewed after opening, each review fix was another push and another PR CI run while the pull request waited: in `delivery_history`, `pr_ci` rose from about 140 s to about 1000 s on 2026-11-16 and 17, while the CI run on the final head stayed about 160 s.
+* A worker runs `/code-review` on its whole branch (`git fetch origin`, then the diff `origin/main...HEAD`) before the first push and fixes the defects there ([section 9](#9-work-converges)); only then does it push and open the pull request. Reviewed after opening, each review fix was another push and another PR CI run while the pull request waited: in `delivery_history`, `pr_ci` rose from about 140 s to about 1000 s on 2026-11-16 and 17, while the CI run on the final head stayed about 160 s.
 * Once the pull request is open, the worker posts the commit status `code-review` = `success` on its head, the commit it reviewed: `gh api repos/taskqorg/fleet/statuses/<sha> -f state=success -f context=code-review -f description="<review level, findings fixed>"`.
 * The ruleset requires `code-review` next to `go` and `app`, so the queue refuses a pull request without it. A status belongs to one commit: any new push (a CI fix, a conflict rebase) drops it, so the worker reviews the whole branch again before that push and posts the status on the new head.
 * In the queue, `.github/workflows/review-gate.yml` (only `on: merge_group`) reports a job named `code-review` on the group commit. It does not review anything: the pull request could only enter the queue with the status on its head. It runs on no other event, so no skipped `code-review` check ever satisfies the rule on a pull request.
@@ -210,10 +210,10 @@ Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root caus
 * **One task per cause.** Never one per symptom or per review remark.
 * **Divergence is declared.** The task count grows only in a named brainstorm or design phase. Outside it, a wave of work closes more tasks than it opens. Whoever presents follow-ups triages them first (drop, wait for measurement, merge) and reports the counts.
 * **Scope holds during review.** A pull request's scope does not widen in review. A new idea found there is text in the pull request, not an added change.
-* **Review stops.** A defect is wrong behaviour, lost data, an access hole or a crash; it is fixed before merge. Every other remark is one line in the pull request description and needs no push. Every push is still reviewed before it is pushed ([section 8](#8-workers-merge-and-watch-their-own-pull-requests)), so a defect fix gets one review of that fix. No further round is started after it.
+* **Review stops.** A defect is wrong behaviour, lost data, an access hole or a crash; it is fixed before merge. Every other remark is one line in the pull request description and needs no push. Every push is still reviewed before it is pushed ([section 8](#8-workers-merge-and-watch-their-own-pull-requests)). A defect fix is a push, so the branch is reviewed once more before it, to check the fix. The other remarks of that review start no further round.
 * **No backlog of findings.** A finding that does not show again in the report is gone.
-* **Watching.** HAL0 reads `analytics_work_report` daily; divergence shows there. It is a signal for the orchestrator and the PM bot, not a CI gate.
-* Not built: tasks opened and closed per window and review rounds per pull request in `analytics_work_report` (YouTrack FLT-73).
+* **Watching.** HAL0 reads `analytics_work_report` daily. Divergence is a signal there for the orchestrator and the PM bot, not a CI gate.
+* Not built: the figures that show divergence in `analytics_work_report`, tasks opened and closed per window and review rounds per pull request (YouTrack FLT-73).
 
 ## Alternatives Considered
 
