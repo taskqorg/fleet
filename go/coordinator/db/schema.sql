@@ -1829,7 +1829,8 @@ CREATE TABLE youtrack_binding (
   "cursor_ms" bigint NOT NULL,
   "revision" integer NOT NULL,
   "disconnected" boolean NOT NULL,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "agent_handoff" boolean NOT NULL
 );
 CREATE TABLE youtrack_comment_work (
   "id" text NOT NULL,

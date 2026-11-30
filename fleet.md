@@ -152,7 +152,9 @@ Setup verifies the connection identity, project and selector, and maps an author
 
 A binding authenticates minimal webhook hints independently. Fleet checks the provider's current project, issue state and activity actor through the granted connection.
 
-A verified assignment to the connection identity or an actionable reviewer comment wakes the bot in the correlated task conversation.
+A verified assignment to the connection identity by the reviewer, or an actionable reviewer comment, wakes the bot in the correlated task conversation.
+
+The owner's agents act in YouTrack as the connection identity. With the binding's agent handoff setting on (the default), that identity's own assignment of an issue to itself also starts the issue's task, once. It never wakes an existing task, because the bound bot writes as the same identity.
 
 Quiet checks, superseded assignments, resolved issues, and the connection's own echoes do not start a model turn. An overlapping, durable reconciliation cursor uses the same admission path for missed activity.
 

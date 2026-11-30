@@ -194,7 +194,7 @@
         "existingTasks": {"type": "array", "items": {"$ref": "#/$defs/YoutrackExistingTask"}},
         "reviewerLogin": {"type": "string"}, "reviewerUserId": {"type": "string"}, "reviewerPerson": {"type": "string"},
         "webhookTokenSha256": {"type": "string"}, "zeroPii": {"type": "boolean"},
-        "preview": {"type": "boolean"},
+        "agentHandoff": {"type": "boolean"}, "preview": {"type": "boolean"},
         "pollingTriggerId": {"type": "string"}, "pollingTriggerRevision": {"type": "integer"}
       }
     },
@@ -204,13 +204,13 @@
     },
     "YoutrackProjectConnectReply": {
       "type": "object", "additionalProperties": false,
-      "required": ["bindingId", "projectId", "botId", "triggerId", "youtrackProjectId", "issueIds", "wholeProject", "reviewerUserId", "reviewerPerson", "zeroPii", "webhookPath", "applied", "revision"],
+      "required": ["bindingId", "projectId", "botId", "triggerId", "youtrackProjectId", "issueIds", "wholeProject", "reviewerUserId", "reviewerPerson", "zeroPii", "agentHandoff", "webhookPath", "applied", "revision"],
       "properties": {
         "bindingId": {"type": "string"}, "projectId": {"type": "string"}, "botId": {"type": "string"}, "triggerId": {"type": "string"},
         "youtrackProjectId": {"type": "string"}, "issueIds": {"type": "array", "items": {"type": "string"}}, "wholeProject": {"type": "boolean"},
         "reviewerUserId": {"type": "string"}, "reviewerPerson": {"type": "string"}, "zeroPii": {"type": "boolean"},
         "existingTasks": {"type": "array", "items": {"$ref": "#/$defs/YoutrackExistingTask"}},
-        "youtrackProjectKey": {"type": "string"}, "connection": {"type": "string"},
+        "youtrackProjectKey": {"type": "string"}, "connection": {"type": "string"}, "agentHandoff": {"type": "boolean"},
         "webhookPath": {"type": "string"}, "revision": {"type": "integer"}, "applied": {"type": "boolean"}, "pollingTriggerId": {"type": "string"}
       }
     },

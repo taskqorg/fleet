@@ -602,3 +602,174 @@ func TestYoutrackProjectHandoffPostgres(t *testing.T) {
 		t.Fatalf("RLS exposed another project's binding: %v", err)
 	}
 }
+
+func TestYoutrackAgentHandoffSelection(t *testing.T) {
+	off := db.YoutrackBinding{ReviewerUserID: ytTestReviewer, BotUserID: ytTestBot}
+	on := off
+	on.AgentHandoff = true
+	agent := ytTestAssignment(ytTestFirst, "assign.agent", ytTestBot, ytTestBot, 100)
+	reviewer := ytTestAssignment(ytTestFirst, "assign.reviewer", ytTestReviewer, ytTestBot, 100)
+	back := ytTestAssignment(ytTestFirst, "assign.back", ytTestBot, ytTestReviewer, 300)
+	again := ytTestAssignment(ytTestFirst, "assign.again", ytTestBot, ytTestBot, 310)
+	early := ytTestComment(ytTestFirst, "comment.early", "4-1", ytTestReviewer, 305)
+	reply := ytTestComment(ytTestFirst, "comment.reply", "4-2", ytTestReviewer, 320)
+	echo := ytTestComment(ytTestFirst, "comment.echo", "4-3", ytTestBot, 330)
+	started := db.YoutrackTask{TaskID: strPtr("task"), AssignmentAuthorized: true, DecisionMs: 100, AssignmentMs: 100}
+	returned := db.YoutrackTask{TaskID: started.TaskID, DecisionMs: 100, AssignmentMs: 300}
+	for _, tc := range []struct {
+		name   string
+		b      db.YoutrackBinding
+		link   db.YoutrackTask
+		events []youtrackActivity
+		want   string
+	}{
+		{"off: the connection's own assignment starts nothing", off, db.YoutrackTask{}, []youtrackActivity{agent}, ""},
+		{"on: the connection's own assignment starts the task", on, db.YoutrackTask{}, []youtrackActivity{agent}, agent.ID},
+		{"on: another actor still starts nothing", on, db.YoutrackTask{}, []youtrackActivity{ytTestAssignment(ytTestFirst, "assign.other", ytTestOther, ytTestBot, 100)}, ""},
+		{"on: reviewer assignment unchanged", on, db.YoutrackTask{}, []youtrackActivity{reviewer}, reviewer.ID},
+		{"on: replay of the starting assignment", on, started, []youtrackActivity{agent}, ""},
+		{"on: bot echo on an agent-started task", on, started, []youtrackActivity{agent, echo}, ""},
+		{"on: reviewer comment on an agent-started task", on, started, []youtrackActivity{agent, reply}, reply.ID},
+		{"on: bot assigns back to the reviewer, who does nothing", on, started, []youtrackActivity{agent, back}, ""},
+		{"on: bot takes the issue back itself", on, returned, []youtrackActivity{back, again}, ""},
+		{"on: bot takes the issue back before its return is observed", on, started, []youtrackActivity{agent, back, again}, ""},
+		{"on: a comment from before the bot's own re-assignment", on, started, []youtrackActivity{back, early, again}, ""},
+		{"on: reviewer assigns the issue back", on, returned, []youtrackActivity{back, ytTestAssignment(ytTestFirst, "assign.return", ytTestReviewer, ytTestBot, 320)}, "assign.return"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, ambiguous := youtrackLatestAssignment(tc.b, tc.events)
+			if ambiguous {
+				t.Fatal("unexpected ambiguity")
+			}
+			got := ""
+			if choice := youtrackChoose(tc.b, tc.link, e, tc.events, nil); choice != nil {
+				got = choice.ID
+			}
+			if got != tc.want {
+				t.Fatalf("action %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if _, ambiguous := youtrackLatestAssignment(on, []youtrackActivity{agent, ytTestAssignment(ytTestFirst, "assign.tie", ytTestBot, ytTestReviewer, 100)}); !ambiguous {
+		t.Fatal("same-time conflicting assignee observations authorized a wake")
+	}
+}
+
+// Both ingress paths apply the agent handoff setting, and the bot's own later writes never wake it.
+func TestYoutrackAgentHandoffPostgres(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	provider := &ytTestProvider{issues: map[string]youtrackIssue{}, events: map[string][]youtrackActivity{}}
+	oldOpen := youtrackOpen
+	youtrackOpen = provider.open
+	t.Cleanup(func() { youtrackOpen = oldOpen })
+	var created json.RawMessage
+	e.opInto(t, "project_create", map[string]any{"requestId": "create-yt-agent", "id": "yt-agent",
+		"content": map[string]any{"settings": map[string]any{"id": "yt-agent", "name": "yt-agent", "contextFiles": []string{"rules.md"}}, "contextFiles": []any{map[string]any{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &created)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: "youtrack", Provider: "youtrack", Intake: "all",
+			Tools: toolNames("youtrack"), Access: connAccess{Projects: []string{"yt-agent"}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	at := func(sec int) int64 { return base.Add(time.Duration(sec) * time.Second).UnixMilli() }
+	provider.issues[ytTestFirst] = ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, at(1))
+	provider.issues[ytTestMissed] = ytTestIssue(ytTestMissed, ytTestProject, ytTestReviewer, at(1))
+	bindingID := newID()
+	off := false
+	r := contract.YoutrackProjectConnectRequest{BindingId: bindingID, ProjectId: "yt-agent", YoutrackProjectId: ytTestProject,
+		IssueIds: []string{ytTestFirst, ytTestMissed}, ReviewerUserId: strPtr(ytTestReviewer), ReviewerPerson: testOwnerEmail,
+		WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true, AgentHandoff: &off}
+	connect := func(want int, revision int64, agentHandoff bool) {
+		t.Helper()
+		status, body := e.callJSON(t, "POST", "/api/ops/youtrack_project_connect", r, e.ownerHeaders())
+		if status != want || want == 200 && (body["revision"] != float64(revision) || body["agentHandoff"] != agentHandoff) {
+			t.Fatalf("connect %d (want %d): %v", status, want, body)
+		}
+	}
+	connect(200, 1, false)
+	if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		_, err := q.tx.Exec(q.ctx(), "UPDATE youtrack_binding SET started_ms=$2,cursor_ms=$2 WHERE id=$1", bindingID, at(0))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fires := func() (n int) {
+		t.Helper()
+		if err := e.ownerStore.Read(e.ctx, nil, func(q *Request) error {
+			return q.tx.QueryRow(q.ctx(), "SELECT fires FROM trigger WHERE id=$1", bindingID).Scan(&n)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	reconcile := func(sec, want int, what string) {
+		t.Helper()
+		if err := youtrackReconcile(e.ctx, e.app, base.Add(time.Duration(sec)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got := fires(); got != want {
+			t.Fatalf("%s: fired %d, want %d", what, got, want)
+		}
+	}
+	clock := time.Now()
+	kit := newWorkKit(e.app, func() time.Time { return clock }, 17)
+	hook := func(ev youtrackActivity, want int, what string) {
+		t.Helper()
+		s := youtrackSignal{IssueID: ev.issueID(), Signal: ev.kind(), Revision: ev.At, EventRef: ev.ID}
+		if status, body := e.post(t, youtrackHook+bindingID, jsonBytes(s), map[string]string{"Authorization": "Bearer " + ytTestSecret}); status != http.StatusAccepted {
+			t.Fatalf("webhook %s: %d: %s", what, status, body)
+		}
+		clock = clock.Add(5 * time.Minute)
+		if err := kit.passQueue(e.ctx, kit.queue(youtrackInbox)); err != nil {
+			t.Fatal(err)
+		}
+		if got := fires(); got != want {
+			t.Fatalf("%s: fired %d, want %d", what, got, want)
+		}
+	}
+	add := func(issue, assignee string, ev youtrackActivity) youtrackActivity {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		provider.issues[issue] = ytTestIssue(issue, ytTestProject, assignee, ev.At)
+		provider.events[issue] = append(provider.events[issue], ev)
+		return ev
+	}
+
+	own := add(ytTestFirst, ytTestBot, ytTestAssignment(ytTestFirst, "assign.own", ytTestBot, ytTestBot, at(2)))
+	hook(add(ytTestMissed, ytTestBot, ytTestAssignment(ytTestMissed, "assign.off", ytTestBot, ytTestBot, at(2))), 0, "setting off, webhook")
+	reconcile(3, 0, "setting off, reconciliation")
+
+	// The setting changes only through the binding revision. An omitted setting keeps the saved value.
+	on := true
+	r.AgentHandoff = &on
+	connect(409, 0, false)
+	revision := int64(1)
+	r.BaseRevision = &revision
+	connect(200, 2, true)
+	r.AgentHandoff, r.BaseRevision = nil, nil
+	connect(200, 2, true)
+
+	reconcile(4, 1, "setting on, reconciliation")
+	reconcile(5, 1, "replayed scan")
+	hook(own, 1, "late webhook for a started task")
+	add(ytTestMissed, ytTestReviewer, ytTestAssignment(ytTestMissed, "assign.away", ytTestBot, ytTestReviewer, at(5)))
+	hook(add(ytTestMissed, ytTestBot, ytTestAssignment(ytTestMissed, "assign.own2", ytTestBot, ytTestBot, at(6))), 2, "setting on, webhook")
+	var tasks int
+	if err := e.ownerStore.Read(e.ctx, nil, func(q *Request) error {
+		return q.tx.QueryRow(q.ctx(), "SELECT count(*) FROM youtrack_task WHERE binding_id=$1 AND task_id IS NOT NULL", bindingID).Scan(&tasks)
+	}); err != nil || tasks != 2 {
+		t.Fatalf("correlated %d tasks, want 2: %v", tasks, err)
+	}
+
+	// The bound bot writes as the same identity: none of its later writes wakes it again.
+	hook(add(ytTestFirst, ytTestReviewer, ytTestAssignment(ytTestFirst, "assign.back", ytTestBot, ytTestReviewer, at(7))), 2, "bot assigned the issue to the reviewer")
+	reconcile(8, 2, "reviewer did nothing")
+	hook(add(ytTestFirst, ytTestBot, ytTestAssignment(ytTestFirst, "assign.again", ytTestBot, ytTestBot, at(9))), 2, "bot took the issue back")
+	hook(add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.echo", "4-40", ytTestBot, at(10))), 2, "bot comment")
+	reconcile(11, 2, "bot writes, reconciliation")
+	// The reviewer's own actions still wake the task.
+	hook(add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.human", "4-41", ytTestReviewer, at(12))), 3, "reviewer comment")
+	reconcile(13, 3, "replayed reviewer comment")
+}

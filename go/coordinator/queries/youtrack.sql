@@ -16,8 +16,8 @@ ORDER BY b.id;
 
 -- name: YoutrackBindingInsert :exec
 INSERT INTO youtrack_binding(id, project_id, bot_id, instance, remote_project_id, remote_project_key, issue_ids,
-    bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12);
+    bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, agent_handoff)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13);
 
 -- name: YoutrackBindingAdvance :exec
 UPDATE youtrack_binding SET cursor_ms = greatest(cursor_ms, @cursor_ms)
@@ -124,7 +124,7 @@ VALUES ($1,$2,$3,$4,$5,0,0,false,0) ON CONFLICT DO NOTHING;
 -- name: YoutrackBindingConfigure :one
 UPDATE youtrack_binding SET token_sha256 = @token_sha256, reviewer_user_id = @reviewer_user_id, reviewer_person = @reviewer_person,
   remote_project_key = @remote_project_key, issue_ids = @issue_ids, started_ms = @started_ms, cursor_ms = @cursor_ms,
-  disconnected=false, revision=revision+1
+  agent_handoff = @agent_handoff, disconnected=false, revision=revision+1
 WHERE id = @id AND revision = @revision RETURNING revision;
 
 -- name: YoutrackBindingDisconnect :one

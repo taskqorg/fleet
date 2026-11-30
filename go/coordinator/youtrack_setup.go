@@ -146,7 +146,8 @@ func youtrackConnect(q *Request, r *contract.YoutrackProjectConnectRequest) (con
 	}
 	b := db.YoutrackBinding{ID: r.BindingId, ProjectID: r.ProjectId, BotID: botID, Instance: youtrackInstance,
 		RemoteProjectID: r.YoutrackProjectId, IssueIds: issues, ReviewerUserID: firstString(deref(r.ReviewerUserId), deref(r.ReviewerLogin)),
-		ReviewerPerson: r.ReviewerPerson, TokenSha256: r.WebhookTokenSha256}
+		ReviewerPerson: r.ReviewerPerson, TokenSha256: r.WebhookTokenSha256, AgentHandoff: r.AgentHandoff == nil || *r.AgentHandoff}
+	out.AgentHandoff = b.AgentHandoff
 	if err := q.app.store.Read(q.ctx(), q, func(s *Request) error {
 		_, _, err := youtrackSetupCheck(s, b, r.BotId != nil)
 		return err
@@ -163,7 +164,7 @@ func youtrackConnect(q *Request, r *contract.YoutrackProjectConnectRequest) (con
 		if err := authorizeOp(q, "youtrack_project_connect"); err != nil {
 			return err
 		}
-		return youtrackProvision(q, b, r, adopt, preview, &out.Revision)
+		return youtrackProvision(q, b, r, adopt, preview, &out.Revision, &out.AgentHandoff)
 	})
 	out.Applied = err == nil && !preview
 	return out, err
@@ -286,7 +287,7 @@ func youtrackCheckRemote(ctx context.Context, a *App, b *db.YoutrackBinding, ado
 	return normalized, nil
 }
 
-func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackProjectConnectRequest, adopt []contract.YoutrackExistingTask, preview bool, revision *int64) error {
+func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackProjectConnectRequest, adopt []contract.YoutrackExistingTask, preview bool, revision *int64, agentHandoff *bool) error {
 	profile, bot, err := youtrackSetupCheck(q, b, r.BotId != nil)
 	if err != nil {
 		return err
@@ -296,6 +297,10 @@ func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackPro
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	if exists && r.AgentHandoff == nil {
+		b.AgentHandoff = saved.AgentHandoff // an omitted setting keeps the binding's value
+	}
+	*agentHandoff = b.AgentHandoff
 	changed := exists && (saved.Disconnected || !youtrackSameBinding(saved, b))
 	if exists && (saved.ProjectID != b.ProjectID || saved.BotID != b.BotID || saved.Instance != b.Instance ||
 		saved.RemoteProjectID != b.RemoteProjectID || saved.BotUserID != b.BotUserID) {
@@ -370,7 +375,7 @@ func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackPro
 		}
 		next, err := q.db().YoutrackBindingConfigure(q.ctx(), db.YoutrackBindingConfigureParams{ID: b.ID, Revision: saved.Revision,
 			TokenSha256: b.TokenSha256, ReviewerUserID: b.ReviewerUserID, ReviewerPerson: b.ReviewerPerson, RemoteProjectKey: b.RemoteProjectKey,
-			IssueIds: b.IssueIds, StartedMs: start, CursorMs: cursor})
+			IssueIds: b.IssueIds, StartedMs: start, CursorMs: cursor, AgentHandoff: b.AgentHandoff})
 		if err != nil {
 			return err
 		}
@@ -388,7 +393,7 @@ func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackPro
 		if err := q.db().YoutrackBindingInsert(q.ctx(), db.YoutrackBindingInsertParams{ID: b.ID, ProjectID: b.ProjectID,
 			BotID: b.BotID, Instance: b.Instance, RemoteProjectID: b.RemoteProjectID, RemoteProjectKey: b.RemoteProjectKey,
 			IssueIds: b.IssueIds, BotUserID: b.BotUserID, ReviewerUserID: b.ReviewerUserID, ReviewerPerson: b.ReviewerPerson,
-			TokenSha256: b.TokenSha256, StartedMs: nowMs()}); err != nil {
+			TokenSha256: b.TokenSha256, StartedMs: nowMs(), AgentHandoff: b.AgentHandoff}); err != nil {
 			return err
 		}
 		if err := audit(q, "trigger:"+b.ID, "youtrackProject", nil, b.RemoteProjectID, auditExtra{ProjectID: &b.ProjectID}); err != nil {
@@ -453,7 +458,7 @@ func youtrackSameBinding(a, b db.YoutrackBinding) bool {
 	return a.ProjectID == b.ProjectID && a.BotID == b.BotID && a.Instance == b.Instance &&
 		a.RemoteProjectID == b.RemoteProjectID && a.RemoteProjectKey == b.RemoteProjectKey &&
 		a.BotUserID == b.BotUserID && a.ReviewerUserID == b.ReviewerUserID && a.ReviewerPerson == b.ReviewerPerson &&
-		a.TokenSha256 == b.TokenSha256 && slices.Equal(a.IssueIds, b.IssueIds)
+		a.TokenSha256 == b.TokenSha256 && a.AgentHandoff == b.AgentHandoff && slices.Equal(a.IssueIds, b.IssueIds)
 }
 
 func youtrackCheckOverlap(q *Request, b db.YoutrackBinding) error {
