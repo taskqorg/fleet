@@ -10,6 +10,60 @@ import (
 	"time"
 )
 
+const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id FROM execution
+WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
+ORDER BY seq LIMIT 1
+`
+
+// The session's oldest open run or host job (agentActive), found by the state column: no ended run's row is read.
+// Reading every run to find it cost 45 MB and 2.8 s per call on a bot session of 391 runs (2026-11-30).
+func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *string) (Execution, error) {
+	row := q.db.QueryRow(ctx, executionActiveOfSession, sessionID)
+	var i Execution
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.State,
+		&i.Observation,
+		&i.LastSeenAt,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExperimentID,
+		&i.Variant,
+		&i.ParentExecutionID,
+		&i.SessionID,
+		&i.AccountID,
+		&i.HostID,
+		&i.EnvironmentID,
+		&i.Harness,
+		&i.HarnessVersion,
+		&i.Model,
+		&i.ConfigRef,
+		&i.Problem,
+		&i.StartedAt,
+		&i.EndedAt,
+		&i.UpdatedAt,
+		&i.Delegation,
+		&i.Data,
+		&i.Seq,
+		&i.RequestID,
+		&i.DirectedBy,
+		&i.WaitReason,
+		&i.Definitions,
+		&i.ProfileID,
+		&i.ProfileRevision,
+		&i.PipelineID,
+		&i.PipelineRevision,
+		&i.StepID,
+		&i.TombstonedAt,
+		&i.SystemActor,
+		&i.BotID,
+		&i.AppID,
+	)
+	return i, err
+}
+
 const executionBotID = `-- name: ExecutionBotID :one
 SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1
 `

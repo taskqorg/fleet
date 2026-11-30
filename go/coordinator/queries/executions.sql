@@ -36,6 +36,13 @@ WHERE kind IN ('agent_run','host_job')
  AND (sqlc.narg(session_id)::text IS NULL OR session_id=sqlc.narg(session_id)::text)
 ORDER BY seq;
 
+-- name: ExecutionActiveOfSession :one
+-- The session's oldest open run or host job (agentActive), found by the state column: no ended run's row is read.
+-- Reading every run to find it cost 45 MB and 2.8 s per call on a bot session of 391 runs (2026-11-30).
+SELECT * FROM execution
+WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
+ORDER BY seq LIMIT 1;
+
 -- name: ExecutionStateOf :one
 -- An execution's state and observation, both empty when there is none.
 SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation
