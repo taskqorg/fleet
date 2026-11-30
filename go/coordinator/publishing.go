@@ -44,9 +44,10 @@ type publishingProjectSettings struct {
 }
 
 type publishingCmdOutcome struct {
-	outcome string
-	errMsg  string
-	result  json.RawMessage
+	reported bool
+	outcome  string
+	errMsg   string
+	result   json.RawMessage
 }
 
 var (
@@ -882,9 +883,10 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			}
 			if cmdID != "" {
 				pubCmdOutcomes[cmdID] = publishingCmdOutcome{
-					outcome: outcome,
-					errMsg:  deref(b.Error),
-					result:  b.Result,
+					reported: true,
+					outcome:  outcome,
+					errMsg:   deref(b.Error),
+					result:   b.Result,
 				}
 			}
 			if outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
@@ -1085,13 +1087,12 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		requireHost = *p.hostID
 	}
 	app := projectpublisher.Required(chosenRef)
-	appReady := app && projectID == "fleet" && publishingAppHostReady(q, online)
-	if app && projectID != "fleet" {
-		return "", "", "", fail(409, "Repository GitHub App publishing requires the Fleet project")
+	if app && (projectID != "fleet" || (requireHost != "" && requireHost != projectpublisher.Executor)) {
+		return "", "", "", fail(409, "Repository GitHub App publishing requires an eligible PDS18 execution")
 	}
 	bestRank := 3
 	for _, h := range online {
-		if app && requireHost == "" && h.id != projectpublisher.Executor {
+		if app && h.id != projectpublisher.Executor {
 			continue
 		}
 		if p.excludeHosts[h.id] {
@@ -1106,7 +1107,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		if !hostHolderAllowsProject(q, h.holder, projectID) {
 			continue
 		}
-		if publishingHostHasRoute(h.caps, chosenRef, h.id, appReady) {
+		if hostCapsHaveRepo(h.caps, chosenRef) {
 			rank := publishingHostForgeRank(h, chosenRef)
 			if app {
 				rank = 0

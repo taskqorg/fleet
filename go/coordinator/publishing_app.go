@@ -129,6 +129,11 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if b.HostId != projectpublisher.Executor && b.Action == "publish_draft" && b.PackArtifactId == nil {
 		return g, fail(400, "Remote draft requires its verified publishing pack")
 	}
+	if b.PackArtifactId != nil && !hostJob {
+		if err := acquireTxLock(q, "execution:"+b.ExecutionId); err != nil {
+			return g, err
+		}
+	}
 	switch contract.CommandKind(c.Kind) {
 	case contract.CommandKindStart, contract.CommandKindInput:
 		e, err = getExecution(q, c.ExecutionID)
@@ -151,6 +156,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		}
 		g.source, reviewCommand = e.ID, c.ID
 	case contract.CommandKindPublishing:
+		if b.HostId != projectpublisher.Executor {
+			return g, fail(403, "Publishing host commands require the PDS18 executor")
+		}
 		if json.Unmarshal(c.Payload, &payload) != nil || payload.Action != b.Action || payload.ProjectId != projectID ||
 			payload.BaseBranch != op.Base || payload.Host != projectpublisher.Host || payload.Provider != "github" ||
 			payload.Repo != projectpublisher.Repo || op.Lease != deref(payload.Lease) {
@@ -257,7 +265,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if !relay && (!hostJob || op.Action == "publish_draft" || op.Action == "record_code_review") && deref(e.HostID) != b.HostId {
 		return g, fail(403, "Publishing source is not on the calling host")
 	}
-	if !hostJob || op.Action == "record_code_review" || relay || b.PackArtifactId != nil {
+	if !hostJob || op.Action == "record_code_review" || relay {
 		if e.State != "running" || e.unconfirmed() || isTrue(e.StopRequested) || isTrue(e.TaskStopRequested) {
 			return g, fail(409, "Publishing requires an active source execution")
 		}
@@ -276,7 +284,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if err != nil {
 			return g, err
 		}
-		if !hostJob || b.PackArtifactId != nil {
+		if !hostJob {
 			person = actor
 		}
 		if relay && (person == nil || person.Email != actor.Email) {
@@ -374,8 +382,8 @@ func publishingAppExecutorReady(caps []string) bool {
 		contract.HasCapability(caps, projectpublisher.SourceCapability)
 }
 
-// queueAppPack journals one relay per source execution and request. A repeated host delivery reads the
-// same command even if the first reply was lost. Legacy callers without a request ID use the pack ID.
+// queueAppPack holds the source execution lock and journals one relay per source and request.
+// A repeated host delivery reads the same command. Legacy callers use the pack ID.
 func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, error) {
 	if !forgeArtifactPattern.MatchString(packID) || g.source == "" || g.person == nil {
 		return "", fail(400, "Invalid publishing pack binding")
@@ -396,9 +404,6 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		PackArtifactId: &packID, Lease: optStr(op.Lease),
 	}
 	cmdID := fmt.Sprintf("publishing-pack-%x", sha256.Sum256([]byte(g.source+"\x00"+firstString(g.request, packID))))
-	if err := acquireTxLock(q, "execution:"+g.source); err != nil {
-		return "", err
-	}
 	c, err := commandGet(q, cmdID)
 	switch {
 	case errors.Is(err, errNotFound):
@@ -454,9 +459,10 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 	pubMu.Lock()
 	out := pubCmdOutcomes[cmdID]
 	pubMu.Unlock()
-	if out.outcome == "completed" && len(out.result) != 0 || out.outcome == "failed" && out.errMsg != "" {
+	if out.reported {
 		return out, nil
 	}
+	out = publishingCmdOutcome{}
 	d := connDB(q.ctx(), q.app)
 	command, err := d.CommandByID(q.ctx(), cmdID)
 	if err != nil {
