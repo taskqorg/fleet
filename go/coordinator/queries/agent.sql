@@ -49,6 +49,10 @@ SELECT EXISTS(SELECT 1 FROM definition WHERE kind='project' AND id = @id AND ret
 -- A session's payload: the record fields without a column (session_resume).
 SELECT payload FROM session WHERE id = @id;
 
+-- name: ExecutionSessions :many
+-- The session of each of these executions, in one read (foldedText groups the waiting child wakes by it).
+SELECT id, coalesce(session_id, '')::text AS session_id FROM execution WHERE id = ANY (@ids::text[]);
+
 -- name: QueuedMessages :many
 SELECT * FROM queued_message
 WHERE (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id))
