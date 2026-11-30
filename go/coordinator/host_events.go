@@ -208,15 +208,24 @@ func (a *App) ingest(q *Request, batch *contract.HostEvents) (contract.OkReply, 
 	// written only after the whole batch is valid).
 	var out contract.OkReply
 	var refused error
-	err := a.store.Write(q.ctx(), q, []string{"execution:" + id}, func(q *Request) error {
-		var err error
-		out, err = ingestIn(q, b, batch)
-		var he *HTTPError
-		if asHTTP(err, &he) {
-			refused, err = err, nil
-		}
-		return err
-	})
+	write := func(locks ...string) error {
+		return a.store.Write(q.ctx(), q, locks, func(q *Request) error {
+			var err error
+			out, err = ingestIn(q, b, batch)
+			var he *HTTPError
+			if asHTTP(err, &he) {
+				refused, err = err, nil
+			}
+			return err
+		})
+	}
+	err := write("execution:" + id)
+	// A batch that changes its session (forgetRejectedNative) is rolled back and written again under the session's lock,
+	// which dispatch holds while it starts the session's next run; ordinary batches take the execution's lock only.
+	if session := needsSessionLock(""); errors.As(err, &session) {
+		out, refused = contract.OkReply{}, nil
+		err = write("execution:"+id, "session:"+string(session))
+	}
 	if err == nil {
 		err = refused
 	}
@@ -440,6 +449,11 @@ func ingestIn(q *Request, b rawObject, batch *contract.HostEvents) (contract.OkR
 			if err := noteModelRejected(q, deref(execution.AccountID), deref(execution.HostID), deref(execution.Model), problem); err != nil {
 				return none, err
 			}
+			if typ == string(contract.FleetEventTypeProtocolFailed) && resumeRefused(d) || problem == nativeBindingPreparationFailure {
+				if err := forgetRejectedNative(q, xid); err != nil {
+					return none, err
+				}
+			}
 		}
 	}
 	if hasLiveEvent && !(executionEnds(string(execution.State)) && deref(execution.Problem) == "unknown:abandoned") {
@@ -464,6 +478,15 @@ func ingestIn(q *Request, b rawObject, batch *contract.HostEvents) (contract.OkR
 		return contract.OkReply{Ok: true}, nil
 	}
 	return contract.OkReply{Ok: true}, writeTotals(q, xid)
+}
+
+// resumeRefused: Codex answered thread/resume that it cannot resume this thread (invalid request, RPC -32600) or resumed
+// another one. The executor sets resumeRejected for every error reply to thread/resume (harness_codex.go); any other
+// code (an overload, an expired login) can pass, so the session keeps its thread.
+func resumeRefused(d rawObject) bool {
+	rejected, _ := jsonBool(d["resumeRejected"])
+	reason := d.text("reason")
+	return rejected && (strings.HasSuffix(reason, "(RPC -32600)") || reason == "resumed thread identity mismatch")
 }
 
 // compactProblemDetail collapses whitespace to single spaces and bounds the detail on a UTF-8 rune boundary.
