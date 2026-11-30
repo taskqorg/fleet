@@ -179,17 +179,30 @@ func TestFoldCancelsTerminalJoinedWake(t *testing.T) {
 				return err
 			}
 		}
+		// A person's message whose steer is unsettled, and a wake sent after it: the wake does not run before it.
+		for i, m := range []agentQueued{
+			{ID: "s1", RequestID: "person-steer", Text: "a steered question", State: "steering"},
+			{ID: "c4", RequestID: "wake:gone-c4", Text: "finish c4", State: "queued", SentBy: "Fleet", Source: "wake"},
+		} {
+			m.SessionID, m.CreatedAt = parent.ID, nowMs()+10+int64(i)
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+		}
 		q.wakeTerminal = map[string]bool{"c2": true} // as the dispatch pass reads it before the locks
 		defer func() { q.wakeTerminal = nil }()
 		if err := agentPromoteOnly(q, parent.ID); err != nil {
 			return err
 		}
 		ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &parent.ID})
-		if err != nil || len(ms) != 3 {
-			t.Fatalf("three queue rows, got %d (%v)", len(ms), err)
+		if err != nil || len(ms) != 5 {
+			t.Fatalf("five queue rows, got %d (%v)", len(ms), err)
 		}
 		if ms[0].State != "started" || ms[1].State != "cancelled" || ms[2].State != "started" || ms[1].ExecutionID != "" {
 			t.Fatalf("the terminal wake is cancelled, the others start: %s %s %s", ms[0].State, ms[1].State, ms[2].State)
+		}
+		if ms[3].State != "steering" || ms[4].State != "queued" {
+			t.Fatalf("a wake sent after an unsettled steer waits behind it: %s %s", ms[3].State, ms[4].State)
 		}
 		sent, err := messagesBySession(q, parent.ID, ptr("fold:c1"))
 		if err != nil || len(sent) != 1 {

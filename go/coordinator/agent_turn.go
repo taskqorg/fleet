@@ -575,14 +575,34 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		// after it runs before it.
 		// A joined wake takes the pass's terminal answer for it (q.wakeTerminal, read per message before the locks).
 		// Without that read, boardWakeTerminal answers a child wake by its session, as it just did for m.
+		// A message whose steer is unsettled (steering, steer_unknown) is not among the queued rows, and it may return
+		// to the queue (agentCommandReceipt): it ends the scan like a queued one, at its place by creation time.
 		turn := []int{i}
 		if foldable(m) {
+			barrier, sought := int64(0), false // the creation time of the session's oldest unsettled steer after m
 			for j := i + 1; j < len(queued); j++ {
 				x := queued[j]
 				if x.SessionID != sid || x.State != "queued" || x.Source == "trigger" {
 					continue
 				}
 				if !foldable(x) {
+					break
+				}
+				if !sought {
+					sought = true
+					for _, state := range []string{"steering", "steer_unknown"} {
+						held, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: &state})
+						if err != nil {
+							return err
+						}
+						for _, h := range held {
+							if h.CreatedAt >= m.CreatedAt && (barrier == 0 || h.CreatedAt < barrier) {
+								barrier = h.CreatedAt
+							}
+						}
+					}
+				}
+				if barrier != 0 && x.CreatedAt >= barrier {
 					break
 				}
 				folded[x.ID] = true
@@ -681,6 +701,7 @@ func foldable(m agentQueued) bool {
 func foldedText(q *Request, notices []agentQueued) (string, error) {
 	type entry struct {
 		text    string
+		id      string   // the execution text is about
 		earlier []string // the results of the child's earlier finished executions, oldest first
 	}
 	ids := make([]string, len(notices))
@@ -699,13 +720,13 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 	}
 	var entries []*entry
 	byKey := map[string]*entry{}
-	alone := 0 // wakes without a readable execution: an entry each
+	gone := 0 // wakes whose execution has no row: an entry each (as has one whose execution has no session)
 	for i, m := range notices {
 		key := "wake:" + ids[i]
-		if sid := child[ids[i]]; sid != "" {
+		if sid, found := child[ids[i]]; !found {
+			gone++
+		} else if sid != "" {
 			key = "child:" + sid
-		} else {
-			alone++
 		}
 		n := byKey[key]
 		if n == nil {
@@ -713,15 +734,15 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 			byKey[key] = n
 		} else { // the child's entry moves to its latest finish
 			entries = slices.DeleteFunc(entries, func(x *entry) bool { return x == n })
-			n.earlier = append(n.earlier, strings.ReplaceAll(wakeResult(n.text), "\n", "\n     ")) // a summary of several lines stays under its bullet
+			n.earlier = append(n.earlier, strings.ReplaceAll(wakeResult(n.text, n.id), "\n", "\n     ")) // a summary of several lines stays under its bullet
 		}
 		entries = append(entries, n)
-		n.text = m.Text
+		n.text, n.id = m.Text, ids[i]
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below, oldest first. Entries: %d. The notices of one child session are one entry.", len(notices), len(entries))
-	if alone > 0 {
-		fmt.Fprintf(&b, " Notices whose execution Fleet no longer has, an entry each: %d.", alone)
+	if gone > 0 {
+		fmt.Fprintf(&b, " Notices whose execution Fleet no longer has, an entry each: %d.", gone)
 	}
 	for i, n := range entries {
 		fmt.Fprintf(&b, "\n\n%d. %s", i+1, strings.ReplaceAll(n.text, "\n", "\n   ")) // a text of several lines stays under its number
@@ -736,9 +757,10 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 const wakeResultOpen, wakeResultClose = " finished execution ", " Read it with execution_status "
 
 // wakeResult: the result part of a child wake's text, "<execution>: <status>. worker_done <outcome>: <summary>"; the
-// whole text when it is not in wake's form.
-func wakeResult(text string) string {
-	i, j := strings.Index(text, wakeResultOpen), strings.LastIndex(text, wakeResultClose)
+// whole text when it is not in wake's form. The cut starts at the execution's own id, so a session role that holds the
+// opening words cannot move it.
+func wakeResult(text, executionID string) string {
+	i, j := strings.Index(text, wakeResultOpen+executionID+": "), strings.LastIndex(text, wakeResultClose)
 	if i < 0 || j < i+len(wakeResultOpen) {
 		return text
 	}
