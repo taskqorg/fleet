@@ -375,14 +375,15 @@ Distinguish [capability, method and tool](docs/configuration.md#capabilities-met
 - Catalogue: describe tools, methods and pipelines, their purpose, inputs, results, usage conditions and current recommendations.
 - Connections: provide access to harness tools, MCP, external APIs, system services and Fleet's own operations and data. Credentials stay in connections, tools and environments, outside versioned files; agents receive capability through tools, never credentials.
 - Pipelines: structured text definitions compose tools, programs and agents through steps, dependencies, executors, inputs and outputs. Keep definitions, step instructions and run state separate; the system coordinates steps and result transfer. A pipeline may be exposed as an agent tool: the caller uses its description and results, not its steps.
-- Execution and results: start operations, observe their state and retrieve results. Pipeline views combine the definition with run state; they do not maintain a separate workflow definition.
-- An agent-started pipeline retains the calling execution as lineage and the person whose grants authorize the call as its initiating actor, including when dispatch took the work onto another person's subscription.
+- Execution and results: start operations, track state and retrieve results. Pipeline views show the definition and run state without a separate workflow definition.
+- Agent-started pipelines retain the calling execution as lineage and record whose grants authorized the call as initiating actor, even when dispatch uses another person's subscription.
 - An agent step can return a review in its final reply. Fleet validates and retains the review outputs for downstream steps, so the reviewer can work with read-only tools.
 - Pipeline history returns oldest-first pages. Request 1–100 runs (default 25) and pass the returned `nextCursor` to continue. A page may end early to keep the MCP reply below 16 MiB.
   Oversized history entries and `pipeline_run` replies carry `truncated: true`, run identity, state, a plan summary and the canonical result artifact reference when available. Read the full stored run through the HTTP `pipeline_get` operation.
 - Conditional activation: ordered static v2 and conditional v3 definitions use one plan runtime. V3 conditions compare one earlier verified Boolean or finite enum result; invalid or unavailable evidence blocks progression. A declared step has an activation entry; an execution exists only after selection.
   Nonselection creates no call, output, duration or cost. V3 binds one last unconditional script finalizer result and verified input lineage.
 - Pipeline persistence uses one current plan format; unsupported old run formats require a clean start rather than a compatibility runner or inferred backfill. Selection, cancellation and handoff retain a durable identity and current authority. An unconfirmed external effect never authorizes automatic replay or method substitution.
+- [Agent read retries](go/executor/README.md#invariants).
 
 Architects manage the catalogue, pipelines and [connections](docs/connections.md); a connection holds service access, accounts, credentials and limits. Operators bind granted connections to project resources. Missing access is a question: binding changes address operators, new grants and connections address architects.
 

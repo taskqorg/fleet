@@ -14,7 +14,7 @@ import (
 	"fleet/obs"
 )
 
-// Fleet R3/R5: a delayed project query must remain recoverable, never look like a successful null or cross an execution boundary.
+// Fleet R3/R5: a delayed read must be retryable and a delayed write must remain recoverable within its execution.
 func TestProjectToolPendingRecovery(t *testing.T) {
 	for _, name := range []string{"project_context", "account_list", "pipeline_run"} {
 		t.Run(name, func(t *testing.T) {
@@ -44,6 +44,36 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 			}
 			pending := call(name, args, ctx)
 			body, err := dec(jStr(jArr(pending, "content")[0], "text"))
+			if contract.Operations[name].Read {
+				if err != nil || jAt(body, "retryable") != true || jAt(pending, "isError") != true ||
+					jStr(body, "requestKey") != "" || strings.Contains(enc(pending), "mutation") {
+					t.Fatal("read timeout must return a retryable error", pending, err)
+				}
+				if _, failure := mcpValue(pending); failure == nil || failure.Outcome != "error" || jAt(failure.Output, "retryable") != true {
+					t.Fatal("Code Mode lost the retryable read error", failure)
+				}
+				var storedKey string
+				if err := db.QueryRow("SELECT id FROM delegation_requests").Scan(&storedKey); err != nil {
+					t.Fatal(err)
+				}
+				again := call("agent_tool_result", M{"requestKey": storedKey}, ctx)
+				if enc(again) != enc(pending) {
+					t.Fatal("lookup returned a different error for the pending read", again)
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					t.Error("read reached the coordinator after its reply window")
+					w.Write([]byte("{}"))
+				}))
+				defer server.Close()
+				if err := flush(db, server.URL, "token", "host"); err != nil {
+					t.Fatal(err)
+				}
+				var count int
+				if err := db.QueryRow("SELECT count(*) FROM outbox").Scan(&count); err != nil || count != 0 {
+					t.Fatal("expired read remains in outbox", count, err)
+				}
+				return
+			}
 			if err != nil || jStr(body, "status") != "pending" || jAt(pending, "isError") != true {
 				t.Fatal("timeout must be pending, not null", pending, err)
 			}

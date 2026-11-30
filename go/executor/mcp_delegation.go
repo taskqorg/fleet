@@ -269,9 +269,21 @@ func mcpToolNames(discovery any) []any {
 }
 
 const (
-	agentToolReplySeconds = 20 // outbox scheduling, HTTP setup and journaling beyond any server wait
-	boardReadHTTPMargin   = 10 * time.Second
+	agentToolReplySeconds   = 20 // outbox scheduling, HTTP setup and journaling beyond any server wait
+	projectToolReplySeconds = 8
+	boardReadHTTPMargin     = 10 * time.Second
 )
+
+func toolReplySeconds(route string, read bool) int {
+	seconds := projectToolReplySeconds
+	if route == contract.RouteAgentTools.Path {
+		seconds = agentToolReplySeconds
+	}
+	if read {
+		seconds *= 2 // keep the original wait available for one attempt, then allow a retry
+	}
+	return seconds
+}
 
 // boardReadWaitSeconds sizes the transport only. The coordinator validates the original arguments and board scope.
 func boardReadWaitSeconds(name string, args any) int {
@@ -399,6 +411,25 @@ type journaledRequest struct {
 	CommandId   string    `json:"commandId"`
 	ExecutionId string    `json:"executionId"`
 	Request     jsonValue `json:"request"`
+	Delegation  struct {
+		Operation string `json:"operation"`
+	} `json:"delegation"`
+}
+
+func (r journaledRequest) operation() string {
+	if !r.Request.Set {
+		return r.Delegation.Operation
+	}
+	call := typed[struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}](r.Request.V)
+	if call.Method == "tools/call" {
+		return call.Params.Name
+	}
+	return ""
 }
 
 // childArgs: request_child's arguments (mcp-tools.json).
@@ -411,12 +442,21 @@ type childArgs struct {
 // delegationCall answers one tools/call of the delegation server.
 func delegationCall(name string, q, ctx any, db *sql.DB) (any, error) {
 	result, err := delegationCallRaw(name, q, ctx, db)
+	var journalErr dbError
+	var replyErr unreadReply
+	if contract.Operations[name].Read && (errors.As(err, &journalErr) || errors.As(err, &replyErr)) {
+		return retryableReadError(), nil
+	}
 	if err != nil || name != "design_capture" || typed[contract.DesignCaptureRequest](q).Action != contract.DesignCaptureActionStage {
 		return result, err
 	}
 	return captureStageTool(result, contextOf(ctx), db, typed[contract.DesignCaptureRequest](q).RequestId, func() (any, error) {
 		return delegationCallRaw(name, q, ctx, db)
 	})
+}
+
+func retryableReadError() M {
+	return mcpText(M{"error": "Fleet read could not complete. Retry the read.", "retryable": true}, &yes)
 }
 
 func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
@@ -452,6 +492,9 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			return mcpText(M{"error": "Request belongs to another execution"}, &yes), nil
 		}
 		if raw.String == "" {
+			if contract.Operations[stored.operation()].Read {
+				return retryableReadError(), nil
+			}
 			return mcpText(M{"status": "pending", "requestKey": key, "instruction": "Outcome unknown; inspect this request again. Do not repeat the mutation."}, &yes), nil
 		}
 		result, err := readReply(raw.String)
@@ -572,24 +615,27 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 	// Acquire the writer before reading: a deferred WAL read cannot upgrade after a concurrent host reply.
 	execution, _ := c.execution()
 	laneExecution := execution
-	seconds := 8
+	boardWait := 0
 	if agent {
-		boardWait := boardReadWaitSeconds(name, q)
-		seconds = agentToolReplySeconds + boardWait
+		boardWait = boardReadWaitSeconds(name, q)
 		if boardWait > 0 {
 			laneExecution = "" // a waiting board read has its own lane
 		}
 	}
+	read := contract.Operations[name].Read
 	if err := journalOnce(db, key, raw, route, laneExecution); err != nil {
 		return nil, err
 	}
 	waitStart := time.Now()
-	r, err := wait(db, "delegation_requests", key, seconds, false)
+	r, err := wait(db, "delegation_requests", key, toolReplySeconds(route, read)+boardWait, false)
 	if err != nil {
 		return nil, err
 	}
 	if r == nil && name != "request_child" {
 		recordToolPending(db, str0(c.HostId), str0(c.CommandId), execution, route, name, key, waitStart)
+		if read {
+			return retryableReadError(), nil
+		}
 		return mcpText(M{"status": "pending", "requestKey": key, "instruction": "Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation."}, &yes), nil
 	}
 	if agent {

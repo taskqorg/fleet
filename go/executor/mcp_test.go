@@ -139,8 +139,15 @@ func TestPublishingBlockerInDefaultFleetTools(t *testing.T) {
 }
 
 // R1; risk: an opaque rejection prevents correction of invalid model arguments.
-// A coordinator validation refusal must survive the actual outbox instead of becoming an opaque grant error.
+// The outbox retries a transient failure under the same identity and delivers the coordinator's definitive read or write reply.
 func TestAgentRejectionKeepsValidation(t *testing.T) {
+	for _, name := range []string{"message_send", "task_get"} {
+		t.Run(name, func(t *testing.T) { checkAgentToolRetry(t, name) })
+	}
+}
+
+func checkAgentToolRetry(t *testing.T, name string) {
+	t.Helper()
 	resetRetryRows(t)
 	db := journal(t)
 	defer db.Close()
@@ -174,6 +181,10 @@ func TestAgentRejectionKeepsValidation(t *testing.T) {
 			io.WriteString(w, "{}")
 			return
 		}
+		if contract.Operations[name].Read {
+			w.Write([]byte(`{"result":{"content":[{"type":"text","text":"fixture result"}]}}`))
+			return
+		}
 		w.WriteHeader(400)
 		w.Write([]byte(`{"message":"Expected id","rawPayload":"must not be retained"}`))
 	}))
@@ -184,7 +195,7 @@ func TestAgentRejectionKeepsValidation(t *testing.T) {
 	}
 	caller := make(chan result, 1)
 	go func() {
-		v, err := delegationCall("message_send", M{"text": "invented private argument"}, M{"hostId": "host", "commandId": cmd.Id, "executionId": cmd.ExecutionId}, db)
+		v, err := delegationCall(name, M{"text": "invented private argument"}, M{"hostId": "host", "commandId": cmd.Id, "executionId": cmd.ExecutionId, "operations": []any{M{"name": name}}}, db)
 		caller <- result{v, err}
 	}()
 	deadline := time.NewTimer(5 * time.Second)
@@ -216,6 +227,13 @@ func TestAgentRejectionKeepsValidation(t *testing.T) {
 	case <-deadline.C:
 		t.Fatal("agent did not receive the definitive rejection")
 	case r := <-caller:
+		if contract.Operations[name].Read {
+			value, failure := mcpValue(r.value)
+			if r.err != nil || failure != nil || value != "fixture result" {
+				t.Fatalf("read retry did not return the result in direct MCP and Code Mode: %+v, %v", r, failure)
+			}
+			break
+		}
 		if r.err != nil || jAt(r.value, "isError") != true || !strings.Contains(enc(r.value), "Expected id") {
 			t.Fatalf("bad direct tool reply: %+v", r)
 		}
@@ -226,17 +244,24 @@ func TestAgentRejectionKeepsValidation(t *testing.T) {
 	if retryKey := <-attemptKeys; key == "" || key != retryKey {
 		t.Fatalf("retry changed the request identity: %q, %q", key, retryKey)
 	}
+	wantTransport := "rejected"
+	if contract.Operations[name].Read {
+		wantTransport = "answered"
+	}
 	if len(spans) != 2 || spans[0].Attrs["fleet.transport"] != "retry" || spans[0].Attrs["fleet.local_receipt"] != "" ||
-		spans[1].Attrs["fleet.transport"] != "rejected" || spans[1].Attrs["fleet.local_receipt"] != "written" {
-		t.Fatalf("expected a retry then rejection with local receipt, got %+v", spans)
+		spans[1].Attrs["fleet.transport"] != wantTransport || spans[1].Attrs["fleet.local_receipt"] != "written" {
+		t.Fatalf("expected a retry then %s with local receipt, got %+v", wantTransport, spans)
 	}
 	for _, s := range spans {
 		if s.Name != "fleet.tool.delivery" || s.ExecutionID == nil || *s.ExecutionID != cmd.ExecutionId ||
-			s.Attrs["fleet.operation"] != "message_send" || s.Attrs["fleet.request"] != wakeName(key) ||
+			s.Attrs["fleet.operation"] != name || s.Attrs["fleet.request"] != wakeName(key) ||
 			s.Attrs["fleet.queue_ms"] == "" || s.Attrs["fleet.queued_behind_execution_row"] != "true" ||
 			strings.Contains(enc(s), "invented private argument") || strings.Contains(enc(s), "Expected id") {
 			t.Fatalf("incorrect or unsafe transport evidence: %+v", s)
 		}
+	}
+	if contract.Operations[name].Read {
+		return
 	}
 	if err := db.QueryRow("SELECT response FROM delegation_requests WHERE id=?", key).Scan(&receipt); err != nil {
 		t.Fatal(err)
