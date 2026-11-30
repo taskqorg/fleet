@@ -465,6 +465,20 @@ func runWorker(args []string) error {
 		}
 	}
 
+	if err := markRun(cmd, spec.DataDir, spec.Execution); err != nil {
+		sendReply(workerStartReply{Ok: false, FailReason: "run temporary directory: " + err.Error()})
+		return err
+	}
+	if spec.Kind == "harness" && spec.Harness == "claude" {
+		prompt, err := stageClaudeSystemPrompt(runTempDir(spec.DataDir, spec.Execution), spec.Profile)
+		if err != nil {
+			sendReply(workerStartReply{Ok: false, FailReason: "Claude system prompt file: " + err.Error()})
+			return err
+		}
+		defer os.Remove(prompt) // Also remove it if setup or spawn fails before normal run cleanup.
+		cmd.Args = append(cmd.Args, "--system-prompt-file", prompt)
+	}
+
 	protocol := sess != nil
 	var stdin io.WriteCloser
 	if spec.NativeInput != "" || protocol {
@@ -526,15 +540,6 @@ func runWorker(args []string) error {
 		if outLog != nil {
 			outLog.Close()
 		}
-	}
-
-	if err := markRun(cmd, spec.DataDir, spec.Execution); err != nil {
-		if pw != nil {
-			pw.Close()
-		}
-		closePipeSide()
-		sendReply(workerStartReply{Ok: false, FailReason: "run temporary directory: " + err.Error()})
-		return err
 	}
 
 	var ident string

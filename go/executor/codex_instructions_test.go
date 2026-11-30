@@ -17,7 +17,7 @@ func TestCodexLargeInstructionsStayOutOfArgv(t *testing.T) {
 	}
 	text := strings.Repeat("memory line\n", 2<<20/12) // 2 MiB: over one argument's limit on Linux and all of argv on macOS
 	cmd := exec.Command(bin, "exec", "--json", "-c", "project_doc_max_bytes=0", "prompt")
-	runtime, _ := prepareInstructions(cmd, "codex", M{"agentConfig": M{"instructions": text}, "text": "task"}, "", attemptContext{}, nil)
+	runtime, _ := prepareInstructions("codex", M{"agentConfig": M{"instructions": text}, "text": "task"}, "", attemptContext{}, nil)
 	h := harness{"codex"}
 	h.WireMCP(cmd, runtime, M{"fleet": M{"command": "fleet", "args": []any{"mcp"}}}, nil)
 	launch, sess := h.Protocol(cmd, "/work", "", runtime, nil)
