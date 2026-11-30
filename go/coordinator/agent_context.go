@@ -348,13 +348,15 @@ func transcriptRecent(q *Request, sid, projectID string) ([]agentTurn, error) {
 
 // transcriptScoped: replies > 0 reads the reply text of the last replies turns only.
 func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([]agentTurn, error) {
-	all, err := agentExecutions(q, sid)
+	// The turn list reads each run's id, state, project and harness, not its whole record: dispatch builds handoffs
+	// under DISPATCH, and a long conversation's records are tens of megabytes (ExecutionTurnsOfSession).
+	all, err := q.db().ExecutionTurnsOfSession(q.ctx(), sid)
 	if err != nil {
 		return nil, err
 	}
-	es := make([]agentExecution, 0, len(all))
+	es := make([]db.ExecutionTurnsOfSessionRow, 0, len(all))
 	for _, e := range all {
-		if projectID == nil || firstString(e.ProjectID, e.dispatchProject()) == *projectID {
+		if projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID {
 			es = append(es, e)
 		}
 	}
@@ -386,7 +388,7 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 				break
 			}
 		}
-		t := agentTurn{executionID: e.ID, state: e.State, harness: harnessOfProfile(e.AgentConfig), user: user, assistant: text[e.ID]}
+		t := agentTurn{executionID: e.ID, state: e.State, harness: firstString(e.Harness, "codex"), user: user, assistant: text[e.ID]}
 		for _, a := range arts {
 			if deref(a.ExecutionID) == e.ID {
 				t.results = append(t.results, a)
