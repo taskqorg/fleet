@@ -100,7 +100,7 @@ Manual acceptance is not required for every task. Project rules determine which 
 
 Task acceptance selects a specific eligible result. Automatic acceptance of an agent result requires confirmed successful execution and a successful work report.
 
-Task acceptance selects primary task work. An agent run started for the task from outside it, such as a worker that the managing bot starts from its own conversation, is primary. A run started from within the task's work, a delegation, an invoked pipeline or a step cannot stand in for its parent task result. When the pipeline itself is the primary task work, its confirmed successful run supplies its verified canonical result artifact.
+Task acceptance selects primary task work. A worker that a director starts for the task from outside it is primary. Work started inside the task, an invoked pipeline or a step cannot stand in for its parent task result. When the pipeline itself is the primary task work, its confirmed successful run supplies its verified canonical result artifact.
 
 The task director or Fleet owner can start a stored pipeline as primary work through `pipeline_run_create` with the task and its project. A rerun of that primary pipeline retains the task. Work admission checks the task's state, blocking questions, dependencies and pending work.
 
