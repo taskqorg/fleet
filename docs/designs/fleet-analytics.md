@@ -72,7 +72,7 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 | Part | Content |
 |---|---|
 | `totals`, `previous` | Runs, runs that never started, sessions, input, output and cache-read tokens, wall hours, cost, failed and cancelled count and share. |
-| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost per merged pull request, one row per project), and spend by the current state of the run's task (`completed`, `in_progress`, `waiting_question`, `awaiting_result`, `paused`, `bot_session`, `no_task`). |
+| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost per merged pull request, one row per project), and spend by the current state of the run's task (the task's state, with `waiting_question` and `awaiting_result` for a waiting task, `bot_session`, `no_task`). |
 | `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, most spend first. |
 | `topSessions` | The `top` (default 10) sessions by cost: code, title, profile, runs, turns, cost, task state. |
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
@@ -102,7 +102,7 @@ Failed launches are failed runs, started or not; a run cancelled before it start
 | `cacheReadPerTurn` | 400000 | A run with more cache-read tokens per turn is context-heavy. |
 | `sessionsPerTask` | 2 | A task with at least this many sessions running in the window is duplicate work. |
 | `reviewSessionsPerTask` | 2 | A task with at least this many review sessions is counted. |
-| `reviewProfile` | `review` | A profile whose id contains this text is a review profile. |
+| `reviewProfile` | `review` | A profile is a review profile when a part of its id (between `-` or `_`) starts with this text. |
 | `stuckHours` | 2 | An agent run still preparing and never started for longer is stuck. |
 
 **Daily use.** HAL0 reads it once a day from a trigger in its Automations, as it does the

@@ -18,7 +18,7 @@ SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS start
   coalesce(sp.cost_value, 0)::float8 AS cost_value, coalesce(sp.cost_currency, '')::text AS cost_currency, coalesce(sp.cost_basis, '')::text AS cost_basis,
   (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL)::bool AS cost_open,
   coalesce(sp.stale OR sp.payload IS NOT NULL, false)::bool AS cost_repricing,
-  (coalesce(sp.cost_unpriced, 0) > 0 OR coalesce(t.history_incomplete, 0) > 0)::bool AS cost_partial
+  (coalesce(sp.cost_unpriced, 0) > 0)::bool AS cost_partial
 FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id

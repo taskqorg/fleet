@@ -5,7 +5,8 @@
 -- name: DeliveryPrPut :exec
 -- merged_at is the payload's merge time as a column, for reads by window (WorkReportMergedPrs).
 INSERT INTO delivery_pr(id, payload, project_id, number, merged_at)
-VALUES (@id, @payload::jsonb, @project_id, @number, nullif(@payload::jsonb->>'merged', '')::timestamptz)
+VALUES (@id, @payload::jsonb, @project_id, @number,
+  CASE WHEN @payload::jsonb->>'merged' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$' THEN (@payload::jsonb->>'merged')::timestamptz END)
 ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, merged_at = EXCLUDED.merged_at, updated_at = now()
 WHERE delivery_pr.payload IS DISTINCT FROM EXCLUDED.payload OR delivery_pr.merged_at IS DISTINCT FROM EXCLUDED.merged_at;
 

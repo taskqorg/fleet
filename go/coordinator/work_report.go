@@ -43,7 +43,7 @@ var workReportNotes = []string{
 	"A run is not linked to a pull request: unit.prCost has one row per project with pull requests merged in the window and divides that project's spend in the window by them; there is no figure across projects.",
 	"Cost per completed task divides the window's totals by the tasks completed in it; a task's spend before the window is not in it.",
 	"A task's time box is not recorded: there is no over-time figure.",
-	"Review outcomes are not typed: review sessions are found by profile id (thresholds.reviewProfile).",
+	"Review outcomes are not typed: review sessions are found by profile id (a part of it starts with thresholds.reviewProfile).",
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
 	"Work in local Codex or Claude sessions that Fleet did not run is not recorded.",
 	"The report covers every project the caller can read.",
@@ -338,6 +338,12 @@ func workProblem(s string) string {
 	return s
 }
 
+// workReviewProfile: a part of the profile id (between - or _) starts with the review word: claude-reviewer and
+// website-review are review profiles, design-preview is not.
+func workReviewProfile(id, word string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(id, func(r rune) bool { return r == '-' || r == '_' }), func(part string) bool { return strings.HasPrefix(part, word) })
+}
+
 func workTop[T any](xs []T, n int64) []T {
 	if int64(len(xs)) > n {
 		return xs[:n]
@@ -510,7 +516,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			t.runs++
 			t.sessions[r.SessionID] = true
 			t.cost.add(r)
-			if strings.Contains(r.ProfileID, th.reviewProfile) {
+			if workReviewProfile(r.ProfileID, th.reviewProfile) {
 				t.review[r.SessionID] = true
 				t.reviewCost.add(r)
 			}
@@ -610,6 +616,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 				Profile: p.ProfileID, HostId: p.HostID, SessionId: p.SessionID})
 		}
 	}
+	stuck.Runs = workTop(stuck.Runs, in.top) // the oldest; count has them all
 	w.Stuck = stuck
 	for _, x := range in.queue {
 		row := contract.WorkReportQueueWait{Source: x.Source, Messages: x.Messages, Started: x.Started}

@@ -252,7 +252,8 @@ func (q *Queries) DeliveryPrPayloads(ctx context.Context) ([][]byte, error) {
 const deliveryPrPut = `-- name: DeliveryPrPut :exec
 
 INSERT INTO delivery_pr(id, payload, project_id, number, merged_at)
-VALUES ($1, $2::jsonb, $3, $4, nullif($2::jsonb->>'merged', '')::timestamptz)
+VALUES ($1, $2::jsonb, $3, $4,
+  CASE WHEN $2::jsonb->>'merged' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$' THEN ($2::jsonb->>'merged')::timestamptz END)
 ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, merged_at = EXCLUDED.merged_at, updated_at = now()
 WHERE delivery_pr.payload IS DISTINCT FROM EXCLUDED.payload OR delivery_pr.merged_at IS DISTINCT FROM EXCLUDED.merged_at
 `
