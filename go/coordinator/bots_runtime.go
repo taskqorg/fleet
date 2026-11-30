@@ -434,6 +434,25 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	case workspaceChanged:
 		source = "workspace change"
 	}
+	// An account change alone keeps the account's own native thread of this conversation, as a session transition
+	// does (sessionTransition): resume it with the turns since its last run.
+	if accountChanged && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
+		es, err := agentExecutions(q, liveSession.ID)
+		if err != nil {
+			return err
+		}
+		if native, since := botAccountThread(es, turns, e.ID, effectiveAccount, host, pid, d); native != "" {
+			h, err := makeHandoff(q, &sess, since, "delta_since_target_last_seen", source)
+			if err != nil {
+				return err
+			}
+			liveSession.NativeSessionID = &native
+			if h != nil {
+				liveSession.PendingHandoffID = h.ID
+			}
+			return dispatchSessionPut(q, liveSession)
+		}
+	}
 	h, err := makeHandoff(q, &sess, turns, "bot_compatibility_handoff", source)
 	if err != nil {
 		return err
@@ -451,6 +470,31 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		liveSession.PendingHandoffID = h.ID
 	}
 	return dispatchSessionPut(q, liveSession)
+}
+
+// botAccountThread: the native thread the account binding last ran this conversation on, in the dispatch's host,
+// project, harness and workspace, and the turns after that run; "" when the account has no such thread.
+func botAccountThread(es []agentExecution, turns []agentTurn, current, binding, host, projectID string, d dispatchSpec) (string, []agentTurn) {
+	if binding == "" {
+		return "", nil
+	}
+	for i := len(es) - 1; i >= 0; i-- {
+		x := es[i]
+		if x.ID == current || x.NativeSessionID == "" || x.Dispatch == nil || jsonPathString(x.EffectiveAccount, "binding") != binding {
+			continue
+		}
+		if deref(x.HostID) != host || firstString(x.ProjectID, x.dispatchProject()) != projectID || x.Dispatch.Harness != d.Harness ||
+			deref(x.Dispatch.WorkspaceKey) != deref(d.WorkspaceKey) || deref(x.Dispatch.WorkingDirectory) != deref(d.WorkingDirectory) {
+			return "", nil
+		}
+		for j, t := range turns {
+			if t.executionID == x.ID {
+				return x.NativeSessionID, turns[j+1:]
+			}
+		}
+		return "", nil
+	}
+	return "", nil
 }
 
 func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.BotRunRecord {
