@@ -437,6 +437,11 @@ func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) 
 	if latest.ID != row.ID || latest.State == db.QuestionStateWithdrawn || latest.State == db.QuestionStateAnswered && answer != deref(latest.Answer) {
 		return fail(409, "Design decision has already changed")
 	}
+	if latest.State == db.QuestionStateOpen {
+		if err := unsealedWriterStopped(q, deref(row.TaskID)); err != nil {
+			return err
+		}
+	}
 	if answer == designRework {
 		return nil
 	}

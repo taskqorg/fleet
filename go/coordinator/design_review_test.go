@@ -126,7 +126,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = e.appStore.Write(e.ctx, &Request{app: e.app}, nil, func(q *Request) error {
-		_, err := claimDesignBuild(q, task.Id, newID(), newID(), "github.com/taskqorg/fleet")
+		_, _, err := claimDesignInputs(q, task.Id, newID(), newID(), "github.com/taskqorg/fleet")
 		return err
 	})
 	var pending *designBuildWait
@@ -180,7 +180,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	}
 	claim := func(id string) error {
 		return write(func(q *Request) error {
-			_, err := claimDesignBuild(q, task.Id, id, newID(), r.Repository)
+			_, _, err := claimDesignInputs(q, task.Id, id, newID(), r.Repository)
 			return err
 		})
 	}

@@ -104,6 +104,22 @@ func (q *Queries) AssignDesignWriter(ctx context.Context, arg AssignDesignWriter
 	return err
 }
 
+const assignUnsealedDesignWriter = `-- name: AssignUnsealedDesignWriter :exec
+UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb($1::text))
+WHERE id=$2 AND state='answered' AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
+`
+
+type AssignUnsealedDesignWriterParams struct {
+	ExecutionID string
+	QuestionID  string
+}
+
+// Build ownership of an unsealed owner selection, serialized by the task lock like AssignDesignWriter.
+func (q *Queries) AssignUnsealedDesignWriter(ctx context.Context, arg AssignUnsealedDesignWriterParams) error {
+	_, err := q.db.Exec(ctx, assignUnsealedDesignWriter, arg.ExecutionID, arg.QuestionID)
+	return err
+}
+
 const designOfferArtifact = `-- name: DesignOfferArtifact :one
 SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact WHERE id=$1 AND tombstoned_at IS NULL AND state='stored' FOR SHARE
 `
@@ -185,6 +201,26 @@ func (q *Queries) DesignOfferRequest(ctx context.Context, arg DesignOfferRequest
 	return i, err
 }
 
+const designSealedAnsweredFrom = `-- name: DesignSealedAnsweredFrom :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'designOffer' AND state='answered'
+ AND (data->'designOffer'->>'revision')::bigint >= $2::bigint)
+`
+
+type DesignSealedAnsweredFromParams struct {
+	TaskID   *string
+	Revision int64
+}
+
+// A sealed offer answered after an unsealed selection, with an option or with rework, outranks it. The selection
+// stores the newest sealed revision of its time, which was unanswered; both writes hold the task lock, so only a
+// later answer reaches that revision or a newer one.
+func (q *Queries) DesignSealedAnsweredFrom(ctx context.Context, arg DesignSealedAnsweredFromParams) (bool, error) {
+	row := q.db.QueryRow(ctx, designSealedAnsweredFrom, arg.TaskID, arg.Revision)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const latestDesignOffer = `-- name: LatestDesignOffer :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND data ? 'designOffer'
 ORDER BY (data->'designOffer'->>'revision')::bigint DESC LIMIT 1
@@ -219,4 +255,66 @@ func (q *Queries) LatestDesignOffer(ctx context.Context, taskID *string) (Questi
 		&i.TombstonedAt,
 	)
 	return i, err
+}
+
+const latestUnsealedDesignSelection = `-- name: LatestUnsealedDesignSelection :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
+ORDER BY (data->'designUnsealedSelection'->>'revision')::bigint DESC LIMIT 1
+`
+
+// The owner's newest recorded choice of an unsealed draft (design_unsealed.go). It is never a sealed offer.
+func (q *Queries) LatestUnsealedDesignSelection(ctx context.Context, taskID *string) (Question, error) {
+	row := q.db.QueryRow(ctx, latestUnsealedDesignSelection, taskID)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
+const unsealedDesignWriters = `-- name: UnsealedDesignWriters :many
+SELECT (data->>'designBuildExecution')::text AS execution_id FROM question
+WHERE task_id=$1 AND data ? 'designUnsealedSelection' AND data ? 'designBuildExecution'
+`
+
+// Every execution that claimed an unsealed selection of the task: a later claim waits for each to end.
+func (q *Queries) UnsealedDesignWriters(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, unsealedDesignWriters, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var execution_id string
+		if err := rows.Scan(&execution_id); err != nil {
+			return nil, err
+		}
+		items = append(items, execution_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
