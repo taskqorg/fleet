@@ -1,0 +1,71 @@
+-- The agent work report (work_report.go, docs/designs/fleet-analytics.md#agent-work-report): reads only, under the
+-- caller's row-level security. Agent runs are kind agent_run; the gateway's tool_run rows are never counted.
+
+-- name: WorkReportRuns :many
+-- One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
+-- no single ready figure) and the current state of its task. The reply groups them.
+SELECT e.id, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
+  coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
+  coalesce(t.model, e.model, '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
+  coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
+  coalesce(tk.id, '')::text AS task_id, coalesce(tk.code, '')::text AS task_code, left(coalesce(tk.title, ''), 120)::text AS task_title,
+  coalesce(tk.state::text, '')::text AS task_state, coalesce(tk.wait_reason, '')::text AS task_wait_reason,
+  coalesce(t.tokens_input, 0)::bigint AS tokens_input, coalesce(t.tokens_output, 0)::bigint AS tokens_output,
+  coalesce(t.tokens_cache_read, 0)::bigint AS tokens_cache_read, coalesce(t.wall_ms, 0)::bigint AS wall_ms, coalesce(t.turn_count, 0)::bigint AS turn_count,
+  coalesce(sp.cost_value, 0)::float8 AS cost_value, coalesce(sp.cost_currency, '')::text AS cost_currency, coalesce(sp.cost_basis, '')::text AS cost_basis,
+  (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL)::bool AS cost_open
+FROM execution e
+LEFT JOIN execution_totals t ON t.execution_id = e.id
+LEFT JOIN execution_spend sp ON sp.execution_id = e.id
+LEFT JOIN session s ON s.id = e.session_id
+LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
+WHERE e.kind = 'agent_run'
+  AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
+  AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz;
+
+-- name: WorkReportNotStarted :many
+-- Agent runs that failed or were cancelled before they started (no started_at, so outside WorkReportRuns), by when
+-- they ended, grouped by state, problem, project and profile; current: in the later half [win_mid, win_to).
+SELECT e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem, coalesce(e.project_id, '')::text AS project_id,
+  coalesce(e.profile_id, '')::text AS profile_id,
+  (coalesce(e.ended_at, e.updated_at) >= sqlc.arg(win_mid)::pg_catalog.timestamptz)::bool AS current, count(*)::bigint AS n
+FROM execution e
+WHERE e.kind = 'agent_run' AND e.started_at IS NULL AND e.state IN ('failed', 'cancelled')
+  AND coalesce(e.ended_at, e.updated_at) >= sqlc.arg(win_from)::pg_catalog.timestamptz
+  AND coalesce(e.ended_at, e.updated_at) < sqlc.arg(win_to)::pg_catalog.timestamptz
+GROUP BY 1, 2, 3, 4, 5;
+
+-- name: WorkReportPreparing :many
+-- Agent runs still preparing and never started, with when they were created (the creation time of the run's data,
+-- else its last update).
+SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id,
+  coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
+  (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'createdAt')::bigint / 1000.0) ELSE e.updated_at END)::pg_catalog.timestamptz AS since
+FROM execution e
+WHERE e.kind = 'agent_run' AND e.state = 'preparing' AND e.started_at IS NULL AND e.ended_at IS NULL
+ORDER BY since, e.id;
+
+-- name: WorkReportQueueWait :many
+-- Queued messages created in [win_from, win_to) by source, and the wait of those whose run started after them
+-- (a message steered into a running run has no wait).
+SELECT coalesce(nullif(q.source, ''), 'direct')::text AS source, count(*)::bigint AS messages, count(e.started_at)::bigint AS started,
+  coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM e.started_at - q.created_at) * 1000), 0)::float8 AS p50_ms,
+  coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM e.started_at - q.created_at) * 1000), 0)::float8 AS p95_ms
+FROM queued_message q
+LEFT JOIN execution e ON e.id = q.execution_id AND e.started_at >= q.created_at
+WHERE q.created_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND q.created_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+GROUP BY 1
+ORDER BY 2 DESC, 1;
+
+-- name: WorkReportQuestions :many
+-- Questions by kind and state: asked in [win_mid, win_to), asked in the window before it [win_from, win_mid), and
+-- those open now with the oldest one's time (epoch milliseconds, 0 without one).
+SELECT kind::text AS kind, state::text AS state,
+  count(*) FILTER (WHERE asked_at >= sqlc.arg(win_mid)::pg_catalog.timestamptz AND asked_at < sqlc.arg(win_to)::pg_catalog.timestamptz)::bigint AS asked,
+  count(*) FILTER (WHERE asked_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND asked_at < sqlc.arg(win_mid)::pg_catalog.timestamptz)::bigint AS previous_asked,
+  count(*) FILTER (WHERE state = 'open')::bigint AS open_now,
+  coalesce(extract(epoch FROM min(asked_at) FILTER (WHERE state = 'open')) * 1000, 0)::float8 AS oldest_open_ms
+FROM question
+WHERE tombstoned_at IS NULL AND (state = 'open' OR (asked_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND asked_at < sqlc.arg(win_to)::pg_catalog.timestamptz))
+GROUP BY 1, 2
+ORDER BY 1, 2;

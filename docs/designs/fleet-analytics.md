@@ -56,6 +56,53 @@ Requirements for one answer to "where did the agents' money go and what did it b
 * **`spend_summary {window, by: purpose | project | category | profile | model | host, projectId?}`** returns breakdown rows, purpose rows, and scoped totals. The legacy `share` on `rows` and `byPurpose` divides the row's combined known USD amount by the combined known USD total, including measured, estimated, and subscription amounts. It is omitted when either sum is nonpositive.
 * **Separate shares for agents.** Use each row's `cost` for the numerator and the same reply's `totals.cost` for the denominator. For billed USD, sum numeric USD figures with basis `measured` or `estimated`. For estimated subscription value, sum numeric USD figures with basis `subscription`. Exclude unavailable figures, null amounts, and other currencies. Report an unavailable share when the row has no matching numeric amount, its basis has no positive total, or its known amount is negative or exceeds the basis total. Keep the recorded amount. Allow floating-point summation error at the upper boundary when it rounds to 100%. An explicit numeric zero divided by a positive total is a known zero. Always use the reply total, including when the returned rows do not add up to it.
 
+## Agent work report
+
+`analytics_work_report {to?, hours?, top?, thresholds?}` is the read an agent makes first to see where a day's agent
+resources went and what was wasted. It is an agent tool for bots and local agents; there is no screen. The window is
+the last `hours` (default 24) before `to` (default now); the window of the same length before it is the comparison.
+Nothing is stored: one read builds it from `execution` (kind `agent_run` only; gateway calls are `tool_run` rows and
+never runs), `execution_totals`, `execution_spend` (the cost `spend_summary` reads), `session`, `task`, `question`,
+`queued_message` and the [delivery history](fleet-delivery-pipeline.md).
+
+It is a new operation and not a `spend_summary` grouping: `spend_summary` answers one breakdown of all leaf executions
+for the Spend screen, in `CostFigure[]`; the report is agent runs only and joins questions, the queue and delivery,
+which that reply has no place for. It reuses the priced cost, the completed-task count and the delivery records.
+
+| Part | Content |
+|---|---|
+| `totals`, `previous` | Runs, runs that never started, sessions, input, output and cache-read tokens, wall hours, cost, failed and cancelled count and share. |
+| `unit` | Merged pull requests and completed tasks of both windows, cost per each, and spend by the current state of the run's task (`completed`, `in_progress`, `waiting_question`, `awaiting_result`, `paused`, `bot_session`, `no_task`). |
+| `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, most spend first. |
+| `topSessions` | The `top` (default 10) sessions by cost: code, title, profile, runs, turns, cost, task state. |
+| `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
+| `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
+| `notes` | What is not recorded: the billed cost, the run-to-pull-request link, a task's time box, typed review outcomes, the cost of a question, local sessions Fleet did not run. |
+
+**Cost.** `{usd, basis, meteredUsd?, unpriced}`: the known USD with the one basis of its runs (`subscription` is a
+list-price equivalent, not a bill), `mixed` with the metered part beside it, or `unavailable`. A run without one ready
+USD figure in `execution_spend` counts in `unpriced` and never as zero. Cost per merged pull request and per completed
+task divide the window's totals: a run is not linked to a pull request.
+
+**Thresholds** are request parameters; the reply returns the values it used.
+
+| Threshold | Default | Signal |
+|---|---|---|
+| `repeatedFailures` | 5 | A failed-launch reason seen more often is flagged `repeated`. |
+| `smallRunOutputTokens` | 300 | A succeeded bot run with fewer output tokens is a small run (a poll). |
+| `cacheReadPerTurn` | 400000 | A run with more cache-read tokens per turn is context-heavy. |
+| `sessionsPerTask` | 2 | A task with at least this many sessions running in the window is duplicate work. |
+| `reviewSessionsPerTask` | 2 | A task with at least this many review sessions is counted. |
+| `reviewProfile` | `review` | A profile whose id contains this text is a review profile. |
+| `stuckHours` | 2 | An agent run still preparing and never started for longer is stuck. |
+
+**Daily use.** HAL0 reads it once a day from a trigger in its Automations, as it does the
+[pricing refresh](#provider-pricing-refresh), and reports what stands out; the trigger is not configured yet.
+
+**Query cost** (production, 2026-11-30, 1,628 agent runs in 48 hours among 100,000 gateway calls, read role without
+row-level security): the runs read 62 ms, never-started launches 7 ms, preparing runs 5 ms, queue wait 10 ms,
+questions 3 ms. Not measured as `fleet_app` under row-level security.
+
 ## System activity
 
 Fleet's own background calls are observable, attributed to the component that made them, and never counted as a project's work.
@@ -184,7 +231,7 @@ Configuration, save and revision/content-hash readback use `project_detail`. Hea
 
 `access.ts` is the sole browser gate authority, without view/api/feed imports. Its order is synchronous invalidation and request abort, identity validation plus cache clear, fresh authorized baseline C, open and synchronous transport activation. Ordinary operations and write retries capture the invocation generation and reject `AccessChanged` across a fence, separately from offline. Only `me` and no-option `changes_since` use the fixed control-call allowlist. Old source/poll/frame callbacks cannot advance cursors or deliver events. A pre-ready or pre-activation change abandons the baseline; failure stays closed and retries through the owned transport/focus path. Focus and coming back online do not fence by themselves: they make a quiet `me` call and fence (invalidate, clear, revalidate) only when the identity or grants version differs, or when the gate is closed; the same person keeps the page and its data, and the change stream brings what happened meanwhile. A quiet check that gets no answer (a timeout, a 5xx while the coordinator restarts) keeps the page and asks again after 1 s, doubling up to 30 s; a validation under way for less than 10 s, or one finished less than 5 s ago, is not repeated by a focus. A stream `resync` (a cursor gap, or the server saw the grants change) runs the same quiet check: the same person and grants take a new head cursor and reread what is mounted in place (`feed.ts:rebaseFeed`); anything else fences.
 
-Private routed views are generation-keyed; while validating they show only when a read mirror exists (`persist.ts`, [operator app D3](fleet-operator-app.md#indexeddb-mirror)), from the mirror of the person who last validated in this browser, and their reads wait for the gate; the validator purges the mirror and clears memory before the gate opens when the person or grants differ. Non-private shell geometry remains. Module caches and preferences clear synchronously. The mirror's keys carry the person and grants version that read them; a purge (sign-out, another person, changed grants) bumps an epoch, so restores and scheduled writes begun before it land nowhere. Authored input is separate: Composer adapters and Lab preserve it under its original identity/target, restore only after fresh target authorization, clear server receipts and never automatically resend uncertain writes. Original-text completion cannot erase newer input.
+Private routed views are generation-keyed; while validating they show only when a read mirror exists (`persist.ts`, [operator app D3](fleet-operator-app.md#5-offline-sign-in-state-and-the-pwa-shell-d2-d3)), from the mirror of the person who last validated in this browser, and their reads wait for the gate; the validator purges the mirror and clears memory before the gate opens when the person or grants differ. Non-private shell geometry remains. Module caches and preferences clear synchronously. The mirror's keys carry the person and grants version that read them; a purge (sign-out, another person, changed grants) bumps an epoch, so restores and scheduled writes begun before it land nowhere. Authored input is separate: Composer adapters and Lab preserve it under its original identity/target, restore only after fresh target authorization, clear server receipts and never automatically resend uncertain writes. Original-text completion cannot erase newer input.
 
 Prepared tools/costs/prices open in the work area with one shared VirtualList scroller, bounded continuous windows, count, tool search and start/end jumps. Refresh captures the shared key/offset, sends the full typed position (opaque packed position when supplied), and restores a surviving key or nearest authorized survivor. A replaced epoch discards cursors and re-anchors. Header and visible page come from one atomic response; loaded windows never claim a historical snapshot. The `data-resource-project`, `data-resource-window`, `data-resource-version` , `data-resource-state`, `data-window-first` and `data-window-last` attributes expose rendered instrumentation without adding operator controls.
 

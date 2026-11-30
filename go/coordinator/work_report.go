@@ -1,0 +1,653 @@
+package main
+
+// The agent work report (docs/designs/fleet-analytics.md#agent-work-report): analytics_work_report, one read that says
+// where a window's agent resources went and what was wasted, for agents first (HAL0 and local agents call it as a
+// tool). Nothing is stored: it reads the agent runs of the window and of the window before it with their totals and
+// their priced cost (execution_spend, the cost spend_summary reads), the questions, the queued messages and the
+// delivery history, and groups them here. A figure the stored data cannot give is named in notes, never guessed.
+
+import (
+	"cmp"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+func init() {
+	op("analytics_work_report", analyticsWorkReport)
+}
+
+// workReportDefaults: the thresholds a request leaves out. They are parameters, not rules.
+var workReportDefaults = workThresholds{repeatedFailures: 5, smallRunOutputTokens: 300, cacheReadPerTurn: 400_000,
+	sessionsPerTask: 2, reviewSessionsPerTask: 2, stuckHours: 2, reviewProfile: "review"}
+
+const (
+	workReportHours = 24
+	workReportTop   = 10
+	workProblemMax  = 120 // runes of a normalized problem
+)
+
+// workReportNotes: what Fleet does not record, so the report does not show it.
+var workReportNotes = []string{
+	"Cost basis subscription is the list-price equivalent of runs on a subscription login, not a bill; the billed cost is not recorded.",
+	"A run is not linked to a pull request: cost per merged pull request divides the window's totals.",
+	"Cost per completed task divides the window's totals by the tasks completed in it; a task's spend before the window is not in it.",
+	"A task's time box is not recorded: there is no over-time figure.",
+	"Review outcomes are not typed: review sessions are found by profile id (thresholds.reviewProfile).",
+	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
+	"Work in local Codex or Claude sessions that Fleet did not run is not recorded.",
+}
+
+type workThresholds struct {
+	repeatedFailures, smallRunOutputTokens, cacheReadPerTurn, sessionsPerTask, reviewSessionsPerTask int64
+	stuckHours                                                                                       float64
+	reviewProfile                                                                                    string
+}
+
+func (t workThresholds) with(r *contract.AnalyticsWorkReportThresholds) (workThresholds, error) {
+	if r == nil {
+		return t, nil
+	}
+	for _, f := range []struct {
+		name string
+		v    *int64
+		to   *int64
+		min  int64
+	}{{"repeatedFailures", r.RepeatedFailures, &t.repeatedFailures, 1}, {"smallRunOutputTokens", r.SmallRunOutputTokens, &t.smallRunOutputTokens, 0},
+		{"cacheReadPerTurn", r.CacheReadPerTurn, &t.cacheReadPerTurn, 0}, {"sessionsPerTask", r.SessionsPerTask, &t.sessionsPerTask, 2},
+		{"reviewSessionsPerTask", r.ReviewSessionsPerTask, &t.reviewSessionsPerTask, 1}} {
+		if f.v == nil {
+			continue
+		}
+		if *f.v < f.min {
+			return t, fail(400, "thresholds."+f.name+" is below its minimum")
+		}
+		*f.to = *f.v
+	}
+	if r.StuckHours != nil {
+		if *r.StuckHours < 0 || math.IsNaN(*r.StuckHours) {
+			return t, fail(400, "thresholds.stuckHours is below its minimum")
+		}
+		t.stuckHours = *r.StuckHours
+	}
+	if r.ReviewProfile != nil {
+		if *r.ReviewProfile == "" {
+			return t, fail(400, "thresholds.reviewProfile is empty")
+		}
+		t.reviewProfile = *r.ReviewProfile
+	}
+	return t, nil
+}
+
+func (t workThresholds) reply() contract.AnalyticsWorkReportThresholds {
+	return contract.AnalyticsWorkReportThresholds{RepeatedFailures: &t.repeatedFailures, SmallRunOutputTokens: &t.smallRunOutputTokens,
+		CacheReadPerTurn: &t.cacheReadPerTurn, SessionsPerTask: &t.sessionsPerTask, ReviewSessionsPerTask: &t.reviewSessionsPerTask,
+		StuckHours: &t.stuckHours, ReviewProfile: &t.reviewProfile}
+}
+
+// workReportIn: everything the report is built from. [from, mid) is the window before, [mid, to) the window.
+type workReportIn struct {
+	from, mid, to, now           time.Time
+	hours, top                   int64
+	th                           workThresholds
+	runs                         []db.WorkReportRunsRow
+	notStarted                   []db.WorkReportNotStartedRow
+	preparing                    []db.WorkReportPreparingRow
+	queue                        []db.WorkReportQueueWaitRow
+	questions                    []db.WorkReportQuestionsRow
+	completed, previousCompleted int64
+	delivery                     bool // the caller may read the delivery history
+	prs                          []contract.DeliveryPr
+	refreshedAt                  string
+}
+
+func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (contract.AnalyticsWorkReportReply, error) {
+	var out contract.AnalyticsWorkReportReply
+	in := workReportIn{now: time.Now().UTC(), hours: workReportHours, top: workReportTop}
+	in.to = in.now
+	if s := strings.TrimSpace(string(r.To)); s != "" && s != "null" {
+		t, err := parseAnalyticsBound(r.To)
+		if err != nil {
+			return out, err
+		}
+		in.to = t
+	}
+	if r.Hours != nil {
+		in.hours = *r.Hours
+	}
+	if r.Top != nil {
+		in.top = *r.Top
+	}
+	if in.hours < 1 || in.top < 1 {
+		return out, fail(400, "hours and top are at least 1")
+	}
+	var err error
+	if in.th, err = workReportDefaults.with(r.Thresholds); err != nil {
+		return out, err
+	}
+	in.mid = in.to.Add(-time.Duration(in.hours) * time.Hour)
+	in.from = in.mid.Add(-time.Duration(in.hours) * time.Hour)
+
+	d, ctx := q.db(), q.ctx()
+	if in.runs, err = d.WorkReportRuns(ctx, db.WorkReportRunsParams{WinFrom: in.from, WinTo: in.to}); err != nil {
+		return out, err
+	}
+	if in.notStarted, err = d.WorkReportNotStarted(ctx, db.WorkReportNotStartedParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to}); err != nil {
+		return out, err
+	}
+	if in.preparing, err = d.WorkReportPreparing(ctx); err != nil {
+		return out, err
+	}
+	if in.queue, err = d.WorkReportQueueWait(ctx, db.WorkReportQueueWaitParams{WinFrom: in.mid, WinTo: in.to}); err != nil {
+		return out, err
+	}
+	if in.questions, err = d.WorkReportQuestions(ctx, db.WorkReportQuestionsParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to}); err != nil {
+		return out, err
+	}
+	completed := func(from, to time.Time) (int64, error) {
+		rows, err := d.AnalyticsCompletedTasksByProject(ctx, db.AnalyticsCompletedTasksByProjectParams{WinFrom: from, WinTo: to})
+		n := int64(0)
+		for _, x := range rows {
+			n += x.N
+		}
+		return n, err
+	}
+	if in.completed, err = completed(in.mid, in.to); err != nil {
+		return out, err
+	}
+	if in.previousCompleted, err = completed(in.from, in.mid); err != nil {
+		return out, err
+	}
+	if deliveryMay(q) == nil {
+		in.delivery = true
+		st, err := dhStateOf(q)
+		if err != nil {
+			return out, err
+		}
+		in.refreshedAt = st.RefreshedAt
+		if in.prs, err = dhLoad[contract.DeliveryPr](q, "delivery-pr"); err != nil {
+			return out, err
+		}
+	}
+	return workReportOf(in), nil
+}
+
+// ---- cost and groups ----
+
+// workCost: the USD of a set of runs by basis. A run without one ready USD figure is unpriced, never zero.
+type workCost struct {
+	metered, subscription float64
+	bases                 map[string]bool
+	unpriced              int64
+}
+
+func (c *workCost) add(r db.WorkReportRunsRow) {
+	if r.CostOpen || r.CostCurrency != "USD" || r.CostBasis == "" {
+		c.unpriced++
+		return
+	}
+	if c.bases == nil {
+		c.bases = map[string]bool{}
+	}
+	c.bases[r.CostBasis] = true
+	if r.CostBasis == string(contract.ResourceBasisSubscription) {
+		c.subscription += r.CostValue
+	} else {
+		c.metered += r.CostValue
+	}
+}
+
+func (c *workCost) merge(o workCost) {
+	c.metered, c.subscription, c.unpriced = c.metered+o.metered, c.subscription+o.subscription, c.unpriced+o.unpriced
+	for b := range o.bases {
+		if c.bases == nil {
+			c.bases = map[string]bool{}
+		}
+		c.bases[b] = true
+	}
+}
+
+func (c workCost) usd() float64 { return c.metered + c.subscription }
+
+func cents(v float64) float64 { return math.Round(v*100) / 100 }
+
+func (c workCost) figure() contract.WorkReportCost {
+	out := contract.WorkReportCost{Usd: cents(c.usd()), Unpriced: c.unpriced, Basis: "unavailable"}
+	switch len(c.bases) {
+	case 0:
+	case 1:
+		for b := range c.bases {
+			out.Basis = b
+		}
+	default:
+		out.Basis = "mixed"
+		out.MeteredUsd = ptr(cents(c.metered))
+	}
+	return out
+}
+
+type workGroup struct {
+	runs, failed int64
+	sessions     map[string]bool
+	cost         workCost
+}
+
+type workGroups map[string]*workGroup
+
+func (g workGroups) add(key string, r db.WorkReportRunsRow) {
+	if key == "" {
+		key = "unknown"
+	}
+	x := g[key]
+	if x == nil {
+		x = &workGroup{sessions: map[string]bool{}}
+		g[key] = x
+	}
+	x.runs++
+	if r.State == "failed" {
+		x.failed++
+	}
+	if r.SessionID != "" {
+		x.sessions[r.SessionID] = true
+	}
+	x.cost.add(r)
+}
+
+// rows: most spend first, then most runs.
+func (g workGroups) rows() []contract.WorkReportGroup {
+	out := make([]contract.WorkReportGroup, 0, len(g))
+	for k, x := range g {
+		out = append(out, contract.WorkReportGroup{Key: k, Runs: x.runs, Sessions: int64(len(x.sessions)), Failed: x.failed, Cost: x.cost.figure()})
+	}
+	slices.SortFunc(out, func(a, b contract.WorkReportGroup) int {
+		return cmp.Or(cmp.Compare(b.Cost.Usd, a.Cost.Usd), cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.Key, b.Key))
+	})
+	return out
+}
+
+// workTaskState: the spend class of a run by the current state of its task.
+func workTaskState(r db.WorkReportRunsRow) string {
+	switch {
+	case r.TaskID == "" && r.BotID != "":
+		return "bot_session"
+	case r.TaskID == "":
+		return "no_task"
+	case r.TaskState == "waiting" && r.TaskWaitReason == "question":
+		return "waiting_question"
+	case r.TaskState == "waiting" && r.TaskWaitReason == "awaiting result":
+		return "awaiting_result"
+	}
+	return r.TaskState
+}
+
+var (
+	workProblemPath   = regexp.MustCompile(`(^|[\s"'(=:])/[^\s"')]+`)
+	workProblemID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\b[0-9a-f]{8,}\b|\d+`)
+	workProblemSpaces = regexp.MustCompile(`\s+`)
+)
+
+// workProblem: a run's problem with what differs between runs of one cause (paths, ids, numbers) replaced by #.
+func workProblem(s string) string {
+	s = workProblemPath.ReplaceAllString(s, "${1}#")
+	s = workProblemID.ReplaceAllString(s, "#")
+	s = strings.TrimSpace(workProblemSpaces.ReplaceAllString(s, " "))
+	if r := []rune(s); len(r) > workProblemMax {
+		s = string(r[:workProblemMax])
+	}
+	if s == "" {
+		return "no problem recorded"
+	}
+	return s
+}
+
+func workTop[T any](xs []T, n int64) []T {
+	if int64(len(xs)) > n {
+		return xs[:n]
+	}
+	return xs
+}
+
+func workHours(d time.Duration) float64 { return math.Round(d.Hours()*10) / 10 }
+
+// ---- the reply ----
+
+type workTotals struct {
+	runs, notStarted, tokensIn, tokensOut, cacheRead, wallMs, failed, cancelled int64
+	sessions                                                                    map[string]bool
+	cost                                                                        workCost
+}
+
+func (t *workTotals) add(r db.WorkReportRunsRow) {
+	t.runs++
+	t.tokensIn, t.tokensOut, t.cacheRead, t.wallMs = t.tokensIn+r.TokensInput, t.tokensOut+r.TokensOutput, t.cacheRead+r.TokensCacheRead, t.wallMs+r.WallMs
+	if r.SessionID != "" {
+		t.sessions[r.SessionID] = true
+	}
+	switch r.State {
+	case "failed":
+		t.failed++
+	case "cancelled":
+		t.cancelled++
+	}
+	t.cost.add(r)
+}
+
+func (t workTotals) reply() contract.WorkReportTotals {
+	out := contract.WorkReportTotals{Runs: t.runs, NotStarted: t.notStarted, Sessions: int64(len(t.sessions)), TokensInput: t.tokensIn,
+		TokensOutput: t.tokensOut, TokensCacheRead: t.cacheRead, WallHours: math.Round(float64(t.wallMs)/36_000) / 100, Cost: t.cost.figure(),
+		Failed: t.failed, Cancelled: t.cancelled}
+	if all := t.runs + t.notStarted; all > 0 {
+		out.FailedShare = math.Round(float64(t.failed)/float64(all)*1000) / 1000
+		out.CancelledShare = math.Round(float64(t.cancelled)/float64(all)*1000) / 1000
+	}
+	return out
+}
+
+type workFailure struct {
+	state, problem           string
+	count, started, previous int64
+	cost                     workCost
+	projects, profiles       map[string]bool
+}
+
+type workSession struct {
+	row         db.WorkReportRunsRow // its costliest run names the profile
+	top         float64
+	runs, turns int64
+	cost        workCost
+}
+
+type workTask struct {
+	row              db.WorkReportRunsRow
+	sessions, review map[string]bool
+	runs             int64
+	cost, reviewCost workCost
+}
+
+func workKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		if k != "" {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// workReportOf builds the reply from the rows read.
+func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
+	th := in.th
+	cur, prev := workTotals{sessions: map[string]bool{}}, workTotals{sessions: map[string]bool{}}
+	byState, byProject, byProfile, byBot, byModel, byHost := workGroups{}, workGroups{}, workGroups{}, workGroups{}, workGroups{}, workGroups{}
+	smallBy := workGroups{}
+	failures := map[string]*workFailure{}
+	failure := func(state, problem string) *workFailure {
+		p := workProblem(problem)
+		f := failures[state+"\x00"+p]
+		if f == nil {
+			f = &workFailure{state: state, problem: p, projects: map[string]bool{}, profiles: map[string]bool{}}
+			failures[state+"\x00"+p] = f
+		}
+		return f
+	}
+	sessions, tasks := map[string]*workSession{}, map[string]*workTask{}
+	var small, heavy workCost
+	var smallN, botRuns, heavyN, measuredTurns int64
+	heavyRuns := []contract.WorkReportRun{}
+
+	for _, r := range in.runs {
+		if r.StartedAt.Before(in.mid) {
+			prev.add(r)
+			if r.State == "failed" {
+				failure(r.State, r.Problem).previous++
+			}
+			continue
+		}
+		cur.add(r)
+		byState.add(workTaskState(r), r)
+		byProject.add(r.ProjectID, r)
+		byProfile.add(r.ProfileID, r)
+		byModel.add(r.Model, r)
+		byHost.add(r.HostID, r)
+		if r.BotID != "" {
+			byBot.add(r.BotID, r)
+			botRuns++
+			if r.State == "succeeded" && r.TokensOutput < th.smallRunOutputTokens {
+				smallN++
+				small.add(r)
+				smallBy.add(r.ProfileID, r)
+			}
+		}
+		if r.State == "failed" {
+			f := failure(r.State, r.Problem)
+			f.count, f.started = f.count+1, f.started+1
+			f.cost.add(r)
+			f.projects[r.ProjectID], f.profiles[r.ProfileID] = true, true
+		}
+		if r.TurnCount > 0 {
+			measuredTurns++
+			if per := r.TokensCacheRead / r.TurnCount; per > th.cacheReadPerTurn {
+				heavyN++
+				heavy.add(r)
+				var c workCost
+				c.add(r)
+				heavyRuns = append(heavyRuns, contract.WorkReportRun{ExecutionId: r.ID, SessionId: r.SessionID, Code: r.SessionCode, Profile: r.ProfileID,
+					Turns: r.TurnCount, TokensCacheRead: r.TokensCacheRead, CacheReadPerTurn: per, Cost: c.figure()})
+			}
+		}
+		if r.SessionID != "" {
+			s := sessions[r.SessionID]
+			if s == nil {
+				s = &workSession{row: r, top: -1}
+				sessions[r.SessionID] = s
+			}
+			if r.CostValue > s.top {
+				s.row, s.top = r, r.CostValue
+			}
+			s.runs, s.turns = s.runs+1, s.turns+r.TurnCount
+			s.cost.add(r)
+		}
+		if r.TaskID != "" && r.SessionID != "" {
+			t := tasks[r.TaskID]
+			if t == nil {
+				t = &workTask{row: r, sessions: map[string]bool{}, review: map[string]bool{}}
+				tasks[r.TaskID] = t
+			}
+			t.runs++
+			t.sessions[r.SessionID] = true
+			t.cost.add(r)
+			if strings.Contains(r.ProfileID, th.reviewProfile) {
+				t.review[r.SessionID] = true
+				t.reviewCost.add(r)
+			}
+		}
+	}
+	for _, r := range in.notStarted {
+		t := &cur
+		if !r.Current {
+			t = &prev
+		}
+		t.notStarted += r.N
+		if r.State == "failed" {
+			t.failed += r.N
+		} else {
+			t.cancelled += r.N
+		}
+		f := failure(r.State, r.Problem)
+		if r.Current {
+			f.count += r.N
+			f.projects[r.ProjectID], f.profiles[r.ProfileID] = true, true
+		} else {
+			f.previous += r.N
+		}
+	}
+
+	out := contract.AnalyticsWorkReportReply{From: in.mid.Format(time.RFC3339), To: in.to.Format(time.RFC3339), PreviousFrom: in.from.Format(time.RFC3339),
+		Hours: in.hours, Thresholds: th.reply(), Totals: cur.reply(), Previous: prev.reply(),
+		ByProject: byProject.rows(), ByProfile: byProfile.rows(), ByBot: byBot.rows(), ByModel: byModel.rows(), ByHost: byHost.rows(),
+		TopSessions: []contract.WorkReportSession{}, Notes: slices.Clone(workReportNotes)}
+
+	// Top sessions by cost.
+	for id, s := range sessions {
+		row := contract.WorkReportSession{SessionId: id, Code: s.row.SessionCode, Title: s.row.SessionTitle, ProjectId: s.row.ProjectID, Profile: s.row.ProfileID,
+			Bot: optStr(s.row.BotID), TaskId: optStr(s.row.TaskID), Runs: s.runs, Turns: s.turns, Cost: s.cost.figure(), TaskState: workTaskState(s.row)}
+		out.TopSessions = append(out.TopSessions, row)
+	}
+	slices.SortFunc(out.TopSessions, func(a, b contract.WorkReportSession) int {
+		return cmp.Or(cmp.Compare(b.Cost.Usd, a.Cost.Usd), cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.SessionId, b.SessionId))
+	})
+	out.TopSessions = workTop(out.TopSessions, in.top)
+
+	// Failed launches, most first; one seen only in the window before is left out.
+	w := contract.WorkReportWaste{FailedLaunches: []contract.WorkReportFailure{}, QueueWait: []contract.WorkReportQueueWait{}}
+	for _, f := range failures {
+		if f.count == 0 {
+			continue
+		}
+		w.FailedLaunches = append(w.FailedLaunches, contract.WorkReportFailure{Problem: f.problem, State: f.state, Count: f.count, Started: f.started,
+			PreviousCount: f.previous, Repeated: f.count > th.repeatedFailures, Cost: f.cost.figure(), Projects: workKeys(f.projects), Profiles: workKeys(f.profiles)})
+	}
+	slices.SortFunc(w.FailedLaunches, func(a, b contract.WorkReportFailure) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Problem, b.Problem), cmp.Compare(a.State, b.State))
+	})
+
+	w.SmallRuns = contract.WorkReportSignal{Count: smallN, Cost: small.figure(), Of: &botRuns, ByProfile: smallBy.rows()}
+	slices.SortFunc(heavyRuns, func(a, b contract.WorkReportRun) int {
+		return cmp.Or(cmp.Compare(b.CacheReadPerTurn, a.CacheReadPerTurn), cmp.Compare(a.ExecutionId, b.ExecutionId))
+	})
+	w.ContextWeight = contract.WorkReportSignal{Count: heavyN, Cost: heavy.figure(), Of: &measuredTurns, Top: workTop(heavyRuns, in.top)}
+
+	// Several sessions on one task, and its review sessions.
+	dup := contract.WorkReportDuplicates{Top: []contract.WorkReportTask{}}
+	var dupCost, reviewCost workCost
+	for id, t := range tasks {
+		many, reviewed := int64(len(t.sessions)) >= th.sessionsPerTask, int64(len(t.review)) >= th.reviewSessionsPerTask
+		if many {
+			dup.Tasks++
+			dup.Sessions += int64(len(t.sessions))
+			dupCost.merge(t.cost)
+		}
+		if reviewed {
+			dup.ReviewTasks++
+			dup.ReviewSessions += int64(len(t.review))
+			reviewCost.merge(t.reviewCost)
+		}
+		if many || reviewed {
+			dup.Top = append(dup.Top, contract.WorkReportTask{TaskId: id, Code: t.row.TaskCode, Title: t.row.TaskTitle, State: workTaskState(t.row),
+				Sessions: int64(len(t.sessions)), ReviewSessions: int64(len(t.review)), Runs: t.runs, Cost: t.cost.figure()})
+		}
+	}
+	slices.SortFunc(dup.Top, func(a, b contract.WorkReportTask) int {
+		return cmp.Or(cmp.Compare(b.Cost.Usd, a.Cost.Usd), cmp.Compare(b.Sessions, a.Sessions), cmp.Compare(a.TaskId, b.TaskId))
+	})
+	dup.Top, dup.Cost, dup.ReviewCost = workTop(dup.Top, in.top), dupCost.figure(), reviewCost.figure()
+	w.DuplicateWork = dup
+
+	w.QuestionChurn = workQuestions(in.questions, in.now)
+
+	stuck := contract.WorkReportStuck{Runs: []contract.WorkReportStuckRun{}}
+	for _, p := range in.preparing {
+		if age := in.now.Sub(p.Since); age.Hours() > th.stuckHours {
+			stuck.Count++
+			stuck.Runs = append(stuck.Runs, contract.WorkReportStuckRun{ExecutionId: p.ID, State: p.State, Hours: workHours(age), ProjectId: p.ProjectID,
+				Profile: p.ProfileID, HostId: p.HostID, SessionId: p.SessionID})
+		}
+	}
+	w.Stuck = stuck
+	for _, x := range in.queue {
+		w.QueueWait = append(w.QueueWait, contract.WorkReportQueueWait{Source: x.Source, Messages: x.Messages, Started: x.Started,
+			P50Ms: int64(math.Round(x.P50Ms)), P95Ms: int64(math.Round(x.P95Ms))})
+	}
+	out.Waste = w
+
+	// Unit economics and delivery.
+	unit := contract.WorkReportUnit{CompletedTasks: in.completed, PreviousCompletedTasks: in.previousCompleted, ByTaskState: byState.rows()}
+	if in.delivery {
+		del := workDelivery(in)
+		out.Delivery = &del
+		unit.MergedPrs = del.MergedPrs
+		from, mid := in.from.Format(time.RFC3339), in.mid.Format(time.RFC3339)
+		for _, p := range in.prs {
+			if p.Merged >= from && p.Merged < mid {
+				unit.PreviousMergedPrs++
+			}
+		}
+	} else {
+		out.Notes = append(out.Notes, "The delivery history is not readable for this caller: merged pull requests and delivery are not in the report.")
+	}
+	if usd := cur.cost.usd(); usd > 0 {
+		if unit.MergedPrs > 0 {
+			unit.CostPerMergedPr = ptr(cents(usd / float64(unit.MergedPrs)))
+		}
+		if unit.CompletedTasks > 0 {
+			unit.CostPerCompletedTask = ptr(cents(usd / float64(unit.CompletedTasks)))
+		}
+	}
+	out.Unit = unit
+	return out
+}
+
+// workQuestions: the operator's questions on top, every kind below.
+func workQuestions(rows []db.WorkReportQuestionsRow, now time.Time) contract.WorkReportQuestions {
+	kinds := map[string]*contract.WorkReportQuestionKind{}
+	oldest := map[string]float64{}
+	for _, r := range rows {
+		k := kinds[r.Kind]
+		if k == nil {
+			k = &contract.WorkReportQuestionKind{Kind: r.Kind}
+			kinds[r.Kind] = k
+		}
+		k.Asked, k.PreviousAsked, k.OpenNow = k.Asked+r.Asked, k.PreviousAsked+r.PreviousAsked, k.OpenNow+r.OpenNow
+		switch r.State {
+		case "withdrawn":
+			k.Withdrawn += r.Asked
+		case "answered":
+			k.Answered += r.Asked
+		case "open":
+			k.Open += r.Asked
+		}
+		if r.OldestOpenMs > 0 && (oldest[r.Kind] == 0 || r.OldestOpenMs < oldest[r.Kind]) {
+			oldest[r.Kind] = r.OldestOpenMs
+		}
+	}
+	out := contract.WorkReportQuestions{ByKind: []contract.WorkReportQuestionKind{}}
+	for kind, k := range kinds {
+		if ms := oldest[kind]; ms > 0 {
+			k.OldestOpenHours = ptr(workHours(now.Sub(time.UnixMilli(int64(ms)))))
+		}
+		out.ByKind = append(out.ByKind, *k)
+		if kind == "operator_decision" {
+			out.Asked, out.Withdrawn, out.OpenNow, out.OldestOpenHours = k.Asked, k.Withdrawn, k.OpenNow, k.OldestOpenHours
+		}
+	}
+	slices.SortFunc(out.ByKind, func(a, b contract.WorkReportQuestionKind) int { return cmp.Compare(a.Kind, b.Kind) })
+	return out
+}
+
+// workDelivery: the pull requests merged in the window, from the delivery history's records and its own percentile.
+func workDelivery(in workReportIn) contract.WorkReportDelivery {
+	out := contract.WorkReportDelivery{Repo: ciOwner + "/" + ciRepo, RefreshedAt: optStr(in.refreshedAt), Stats: []contract.WorkReportStat{}}
+	from, until := in.mid.Format(time.RFC3339), in.to.Format(time.RFC3339)
+	for _, p := range in.prs {
+		if p.Merged >= from && p.Merged < until {
+			out.MergedPrs++
+			out.QueueRuns, out.QueueRemovals, out.Flakes = out.QueueRuns+p.QueueRuns, out.QueueRemovals+p.QueueRemovals, out.Flakes+p.Flakes
+		}
+	}
+	series := deliveryValues(in.prs, nil, from, until)
+	for _, k := range []string{"pr_ci", "queue", "lead"} {
+		ms := make([]int64, len(series[k]))
+		for i, v := range series[k] {
+			ms[i] = v.ms
+		}
+		slices.Sort(ms)
+		out.Stats = append(out.Stats, contract.WorkReportStat{Key: k, N: int64(len(ms)), P50Ms: pctl(ms, .5), P95Ms: pctl(ms, .95)})
+	}
+	return out
+}

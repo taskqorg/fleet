@@ -241,6 +241,138 @@ func (v *AnalyticsWindow) Validate() error {
 	return nil
 }
 
+type AnalyticsWorkReportReply struct {
+	ByBot        []WorkReportGroup             `json:"byBot"`
+	ByHost       []WorkReportGroup             `json:"byHost"`
+	ByModel      []WorkReportGroup             `json:"byModel"`
+	ByProfile    []WorkReportGroup             `json:"byProfile"`
+	ByProject    []WorkReportGroup             `json:"byProject"`
+	Delivery     *WorkReportDelivery           `json:"delivery,omitempty"`
+	From         string                        `json:"from"`
+	Hours        int64                         `json:"hours"`
+	Notes        []string                      `json:"notes"`
+	Previous     WorkReportTotals              `json:"previous"`
+	PreviousFrom string                        `json:"previousFrom"`
+	Thresholds   AnalyticsWorkReportThresholds `json:"thresholds"`
+	To           string                        `json:"to"`
+	TopSessions  []WorkReportSession           `json:"topSessions"`
+	Totals       WorkReportTotals              `json:"totals"`
+	Unit         WorkReportUnit                `json:"unit"`
+	Waste        WorkReportWaste               `json:"waste"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsWorkReportReply) Validate() error {
+	if v.ByBot == nil {
+		return Missing("byBot")
+	}
+	for i := range v.ByBot {
+		if err := Check(&v.ByBot[i], "byBot"); err != nil {
+			return err
+		}
+	}
+	if v.ByHost == nil {
+		return Missing("byHost")
+	}
+	for i := range v.ByHost {
+		if err := Check(&v.ByHost[i], "byHost"); err != nil {
+			return err
+		}
+	}
+	if v.ByModel == nil {
+		return Missing("byModel")
+	}
+	for i := range v.ByModel {
+		if err := Check(&v.ByModel[i], "byModel"); err != nil {
+			return err
+		}
+	}
+	if v.ByProfile == nil {
+		return Missing("byProfile")
+	}
+	for i := range v.ByProfile {
+		if err := Check(&v.ByProfile[i], "byProfile"); err != nil {
+			return err
+		}
+	}
+	if v.ByProject == nil {
+		return Missing("byProject")
+	}
+	for i := range v.ByProject {
+		if err := Check(&v.ByProject[i], "byProject"); err != nil {
+			return err
+		}
+	}
+	if v.Delivery != nil {
+		if err := Check(v.Delivery, "delivery"); err != nil {
+			return err
+		}
+	}
+	if v.Notes == nil {
+		return Missing("notes")
+	}
+	if err := Check(&v.Previous, "previous"); err != nil {
+		return err
+	}
+	if err := Check(&v.Thresholds, "thresholds"); err != nil {
+		return err
+	}
+	if v.TopSessions == nil {
+		return Missing("topSessions")
+	}
+	for i := range v.TopSessions {
+		if err := Check(&v.TopSessions[i], "topSessions"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Totals, "totals"); err != nil {
+		return err
+	}
+	if err := Check(&v.Unit, "unit"); err != nil {
+		return err
+	}
+	if err := Check(&v.Waste, "waste"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type AnalyticsWorkReportRequest struct {
+	Hours      *int64                         `json:"hours,omitempty"`
+	Thresholds *AnalyticsWorkReportThresholds `json:"thresholds,omitempty"`
+	To         json.RawMessage                `json:"to,omitempty"`
+	Top        *int64                         `json:"top,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsWorkReportRequest) Validate() error {
+	if v.Thresholds != nil {
+		if err := Check(v.Thresholds, "thresholds"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*AnalyticsWorkReportRequest) Closed() bool { return true }
+
+// AnalyticsWorkReportThresholds: Every threshold is a parameter; the reply returns the values it used.
+type AnalyticsWorkReportThresholds struct {
+	CacheReadPerTurn      *int64   `json:"cacheReadPerTurn,omitempty"`
+	RepeatedFailures      *int64   `json:"repeatedFailures,omitempty"`
+	ReviewProfile         *string  `json:"reviewProfile,omitempty"`
+	ReviewSessionsPerTask *int64   `json:"reviewSessionsPerTask,omitempty"`
+	SessionsPerTask       *int64   `json:"sessionsPerTask,omitempty"`
+	SmallRunOutputTokens  *int64   `json:"smallRunOutputTokens,omitempty"`
+	StuckHours            *float64 `json:"stuckHours,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsWorkReportThresholds) Validate() error {
+	return nil
+}
+
 type ListSpendKind string
 
 const (
@@ -463,11 +595,394 @@ func (v *SpendSummaryRequest) Validate() error {
 	return nil
 }
 
+type WorkReportCost struct {
+	Basis      string   `json:"basis"`
+	MeteredUsd *float64 `json:"meteredUsd,omitempty"`
+	Unpriced   int64    `json:"unpriced"`
+	Usd        float64  `json:"usd"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportCost) Validate() error {
+	return nil
+}
+
+// WorkReportDelivery: From the delivery history (delivery_history), pull requests merged in the window.
+type WorkReportDelivery struct {
+	Flakes        int64            `json:"flakes"`
+	MergedPrs     int64            `json:"mergedPrs"`
+	QueueRemovals int64            `json:"queueRemovals"`
+	QueueRuns     int64            `json:"queueRuns"`
+	RefreshedAt   *string          `json:"refreshedAt,omitempty"`
+	Repo          string           `json:"repo"`
+	Stats         []WorkReportStat `json:"stats"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportDelivery) Validate() error {
+	if v.Stats == nil {
+		return Missing("stats")
+	}
+	for i := range v.Stats {
+		if err := Check(&v.Stats[i], "stats"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkReportDuplicates struct {
+	Cost           WorkReportCost   `json:"cost"`
+	ReviewCost     WorkReportCost   `json:"reviewCost"`
+	ReviewSessions int64            `json:"reviewSessions"`
+	ReviewTasks    int64            `json:"reviewTasks"`
+	Sessions       int64            `json:"sessions"`
+	Tasks          int64            `json:"tasks"`
+	Top            []WorkReportTask `json:"top"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportDuplicates) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	if err := Check(&v.ReviewCost, "reviewCost"); err != nil {
+		return err
+	}
+	if v.Top == nil {
+		return Missing("top")
+	}
+	for i := range v.Top {
+		if err := Check(&v.Top[i], "top"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkReportFailure struct {
+	Cost          WorkReportCost `json:"cost"`
+	Count         int64          `json:"count"`
+	PreviousCount int64          `json:"previousCount"`
+	Problem       string         `json:"problem"`
+	Profiles      []string       `json:"profiles"`
+	Projects      []string       `json:"projects"`
+	Repeated      bool           `json:"repeated"`
+	Started       int64          `json:"started"`
+	State         string         `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportFailure) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	if v.Profiles == nil {
+		return Missing("profiles")
+	}
+	if v.Projects == nil {
+		return Missing("projects")
+	}
+	return nil
+}
+
+type WorkReportGroup struct {
+	Cost     WorkReportCost `json:"cost"`
+	Failed   int64          `json:"failed"`
+	Key      string         `json:"key"`
+	Runs     int64          `json:"runs"`
+	Sessions int64          `json:"sessions"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportGroup) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type WorkReportQuestionKind struct {
+	Answered        int64    `json:"answered"`
+	Asked           int64    `json:"asked"`
+	Kind            string   `json:"kind"`
+	OldestOpenHours *float64 `json:"oldestOpenHours,omitempty"`
+	Open            int64    `json:"open"`
+	OpenNow         int64    `json:"openNow"`
+	PreviousAsked   int64    `json:"previousAsked"`
+	Withdrawn       int64    `json:"withdrawn"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportQuestionKind) Validate() error {
+	return nil
+}
+
+// WorkReportQuestions: The top figures are the operator's questions (kind operator_decision); byKind has every kind. A question's cost is not recorded.
+type WorkReportQuestions struct {
+	Asked           int64                    `json:"asked"`
+	ByKind          []WorkReportQuestionKind `json:"byKind"`
+	OldestOpenHours *float64                 `json:"oldestOpenHours,omitempty"`
+	OpenNow         int64                    `json:"openNow"`
+	Withdrawn       int64                    `json:"withdrawn"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportQuestions) Validate() error {
+	if v.ByKind == nil {
+		return Missing("byKind")
+	}
+	for i := range v.ByKind {
+		if err := Check(&v.ByKind[i], "byKind"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkReportQueueWait struct {
+	Messages int64  `json:"messages"`
+	P50Ms    int64  `json:"p50Ms"`
+	P95Ms    int64  `json:"p95Ms"`
+	Source   string `json:"source"`
+	Started  int64  `json:"started"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportQueueWait) Validate() error {
+	return nil
+}
+
+type WorkReportRun struct {
+	CacheReadPerTurn int64          `json:"cacheReadPerTurn"`
+	Code             string         `json:"code"`
+	Cost             WorkReportCost `json:"cost"`
+	ExecutionId      string         `json:"executionId"`
+	Profile          string         `json:"profile"`
+	SessionId        string         `json:"sessionId"`
+	TokensCacheRead  int64          `json:"tokensCacheRead"`
+	Turns            int64          `json:"turns"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportRun) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type WorkReportSession struct {
+	Bot       *string        `json:"bot,omitempty"`
+	Code      string         `json:"code"`
+	Cost      WorkReportCost `json:"cost"`
+	Profile   string         `json:"profile"`
+	ProjectId string         `json:"projectId"`
+	Runs      int64          `json:"runs"`
+	SessionId string         `json:"sessionId"`
+	TaskId    *string        `json:"taskId,omitempty"`
+	TaskState string         `json:"taskState"`
+	Title     string         `json:"title"`
+	Turns     int64          `json:"turns"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportSession) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type WorkReportSignal struct {
+	ByProfile []WorkReportGroup `json:"byProfile,omitempty"`
+	Cost      WorkReportCost    `json:"cost"`
+	Count     int64             `json:"count"`
+	Of        *int64            `json:"of,omitempty"`
+	Top       []WorkReportRun   `json:"top,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportSignal) Validate() error {
+	for i := range v.ByProfile {
+		if err := Check(&v.ByProfile[i], "byProfile"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	for i := range v.Top {
+		if err := Check(&v.Top[i], "top"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkReportStat struct {
+	Key   string `json:"key"`
+	N     int64  `json:"n"`
+	P50Ms int64  `json:"p50Ms"`
+	P95Ms int64  `json:"p95Ms"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportStat) Validate() error {
+	return nil
+}
+
+// WorkReportStuck: Agent runs at the read still preparing, never started, for longer than thresholds.stuckHours. They used no tokens.
+type WorkReportStuck struct {
+	Count int64                `json:"count"`
+	Runs  []WorkReportStuckRun `json:"runs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportStuck) Validate() error {
+	if v.Runs == nil {
+		return Missing("runs")
+	}
+	for i := range v.Runs {
+		if err := Check(&v.Runs[i], "runs"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkReportStuckRun struct {
+	ExecutionId string  `json:"executionId"`
+	HostId      string  `json:"hostId"`
+	Hours       float64 `json:"hours"`
+	Profile     string  `json:"profile"`
+	ProjectId   string  `json:"projectId"`
+	SessionId   string  `json:"sessionId"`
+	State       string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportStuckRun) Validate() error {
+	return nil
+}
+
+type WorkReportTask struct {
+	Code           string         `json:"code"`
+	Cost           WorkReportCost `json:"cost"`
+	ReviewSessions int64          `json:"reviewSessions"`
+	Runs           int64          `json:"runs"`
+	Sessions       int64          `json:"sessions"`
+	State          string         `json:"state"`
+	TaskId         string         `json:"taskId"`
+	Title          string         `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportTask) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type WorkReportTotals struct {
+	Cancelled       int64          `json:"cancelled"`
+	CancelledShare  float64        `json:"cancelledShare"`
+	Cost            WorkReportCost `json:"cost"`
+	Failed          int64          `json:"failed"`
+	FailedShare     float64        `json:"failedShare"`
+	NotStarted      int64          `json:"notStarted"`
+	Runs            int64          `json:"runs"`
+	Sessions        int64          `json:"sessions"`
+	TokensCacheRead int64          `json:"tokensCacheRead"`
+	TokensInput     int64          `json:"tokensInput"`
+	TokensOutput    int64          `json:"tokensOutput"`
+	WallHours       float64        `json:"wallHours"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportTotals) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type WorkReportUnit struct {
+	ByTaskState            []WorkReportGroup `json:"byTaskState"`
+	CompletedTasks         int64             `json:"completedTasks"`
+	CostPerCompletedTask   *float64          `json:"costPerCompletedTask,omitempty"`
+	CostPerMergedPr        *float64          `json:"costPerMergedPr,omitempty"`
+	MergedPrs              int64             `json:"mergedPrs"`
+	PreviousCompletedTasks int64             `json:"previousCompletedTasks"`
+	PreviousMergedPrs      int64             `json:"previousMergedPrs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportUnit) Validate() error {
+	if v.ByTaskState == nil {
+		return Missing("byTaskState")
+	}
+	for i := range v.ByTaskState {
+		if err := Check(&v.ByTaskState[i], "byTaskState"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkReportWaste struct {
+	ContextWeight  WorkReportSignal      `json:"contextWeight"`
+	DuplicateWork  WorkReportDuplicates  `json:"duplicateWork"`
+	FailedLaunches []WorkReportFailure   `json:"failedLaunches"`
+	QuestionChurn  WorkReportQuestions   `json:"questionChurn"`
+	QueueWait      []WorkReportQueueWait `json:"queueWait"`
+	SmallRuns      WorkReportSignal      `json:"smallRuns"`
+	Stuck          WorkReportStuck       `json:"stuck"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportWaste) Validate() error {
+	if err := Check(&v.ContextWeight, "contextWeight"); err != nil {
+		return err
+	}
+	if err := Check(&v.DuplicateWork, "duplicateWork"); err != nil {
+		return err
+	}
+	if v.FailedLaunches == nil {
+		return Missing("failedLaunches")
+	}
+	for i := range v.FailedLaunches {
+		if err := Check(&v.FailedLaunches[i], "failedLaunches"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.QuestionChurn, "questionChurn"); err != nil {
+		return err
+	}
+	if v.QueueWait == nil {
+		return Missing("queueWait")
+	}
+	for i := range v.QueueWait {
+		if err := Check(&v.QueueWait[i], "queueWait"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.SmallRuns, "smallRuns"); err != nil {
+		return err
+	}
+	if err := Check(&v.Stuck, "stuck"); err != nil {
+		return err
+	}
+	return nil
+}
+
 func init() {
 	for n, o := range map[string]Operation{
-		"analytics_query": {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
-		"list_spend":      {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Cumulative visible spend for a batch of task, conversation or project list rows", Changes: []string{"execution", "task", "session", "definition", "api-connection"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"tasks\",\"sessions\",\"projects\"],\"type\":\"string\"},\"rowIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"kind\",\"rowIds\"],\"type\":\"object\"}")},
-		"spend_summary":   {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Spend breakdown for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD) and what it bought (completed tasks, conversation runs, per-project cost per task)", Changes: []string{"execution", "task"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"by\":{\"enum\":[\"purpose\",\"project\",\"category\",\"profile\",\"model\",\"host\",\"bot\",\"day\"],\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\",\"by\"],\"type\":\"object\"}")},
+		"analytics_query":       {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
+		"analytics_work_report": {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded.", Changes: []string{"execution", "task", "question"}, InputSchema: json.RawMessage("{\"properties\":{\"hours\":{\"$comment\":\"The window's length; default 24. The window before it, of the same length, is the comparison.\",\"minimum\":1,\"type\":\"integer\"},\"thresholds\":{\"$comment\":\"Every threshold is a parameter; the reply returns the values it used.\",\"additionalProperties\":false,\"properties\":{\"cacheReadPerTurn\":{\"$comment\":\"A run with more cache-read tokens per turn than this is context-heavy; default 400000.\",\"minimum\":0,\"type\":\"integer\"},\"repeatedFailures\":{\"$comment\":\"A failed-launch reason seen more often than this is flagged repeated; default 5.\",\"minimum\":1,\"type\":\"integer\"},\"reviewProfile\":{\"$comment\":\"A profile whose id contains this text is a review profile; default review.\",\"type\":\"string\"},\"reviewSessionsPerTask\":{\"$comment\":\"A task with at least this many review sessions in the window is counted; default 2.\",\"minimum\":1,\"type\":\"integer\"},\"sessionsPerTask\":{\"$comment\":\"A task with at least this many sessions running in the window is duplicate work; default 2.\",\"minimum\":2,\"type\":\"integer\"},\"smallRunOutputTokens\":{\"$comment\":\"A bot run with fewer output tokens than this is a small run (polling); default 300.\",\"minimum\":0,\"type\":\"integer\"},\"stuckHours\":{\"$comment\":\"An agent run not started for longer than this is stuck; default 2.\",\"minimum\":0,\"type\":\"number\"}},\"required\":[],\"type\":\"object\"},\"to\":{\"$comment\":\"The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now.\"},\"top\":{\"$comment\":\"Rows in the top lists (sessions, context weight, duplicate work); default 10.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"list_spend":            {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Cumulative visible spend for a batch of task, conversation or project list rows", Changes: []string{"execution", "task", "session", "definition", "api-connection"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"tasks\",\"sessions\",\"projects\"],\"type\":\"string\"},\"rowIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"kind\",\"rowIds\"],\"type\":\"object\"}")},
+		"spend_summary":         {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Spend breakdown for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD) and what it bought (completed tasks, conversation runs, per-project cost per task)", Changes: []string{"execution", "task"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"by\":{\"enum\":[\"purpose\",\"project\",\"category\",\"profile\",\"model\",\"host\",\"bot\",\"day\"],\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\",\"by\"],\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)
 	}
