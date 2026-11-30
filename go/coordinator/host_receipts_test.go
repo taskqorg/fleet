@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -89,4 +91,104 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 	if state != "failed" || observation != "confirmed" || problem != reason {
 		t.Fatalf("got %s / %s / %s, want confirmed resume failure", state, observation, problem)
 	}
+
+	// C-FLT-941: the host reports the rejected resume. The session forgets the thread, so the next run starts a fresh
+	// native session with the handoff instead of failing on the same resume; the same event again changes nothing.
+	rejected := contract.HostEvents{HostId: host, ExecutionId: sameHost.ExecutionID, Events: []contract.HostEvent{{
+		Id: sameHost.ID + "-1", Seq: 1, Type: string(contract.FleetEventTypeProtocolFailed), Timestamp: nowMs(),
+		Data: json.RawMessage(`{"type":"protocol.failed","error":"native resume failed before the turn started","reason":"thread/resume rejected by Codex (RPC -32600)","resumeRejected":true}`)}}}
+	for range 2 {
+		if code, body := e.callJSON(t, "POST", "/api/hosts/events", rejected, headers); code != 200 {
+			t.Fatalf("rejected resume event: HTTP %d %v", code, body)
+		}
+	}
+	fresh := start("start over", "")
+	receipt(fresh, contract.ReceiptStatusStarted, "fresh-thread", nil, 200)
+	receipt(fresh, contract.ReceiptStatusCompleted, "fresh-thread", nil, 200)
+	start("resume the fresh thread", "fresh-thread")
+}
+
+// Requirement: a run under another subscription than the one its native session lives under starts a fresh native
+// session with the whole bounded handoff; the same subscription resumes; a binding mismatch resets the thread.
+// Risk: the run resumes the other account's session and the executor refuses it on every launch ("native
+// account/session binding mismatch": 42 failed launches in 48 hours), or the fresh session starts from a session
+// transition's pending delta alone.
+func TestAccountChangeStartsFreshNative(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, session = "windows", "accounts"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO session (id,payload) VALUES
+	 ('accounts','{"nativeSessionId":"thread-a","nativeSessions":{"codex::::":{"nativeSessionId":"thread-a","executionId":"run-a","seen":1}}}');
+	 INSERT INTO execution (id,kind,state,observation,session_id,host_id,harness,started_at,data)
+	 VALUES ('run-a','agent_run','succeeded','confirmed','accounts','windows','codex',now(),
+	  '{"startedAt":1,"effectiveAccount":{"accountId":"a","accountName":"acct-a"}}')`); err != nil {
+		t.Fatal(err)
+	}
+	turn := func(account, wantNative, wantHandoff, reports string) {
+		t.Helper()
+		var command dispatchStartCommand
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			s, err := sessionByID(q, session)
+			if err != nil {
+				return err
+			}
+			queued, err := agentEnqueue(q, &s, "next for "+account, newID(), nil, nil, host, nil)
+			if err != nil {
+				return err
+			}
+			run, err := executionGetAs[dispatchExecution](q, queued.ID)
+			if err != nil {
+				return err
+			}
+			command, err = e.app.startCommand(q, &run, host, &resolvedAccount{AccountID: account, AccountName: "acct-" + account, Binding: ptr("bind-" + account), HostID: host})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := agentView[contract.StartPayload](command.Payload)
+		if got := deref(payload.NativeSessionId); got != wantNative {
+			t.Fatalf("account %s: start native ID = %q, want %q", account, got, wantNative)
+		}
+		if text := deref(payload.Text); strings.Contains(text, "Fleet context handoff (") != (wantHandoff != "") || !strings.Contains(text, "Fleet context handoff ("+wantHandoff+")") && wantHandoff != "" {
+			t.Fatalf("account %s: want handoff %q, got %q", account, wantHandoff, text)
+		}
+		statuses := []contract.ReceiptStatus{contract.ReceiptStatusStarted, contract.ReceiptStatusCompleted}
+		if reports == "" { // the executor refuses the launch: the account's binding marker for this session is gone
+			refused := contract.HostEvents{HostId: host, ExecutionId: command.ExecutionID, Events: []contract.HostEvent{{
+				Id: command.ID + "-1", Seq: 1, Type: string(contract.FleetEventTypePreparationFailed), Timestamp: nowMs(),
+				Data: json.RawMessage(`{"reason":"native account/session binding mismatch"}`)}}}
+			if code, body := e.callJSON(t, "POST", "/api/hosts/events", refused, headers); code != 200 {
+				t.Fatalf("account %s binding mismatch event: HTTP %d %v", account, code, body)
+			}
+			statuses = []contract.ReceiptStatus{contract.ReceiptStatusFailed}
+		}
+		for _, status := range statuses {
+			r := contract.Receipt{HostId: host, CommandId: command.ID, ExecutionId: command.ExecutionID, Status: status, Artifacts: []string{}, NativeSessionId: strPtr(reports)}
+			if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", r, headers); code != 200 {
+				t.Fatalf("account %s %s: HTTP %d %v", account, status, code, body)
+			}
+		}
+	}
+	// A session transition left a delta pending for thread-a; the run goes to account b instead.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		s, err := sessionLocked(q, session)
+		if err != nil {
+			return err
+		}
+		turns, err := transcript(q, session)
+		if err != nil {
+			return err
+		}
+		if h, err := makeHandoff(q, &s, turns, "delta_since_target_last_seen", "a transition"); err != nil || h == nil {
+			return fmt.Errorf("pending delta: %v %v", h, err)
+		}
+		return sessionPut(q, &s)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	turn("b", "", "account_change", "thread-b") // another account: fresh, the whole handoff, not the pending delta
+	turn("b", "thread-b", "", "thread-b")       // the same account resumes
+	turn("b", "thread-b", "", "")               // the executor refuses the binding: the session forgets the thread
+	turn("b", "", "native_reset", "thread-b2")
 }

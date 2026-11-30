@@ -1687,6 +1687,34 @@ func nativeFor(native, last *string, host string) *string {
 	return strPtr(native)
 }
 
+// nativeAccount: the subscription the session's native session lives under: the account of the run that last reported
+// it, else of the session's last started run (the dispatch record's lastAccount).
+func nativeAccount(q *Request, s *dispatchSession, last *string) (string, error) {
+	var natives map[string]agentNative
+	_ = json.Unmarshal(s.rest["nativeSessions"], &natives)
+	for _, n := range natives {
+		if n.NativeSessionID != deref(s.NativeSessionID) || n.ExecutionID == "" {
+			continue
+		}
+		run, err := executionMaybe(q, n.ExecutionID)
+		if err != nil {
+			return "", err
+		}
+		if run != nil {
+			if id := effectiveAccountID(run.EffectiveAccount); id != "" {
+				return id, nil
+			}
+		}
+	}
+	return deref(last), nil
+}
+
+// accountMoved: the run starts under another subscription than the one its session's native session lives under. That
+// session is in the account's harness home, so the executor refuses to resume it under this one, as on another host.
+func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
+	return nativeAccount != "" && binding != nil && binding.AccountID != "" && binding.AccountID != nativeAccount
+}
+
 // startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
@@ -1892,7 +1920,17 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		return none, err
 	}
 	p.NativeSessionId = nativeFor(liveSession.NativeSessionID, d.Last, host)
-	if d.NativeStale {
+	accountChange := false
+	// A bot conversation's account change is decided above (checkBotDispatchCompatibility), with its own handoff.
+	bot := e.BotContext != nil || deref(liveSession.BotID) != ""
+	if p.NativeSessionId != nil && binding != nil && !d.NativeStale && !bot {
+		under, err := nativeAccount(q, &liveSession, d.LastAccount)
+		if err != nil {
+			return none, err
+		}
+		accountChange = accountMoved(under, binding)
+	}
+	if d.NativeStale || accountChange {
 		p.NativeSessionId = nil
 	}
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
@@ -1903,14 +1941,37 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	sess := agentSession{ID: liveSession.ID, AgentConfig: liveSession.AgentConfig, Account: deref(liveSession.Account),
 		ProjectID: deref(d.ProjectID), WorkingDirectory: deref(d.WorkingDirectory), WorkspaceKey: deref(d.WorkspaceKey),
 		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID}
-	// Off the native session's host the new native session knows nothing: hand it the earlier turns, as a fork without
-	// a native fork does.
+	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
+	// that session, so the fresh one gets the whole handoff below instead.
+	if hid := sess.PendingHandoffID; moved && hid != "" {
+		h, err := handoffGet(q, hid)
+		if err != nil {
+			return none, err
+		}
+		if h.Strategy == "delta_since_target_last_seen" {
+			h.State = "superseded"
+			if err := handoffPut(q, &h); err != nil {
+				return none, err
+			}
+			sess.PendingHandoffID, liveSession.PendingHandoffID = "", ""
+			delete(liveSession.rest, "pendingHandoffId")
+			if err := dispatchSessionPut(q, &liveSession); err != nil {
+				return none, err
+			}
+		}
+	}
+	// Off the native session's host or account the new native session knows nothing: hand it the earlier turns, as a fork
+	// without a native fork does.
 	if moved && sess.PendingHandoffID == "" {
 		turns, err := transcriptForProject(q, sess.ID, sess.ProjectID)
 		if err != nil {
 			return none, err
 		}
-		if _, err := makeHandoff(q, &sess, turns, "host_move", "session "+sess.ID+" on "+deref(d.Last)); err != nil {
+		strategy, source := "host_move", "session "+sess.ID+" on "+deref(d.Last)
+		if accountChange { // the same host: the worktree is still here, only the native session is not
+			strategy, source = "account_change", "session "+sess.ID+" under another account"
+		}
+		if _, err := makeHandoff(q, &sess, turns, strategy, source); err != nil {
 			return none, err
 		}
 	}

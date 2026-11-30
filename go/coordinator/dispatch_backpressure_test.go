@@ -28,6 +28,19 @@ func TestNativeForOtherHost(t *testing.T) {
 	}
 }
 
+// Requirement: a run under another subscription than the one its native session lives under starts a fresh one.
+// Risk: the executor refuses the resume ("native account/session binding mismatch") on every run: 42 failed launches
+// in 48 hours.
+func TestAccountMovedDropsNative(t *testing.T) {
+	a, b := &resolvedAccount{AccountID: "a"}, &resolvedAccount{AccountID: "b"}
+	if accountMoved("a", a) || accountMoved("", b) || accountMoved("a", nil) {
+		t.Fatal("the same, an unknown last or an unbound account must keep the native session")
+	}
+	if !accountMoved("a", b) {
+		t.Fatal("another account kept the native session")
+	}
+}
+
 // Requirement: docs/designs/fleet-conversations.md#rules: a continuation keeps its host and its account; it changes
 // account only when its last one cannot serve.
 // Risk: a bot's conversation rotates accounts on every wake and loses its native session each time (C-FLT-592: 45
