@@ -2204,6 +2204,10 @@ func init() {
 		if err != nil {
 			return none, err
 		}
+		// The blocked continuation's Problem names this request as its control.
+		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
+			return none, err
+		}
 		return questionRow(q, id, qid)
 	})
 	op("task_list", func(q *Request, r *contract.TaskListRequest) (contract.TaskListReply, error) {
