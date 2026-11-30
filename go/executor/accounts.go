@@ -344,11 +344,7 @@ func codexReadLimits(x registryEntry) (M, error) {
 	if has(r, "error") {
 		return nil, errors.New("account/rateLimits/read refused")
 	}
-	limits := jAt(r, "result", "rateLimits")
-	if limits == nil {
-		limits = jAt(r, "result")
-	}
-	return codexLimitReading(limits, r), nil
+	return codexLimitResult(r), nil
 }
 
 // claudeReadLimits: Claude Code stream-json control request get_usage; its windows carry utilization 0-100 already.

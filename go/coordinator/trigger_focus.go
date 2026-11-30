@@ -186,6 +186,9 @@ func limitSignalsOf(r contract.SubscriptionLimitsReply, dir *Person, sent []stri
 	var parts []string
 	keys := slices.Clone(sent)
 	for _, s := range r.Subscriptions {
+		if s.QuotaAccountId != nil {
+			continue
+		}
 		var holder string
 		json.Unmarshal(s.Holder, &holder)
 		if holder != dir.Email {

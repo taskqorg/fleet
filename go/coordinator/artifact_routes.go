@@ -682,17 +682,15 @@ func latestReadings(ctx context.Context, a *App, links quotaLinks) (map[string][
 	return shared, local, nil
 }
 
-// placementReadings keeps a newer limit signal on its own host. A local signal can
-// prompt a native probe or block that route, but cannot authorize another route.
-func placementReadings(shared, local []Reading, host string, switchPct *float64) []Reading {
+// placementReadings keeps the reporting account's newer limit signal until verified.
+func placementReadings(shared, local []Reading, switchPct *float64) []Reading {
 	var out []Reading
 	switchAt := 100.0
 	if switchPct != nil {
 		switchAt = *switchPct
 	}
 	for _, r := range local {
-		if deref(r.HostID) != host || r.ResetsAt == nil ||
-			(deref(r.Status) != "rejected" && (r.Pct == nil || *r.Pct < switchAt)) {
+		if r.ResetsAt == nil || (deref(r.Status) != "rejected" && (r.Pct == nil || *r.Pct < switchAt)) {
 			continue
 		}
 		i := slices.IndexFunc(shared, func(p Reading) bool { return p.Period == r.Period })

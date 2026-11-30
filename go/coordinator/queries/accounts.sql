@@ -57,16 +57,25 @@ SELECT EXISTS(SELECT 1 FROM managed_account
  WHERE quota_account_id = @account_id::text AND tombstoned_at IS NULL);
 
 -- name: AccountBindingQuotaIdentity :one
--- Only a limit response retained on a native probe for this exact account, host and binding can establish quota identity.
-SELECT coalesce(encode(sha256(convert_to(CASE WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
-    THEN nullif(e.payload #>> '{data,native,result,accountId}', '') END, 'UTF8')), 'hex'), '')::text AS fingerprint,
-  (CASE WHEN jsonb_typeof(x.data->'createdAt') = 'number'
+-- Use only a native limits response for this exact account, host and binding.
+SELECT coalesce(CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,quotaIdentityFingerprint}'
+  WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+  THEN encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
+  END, '')::text AS fingerprint,
+  (CASE WHEN x.kind='agent_run' AND x.started_at IS NOT NULL
+    THEN (extract(epoch FROM x.started_at)*1000)::bigint
+    WHEN jsonb_typeof(x.data->'createdAt') = 'number'
     THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
  FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
- WHERE x.account_id = @account_id::text AND x.kind IN ('host_job','tool_run')
- AND c.host_id = @host_id::text AND c.host_id=x.host_id AND c.kind='account-inspect'
- AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits'
- AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
+ WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits'
+       AND e.payload #>> '{data,source}'='probe')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
+      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'))
  ORDER BY c.seq DESC, e.seq DESC LIMIT 1;
 
 -- name: AccountQuotaReadings :many
@@ -77,11 +86,15 @@ WITH readings AS (
  FROM execution x
  JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
  CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
- WHERE x.account_id=ANY(@member_ids::text[]) AND x.kind IN ('host_job','tool_run')
- AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits'
- AND c.host_id=x.host_id AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
- AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
- AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=(@members::jsonb->>x.account_id)
+ WHERE x.account_id=ANY(@member_ids::text[]) AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,mode}'='limits' AND e.payload #>> '{data,source}'='probe'
+       AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=(@members::jsonb->>x.account_id))
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}'=(@members::jsonb->>x.account_id)))
  AND (sqlc.narg(since)::timestamptz IS NULL OR e.updated_at >= sqlc.narg(since)::timestamptz)
 )
 SELECT account_id, host_id, reading, updated_at, event_seq FROM readings

@@ -114,6 +114,41 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	seedRun := func(run, account, host, binding string, pct int) {
+		t.Helper()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,started_at,data)
+		 VALUES ($1,'agent_run','running',$2,$3,now(),'{}')`, run, account, host)
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload)
+		 VALUES ($1,$2,$3,'start','started',
+		 jsonb_build_object('payload',jsonb_build_object('account',$4::text,'verifyQuotaIdentity',true)))`, "cmd-"+run, run, host, binding)
+		lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,payload)
+		 VALUES ($1,$2,false,'limit_reading',1,jsonb_build_object('data',jsonb_build_object('source','execution',
+		 'quotaIdentityFingerprint', encode(sha256(convert_to('invented-provider-account','UTF8')),'hex'),
+		 'readings',jsonb_build_array(jsonb_build_object('period','weekly','pct',$3::int,'resetsAt',extract(epoch FROM now()+interval '3 days')*1000)))))`,
+			"ev-"+run, run, pct)
+	}
+	seedRun("verified-main-run", "qa-main", "mac", "main", 100)
+	assertShared(limits(), 100)
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		links, err := activeQuotaLinks(q)
+		if err != nil {
+			return err
+		}
+		shared, _, err := latestReadings(withTx(q), q.app, links)
+		if err != nil {
+			return err
+		}
+		for _, account := range []string{"qa-main", "qa-alias"} {
+			if skip, _ := placementLimit(nil, shared[quotaAccountID(account, links.aliases)], nowMs(), time.Minute); skip == "" {
+				t.Errorf("verified full run reading did not block %s", account)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedRun("verified-alias-run", "qa-alias", "windows", "alias", 9)
+	assertShared(limits(), 9)
 	rechecked := nowMs() + 1000
 	lifecycleSQL(t, e, `UPDATE managed_account
 	  SET payload=jsonb_set(payload,'{bindings,0,observedAt}',to_jsonb($1::bigint))

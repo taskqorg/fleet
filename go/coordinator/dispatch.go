@@ -281,6 +281,7 @@ type dispatchContext struct {
 	readings      map[string][]Reading
 	localReadings map[string][]Reading
 	quotaAliases  map[string]string
+	quotaMembers  map[string]string
 	orders        map[string]contract.DispatchOrder // the directors' order setting, read once per pass
 }
 
@@ -392,7 +393,7 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 	if err != nil {
 		return nil, err
 	}
-	k.quotaAliases = links.aliases
+	k.quotaAliases, k.quotaMembers = links.aliases, links.members
 	k.readings, k.localReadings, err = latestReadings(withTx(q), q.app, links)
 	if err != nil {
 		return nil, err
@@ -935,13 +936,16 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					skip(he.Msg, causeOf(*s, id, he.Msg))
 					continue
 				}
+				if b != nil {
+					b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
+				}
 				c.binding = b
 				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}
 				quota := quotaAccountID(s.ID, k.quotaAliases)
-				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], id, s.SwitchPct)
+				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], s.SwitchPct)
 				over, since := placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
@@ -1000,7 +1004,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 			order, k.orders[dir] = o, o
 		}
 		if order == contract.DispatchOrderSoonestReset {
-			soonestReset(out, k.readings)
+			soonestReset(out, k.readings, k.quotaAliases)
 			subs := map[string]bool{}
 			for _, c := range out {
 				if c.Skipped == "" && c.Subscription != nil {
@@ -1814,6 +1818,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if liveSession.Account != nil || binding != nil {
 		if binding != nil {
 			p.Account = strPtr(binding.Binding)
+			if binding.verifyQuotaIdentity {
+				p.VerifyQuotaIdentity = ptr(true)
+			}
 		} else {
 			p.Account = strPtr(liveSession.Account)
 		}

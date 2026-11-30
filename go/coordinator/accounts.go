@@ -1292,13 +1292,14 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (an
 
 // resolvedAccount: the binding resolveAccount chose (dispatch.go reads it as startBinding).
 type resolvedAccount struct {
-	AccountID   string          `json:"accountId"`
-	AccountName string          `json:"accountName"`
-	Binding     *string         `json:"binding"`
-	HostID      string          `json:"hostId"`
-	ObservedAt  json.RawMessage `json:"observedAt"`
-	Holder      string          `json:"holder"`
-	Taken       bool            `json:"taken"`
+	AccountID           string          `json:"accountId"`
+	AccountName         string          `json:"accountName"`
+	Binding             *string         `json:"binding"`
+	HostID              string          `json:"hostId"`
+	ObservedAt          json.RawMessage `json:"observedAt"`
+	Holder              string          `json:"holder"`
+	Taken               bool            `json:"taken"`
+	verifyQuotaIdentity bool
 }
 
 // resolveAccount: the ready binding of a subscription on a host for this director; nil when none applies. director and

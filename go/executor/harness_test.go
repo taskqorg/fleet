@@ -143,6 +143,34 @@ func TestCodexSession(t *testing.T) {
 		`[{"period":"weekly","pct":29,"resetsAt":1794330000000,"status":"allowed"}]`)
 }
 
+// A quota notification is retained immediately. An enabled session coalesces
+// native reads and retains a fingerprint without the provider's raw identity.
+func TestCodexSessionVerifiesQuotaIdentity(t *testing.T) {
+	s := &codexSession{profile: M{"verifyQuotaIdentity": true}}
+	next, _, _, err := s.Receive(M{"id": 1, "result": M{}})
+	if err != nil || len(next) != 3 || next[2]["method"] != "account/rateLimits/read" {
+		t.Fatalf("linked session did not request identity: %v, %v", next, err)
+	}
+	frame := j(`{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080}}}}`)
+	next, raw, _, err := s.Receive(frame)
+	if err != nil || len(next) != 0 || jAt(raw, "quotaIdentityFingerprint") != nil {
+		t.Fatalf("notification should be retained once and remain unverified: %v, %v, %v", next, raw, err)
+	}
+	reply := j(`{"id":5,"result":{"accountId":"invented-provider-account","rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080}}}}`)
+	_, proven, _, err := s.Receive(reply)
+	hash, _ := str(proven["quotaIdentityFingerprint"])
+	if err != nil || proven["source"] != "execution" || proven["native"] != nil || len(hash) != 64 {
+		t.Fatalf("run quota proof must retain only a fingerprint: %v, %v", proven, err)
+	}
+	eq(t, proven["readings"], `[{"period":"weekly","pct":100}]`)
+	if next, _, _, err := s.Receive(frame); err != nil || len(next) != 1 {
+		t.Fatalf("next change should re-read the native quota: %v, %v", next, err)
+	}
+	if _, event, done, err := s.Receive(j(`{"id":5,"error":{"code":-32601}}`)); err != nil || done || event != nil {
+		t.Fatalf("an unsupported quota read must not interrupt the turn: %v, %v, %v", event, done, err)
+	}
+}
+
 // Risk: ACP prompts without the qualified protocol version (any runtime release of protocol 1 runs), the requested model or mode, or answers client permission requests.
 func TestACPSession(t *testing.T) {
 	profile := j(`{"model":"g","text":"task","agentConfig":{"instructions":"explicit user","settings":{"mode":"accept-edits"}}}`)

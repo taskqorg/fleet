@@ -13,15 +13,24 @@ import (
 )
 
 const accountBindingQuotaIdentity = `-- name: AccountBindingQuotaIdentity :one
-SELECT coalesce(encode(sha256(convert_to(CASE WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
-    THEN nullif(e.payload #>> '{data,native,result,accountId}', '') END, 'UTF8')), 'hex'), '')::text AS fingerprint,
-  (CASE WHEN jsonb_typeof(x.data->'createdAt') = 'number'
+SELECT coalesce(CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,quotaIdentityFingerprint}'
+  WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+  THEN encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
+  END, '')::text AS fingerprint,
+  (CASE WHEN x.kind='agent_run' AND x.started_at IS NOT NULL
+    THEN (extract(epoch FROM x.started_at)*1000)::bigint
+    WHEN jsonb_typeof(x.data->'createdAt') = 'number'
     THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
  FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
- WHERE x.account_id = $1::text AND x.kind IN ('host_job','tool_run')
- AND c.host_id = $2::text AND c.host_id=x.host_id AND c.kind='account-inspect'
- AND c.payload #>> '{payload,binding}' = $3::text AND c.payload #>> '{payload,mode}'='limits'
- AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
+ WHERE x.account_id = $1::text AND c.host_id = $2::text AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,binding}' = $3::text AND c.payload #>> '{payload,mode}'='limits'
+       AND e.payload #>> '{data,source}'='probe')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = $3::text
+      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'))
  ORDER BY c.seq DESC, e.seq DESC LIMIT 1
 `
 
@@ -36,7 +45,7 @@ type AccountBindingQuotaIdentityRow struct {
 	ProbeStartedAt int64
 }
 
-// Only a limit response retained on a native probe for this exact account, host and binding can establish quota identity.
+// Use only a native limits response for this exact account, host and binding.
 func (q *Queries) AccountBindingQuotaIdentity(ctx context.Context, arg AccountBindingQuotaIdentityParams) (AccountBindingQuotaIdentityRow, error) {
 	row := q.db.QueryRow(ctx, accountBindingQuotaIdentity, arg.AccountID, arg.HostID, arg.Binding)
 	var i AccountBindingQuotaIdentityRow
@@ -544,11 +553,15 @@ WITH readings AS (
  FROM execution x
  JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
  CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
- WHERE x.account_id=ANY($2::text[]) AND x.kind IN ('host_job','tool_run')
- AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits'
- AND c.host_id=x.host_id AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
- AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
- AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>x.account_id)
+ WHERE x.account_id=ANY($2::text[]) AND c.host_id=x.host_id
+ AND e.type='limit_reading' AND NOT e.delta
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,mode}'='limits' AND e.payload #>> '{data,source}'='probe'
+       AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>x.account_id))
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
+      AND e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}'=($3::jsonb->>x.account_id)))
  AND ($1::timestamptz IS NULL OR e.updated_at >= $1::timestamptz)
 )
 SELECT account_id, host_id, reading, updated_at, event_seq FROM readings

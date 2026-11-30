@@ -1110,6 +1110,10 @@
         "account": {
           "type": "string"
         },
+        "verifyQuotaIdentity": {
+          "$comment": "A linked Codex routing account requests identity-bearing quota readings in the native session.",
+          "type": "boolean"
+        },
         "model": {
           "type": "string"
         },
@@ -1797,6 +1801,10 @@
         "native": {},
         "source": {
           "$ref": "#/$defs/LimitSource"
+        },
+        "quotaIdentityFingerprint": {
+          "$comment": "SHA-256 of the native account identity on a verified Codex run reading.",
+          "type": "string"
         },
         "subscriptionId": {
           "$comment": "probe only: the managed-account read",
