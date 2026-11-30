@@ -196,10 +196,7 @@ func attachmentName(s string) string {
 
 func mediaTypeOf(name, given string) string {
 	if t, params, err := mime.ParseMediaType(given); err == nil && given != "" {
-		if strings.HasPrefix(t, "text/") {
-			return mime.FormatMediaType(t, params)
-		}
-		return t
+		return mime.FormatMediaType(t, params)
 	}
 	if t := mime.TypeByExtension(strings.ToLower(filepath.Ext(name))); t != "" {
 		t, _, _ = strings.Cut(t, ";")

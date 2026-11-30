@@ -331,6 +331,8 @@ const previewMaxBytes = 4 << 20
 // cardPreview: the picture a result's card shows: its stored thumbnail or poster, else a small image itself; none
 // for other files.
 func cardPreview(id, media string, size int64, previewID string) *contract.EntityPreview {
+	media, _, _ = strings.Cut(media, ";")
+	media = strings.TrimRight(media, " \t")
 	view := contract.EntityPreviewView("")
 	switch {
 	case strings.HasPrefix(media, "image/"):

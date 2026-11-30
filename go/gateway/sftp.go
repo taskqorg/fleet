@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -332,7 +333,7 @@ func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string,
 	}
 	defer f.closeHandle(h)
 	name := path.Base(p)
-	mediaType := mime.TypeByExtension(path.Ext(name))
+	mediaType, _, _ := strings.Cut(mime.TypeByExtension(path.Ext(name)), ";")
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
 	}

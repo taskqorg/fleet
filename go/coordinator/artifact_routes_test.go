@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 // A generated report and a declared legacy encoding must keep their MIME metadata on the raw route,
@@ -22,13 +26,33 @@ func TestRawResultMediaType(t *testing.T) {
 	var reads []string
 	var mu sync.Mutex
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
+		switch r.Method {
+		case http.MethodPost:
+			if r.URL.Query().Has("uploads") {
+				io.WriteString(w, "<UploadId>fixture</UploadId>")
+			}
+			return
+		case http.MethodDelete:
+			objects.Delete(r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case http.MethodPut:
+			if src := r.Header.Get("X-Amz-Copy-Source"); src != "" {
+				body, ok := objects.Load("/" + strings.TrimPrefix(src, "/"))
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				objects.Store(r.URL.Path, body)
+				return
+			}
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			objects.Store(r.URL.Path, body)
+			w.Header().Set("ETag", `"fixture"`)
 			return
 		}
 		body, ok := objects.Load(r.URL.Path)
@@ -75,12 +99,50 @@ func TestRawResultMediaType(t *testing.T) {
 
 	const legacyType = "text/markdown; charset=windows-1251; variant=CommonMark"
 	const csp = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'"
+	uploadFixture := func(name, media, body string) string {
+		t.Helper()
+		var u contract.ArtifactUploadBeginReply
+		e.opInto(t, "artifact_upload_begin", doc{"name": name, "mediaType": media, "size": len(body), "projectId": *run.ProjectID}, e.ownerHeaders(), &u)
+		req, err := http.NewRequest(http.MethodPut, e.server.URL+u.Url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range e.ownerHeaders() {
+			req.Header.Set(k, v)
+		}
+		req.Header.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(body)-1, len(body)))
+		resp, err := e.server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var saved contract.ArtifactView
+		if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil || resp.StatusCode != http.StatusOK || saved.Id == "" {
+			t.Fatalf("fixture upload status=%d, result=%+v, error=%v", resp.StatusCode, saved, err)
+		}
+		return saved.Id
+	}
+	const legacyBody = "\xcf\xf0\xe8\xe2\xe5\xf2, \xec\xe8\xf0!"
+	refPath := filepath.Join(t.TempDir(), "unlabeled.txt")
+	if err := os.WriteFile(refPath, []byte(legacyBody+" (SFTP)"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// An older SFTP gateway adds UTF-8 as a default for .txt files without reading their encoding.
+	person := e.app.peopleSnapshot().person(testOwnerEmail)
+	refID, _, err := pipelineRefStore(scopedRequest(e.ctx, e.app, person), *run.ProjectID, refPath,
+		refFile{Name: "unlabeled.txt", MimeType: "text/plain; charset=utf-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, fixture := range []struct {
 		name, id, given, want, body, disposition string
 	}{
 		{name: "review.md", id: reportID, want: "text/markdown; charset=utf-8", body: report},
-		{name: "legacy.md", given: legacyType, want: legacyType, body: "\xcf\xf0\xe8\xe2\xe5\xf2, \xec\xe8\xf0!"},
+		{name: "legacy.md", id: uploadFixture("legacy.md", legacyType, legacyBody), want: legacyType, body: legacyBody},
+		{name: "unlabeled.txt", id: refID, want: "text/plain", body: legacyBody + " (SFTP)"},
 		{name: "unknown.md", given: "text/markdown", want: "text/markdown", body: report},
+		{name: "declared.xml", id: uploadFixture("declared.xml", "application/xml; charset=windows-1251", "<text>"+legacyBody+"</text>"),
+			want: "application/xml; charset=windows-1251", body: "<text>" + legacyBody + "</text>"},
 		{name: "binary.dat", given: "application/octet-stream", want: "application/octet-stream", body: "\x00\xff\x01",
 			disposition: `attachment; filename="binary.dat"`},
 	} {
@@ -134,5 +196,15 @@ func TestRawResultMediaType(t *testing.T) {
 			}
 			reads = nil
 		})
+	}
+	for _, filter := range []struct {
+		media string
+		count int64
+	}{{"text/markdown", 3}, {legacyType, 1}} {
+		var list contract.ArtifactListReply
+		e.opInto(t, "artifact_list", doc{"mediaType": filter.media, "projectId": *run.ProjectID, "limit": 1}, e.ownerHeaders(), &list)
+		if len(list.Artifacts) != 1 || list.Counts["stored"] != filter.count {
+			t.Fatalf("media filter %q returned %d rows and counts %v, want one row and %d stored", filter.media, len(list.Artifacts), list.Counts, filter.count)
+		}
 	}
 }
