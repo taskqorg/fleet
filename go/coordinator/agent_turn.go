@@ -343,7 +343,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		if queued[0].Text != text || strings.Join(queued[0].AttachmentRequest, ",") != strings.Join(ids, ",") {
 			return none, fail(409, "Request identity conflict")
 		}
-		if queued[0].State == "started" && queued[0].ExecutionID != "" { // sent in a turn of several notices (agentPromoteOnly)
+		if queued[0].State == "started" && queued[0].ExecutionID != "" { // sent in a turn of several child wakes (agentPromoteOnly)
 			e, err := getExecution(q, queued[0].ExecutionID)
 			return agentSubmitted{execution: &e}, err
 		}
@@ -455,7 +455,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 }
 
 // agentPromote starts the oldest queued message of every idle session (call after an execution ends). When that
-// message is a notice (foldable), the session's other waiting notices join its turn (foldedText).
+// message is a child wake (foldable), the session's other waiting child wakes join its turn (foldedText).
 // It acquires canonical session:<id> locks in order to serialize with concurrent message_send calls.
 func agentPromote(q *Request) error { return agentPromoteOnly(q) }
 
@@ -517,7 +517,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 	// every queued message on every pass under DISPATCH (2026-11-26: promote.terminal-check p95 22 s). Its messages are
 	// checked when the session is idle.
 	active := map[string]bool{}
-	folded := map[string]bool{} // notices that joined an earlier notice's turn in this pass
+	folded := map[string]bool{} // child wakes that joined an earlier one's turn in this pass
 	for i := range queued {
 		m := queued[i]
 		sid := m.SessionID
@@ -565,33 +565,22 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		} else if a != nil {
 			continue
 		}
-		// The waiting notices of the same kind join this notice's turn: a parent that was busy or stalled otherwise
+		// The session's other waiting child wakes join this wake's turn: a parent that was busy or stalled otherwise
 		// answers each of them in a turn of its own, re-reading its whole thread every time (2026-11-30: 131 child
-		// wakes of 12 children drained as 131 turns). Only the notices of one source and trigger join, so the sent
-		// message keeps both; a person's message stays its own turn, and no notice sent after it runs before it.
+		// wakes of 12 children drained as 131 turns). A trigger message between them keeps its own turn and its
+		// place. Any other message (a person's, a board wake) ends the scan: no wake sent after it runs before it.
+		// A joined wake needs no terminal check of its own: boardWakeTerminal answers a child wake by its session,
+		// as it just did for m.
 		turn := []int{i}
 		text, requestID := m.Text, m.RequestID
 		if foldable(m) {
 			for j := i + 1; j < len(queued); j++ {
 				x := queued[j]
-				if x.SessionID != sid || x.State != "queued" {
+				if x.SessionID != sid || x.State != "queued" || x.Source == "trigger" {
 					continue
 				}
-				if x.Source != "wake" && x.Source != "trigger" {
+				if !foldable(x) {
 					break
-				}
-				if !foldable(x) || x.Source != m.Source || x.TriggerID != m.TriggerID {
-					continue
-				}
-				if skip, err := boardWakeTerminal(q, x); err != nil {
-					return err
-				} else if skip {
-					x.State, queued[j].State = "cancelled", "cancelled"
-					if err := queuedMessagePut(q, &x); err != nil {
-						return err
-					}
-					folded[x.ID] = true
-					continue
 				}
 				turn = append(turn, j)
 				folded[x.ID] = true
@@ -602,8 +591,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			for k, j := range turn {
 				notices[k] = queued[j]
 			}
-			// A request id of its own: each notice keeps its text under its own request id in queued_message, where a
+			// A request id of its own: each wake keeps its text under its own request id in queued_message, where a
 			// repeated send finds it, so the sent message with the combined text never answers one as a conflict.
+			// The turn continues the trace of the oldest wake; the others' traces end at their queue rows.
 			if text, err = foldedText(q, notices); err != nil {
 				return err
 			}
@@ -643,7 +633,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if pgCode(err) != "" {
 				return err
 			}
-			// Only the oldest notice takes the failure: the others stay queued and a later pass tries them.
+			// Only the oldest wake takes the failure: the others stay queued and a later pass tries them.
 			m.Error = err.Error()
 			if isBotHome {
 				m.State = "failed"
@@ -653,7 +643,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			continue
 		}
-		for _, j := range turn { // every notice of the turn is consumed by its one execution
+		for _, j := range turn { // every wake of the turn is consumed by its one execution
 			x := queued[j]
 			x.State, x.ExecutionID, x.Error = "started", e.ID, ""
 			if err := queuedMessagePut(q, &x); err != nil {
@@ -664,58 +654,55 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 	return nil
 }
 
-// foldable: a short notice Fleet wrote, without files: a child session's finished turn (wake) or a trigger message.
-// Several waiting ones go to the session's agent as one turn. A person's message never joins them; a board wake, which
-// carries a whole post, keeps its own turn.
+// foldable: a "child session finished" notice (wake). Several waiting ones go to the parent's agent as one turn. No
+// other message joins them: a person's message, a trigger message (its readers match its text and trigger, watch.sql)
+// and a board wake, which carries a whole post, keep their own turns.
 func foldable(m agentQueued) bool {
-	return (m.Source == "trigger" || m.Source == "wake" && strings.HasPrefix(m.RequestID, "wake:")) && len(m.AttachmentRequest) == 0
+	return m.Source == "wake" && strings.HasPrefix(m.RequestID, "wake:") && len(m.AttachmentRequest) == 0
 }
 
-// foldedText: the text of one turn for several waiting notices, oldest first. The finished turns of one child session
-// are one entry, at the place of the latest: that notice in full and the earlier executions by id. Notices with the
-// same text are one entry with their count. Nothing is cut: the text grows with the children and the distinct notices,
-// not with their repeats.
+// foldedText: the text of one turn for several waiting child wakes, oldest first. The finished turns of one child
+// session are one entry, at the place of the latest: that wake in full, and each earlier execution by id with its
+// state and reported outcome. Nothing is cut: the text grows with the children, and by one id per repeated finish.
 func foldedText(q *Request, notices []agentQueued) (string, error) {
 	type entry struct {
 		text    string
-		count   int
-		last    string   // a child's latest finished execution
-		earlier []string // and its earlier ones, oldest first
+		earlier []string // the child's earlier finished executions, oldest first
+		last    string   // and its latest, as earlier names it
 	}
 	var entries []*entry
 	byKey := map[string]*entry{}
 	for _, m := range notices {
-		key, eid := "text:"+m.Text, ""
-		if id, ok := strings.CutPrefix(m.RequestID, "wake:"); ok { // wake: one notice per finished child execution
-			x, err := executionMaybe(q, id)
-			if err != nil {
-				return "", err
+		id := strings.TrimPrefix(m.RequestID, "wake:")
+		key, name := "wake:"+id, id
+		x, err := executionMaybe(q, id)
+		if err != nil {
+			return "", err
+		}
+		if x != nil {
+			key, name = "child:"+x.SessionID, fmt.Sprintf("%s (%s", id, x.State)
+			if r := x.Report; r != nil {
+				name += fmt.Sprintf(", worker_done %s", r.Outcome)
 			}
-			if x != nil {
-				key, eid = "child:"+x.SessionID, id
-			}
+			name += ")"
 		}
 		n := byKey[key]
 		if n == nil {
 			n = &entry{}
 			byKey[key] = n
-			entries = append(entries, n)
-		} else if eid != "" { // the child's entry moves to its latest finish
-			entries = append(slices.DeleteFunc(entries, func(x *entry) bool { return x == n }), n)
+		} else { // the child's entry moves to its latest finish
+			entries = slices.DeleteFunc(entries, func(x *entry) bool { return x == n })
 			n.earlier = append(n.earlier, n.last)
 		}
-		n.text, n.last = m.Text, eid
-		n.count++
+		entries = append(entries, n)
+		n.text, n.last = m.Text, name
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Fleet: %d notices waited while this session was busy. They are below, oldest first, as one message.", len(notices))
+	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below as %d entries, one per child session, oldest first.", len(notices), len(entries))
 	for i, n := range entries {
 		fmt.Fprintf(&b, "\n\n%d. %s", i+1, n.text)
-		switch {
-		case len(n.earlier) > 0:
-			fmt.Fprintf(&b, " Earlier executions of that session finished too (this is its latest): %s.", strings.Join(n.earlier, ", "))
-		case n.count > 1:
-			fmt.Fprintf(&b, " (sent %d times)", n.count)
+		if len(n.earlier) > 0 {
+			fmt.Fprintf(&b, " This is the latest finish of that session. Its earlier executions finished too, with these results: %s.", strings.Join(n.earlier, ", "))
 		}
 	}
 	return b.String(), nil

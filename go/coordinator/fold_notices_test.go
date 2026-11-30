@@ -98,7 +98,7 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 			return sent[0].Text
 		}
 		text := turn("fold:w1", 4, "w1", "w2")
-		for _, want := range []string{"2 notices", "1. second finish", "child-run-1"} {
+		for _, want := range []string{"2 notices", "1 entries", "1. second finish", "child-run-1 (succeeded)"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("the turn's text lacks %q:\n%s", want, text)
 			}
@@ -111,15 +111,18 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 		if err != nil || again.execution == nil || again.execution.ID != row("w1").ExecutionID {
 			t.Fatalf("a repeated wake answers its run: %v %v", again, err)
 		}
-		if text := turn("fold:t1", 2, "t1", "t2"); !strings.Contains(text, "1. check the board (sent 2 times)") {
-			t.Fatalf("the same trigger text is one entry:\n%s", text)
+		// A trigger message keeps its own turn, text and request id: its readers match them (watch.sql).
+		for i, id := range []string{"t1", "t2"} {
+			if text := turn("trigger:tr:"+id[1:], 3-i, id); text != "check the board" {
+				t.Fatalf("a trigger message keeps its text, got %q", text)
+			}
 		}
 		// A person's message is its own turn, and the wake sent after it does not run before it.
 		if text := turn("person-1", 1, "p1"); text != "a person's question" {
 			t.Fatalf("a person's message keeps its text, got %q", text)
 		}
 		if text := turn("wake:child-run-3", 0, "w3"); text != "a finish after the question" {
-			t.Fatalf("a single notice keeps its text and request id, got %q", text)
+			t.Fatalf("a single wake keeps its text and request id, got %q", text)
 		}
 		return nil
 	}); err != nil {

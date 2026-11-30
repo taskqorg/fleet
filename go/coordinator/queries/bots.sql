@@ -128,15 +128,9 @@ ORDER BY e.seq DESC, e.id DESC
 LIMIT sqlc.arg(lim)::int;
 
 -- name: BotRunByRequest :one
--- The run a bot wake with this request id (its dedup key) started in one of the bot's conversations. A wake sent in a
--- turn of several notices (agentPromoteOnly) keeps its request id on its started queue row, not on the sent message.
-SELECT r.execution_id::text FROM (
- SELECT m.execution_id FROM message m JOIN session s ON s.id = m.session_id
- WHERE s.bot_id = $1 AND m.request_id = $2 AND m.execution_id IS NOT NULL
- UNION ALL
- SELECT w.execution_id FROM queued_message w JOIN session s ON s.id = w.session_id
- WHERE s.bot_id = $1 AND w.request_id = $2 AND w.state = 'started' AND w.execution_id IS NOT NULL
-) r
+-- The run a bot wake with this request id (its dedup key) started in one of the bot's conversations.
+SELECT m.execution_id::text FROM message m JOIN session s ON s.id = m.session_id
+WHERE s.bot_id = $1 AND m.request_id = $2 AND m.execution_id IS NOT NULL
 LIMIT 1;
 
 -- name: BotRunActive :one
