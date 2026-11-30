@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -263,6 +264,8 @@ type candidate struct {
 	Warnings     []string               `json:"warnings"`
 	Stop         bool                   `json:"stop,omitempty"`
 	binding      *resolvedAccount
+	limitAccount *dispatchAccountRec
+	probeSince   time.Time
 }
 
 type dispatchContext struct {
@@ -806,6 +809,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		k.seen[projectpublisher.Executor] > float64(nowMs()-hostStaleMs) &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
+	limitNow, limitInterval := nowMs(), limitRefreshInterval()
 	for _, s := range subs {
 		for _, id := range order {
 			hv, ok := k.hosts[id]
@@ -926,7 +930,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}
-				if over := readingOverSwitch(s, k.readings[s.ID]); over != "" {
+				over, since := placementLimit(s.SwitchPct, k.readings[s.ID], limitNow, limitInterval)
+				if !since.IsZero() {
+					c.limitAccount, c.probeSince = s, since
+				}
+				if over != "" {
 					skip(over, "subscription:"+s.ID+":limit")
 					continue
 				}
@@ -1214,6 +1222,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		cs, err := a.rankCandidates(q, &e, k)
 		if err != nil {
+			return err
+		}
+		if err := refreshPlacementLimits(q, cs, k.seen); err != nil {
 			return err
 		}
 		var best *candidate

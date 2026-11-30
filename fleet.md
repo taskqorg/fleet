@@ -450,6 +450,7 @@ Observation confidence is separate from execution state. Lost contact means curr
 - Authority: architects grant projects shared capabilities and connections. Operators act within their project grants. Execution permissions are the intersection of project grants, agent configuration and explicit task choices. Instructions define behavior and grant no permissions. A person may be both operator and architect.
 - History access: execution history is project data. Operators read it within their project grants. Architects can read it all for evaluation.
 - Resources: account for CPU, memory, disk, provider quotas and budgets in concurrent work, including lab runs and preparation. [Balance work](docs/work-allocation.md) across eligible hosts and agents. Show selection and wait reasons. Operators steer placement, harness use and concurrency via interfaces or authorized agents.
+- Placement refreshes a blocking subscription reading through the [native quota probe](docs/designs/fleet-people-access.md#limit-history-pool-and-projection) when the configured age elapses or the reported reset passes.
 - [E2BIG shadow](docs/work-allocation.md#e2big) leaves placement intact.
 
 Routine work advances automatically. People resolve substantive decisions and exceptions beyond the system's authority; project acceptance rules still apply.

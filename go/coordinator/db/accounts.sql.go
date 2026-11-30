@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const accountBindingRejectModel = `-- name: AccountBindingRejectModel :execrows
@@ -457,13 +459,15 @@ func (q *Queries) AccountTakesWork(ctx context.Context, account string) (bool, e
 }
 
 const inflightLimitRead = `-- name: InflightLimitRead :one
-SELECT host_id, execution_id, payload FROM command WHERE kind= $1::text AND payload->'payload'->>'mode'='limits'
- AND payload->'payload'->>'accountId'= $2::text AND status IN ('pending','accepted','started') LIMIT 1
+SELECT c.host_id, c.execution_id, c.payload FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id= $1::text AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (c.status IN ('pending','accepted','started') OR c.updated_at >= $2::timestamptz) LIMIT 1
 `
 
 type InflightLimitReadParams struct {
-	Kind      string
 	AccountID string
+	Since     pgtype.Timestamptz
 }
 
 type InflightLimitReadRow struct {
@@ -472,9 +476,9 @@ type InflightLimitReadRow struct {
 	Payload     []byte
 }
 
-// A limits read already on its way for a subscription.
+// An outstanding read, or a recent attempt when placement supplies a retry cutoff.
 func (q *Queries) InflightLimitRead(ctx context.Context, arg InflightLimitReadParams) (InflightLimitReadRow, error) {
-	row := q.db.QueryRow(ctx, inflightLimitRead, arg.Kind, arg.AccountID)
+	row := q.db.QueryRow(ctx, inflightLimitRead, arg.AccountID, arg.Since)
 	var i InflightLimitReadRow
 	err := row.Scan(&i.HostID, &i.ExecutionID, &i.Payload)
 	return i, err

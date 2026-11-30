@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"fleet/contract"
 )
 
 // Requirement: fleet-people-access.md §6, a subscription at 100 % with no switchPct is skipped: it cannot run anyway.
@@ -13,13 +17,94 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 	reading := func(pct float64) []Reading {
 		return []Reading{{Period: "5h", Pct: &pct, ResetsAt: &at, At: nowMs(), State: "known"}}
 	}
-	if got := readingOverSwitch(map[string]any{"switchPct": nil}, reading(100)); !strings.HasPrefix(got, "subscription full") {
+	if got, _ := placementLimit(nil, reading(100), nowMs(), time.Minute); !strings.HasPrefix(got, "subscription full") {
 		t.Fatalf("100 %% without switchPct: %q", got)
 	}
-	if got := readingOverSwitch(map[string]any{}, reading(99)); got != "" {
+	if got, _ := placementLimit(nil, reading(99), nowMs(), time.Minute); got != "" {
 		t.Fatalf("99 %% without switchPct: %q", got)
 	}
-	if got := readingOverSwitch(map[string]any{"switchPct": 80.0}, reading(85)); !strings.HasPrefix(got, "switch point 80") {
+	if got, _ := placementLimit(ptr(80.0), reading(85), nowMs(), time.Minute); !strings.HasPrefix(got, "switch point 80") {
 		t.Fatalf("switchPct 80: %q", got)
+	}
+}
+
+// Requirement: a stale full reading triggers a native probe and the following dispatch pass can place the same run.
+// Risk: the only host remains skipped until someone refreshes manually, or repeated passes flood it with probes.
+func TestDispatchRefreshesFullSubscription(t *testing.T) {
+	t.Setenv("FLEET_LIMIT_REFRESH_INTERVAL_MS", "60000")
+	e := openTestCoordinator(t, false)
+	const host, accountID = "windows", "quota-account"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
+	 VALUES ('windows',now(),'{}') ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+	 VALUES ($1,$1,'codex',$2,'all','{"bindings":[{"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
+	 VALUES ('full-run','agent_run','succeeded',$1,'windows','{}')`, accountID)
+	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+	 VALUES ('full-reading','full-run',false,'limit_reading',1,now()-interval '2 minutes',
+	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
+	 'period','weekly','pct',100,'resetsAt',extract(epoch FROM now()+interval '1 hour')*1000)))))`)
+	var runID string
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		s := agentSession{ID: "quota-session", DirectedBy: testOwnerEmail, Account: accountID}
+		if err := sessionPut(q, &s); err != nil {
+			return err
+		}
+		run, err := agentEnqueue(q, &s, "quota replay", newID(), nil, nil, host, nil)
+		runID = run.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func() {
+		t.Helper()
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runHost := func() *string {
+		t.Helper()
+		var placed *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id FROM execution WHERE id=$1`, runID).Scan(&placed); err != nil {
+			t.Fatal(err)
+		}
+		return placed
+	}
+	dispatch()
+	dispatch()
+	if runHost() != nil {
+		t.Fatal("the full subscription took work before a fresh reading")
+	}
+	var probeID string
+	var probes int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(min(id),''),count(*) FROM execution
+	 WHERE account_id=$1 AND kind='host_job' AND data->>'trigger'='placement'`, accountID).Scan(&probeID, &probes); err != nil || probes != 1 {
+		t.Fatalf("automatic probes = %d, want one: %v", probes, err)
+	}
+	reset := nowMs() + int64((7 * 24 * time.Hour).Milliseconds())
+	reading := contract.LimitReading{Harness: "codex", Source: ptr(contract.LimitSourceProbe),
+		SubscriptionId: ptr(accountID), HostId: ptr(host), Readings: []contract.LimitWindow{{Period: "weekly", Pct: ptr(3.0), ResetsAt: &reset}}}
+	events := contract.HostEvents{HostId: host, ExecutionId: probeID, Events: []contract.HostEvent{{
+		Id: probeID + "-1", Seq: 1, Type: string(contract.FleetEventTypeLimitReading), Timestamp: nowMs(), Data: json.RawMessage(jsonBytes(reading)),
+	}}}
+	if code, body := e.callJSON(t, "POST", "/api/hosts/events", events, headers); code != 200 {
+		t.Fatalf("probe result HTTP %d: %v", code, body)
+	}
+	dispatch()
+	if got := deref(runHost()); got != host {
+		t.Fatalf("placement after the probe = %q, want %q", got, host)
+	}
+}
+
+func TestPlacementLimitRefreshAtReset(t *testing.T) {
+	const now = 600_000
+	reading := Reading{Period: "weekly", Pct: ptr(100.0), At: now - 1000, State: "known", ResetsAt: ptr(float64(now + 500))}
+	if reason, due := placementLimit(nil, []Reading{reading}, now, time.Minute); reason == "" || !due.IsZero() {
+		t.Fatalf("fresh full reading: skip %q, due %v", reason, due)
+	}
+	reading.State = "unknown"
+	if reason, due := placementLimit(nil, []Reading{reading}, now+500, time.Minute); reason != "" || due.UnixMilli() != now+500 {
+		t.Fatalf("expired full reading: skip %q, due %v", reason, due)
 	}
 }

@@ -25,9 +25,11 @@ SELECT x.account_id::text AS account_id, r.value::jsonb AS reading, w.updated_at
  ORDER BY w.updated_at, w.seq;
 
 -- name: InflightLimitRead :one
--- A limits read already on its way for a subscription.
-SELECT host_id, execution_id, payload FROM command WHERE kind= @kind::text AND payload->'payload'->>'mode'='limits'
- AND payload->'payload'->>'accountId'= @account_id::text AND status IN ('pending','accepted','started') LIMIT 1;
+-- An outstanding read, or a recent attempt when placement supplies a retry cutoff.
+SELECT c.host_id, c.execution_id, c.payload FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id= @account_id::text AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (c.status IN ('pending','accepted','started') OR c.updated_at >= sqlc.narg(since)::timestamptz) LIMIT 1;
 
 -- name: AccountTakesWork :one
 -- A subscription, by id or name, that takes new work (intake all).

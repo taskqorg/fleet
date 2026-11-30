@@ -644,41 +644,58 @@ func latestReadings(ctx context.Context, a *App) (map[string][]Reading, error) {
 	return out, nil
 }
 
-// readingOverSwitch: the dispatch skip (§6) for an account: provider rejected, or a percent at or over switchPct (100
-// without one: a full subscription cannot run anyway). Only
-// readings that know when their period ends count. Empty when none applies. For the dispatch area.
-// account is the account's record (its switchPct is read).
-func readingOverSwitch(account any, list []Reading) string {
-	old := func(r Reading) string { return strconv.FormatInt(max(0, (nowMs()-r.At+30000)/60000), 10) + " min old" }
-	var best *Reading
+// placementLimit returns the quota skip and, when a probe is due, the oldest attempt that can satisfy it.
+// An expired reading can request a probe while remaining unknown to placement.
+func placementLimit(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, time.Time) {
+	old := func(r Reading) string { return strconv.FormatInt(max(0, (now-r.At+30000)/60000), 10) + " min old" }
+	var rejected, best *Reading
+	var probeSince time.Time
 	sw := 100.0
-	a, _ := asT[struct {
-		SwitchPct *float64 `json:"switchPct"`
-	}](account)
-	ok := a.SwitchPct != nil
-	if ok {
-		sw = *a.SwitchPct
+	if switchPct != nil {
+		sw = *switchPct
 	}
+	cutoff := now - interval.Milliseconds()
 	for i := range list {
-		r := list[i]
-		if r.State != "known" || r.ResetsAt == nil {
+		r := &list[i]
+		if r.ResetsAt == nil {
 			continue
 		}
-		if r.Status != nil && *r.Status == "rejected" {
-			return "provider limit reached (" + r.Period + "), " + old(r)
+		denied := r.Status != nil && *r.Status == "rejected"
+		over := r.Pct != nil && *r.Pct >= sw
+		if !denied && !over {
+			continue
 		}
-		if r.Pct != nil && *r.Pct >= sw && (best == nil || *r.Pct > *best.Pct) {
-			best = &list[i]
+		expired := *r.ResetsAt <= float64(now)
+		if expired || r.State == "known" && r.At <= cutoff {
+			since := cutoff
+			if expired {
+				since = max(since, int64(*r.ResetsAt))
+			}
+			if at := time.UnixMilli(since); at.After(probeSince) {
+				probeSince = at
+			}
 		}
+		if expired || r.State != "known" {
+			continue
+		}
+		if denied && rejected == nil {
+			rejected = r
+		}
+		if over && (best == nil || *r.Pct > *best.Pct) {
+			best = r
+		}
+	}
+	if rejected != nil {
+		return "provider limit reached (" + rejected.Period + "), " + old(*rejected), probeSince
 	}
 	if best == nil {
-		return ""
+		return "", probeSince
 	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-	if !ok {
-		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best)
+	if switchPct == nil {
+		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), probeSince
 	}
-	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best)
+	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), probeSince
 }
 
 // ---- the built app (FLEET_APP_DIR, default dist/app): hashed assets immutable, entry files revalidated ----

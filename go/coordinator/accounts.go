@@ -143,14 +143,15 @@ type accountJobExecution struct {
 	CreatedAt   int64  `json:"createdAt"`
 	Actor       string `json:"actor"`
 	AccountID   string `json:"accountId"`
+	Trigger     string `json:"trigger,omitempty"`
 }
 
 // accountInspectionJob: a program-worker host job on host with a pending account-inspect command (account_discover,
 // account_connect, subscription_limits_refresh); the execution's id. A host job is no conversation: it has no session.
-func accountInspectionJob(q *Request, host string, p contract.AccountInspectPayload) (string, error) {
+func accountInspectionJob(q *Request, host string, p contract.AccountInspectPayload, trigger string) (string, error) {
 	eid := newID()
 	if err := executionWrite(q, accountJobExecution{ID: eid, ExecutionID: eid, HostID: host, State: "preparing", CreatedAt: nowMs(),
-		Actor: "program-worker", AccountID: p.AccountId}); err != nil {
+		Actor: "program-worker", AccountID: p.AccountId, Trigger: trigger}); err != nil {
 		return "", err
 	}
 	return eid, commandPut(q, &agentCommand{ID: newID(), ExecutionID: eid, HostID: host, Kind: string(contract.CommandKindAccountInspect),
@@ -751,7 +752,7 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	if login != "" {
 		mode = login
 	}
-	id, err := accountInspectionJob(q, integ, contract.AccountInspectPayload{AccountId: a.ID, Harness: a.Harness, Binding: binding, NativeHostId: &host, Mode: &mode})
+	id, err := accountInspectionJob(q, integ, contract.AccountInspectPayload{AccountId: a.ID, Harness: a.Harness, Binding: binding, NativeHostId: &host, Mode: &mode}, "")
 	if err != nil {
 		return nil, err
 	}
