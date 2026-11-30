@@ -2,11 +2,12 @@
 -- caller's row-level security. Agent runs are kind agent_run; the gateway's tool_run rows are never counted.
 
 -- name: WorkReportRuns :many
+-- kind child_agent: a measured child agent (one with totals), which the reply only counts beside the runs.
 -- One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
 -- no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
 -- which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
 -- The reply groups them.
-SELECT e.id, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
+SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
   coalesce(t.model, e.model, '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
   coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
@@ -23,7 +24,7 @@ LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
-WHERE e.kind = 'agent_run'
+WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
   AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz;
 
@@ -73,3 +74,10 @@ FROM question
 WHERE tombstoned_at IS NULL AND (state = 'open' OR (asked_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND asked_at < sqlc.arg(win_to)::pg_catalog.timestamptz))
 GROUP BY 1, 2
 ORDER BY 1, 2;
+
+-- name: WorkReportMergedPrs :many
+-- The delivery history's pull requests merged in [win_from, win_to), with their project; served by
+-- delivery_pr_merged under row-level security too, so the read does not grow with the history.
+SELECT project_id, payload FROM delivery_pr
+WHERE merged_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND merged_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+ORDER BY merged_at, id;

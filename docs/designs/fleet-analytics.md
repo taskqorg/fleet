@@ -72,20 +72,23 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 | Part | Content |
 |---|---|
 | `totals`, `previous` | Runs, runs that never started, sessions, input, output and cache-read tokens, wall hours, cost, failed and cancelled count and share. |
-| `unit` | Merged pull requests and completed tasks of both windows, cost per each, and spend by the current state of the run's task (`completed`, `in_progress`, `waiting_question`, `awaiting_result`, `paused`, `bot_session`, `no_task`). |
+| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost per merged pull request, one row per project), and spend by the current state of the run's task (`completed`, `in_progress`, `waiting_question`, `awaiting_result`, `paused`, `bot_session`, `no_task`). |
 | `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, most spend first. |
 | `topSessions` | The `top` (default 10) sessions by cost: code, title, profile, runs, turns, cost, task state. |
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
-| `notes` | What is not recorded: the billed cost, the run-to-pull-request link, a task's time box, typed review outcomes, the cost of a question, local sessions Fleet did not run. |
+| `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
+| `notes` | The count and cost of the window's child agents, which are left out, and what is not recorded: the billed cost, the run-to-pull-request link, a task's time box, typed review outcomes, the cost of a question, local sessions Fleet did not run. |
 
-**Cost.** `{usd, basis, meteredUsd?, unpriced}`: the known USD with the one basis of its runs (`subscription` is a
+**Cost.** `{usd, basis, meteredUsd?, unpriced, repricing}`: the known USD with the one basis of its runs (`subscription` is a
 list-price equivalent, not a bill), `mixed` with the metered part beside it, or `unavailable`. A run without one ready
 USD figure in `execution_spend` counts in `unpriced` and never as zero; so does one whose figure leaves usage out,
 with its known part in `usd`. A cost row a price change marked stale is not priced live here as `spend_summary` does:
-it counts in `unpriced` and a note gives the count. A run is not linked to a pull request: cost per merged pull
-request divides the spend of the delivery history's project by its merged pull requests, and cost per completed task
-divides the window's totals.
+it counts in `repricing`, apart from `unpriced`, and the reply's `repricing` gives those runs' tokens, so a low total
+is visible. A run is not linked to a pull request: `unit.prCost` divides a project's spend in the window by that
+project's pull requests merged in it, per project and never across projects. Cost per completed task divides the
+window's totals. Measured child agents are their own executions: they are not runs here, and a note gives their
+count and cost in the window.
 
 **Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.
 Failed launches are failed runs, started or not; a run cancelled before it started counts in `totals` only.
@@ -106,8 +109,9 @@ Failed launches are failed runs, started or not; a run cancelled before it start
 [pricing refresh](#provider-pricing-refresh), and reports what stands out; the trigger is not configured yet.
 
 **Query cost** (production, 2026-11-30, 1,628 agent runs in 48 hours among 100,000 gateway calls, read role without
-row-level security): the runs read 62 ms, never-started launches 7 ms, preparing runs 5 ms, queue wait 10 ms,
-questions 3 ms. Not measured as `fleet_app` under row-level security.
+row-level security): the runs read, child agents included, 51 ms, never-started launches 7 ms, preparing runs 5 ms, queue wait 10 ms,
+questions 3 ms, merged pull requests 3 ms as a scan of 1,330 records before the column `delivery_pr.merged_at` and its index
+`delivery_pr_merged`, which bound the read to the window under row-level security. Not measured as `fleet_app` under row-level security.
 
 ## System activity
 

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,14 +73,26 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_at) VALUES ('wr-q2', 'operator_decision', 'fleet', 'b?', $1)`, now.Add(-5*time.Hour))
 
 	// One pull request of the delivery history merged in the window, ten minutes from opening to merge.
-	exec(`INSERT INTO delivery_pr (id, number, payload, project_id) VALUES ('delivery-pr:7', 7, $1, 'fleet')`, jsonBytes(contract.DeliveryPr{Number: 7,
+	exec(`INSERT INTO delivery_pr (id, number, payload, project_id, merged_at) VALUES ('delivery-pr:7', 7, $1, 'fleet', ($1::jsonb->>'merged')::timestamptz)`, jsonBytes(contract.DeliveryPr{Number: 7,
 		Merged: now.Add(-time.Hour).Format(time.RFC3339), Durations: map[string]int64{"lead": 600_000}, Installed: map[string]string{}, QueueRuns: 2, QueueRemovals: 1, Flakes: 1}))
+
+	exec(`INSERT INTO delivery_pr (id, number, payload, project_id, merged_at) VALUES ('delivery-pr:6', 6, $1, 'fleet', ($1::jsonb->>'merged')::timestamptz)`, jsonBytes(contract.DeliveryPr{Number: 6,
+		Merged: now.Add(-30 * time.Hour).Format(time.RFC3339), Durations: map[string]int64{"lead": 900_000}, Installed: map[string]string{}}))
+	exec(`INSERT INTO delivery_history_state (id, project_id, refreshed_at) VALUES ('delivery-history', 'fleet', $1) ON CONFLICT DO NOTHING`, now.Format(time.RFC3339))
+	// A price change marked one run's cost row stale; a measured child agent ran beside the runs.
+	run("wr-st", "wr-s2", "coding-worker", "", "succeeded", "", 2*time.Hour, 5000, 0, 1, 9)
+	exec(`UPDATE execution_spend SET stale = true WHERE execution_id = 'wr-st'`)
+	run("wr-child", "wr-s1", "coding-worker", "", "succeeded", "", time.Hour, 100, 0, 1, 7)
+	exec(`UPDATE execution SET kind = 'child_agent' WHERE id = 'wr-child'`)
+	exec(`INSERT INTO execution_spend (execution_id, project_id, started_at, kind, state, purpose, cost_currency, cost_basis, cost_value)
+	 VALUES ('wr-child', 'fleet', $1, 'child_agent', 'succeeded', 'task', 'USD', 'subscription', 7)
+	 ON CONFLICT (execution_id) DO UPDATE SET kind = 'child_agent', cost_currency = 'USD', cost_basis = 'subscription', cost_value = 7, stale = false, payload = NULL, cost_unpriced = 0`, now.Add(-time.Hour))
 
 	var out contract.AnalyticsWorkReportReply
 	e.opInto(t, "analytics_work_report", map[string]any{}, e.ownerHeaders(), &out)
 
 	tt := out.Totals
-	if tt.Runs != 6 || tt.NotStarted != 2 || tt.Sessions != 5 || tt.Failed != 3 || tt.FailedShare != 0.375 || tt.TokensOutput != 20050 || tt.WallHours != 6 {
+	if tt.Runs != 7 || tt.NotStarted != 2 || tt.Sessions != 5 || tt.Failed != 3 || tt.FailedShare != 0.333 || tt.TokensOutput != 25050 || tt.WallHours != 7 {
 		t.Fatalf("totals %+v", tt)
 	}
 	if tt.Cost.Usd != 33.5 || tt.Cost.Basis != "subscription" || tt.Cost.Unpriced != 1 {
@@ -95,7 +108,7 @@ func TestAnalyticsWorkReport(t *testing.T) {
 		}
 		return out.Unit.ByTaskState[i]
 	}
-	if g := state("in_progress"); g.Runs != 4 || g.Cost.Usd != 33 {
+	if g := state("in_progress"); g.Runs != 5 || g.Cost.Usd != 33 {
 		t.Fatalf("in progress %+v", g)
 	}
 	if g := state("bot_session"); g.Runs != 2 || g.Failed != 1 || g.Cost.Usd != 0.5 {
@@ -104,7 +117,7 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	if len(out.ByProfile) != 3 || out.ByProfile[0].Key != "coding-worker" || len(out.ByBot) != 1 || out.ByBot[0].Key != "hal0" || out.ByModel[0].Key != "gpt-6" {
 		t.Fatalf("breakdowns %+v %+v %+v", out.ByProfile, out.ByBot, out.ByModel)
 	}
-	if s := out.TopSessions[0]; s.SessionId != "wr-s2" || s.Cost.Usd != 20 || s.Turns != 5 || s.TaskState != "in_progress" || s.Profile != "coding-worker" {
+	if s := out.TopSessions[0]; s.SessionId != "wr-s2" || s.Cost.Usd != 20 || s.Turns != 6 || s.TaskState != "in_progress" || s.Profile != "coding-worker" {
 		t.Fatalf("top session %+v", s)
 	}
 
@@ -135,8 +148,31 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	if d := out.Delivery; d == nil || d.MergedPrs != 1 || d.Flakes != 1 || d.QueueRemovals != 1 || len(d.Stats) != 3 || d.Stats[2].Key != "lead" || d.Stats[2].P95Ms != 600_000 {
 		t.Fatalf("delivery %+v", out.Delivery)
 	}
-	if u := out.Unit; u.MergedPrs != 1 || u.CostPerMergedPr == nil || *u.CostPerMergedPr != 33.5 || u.CostPerCompletedTask != nil || len(out.Notes) == 0 {
+	if u := out.Unit; u.MergedPrs != 1 || u.PreviousMergedPrs != 1 || len(u.PrCost) != 1 || u.PrCost[0].ProjectId != "fleet" || u.PrCost[0].MergedPrs != 1 ||
+		u.PrCost[0].CostPerMergedPr == nil || *u.PrCost[0].CostPerMergedPr != 33.5 || u.CostPerCompletedTask != nil {
 		t.Fatalf("unit %+v", u)
+	}
+	// The stale cost row is apart from unpriced runs, with its tokens; the child agent is named in notes, not counted.
+	if r := out.Repricing; r.Runs != 1 || r.TokensOutput != 5000 || tt.Cost.Repricing != 1 {
+		t.Fatalf("repricing %+v cost %+v", r, tt.Cost)
+	}
+	if !slices.ContainsFunc(out.Notes, func(n string) bool { return strings.Contains(n, "left out: 1 in the window, 7.00 USD") }) {
+		t.Fatalf("notes %q", out.Notes)
+	}
+
+	// The merged-pull-request read can use delivery_pr_merged under row-level security: its cost follows the window.
+	tx, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(e.ctx)
+	var plan string
+	if _, err := tx.Exec(e.ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(e.ctx, `EXPLAIN (FORMAT JSON) SELECT project_id, payload FROM delivery_pr WHERE merged_at >= $1 AND merged_at < $2`,
+		now.Add(-48*time.Hour), now).Scan(&plan); err != nil || !strings.Contains(plan, "delivery_pr_merged") {
+		t.Fatalf("plan %s %v", plan, err)
 	}
 
 	// Thresholds are parameters: a lower one flags the repeated launch failure, a higher one drops the heavy run.

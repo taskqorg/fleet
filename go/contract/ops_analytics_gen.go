@@ -253,6 +253,7 @@ type AnalyticsWorkReportReply struct {
 	Notes        []string                      `json:"notes"`
 	Previous     WorkReportTotals              `json:"previous"`
 	PreviousFrom string                        `json:"previousFrom"`
+	Repricing    WorkReportRepricing           `json:"repricing"`
 	Thresholds   AnalyticsWorkReportThresholds `json:"thresholds"`
 	To           string                        `json:"to"`
 	TopSessions  []WorkReportSession           `json:"topSessions"`
@@ -312,6 +313,9 @@ func (v *AnalyticsWorkReportReply) Validate() error {
 		return Missing("notes")
 	}
 	if err := Check(&v.Previous, "previous"); err != nil {
+		return err
+	}
+	if err := Check(&v.Repricing, "repricing"); err != nil {
 		return err
 	}
 	if err := Check(&v.Thresholds, "thresholds"); err != nil {
@@ -598,6 +602,7 @@ func (v *SpendSummaryRequest) Validate() error {
 type WorkReportCost struct {
 	Basis      string   `json:"basis"`
 	MeteredUsd *float64 `json:"meteredUsd,omitempty"`
+	Repricing  int64    `json:"repricing"`
 	Unpriced   int64    `json:"unpriced"`
 	Usd        float64  `json:"usd"`
 }
@@ -702,6 +707,21 @@ func (v *WorkReportGroup) Validate() error {
 	return nil
 }
 
+type WorkReportPrCost struct {
+	Cost            WorkReportCost `json:"cost"`
+	CostPerMergedPr *float64       `json:"costPerMergedPr,omitempty"`
+	MergedPrs       int64          `json:"mergedPrs"`
+	ProjectId       string         `json:"projectId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportPrCost) Validate() error {
+	if err := Check(&v.Cost, "cost"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type WorkReportQuestionKind struct {
 	Answered        int64    `json:"answered"`
 	Asked           int64    `json:"asked"`
@@ -750,6 +770,19 @@ type WorkReportQueueWait struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *WorkReportQueueWait) Validate() error {
+	return nil
+}
+
+// WorkReportRepricing: The window's runs whose cost is not in any usd of the report because their cost row waits to be priced again, with their tokens; apart from unpriced runs.
+type WorkReportRepricing struct {
+	Runs            int64 `json:"runs"`
+	TokensCacheRead int64 `json:"tokensCacheRead"`
+	TokensInput     int64 `json:"tokensInput"`
+	TokensOutput    int64 `json:"tokensOutput"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportRepricing) Validate() error {
 	return nil
 }
 
@@ -909,13 +942,13 @@ func (v *WorkReportTotals) Validate() error {
 }
 
 type WorkReportUnit struct {
-	ByTaskState            []WorkReportGroup `json:"byTaskState"`
-	CompletedTasks         int64             `json:"completedTasks"`
-	CostPerCompletedTask   *float64          `json:"costPerCompletedTask,omitempty"`
-	CostPerMergedPr        *float64          `json:"costPerMergedPr,omitempty"`
-	MergedPrs              int64             `json:"mergedPrs"`
-	PreviousCompletedTasks int64             `json:"previousCompletedTasks"`
-	PreviousMergedPrs      int64             `json:"previousMergedPrs"`
+	ByTaskState            []WorkReportGroup  `json:"byTaskState"`
+	CompletedTasks         int64              `json:"completedTasks"`
+	CostPerCompletedTask   *float64           `json:"costPerCompletedTask,omitempty"`
+	MergedPrs              int64              `json:"mergedPrs"`
+	PrCost                 []WorkReportPrCost `json:"prCost"`
+	PreviousCompletedTasks int64              `json:"previousCompletedTasks"`
+	PreviousMergedPrs      int64              `json:"previousMergedPrs"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -925,6 +958,14 @@ func (v *WorkReportUnit) Validate() error {
 	}
 	for i := range v.ByTaskState {
 		if err := Check(&v.ByTaskState[i], "byTaskState"); err != nil {
+			return err
+		}
+	}
+	if v.PrCost == nil {
+		return Missing("prCost")
+	}
+	for i := range v.PrCost {
+		if err := Check(&v.PrCost[i], "prCost"); err != nil {
 			return err
 		}
 	}

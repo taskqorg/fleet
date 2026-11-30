@@ -10,6 +10,44 @@ import (
 	"time"
 )
 
+const workReportMergedPrs = `-- name: WorkReportMergedPrs :many
+SELECT project_id, payload FROM delivery_pr
+WHERE merged_at >= $1::pg_catalog.timestamptz AND merged_at < $2::pg_catalog.timestamptz
+ORDER BY merged_at, id
+`
+
+type WorkReportMergedPrsParams struct {
+	WinFrom time.Time
+	WinTo   time.Time
+}
+
+type WorkReportMergedPrsRow struct {
+	ProjectID string
+	Payload   []byte
+}
+
+// The delivery history's pull requests merged in [win_from, win_to), with their project; served by
+// delivery_pr_merged under row-level security too, so the read does not grow with the history.
+func (q *Queries) WorkReportMergedPrs(ctx context.Context, arg WorkReportMergedPrsParams) ([]WorkReportMergedPrsRow, error) {
+	rows, err := q.db.Query(ctx, workReportMergedPrs, arg.WinFrom, arg.WinTo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkReportMergedPrsRow
+	for rows.Next() {
+		var i WorkReportMergedPrsRow
+		if err := rows.Scan(&i.ProjectID, &i.Payload); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workReportNotStarted = `-- name: WorkReportNotStarted :many
 SELECT e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem, coalesce(e.project_id, '')::text AS project_id,
   coalesce(e.profile_id, '')::text AS profile_id,
@@ -224,7 +262,7 @@ func (q *Queries) WorkReportQueueWait(ctx context.Context, arg WorkReportQueueWa
 
 const workReportRuns = `-- name: WorkReportRuns :many
 
-SELECT e.id, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
+SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
   coalesce(t.model, e.model, '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
   coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
@@ -241,7 +279,7 @@ LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
-WHERE e.kind = 'agent_run'
+WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND e.started_at >= $1::pg_catalog.timestamptz
   AND e.started_at < $2::pg_catalog.timestamptz
 `
@@ -253,6 +291,7 @@ type WorkReportRunsParams struct {
 
 type WorkReportRunsRow struct {
 	ID              string
+	Kind            string
 	StartedAt       time.Time
 	State           string
 	Problem         string
@@ -284,6 +323,7 @@ type WorkReportRunsRow struct {
 
 // The agent work report (work_report.go, docs/designs/fleet-analytics.md#agent-work-report): reads only, under the
 // caller's row-level security. Agent runs are kind agent_run; the gateway's tool_run rows are never counted.
+// kind child_agent: a measured child agent (one with totals), which the reply only counts beside the runs.
 // One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
 // no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
 // which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
@@ -299,6 +339,7 @@ func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) 
 		var i WorkReportRunsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
 			&i.StartedAt,
 			&i.State,
 			&i.Problem,

@@ -3,8 +3,11 @@
 -- again, so the change stream (kind delivery) carries only real changes.
 
 -- name: DeliveryPrPut :exec
-INSERT INTO delivery_pr(id, payload, project_id, number) VALUES (@id, @payload::jsonb, @project_id, @number)
-ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now() WHERE delivery_pr.payload IS DISTINCT FROM EXCLUDED.payload;
+-- merged_at is the payload's merge time as a column, for reads by window (WorkReportMergedPrs).
+INSERT INTO delivery_pr(id, payload, project_id, number, merged_at)
+VALUES (@id, @payload::jsonb, @project_id, @number, nullif(@payload::jsonb->>'merged', '')::timestamptz)
+ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, merged_at = EXCLUDED.merged_at, updated_at = now()
+WHERE delivery_pr.payload IS DISTINCT FROM EXCLUDED.payload OR delivery_pr.merged_at IS DISTINCT FROM EXCLUDED.merged_at;
 
 -- name: DeliveryRunPut :exec
 INSERT INTO delivery_run(id, payload, project_id, run_id) VALUES (@id, @payload::jsonb, @project_id, @run_id)
