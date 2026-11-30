@@ -99,7 +99,8 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
-	es, err := agentExecutions(q, s.ID)
+	// The runs' routing fields only (ExecutionTurnsOfSession): this runs under DISPATCH and the session's lock.
+	es, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
 	if err != nil {
 		return none, err
 	}
@@ -109,8 +110,8 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	nativeHost, nativeStale := "", false
 	native := s.NativeSessions[s.continuationKey()]
 	for _, e := range es {
-		if h := deref(e.HostID); h != "" && jsonGiven(e.StartedAt) && e.Actor != "program-worker" {
-			last, lastAccount = h, effectiveAccountID(e.EffectiveAccount)
+		if h := e.HostID; h != "" && e.Started && e.Actor != "program-worker" {
+			last, lastAccount = h, e.EffectiveAccountID
 			if s.NativeSessionID != "" && native.NativeSessionID == s.NativeSessionID && native.ExecutionID == e.ID {
 				nativeHost = h
 			}

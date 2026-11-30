@@ -387,6 +387,66 @@ func (q *Queries) ExecutionTaskOf(ctx context.Context, id string) (*string, erro
 	return task_id, err
 }
 
+const executionTurnsOfSession = `-- name: ExecutionTurnsOfSession :many
+SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
+  (CASE WHEN jsonb_typeof(x.dispatch->'projectId') = 'string' THEN x.dispatch->>'projectId' ELSE '' END)::text AS dispatch_project_id,
+  (CASE WHEN jsonb_typeof(x."agentConfig"->'harness') = 'string' THEN x."agentConfig"->>'harness' ELSE '' END)::text AS harness,
+  (coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,
+  (CASE WHEN jsonb_typeof(x.actor) = 'string' THEN x.actor#>>'{}' ELSE '' END)::text AS actor,
+  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'accountId') = 'string' THEN x."effectiveAccount"->>'accountId' ELSE '' END)::text AS effective_account_id
+FROM execution e
+LEFT JOIN LATERAL jsonb_to_record(e.data) AS x(dispatch jsonb, "agentConfig" jsonb, "startedAt" jsonb, actor jsonb, "effectiveAccount" jsonb) ON true
+WHERE e.kind IN ('agent_run','host_job') AND e.session_id = $1::text
+ORDER BY e.seq
+`
+
+type ExecutionTurnsOfSessionRow struct {
+	ID                 string
+	State              string
+	ProjectID          string
+	HostID             string
+	DispatchProjectID  string
+	Harness            string
+	Started            bool
+	Actor              string
+	EffectiveAccountID string
+}
+
+// The session's runs and host jobs in order, with only what a handoff's turn list and the next turn's routing read
+// (transcriptScoped, agentEnqueue). Both run under DISPATCH or the session's lock, and reading every run's whole
+// record there cost 63 MB of JSON per call on a bot session of 529 runs (2026-11-30, promote.enqueue 8.9 s).
+// A field of another JSON type than its reader expects reads as absent, as the record's lenient readers take it.
+// jsonb_to_record opens each run's data once: one -> per field decompressed it once per field (1.6 s against 0.2 s).
+func (q *Queries) ExecutionTurnsOfSession(ctx context.Context, sessionID string) ([]ExecutionTurnsOfSessionRow, error) {
+	rows, err := q.db.Query(ctx, executionTurnsOfSession, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExecutionTurnsOfSessionRow
+	for rows.Next() {
+		var i ExecutionTurnsOfSessionRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.ProjectID,
+			&i.HostID,
+			&i.DispatchProjectID,
+			&i.Harness,
+			&i.Started,
+			&i.Actor,
+			&i.EffectiveAccountID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const executionUpdate = `-- name: ExecutionUpdate :exec
 UPDATE execution SET observation= $1, project_id= $2, task_id=coalesce(task_id, $3), bot_id=coalesce(bot_id, $4), experiment_id= $5,
  variant= $6, parent_execution_id= $7, session_id= $8, account_id= $9,
