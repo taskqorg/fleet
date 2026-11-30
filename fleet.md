@@ -336,15 +336,13 @@ An environment provides:
 - Software: installed programs, dependencies and capabilities.
 - Workspace: project files, checkout or worktree, inputs and results.
 - Interaction: terminal, browser, APIs and desktop control through computer use (CUA).
-- Project-browser production access uses an exact HTTPS origin, origin-scoped secret headers and a readiness probe.
-  Fleet uses coordinator-managed site-agents credentials. Other projects may use a host-local binding or
-  coordinator-managed credentials under the same project and host grant.
-  Credentials travel only over the authenticated host channel where applicable and private process IPC.
-  Hosts probe production readiness before launches. Generic file bindings send the configured same-origin
-  request directly and reject redirects. Fleet's navigation and identity check is also reported in host observations.
-  Preview grants remain separate. See [coding execution](docs/configuration.md#coding-execution).
-  Browser tool errors retain a redacted outcome, reason and next action. A refused operation preserves a healthy page.
-  An uncertain operation is never replayed. Loss of the origin fence closes the browser.
+- Project-browser production access uses an exact HTTPS origin, scoped secret headers and a readiness probe.
+  Fleet's site-agents credentials are coordinator-managed. Other projects use host-local or coordinator bindings
+  under the same project and host grant. Credentials travel only by private IPC and authenticated host channel.
+  Hosts probe readiness before launch. Generic file bindings probe the same origin directly and refuse redirects.
+  Host observations include Fleet's navigation and identity check. Preview grants are separate.
+  Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay uncertain
+  operations. Fence loss closes the browser. See [coding execution](docs/configuration.md#coding-execution).
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.
