@@ -178,7 +178,7 @@ SELECT id,
        coalesce(data->'dispatch'->>'workingDirectory', data->'workspaceSnapshot'->>'workingDirectory', '')::text AS working_directory,
        coalesce(data->'workspaceSnapshot'->'project', '{}'::jsonb)::jsonb AS workspace_project,
        coalesce(data->>'nativeSessionId', '')::text AS native_session_id,
-       (state = 'succeeded')::boolean AS succeeded
+       (state = 'succeeded' AND observation = 'confirmed')::boolean AS succeeded
 FROM execution
 WHERE session_id = @session_id AND id <> @id AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
   AND data->'effectiveAccount'->>'binding' = @binding::text

@@ -32,7 +32,7 @@ func TestBotAccountChangeResumesAccountThread(t *testing.T) {
 	thread := func(binding, host string) (native string, since []agentTurn) {
 		t.Helper()
 		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) (err error) {
-			native, since, err = botAccountThread(q, &dispatchExecution{ID: "a5"}, "s-bot", binding, host, "", d, turns)
+			native, since, err = botAccountThread(q, &dispatchExecution{ID: "a5"}, &dispatchSession{ID: "s-bot"}, binding, host, "", d, turns)
 			return err
 		}); err != nil {
 			t.Fatal(err)

@@ -437,7 +437,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
 	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
-		native, since, err := botAccountThread(q, e, liveSession.ID, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
+		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
 		}
@@ -476,7 +476,8 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 // run was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns
 // after it; "" when the account has no such thread. Only a succeeded latest run proves the thread: a failed run
 // records the thread it was asked to resume even when the harness refused it.
-func botAccountThread(q *Request, e *dispatchExecution, sid, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
+func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
+	sid := s.ID
 	x, err := q.db().BotAccountLastDispatch(q.ctx(), db.BotAccountLastDispatchParams{SessionID: &sid, ID: e.ID, Binding: binding})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, nil
@@ -487,9 +488,11 @@ func botAccountThread(q *Request, e *dispatchExecution, sid, binding, host, dir 
 		effectiveBotWorkingDir(x.WorkingDirectory, x.WorkspaceProject, x.HostID) != dir {
 		return "", nil, nil
 	}
-	workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{SessionID: &sid, NativeID: x.NativeSessionID})
-	if err != nil || workspaceSession != "" && workspaceSession != sid {
-		return "", nil, err
+	if s.row.Subject != nil { // as the caller checks the session's current thread
+		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{SessionID: &sid, NativeID: x.NativeSessionID})
+		if err != nil || workspaceSession != "" && workspaceSession != sid {
+			return "", nil, err
+		}
 	}
 	since, ok := turnsSince(turns, x.ID, e.ID)
 	if !ok {
