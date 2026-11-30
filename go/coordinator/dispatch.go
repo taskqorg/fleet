@@ -1124,11 +1124,16 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	var ids []string
 	var k *dispatchContext
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
-		if ids, err = q.db().DispQueuedIDs(q.ctx()); err != nil || len(ids) == 0 {
+		_, queued := obs.Start(q.ctx(), "dispatch.queued-ids", obs.KindInternal)
+		rows, err := q.db().DispQueuedIDs(q.ctx())
+		queued.End(err)
+		ids = rows
+		if err != nil || len(ids) == 0 {
 			return err
 		}
+		_, contextRead := obs.Start(q.ctx(), "dispatch.context-read", obs.KindInternal)
 		k, err = loadDispatchContext(q)
+		contextRead.End(err)
 		return err
 	}); err != nil {
 		return err
@@ -1140,7 +1145,8 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		}
 		var locks []string
 		skip := false
-		if err := a.store.Read(ctx, nil, func(q *Request) error {
+		readCtx, readSpan := obs.Start(ctx, "dispatch.execution-pre-read", obs.KindInternal)
+		err := a.store.Read(readCtx, nil, func(q *Request) error {
 			e, err := executionGetAs[dispatchExecution](q, id)
 			if err != nil {
 				return err
@@ -1154,7 +1160,9 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 			}
 			locks = append(locks, DISPATCH) // the session's lock: tried in dispatchOne, never waited for under DISPATCH
 			return nil
-		}); err != nil {
+		})
+		readSpan.End(err)
+		if err != nil {
 			return err
 		}
 		if skip {
@@ -1162,7 +1170,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		}
 		ectx, span := obs.Start(ctx, "dispatch.execution", obs.KindInternal)
 		span.Set("fleet.execution.id", id)
-		err := a.store.Write(ectx, nil, locks, func(q *Request) error { return a.dispatchOne(q, id, k, polling, st) })
+		err = a.store.Write(ectx, nil, locks, func(q *Request) error { return a.dispatchOne(q, id, k, polling, st) })
 		span.End(err)
 		if err != nil {
 			return err

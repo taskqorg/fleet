@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/obs"
 )
 
@@ -18,12 +19,30 @@ import (
 // Risk: slow but continuous single-flight work opens periodic false absence findings.
 func TestPassAbsenceUsesLastCompletion(t *testing.T) {
 	const trace = "12345678901234567890123456789012"
+	const successor = "22345678901234567890123456789012"
 	var age atomic.Int32
 	age.Store(261)
 	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(query), "name LIKE 'pass.%'") {
+		body, _ := io.ReadAll(r.Body)
+		query, params := string(body), r.URL.Query()
+		switch {
+		case strings.Contains(query, "name LIKE 'pass.%'"):
 			fmt.Fprintf(w, "{\"Name\":\"pass.placement-fixture\",\"Age\":%d,\"Duration\":104,\"TraceID\":%q}\n", age.Load(), trace)
+		case strings.Contains(query, "name = {name:String}"):
+			if strings.Contains(query, "project_id IN") {
+				return // the system root is invisible to a project-only reader
+			}
+			if params.Get("param_name") == "pass.dispatch" && params.Get("param_from") == "2026-11-30 18:00:00.000001" &&
+				strings.Contains(query, "start >= {from:") && strings.Contains(query, "start < {until:") {
+				switch {
+				case strings.Contains(query, "parent_span_id = ''") && strings.Contains(query, "ORDER BY start ASC, trace_id ASC LIMIT 1"):
+					fmt.Fprintf(w, "{\"TraceID\":%q}\n", successor)
+				case strings.Contains(query, "ORDER BY duration_ns DESC, start DESC, trace_id LIMIT 1"):
+					fmt.Fprintf(w, "{\"TraceID\":%q}\n", trace)
+				}
+			}
+		case params.Get("param_t") == successor || params.Get("param_t") == trace:
+			fmt.Fprintf(w, "{\"TraceID\":%q,\"SpanID\":\"0123456789abcdef\",\"Service\":\"coordinator\",\"Name\":\"pass.dispatch\",\"Kind\":\"pass\",\"Start\":\"2026-11-30 18:00:04.000001\",\"Outcome\":\"ok\",\"DurationMs\":200,\"Visible\":1}\n", params.Get("param_t"))
 		}
 	}))
 	t.Cleanup(ch.Close)
@@ -50,6 +69,37 @@ func TestPassAbsenceUsesLastCompletion(t *testing.T) {
 	if findings, err = spanRules(context.Background()); err != nil || len(findings) != 0 {
 		t.Fatalf("30 s after a restart: findings=%+v err=%v", findings, err)
 	}
+
+	t.Run("successor lookup", func(t *testing.T) {
+		pass := &contract.TelemetryPassLookup{Name: "pass.dispatch", From: "2026-11-30T18:00:00.000001Z", Until: "2026-11-30T18:01:00Z"}
+		req := &contract.TelemetryTraceRequest{Pass: pass}
+		owner := &Request{person: &Person{Owner: true}}
+		if got, err := telemetryTrace(owner, req); err != nil || deref(got.TraceId) != trace {
+			t.Fatalf("default lookup = %+v, %v", got, err)
+		}
+		pass.Order = ptr("earliest")
+		got, err := telemetryTrace(owner, req)
+		if err != nil || deref(got.TraceId) != successor || len(got.Spans) != 1 {
+			t.Fatalf("successor lookup = %+v, %v", got, err)
+		}
+		s := got.Spans[0]
+		if s.Name != "pass.dispatch" || s.ParentSpanId != nil || s.Start != "2026-11-30T18:00:04.000001Z" || s.DurationMs != 200 || s.Outcome != "ok" {
+			t.Fatalf("successor root = %+v", s)
+		}
+		for _, person := range []*Person{owner.person, {}} {
+			pass.Name = "pass.empty"
+			if person != owner.person {
+				pass.Name = "pass.dispatch"
+			}
+			if got, err := telemetryTrace(&Request{person: person}, req); err != nil || got.TraceId != nil || got.Spans == nil || len(got.Spans) != 0 || got.Hidden != 0 {
+				t.Fatalf("no visible match = %+v, %v", got, err)
+			}
+		}
+		spanStore = nil
+		if got, err := telemetryTrace(owner, req); got.TraceId != nil || err == nil || !strings.Contains(err.Error(), "Span store unavailable") {
+			t.Fatalf("unavailable store = %+v, %v", got, err)
+		}
+	})
 }
 
 // Requirement: one finding per saturated host gives threshold counts, latest swap and the top three memory consumers

@@ -1,19 +1,29 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // Risk: a parent that was busy or stalled answers every waiting child wake in a model turn of its own, each re-reading
 // its whole thread (2026-11-30, C-FLT-592: 131 wakes of 12 children drained as 131 turns, 3-12 hours late).
 func TestWaitingNoticesStartOneTurn(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+	ctx, trace := obs.Start(e.ctx, "fixture.dispatch", obs.KindPass)
+	spans := map[string]*obs.Span{}
+	obs.SetSink(func(s *obs.Span) {
+		if s.TraceID == trace.TraceID {
+			spans[s.Name] = s
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+	if err := e.app.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		parent := agentSession{ID: "fold-parent"}
 		child := agentSession{ID: "fold-child", CreatedBySessionID: parent.ID}
 		for _, s := range []*agentSession{&parent, &child} {
@@ -127,6 +137,20 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if err := dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error { return e.app.dispatchRun(ctx, "") }); err != nil {
+		t.Fatal(err)
+	}
+	for child, parent := range map[string]string{
+		"dispatch.queued-ids":         "dispatch.place",
+		"dispatch.context-read":       "dispatch.place",
+		"dispatch.execution-pre-read": "dispatch.place",
+		"promote.agent-enqueue":       "promote.enqueue",
+	} {
+		s, p := spans[child], spans[parent]
+		if s == nil || p == nil || s.ParentSpanID != p.SpanID || s.Outcome != obs.OK || len(s.Attrs) != 0 || !obs.Valid(s) {
+			t.Fatalf("expected a complete timing span %s under %s, got %+v", child, parent, s)
+		}
 	}
 }
 

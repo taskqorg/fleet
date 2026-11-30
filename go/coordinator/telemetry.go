@@ -452,7 +452,7 @@ func chTime(s string) string {
 	return s
 }
 
-func slowestPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string, error) {
+func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string, error) {
 	from, fromErr := time.Parse(time.RFC3339, pass.From)
 	until, untilErr := time.Parse(time.RFC3339, pass.Until)
 	from, until = from.Truncate(time.Microsecond), until.Truncate(time.Microsecond)
@@ -462,6 +462,18 @@ func slowestPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string, e
 	if !strings.HasPrefix(pass.Name, "pass.") || pass.Name == "pass." {
 		return "", fail(400, "Specify the full pass span name")
 	}
+	order := "duration_ns DESC, start DESC, trace_id"
+	root := ""
+	if pass.Order != nil {
+		switch *pass.Order {
+		case "slowest":
+		case "earliest":
+			root = " AND parent_span_id = ''"
+			order = "start ASC, trace_id ASC"
+		default:
+			return "", fail(400, "Pass order must be slowest or earliest")
+		}
+	}
 	if spanStore == nil {
 		return "", fail(503, "Span store unavailable")
 	}
@@ -470,8 +482,8 @@ func slowestPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string, e
 	var rows []struct{ TraceID string }
 	if err := spanStore.Query(q.ctx(), `SELECT trace_id AS TraceID FROM span
 	WHERE service = 'coordinator' AND kind = 'pass' AND name = {name:String}
-	AND start >= {from:DateTime64(6, 'UTC')} AND start < {until:DateTime64(6, 'UTC')} AND `+where+`
-	ORDER BY duration_ns DESC, start DESC, trace_id LIMIT 1`, params, &rows); err != nil {
+	AND start >= {from:DateTime64(6, 'UTC')} AND start < {until:DateTime64(6, 'UTC')} AND `+where+root+`
+	ORDER BY `+order+` LIMIT 1`, params, &rows); err != nil {
 		return "", fail(503, "Span store unavailable")
 	}
 	if len(rows) == 0 {
@@ -512,7 +524,7 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 			return out, fail(400, "Specify one of traceId, executionId, deliveryWindow or pass")
 		}
 		var err error
-		traceID, err = slowestPassTrace(q, r.Pass)
+		traceID, err = completedPassTrace(q, r.Pass)
 		if err != nil || traceID == "" {
 			return out, err
 		}
