@@ -377,6 +377,10 @@ func (e *executor) insideDirs(dir string) bool {
 func (e *executor) forbidden() []string { return []string{e.root, e.sessions} }
 
 func (e *executor) receipt(c contract.Command, status string, native string) error {
+	return e.receiptWithSpawn(c, status, native, nil)
+}
+
+func (e *executor) receiptWithSpawn(c contract.Command, status string, native string, spawn *contract.NativeSpawnEvidence) error {
 	declared := e.declared
 	e.declared = nil
 	cid, err := idOf(c, "id")
@@ -390,7 +394,7 @@ func (e *executor) receipt(c contract.Command, status string, native string) err
 	if declared == nil {
 		declared = []string{}
 	}
-	r := contract.Receipt{HostId: e.host, CommandId: cid, ExecutionId: ex, Status: contract.ReceiptStatus(status), Artifacts: declared}
+	r := contract.Receipt{HostId: e.host, CommandId: cid, ExecutionId: ex, Status: contract.ReceiptStatus(status), Artifacts: declared, NativeSpawn: spawn}
 	if native != "" {
 		r.NativeSessionId = &native
 	}
@@ -416,6 +420,10 @@ func (e *executor) nativeEvent(c contract.Command, seq uint64, kind string, data
 }
 
 func (e *executor) finish(c contract.Command, status, native string) error {
+	return e.finishWithSpawn(c, status, native, nil)
+}
+
+func (e *executor) finishWithSpawn(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence) error {
 	id, _ := idOf(c, "id")
 	execution, _ := idOf(c, "executionId")
 	if l := e.live[execution]; l != nil && l.mcp != nil && l.commandID() == id {
@@ -424,7 +432,7 @@ func (e *executor) finish(c contract.Command, status, native string) error {
 		}
 	}
 	return e.inTx(func() error {
-		if err := e.receipt(c, status, native); err != nil {
+		if err := e.receiptWithSpawn(c, status, native, spawn); err != nil {
 			return err
 		}
 		cid, err := idOf(c, "id")

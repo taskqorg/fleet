@@ -351,6 +351,7 @@ type agentExecution struct {
 	Dispatch         *agentDispatch  `json:"dispatch,omitempty"`
 	Traceparent      string          `json:"traceparent,omitempty"`
 	TraceActor       string          `json:"traceActor,omitempty"`
+	LaunchTriggerID  string          `json:"launchTriggerId,omitempty"`
 	ContinuationKey  string          `json:"continuationKey,omitempty"`
 	NativeSessionID  string          `json:"nativeSessionId,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
@@ -365,7 +366,9 @@ type agentExecution struct {
 	Error                 string                 `json:"error,omitempty"`
 	Problem               string                 `json:"problem,omitempty"`
 	BotContext            *botExecutionContext   `json:"botContext,omitempty"`
-	rest                  recordRest
+
+	NativeSpawn *nativeSpawnObservation `json:"nativeSpawnObservation,omitempty"`
+	rest        recordRest
 }
 
 func (e *agentExecution) UnmarshalJSON(b []byte) error {

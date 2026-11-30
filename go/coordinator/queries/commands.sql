@@ -53,3 +53,14 @@ SELECT host_id::text AS host_id, count(*)::int AS n FROM command WHERE status='p
 -- name: CommandsOfExecution :many
 -- An execution's commands in creation order (transport_inspect).
 SELECT id, kind, status FROM command WHERE execution_id=$1 ORDER BY seq;
+
+-- name: NativeSpawnFirstFailure :one
+-- Observations compare with the first durably settled failure of this launch generation.
+SELECT coalesce((
+  SELECT id FROM execution
+  WHERE coalesce(project_id, '') = @project_id::text
+    AND host_id = @host_id::text AND data->>'launchTriggerId' = @trigger_id::text
+    AND data->'nativeSpawnObservation'->>'generation' = @generation::text
+    AND data->'nativeSpawnObservation'->>'decision' = 'first_failure'
+  LIMIT 1
+), '')::text;

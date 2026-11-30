@@ -322,3 +322,34 @@ func (q *Queries) CommandsStopOpen(ctx context.Context, arg CommandsStopOpenPara
 	}
 	return items, nil
 }
+
+const nativeSpawnFirstFailure = `-- name: NativeSpawnFirstFailure :one
+SELECT coalesce((
+  SELECT id FROM execution
+  WHERE coalesce(project_id, '') = $1::text
+    AND host_id = $2::text AND data->>'launchTriggerId' = $3::text
+    AND data->'nativeSpawnObservation'->>'generation' = $4::text
+    AND data->'nativeSpawnObservation'->>'decision' = 'first_failure'
+  LIMIT 1
+), '')::text
+`
+
+type NativeSpawnFirstFailureParams struct {
+	ProjectID  string
+	HostID     string
+	TriggerID  string
+	Generation string
+}
+
+// Observations compare with the first durably settled failure of this launch generation.
+func (q *Queries) NativeSpawnFirstFailure(ctx context.Context, arg NativeSpawnFirstFailureParams) (string, error) {
+	row := q.db.QueryRow(ctx, nativeSpawnFirstFailure,
+		arg.ProjectID,
+		arg.HostID,
+		arg.TriggerID,
+		arg.Generation,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}

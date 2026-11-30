@@ -1,11 +1,109 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"fleet/contract"
+	"fleet/harnessrelease"
 )
+
+// A real kernel rejection crosses the detached worker reply and is retained on the terminal outbox receipt.
+func TestNativeSpawnE2BIGReceipt(t *testing.T) {
+	e, root := scriptExecutor(t)
+	home, nativeHome := t.TempDir(), t.TempDir()
+	harness, registry := filepath.Join(root, "codex-fixture"), filepath.Join(root, "accounts.json")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	account := M{"harness": "codex", "home": home, "nativeHome": nativeHome, "executable": harness,
+		"mcpServers": M{"fixture": M{"transport": "stdio", "command": exe(), "args": []string{strings.Repeat("x", 512<<10)}}}}
+	if err := os.WriteFile(registry, []byte(enc(M{"fixture": account})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+	for _, negotiated := range []bool{false, true} {
+		cid := "legacy-start"
+		if negotiated {
+			cid = "typed-start"
+		}
+		payload := M{"model": "gpt-6.1-sol", "effort": "low", "account": "fixture", "text": "fixture", "readOnly": true,
+			"agentConfig": M{"id": "baseline", "model": "gpt-6.1-sol", "effort": "low", "instructions": "fixture",
+				"mcpServers": []any{M{"id": "fixture", "data": M{"tools": []string{"inspect"}}}}, "fleetTools": false, "collaborationTools": false}}
+		if negotiated {
+			payload["observeNativeSpawn"] = true
+		}
+		if err := e.run(M{"id": cid, "executionId": cid, "sessionId": cid, "kind": "start", "payload": payload}); err != nil {
+			t.Fatal(err)
+		}
+		var body string
+		if err := e.db.QueryRow(`SELECT body FROM outbox WHERE route=? AND json_extract(body,'$.commandId')=?
+			AND json_extract(body,'$.status')='failed'`, contract.RouteReceipts.Path, cid).Scan(&body); err != nil {
+			t.Fatalf("%s: %v (reasons %v)", cid, err, failureReasons(t, e, cid))
+		}
+		var receipt contract.Receipt
+		if err := json.Unmarshal([]byte(body), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		reasons := failureReasons(t, e, cid)
+		if len(reasons) != 1 || !strings.HasPrefix(reasons[0], "harness did not start: ") {
+			t.Fatalf("want native spawn failure, got %v", reasons)
+		}
+		if !negotiated {
+			if receipt.NativeSpawn != nil {
+				t.Fatalf("legacy coordinator received spawn evidence: %+v", receipt.NativeSpawn)
+			}
+			continue
+		}
+		got := receipt.NativeSpawn
+		if got == nil || got.Stage != contract.NativeSpawnStageNativeProcessSpawn || got.Errno == nil ||
+			*got.Errno != contract.NativeSpawnErrnoE2BIG || got.Generation != nil {
+			t.Fatalf("want typed E2BIG with unknown build, got %+v (reasons %v)", got, reasons)
+		}
+	}
+}
+
+func TestNativeSpawnGenerationUsesSizeAndBuild(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("comparable direct ELF launch is measured on Linux")
+	}
+	root := t.TempDir()
+	asset := harnessrelease.Asset{SHA256: strings.Repeat("a", 64)}
+	path := filepath.Join(root, asset.Executable("codex"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe(), path); err != nil {
+		t.Fatal(err)
+	}
+	executorVersion := "1.261130.0"
+	release := harnessRelease{root: root, assets: map[string]harnessrelease.Asset{"codex": asset}}
+	generation := func(path, arg, env string) string {
+		cmd := exec.Command(path, arg)
+		cmd.Env = []string{env}
+		return str0(nativeLaunchGeneration(cmd, "codex", release, executorVersion))
+	}
+	first := generation(path, "turn-a", "NAME=first")
+	if first == "" || generation(path, "turn-b", "NAME=other") != first {
+		t.Fatal("same build and shape should compare across distinct turn content")
+	}
+	if generation(path, "turn-with-different-size", "NAME=first") == first ||
+		generation(path, "turn-a", "NAME=different-size") == first {
+		t.Fatal("material size change was ignored")
+	}
+	if generation(exe(), "turn-a", "NAME=first") != "" {
+		t.Fatal("unmanaged entry was assigned a comparable generation")
+	}
+	executorVersion = "1.261130.1"
+	if generation(path, "turn-a", "NAME=first") == first {
+		t.Fatal("executor generation change was ignored")
+	}
+}
 
 // failureReasons: the preparation.failed reasons the executor queued for an execution.
 func failureReasons(t *testing.T, e *executor, execution string) []string {

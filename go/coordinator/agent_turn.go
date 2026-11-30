@@ -204,6 +204,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	if prov != nil && validTraceparent(prov.Traceparent) {
 		e.Traceparent, e.TraceActor = prov.Traceparent, prov.TraceActor
 	}
+	if prov != nil {
+		e.LaunchTriggerID = prov.TriggerID
+	}
 	if s.BotID != "" && e.BotContext == nil {
 		if b, err := unscoped(q, func() (botFull, error) { return readBotFull(q, s.BotID) }); err == nil {
 			e.BotContext = botContextOf(&b, "")

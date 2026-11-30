@@ -457,6 +457,12 @@ Observation confidence is separate from execution state. Lost contact means curr
 
 Routine work advances automatically. People resolve substantive decisions and exceptions beyond the system's authority; project acceptance rules still apply.
 
+### Native launch failure observation
+
+Fleet retains typed `E2BIG` from the native harness spawn boundary on the original execution. A shadow comparison groups confirmed failures by logical trigger, destination and comparable launch generation, independent of request and schedule slot IDs. The first failure is the reference for later comparisons. A matching successful spawn exposes a possible false positive. An alternate destination remains independently eligible. Missing generation evidence stays unknown. Legacy failure text is eligible only for historical replay.
+
+The observation has no authority over placement, starts, queued intents or cursor advancement. Before any enforcement, verify both commit orders for failure settlement and first host handoff, including reconciliation of the same command after a lost handoff reply. Keep each affected subject durable before advancing a shared cursor. Reconcile uncertain preparation effects before retry or alternate placement.
+
 ## Stack
 
 Fleet's services move to Go, one language for all of them: the coordinator first, then the executor and the gateway together; the executor probe showed it builds without a C compiler (pull request #115).

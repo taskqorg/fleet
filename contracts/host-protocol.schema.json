@@ -904,9 +904,23 @@
         },
         "error": {
           "type": "string"
-        }
+        },
+        "nativeSpawn": {"$ref": "#/$defs/NativeSpawnEvidence"}
       }
     },
+    "NativeSpawnEvidence": {
+      "$comment": "Start command only. An errno identifies a rejected spawn. A started receipt carries the same stage with no errno. Missing generation means unverified equivalence.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["stage"],
+      "properties": {
+        "stage": {"$ref": "#/$defs/NativeSpawnStage"},
+        "errno": {"$ref": "#/$defs/NativeSpawnErrno"},
+        "generation": {"type": "string"}
+      }
+    },
+    "NativeSpawnStage": {"type": "string", "enum": ["native_process_spawn"]},
+    "NativeSpawnErrno": {"type": "string", "enum": ["E2BIG"]},
     "ReceiptStatus": {
       "type": "string",
       "enum": [
@@ -1079,6 +1093,10 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "observeNativeSpawn": {
+          "$comment": "Omit for legacy receipts. False opts into typed E2BIG. True also requests launch generation and successful spawn evidence for a trigger.",
+          "type": "boolean"
+        },
         "harness": {
           "type": "string"
         },

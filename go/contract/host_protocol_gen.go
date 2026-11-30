@@ -2179,6 +2179,67 @@ func (v *LimitWindow) Validate() error {
 	return nil
 }
 
+type NativeSpawnErrno string
+
+const (
+	NativeSpawnErrnoE2BIG NativeSpawnErrno = "E2BIG"
+)
+
+// NativeSpawnErrnoValues lists every NativeSpawnErrno in schema order.
+var NativeSpawnErrnoValues = []NativeSpawnErrno{NativeSpawnErrnoE2BIG}
+
+// Valid: v is one of the schema's values.
+func (v NativeSpawnErrno) Valid() bool {
+	for _, x := range NativeSpawnErrnoValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// NativeSpawnEvidence: Start command only. An errno identifies a rejected spawn. A started receipt carries the same stage with no errno. Missing generation means unverified equivalence.
+type NativeSpawnEvidence struct {
+	Errno      *NativeSpawnErrno `json:"errno,omitempty"`
+	Generation *string           `json:"generation,omitempty"`
+	Stage      NativeSpawnStage  `json:"stage"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *NativeSpawnEvidence) Validate() error {
+	if v.Errno != nil {
+		if err := Check(v.Errno, "errno"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Stage, "stage"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*NativeSpawnEvidence) Closed() bool { return true }
+
+type NativeSpawnStage string
+
+const (
+	NativeSpawnStageNativeProcessSpawn NativeSpawnStage = "native_process_spawn"
+)
+
+// NativeSpawnStageValues lists every NativeSpawnStage in schema order.
+var NativeSpawnStageValues = []NativeSpawnStage{NativeSpawnStageNativeProcessSpawn}
+
+// Valid: v is one of the schema's values.
+func (v NativeSpawnStage) Valid() bool {
+	for _, x := range NativeSpawnStageValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 // Normalized: harness::project and Blocks::project output; only the fields the coordinator and app read are named.
 type Normalized struct {
 	DeltaOf    *string         `json:"deltaOf,omitempty"`
@@ -3231,17 +3292,23 @@ func (v *ReadinessFailed) Validate() error {
 
 // Receipt: Execution status receipt; delegation and account envelopes have their own generated types.
 type Receipt struct {
-	Artifacts       []string      `json:"artifacts,omitempty"`
-	CommandId       string        `json:"commandId"`
-	Error           *string       `json:"error,omitempty"`
-	ExecutionId     string        `json:"executionId"`
-	HostId          string        `json:"hostId"`
-	NativeSessionId *string       `json:"nativeSessionId,omitempty"`
-	Status          ReceiptStatus `json:"status"`
+	Artifacts       []string             `json:"artifacts,omitempty"`
+	CommandId       string               `json:"commandId"`
+	Error           *string              `json:"error,omitempty"`
+	ExecutionId     string               `json:"executionId"`
+	HostId          string               `json:"hostId"`
+	NativeSessionId *string              `json:"nativeSessionId,omitempty"`
+	NativeSpawn     *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
+	Status          ReceiptStatus        `json:"status"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *Receipt) Validate() error {
+	if v.NativeSpawn != nil {
+		if err := Check(v.NativeSpawn, "nativeSpawn"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Status, "status"); err != nil {
 		return err
 	}
@@ -3496,31 +3563,32 @@ func (v *StartCommand) Validate() error {
 
 // StartPayload: start and input. Named fields; lane A replaces the coordinator's merge of a free payload over them.
 type StartPayload struct {
-	Account          *string                    `json:"account,omitempty"`
-	AgentConfig      map[string]json.RawMessage `json:"agentConfig,omitempty"`
-	Attachments      []StartAttachment          `json:"attachments,omitempty"`
-	Branch           *bool                      `json:"branch,omitempty"`
-	Connections      []json.RawMessage          `json:"connections,omitempty"`
-	Effort           *string                    `json:"effort,omitempty"`
-	FleetOperations  []json.RawMessage          `json:"fleetOperations,omitempty"`
-	Fork             map[string]json.RawMessage `json:"fork,omitempty"`
-	GitNetwork       *bool                      `json:"gitNetwork,omitempty"`
-	Harness          *string                    `json:"harness,omitempty"`
-	Inputs           []InputArtifact            `json:"inputs,omitempty"`
-	Instructions     *string                    `json:"instructions,omitempty"`
-	Model            *string                    `json:"model,omitempty"`
-	NativeSessionId  *string                    `json:"nativeSessionId,omitempty"`
-	Project          map[string]json.RawMessage `json:"project,omitempty"`
-	ProjectId        *string                    `json:"projectId,omitempty"`
-	ReadOnly         *bool                      `json:"readOnly,omitempty"`
-	RunToken         *string                    `json:"runToken,omitempty"`
-	Setup            *string                    `json:"setup,omitempty"`
-	Skills           []json.RawMessage          `json:"skills,omitempty"`
-	Text             *string                    `json:"text,omitempty"`
-	Turn             json.RawMessage            `json:"turn,omitempty"`
-	WebRoute         *string                    `json:"webRoute,omitempty"`
-	WorkingDirectory *string                    `json:"workingDirectory,omitempty"`
-	WorkspaceKey     *string                    `json:"workspaceKey,omitempty"`
+	Account            *string                    `json:"account,omitempty"`
+	AgentConfig        map[string]json.RawMessage `json:"agentConfig,omitempty"`
+	Attachments        []StartAttachment          `json:"attachments,omitempty"`
+	Branch             *bool                      `json:"branch,omitempty"`
+	Connections        []json.RawMessage          `json:"connections,omitempty"`
+	Effort             *string                    `json:"effort,omitempty"`
+	FleetOperations    []json.RawMessage          `json:"fleetOperations,omitempty"`
+	Fork               map[string]json.RawMessage `json:"fork,omitempty"`
+	GitNetwork         *bool                      `json:"gitNetwork,omitempty"`
+	Harness            *string                    `json:"harness,omitempty"`
+	Inputs             []InputArtifact            `json:"inputs,omitempty"`
+	Instructions       *string                    `json:"instructions,omitempty"`
+	Model              *string                    `json:"model,omitempty"`
+	NativeSessionId    *string                    `json:"nativeSessionId,omitempty"`
+	ObserveNativeSpawn *bool                      `json:"observeNativeSpawn,omitempty"`
+	Project            map[string]json.RawMessage `json:"project,omitempty"`
+	ProjectId          *string                    `json:"projectId,omitempty"`
+	ReadOnly           *bool                      `json:"readOnly,omitempty"`
+	RunToken           *string                    `json:"runToken,omitempty"`
+	Setup              *string                    `json:"setup,omitempty"`
+	Skills             []json.RawMessage          `json:"skills,omitempty"`
+	Text               *string                    `json:"text,omitempty"`
+	Turn               json.RawMessage            `json:"turn,omitempty"`
+	WebRoute           *string                    `json:"webRoute,omitempty"`
+	WorkingDirectory   *string                    `json:"workingDirectory,omitempty"`
+	WorkspaceKey       *string                    `json:"workspaceKey,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }

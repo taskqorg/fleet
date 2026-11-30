@@ -640,6 +640,7 @@ type dispatchExecution struct {
 	EffectiveAccount      json.RawMessage      `json:"effectiveAccount,omitempty"`
 	ConnectionsRefused    []string             `json:"connectionsRefused,omitempty"`
 	ContinuationKey       string               `json:"continuationKey,omitempty"`
+	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
@@ -1781,7 +1782,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// fields, never a blind merge over the fields above (C7).
 	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(d.Input), Setup: strPtr(setup),
 		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
-		Instructions: ptr(defaultInstructions)}
+		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
 	if liveSession.Account != nil || binding != nil {
 		if binding != nil {
 			p.Account = strPtr(binding.Binding)

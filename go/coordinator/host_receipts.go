@@ -287,6 +287,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 		return nil, "", err
 	}
 	wasFinal, kind := e.terminal(), c.Kind
+	if !wasFinal && b.NativeSpawn != nil {
+		if err := observeNativeSpawn(q, &e, &c, b); err != nil {
+			return nil, "", err
+		}
+	}
 	native := deref(b.NativeSessionId)
 	if native != "" {
 		if len([]rune(native)) > 300 {
