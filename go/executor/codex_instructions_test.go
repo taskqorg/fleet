@@ -1,8 +1,34 @@
 package main
 
 import (
+	"os/exec"
+	"strings"
 	"testing"
 )
+
+// Requirement: Codex starts with developer instructions of any size; they travel over the app-server protocol, and the
+// process arguments stay small.
+// Risk: 2026-11-30 bot DAM PM (project dam): its memory grew the instructions past Linux's 128 KiB limit for one
+// argument, and every launch failed with `fork/exec codex: argument list too long` (207 runs in 8.5 hours).
+func TestCodexLargeInstructionsStayOutOfArgv(t *testing.T) {
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no `true` executable to spawn")
+	}
+	text := strings.Repeat("memory line\n", 2<<20/12) // 2 MiB: over one argument's limit on Linux and all of argv on macOS
+	cmd := exec.Command(bin, "exec", "--json", "-c", "project_doc_max_bytes=0", "prompt")
+	runtime, _ := prepareInstructions(cmd, "codex", M{"agentConfig": M{"instructions": text}, "text": "task"}, "", attemptContext{}, nil)
+	h := harness{"codex"}
+	h.WireMCP(cmd, runtime, M{"fleet": M{"command": "fleet", "args": []any{"mcp"}}}, nil)
+	launch, sess := h.Protocol(cmd, "/work", "", runtime, nil)
+	if err := launch.Run(); err != nil {
+		t.Fatalf("spawn with %d bytes of instructions: %v", len(text), err)
+	}
+	frames, _, _, err := sess.Receive(M{"id": 1, "result": M{}})
+	if err != nil || len(frames) != 2 || jAt(frames[1], "params", "developerInstructions") != text {
+		t.Fatal("protocol does not carry the instructions", err)
+	}
+}
 
 // Requirement: a resumed Codex thread receives Fleet's developer instructions once; the same text is not appended
 // again on the next resume, changed text is.
