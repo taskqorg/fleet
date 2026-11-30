@@ -184,7 +184,7 @@ Watch mode now runs on triggers ([fleet-triggers.md](fleet-triggers.md)): a watc
 
 | `kinds` value | Change rows | Classified by |
 | --- | --- | --- |
-| `task` | `kind='task'` | recorded task state (`held` for a held pause), with [legacy handling](fleet-triggers.md#pass); entry into `queued` or `in_progress` is dropped |
+| `task` | `kind='task'` | recorded task state (`held` for a held pause), with [legacy handling](fleet-triggers.md#pass); entry into `in_progress`, or into `queued` when Fleet starts the task itself, is [not reported](fleet-triggers.md#pass) |
 | `question` | `kind='question'`, op `I` | open question row |
 | `execution` | `kind='execution'` | current state `failed` or `unknown` only |
 | `host` | `kind='host'` | `host-observation` problems (owner only) |

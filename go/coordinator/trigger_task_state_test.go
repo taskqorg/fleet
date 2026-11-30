@@ -53,13 +53,15 @@ func TestTaskWatchStateOnlyStateChanges(t *testing.T) {
 	q := db.New(conn)
 	// A write can also produce derived rows for the same task in the same transaction.
 	for _, c := range []struct {
-		sql  string
-		want int
+		sql        string
+		want       int
+		needsStart bool
 	}{
-		{"INSERT INTO task(id, title) VALUES ('t1', 'one')", 1},
-		{"UPDATE task SET title='two' WHERE id='t1'", 0},
-		{"UPDATE task SET state='in_progress' WHERE id='t1'", 1},
-		{"UPDATE task SET title='three' WHERE id='t1'", 0},
+		{"INSERT INTO task(id, title) VALUES ('t1', 'one')", 1, false},
+		{"UPDATE task SET title='two' WHERE id='t1'", 0, false},
+		{"UPDATE task SET wait_reason='worker start refused' WHERE id='t1'", 1, true},
+		{"UPDATE task SET state='in_progress', wait_reason=NULL WHERE id='t1'", 1, false},
+		{"UPDATE task SET title='three' WHERE id='t1'", 0, false},
 	} {
 		changed := 0
 		for _, seq := range seqsAfter(c.sql) {
@@ -70,6 +72,9 @@ func TestTaskWatchStateOnlyStateChanges(t *testing.T) {
 			if r.StateChanged {
 				changed++
 			}
+			if r.NeedsStart != c.needsStart {
+				t.Errorf("%s: needsStart %v, want %v", c.sql, r.NeedsStart, c.needsStart)
+			}
 		}
 		if changed != c.want {
 			t.Errorf("%s: %d state changes, want %d", c.sql, changed, c.want)
@@ -77,14 +82,20 @@ func TestTaskWatchStateOnlyStateChanges(t *testing.T) {
 	}
 }
 
-// Requirement: a task entering queued or in_progress wakes nobody; every state a PM acts on (and any new one) does.
+// Requirement: a task entering in_progress, or queued when Fleet starts it itself, wakes nobody; a queued task that
+// needs a start and every other state (a new one included) does.
 func TestTaskStateWakes(t *testing.T) {
-	for state, want := range map[string]bool{
-		"queued": false, "in_progress": false,
-		"waiting": true, "held": true, "paused": true, "completed": true, "failed": true, "cancelled": true, "new_state": true,
+	for _, c := range []struct {
+		state      string
+		needsStart bool
+		want       bool
+	}{
+		{"queued", false, false}, {"queued", true, true}, {"in_progress", false, false}, {"in_progress", true, false},
+		{"waiting", false, true}, {"held", false, true}, {"paused", false, true}, {"completed", false, true},
+		{"failed", false, true}, {"cancelled", false, true}, {"new_state", false, true},
 	} {
-		if got := taskStateWakes(state); got != want {
-			t.Errorf("taskStateWakes(%q) = %v, want %v", state, got, want)
+		if got := taskStateWakes(c.state, c.needsStart); got != c.want {
+			t.Errorf("taskStateWakes(%q, %v) = %v, want %v", c.state, c.needsStart, got, c.want)
 		}
 	}
 }
