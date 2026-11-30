@@ -125,10 +125,51 @@ func (c *ClickHouse) do(ctx context.Context, query string, p url.Values, body []
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("clickhouse: %d %s", resp.StatusCode, strings.TrimSpace(string(b[:min(len(b), 300)])))
+		return nil, &clickHouseResponseError{statusCode: resp.StatusCode, detail: strings.TrimSpace(string(b[:min(len(b), 300)]))}
 	}
 	return b, nil
 }
+
+type clickHouseResponseError struct {
+	statusCode int
+	detail     string
+}
+
+func (e *clickHouseResponseError) Error() string {
+	return fmt.Sprintf("clickhouse: %d %s", e.statusCode, e.detail)
+}
+
+func insertErrorClass(err error) string {
+	var response *clickHouseResponseError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.As(err, &response):
+		switch response.statusCode / 100 {
+		case 4:
+			return "http_4xx"
+		case 5:
+			return "http_5xx"
+		default:
+			return "http_other"
+		}
+	default:
+		return Classify(err)
+	}
+}
+
+// WriterLoss is a process-local snapshot. A zero timestamp means that cause has not occurred.
+type WriterLoss struct {
+	QueueDropped         int64
+	InsertDropped        int64
+	LastQueueDropAt      time.Time
+	LastInsertFailureAt  time.Time
+	LastInsertBatchSize  int64
+	LastInsertErrorClass string
+	discarded            int64
+}
+
+func (l WriterLoss) Dropped() int64 { return l.QueueDropped + l.InsertDropped + l.discarded }
 
 // Writer feeds finished spans to ClickHouse from one goroutine: a full channel or a failed insert drops and counts,
 // a request never waits. After Fails failed flushes in a row OnDown runs once; the next good flush runs OnUp with the
@@ -142,14 +183,25 @@ type Writer struct {
 	ch          chan *Span
 	done        chan struct{}
 	notes       chan func()
-	dropped     atomic.Int64
+	loss        atomic.Pointer[WriterLoss]
+	discarded   atomic.Int64
 	downDrop    int64
 	failed      int
 	down        bool
 }
 
 // Dropped is the count of spans dropped since start.
-func (w *Writer) Dropped() int64 { return w.dropped.Load() }
+func (w *Writer) Dropped() int64 { return w.Loss().Dropped() }
+
+// Loss returns the cause breakdown and the compatible total from the same snapshot.
+func (w *Writer) Loss() WriterLoss {
+	var snapshot WriterLoss
+	if current := w.loss.Load(); current != nil {
+		snapshot = *current
+	}
+	snapshot.discarded = w.discarded.Load()
+	return snapshot
+}
 
 // Wait blocks until the writer stopped after its ctx ended (its last flush done), at most d.
 func (w *Writer) Wait(d time.Duration) {
@@ -163,14 +215,38 @@ func (w *Writer) Wait(d time.Duration) {
 }
 
 // Discard counts n spans dropped without a store (telemetry off).
-func (w *Writer) Discard(n int) { w.dropped.Add(int64(n)) }
+func (w *Writer) Discard(n int) { w.discarded.Add(int64(n)) }
 
 // Add queues a span; never blocks.
 func (w *Writer) Add(s *Span) {
 	select {
 	case w.ch <- s:
 	default:
-		w.dropped.Add(1)
+		w.recordLoss(1, "")
+	}
+}
+
+// Publish the count and event metadata together without making producers wait for the writer or any I/O.
+func (w *Writer) recordLoss(n int64, errorClass string) {
+	next := new(WriterLoss)
+	for {
+		previous := w.loss.Load()
+		if previous != nil {
+			*next = *previous
+		}
+		at := time.Now().UTC()
+		if errorClass == "" {
+			next.QueueDropped += n
+			next.LastQueueDropAt = at
+		} else {
+			next.InsertDropped += n
+			next.LastInsertFailureAt = at
+			next.LastInsertBatchSize = n
+			next.LastInsertErrorClass = errorClass
+		}
+		if w.loss.CompareAndSwap(previous, next) {
+			return
+		}
 	}
 }
 
@@ -233,9 +309,9 @@ func (w *Writer) flush(ctx context.Context, batch []*Span) {
 	defer cancel()
 	if err := w.CH.Insert(c, "span", b.Bytes(), ""); err != nil {
 		if w.failed == 0 {
-			w.downDrop = w.dropped.Load()
+			w.downDrop = w.Dropped()
 		}
-		w.dropped.Add(int64(len(batch)))
+		w.recordLoss(int64(len(batch)), insertErrorClass(err))
 		if w.failed++; w.failed >= w.Fails && !w.down {
 			w.down = true
 			if w.OnDown != nil {
@@ -247,7 +323,7 @@ func (w *Writer) flush(ctx context.Context, batch []*Span) {
 	w.failed = 0
 	if w.down {
 		w.down = false
-		lost := w.dropped.Load() - w.downDrop
+		lost := w.Dropped() - w.downDrop
 		_, s := Start(ctx, "telemetry.recovered", KindCheck)
 		u := uint64(max(lost, 0))
 		s.Items = &u

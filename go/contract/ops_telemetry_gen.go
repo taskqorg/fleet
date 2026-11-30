@@ -307,16 +307,17 @@ func (v *TelemetryFindingsRequest) Validate() error {
 
 // TelemetrySummaryReply: enabled false: no span store configured (FLEET_CLICKHOUSE_URL) or telemetry switched off; error: the store did not answer. hosts and processes need full access; runs are the latest 50 execution ends in the caller's projects.
 type TelemetrySummaryReply struct {
-	BytesPerDay  *int64           `json:"bytesPerDay,omitempty"`
-	DroppedSpans int64            `json:"droppedSpans"`
-	Enabled      bool             `json:"enabled"`
-	Error        *string          `json:"error,omitempty"`
-	Hosts        []HostReading    `json:"hosts"`
-	Operations   []OperationStats `json:"operations"`
-	Processes    []ProcessReading `json:"processes"`
-	RulesLastRun *string          `json:"rulesLastRun"`
-	Runs         []RunReading     `json:"runs"`
-	Window       TelemetryWindow  `json:"window"`
+	BytesPerDay  *int64               `json:"bytesPerDay,omitempty"`
+	DroppedSpans int64                `json:"droppedSpans"`
+	Enabled      bool                 `json:"enabled"`
+	Error        *string              `json:"error,omitempty"`
+	Hosts        []HostReading        `json:"hosts"`
+	Operations   []OperationStats     `json:"operations"`
+	Processes    []ProcessReading     `json:"processes"`
+	RulesLastRun *string              `json:"rulesLastRun"`
+	Runs         []RunReading         `json:"runs"`
+	Window       TelemetryWindow      `json:"window"`
+	WriterLoss   *TelemetryWriterLoss `json:"writerLoss,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -355,6 +356,11 @@ func (v *TelemetrySummaryReply) Validate() error {
 	}
 	if err := Check(&v.Window, "window"); err != nil {
 		return err
+	}
+	if v.WriterLoss != nil {
+		if err := Check(v.WriterLoss, "writerLoss"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -433,6 +439,21 @@ func (v TelemetryWindow) Valid() bool {
 		}
 	}
 	return false
+}
+
+// TelemetryWriterLoss: Process-local coordinator writer losses for callers with full access. Counters are cumulative since start. Latest UTC times and failed-batch details appear only after the corresponding loss.
+type TelemetryWriterLoss struct {
+	InsertDropped        int64   `json:"insertDropped"`
+	LastInsertBatchSize  *int64  `json:"lastInsertBatchSize,omitempty"`
+	LastInsertErrorClass *string `json:"lastInsertErrorClass,omitempty"`
+	LastInsertFailureAt  *string `json:"lastInsertFailureAt,omitempty"`
+	LastQueueDropAt      *string `json:"lastQueueDropAt,omitempty"`
+	QueueDropped         int64   `json:"queueDropped"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryWriterLoss) Validate() error {
+	return nil
 }
 
 func init() {
