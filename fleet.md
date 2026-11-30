@@ -273,7 +273,7 @@ A bot's work is its conversations, one per subject (a task, question, pull reque
 
 Continue the native session when project, workspace, host, profile and account are compatible. Otherwise use the retained handoff with context scoped to the execution project. Recheck authority before launching queued work and before returning historical context or usage.
 
-When only the account changes, resume that account's own native thread of the conversation with the turns since its last run, when that run succeeded on the thread. Any other account gets the whole handoff.
+When only the account changes, resume that account's own native thread of the conversation with the turns since its last run, when that run succeeded on the thread. Any other account gets the retained handoff. The retained handoff lists every earlier turn and carries the text of the last 12 within the handoff's size budget, as a host move of any conversation does; the turns since an account's last run are carried in full.
 
 Run now, scheduled wakes and new Needs you entries use the same execution flow. Retain the cause and deduplication identity of each wake. Each conversation runs one turn at a time; a bot's conversations run in parallel, with no per-bot limit. Persist the schedule and wake state across coordinator restarts.
 

@@ -415,7 +415,10 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged {
 		return nil
 	}
-	turns, err := transcriptForProject(q, liveSession.ID, pid)
+	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
+	// the conversation held that lock for 15 s and 68 s on bot conversations of 529 and 1090 runs whose runs changed
+	// host (2026-11-30, C-DAM-570 and C-FLT-941), with every GLOBAL writer queued behind a receipt waiting for it.
+	turns, err := transcriptRecent(q, liveSession.ID, pid)
 	if err != nil {
 		return err
 	}
@@ -448,6 +451,10 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 			return err
 		}
 		if native != "" {
+			// The delta carries every turn since the account's last run, also those before the bound of the read above.
+			if err := transcriptFillReplies(q, since); err != nil {
+				return err
+			}
 			h, err := makeHandoff(q, &sess, since, "delta_since_target_last_seen", source)
 			if err != nil {
 				return err
@@ -459,7 +466,19 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 			return dispatchSessionPut(q, liveSession)
 		}
 	}
-	h, err := makeHandoff(q, &sess, turns, "bot_compatibility_handoff", source)
+	// Without the run now starting, as the delta: its request follows the handoff, and listed it would take one of the
+	// turns the bound keeps.
+	earlier := make([]agentTurn, 0, len(turns))
+	for _, t := range turns {
+		if t.executionID != e.ID {
+			earlier = append(earlier, t)
+		}
+	}
+	// The bounded read counted the starting run among the turns whose reply it read: read the one it left out.
+	if err := transcriptFillReplies(q, earlier[max(0, len(earlier)-hostMoveTurns):]); err != nil {
+		return err
+	}
+	h, err := makeHandoff(q, &sess, earlier, "bot_compatibility_handoff", source)
 	if err != nil {
 		return err
 	}
