@@ -535,7 +535,7 @@ func cardPullRequestHistory(q *Request, repo string, number int64) (*contract.En
 		return nil, err
 	}
 	// The stage as Delivery's fromHistory puts it: delivered (on the coordinator, or the UI on site for a UI-only release),
-	// else merged when it was released before installs were recorded, else installing once released, else releasing.
+	// else merged when install timing is unknown, else installing once released, else releasing.
 	st, err := dhStateOf(q)
 	if err != nil {
 		return nil, err
@@ -548,7 +548,7 @@ func cardPullRequestHistory(q *Request, repo string, number int64) (*contract.En
 	switch {
 	case done != "":
 		stage, at = "installed", done
-	case x.Released != nil && st.InstallsFrom != "" && timeOf(*x.Released).Before(timeOf(st.InstallsFrom)):
+	case x.Released != nil && (isTrue(x.TimingUnknown) || st.InstallsFrom != "" && timeOf(*x.Released).Before(timeOf(st.InstallsFrom))):
 		stage, at = "merged", *x.Released
 	case x.Released != nil:
 		stage, at = "installing", *x.Released
