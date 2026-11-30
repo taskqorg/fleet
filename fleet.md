@@ -273,7 +273,9 @@ On conflict, call `bot_get` again, reconcile the intended edits with the latest 
 
 A bot's work is its conversations, one per subject (a task, question, pull request, host or trigger). Each uses the standard input queue, sender provenance, transcript, questions and execution links. Keep managed tasks in Fleet with their own histories.
 
-Continue the native session when project, workspace, host, profile and account are compatible. Otherwise use the retained handoff with context scoped to the execution project. When only the account changes, resume that account's own native thread of the conversation with the turns since its last run; an account without one gets the whole handoff. Recheck authority before launching queued work and before returning historical context or usage.
+Continue the native session when project, workspace, host, profile and account are compatible. Otherwise use the retained handoff with context scoped to the execution project. Recheck authority before launching queued work and before returning historical context or usage.
+
+When only the account changes, resume that account's own native thread of the conversation with the turns since its last run. An account without one gets the whole handoff.
 
 Run now, scheduled wakes and new Needs you entries use the same execution flow. Retain the cause and deduplication identity of each wake. Each conversation runs one turn at a time; a bot's conversations run in parallel, with no per-bot limit. Persist the schedule and wake state across coordinator restarts.
 
