@@ -698,6 +698,56 @@ func TestTaskAcceptanceReconcilesAncillaryOffer(t *testing.T) {
 	}
 }
 
+// A worker that a director's run starts for a task from its own conversation is the task's primary work:
+// its parent is not work of the task. A run that the worker itself starts inside the task stays ancillary.
+func TestTaskAcceptanceOffersDirectorStartedWorker(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, worker := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, worker, "succeeded")
+	botSession, botRun, artifact := newID(), newID(), newID()
+	lifecycleSQL(t, e, "INSERT INTO session(id,directed_by) VALUES($1,$2)", botSession, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id) VALUES($1,'agent_run','succeeded','confirmed',$2)`, botRun, botSession)
+	lifecycleSQL(t, e, `UPDATE session SET created_by_execution_id=$2 WHERE id=$1`, sid, botRun)
+	lifecycleSQL(t, e, `UPDATE execution SET parent_execution_id=$2,data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, worker, botRun)
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,task_id,execution_id,state)
+		VALUES($1,'prod','delivery',1,'text/plain','delivery.txt',$2,$3,'stored')`, artifact, taskID, worker)
+	offered := func() []contract.QuestionRow {
+		t.Helper()
+		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+		var questions contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
+		return questions.Questions
+	}
+	automatic := offered()
+	if len(automatic) != 1 || deref(automatic[0].ExecutionId) != worker {
+		t.Fatalf("expected the automatic offer of the worker result, got %+v", automatic)
+	}
+	var direct contract.QuestionRow
+	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &direct)
+	if direct.Id != automatic[0].Id {
+		t.Fatalf("direct request did not return the worker offer: %s, %s", direct.Id, automatic[0].Id)
+	}
+
+	// The worker's own child session carries the task and a later successful report; it is not the task result.
+	childSession, child, childOffer := newID(), newID(), newID()
+	lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by,created_by_execution_id) VALUES($1,$2,$3,$4)", childSession, taskID, testOwnerEmail, worker)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,parent_execution_id,ended_at,data)
+		VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now(),'{"report":{"outcome":"succeeded"}}')`, child, taskID, childSession, worker)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
+		VALUES($1,'acceptance',$2,$3,'fleet','Accept the review','{}')`, childOffer, taskID, child)
+	remaining := offered()
+	if len(remaining) != 1 || remaining[0].Id != direct.Id {
+		t.Fatalf("expected only the worker offer, got %+v", remaining)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", childOffer).Scan(&state); err != nil || state != "withdrawn" {
+		t.Fatalf("child offer: state=%s err=%v", state, err)
+	}
+}
+
 // A task-owned pipeline offers the verified canonical artifact through its run.
 // A successful step alone, missing copy evidence, or a changed binding is insufficient.
 func TestTaskAcceptancePrimaryPipelineResult(t *testing.T) {
