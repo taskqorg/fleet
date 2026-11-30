@@ -663,7 +663,7 @@ func foldable(m agentQueued) bool {
 
 // foldedText: the text of one turn for several waiting child wakes, oldest first. The finished turns of one child
 // session are one entry, at the place of the latest: that wake in full, and each earlier execution by id with its
-// state and reported outcome. Nothing is cut: the text grows with the children, and by one id per repeated finish.
+// state and worker_done report. Nothing is cut or lost; the text has no line repeated per finish but those.
 func foldedText(q *Request, notices []agentQueued) (string, error) {
 	type entry struct {
 		text    string
@@ -676,13 +676,13 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 		id := strings.TrimPrefix(m.RequestID, "wake:")
 		key, name := "wake:"+id, id
 		x, err := executionMaybe(q, id)
-		if err != nil {
+		if pgCode(err) != "" {
 			return "", err
 		}
-		if x != nil {
-			key, name = "child:"+x.SessionID, fmt.Sprintf("%s (%s", id, x.State)
+		if err == nil && x != nil { // an execution that cannot be read keeps an entry of its own: promotion goes on
+			key, name = "child:"+x.SessionID, fmt.Sprintf("%s (state %s", id, x.State)
 			if r := x.Report; r != nil {
-				name += fmt.Sprintf(", worker_done %s", r.Outcome)
+				name += fmt.Sprintf(", worker_done %s: %s", r.Outcome, deref(r.Summary))
 			}
 			name += ")"
 		}
@@ -698,7 +698,7 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 		n.text, n.last = m.Text, name
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below as %d entries, one per child session, oldest first.", len(notices), len(entries))
+	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below, oldest first, one entry per child session (%d).", len(notices), len(entries))
 	for i, n := range entries {
 		fmt.Fprintf(&b, "\n\n%d. %s", i+1, n.text)
 		if len(n.earlier) > 0 {

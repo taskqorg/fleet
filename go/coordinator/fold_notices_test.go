@@ -98,7 +98,7 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 			return sent[0].Text
 		}
 		text := turn("fold:w1", 4, "w1", "w2")
-		for _, want := range []string{"2 notices", "1 entries", "1. second finish", "child-run-1 (succeeded)"} {
+		for _, want := range []string{"2 notices", "(1)", "1. second finish", "child-run-1 (state succeeded)"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("the turn's text lacks %q:\n%s", want, text)
 			}
