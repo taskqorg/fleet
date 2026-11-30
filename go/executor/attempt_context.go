@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -273,7 +272,7 @@ func stageContextFile(input, rel string, data []byte) error {
 	return closeErr
 }
 
-func prepareInstructions(cmd *exec.Cmd, harness string, p M, projectInstructions string, context attemptContext, evidence M) (M, M) {
+func prepareInstructions(harness string, p M, projectInstructions string, context attemptContext, evidence M) (M, M) {
 	base, hasProfile := p["agentConfig"]
 	if !hasProfile {
 		base = p
@@ -293,7 +292,6 @@ func prepareInstructions(cmd *exec.Cmd, harness string, p M, projectInstructions
 	} else {
 		runtime["instructions"] = text
 	}
-	applyResolvedInstructions(cmd, harness, text)
 	if evidence == nil {
 		evidence = M{"requested": base, "applied": M{"harness": harness}, "profileSha256": profileHash(base)}
 	}

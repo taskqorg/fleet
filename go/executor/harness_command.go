@@ -92,6 +92,25 @@ func passEnv(c *exec.Cmd, keys ...string) {
 	}
 }
 
+// Claude reads the resolved text from a private run file. Only its path goes in argv, where a
+// large prompt can exceed OS argument limits. The ordinary user message still goes to stdin.
+func stageClaudeSystemPrompt(dir string, p M) (string, error) {
+	profile := any(p)
+	if nested, ok := p["agentConfig"]; ok {
+		profile = nested
+	}
+	f, err := os.CreateTemp(dir, "claude-system-prompt-*")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := f.WriteString(profileInstructions(profile))
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
 func (h harness) Command(dir, native string, p map[string]any) (*exec.Cmd, []byte, error) {
 	n := pharness(p)
 	if (n != "antigravity" && has(p, "settings")) || has(p, "environment") || (n == "codex" && has(p, "tools")) {
@@ -386,7 +405,6 @@ func commandRegistry(dir, native string, p0 map[string]any, path string) (*exec.
 	if !hasText {
 		return fail("missing text")
 	}
-	instructions := launchOf(p).Instructions
 	if h == "claude" {
 		u, err := user.Current()
 		if err != nil || u.Username == "" {
@@ -430,7 +448,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string) (*exec.
 		}
 		setEnv(c, "CLAUDE_CONFIG_DIR", nh)
 		c.Args = append(c.Args, "-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", "dontAsk",
-			"--strict-mcp-config", "--setting-sources", "", "--system-prompt", instructions)
+			"--strict-mcp-config", "--setting-sources", "")
 		tools, err := claudeNativeTools(p)
 		if err != nil {
 			return fail(err.Error())

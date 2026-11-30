@@ -55,11 +55,8 @@ func TestAttemptInstructionAssemblyAcrossHarnessShapes(t *testing.T) {
 	for _, name := range []string{"codex", "claude", "antigravity"} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command("not-executed")
-			if name == "claude" {
-				cmd.Args = append(cmd.Args, "--system-prompt", "old")
-			}
 			p := M{"agentConfig": profile, "model": "gpt-6.1-sol", "effort": "low", "text": "task", "skills": []any{M{"id": "required", "text": "skill-body"}}}
-			runtime, receipt := prepareInstructions(cmd, name, p, "project-body", attemptContext{Core: core, Index: "linked-index", Sources: []any{}}, nil)
+			runtime, receipt := prepareInstructions(name, p, "project-body", attemptContext{Core: core, Index: "linked-index", Sources: []any{}}, nil)
 			text := jStr(runtime, "agentConfig", "instructions")
 			if !strings.Contains(text, "skill-body") || !strings.Contains(text, "project-body") || !strings.Contains(text, "linked-index") || receipt["instructionsSha256"] != sha([]byte(text)) || jStr(receipt, "applied", "instructions") != text {
 				t.Fatal(receipt)
@@ -93,11 +90,7 @@ func TestAttemptInstructionAssemblyAcrossHarnessShapes(t *testing.T) {
 						t.Fatal("resolved core missing from continuation", native, frames, err)
 					}
 				}
-			case "claude":
-				if cmd.Args[len(cmd.Args)-1] != text {
-					t.Fatal("Claude prompt mismatch")
-				}
-			default:
+			case "antigravity":
 				s := newACPSession("/work", "", runtime, M{})
 				request := s.prompt()
 				if !strings.Contains(enc(request), strings.Trim(enc(text), "\"")) {

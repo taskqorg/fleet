@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 
 	"fleet/contract"
 )
@@ -170,18 +169,4 @@ func profilePrepareParsed(profile contract.Profile, v any, account string, skill
 			"availability":        "unknown until native call/result",
 			"resumeCompatibility": "requested overrides supplied per invocation; actual changed settings unqualified; prior conversation context persists",
 			"mcpServerSha256":     sha(bin)}}, selected, nil
-}
-
-// Apply the same executor-resolved text used by the native protocol and preparation receipt. Codex gets it only over
-// the app-server protocol on stdin (developerInstructions and thread/inject_items, codexSession.Receive), never in
-// argv: the text has no size limit (attempt context, bot memory), and one argument over the operating system's limit
-// (128 KiB on Linux) fails the spawn with E2BIG.
-func applyResolvedInstructions(cmd *exec.Cmd, harness, text string) {
-	if harness == "claude" {
-		for i := 1; i+1 < len(cmd.Args); i++ {
-			if cmd.Args[i] == "--system-prompt" {
-				cmd.Args[i+1] = text
-			}
-		}
-	}
 }
