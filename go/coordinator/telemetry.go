@@ -304,7 +304,20 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 	out := contract.TelemetrySummaryReply{Window: w, Enabled: spanStore != nil, Operations: []contract.OperationStats{},
 		Hosts: []contract.HostReading{}, Processes: []contract.ProcessReading{}, Runs: []contract.RunReading{}}
 	if spanWriter != nil {
-		out.DroppedSpans = spanWriter.Dropped()
+		loss := spanWriter.Loss()
+		out.DroppedSpans = loss.Dropped()
+		if fullAccess(q.person) {
+			diagnostics := &contract.TelemetryWriterLoss{QueueDropped: loss.QueueDropped, InsertDropped: loss.InsertDropped}
+			if !loss.LastQueueDropAt.IsZero() {
+				diagnostics.LastQueueDropAt = ptr(loss.LastQueueDropAt.Format(time.RFC3339Nano))
+			}
+			if !loss.LastInsertFailureAt.IsZero() {
+				diagnostics.LastInsertFailureAt = ptr(loss.LastInsertFailureAt.Format(time.RFC3339Nano))
+				diagnostics.LastInsertBatchSize = ptr(loss.LastInsertBatchSize)
+				diagnostics.LastInsertErrorClass = ptr(loss.LastInsertErrorClass)
+			}
+			out.WriterLoss = diagnostics
+		}
 	}
 	rulesMu.Lock()
 	if !rulesLast.IsZero() {

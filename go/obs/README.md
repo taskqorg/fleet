@@ -10,7 +10,7 @@
 - `Span.Set`, `Fail`, and `End` record attributes, error class, timing, and completion.
 - `Handler` and `Transport` wrap HTTP server and client paths. `Recorder` captures response status and access-refusal state; `MarkRefused` marks an access refusal.
 - `SetFailHook` receives a recovered panic of `Handler` or `Pass` (before it is re-raised) and a failed `Pass`, with the span name; `errtrack` sets it.
-- `ClickHouse` migrates, inserts, queries and runs row-less statements (`Exec`, the purge's lightweight `DELETE`) over HTTP. `Writer` buffers spans, exposes dropped count, and flushes in `Run`.
+- `ClickHouse` migrates, inserts, queries and runs row-less statements (`Exec`, the purge's lightweight `DELETE`) over HTTP. `Writer` buffers spans and flushes in `Run`. `Loss` reads the process-local drop counts and latest loss metadata. `Dropped` includes discards with no store.
 
 ## Invariants
 
