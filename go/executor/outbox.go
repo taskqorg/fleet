@@ -744,6 +744,21 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		value := decM(r.body)
+		var readDeadline time.Time
+		var readAttempt time.Duration
+		if r.queuedAt.Valid && (r.route == contract.RouteAgentTools.Path || r.route == contract.RouteProjectOperations.Path) &&
+			contract.Operations[typed[journaledRequest](value).operation()].Read {
+			readDeadline = time.UnixMilli(r.queuedAt.Int64).Add(time.Duration(toolReplySeconds(r.route, true)+r.boardWait) * time.Second)
+			readAttempt = time.Duration(toolReplySeconds(r.route, false)+r.boardWait) * time.Second
+			if !time.Now().Before(readDeadline) {
+				if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", r.n); err != nil {
+					return err
+				}
+				retryDone(r.n)
+				i++
+				continue
+			}
+		}
 		// Consecutive event rows of the lane go in one request, under the coordinator's body cap.
 		batch := []outboxRow{r}
 		if r.route == contract.RouteEvents.Path && !single {
@@ -769,7 +784,16 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		}
 		ctx, span := toolDeliverySpan(db, r, value)
 		httpStart := time.Now()
+		cancel := func() {}
+		if !readDeadline.IsZero() {
+			deadline := httpStart.Add(readAttempt)
+			if readDeadline.Before(deadline) {
+				deadline = readDeadline
+			}
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+		}
 		a := sendWithClient(ctx, outboxDeliveryClient(r.boardWait), p.url, p.token, r.route, r.route, value)
+		cancel()
 		if span != nil {
 			observeToolAnswer(span, a, r.route, time.Since(httpStart))
 		}
