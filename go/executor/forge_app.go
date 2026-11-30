@@ -267,7 +267,11 @@ func uploadPublishingPack(ctx forgeContext, source, head string) (string, error)
 	if r == nil {
 		return "", errors.New("publishing pack upload unconfirmed")
 	}
-	result := typed[struct{ ArtifactId, State, Error string }](r.Value)
+	result := typed[struct {
+		ArtifactId string `json:"artifactId"`
+		State      string `json:"state"`
+		Error      string `json:"error"`
+	}](r.Value)
 	if result.State != "stored" || result.ArtifactId == "" {
 		return "", errors.New(firstStr(result.Error, "publishing pack unavailable"))
 	}
