@@ -2,9 +2,12 @@ package main
 
 import (
 	"errors"
+	"strconv"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -91,11 +94,11 @@ func validateQuotaLink(q *Request, alias account, id string) (string, error) {
 	if hasAliases {
 		return "", fail(409, "A canonical quota account with links cannot become a quota alias")
 	}
-	left, err := quotaIdentity(q, alias)
+	left, err := quotaIdentity(q, alias, nil)
 	if err != nil {
 		return "", err
 	}
-	right, err := quotaIdentity(q, parent)
+	right, err := quotaIdentity(q, parent, nil)
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +112,7 @@ func validateQuotaLink(q *Request, alias account, id string) (string, error) {
 }
 
 // quotaIdentity returns an empty fingerprint when any binding lacks matching current proof.
-func quotaIdentity(q *Request, a account) (string, error) {
+func quotaIdentity(q *Request, a account, timing *quotaReadTiming) (string, error) {
 	var fingerprint string
 	for _, b := range a.Bindings {
 		if deref(b.Readiness) != "ready" {
@@ -117,9 +120,11 @@ func quotaIdentity(q *Request, a account) (string, error) {
 		}
 		// The account was already read under the caller's scope. Only its binding's
 		// derived proof is consulted here, without widening reading visibility.
-		observed, err := unscoped(q, func() (db.AccountBindingQuotaIdentityRow, error) {
-			return q.db().AccountBindingQuotaIdentity(q.ctx(), db.AccountBindingQuotaIdentityParams{
-				AccountID: a.ID, HostID: deref(b.HostID), Binding: deref(b.Binding),
+		observed, err := timedQuotaRead(timing, func() (db.AccountBindingQuotaIdentityRow, error) {
+			return unscoped(q, func() (db.AccountBindingQuotaIdentityRow, error) {
+				return q.db().AccountBindingQuotaIdentity(q.ctx(), db.AccountBindingQuotaIdentityParams{
+					AccountID: a.ID, HostID: deref(b.HostID), Binding: deref(b.Binding),
+				})
 			})
 		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -134,4 +139,27 @@ func quotaIdentity(q *Request, a account) (string, error) {
 		fingerprint = observed.Fingerprint
 	}
 	return fingerprint, nil
+}
+
+// Keep one timing and count per read stage, independent of the number of bindings.
+type quotaReadTiming struct {
+	elapsed time.Duration
+	calls   int
+}
+
+func timedQuotaRead[T any](timing *quotaReadTiming, read func() (T, error)) (T, error) {
+	if timing == nil {
+		return read()
+	}
+	start := time.Now()
+	value, err := read()
+	timing.elapsed += time.Since(start)
+	timing.calls++
+	return value, err
+}
+
+func (t *quotaReadTiming) record(span *obs.Span, stage string) {
+	key := "fleet.quota_links." + stage
+	span.Set(key+"_us", strconv.FormatInt(t.elapsed.Microseconds(), 10))
+	span.Set(key+"_calls", strconv.Itoa(t.calls))
 }

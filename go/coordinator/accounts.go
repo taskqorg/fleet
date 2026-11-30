@@ -12,6 +12,7 @@ import (
 	"os"
 
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"regexp"
 	"strings"
 )
@@ -116,7 +117,22 @@ type quotaLinks struct {
 }
 
 func activeQuotaLinks(q *Request) (quotaLinks, error) {
-	rows, err := q.db().AccountQuotaAliases(q.ctx())
+	return activeQuotaLinksWithTrace(q, nil)
+}
+
+func activeQuotaLinksWithTrace(q *Request, span *obs.Span) (quotaLinks, error) {
+	var candidates, accountRows, bindingProof *quotaReadTiming
+	if span != nil {
+		candidates, accountRows, bindingProof = &quotaReadTiming{}, &quotaReadTiming{}, &quotaReadTiming{}
+		defer func() {
+			candidates.record(span, "candidates")
+			accountRows.record(span, "account_rows")
+			bindingProof.record(span, "binding_proof")
+		}()
+	}
+	rows, err := timedQuotaRead(candidates, func() ([]db.AccountQuotaAliasesRow, error) {
+		return q.db().AccountQuotaAliases(q.ctx())
+	})
 	if err != nil {
 		return quotaLinks{}, err
 	}
@@ -129,11 +145,13 @@ func activeQuotaLinks(q *Request) (quotaLinks, error) {
 		}
 		for _, id := range []string{r.ID, r.QuotaAccountID} {
 			if _, read := identities[id]; !read {
-				a, err := quotaLinkAccount(q, id)
+				a, err := timedQuotaRead(accountRows, func() (account, error) {
+					return quotaLinkAccount(q, id)
+				})
 				if err != nil {
 					return quotaLinks{}, err
 				}
-				fingerprint, err := quotaIdentity(q, a)
+				fingerprint, err := quotaIdentity(q, a, bindingProof)
 				if err != nil {
 					return quotaLinks{}, err
 				}

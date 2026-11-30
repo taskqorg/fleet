@@ -407,7 +407,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	if phaseCtx != nil {
 		_, linkRead = obs.Start(phaseCtx, "dispatch.context.quota-links", obs.KindInternal)
 	}
-	links, err := activeQuotaLinks(q)
+	links, err := activeQuotaLinksWithTrace(q, linkRead)
 	linkRead.End(err)
 	if err != nil {
 		return nil, err
