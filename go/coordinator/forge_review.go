@@ -197,6 +197,10 @@ func forgeResolveActor(q *Request, e agentExecution, projectID, holder string) (
 }
 
 func forgeReviewRoute(q *Request, b *contract.ForgeReviewRequest) (contract.ForgeReviewReply, error) {
+	return verifyForgeReview(q, b, false)
+}
+
+func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool) (contract.ForgeReviewReply, error) {
 	var none contract.ForgeReviewReply
 	if b.HostId != q.hostID() {
 		return none, fail(403, "Host rejected")
@@ -310,7 +314,8 @@ func forgeReviewRoute(q *Request, b *contract.ForgeReviewRequest) (contract.Forg
 		if deref(b.Host) != "" && !strings.EqualFold(*b.Host, ref.Host) {
 			return fail(403, "Repository host does not match project repository")
 		}
-		if projectpublisher.Required(ref) && (projectID != "fleet" || providerActor != projectpublisher.Actor) {
+		if projectpublisher.Required(ref) && (projectID != "fleet" || providerActor != projectpublisher.Actor ||
+			(b.HostId != projectpublisher.Executor && !appRoute)) {
 			return fail(403, "Review attestation requires the repository App identity")
 		}
 		if !publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) {

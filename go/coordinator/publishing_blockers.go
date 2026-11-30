@@ -13,6 +13,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -266,8 +267,16 @@ func deliveryMediatorGrant(q *Request, d deliveryBlocker, project string) (strin
 		return "", err
 	}
 	ref := contract.RepoRef{Provider: d.Provider, Host: d.Host, Slug: d.Repo}
+	appReady := false
+	if project == "fleet" && projectpublisher.Required(ref) && d.Mediator != projectpublisher.Executor {
+		hosts, err := publishingOnlineHosts(q)
+		if err != nil {
+			return "", err
+		}
+		appReady = publishingAppHostReady(q, hosts)
+	}
 	return fmt.Sprintf("%t/%t/%t", hostHolderAllowsProject(q, deref(h.Holder), project),
-		hostCapsHaveRepo(valueOr(payload.Capabilities), ref),
+		publishingHostHasRoute(valueOr(payload.Capabilities), ref, d.Mediator, appReady),
 		slices.Contains(valueOr(payload.Capabilities), string(contract.CapabilityPublishingCiRerunV1))), nil
 }
 

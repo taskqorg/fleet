@@ -12,6 +12,8 @@ import (
 
 	"fleet/contract"
 	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() { hostRoute(contract.RoutePublishingApp, publishingAppRoute) }
@@ -52,7 +54,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	}
 	var evidence contract.ForgeReviewReply
 	if g.op.Action == "record_code_review" {
-		evidence, err = forgeReviewRoute(q, &g.review)
+		evidence, err = verifyForgeReview(q, &g.review, true)
 		if err != nil {
 			return reply, err
 		}
@@ -189,7 +191,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if !slices.Contains([]string{"capabilities", "status", "publish_draft", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}, op.Action) ||
 		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 ||
 		(op.Lease != "" && !forgeSHAPattern.MatchString(op.Lease)) ||
-		(op.Action == "publish_draft" && (op.Head == "" || strings.TrimSpace(op.Title) == "")) {
+		((b.PackArtifactId != nil || relay) && (op.Head == "" || strings.TrimSpace(op.Title) == "")) {
 		return g, fail(400, "Invalid publishing action or head")
 	}
 	op.MergeMethod = "squash"
@@ -423,22 +425,64 @@ func appPackResult(q *Request, cmdID string) (contract.PublishingAppReply, error
 	defer cleanup()
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
-	select {
-	case <-ch:
-		pubMu.Lock()
-		out := pubCmdOutcomes[cmdID]
-		pubMu.Unlock()
-		if out.outcome == "completed" && len(out.result) > 0 {
-			reply.Result = out.result
-		} else if out.outcome == "completed" || out.outcome == "" {
-			reply.Pending = ptr(true)
-		} else {
-			reply.Error = ptr(firstString(out.errMsg, "Repository App draft unconfirmed; inspect live status before retry"))
+	for {
+		out, err := appPackReadback(q, cmdID)
+		if err != nil {
+			return reply, err
 		}
-	case <-timer.C:
-		reply.Pending = ptr(true)
-	case <-q.ctx().Done():
-		return reply, q.ctx().Err()
+		if len(out.result) > 0 && out.outcome == "completed" {
+			reply.Result = out.result
+			return reply, nil
+		}
+		if out.outcome == "failed" {
+			reply.Error = ptr(firstString(out.errMsg, "Repository App draft unconfirmed; inspect live status before retry"))
+			return reply, nil
+		}
+		select {
+		case <-ch:
+			ch = nil // a terminal receipt can precede its publishing record
+		case <-timer.C:
+			reply.Pending = ptr(true)
+			return reply, nil
+		case <-q.ctx().Done():
+			return reply, q.ctx().Err()
+		}
 	}
-	return reply, nil
+}
+
+func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
+	pubMu.Lock()
+	out := pubCmdOutcomes[cmdID]
+	pubMu.Unlock()
+	if out.outcome == "completed" && len(out.result) != 0 || out.outcome == "failed" && out.errMsg != "" {
+		return out, nil
+	}
+	d := connDB(q.ctx(), q.app)
+	command, err := d.CommandByID(q.ctx(), cmdID)
+	if err != nil {
+		return out, err
+	}
+	switch command.Status {
+	case "completed", "failed", "stopped":
+	default:
+		return out, nil
+	}
+	raw, err := d.AuditAppPackResult(q.ctx(), cmdID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if command.Status == "stopped" {
+			out.outcome = "failed"
+		}
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	var record contract.PublishingHostRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return out, err
+	}
+	if deref(record.Error) != "" {
+		return publishingCmdOutcome{outcome: "failed", errMsg: *record.Error}, nil
+	}
+	return publishingCmdOutcome{outcome: "completed", result: record.Result}, nil
 }
