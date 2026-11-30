@@ -61,6 +61,24 @@ func TestSettingsRefuse(t *testing.T) {
 	}
 }
 
+// Requirement: a run pinned to a host with no subscription of its harness bound there fails with that reason.
+// Risk: placement skips it on every pass and it waits in preparing for days (two reviewer runs pinned to pds18-native,
+// 2026-11-27); a subscription that exists and is at its limit, or a run without a pin, must keep waiting.
+func TestPinnedHostLacks(t *testing.T) {
+	run := func(host string) *dispatchExecution {
+		return &dispatchExecution{Dispatch: &dispatchSpec{Harness: "claude", Host: strPtr(host)}}
+	}
+	none := &candidate{Host: "pds18-native", Skipped: "no claude subscription of site-agents is bound to pds18-native (claude-owner on windows)", Cause: "host:pds18-native:subscription:claude"}
+	limit := &candidate{Host: "pds18-native", Skipped: "claude-owner is over its weekly limit", Cause: "subscription:s1:limit"}
+	if !pinnedHostLacks(run("pds18-native"), []*candidate{none}) {
+		t.Fatal("a pinned host without the subscription must fail the run")
+	}
+	if pinnedHostLacks(run("pds18-native"), []*candidate{limit}) || pinnedHostLacks(run("pds18-native"), []*candidate{none, limit}) ||
+		pinnedHostLacks(run(""), []*candidate{none}) || pinnedHostLacks(run("pds18-native"), nil) || pinnedHostLacks(&dispatchExecution{}, []*candidate{none}) {
+		t.Fatal("a limit on a bound subscription, a run without a pin or without candidates must keep waiting")
+	}
+}
+
 // A Lab trial, a pipeline agent step or a read-only start does not publish: its project settings go out with execution.forge off.
 func TestPublishesAndWithoutForge(t *testing.T) {
 	exp, read := "e1", "read"

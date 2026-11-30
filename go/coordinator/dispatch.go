@@ -1315,7 +1315,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				cause = first.Cause
 			}
 		}
-		if deref(e.ExperimentID) != "" && settingsRefuse(cs) {
+		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
+		// was queued is read by then. A Lab trial keeps its own rule and wording.
+		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason && pinnedHostLacks(&e, cs)
+		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
 			// reason, so the trial reads why instead of waiting until someone cancels it without a cause (DAM Lab,
 			// 2026-11-25: the Claude variants waited on FLEET_PROJECT_ROOTS of owner-mac and ended cancelled).
@@ -1327,6 +1330,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			msg := "no host and subscription the settings allow can run this step: " + reason
+			if pinned { // the reason names the host and where the subscription is bound: it is the run's problem as it stands
+				msg = reason
+			}
 			claimed.WaitReason, claimed.WaitDetail = nil, nil
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -1334,6 +1340,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			claimed.rest["error"] = jsonBytes(map[string]string{"code": "unplaceable", "message": msg})
 			if err := executionPut(q, claimed); err != nil {
 				return err
+			}
+			if pinned {
+				if err := recordExecutionProblem(q, id, msg); err != nil {
+					return err
+				}
 			}
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
@@ -1510,6 +1521,22 @@ func passingCause(cause string) bool {
 func settingsRefuse(cs []*candidate) bool {
 	for _, c := range cs {
 		if c.Skipped == "" || passingCause(c.Cause) {
+			return false
+		}
+	}
+	return true
+}
+
+// pinnedHostLacks: the run names its host and no subscription of its harness is bound to that host at all (the cause
+// rankCandidates gives it, host:<id>:subscription:<harness>). No pass can start it there, unlike a subscription that
+// exists and is at its limit, an offline host or a design offer still sealed: those pass and the run keeps waiting.
+func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
+	if e.Dispatch == nil || deref(e.Dispatch.Host) == "" || len(cs) == 0 {
+		return false
+	}
+	lacks := "host:" + *e.Dispatch.Host + ":subscription:" + e.Dispatch.Harness
+	for _, c := range cs {
+		if c.Cause != lacks {
 			return false
 		}
 	}
