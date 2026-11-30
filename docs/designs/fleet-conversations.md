@@ -51,7 +51,7 @@ States:
 
 The list shows an activity badge on top of the state: Running, Queued, Waiting on you or Failed.
 
-**Message.** A person's text, a Telegram message or a trigger wake addressed to one conversation, with `source` and `sent_by`. Queued messages keep their delivery states (queued, steering, steered, delivered, cancelled, superseded, steer_unknown).
+**Message.** A person's text, a Telegram message or a trigger wake addressed to one conversation, with `source` and `sent_by`. Queued messages keep their delivery states (queued, steering, steered, delivered, cancelled, superseded, steer_unknown). A queued message starts a turn of its own, with one exception for notices Fleet writes: when the oldest waiting message of an idle conversation is a "child session finished" wake (`wake:<execution>`) or a trigger message, the waiting notices of the same source and trigger join its turn (`agentPromoteOnly`, `agent_turn.go`). A person's message is never joined and ends the scan, so no notice sent after it runs before it; a board wake keeps its own turn. The turn's text lists the notices oldest first, with one entry per child session (its latest finish in full, earlier executions by ID) and one entry per distinct text with its count. The sent message has the request ID `fold:<queued message>`; each notice keeps its own request ID on its queue row, where a repeated send finds its run.
 
 **Run** (`execution`). The kinds stay. `session_id` is set only on runs that belong to a conversation. A `host_job` belongs to the conversation of the pipeline step it serves, if any. A failed host job is a failed run on Live and on the host page, not a conversation. A wake's cause and `trigger_id` are fields of the run and the message.
 
