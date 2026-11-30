@@ -59,7 +59,8 @@ SELECT id, kind, status FROM command WHERE execution_id=$1 ORDER BY seq;
 SELECT coalesce((
   SELECT id FROM execution
   WHERE coalesce(project_id, '') = @project_id::text
-    AND host_id = @host_id::text AND data->>'launchTriggerId' = @trigger_id::text
+    AND data->>'launchTriggerId' = @trigger_id::text
+    AND session_id = @session_id::text AND host_id = @host_id::text
     AND data->'nativeSpawnObservation'->>'generation' = @generation::text
     AND data->'nativeSpawnObservation'->>'decision' = 'first_failure'
   LIMIT 1

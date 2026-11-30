@@ -130,21 +130,23 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 	a := e2big(dispatch("race-a", primary), raceGeneration)
 	b := e2big(dispatch("race-b", primary), raceGeneration)
 	var wg sync.WaitGroup
-	for _, r := range []contract.Receipt{a, b} {
+	for _, r := range []contract.Receipt{a, b, a} {
 		wg.Go(func() { receipt(r) })
 	}
 	wg.Wait()
-	var firstRace string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution
-		WHERE id IN ($1,$2) AND data->'nativeSpawnObservation'->>'decision'='first_failure'`,
-		a.ExecutionId, b.ExecutionId).Scan(&firstRace); err != nil {
-		t.Fatal(err)
-	}
-	if firstRace == b.ExecutionId {
-		a, b = b, a
-	}
 	check(a, "first_failure", "", "failed")
-	check(b, "would_hold_failed", a.ExecutionId, "failed")
+	check(b, "first_failure", "", "failed")
+
+	// A query-only PostgreSQL error must leave the outer terminal write usable.
+	lifecycleSQL(t, e, `CREATE POLICY native_spawn_lookup_failure ON execution AS RESTRICTIVE FOR SELECT TO fleet_app
+		USING (CASE WHEN strpos(current_query(), 'NativeSpawnFirstFailure') > 0
+			THEN 1/(length(id)-length(id)) = 0 ELSE true END)`)
+	fire(sid, "lookup-unavailable")
+	unavailable := e2big(dispatch("lookup-unavailable", primary), gen)
+	receipt(unavailable)
+	receipt(unavailable)
+	check(unavailable, "unknown_lookup", "", "failed")
+	lifecycleSQL(t, e, `DROP POLICY native_spawn_lookup_failure ON execution`)
 
 	fire(sid, "same-host-started")
 	b = dispatch("same-host-started", primary)
@@ -154,6 +156,11 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 	check(b, "would_hold_started", first.ExecutionId, "running")
 	b.Status, b.NativeSpawn = contract.ReceiptStatusCompleted, nil
 	receipt(b)
+
+	fire(sid, "after-matching-success")
+	afterSuccess := e2big(dispatch("after-matching-success", primary), gen)
+	receipt(afterSuccess)
+	check(afterSuccess, "would_hold_failed", first.ExecutionId, "failed")
 
 	// The existing availability policy can independently select the alternate for this same trigger.
 	e.app.recordHostLoad(primary, &hostLoadObservation{UpdatedAt: nowMs(), Cpus: ptr(int64(1)), Load1: ptr(2.0)}, true, false)
@@ -204,8 +211,9 @@ func TestNativeSpawnHistoryReplay(t *testing.T) {
 			if !failed && event.Outcome != "started_successfully" {
 				t.Fatalf("unexpected outcome %q", event.Outcome)
 			}
+			// Each sanitized work alias denotes one trigger and destination conversation pair.
 			scope := [3]string{event.Work, event.Placement, generation}
-			decision := decideNativeSpawn(event.Work, generation, first[scope], failed)
+			decision := decideNativeSpawn(event.Work != "" && event.Placement != "", generation, first[scope], failed)
 			counts[decision]++
 			if decision == "first_failure" {
 				first[scope] = "observed"

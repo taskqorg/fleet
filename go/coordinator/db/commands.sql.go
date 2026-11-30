@@ -327,8 +327,9 @@ const nativeSpawnFirstFailure = `-- name: NativeSpawnFirstFailure :one
 SELECT coalesce((
   SELECT id FROM execution
   WHERE coalesce(project_id, '') = $1::text
-    AND host_id = $2::text AND data->>'launchTriggerId' = $3::text
-    AND data->'nativeSpawnObservation'->>'generation' = $4::text
+    AND data->>'launchTriggerId' = $2::text
+    AND session_id = $3::text AND host_id = $4::text
+    AND data->'nativeSpawnObservation'->>'generation' = $5::text
     AND data->'nativeSpawnObservation'->>'decision' = 'first_failure'
   LIMIT 1
 ), '')::text
@@ -336,8 +337,9 @@ SELECT coalesce((
 
 type NativeSpawnFirstFailureParams struct {
 	ProjectID  string
-	HostID     string
 	TriggerID  string
+	SessionID  string
+	HostID     string
 	Generation string
 }
 
@@ -345,8 +347,9 @@ type NativeSpawnFirstFailureParams struct {
 func (q *Queries) NativeSpawnFirstFailure(ctx context.Context, arg NativeSpawnFirstFailureParams) (string, error) {
 	row := q.db.QueryRow(ctx, nativeSpawnFirstFailure,
 		arg.ProjectID,
-		arg.HostID,
 		arg.TriggerID,
+		arg.SessionID,
+		arg.HostID,
 		arg.Generation,
 	)
 	var column_1 string
