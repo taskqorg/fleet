@@ -98,7 +98,7 @@ func TestWaitingNoticesStartOneTurn(t *testing.T) {
 			return sent[0].Text
 		}
 		text := turn("fold:w1", 4, "w1", "w2")
-		for _, want := range []string{"2 notices", "(1)", "1. second finish", "\n   - child-run-1: failed. worker_done blocked: no key."} {
+		for _, want := range []string{"2 notices", "Entries: 1.", "1. second finish", "\n   - child-run-1: failed. worker_done blocked: no key."} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("the turn's text lacks %q:\n%s", want, text)
 			}
@@ -157,6 +157,52 @@ func TestFailedFoldKeepsJoinedWakes(t *testing.T) {
 		}
 		if ms[1].State != "queued" || ms[1].Error != "" || ms[1].ExecutionID != "" {
 			t.Fatalf("the joined wake stays queued and untouched, got %s %q %s", ms[1].State, ms[1].Error, ms[1].ExecutionID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Risk: a joined wake the dispatch pass found terminal (its board ended) is sent anyway, or a wake of a purged
+// execution is shown as a child session's entry.
+func TestFoldCancelsTerminalJoinedWake(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		parent := agentSession{ID: "fold-terminal"}
+		if err := sessionPut(q, &parent); err != nil {
+			return err
+		}
+		for i, id := range []string{"c1", "c2", "c3"} {
+			m := agentQueued{ID: id, SessionID: parent.ID, RequestID: "wake:gone-" + id, Text: "finish " + id + "\nsecond line", State: "queued", CreatedAt: nowMs() + int64(i), SentBy: "Fleet", Source: "wake"}
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+		}
+		q.wakeTerminal = map[string]bool{"c2": true} // as the dispatch pass reads it before the locks
+		defer func() { q.wakeTerminal = nil }()
+		if err := agentPromoteOnly(q, parent.ID); err != nil {
+			return err
+		}
+		ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &parent.ID})
+		if err != nil || len(ms) != 3 {
+			t.Fatalf("three queue rows, got %d (%v)", len(ms), err)
+		}
+		if ms[0].State != "started" || ms[1].State != "cancelled" || ms[2].State != "started" || ms[1].ExecutionID != "" {
+			t.Fatalf("the terminal wake is cancelled, the others start: %s %s %s", ms[0].State, ms[1].State, ms[2].State)
+		}
+		sent, err := messagesBySession(q, parent.ID, ptr("fold:c1"))
+		if err != nil || len(sent) != 1 {
+			t.Fatalf("one sent message, got %d (%v)", len(sent), err)
+		}
+		text := sent[0].Text
+		for _, want := range []string{"2 notices", "Entries: 2.", "an entry each: 2.", "1. finish c1\n   second line", "2. finish c3"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("the turn's text lacks %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "finish c2") {
+			t.Fatalf("a cancelled wake is not sent:\n%s", text)
 		}
 		return nil
 	}); err != nil {

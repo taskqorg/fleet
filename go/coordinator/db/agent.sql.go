@@ -213,6 +213,36 @@ func (q *Queries) AgentTranscriptArtifacts(ctx context.Context, sessionID string
 	return items, nil
 }
 
+const executionSessions = `-- name: ExecutionSessions :many
+SELECT id, coalesce(session_id, '')::text AS session_id FROM execution WHERE id = ANY ($1::text[])
+`
+
+type ExecutionSessionsRow struct {
+	ID        string
+	SessionID string
+}
+
+// The session of each of these executions, in one read (foldedText groups the waiting child wakes by it).
+func (q *Queries) ExecutionSessions(ctx context.Context, ids []string) ([]ExecutionSessionsRow, error) {
+	rows, err := q.db.Query(ctx, executionSessions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExecutionSessionsRow
+	for rows.Next() {
+		var i ExecutionSessionsRow
+		if err := rows.Scan(&i.ID, &i.SessionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const handoffByID = `-- name: HandoffByID :one
 SELECT id, session_id, project_id, state, payload, seq, updated_at, tombstoned_at FROM handoff WHERE id=$1
 `

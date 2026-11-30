@@ -676,23 +676,34 @@ func foldable(m agentQueued) bool {
 // foldedText: the text of one turn for several waiting child wakes, oldest first. The finished turns of one child
 // session are one entry, at the place of the latest: that wake in full, and under it the result of each earlier
 // execution as its own wake gave it (wakeResult). Nothing is cut: the text has one notice per child session and one
-// result line per earlier finish.
+// result line per earlier finish. A wake whose execution is gone has an entry of its own. The children's sessions are
+// one read for the whole turn.
 func foldedText(q *Request, notices []agentQueued) (string, error) {
 	type entry struct {
 		text    string
 		earlier []string // the results of the child's earlier finished executions, oldest first
 	}
+	ids := make([]string, len(notices))
+	for i, m := range notices {
+		ids[i] = strings.TrimPrefix(m.RequestID, "wake:")
+	}
+	rows, err := q.db().ExecutionSessions(q.ctx(), ids)
+	if err != nil {
+		return "", err
+	}
+	child := map[string]string{}
+	for _, r := range rows {
+		child[r.ID] = r.SessionID
+	}
 	var entries []*entry
 	byKey := map[string]*entry{}
-	for _, m := range notices {
-		id := strings.TrimPrefix(m.RequestID, "wake:")
-		key := "wake:" + id
-		x, err := executionMaybe(q, id)
-		if pgCode(err) != "" {
-			return "", err
-		}
-		if err == nil && x != nil { // an execution that cannot be read keeps an entry of its own: promotion goes on
-			key = "child:" + x.SessionID
+	alone := 0 // wakes without a readable execution: an entry each
+	for i, m := range notices {
+		key := "wake:" + ids[i]
+		if sid := child[ids[i]]; sid != "" {
+			key = "child:" + sid
+		} else {
+			alone++
 		}
 		n := byKey[key]
 		if n == nil {
@@ -706,9 +717,12 @@ func foldedText(q *Request, notices []agentQueued) (string, error) {
 		n.text = m.Text
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below, oldest first, one entry per child session (%d).", len(notices), len(entries))
+	fmt.Fprintf(&b, "Fleet: %d notices of finished child executions waited for this turn. They are below, oldest first. Entries: %d. The notices of one child session are one entry.", len(notices), len(entries))
+	if alone > 0 {
+		fmt.Fprintf(&b, " Notices whose execution Fleet no longer has, an entry each: %d.", alone)
+	}
 	for i, n := range entries {
-		fmt.Fprintf(&b, "\n\n%d. %s", i+1, n.text)
+		fmt.Fprintf(&b, "\n\n%d. %s", i+1, strings.ReplaceAll(n.text, "\n", "\n   ")) // a text of several lines stays under its number
 		if len(n.earlier) > 0 {
 			fmt.Fprintf(&b, " This is the latest finish of that session. Its earlier executions finished too, oldest first:\n   - %s", strings.Join(n.earlier, "\n   - "))
 		}
