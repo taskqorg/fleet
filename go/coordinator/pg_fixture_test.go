@@ -156,6 +156,20 @@ func testRolesSQL(db string) (string, error) {
 		"\\connect fleet", "\\connect "+db).Replace(string(raw)), nil
 }
 
+func provisionTestDB(bin, sock string, port int, name string) error {
+	rolesSQL, err := testRolesSQL(name)
+	if err != nil {
+		return err
+	}
+	psql := osexec.Command(filepath.Join(bin, "psql"), "-h", sock, "-p", strconv.Itoa(port), "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q")
+	psql.Env = pgChildEnv()
+	psql.Stdin = strings.NewReader(rolesSQL)
+	if out, err := psql.CombinedOutput(); err != nil {
+		return fmt.Errorf("roles: %v: %s", err, out)
+	}
+	return nil
+}
+
 func testPGURL(role, db, sock string, port int) string {
 	return fmt.Sprintf("postgresql://%s@/%s?host=%s&port=%d", role, db, sock, port)
 }
@@ -210,15 +224,8 @@ func buildTestTemplate(sock string, port int, bin string) (string, error) {
 	if _, err := admin.Exec(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`); err != nil {
 		return "", err
 	}
-	rolesSQL, err := testRolesSQL(name)
-	if err != nil {
+	if err := provisionTestDB(bin, sock, port, name); err != nil {
 		return "", err
-	}
-	psql := osexec.Command(filepath.Join(bin, "psql"), "-h", sock, "-p", strconv.Itoa(port), "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q")
-	psql.Env = pgChildEnv()
-	psql.Stdin = strings.NewReader(rolesSQL)
-	if out, err := psql.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("roles: %v: %s", err, out)
 	}
 	if err := migrate(ctx, testPGURL("fleet", name, sock, port)); err != nil {
 		return "", fmt.Errorf("migrate: %w", err)

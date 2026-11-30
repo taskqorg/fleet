@@ -4,6 +4,7 @@ package main
 // Native protocol shapes borrowed from AgentQ registry at d0f6bfa; no source copied.
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -92,6 +93,12 @@ func passEnv(c *exec.Cmd, keys ...string) {
 	}
 }
 
+func nativeTempPath(dir, prefix string) string {
+	var random [5]byte
+	rand.Read(random[:])
+	return filepath.Join(dir, fmt.Sprintf("%s%x", prefix, random))
+}
+
 // Claude reads the resolved text from a private run file. Only its path goes in argv, where a
 // large prompt can exceed OS argument limits. The ordinary user message still goes to stdin.
 func stageClaudeSystemPrompt(dir string, p M) (string, error) {
@@ -99,16 +106,23 @@ func stageClaudeSystemPrompt(dir string, p M) (string, error) {
 	if nested, ok := p["agentConfig"]; ok {
 		profile = nested
 	}
-	f, err := os.CreateTemp(dir, "claude-system-prompt-*")
-	if err != nil {
-		return "", err
+	// The path enters argv. Keep its random portion fixed-width for launch generation comparisons.
+	for {
+		path := nativeTempPath(dir, "claude-system-prompt-")
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, writeErr := f.WriteString(profileInstructions(profile))
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			_ = os.Remove(path)
+			return "", err
+		}
+		return path, nil
 	}
-	_, writeErr := f.WriteString(profileInstructions(profile))
-	if err := errors.Join(writeErr, f.Close()); err != nil {
-		_ = os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
 }
 
 func (h harness) Command(dir, native string, p map[string]any) (*exec.Cmd, []byte, error) {

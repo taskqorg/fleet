@@ -15,6 +15,10 @@ JSON Schema contracts shared by the coordinator, the app, the executor and the g
   coordinator's `hostRoute` and sent by the executor's `queueTo` and `transferReply`; TypeScript gets `HostRoutes`.
   `Command` is the union of one `<Kind>Command` per command kind (same envelope, the kind's payload); `Capability` lists
   the fixed capability names a host reports, and `contract.MissingCapability` is the one gate dispatch and poll apply.
+  An optional `StartPayload.observeNativeSpawn` negotiates additive `Receipt.nativeSpawn` evidence. False requests typed
+  native `E2BIG` on failure. True also requests generation and successful spawn evidence. Legacy executors settle
+  through the same receipts without the optional evidence. After a coordinator rejects a typed receipt with the legacy
+  strict-decoder response, the current executor persists and retries that receipt without the optional evidence.
 * `lab-registry.schema.json`: Lab use-case registry entries (`config/lab/use-cases/*.json`, `UseCase`); the coordinator's
   `useCases()` validates every entry and its `maps_to` targets (docs/designs/fleet-asset-pipelines.md §3).
 * `host-files.schema.json`: the files an executor host and `fleet-update` share on disk (docs/designs/fleet-self-update.md

@@ -762,6 +762,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		GatewayConns: gatewayConns,
 		UseMCP:       len(servers) > 0,
 		InitialSeq:   harnessLaunchSeq,
+		ObserveSpawn: sp.ObserveNativeSpawn != nil && *sp.ObserveNativeSpawn,
 	}
 	l, err := e.spawnWorker(c, spec, browserAccess)
 	if err != nil {
@@ -771,13 +772,20 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			captureDir = "" // Keep staging for a worker that may still start.
 			return e.finish(c, "unknown", native)
 		}
+		var spawnErr *nativeSpawnError
+		if sp.ObserveNativeSpawn != nil && errors.As(err, &spawnErr) {
+			if err := e.event(c, failSeq, contract.FleetEventTypePreparationFailed, contract.PreparationFailed{Reason: spawnErr.reason}); err != nil {
+				return err
+			}
+			return e.finishWithSpawn(c, "failed", native, spawnErr.spawn)
+		}
 		return fail(1, err.Error())
 	}
 	e.live[execution], launched = l, true
 	if err := e.event(c, harnessLaunchSeq, contract.FleetEventTypeHarness, observed); err != nil {
 		return err
 	}
-	return e.receipt(c, "started", native)
+	return e.receiptWithSpawn(c, "started", native, l.nativeSpawn)
 }
 
 // codexLaunchProfile gives writable native turns a Go cache beside the worktree.

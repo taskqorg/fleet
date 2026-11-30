@@ -1,11 +1,222 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"fleet/contract"
+	"fleet/harnessrelease"
 )
+
+// A real kernel rejection crosses the detached worker reply and is retained on the terminal outbox receipt.
+func TestNativeSpawnE2BIGReceipt(t *testing.T) {
+	e, root := scriptExecutor(t)
+	home, nativeHome := filepath.Join(root, "home"), filepath.Join(root, "native-home")
+	for _, dir := range []string{home, nativeHome} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	harness, registry := filepath.Join(root, "codex-fixture"), filepath.Join(root, "accounts.json")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the Linux per-argument and macOS aggregate limits with the same fixture.
+	account := M{"harness": "codex", "home": home, "nativeHome": nativeHome, "executable": harness,
+		"mcpServers": M{"fixture": M{"transport": "stdio", "command": exe(), "args": []string{strings.Repeat("x", 2<<20)}}}}
+	if err := os.WriteFile(registry, []byte(enc(M{"fixture": account})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+	for _, negotiated := range []bool{false, true} {
+		cid := "legacy-start"
+		if negotiated {
+			cid = "typed-start"
+		}
+		payload := M{"model": "gpt-6.1-sol", "effort": "low", "account": "fixture", "text": "fixture", "readOnly": true,
+			"agentConfig": M{"id": "baseline", "model": "gpt-6.1-sol", "effort": "low", "instructions": "fixture",
+				"mcpServers": []any{M{"id": "fixture", "data": M{"tools": []string{"inspect"}}}}, "fleetTools": false, "collaborationTools": false}}
+		if negotiated {
+			payload["observeNativeSpawn"] = true
+		}
+		if err := e.run(M{"id": cid, "executionId": cid, "sessionId": cid, "kind": "start", "payload": payload}); err != nil {
+			t.Fatal(err)
+		}
+		var body string
+		if err := e.db.QueryRow(`SELECT body FROM outbox WHERE route=? AND json_extract(body,'$.commandId')=?
+			AND json_extract(body,'$.status')='failed'`, contract.RouteReceipts.Path, cid).Scan(&body); err != nil {
+			t.Fatalf("%s: %v (reasons %v)", cid, err, failureReasons(t, e, cid))
+		}
+		var receipt contract.Receipt
+		if err := json.Unmarshal([]byte(body), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		reasons := failureReasons(t, e, cid)
+		if len(reasons) != 1 || !strings.HasPrefix(reasons[0], "harness did not start: ") {
+			t.Fatalf("want native spawn failure, got %v", reasons)
+		}
+		if !negotiated {
+			if receipt.NativeSpawn != nil {
+				t.Fatalf("legacy coordinator received spawn evidence: %+v", receipt.NativeSpawn)
+			}
+			continue
+		}
+		got := receipt.NativeSpawn
+		if got == nil || got.Stage != contract.NativeSpawnStageNativeProcessSpawn || got.Errno == nil ||
+			*got.Errno != contract.NativeSpawnErrnoE2BIG || got.Generation != nil {
+			t.Fatalf("want typed E2BIG with unknown build, got %+v (reasons %v)", got, reasons)
+		}
+	}
+}
+
+func TestNativeSpawnGenerationUsesSizeAndBuild(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("comparable direct ELF launch is measured on Linux")
+	}
+	t.Setenv("TMPDIR", "/tmp") // the native worker launches with a short base for Unix sockets
+	root := t.TempDir()
+	asset := harnessrelease.Asset{SHA256: strings.Repeat("a", 64)}
+	path := filepath.Join(root, asset.Executable("codex"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe(), path); err != nil {
+		t.Fatal(err)
+	}
+	executorVersion := "1.261130.0"
+	release := harnessRelease{root: root, assets: map[string]harnessrelease.Asset{"codex": asset}}
+	generation := func(path, arg, env string) string {
+		o, err := newLocalMCPOwner(&workerMCPStore{}, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer removeMCPOwnerDir(o.dir)
+		defer o.close()
+		if got := len(filepath.Base(o.dir)); got != len("fleet-mcp-")+10 {
+			t.Fatalf("variable owner path width: %d", got)
+		}
+		servers, err := wrapMCPServers(M{"fixture": M{"command": exe(), "args": []any{"fixture"}}}, o.socket, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(path, "exec", "-c", arg)
+		cmd.Env = []string{env}
+		Harnesses["codex"].WireMCP(cmd, nil, servers, nil)
+		cmd, _ = Harnesses["codex"].Protocol(cmd, root, "", nil, servers)
+		return str0(nativeLaunchGeneration(cmd, "codex", release, executorVersion))
+	}
+	first := generation(path, "turn-a", "NAME=first")
+	if first == "" || generation(path, "turn-b", "NAME=other") != first {
+		t.Fatal("same build and shape should compare across distinct turn content")
+	}
+	if generation(path, "turn-with-different-size", "NAME=first") == first ||
+		generation(path, "turn-a", "NAME=different-size") == first {
+		t.Fatal("material size change was ignored")
+	}
+	if generation(exe(), "turn-a", "NAME=first") != "" {
+		t.Fatal("unmanaged entry was assigned a comparable generation")
+	}
+	executorVersion = "1.261130.1"
+	if generation(path, "turn-a", "NAME=first") == first {
+		t.Fatal("executor generation change was ignored")
+	}
+}
+
+func TestClaudeSpawnGenerationWithStagedPrompt(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("comparable direct ELF launch is measured on Linux")
+	}
+	root := t.TempDir()
+	asset := harnessrelease.Asset{SHA256: strings.Repeat("a", 64)}
+	path := filepath.Join(root, asset.Executable("claude"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe(), path); err != nil {
+		t.Fatal(err)
+	}
+	release := harnessRelease{root: root, assets: map[string]harnessrelease.Asset{"claude": asset}}
+	prompt := func() string {
+		t.Helper()
+		p, err := stageClaudeSystemPrompt(root, M{"agentConfig": M{"instructions": "fixture"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(filepath.Base(p)) != len("claude-system-prompt-")+10 {
+			t.Fatalf("expected a fixed-width prompt path, got %q", filepath.Base(p))
+		}
+		return p
+	}
+	first, second := prompt(), prompt()
+	if first == second {
+		t.Fatal("prompt paths must remain independently owned")
+	}
+	generation := func(prompt string) string {
+		cmd := exec.Command(path, "--system-prompt-file", prompt)
+		cmd.Env = []string{"NAME=first"}
+		return str0(nativeLaunchGeneration(cmd, "claude", release, "1.261130.0"))
+	}
+	if want, got := generation(first), generation(second); want == "" || want != got {
+		t.Fatalf("otherwise identical Claude launches must compare: %q, %q", want, got)
+	}
+}
+
+func TestNativeSpawnReceiptRollsBackToLegacyCoordinator(t *testing.T) {
+	for _, status := range []contract.ReceiptStatus{contract.ReceiptStatusStarted, contract.ReceiptStatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			db := journal(t)
+			defer db.Close()
+			receipt := contract.Receipt{HostId: "fixture", CommandId: "cmd", ExecutionId: "run", Status: status}
+			receipt.NativeSpawn = &contract.NativeSpawnEvidence{Stage: contract.NativeSpawnStageNativeProcessSpawn}
+			if status == contract.ReceiptStatusFailed {
+				errno := contract.NativeSpawnErrnoE2BIG
+				receipt.NativeSpawn.Errno = &errno
+			}
+			if err := queueTo(db, contract.RouteReceipts, receipt); err != nil {
+				t.Fatal(err)
+			}
+			attempts := make(chan contract.Receipt, 2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var got contract.Receipt
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				attempts <- got
+				w.Header().Set("Content-Type", "application/json")
+				if got.NativeSpawn != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(`{"statusCode":400,"error":"Bad Request","message":"Invalid body"}`))
+					return
+				}
+				var durable string
+				if err := db.QueryRow("SELECT body FROM outbox").Scan(&durable); err != nil || jAt(decM(durable), "nativeSpawn") != nil {
+					t.Errorf("legacy attempt began before its journal write: %v", err)
+				}
+				w.Write([]byte(`{"ok":true}`))
+			}))
+			defer srv.Close()
+			if err := flush(db, srv.URL, "token", receipt.HostId); err != nil {
+				t.Fatal(err)
+			}
+			if len(attempts) != 2 {
+				t.Fatalf("expected two attempts, got %d", len(attempts))
+			}
+			typed, legacy := <-attempts, <-attempts
+			if typed.NativeSpawn == nil || legacy.NativeSpawn != nil ||
+				legacy.CommandId != receipt.CommandId || legacy.ExecutionId != receipt.ExecutionId ||
+				legacy.Status != receipt.Status || count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 {
+				t.Fatalf("original lifecycle did not settle through legacy retry: %+v / %+v", typed, legacy)
+			}
+		})
+	}
+}
 
 // failureReasons: the preparation.failed reasons the executor queued for an execution.
 func failureReasons(t *testing.T, e *executor, execution string) []string {

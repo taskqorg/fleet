@@ -53,16 +53,18 @@ type workerSpec struct {
 	TimeoutMs    *int64          `json:"timeoutMs,omitempty"`
 	Trial        *[2]string      `json:"trial,omitempty"`
 	InitialSeq   uint64          `json:"initialSeq"`
+	ObserveSpawn bool            `json:"observeSpawn,omitempty"`
 }
 
 type workerStartReply struct {
-	Ok         bool           `json:"ok"`
-	FailReason string         `json:"failReason,omitempty"`
-	Unknown    bool           `json:"unknown,omitempty"`
-	Pid        int            `json:"pid,omitempty"`
-	Grp        int            `json:"grp,omitempty"`
-	Owned      map[int]string `json:"owned,omitempty"`
-	MCPDir     string         `json:"mcpDir,omitempty"`
+	Ok          bool                          `json:"ok"`
+	FailReason  string                        `json:"failReason,omitempty"`
+	Unknown     bool                          `json:"unknown,omitempty"`
+	Pid         int                           `json:"pid,omitempty"`
+	Grp         int                           `json:"grp,omitempty"`
+	Owned       map[int]string                `json:"owned,omitempty"`
+	MCPDir      string                        `json:"mcpDir,omitempty"`
+	NativeSpawn *contract.NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
 }
 
 type workerRecord struct {
@@ -544,6 +546,10 @@ func runWorker(args []string) error {
 
 	var ident string
 	var identErr error
+	var generation *string
+	if spec.ObserveSpawn {
+		generation = nativeLaunchGeneration(cmd, spec.Harness, releaseHarnesses(), version)
+	}
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, KillLeftovers: protocol, Started: func(pid int) { ident, identErr = identity(pid) }})
 	if err != nil {
 		if pw != nil {
@@ -551,10 +557,13 @@ func runWorker(args []string) error {
 		}
 		closePipeSide()
 		prefix := "harness did not start: "
+		var report *contract.NativeSpawnEvidence
 		if spec.Kind == "script" {
 			prefix = "script spawn failed: "
+		} else {
+			report = nativeSpawnEvidence(err, generation)
 		}
-		sendReply(workerStartReply{Ok: false, FailReason: prefix + err.Error()})
+		sendReply(workerStartReply{Ok: false, FailReason: prefix + err.Error(), NativeSpawn: report})
 		return err
 	}
 	if pw != nil {
@@ -645,7 +654,11 @@ func runWorker(args []string) error {
 	if mcp != nil {
 		mcpDir = mcp.dir
 	}
-	sendReply(workerStartReply{Ok: true, Pid: proc.Pid, Grp: proc.Pid, Owned: l.owned, MCPDir: mcpDir})
+	var report *contract.NativeSpawnEvidence
+	if spec.ObserveSpawn {
+		report = nativeSpawnEvidence(nil, generation)
+	}
+	sendReply(workerStartReply{Ok: true, Pid: proc.Pid, Grp: proc.Pid, Owned: l.owned, MCPDir: mcpDir, NativeSpawn: report})
 
 	var mu sync.Mutex
 	var closedSock atomic.Bool
@@ -1071,18 +1084,22 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		if rep.Unknown {
 			return nil, errWorkerStartUnknown
 		}
+		if rep.NativeSpawn != nil {
+			return nil, &nativeSpawnError{reason: rep.FailReason, spawn: rep.NativeSpawn}
+		}
 		return nil, errors.New(rep.FailReason)
 	}
 	l := &live{
-		command:   c,
-		native:    spec.Native,
-		seq:       spec.InitialSeq,
-		completed: spec.Kind == "script",
-		owned:     rep.Owned,
-		journaled: map[int]bool{},
-		started:   time.Now(),
-		group:     rep.Grp,
-		trial:     spec.Trial,
+		command:     c,
+		native:      spec.Native,
+		seq:         spec.InitialSeq,
+		completed:   spec.Kind == "script",
+		owned:       rep.Owned,
+		journaled:   map[int]bool{},
+		started:     time.Now(),
+		group:       rep.Grp,
+		trial:       spec.Trial,
+		nativeSpawn: rep.NativeSpawn,
 		worker: &liveWorker{
 			dir:   wdir,
 			sock:  readWorkerSockPath(wdir),

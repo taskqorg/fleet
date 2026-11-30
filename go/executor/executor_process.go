@@ -149,6 +149,7 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 type live struct {
 	worker         *liveWorker
 	workerExit     *workerExit
+	nativeSpawn    *contract.NativeSpawnEvidence
 	mcp            *mcpOwner
 	cmd            *exec.Cmd
 	exited         <-chan struct{} // closed once the process was reaped (supervise.Proc.Done)

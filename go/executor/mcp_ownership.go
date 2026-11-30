@@ -111,7 +111,7 @@ func newLocalMCPOwner(local *workerMCPStore, execution string) (*mcpOwner, error
 }
 
 func openMCPOwner(db *sql.DB, local *workerMCPStore, execution string) (*mcpOwner, error) {
-	dir, err := os.MkdirTemp("", "fleet-mcp-")
+	dir, err := mcpOwnerDir()
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +129,18 @@ func openMCPOwner(db *sql.DB, local *workerMCPStore, execution string) (*mcpOwne
 	errtrack.Go("mcp.accept", func() { o.accept() })
 	return o, nil
 }
+
+// MCP socket paths enter native argv. Keep their random portion a fixed width within the old maximum.
+func mcpOwnerDir() (string, error) {
+	for {
+		dir := nativeTempPath(os.TempDir(), "fleet-mcp-")
+		err := os.Mkdir(dir, 0700)
+		if !os.IsExist(err) {
+			return dir, err
+		}
+	}
+}
+
 func (o *mcpOwner) accept() {
 	for {
 		c, err := o.listener.AcceptUnix()
