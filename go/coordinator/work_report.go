@@ -8,6 +8,8 @@ package main
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -16,6 +18,8 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
@@ -35,12 +39,14 @@ const (
 // workReportNotes: what Fleet does not record, so the report does not show it.
 var workReportNotes = []string{
 	"Cost basis subscription is the list-price equivalent of runs on a subscription login, not a bill; the billed cost is not recorded.",
-	"A run is not linked to a pull request: cost per merged pull request divides the window's totals.",
+	"A run is not linked to a pull request: cost per merged pull request divides the window's spend of the repository's project by its merged pull requests.",
 	"Cost per completed task divides the window's totals by the tasks completed in it; a task's spend before the window is not in it.",
 	"A task's time box is not recorded: there is no over-time figure.",
 	"Review outcomes are not typed: review sessions are found by profile id (thresholds.reviewProfile).",
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
 	"Work in local Codex or Claude sessions that Fleet did not run is not recorded.",
+	"Only agent runs are counted: a measured child agent is its own execution and is in spend_summary, not here.",
+	"The report covers every project the caller can read; cost per merged pull request uses the spend of the delivery history's project only.",
 }
 
 type workThresholds struct {
@@ -126,6 +132,9 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.hours < 1 || in.top < 1 {
 		return out, fail(400, "hours and top are at least 1")
 	}
+	if in.hours > math.MaxInt64/int64(2*time.Hour) {
+		return out, fail(400, "hours is longer than a time span can hold")
+	}
 	var err error
 	if in.th, err = workReportDefaults.with(r.Thresholds); err != nil {
 		return out, err
@@ -164,14 +173,16 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		return out, err
 	}
 	if deliveryMay(q) == nil {
-		in.delivery = true
-		st, err := dhStateOf(q)
-		if err != nil {
-			return out, err
-		}
-		in.refreshedAt = st.RefreshedAt
 		if in.prs, err = dhLoad[contract.DeliveryPr](q, "delivery-pr"); err != nil {
 			return out, err
+		}
+		// An agent's token passes deliveryMay; without the project in its scope it reads no record.
+		if in.delivery = len(in.prs) > 0; in.delivery {
+			st, err := d.DeliveryHistoryState(ctx)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return out, err
+			}
+			in.refreshedAt = st.RefreshedAt
 		}
 	}
 	return workReportOf(in), nil
@@ -195,6 +206,9 @@ func (c *workCost) add(r db.WorkReportRunsRow) {
 		c.bases = map[string]bool{}
 	}
 	c.bases[r.CostBasis] = true
+	if r.CostPartial {
+		c.unpriced++ // its known part still counts
+	}
 	if r.CostBasis == string(contract.ResourceBasisSubscription) {
 		c.subscription += r.CostValue
 	} else {
@@ -397,8 +411,8 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		return f
 	}
 	sessions, tasks := map[string]*workSession{}, map[string]*workTask{}
-	var small, heavy workCost
-	var smallN, botRuns, heavyN, measuredTurns int64
+	var small, heavy, repoCost workCost
+	var smallN, botRuns, heavyN, measuredTurns, repricing int64
 	heavyRuns := []contract.WorkReportRun{}
 
 	for _, r := range in.runs {
@@ -410,6 +424,12 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			continue
 		}
 		cur.add(r)
+		if r.CostRepricing {
+			repricing++
+		}
+		if r.ProjectID == ciProject {
+			repoCost.add(r)
+		}
 		byState.add(workTaskState(r), r)
 		byProject.add(r.ProjectID, r)
 		byProfile.add(r.ProfileID, r)
@@ -478,6 +498,9 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			t.failed += r.N
 		} else {
 			t.cancelled += r.N
+		}
+		if r.State != "failed" {
+			continue // cancelled before it started: in totals, not a failed launch
 		}
 		f := failure(r.State, r.Problem)
 		if r.Current {
@@ -579,15 +602,16 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			}
 		}
 	} else {
-		out.Notes = append(out.Notes, "The delivery history is not readable for this caller: merged pull requests and delivery are not in the report.")
+		out.Notes = append(out.Notes, "The delivery history has no record this caller can read: merged pull requests and delivery are not in the report.")
 	}
-	if usd := cur.cost.usd(); usd > 0 {
-		if unit.MergedPrs > 0 {
-			unit.CostPerMergedPr = ptr(cents(usd / float64(unit.MergedPrs)))
-		}
-		if unit.CompletedTasks > 0 {
-			unit.CostPerCompletedTask = ptr(cents(usd / float64(unit.CompletedTasks)))
-		}
+	if usd := repoCost.usd(); usd > 0 && unit.MergedPrs > 0 {
+		unit.CostPerMergedPr = ptr(cents(usd / float64(unit.MergedPrs)))
+	}
+	if usd := cur.cost.usd(); usd > 0 && unit.CompletedTasks > 0 {
+		unit.CostPerCompletedTask = ptr(cents(usd / float64(unit.CompletedTasks)))
+	}
+	if repricing > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d runs have a cost row waiting to be priced again or holding several figures: they count in unpriced here; spend_summary prices them.", repricing))
 	}
 	out.Unit = unit
 	return out

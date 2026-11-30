@@ -71,6 +71,10 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_at, state) VALUES ('wr-q1', 'operator_decision', 'fleet', 'a?', $1, 'withdrawn')`, now.Add(-2*time.Hour))
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_at) VALUES ('wr-q2', 'operator_decision', 'fleet', 'b?', $1)`, now.Add(-5*time.Hour))
 
+	// One pull request of the delivery history merged in the window, ten minutes from opening to merge.
+	exec(`INSERT INTO delivery_pr (id, number, payload, project_id) VALUES ('delivery-pr:7', 7, $1, 'fleet')`, jsonBytes(contract.DeliveryPr{Number: 7,
+		Merged: now.Add(-time.Hour).Format(time.RFC3339), Durations: map[string]int64{"lead": 600_000}, Installed: map[string]string{}, QueueRuns: 2, QueueRemovals: 1, Flakes: 1}))
+
 	var out contract.AnalyticsWorkReportReply
 	e.opInto(t, "analytics_work_report", map[string]any{}, e.ownerHeaders(), &out)
 
@@ -128,8 +132,11 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	if len(w.QueueWait) != 1 || w.QueueWait[0].Source != "wake" || w.QueueWait[0].Started != 1 || w.QueueWait[0].P50Ms != 60_000 {
 		t.Fatalf("queue wait %+v", w.QueueWait)
 	}
-	if out.Delivery == nil || out.Delivery.MergedPrs != 0 || len(out.Delivery.Stats) != 3 || out.Unit.CostPerMergedPr != nil || len(out.Notes) == 0 {
-		t.Fatalf("delivery %+v unit %+v", out.Delivery, out.Unit)
+	if d := out.Delivery; d == nil || d.MergedPrs != 1 || d.Flakes != 1 || d.QueueRemovals != 1 || len(d.Stats) != 3 || d.Stats[2].Key != "lead" || d.Stats[2].P95Ms != 600_000 {
+		t.Fatalf("delivery %+v", out.Delivery)
+	}
+	if u := out.Unit; u.MergedPrs != 1 || u.CostPerMergedPr == nil || *u.CostPerMergedPr != 33.5 || u.CostPerCompletedTask != nil || len(out.Notes) == 0 {
+		t.Fatalf("unit %+v", u)
 	}
 
 	// Thresholds are parameters: a lower one flags the repeated launch failure, a higher one drops the heavy run.

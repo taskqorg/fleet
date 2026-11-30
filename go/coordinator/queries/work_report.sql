@@ -3,7 +3,9 @@
 
 -- name: WorkReportRuns :many
 -- One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
--- no single ready figure) and the current state of its task. The reply groups them.
+-- no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
+-- which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
+-- The reply groups them.
 SELECT e.id, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 300)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
   coalesce(t.model, e.model, '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
@@ -13,7 +15,9 @@ SELECT e.id, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text A
   coalesce(t.tokens_input, 0)::bigint AS tokens_input, coalesce(t.tokens_output, 0)::bigint AS tokens_output,
   coalesce(t.tokens_cache_read, 0)::bigint AS tokens_cache_read, coalesce(t.wall_ms, 0)::bigint AS wall_ms, coalesce(t.turn_count, 0)::bigint AS turn_count,
   coalesce(sp.cost_value, 0)::float8 AS cost_value, coalesce(sp.cost_currency, '')::text AS cost_currency, coalesce(sp.cost_basis, '')::text AS cost_basis,
-  (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL)::bool AS cost_open
+  (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL)::bool AS cost_open,
+  coalesce(sp.stale OR sp.payload IS NOT NULL, false)::bool AS cost_repricing,
+  (coalesce(sp.cost_unpriced, 0) > 0 OR coalesce(t.history_incomplete, 0) > 0)::bool AS cost_partial
 FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id

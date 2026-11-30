@@ -81,8 +81,14 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 
 **Cost.** `{usd, basis, meteredUsd?, unpriced}`: the known USD with the one basis of its runs (`subscription` is a
 list-price equivalent, not a bill), `mixed` with the metered part beside it, or `unavailable`. A run without one ready
-USD figure in `execution_spend` counts in `unpriced` and never as zero. Cost per merged pull request and per completed
-task divide the window's totals: a run is not linked to a pull request.
+USD figure in `execution_spend` counts in `unpriced` and never as zero; so does one whose figure leaves usage out,
+with its known part in `usd`. A cost row a price change marked stale is not priced live here as `spend_summary` does:
+it counts in `unpriced` and a note gives the count. A run is not linked to a pull request: cost per merged pull
+request divides the spend of the delivery history's project by its merged pull requests, and cost per completed task
+divides the window's totals.
+
+**Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.
+Failed launches are failed runs, started or not; a run cancelled before it started counts in `totals` only.
 
 **Thresholds** are request parameters; the reply returns the values it used.
 
