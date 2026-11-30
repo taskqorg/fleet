@@ -466,19 +466,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 			return dispatchSessionPut(q, liveSession)
 		}
 	}
-	// Without the run now starting, as the delta: its request follows the handoff, and listed it would take one of the
-	// turns the bound keeps.
-	earlier := make([]agentTurn, 0, len(turns))
-	for _, t := range turns {
-		if t.executionID != e.ID {
-			earlier = append(earlier, t)
-		}
-	}
-	// The bounded read counted the starting run among the turns whose reply it read: read the one it left out.
-	if err := transcriptFillReplies(q, earlier[max(0, len(earlier)-hostMoveTurns):]); err != nil {
-		return err
-	}
-	h, err := makeHandoff(q, &sess, earlier, "bot_compatibility_handoff", source)
+	h, err := makeHandoff(q, &sess, turns, "bot_compatibility_handoff", source)
 	if err != nil {
 		return err
 	}

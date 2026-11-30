@@ -337,8 +337,8 @@ func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error
 }
 
 // transcriptRecent: transcriptForProject for a bounded handoff (host_move, account_change, native_reset and a bot's
-// bot_compatibility_handoff). Every turn is
-// listed, so the handoff counts and names them all; the reply text is read for the last hostMoveTurns only, the ones
+// bot_compatibility_handoff). Every turn is listed, so the handoff counts and names them all; the reply text is read
+// for the last hostMoveTurns only, the ones
 // renderHandoff keeps. A reply is read from the run's stored events, so reading every turn walks the conversation's
 // whole event store (2026-11-30, C-FLT-941: 961 runs, 255 MB of events; the native_reset handoff made at ingest
 // outlasted the executor's delivery deadline on every attempt, so the batch was rolled back and resent for two hours
@@ -348,7 +348,8 @@ func transcriptRecent(q *Request, sid, projectID string) ([]agentTurn, error) {
 }
 
 // transcriptFillReplies reads the reply text of the turns that have none, in place: the turns of a bounded read
-// (transcriptRecent) that a delta handoff carries from before the bound. It reads those turns' events only.
+// (transcriptRecent) that a delta handoff carries from before the bound. It reads those turns' events only; a turn
+// inside the bound that has no reply text is read once more and stays without one.
 func transcriptFillReplies(q *Request, turns []agentTurn) error {
 	ids := []string{}
 	for _, t := range turns {
@@ -486,7 +487,8 @@ func renderHandoff(turns []agentTurn, strategy, source string) string {
 	return out
 }
 
-// hostMoveTurns, hostMoveRunes: the size bound of a host_move handoff (the board wake's rune budget).
+// hostMoveTurns, hostMoveRunes: the size bound of the handoffs dispatch makes on its own (host_move, account_change,
+// native_reset, bot_compatibility_handoff; the board wake's rune budget).
 const hostMoveTurns, hostMoveRunes = 12, boardWakeMaxRunes
 
 func makeHandoff(q *Request, s *agentSession, turns []agentTurn, strategy, source string) (*agentHandoff, error) {
