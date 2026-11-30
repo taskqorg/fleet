@@ -285,6 +285,19 @@ Run now, scheduled wakes and new Needs you entries use the same execution flow. 
 
 Pause blocks future wakes. Stop separately requests cancellation through the execution lifecycle and reports the observed outcome. Keep quiet wakes and skipped, queued, failed and unconfirmed work inspectable in Runs.
 
+A running native agent turn that its host still reports active opens one Problem and receives an
+automatic stop after `FLEET_NATIVE_INACTIVITY_MS` without native events. The coordinator uses retained
+native event receipt times, or the run's start time before its first event. The default is one hour
+and zero disables the watchdog. Host heartbeats, quota readings and process samples do not count
+as native progress. The stop preserves queued work and keeps the run active until the existing
+stop or loss reconciliation confirms its outcome.
+
+Two consecutive confirmed launch failures of a bot's own turns with the same normalized problem
+open one launch Problem for that bot. While it is open, its own failed execution signals cannot
+cause an automatic wake, including wakes already queued. A successful native launch or closing the
+Problem resets the sequence. Scheduled, explicit and independent change wakes remain eligible.
+A bot's inactivity or launch Problem does not automatically wake the affected bot through Problems duty.
+
 Show active, waiting and historical managed tasks, bot runs, triggers, questions and errors in Web. Reuse Fleet analytics for all-time and period totals by bot and recorded execution project, including wall time, active time, tokens and costs with source execution links.
 
 Bots → Automations manages independently named, versioned manual, daily and Needs you triggers. Each automation supplies its own instructions, runs in the bot's granted project, and inherits its Fleet profile and tools under current grants.

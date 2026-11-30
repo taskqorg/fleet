@@ -902,6 +902,9 @@ func botFailures(q *Request) error {
 	n := map[key]int{}
 	order := []key{}
 	for _, r := range rows {
+		if r.LaunchProblem != "" && workProblem(r.Cause) == r.LaunchProblem {
+			continue
+		}
 		c := contract.PlainCause(r.Cause, "")
 		k := key{r.BotID, c.Cause}
 		if agg[k] == nil {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -384,8 +385,24 @@ func ingestIn(q *Request, b rawObject, batch *contract.HostEvents) (contract.OkR
 		}
 		seen[s] = k
 	}
+	launchCause := ""
+	if execution.BotID != nil && (execution.State == db.ExecutionStatePreparing || execution.State == db.ExecutionStateRunning ||
+		execution.State == db.ExecutionStateFailed && execution.Observation == db.ObservationConfirmed) &&
+		slices.ContainsFunc(prepared, func(p preparedEvent) bool {
+			return slices.Contains(nativeLaunchWork, p.value.text("type")) && p.value.object("data").has("fleetNormalized")
+		}) {
+		launchCause, err = firstBotLaunchWork(q, xid)
+		if err != nil {
+			return none, err
+		}
+	}
 	if err := putEventBatch(q, prepared, execution.ProjectID); err != nil {
 		return none, err
+	}
+	if launchCause != "" {
+		if err := clearObservedBotLaunch(q, xid, launchCause, execution.State == db.ExecutionStateFailed); err != nil {
+			return none, err
+		}
 	}
 	if err := ingestGaps(q, execution, prepared); err != nil {
 		return none, err

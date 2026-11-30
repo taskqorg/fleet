@@ -438,7 +438,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				Text            string `json:"text"`
 				NativeSessionID string `json:"nativeSessionId,omitempty"`
 			}{text, s.NativeSessionID}
-			c := agentCommand{ID: newID(), ExecutionID: active.ID, SessionID: sid, HostID: deref(active.HostID), ProjectID: s.ProjectID, Kind: "steer", Payload: jsonBytes(payload), Status: "pending"}
+			c := agentCommand{ID: newID(), ExecutionID: active.ID, SessionID: sid, HostID: deref(active.HostID), ProjectID: s.ProjectID, Kind: "steer", Payload: jsonBytes(payload), Status: "pending", HandedOut: ptr(false)}
 			if err := commandPut(q, &c); err != nil {
 				return none, err
 			}
@@ -544,6 +544,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		_, ts := obs.Start(q.ctx(), "promote.terminal-check", obs.KindInternal)
 		skip, err := boardWakeTerminal(q, m)
 		ts.End(err)
+		if err == nil && !skip {
+			skip, err = queuedBotFailureWake(q, m)
+		}
 		if err != nil {
 			return err
 		} else if skip {
@@ -783,7 +786,7 @@ func agentCommandReceipt(q *Request, c *agentCommand, e *agentExecution, status 
 			m.State = "steered"
 		case "failed":
 			m.State, m.SteerCommandID = "queued", ""
-			if isTrue(e.StopRequested) {
+			if isTrue(e.StopRequested) && e.AutomaticStop != nativeInactivity {
 				return cancelWithStop(q, &m)
 			}
 		case "unknown":
@@ -948,6 +951,51 @@ func agentDecorateStart(q *Request, s *agentSession, e *agentExecution, payload 
 func cancelWithStop(q *Request, m *agentQueued) error {
 	m.State = "cancelled"
 	return queuedMessagePut(q, m)
+}
+
+// A steer returns to the ordinary queue only with proof the host never received it. A legacy row with no handout
+// record or a command that was handed out needs its authoritative receipt before anything can be replayed.
+func settleInactivitySteer(q *Request, m *agentQueued) error {
+	status, err := commandStatus(q, m.SteerCommandID)
+	if err != nil {
+		return err
+	}
+	if status == "completed" || status == "failed" || status == "stopped" {
+		return nil // a receipt may have settled the message before this lock was acquired
+	}
+	c, err := commandGet(q, m.SteerCommandID)
+	if err != nil {
+		return err
+	}
+	if c.Status == "pending" && c.HandedOut != nil && !*c.HandedOut {
+		c.Status = "stopped"
+		if err := commandPut(q, &c); err != nil {
+			return err
+		}
+		m.State, m.SteerCommandID = "queued", ""
+	} else {
+		m.State = "steer_unknown"
+	}
+	return queuedMessagePut(q, m)
+}
+
+func settleInactivitySteers(q *Request, executionID, sessionID string) error {
+	if sessionID == "" {
+		return nil
+	}
+	ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sessionID, State: ptr("steering")})
+	if err != nil {
+		return err
+	}
+	for _, m := range ms {
+		if m.ExecutionID != executionID {
+			continue
+		}
+		if err := settleInactivitySteer(q, &m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cancelQueuedBehind: the first stop of a session's run cancels the messages queued behind it on its thread; a message
@@ -1126,6 +1174,15 @@ func agentReconcile(q *Request) (contract.ReconcileReply, error) {
 		e, err := getExecution(q, m.ExecutionID)
 		if err != nil {
 			return nil, err
+		}
+		if e.terminal() && e.AutomaticStop == nativeInactivity {
+			if err := settleInactivitySteer(q, &m); err != nil {
+				return nil, err
+			}
+			if m.State == "queued" {
+				items = append(items, agentSteerRequeued{"steer_requeued", m.ID})
+			}
+			continue
 		}
 		if e.terminal() && c.Status == "pending" {
 			if isTrue(e.StopRequested) {

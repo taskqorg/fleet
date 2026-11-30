@@ -546,6 +546,24 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_native_launch_work(event_type text, payload jsonb)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT coalesce(payload->'data' ? 'fleetNormalized', false) AND coalesce(
+   CASE event_type
+   WHEN 'item.completed' THEN payload->'data'->'item'->>'type' NOT IN ('error', 'userMessage', 'user_message')
+   WHEN 'assistant' THEN payload->'data'->'message'->>'model' IS DISTINCT FROM '<synthetic>'
+     AND nullif(payload->'data'->'error', 'null'::jsonb) IS NULL
+   WHEN 'turn.completed' THEN nullif(payload->'data'->'error', 'null'::jsonb) IS NULL
+   WHEN 'acp.update' THEN payload->'data'->'update'->>'sessionUpdate' IN
+     ('agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan')
+   ELSE false
+   END, false
+ );
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_note_append_only()
  RETURNS trigger
  LANGUAGE plpgsql

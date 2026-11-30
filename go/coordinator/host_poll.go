@@ -708,6 +708,7 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 
 // pollExecutionView: the fields of a command's execution the poll reads.
 type pollExecutionView struct {
+	AutomaticStop     string          `json:"automaticStop"`
 	StopRequested     *bool           `json:"stopRequested"`
 	TaskStopRequested *bool           `json:"taskStopRequested"`
 	ProjectID         json.RawMessage `json:"projectId"`
@@ -761,7 +762,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		return nil, err
 	}
 	ev := agentView[pollExecutionView](e)
-	if fixedCapture && isTrue(ev.StopRequested) {
+	if isTrue(ev.StopRequested) && (fixedCapture || cv.Kind == "steer" && ev.AutomaticStop == nativeInactivity) {
 		return nil, nil
 	}
 	// A previously handed-out start may already be in flight. Stop it on its

@@ -1338,13 +1338,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			delete(claimed.rest, "waitDetail")
 			claimed.State, claimed.StopDetail = "failed", msg
 			claimed.rest["error"] = jsonBytes(map[string]string{"code": "unplaceable", "message": msg})
-			if err := executionPut(q, claimed); err != nil {
-				return err
-			}
 			if pinned {
 				if err := recordExecutionProblem(q, id, msg); err != nil {
 					return err
 				}
+			}
+			if err := executionPut(q, claimed); err != nil {
+				return err
 			}
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err

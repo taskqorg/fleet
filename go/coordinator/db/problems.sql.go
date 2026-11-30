@@ -28,27 +28,37 @@ func (q *Queries) BotBreakerPause(ctx context.Context, arg BotBreakerPauseParams
 }
 
 const botFailedSessions = `-- name: BotFailedSessions :many
-SELECT s.bot_id::text AS bot_id, bs.name, coalesce(nullif(e.problem, ''), 'unknown')::text AS cause, count(*)::int AS n
+SELECT s.bot_id::text AS bot_id, bs.name, coalesce(nullif(e.problem, ''), 'unknown')::text AS cause,
+ CASE WHEN gate.id IS NULL THEN '' WHEN e.observation = 'confirmed' AND NOT EXISTS (
+   SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'start' AND c.status = 'completed'
+ ) AND NOT EXISTS (
+   SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND fleet_native_launch_work(ev.type, ev.payload)
+ ) THEN coalesce(gate.data->>'normalizedProblem', '') ELSE '' END::text AS launch_problem,
+ count(*)::int AS n
 FROM session s
 JOIN bot b ON b.id = s.bot_id AND b.tombstoned_at IS NULL
 JOIN bot_revision bs ON bs.bot_id = b.id AND bs.revision = b.revision
+LEFT JOIN problem gate ON gate.cause = 'problem:bot-launch:' || b.id AND gate.state = 'open'
 JOIN LATERAL (
- SELECT x.state, x.problem, x.ended_at FROM execution x WHERE x.session_id = s.id AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL
+ SELECT x.id, x.state, x.observation, x.problem, x.ended_at, x.data->>'automaticStop' AS automatic_stop
+ FROM execution x WHERE x.session_id = s.id AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL
  ORDER BY x.seq DESC LIMIT 1
 ) e ON true
 WHERE s.bot_id IS NOT NULL AND s.archived_at IS NULL AND s.tombstoned_at IS NULL AND e.state = 'failed' AND e.ended_at > now() - interval '1 day'
-GROUP BY 1, 2, 3 ORDER BY 1, 3
+  AND e.automatic_stop IS DISTINCT FROM 'native_inactivity'
+GROUP BY 1, 2, 3, 4 ORDER BY 1, 3, 4
 `
 
 type BotFailedSessionsRow struct {
-	BotID string
-	Name  string
-	Cause string
-	N     int32
+	BotID         string
+	Name          string
+	Cause         string
+	LaunchProblem string
+	N             int32
 }
 
-// Open conversations of live bots whose latest run failed in the last day, by bot and stored cause: each is that bot's
-// problem (run-failed:<bot>:<cause>), not a card on a person's Home.
+// Open conversations of live bots whose latest run failed in the last day, by bot and stored cause.
+// Agent liveness replaces only failures covered by its open launch Problem and watchdog-initiated stops.
 func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow, error) {
 	rows, err := q.db.Query(ctx, botFailedSessions)
 	if err != nil {
@@ -62,6 +72,7 @@ func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow
 			&i.BotID,
 			&i.Name,
 			&i.Cause,
+			&i.LaunchProblem,
 			&i.N,
 		); err != nil {
 			return nil, err
@@ -300,9 +311,11 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
- (SELECT min(p.opened_at) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new')::timestamptz AS oldest_new,
+ (SELECT min(p.opened_at) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+   AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
- (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open')::int AS waiting
+ (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
+   AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
 `
@@ -803,6 +816,10 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
 WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+ AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
+ AND NOT (source = 'bot-failures' AND EXISTS (
+   SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
+ ))
 ORDER BY seq FOR UPDATE SKIP LOCKED
 `
 
@@ -1011,7 +1028,11 @@ func (q *Queries) ProblemsSummary(ctx context.Context) ([]ProblemsSummaryRow, er
 }
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL)
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+ AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
+ AND NOT (source = 'bot-failures' AND EXISTS (
+   SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
+ )))
 `
 
 func (q *Queries) ProblemsWakePending(ctx context.Context, bot string) (bool, error) {

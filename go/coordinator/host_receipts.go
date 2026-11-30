@@ -378,6 +378,17 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 			return nil, "", err
 		}
 	}
+	if !wasFinal && kind == "start" && status == "completed" && e.BotContext != nil {
+		cause, err := firstBotLaunchWork(q, e.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if cause != "" {
+			if err := problemClose(q, cause); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	if e.State != "waiting" {
 		reported := status
 		if e.State == "failed" && status == "completed" {

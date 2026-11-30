@@ -713,9 +713,13 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 			st.ChangeCursor = cursor
 		}
 	}
-	sent, err := triggerSend(q, t, target, slot, parts, manual)
-	if err != nil {
-		return false, err
+	sent := false
+	if manual || len(t.IfChanged) == 0 || len(parts) > 0 {
+		var err error
+		sent, err = triggerSend(q, t, target, slot, parts, manual)
+		if err != nil {
+			return false, err
+		}
 	}
 	if sent { // a paused bot's skipped wake is in the trigger's log (trigger_log), not a fire
 		st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = st.Fires+1, &now, 0, nil
@@ -869,6 +873,19 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, manual bool) (bool, error) {
 	changes := ""
 	if len(parts) > 0 {
+		if !manual {
+			botID := target.botID
+			if target.sessionID != "" {
+				bot, err := q.db().SessionBotID(q.ctx(), target.sessionID)
+				if err != nil {
+					return false, err
+				}
+				botID = bot
+			}
+			if skip, err := botFailureOnlyWake(q, botID, parts); err != nil || skip {
+				return false, err
+			}
+		}
 		changes = fmt.Sprintf("Fleet: %d changes in your focus: %s", len(parts), strings.Join(parts, "; "))
 	}
 	rid := "trigger:" + t.ID + ":" + slot
@@ -910,9 +927,10 @@ func triggerChangeText(project string, parts []string) string {
 // and the cursor and sent limits keys after them.
 func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPart, int64, []string, error) {
 	var focus []string
-	var directedBy, self string
+	var directedBy, self, botID string
 	if target.bot != nil {
 		focus, directedBy = []string{target.bot.ProjectId}, target.bot.Director
+		botID = target.botID
 	} else {
 		focus, directedBy, self = target.session.focus(), deref(target.session.DirectedBy), target.sessionID
 	}
@@ -925,6 +943,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
+		botID = sc.BotID
 		if sc.BotID != "" && sc.Subject != "" {
 			ids, err := q.db().TriggerSubjectTasks(q.ctx(), &target.sessionID)
 			if err != nil {
@@ -987,6 +1006,10 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 			parts = append(parts, threadPart{"fleet", "change history after the last check was pruned; re-read your focus with task_page"})
 			break
 		}
+		suppressed, err := triggerSuppressedFailures(q, botID, page)
+		if err != nil {
+			return nil, t.ChangeCursor, t.LimitsSignaled, err
+		}
 		for _, c := range page {
 			p := deref(c.ProjectID)
 			if subjectTasks != nil && (c.TaskId == nil || !subjectTasks[*c.TaskId]) {
@@ -1004,6 +1027,9 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 				continue
 			}
 			if c.Kind == "execution" {
+				if suppressed[c.Id] {
+					continue
+				}
 				if c.ExecutionWatchSignal == nil {
 					// Legacy rows all read the same current state. Check it once per page, without marking any
 					// actual transition for this execution seen.
