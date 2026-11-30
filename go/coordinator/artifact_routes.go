@@ -21,11 +21,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func init() {
@@ -606,58 +609,105 @@ type Reading struct {
 	At       int64    `json:"at"`
 	HostID   *string  `json:"hostId"`
 	State    string   `json:"state"`
+	eventSeq int64
 }
 
-// latestReadings: the latest limit_reading per (subscription, period); one whose resetsAt has passed is unknown.
-func latestReadings(ctx context.Context, a *App, aliases map[string]string) (map[string][]Reading, error) {
-	rs, err := connDB(ctx, a).ArtLimitReadings(ctx)
+func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Time) ([]db.AccountQuotaReadingsRow, error) {
+	ids := make([]string, 0, len(links.members))
+	for id := range links.members {
+		ids = append(ids, id)
+	}
+	return connDB(ctx, a).AccountQuotaReadings(ctx, db.AccountQuotaReadingsParams{
+		MemberIds: ids,
+		Members:   jsonBytes(links.members),
+		Since:     pgtype.Timestamptz{Time: since, Valid: !since.IsZero()},
+	})
+}
+
+func currentLimitReading(raw json.RawMessage, host *string, at time.Time, seq int64, now int64) Reading {
+	var v limitReading
+	_ = json.Unmarshal(raw, &v)
+	r := Reading{Period: "unknown", At: at.UnixMilli(), HostID: host, State: "known", eventSeq: seq}
+	if period, ok := jsonAs[string](v.Period); ok {
+		r.Period = period
+	}
+	if pct, ok := jsonAs[float64](v.Pct); ok && pct >= 0 && pct <= 100 {
+		r.Pct = &pct
+	}
+	if status, ok := jsonAs[string](v.Status); ok {
+		r.Status = &status
+	}
+	if reset, ok := jsonAs[float64](v.ResetsAt); ok {
+		r.ResetsAt = &reset
+		if reset <= float64(now) {
+			r.State = "unknown"
+		}
+	}
+	return r
+}
+
+// latestReadings keeps proven shared readings and separate route-local evidence.
+func latestReadings(ctx context.Context, a *App, links quotaLinks) (map[string][]Reading, map[string][]Reading, error) {
+	rows, err := connDB(ctx, a).ArtLimitReadings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string][]Reading{}
-	type key struct{ account, period string }
-	type winner struct {
-		index int
-		seq   int64
+	shared, local := map[string][]Reading{}, map[string][]Reading{}
+	now := nowMs()
+	for _, row := range rows {
+		r := currentLimitReading(row.Reading, row.HostID, row.UpdatedAt, row.EventSeq, now)
+		if links.members[row.AccountID] != "" {
+			local[row.AccountID] = append(local[row.AccountID], r)
+		} else {
+			shared[row.AccountID] = append(shared[row.AccountID], r)
+		}
 	}
-	winning := map[key]winner{}
-	for _, x := range rs {
-		var v struct {
-			Period   any `json:"period"`
-			Pct      any `json:"pct"`
-			Status   any `json:"status"`
-			ResetsAt any `json:"resetsAt"`
+	if len(links.members) != 0 {
+		verified, err := quotaReadings(ctx, a, links, time.Time{})
+		if err != nil {
+			return nil, nil, err
 		}
-		json.Unmarshal(x.Reading, &v)
-		r := Reading{Period: "unknown", At: x.UpdatedAt.UnixMilli(), HostID: x.HostID, State: "known"}
-		if p, ok := v.Period.(string); ok {
-			r.Period = p
-		}
-		if p, ok := v.Pct.(float64); ok && p >= 0 && p <= 100 {
-			r.Pct = &p
-		}
-		if s, ok := v.Status.(string); ok {
-			r.Status = &s
-		}
-		if t, ok := v.ResetsAt.(float64); ok {
-			r.ResetsAt = &t
-			if t <= float64(nowMs()) {
-				r.State = "unknown"
+		for _, row := range verified {
+			id := quotaAccountID(row.AccountID, links.aliases)
+			r := currentLimitReading(row.Reading, row.HostID, row.UpdatedAt, row.EventSeq, now)
+			current := shared[id]
+			i := slices.IndexFunc(current, func(p Reading) bool { return p.Period == r.Period })
+			if i < 0 {
+				shared[id] = append(current, r)
+			} else if r.eventSeq > current[i].eventSeq {
+				current[i] = r
 			}
 		}
-		id := quotaAccountID(x.AccountID, aliases)
-		k := key{id, r.Period}
-		if prior, ok := winning[k]; ok {
-			if x.EventSeq > prior.seq {
-				out[id][prior.index] = r
-				winning[k] = winner{prior.index, x.EventSeq}
-			}
+	}
+	return shared, local, nil
+}
+
+// placementReadings keeps a newer limit signal on its own host. A local signal can
+// prompt a native probe or block that route, but cannot authorize another route.
+func placementReadings(shared, local []Reading, host string, switchPct *float64) []Reading {
+	var out []Reading
+	switchAt := 100.0
+	if switchPct != nil {
+		switchAt = *switchPct
+	}
+	for _, r := range local {
+		if deref(r.HostID) != host || r.ResetsAt == nil ||
+			(deref(r.Status) != "rejected" && (r.Pct == nil || *r.Pct < switchAt)) {
 			continue
 		}
-		winning[k] = winner{len(out[id]), x.EventSeq}
-		out[id] = append(out[id], r)
+		i := slices.IndexFunc(shared, func(p Reading) bool { return p.Period == r.Period })
+		if i >= 0 && r.eventSeq <= shared[i].eventSeq {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(shared)
+		}
+		out = append(out, r)
 	}
-	return out, nil
+	if out == nil {
+		return shared
+	}
+	return out
 }
 
 // placementLimit returns the quota skip and, when a probe is due, the oldest attempt that can satisfy it.

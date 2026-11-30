@@ -13,12 +13,16 @@ import (
 )
 
 const accountBindingQuotaIdentity = `-- name: AccountBindingQuotaIdentity :one
-SELECT coalesce(encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex'), '')::text AS fingerprint, e.updated_at
+SELECT coalesce(encode(sha256(convert_to(CASE WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+    THEN nullif(e.payload #>> '{data,native,result,accountId}', '') END, 'UTF8')), 'hex'), '')::text AS fingerprint,
+  (CASE WHEN jsonb_typeof(x.data->'createdAt') = 'number'
+    THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
  FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
- WHERE x.account_id = $1::text AND c.host_id = $2::text AND c.kind='account-inspect'
+ WHERE x.account_id = $1::text AND x.kind IN ('host_job','tool_run')
+ AND c.host_id = $2::text AND c.host_id=x.host_id AND c.kind='account-inspect'
  AND c.payload #>> '{payload,binding}' = $3::text AND c.payload #>> '{payload,mode}'='limits'
  AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
- ORDER BY e.seq DESC LIMIT 1
+ ORDER BY c.seq DESC, e.seq DESC LIMIT 1
 `
 
 type AccountBindingQuotaIdentityParams struct {
@@ -28,15 +32,15 @@ type AccountBindingQuotaIdentityParams struct {
 }
 
 type AccountBindingQuotaIdentityRow struct {
-	Fingerprint string
-	UpdatedAt   time.Time
+	Fingerprint    string
+	ProbeStartedAt int64
 }
 
 // Only a limit response retained on a native probe for this exact account, host and binding can establish quota identity.
 func (q *Queries) AccountBindingQuotaIdentity(ctx context.Context, arg AccountBindingQuotaIdentityParams) (AccountBindingQuotaIdentityRow, error) {
 	row := q.db.QueryRow(ctx, accountBindingQuotaIdentity, arg.AccountID, arg.HostID, arg.Binding)
 	var i AccountBindingQuotaIdentityRow
-	err := row.Scan(&i.Fingerprint, &i.UpdatedAt)
+	err := row.Scan(&i.Fingerprint, &i.ProbeStartedAt)
 	return i, err
 }
 
@@ -531,6 +535,66 @@ func (q *Queries) AccountQuotaLinkSet(ctx context.Context, arg AccountQuotaLinkS
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const accountQuotaReadings = `-- name: AccountQuotaReadings :many
+WITH readings AS (
+ SELECT x.account_id::text AS account_id, x.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
+  row_number() OVER (PARTITION BY x.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
+ FROM execution x
+ JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+ WHERE x.account_id=ANY($2::text[]) AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits'
+ AND c.host_id=x.host_id AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
+ AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+ AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>x.account_id)
+ AND ($1::timestamptz IS NULL OR e.updated_at >= $1::timestamptz)
+)
+SELECT account_id, host_id, reading, updated_at, event_seq FROM readings
+ WHERE $1::timestamptz IS NOT NULL OR recency=1
+ ORDER BY updated_at,event_seq
+`
+
+type AccountQuotaReadingsParams struct {
+	Since     pgtype.Timestamptz
+	MemberIds []string
+	Members   []byte
+}
+
+type AccountQuotaReadingsRow struct {
+	AccountID string
+	HostID    *string
+	Reading   []byte
+	UpdatedAt time.Time
+	EventSeq  int64
+}
+
+// Share only events with native proof for these verified group members. Keep caller visibility.
+func (q *Queries) AccountQuotaReadings(ctx context.Context, arg AccountQuotaReadingsParams) ([]AccountQuotaReadingsRow, error) {
+	rows, err := q.db.Query(ctx, accountQuotaReadings, arg.Since, arg.MemberIds, arg.Members)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountQuotaReadingsRow
+	for rows.Next() {
+		var i AccountQuotaReadingsRow
+		if err := rows.Scan(
+			&i.AccountID,
+			&i.HostID,
+			&i.Reading,
+			&i.UpdatedAt,
+			&i.EventSeq,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const accountRowOf = `-- name: AccountRowOf :one

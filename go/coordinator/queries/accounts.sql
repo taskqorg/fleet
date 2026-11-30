@@ -58,12 +58,35 @@ SELECT EXISTS(SELECT 1 FROM managed_account
 
 -- name: AccountBindingQuotaIdentity :one
 -- Only a limit response retained on a native probe for this exact account, host and binding can establish quota identity.
-SELECT coalesce(encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex'), '')::text AS fingerprint, e.updated_at
+SELECT coalesce(encode(sha256(convert_to(CASE WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+    THEN nullif(e.payload #>> '{data,native,result,accountId}', '') END, 'UTF8')), 'hex'), '')::text AS fingerprint,
+  (CASE WHEN jsonb_typeof(x.data->'createdAt') = 'number'
+    THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
  FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
- WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.kind='account-inspect'
+ WHERE x.account_id = @account_id::text AND x.kind IN ('host_job','tool_run')
+ AND c.host_id = @host_id::text AND c.host_id=x.host_id AND c.kind='account-inspect'
  AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits'
  AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
- ORDER BY e.seq DESC LIMIT 1;
+ ORDER BY c.seq DESC, e.seq DESC LIMIT 1;
+
+-- name: AccountQuotaReadings :many
+-- Share only events with native proof for these verified group members. Keep caller visibility.
+WITH readings AS (
+ SELECT x.account_id::text AS account_id, x.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
+  row_number() OVER (PARTITION BY x.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
+ FROM execution x
+ JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+ WHERE x.account_id=ANY(@member_ids::text[]) AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits'
+ AND c.host_id=x.host_id AND e.type='limit_reading' AND NOT e.delta AND e.payload #>> '{data,source}'='probe'
+ AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+ AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=(@members::jsonb->>x.account_id)
+ AND (sqlc.narg(since)::timestamptz IS NULL OR e.updated_at >= sqlc.narg(since)::timestamptz)
+)
+SELECT account_id, host_id, reading, updated_at, event_seq FROM readings
+ WHERE sqlc.narg(since)::timestamptz IS NOT NULL OR recency=1
+ ORDER BY updated_at,event_seq;
 
 -- name: AccountRows :many
 -- Every subscription, in insertion order.

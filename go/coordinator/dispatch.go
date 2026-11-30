@@ -269,18 +269,19 @@ type candidate struct {
 }
 
 type dispatchContext struct {
-	hostIDs      []string                // the ids of hosts in host order
-	hosts        map[string]dispatchHost // registered execution hosts (roles empty)
-	seen         map[string]float64
-	caps         map[string][]string
-	roots        map[string][]string
-	conns        map[string][]string             // git connection names each host reported; absent: unknown
-	loads        map[string]*hostLoadObservation // latest reported load/CPU/memory per host
-	running      map[string]int64                // active executions (preparing/running) per host, updated in-pass
-	accounts     []dispatchAccountRec
-	readings     map[string][]Reading
-	quotaAliases map[string]string
-	orders       map[string]contract.DispatchOrder // the directors' order setting, read once per pass
+	hostIDs       []string                // the ids of hosts in host order
+	hosts         map[string]dispatchHost // registered execution hosts (roles empty)
+	seen          map[string]float64
+	caps          map[string][]string
+	roots         map[string][]string
+	conns         map[string][]string             // git connection names each host reported; absent: unknown
+	loads         map[string]*hostLoadObservation // latest reported load/CPU/memory per host
+	running       map[string]int64                // active executions (preparing/running) per host, updated in-pass
+	accounts      []dispatchAccountRec
+	readings      map[string][]Reading
+	localReadings map[string][]Reading
+	quotaAliases  map[string]string
+	orders        map[string]contract.DispatchOrder // the directors' order setting, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -387,16 +388,14 @@ func loadDispatchContext(q *Request) (*dispatchContext, error) {
 	k.accounts = accounts
 	// The dispatch transaction's own connection: a second pool connection, taken while this transaction holds the
 	// global lock, waits forever once every other pool connection waits for that lock.
-	k.quotaAliases, err = quotaAliases(q)
+	links, err := activeQuotaLinks(q)
 	if err != nil {
 		return nil, err
 	}
-	k.readings, err = latestReadings(withTx(q), q.app, k.quotaAliases)
+	k.quotaAliases = links.aliases
+	k.readings, k.localReadings, err = latestReadings(withTx(q), q.app, links)
 	if err != nil {
 		return nil, err
-	}
-	for alias, quota := range k.quotaAliases {
-		k.readings[alias] = k.readings[quota]
 	}
 	return k, nil
 }
@@ -941,7 +940,9 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}
-				over, since := placementLimit(s.SwitchPct, k.readings[s.ID], limitNow, limitInterval)
+				quota := quotaAccountID(s.ID, k.quotaAliases)
+				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], id, s.SwitchPct)
+				over, since := placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
 				}

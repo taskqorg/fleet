@@ -14,25 +14,30 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES
 	 ('qa-main','qa-main','codex',$1,'all','{"bindings":[{"hostId":"mac","binding":"main","readiness":"ready"}]}'),
 	 ('qa-alias','qa-alias','codex',$1,'all','{"bindings":[{"hostId":"windows","binding":"alias","readiness":"ready"}]}')`, testOwnerEmail)
-	seed := func(probe, record, host, binding, provider string, pct int) {
+	seedAt := func(probe, record, host, binding, provider, period string, pct int, createdAt int64) {
 		t.Helper()
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
-		 VALUES ($1,'host_job','succeeded',$2,$3,'{}')`, "run-"+probe, record, host)
+		 VALUES ($1,'host_job','succeeded',$2,$3,jsonb_build_object('createdAt',$4::bigint))`, "run-"+probe, record, host, createdAt)
 		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload)
 		 VALUES ($1,$2,$3,'account-inspect','completed',
 		 jsonb_build_object('payload',jsonb_build_object('mode','limits','binding',$4::text)))`, "cmd-"+probe, "run-"+probe, host, binding)
 		lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,payload)
 		 VALUES ($1,$2,false,'limit_reading',1,jsonb_build_object('data',jsonb_build_object('source','probe',
 		 'native',jsonb_build_object('result',jsonb_build_object('accountId',$3::text)),
-		 'readings',jsonb_build_array(jsonb_build_object('period','weekly','pct',$4::int,'resetsAt',extract(epoch FROM now()+interval '3 days')*1000)))))`,
-			"ev-"+probe, "run-"+probe, provider, pct)
+		 'readings',jsonb_build_array(jsonb_build_object('period',$5::text,'pct',$4::int,'resetsAt',extract(epoch FROM now()+interval '3 days')*1000)))))`,
+			"ev-"+probe, "run-"+probe, provider, pct, period)
+	}
+	seed := func(probe, record, host, binding, provider string, pct int) {
+		t.Helper()
+		seedAt(probe, record, host, binding, provider, "weekly", pct, nowMs())
 	}
 	seed("initial-main", "qa-main", "mac", "main", "invented-provider-account", 100)
 	seed("initial-alias", "qa-alias", "windows", "alias", "invented-provider-account", 3)
-	link := func(quotaAccount string) {
+	link := func(target doc) {
 		t.Helper()
 		var reply contract.AccountQuotasLinkReply
-		e.opInto(t, "account_quotas_link", doc{"links": []doc{{"accountId": "qa-alias", "quotaAccountId": quotaAccount}}}, e.ownerHeaders(), &reply)
+		target["accountId"] = "qa-alias"
+		e.opInto(t, "account_quotas_link", doc{"links": []doc{target}}, e.ownerHeaders(), &reply)
 	}
 	limits := func() contract.SubscriptionLimitsReply {
 		t.Helper()
@@ -40,16 +45,29 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 		e.opInto(t, "subscription_limits", doc{}, e.ownerHeaders(), &reply)
 		return reply
 	}
-	link("qa-main")
-	got := limits()
-	if len(got.Subscriptions) != 1 || got.Subscriptions[0].Id != "qa-main" ||
-		len(got.Subscriptions[0].Readings) != 1 || got.Subscriptions[0].Readings[0].Pct == nil || *got.Subscriptions[0].Readings[0].Pct != 3 ||
-		len(got.Pools) != 1 || got.Pools[0].Capacity != 100 {
-		t.Fatalf("linked quota: %+v", got)
+	link(doc{"quotaAccountId": "qa-main"})
+	assertShared := func(got contract.SubscriptionLimitsReply, pct float64) {
+		t.Helper()
+		if len(got.Subscriptions) != 2 || got.Subscriptions[0].Id != "qa-main" || got.Subscriptions[1].Id != "qa-alias" ||
+			deref(got.Subscriptions[1].QuotaAccountId) != "qa-main" ||
+			len(got.Pools) != 1 || got.Pools[0].Capacity != 100 || len(got.Pools[0].Members) != 1 || got.Pools[0].Members[0] != "qa-main" {
+			t.Fatalf("linked quota should retain two routing rows and one pool member: %+v", got)
+		}
+		for _, subscription := range got.Subscriptions {
+			if len(subscription.Readings) != 1 || subscription.Readings[0].Period != "weekly" ||
+				subscription.Readings[0].Pct == nil || *subscription.Readings[0].Pct != pct {
+				t.Fatalf("shared weekly reading: %+v", subscription.Readings)
+			}
+		}
 	}
+	assertShared(limits(), 3)
+	if code, _ := e.callJSON(t, "POST", "/api/ops/account_quotas_link", doc{"links": []doc{{"accountId": "qa-alias"}}}, e.ownerHeaders()); code != 400 {
+		t.Fatalf("omitting the quota target is not an unlink: HTTP %d", code)
+	}
+	assertShared(limits(), 3)
 	seed("second-main", "qa-main", "mac", "main", "invented-provider-account", 3)
 	if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH}, func(q *Request) error {
-		aliases, err := quotaAliases(q)
+		links, err := activeQuotaLinks(q)
 		if err != nil {
 			return err
 		}
@@ -60,10 +78,10 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 		}
 		candidates := []*candidate{candidateFor("qa-alias", "windows", "alias"), candidateFor("qa-main", "mac", "main")}
 		seen := map[string]float64{"windows": float64(nowMs()), "mac": float64(nowMs())}
-		if err := refreshPlacementLimits(q, candidates, seen, aliases); err != nil {
+		if err := refreshPlacementLimits(q, candidates, seen, links.aliases); err != nil {
 			return err
 		}
-		return refreshPlacementLimits(q, candidates, seen, aliases)
+		return refreshPlacementLimits(q, candidates, seen, links.aliases)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -77,18 +95,37 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 	if got := limits(); len(got.Subscriptions) != 2 || len(got.Pools) != 1 || got.Pools[0].Capacity != 200 {
 		t.Fatalf("quota after identity change: %+v", got)
 	}
+	seedAt("mismatched-extra-window", "qa-alias", "windows", "alias", "different-invented-account", "5h", 100, nowMs())
 	seed("restored-alias", "qa-alias", "windows", "alias", "invented-provider-account", 7)
-	if got := limits(); len(got.Subscriptions) != 1 || len(got.Pools) != 1 || got.Pools[0].Capacity != 100 {
-		t.Fatalf("quota after restoring original identity: %+v", got)
+	assertShared(limits(), 7)
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		links, err := activeQuotaLinks(q)
+		if err != nil {
+			return err
+		}
+		history, err := limitHistory(withTx(q), q.app, nowMs()-hourMs, links)
+		if err != nil {
+			return err
+		}
+		if len(history["qa-main"]["weekly"]) != 4 || len(history["qa-main"]["5h"]) != 0 {
+			t.Errorf("history must exclude both windows of the other provider identity: %+v", history["qa-main"])
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
+	rechecked := nowMs() + 1000
 	lifecycleSQL(t, e, `UPDATE managed_account
 	  SET payload=jsonb_set(payload,'{bindings,0,observedAt}',to_jsonb($1::bigint))
-	  WHERE id='qa-alias'`, nowMs()+1000)
-	if got := limits(); len(got.Subscriptions) != 2 {
-		t.Fatalf("quota after a newer binding observation without native proof: %+v", got)
+	  WHERE id='qa-alias'`, rechecked)
+	seedAt("late-old-proof", "qa-alias", "windows", "alias", "invented-provider-account", "weekly", 5, rechecked-1)
+	if got := limits(); len(got.Subscriptions) != 2 || got.Subscriptions[1].QuotaAccountId != nil {
+		t.Fatalf("late delivery of an older probe cannot re-prove the binding: %+v", got)
 	}
-	link("")
-	if got := limits(); len(got.Subscriptions) != 2 || len(got.Pools) != 1 || got.Pools[0].Capacity != 200 {
-		t.Fatalf("unlinked quota: %+v", got)
+	seedAt("new-proof", "qa-alias", "windows", "alias", "invented-provider-account", "weekly", 6, rechecked+1)
+	assertShared(limits(), 6)
+	link(doc{"unlink": true})
+	if got := limits(); len(got.Subscriptions) != 2 || got.Subscriptions[1].QuotaAccountId != nil || len(got.Pools) != 2 {
+		t.Fatalf("unlink restores independent readings without changing history: %+v", got)
 	}
 }

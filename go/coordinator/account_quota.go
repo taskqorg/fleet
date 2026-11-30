@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -23,15 +22,19 @@ func accountQuotasLink(q *Request, req *contract.AccountQuotasLinkRequest) (cont
 	}
 	seen := map[string]bool{}
 	for _, link := range req.Links {
-		if seen[link.AccountId] || link.AccountId == link.QuotaAccountId {
+		target, unlink := deref(link.QuotaAccountId), link.Unlink != nil && *link.Unlink
+		if link.AccountId == "" || seen[link.AccountId] || link.AccountId == target {
 			return reply, fail(400, "A quota link requires one distinct routing account")
+		}
+		if target == "" && !unlink || target != "" && unlink {
+			return reply, fail(400, "Specify one quota account or explicitly unlink")
 		}
 		seen[link.AccountId] = true
 		alias, err := quotaLinkAccount(q, link.AccountId)
 		if err != nil {
 			return reply, err
 		}
-		parent := strPtr(link.QuotaAccountId)
+		parent := strPtr(target)
 		var fingerprint string
 		if parent != nil {
 			fingerprint, err = validateQuotaLink(q, alias, *parent)
@@ -39,7 +42,7 @@ func accountQuotasLink(q *Request, req *contract.AccountQuotasLinkRequest) (cont
 				return reply, err
 			}
 		}
-		if deref(alias.QuotaAccountID) == link.QuotaAccountId && deref(alias.QuotaIdentityFingerprint) == fingerprint {
+		if deref(alias.QuotaAccountID) == target && deref(alias.QuotaIdentityFingerprint) == fingerprint {
 			continue
 		}
 		n, err := q.db().AccountQuotaLinkSet(q.ctx(), db.AccountQuotaLinkSetParams{AccountID: alias.ID, QuotaAccountID: parent, QuotaIdentityFingerprint: strPtr(fingerprint)})
@@ -49,8 +52,16 @@ func accountQuotasLink(q *Request, req *contract.AccountQuotasLinkRequest) (cont
 		if n != 1 {
 			return reply, errNotFound
 		}
-		if err := audit(q, "account:"+alias.ID, "quotaAccountId", alias.QuotaAccountID, parent, auditExtra{Holder: deref(alias.Holder)}); err != nil {
-			return reply, err
+		extra := auditExtra{Holder: deref(alias.Holder)}
+		if deref(alias.QuotaAccountID) != target {
+			if err := audit(q, "account:"+alias.ID, "quotaAccountId", alias.QuotaAccountID, parent, extra); err != nil {
+				return reply, err
+			}
+		}
+		if deref(alias.QuotaIdentityFingerprint) != fingerprint {
+			if err := audit(q, "account:"+alias.ID, "quotaIdentityFingerprint", alias.QuotaIdentityFingerprint, strPtr(fingerprint), extra); err != nil {
+				return reply, err
+			}
 		}
 	}
 	return reply, nil
@@ -104,14 +115,17 @@ func quotaIdentity(q *Request, a account) (string, error) {
 		if deref(b.Readiness) != "ready" {
 			return "", nil
 		}
-		observed, err := q.db().AccountBindingQuotaIdentity(q.ctx(), db.AccountBindingQuotaIdentityParams{
-			AccountID: a.ID, HostID: deref(b.HostID), Binding: deref(b.Binding),
+		// The account was already read under the caller's scope. Only its binding's
+		// derived proof is consulted here, without widening reading visibility.
+		observed, err := unscoped(q, func() (db.AccountBindingQuotaIdentityRow, error) {
+			return q.db().AccountBindingQuotaIdentity(q.ctx(), db.AccountBindingQuotaIdentityParams{
+				AccountID: a.ID, HostID: deref(b.HostID), Binding: deref(b.Binding),
+			})
 		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
 		}
-		at, _ := jsonAs[int64](b.ObservedAt)
-		if observed.Fingerprint == "" || observed.UpdatedAt.Before(time.UnixMilli(at)) {
+		if observed.Fingerprint == "" || observed.ProbeStartedAt < b.quotaIdentityAfter() {
 			return "", nil
 		}
 		if fingerprint != "" && fingerprint != observed.Fingerprint {

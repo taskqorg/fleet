@@ -857,8 +857,9 @@ func (v *AccountLoginHandoffRequest) Validate() error {
 }
 
 type AccountQuotaLink struct {
-	AccountId      string `json:"accountId"`
-	QuotaAccountId string `json:"quotaAccountId"`
+	AccountId      string  `json:"accountId"`
+	QuotaAccountId *string `json:"quotaAccountId,omitempty"`
+	Unlink         *bool   `json:"unlink,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2076,16 +2077,17 @@ func (v *LimitReset) Validate() error {
 }
 
 type LimitSubscription struct {
-	Harness    string                `json:"harness"`
-	Holder     json.RawMessage       `json:"holder"`
-	Id         string                `json:"id"`
-	Intake     json.RawMessage       `json:"intake"`
-	LowPct     *float64              `json:"lowPct"`
-	Name       json.RawMessage       `json:"name"`
-	Periods    []LimitPeriod         `json:"periods"`
-	PlanWeight float64               `json:"planWeight"`
-	Readings   []SubscriptionReading `json:"readings"`
-	SwitchPct  *float64              `json:"switchPct"`
+	Harness        string                `json:"harness"`
+	Holder         json.RawMessage       `json:"holder"`
+	Id             string                `json:"id"`
+	Intake         json.RawMessage       `json:"intake"`
+	LowPct         *float64              `json:"lowPct"`
+	Name           json.RawMessage       `json:"name"`
+	Periods        []LimitPeriod         `json:"periods"`
+	PlanWeight     float64               `json:"planWeight"`
+	QuotaAccountId *string               `json:"quotaAccountId,omitempty"`
+	Readings       []SubscriptionReading `json:"readings"`
+	SwitchPct      *float64              `json:"switchPct"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2648,7 +2650,7 @@ func init() {
 		"account_hosts":               {Read: true, Long: false, Errors: []int{}, Auth: "holder:account", Agent: "tool", Description: "harness default codex; accountId takes the account's harness.", InputSchema: json.RawMessage("{\"$comment\":\"harness default codex; accountId takes the account's harness.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"account_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Managed subscription accounts with their inspections, checks and setting history, and each host's native account catalogue", Changes: []string{"host", "managed-account"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"account_login_handoff":       {Read: true, Long: false, Errors: []int{409}, Auth: "holder:account", Agent: "tool", Description: "What a person runs on a host to log a binding of an account in (accountId, hostId, binding); Fleet changes no authentication itself", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"hostId\"],\"type\":\"object\"}")},
-		"account_quotas_link":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Apply an approved set of Codex quota links after native identity verification. An empty quotaAccountId unlinks the routing record.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"links\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"quotaAccountId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"quotaAccountId\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"links\"],\"type\":\"object\"}")},
+		"account_quotas_link":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Apply an approved set of Codex quota links after native identity verification. Use unlink: true to explicitly unlink a routing record.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"links\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"quotaAccountId\":{\"type\":\"string\"},\"unlink\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"links\"],\"type\":\"object\"}")},
 		"account_update":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "holder:account", Agent: "tool", Description: "Holder or owner; switchPct null clears it; take {projects}; holder: owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner; switchPct null clears it; take {projects}; holder: owner only.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"},\"lowPct\":{\"$comment\":\"warn when left falls below this percent in any period; null is off (default)\",\"type\":[\"number\",\"null\"]},\"plan\":{\"type\":\"string\"},\"planWeight\":{\"$comment\":\"plan size relative to a base plan (default 1)\",\"type\":\"number\"},\"switchPct\":{\"type\":[\"number\",\"null\"]},\"take\":{}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
 		"budget_ask":                  {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks the owner to raise a budget above its current limit.", InputSchema: json.RawMessage("{\"$comment\":\"Asks the owner to raise a budget above its current limit.\",\"additionalProperties\":true,\"properties\":{\"budgetId\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"budgetId\",\"limit\"],\"type\":\"object\"}")},
 		"budget_delete":               {Read: false, Long: false, Errors: []int{403, 404}, Auth: "owner", Agent: "tool", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
