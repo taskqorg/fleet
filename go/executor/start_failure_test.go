@@ -18,7 +18,12 @@ import (
 // A real kernel rejection crosses the detached worker reply and is retained on the terminal outbox receipt.
 func TestNativeSpawnE2BIGReceipt(t *testing.T) {
 	e, root := scriptExecutor(t)
-	home, nativeHome := t.TempDir(), t.TempDir()
+	home, nativeHome := filepath.Join(root, "home"), filepath.Join(root, "native-home")
+	for _, dir := range []string{home, nativeHome} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	harness, registry := filepath.Join(root, "codex-fixture"), filepath.Join(root, "accounts.json")
 	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)

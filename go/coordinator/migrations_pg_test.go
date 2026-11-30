@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,9 +14,12 @@ import (
 // named before a file it already ran (two branches landing in either order). Risk: the first start after the release
 // reruns migration 1 and fails, or skips a file that landed late.
 func TestMigrationConvertsNumberedDatabase(t *testing.T) {
-	sock, port, _ := ensureTestPostgres(t)
+	sock, port, bin := ensureTestPostgres(t)
 	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
-	cloneTestDB(t, name)
+	t.Cleanup(func() { dropTestDB(sock, port, name) })
+	if err := provisionTestDB(bin, sock, port, name); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	url := testPGURL("fleet", name, sock, port)
 	conn, err := pgx.Connect(ctx, url)
@@ -29,16 +31,22 @@ func TestMigrationConvertsNumberedDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The state of a database the numbered runner migrated: version int PRIMARY KEY, one row per section.
-	var numbered []string
-	for _, m := range ms {
-		if !migrationFileName.MatchString(m.id + ".sql") {
-			numbered = append(numbered, m.id)
+	// Build only the numbered schema, then give it the ledger used by the old runner.
+	numbered := ms
+	for i, m := range ms {
+		if migrationFileName.MatchString(m.id + ".sql") {
+			numbered = ms[:i]
+			break
 		}
 	}
-	if _, err := conn.Exec(ctx, `DROP TABLE schema_migration;
-		CREATE TABLE schema_migration(version int PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now());
-		INSERT INTO schema_migration(version) VALUES (`+strings.Join(numbered, "),(")+`)`); err != nil {
+	if err := applyMigrations(ctx, url, numbered); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `CREATE TABLE numbered_migration(version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+		INSERT INTO numbered_migration SELECT version, applied_at FROM schema_migration;
+		DROP TABLE schema_migration;
+		ALTER TABLE numbered_migration RENAME TO schema_migration;
+		ALTER TABLE schema_migration RENAME CONSTRAINT numbered_migration_pkey TO schema_migration_pkey;`); err != nil {
 		t.Fatal(err)
 	}
 	later := migration{id: "20991231T2359Z_later", body: "CREATE TABLE migration_probe_later(x int);"}
