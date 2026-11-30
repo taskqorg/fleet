@@ -165,6 +165,9 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
 		disposition, due, err = decideTaskAction(q, now, w)
+		if err == nil && disposition != "" && disposition != "operator pause" {
+			err = clearSupersededContinuationProblem(q, w.SourceID)
+		}
 	}
 	if err != nil {
 		return err
@@ -670,6 +673,32 @@ func askTaskRecovery(q *Request, t db.Task, eid, sid, reason, kind string) error
 		Options: jsonBytes(options), Data: jsonBytes(questionData{Idle: true, TaskRecovery: kind}),
 	})
 	return err
+}
+
+// clearSupersededContinuationProblem: the continuation Problem describes the task's latest run. A block of that run
+// has just rewritten it in place (taskRecoveryProblem); one that still names an earlier run is closed, because the
+// reducer settled the later run another way.
+func clearSupersededContinuationProblem(q *Request, taskID string) error {
+	cause := taskRecoveryCause(taskID, recoveryContinuationBlocked)
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	var data map[string]string
+	if json.Unmarshal(open.Data, &data) != nil || data["executionId"] == latest.ID {
+		return nil
+	}
+	return problemClose(q, cause)
 }
 
 func taskRecoveryCause(id, kind string) string {

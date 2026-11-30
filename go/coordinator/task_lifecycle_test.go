@@ -301,6 +301,28 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		taskID, recoveryContinuationBlocked).Scan(&asked); err != nil || asked != 0 {
 		t.Fatalf("blocked continuation asked %d owner questions, %v", asked, err)
 	}
+	// The Problem follows the task's state: a new reason rewrites it in place, and it closes once a later run
+	// settles another way.
+	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
+	reconcile()
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "missing or archived"); got != problem {
+		t.Fatalf("a new reason replaced Problem %s with %s", problem, got)
+	}
+	lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
+	later := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at)
+		VALUES($1,'agent_run','running','confirmed',$2,$3,$4,now())`, later, taskID, sid, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed',ended_at=now(),data='{"report":{"outcome":"failed"}}' WHERE id=$1`, later)
+	reconcile()
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(taskID, recoveryContinuationBlocked)).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("a Problem about an earlier run stayed open: %d, %v", open, err)
+	}
+	lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", later)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return withdrawIdleDecision(q, taskID) }); err != nil {
+		t.Fatal(err)
+	}
 	// A card asked before this routing keeps its retained-result answer.
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		_, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: taskID, ExecutionID: &run, AskedBy: ptr("fleet"),
@@ -352,7 +374,8 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		FROM task_recovery WHERE task_id=$1`, taskID).Scan(&generation, &turns, &runs, &decisions, &acceptedAt); err != nil {
 		t.Fatal(err)
 	}
-	if generation != 2 || turns != 0 || runs != 1 || decisions != 2 || acceptedAt != nil {
+	// Decisions: the retry card, the later run's failure card and the earlier continuation card.
+	if generation != 2 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
 		t.Fatalf("want one renewed budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
 			generation, turns, runs, decisions, acceptedAt)
 	}
