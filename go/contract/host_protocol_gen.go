@@ -2933,9 +2933,10 @@ func (v *ProtocolFailed) Validate() error {
 }
 
 type PublishingAppReply struct {
-	Error  *string         `json:"error,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Ticket *string         `json:"ticket,omitempty"`
+	Error   *string         `json:"error,omitempty"`
+	Pending *bool           `json:"pending,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Ticket  *string         `json:"ticket,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2955,6 +2956,7 @@ type PublishingAppRequest struct {
 	HostId          string  `json:"hostId"`
 	Lease           *string `json:"lease,omitempty"`
 	MergeMethod     *string `json:"mergeMethod,omitempty"`
+	PackArtifactId  *string `json:"packArtifactId,omitempty"`
 	RequestId       *string `json:"requestId,omitempty"`
 	Title           *string `json:"title,omitempty"`
 }
@@ -3078,8 +3080,10 @@ type PublishingCommandPayload struct {
 	Description       *string              `json:"description,omitempty"`
 	ExpectedHeadSha   *string              `json:"expectedHeadSha,omitempty"`
 	Host              string               `json:"host"`
+	Lease             *string              `json:"lease,omitempty"`
 	MergeMethod       string               `json:"mergeMethod"`
 	Number            *int64               `json:"number,omitempty"`
+	PackArtifactId    *string              `json:"packArtifactId,omitempty"`
 	Prefix            *string              `json:"prefix,omitempty"`
 	ProjectId         string               `json:"projectId"`
 	Provider          string               `json:"provider"`

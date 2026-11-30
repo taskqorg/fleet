@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 	"io"
 	"log"
 	"net/http"
@@ -264,6 +265,13 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 					if names(f.ArtifactID) {
 						return x, nil
 					}
+				}
+			case string(contract.CommandKindPublishing):
+				var publication contract.PublishingCommandPayload
+				if hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
+					publication.ProjectId == "fleet" && publication.Action == "publish_draft" &&
+					deref(publication.PackArtifactId) == x.ID && deref(publication.SourceExecutionId) == deref(x.ExecutionID) {
+					return x, nil
 				}
 			case "artifact-copy", "artifact-verify":
 				if names(p.ArtifactID) {

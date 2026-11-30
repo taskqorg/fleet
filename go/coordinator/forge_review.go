@@ -310,10 +310,10 @@ func forgeReviewRoute(q *Request, b *contract.ForgeReviewRequest) (contract.Forg
 		if deref(b.Host) != "" && !strings.EqualFold(*b.Host, ref.Host) {
 			return fail(403, "Repository host does not match project repository")
 		}
-		if projectpublisher.Required(ref) && (b.HostId != projectpublisher.Executor || providerActor != projectpublisher.Actor) {
+		if projectpublisher.Required(ref) && (projectID != "fleet" || providerActor != projectpublisher.Actor) {
 			return fail(403, "Review attestation requires the repository App identity")
 		}
-		if !hostCapsHaveRepo(*obs.Capabilities, ref) {
+		if !publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) {
 			return fail(403, "Host lacks forge capability for "+b.Repo)
 		}
 		repoRef = ref

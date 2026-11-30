@@ -22,6 +22,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 )
 
 func init() {
@@ -800,6 +801,9 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 	}
 	dp := x.payload()
+	appReady := deref(projectID) == "fleet" && k.seen[projectpublisher.Executor] > float64(nowMs()-hostStaleMs) &&
+		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
+		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	for _, s := range subs {
 		for _, id := range order {
 			hv, ok := k.hosts[id]
@@ -821,7 +825,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 				skip(id+" is offline", "host:"+id+":offline")
 				continue
 			}
-			if requirements != nil && requirements.Forge && publishes(e) && !hostHasProjectPublishingCapability(k.caps[id], settings, id) {
+			if requirements != nil && requirements.Forge && publishes(e) && !hostHasProjectPublishingCapability(k.caps[id], settings, id, appReady) {
 				skip("project forge connection unavailable on "+id, "host:"+id+":forge")
 				continue
 			}

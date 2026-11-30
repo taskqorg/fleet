@@ -190,15 +190,15 @@ func TestFleetAppPublishingPlacement(t *testing.T) {
 	legacy := []string{contract.PublishingHostCapability("github", "github.com", projectpublisher.Repo)}
 	app := []string{projectpublisher.Capability}
 	settings := runSettings{Repos: []projectRepo{{ID: "main", Remote: "https://github.com/" + projectpublisher.Repo + ".git"}}}
-	if hostHasProjectPublishingCapability(legacy, settings, projectpublisher.Executor) ||
-		hostHasProjectPublishingCapability(app, settings, "owner-mac") ||
-		!hostHasProjectPublishingCapability(app, settings, projectpublisher.Executor) {
+	if hostHasProjectPublishingCapability(legacy, settings, projectpublisher.Executor, false) ||
+		hostHasProjectPublishingCapability(app, settings, "owner-mac", false) ||
+		!hostHasProjectPublishingCapability(app, settings, projectpublisher.Executor, false) {
 		t.Fatal("Fleet dispatch did not require the ready App on PDS18")
 	}
 	settings.Repos[0].Remote = "https://github.com/invented/project.git"
 	unconfigured := []string{contract.PublishingHostCapability("github", "github.com", "invented/project")}
-	if hostHasProjectPublishingCapability(app, settings, projectpublisher.Executor) ||
-		!hostHasProjectPublishingCapability(unconfigured, settings, "owner-mac") {
+	if hostHasProjectPublishingCapability(app, settings, projectpublisher.Executor, false) ||
+		!hostHasProjectPublishingCapability(unconfigured, settings, "owner-mac", false) {
 		t.Fatal("Fleet App authority affected a different repository")
 	}
 }

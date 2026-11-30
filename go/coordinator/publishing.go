@@ -174,7 +174,7 @@ func hostCapsHaveLegacyRepo(caps []string, ref contract.RepoRef) bool {
 	return false
 }
 
-func hostHasProjectPublishingCapability(caps []string, settings runSettings, hostID string) bool {
+func hostHasProjectPublishingCapability(caps []string, settings runSettings, hostID string, appReady bool) bool {
 	if len(settings.Repos) == 0 {
 		return false
 	}
@@ -192,13 +192,18 @@ func hostHasProjectPublishingCapability(caps []string, settings runSettings, hos
 				legacy := strings.TrimSuffix(strings.TrimPrefix(r.Remote, "https://github.com/"), ".git")
 				return legacy != "" && contract.HasCapability(caps, contract.ForgeCapability(legacy))
 			}
-			if projectpublisher.Required(ref) && hostID != projectpublisher.Executor {
-				return false
-			}
-			return hostCapsHaveRepo(caps, ref)
+			return publishingHostHasRoute(caps, ref, hostID, appReady)
 		}
 	}
 	return false
+}
+
+func publishingHostHasRoute(caps []string, ref contract.RepoRef, hostID string, appReady bool) bool {
+	if projectpublisher.Required(ref) && hostID != projectpublisher.Executor {
+		return appReady && contract.HasCapability(caps, projectpublisher.SourceCapability) &&
+			contract.HasCapability(caps, string(contract.CapabilityArtifactStore))
+	}
+	return hostCapsHaveRepo(caps, ref)
 }
 
 type publishingHostView struct {
@@ -335,6 +340,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 		var ciHosts []string
 		ciPolicy := publishingCIPolicy(s, r.ID, ref)
 		restricted := envHosts[r.ID]
+		appReady := projectpublisher.Required(ref) && projectID == "fleet" && publishingAppHostReady(q, online)
 		for _, h := range online {
 			if len(restricted) > 0 && !restricted[h.id] {
 				continue
@@ -345,7 +351,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 			if ciPolicy != nil && publishingCIHost(h, ref, r.ID, s.Environments) {
 				ciHosts = append(ciHosts, h.id)
 			}
-			if hostCapsHaveRepo(h.caps, ref) && (!projectpublisher.Required(ref) || (h.id == projectpublisher.Executor && projectID == "fleet")) {
+			if (!projectpublisher.Required(ref) || projectID == "fleet") && publishingHostHasRoute(h.caps, ref, h.id, appReady) {
 				eligible = append(eligible, h.id)
 			}
 		}
@@ -1079,12 +1085,13 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		requireHost = *p.hostID
 	}
 	app := projectpublisher.Required(chosenRef)
-	if app && (projectID != "fleet" || (requireHost != "" && requireHost != projectpublisher.Executor)) {
-		return "", "", "", fail(409, "Repository GitHub App publishing requires an eligible PDS18 execution")
+	appReady := app && projectID == "fleet" && publishingAppHostReady(q, online)
+	if app && projectID != "fleet" {
+		return "", "", "", fail(409, "Repository GitHub App publishing requires the Fleet project")
 	}
 	bestRank := 3
 	for _, h := range online {
-		if app && h.id != projectpublisher.Executor {
+		if app && requireHost == "" && h.id != projectpublisher.Executor {
 			continue
 		}
 		if p.excludeHosts[h.id] {
@@ -1099,7 +1106,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		if !hostHolderAllowsProject(q, h.holder, projectID) {
 			continue
 		}
-		if hostCapsHaveRepo(h.caps, chosenRef) {
+		if publishingHostHasRoute(h.caps, chosenRef, h.id, appReady) {
 			rank := publishingHostForgeRank(h, chosenRef)
 			if app {
 				rank = 0
@@ -1182,8 +1189,12 @@ func checkPublishingDesign(q *Request, projectID string, source agentExecution, 
 
 // queuePublishingCommand creates a host job and its typed command in the caller's transaction.
 func queuePublishingCommand(q *Request, targetHost string, payload contract.PublishingCommandPayload) (string, error) {
-	eid := newID() // a host job: no session
 	cmdID := newID()
+	return cmdID, insertPublishingCommand(q, targetHost, cmdID, payload)
+}
+
+func insertPublishingCommand(q *Request, targetHost, cmdID string, payload contract.PublishingCommandPayload) error {
+	eid := newID() // a host job: no session
 	var director string
 	if projectpublisher.Required(contract.RepoRef{Provider: payload.Provider, Host: payload.Host, Slug: payload.Repo}) && q.person != nil {
 		director = q.person.Email
@@ -1198,7 +1209,7 @@ func queuePublishingCommand(q *Request, targetHost string, payload contract.Publ
 		Actor       string `json:"actor"`
 		DirectedBy  string `json:"directedBy,omitempty"`
 	}{ID: eid, ExecutionID: eid, HostID: targetHost, ProjectID: payload.ProjectId, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker", DirectedBy: director}); err != nil {
-		return "", err
+		return err
 	}
 	if err := commandPut(q, &agentCommand{
 		ID:          cmdID,
@@ -1209,9 +1220,9 @@ func queuePublishingCommand(q *Request, targetHost string, payload contract.Publ
 		Status:      "pending",
 		Payload:     jsonBytes(payload),
 	}); err != nil {
-		return "", err
+		return err
 	}
-	return cmdID, nil
+	return nil
 }
 
 func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep, error) {

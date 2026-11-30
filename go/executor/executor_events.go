@@ -265,10 +265,15 @@ func capabilities(productionBrowserReady bool) []string {
 			c = append(c, contract.ToolCapability(tool))
 		}
 	}
-	if os.Getenv("FLEET_HOST_ID") == projectpublisher.Executor &&
-		forgeRepoGrantedRef(contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}) &&
-		forgeLoginVerified(projectpublisher.Mode, projectpublisher.Host) {
-		c = append(c, projectpublisher.Capability)
+	fleetRepo := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+	if forgeRepoGrantedRef(fleetRepo) {
+		if os.Getenv("FLEET_HOST_ID") == projectpublisher.Executor {
+			if forgeLoginVerified(projectpublisher.Mode, projectpublisher.Host) {
+				c = append(c, projectpublisher.Capability, projectpublisher.SourceCapability)
+			}
+		} else if _, err := exec.LookPath("git"); err == nil {
+			c = append(c, projectpublisher.SourceCapability)
+		}
 	}
 	if store := os.Getenv("FLEET_FORGE_CONFIG_DIR"); filepath.IsAbs(store) {
 		hasGH := isFile(filepath.Join(store, "hosts.yml"))

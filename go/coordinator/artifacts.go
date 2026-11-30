@@ -19,6 +19,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -803,7 +804,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if role != "thumbnail" && role != "poster" {
 		role = "original"
 	}
-	if diagnosticFile(file) {
+	if diagnosticFile(file) || (media == projectpublisher.PackMediaType && strings.HasPrefix(file, "publishing-") && strings.HasSuffix(file, ".pack")) {
 		role = "diagnostic"
 	}
 	insert := func(tx pgx.Tx, state string) error {

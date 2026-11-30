@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -19,18 +22,33 @@ func publishingAppRoute(q *Request, b *contract.PublishingAppRequest) (contract.
 
 func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) (contract.PublishingAppReply, error) {
 	var reply contract.PublishingAppReply
-	if b.HostId != q.hostID() || b.HostId != projectpublisher.Executor || b.AgentToolKey == "" {
+	if b.HostId != q.hostID() || b.AgentToolKey == "" {
 		return reply, fail(403, "Repository publisher host rejected")
 	}
 	var g appPublishingGrant
+	var relayCommand string
 	// Design admission locks the task even when it is nonvisual. Release those locks before reaching the publisher.
 	err := q.app.store.Write(q.ctx(), q, nil, func(rq *Request) error {
 		var err error
 		g, err = appPublishingScope(rq, b)
+		if err != nil || b.PackArtifactId == nil {
+			return err
+		}
+		relayCommand, err = queueAppPack(rq, g, *b.PackArtifactId)
 		return err
 	})
 	if err != nil {
 		return reply, err
+	}
+	if relayCommand != "" {
+		q.app.wakeHost(projectpublisher.Executor)
+		return appPackResult(q, relayCommand)
+	}
+	if g.op.Action == "capabilities" {
+		ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
+		defer cancel()
+		reply.Result = jsonBytes(projectpublisher.Probe(ctx))
+		return reply, nil
 	}
 	var evidence contract.ForgeReviewReply
 	if g.op.Action == "record_code_review" {
@@ -77,6 +95,7 @@ type appPublishingGrant struct {
 	op              projectpublisher.Operation
 	source, request string
 	review          contract.ForgeReviewRequest
+	person          *Person
 }
 
 // The coordinator derives authority from the dispatched command and current project grant. The executor
@@ -101,6 +120,13 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	var person *Person
 	var start contract.StartPayload
 	var payload contract.PublishingCommandPayload
+	relay := false
+	if b.PackArtifactId != nil && (b.HostId == projectpublisher.Executor || b.Action != "publish_draft") {
+		return g, fail(400, "Publishing pack is only allowed for a remote draft")
+	}
+	if b.HostId != projectpublisher.Executor && b.Action == "publish_draft" && b.PackArtifactId == nil {
+		return g, fail(400, "Remote draft requires its verified publishing pack")
+	}
 	switch contract.CommandKind(c.Kind) {
 	case contract.CommandKindStart, contract.CommandKindInput:
 		e, err = getExecution(q, c.ExecutionID)
@@ -111,7 +137,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			(start.Branch != nil && !*start.Branch) {
 			return g, fail(403, "Publisher start requires a writable managed branch")
 		}
-		if op.Action != "status" {
+		if op.Action != "status" && op.Action != "capabilities" {
 			var flight contract.ProjectExecution
 			if isTrue(start.ReadOnly) || json.Unmarshal(start.Project["execution"], &flight) != nil || !isTrue(flight.Forge) {
 				return g, fail(403, "Execution start does not grant publishing")
@@ -125,8 +151,12 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	case contract.CommandKindPublishing:
 		if json.Unmarshal(c.Payload, &payload) != nil || payload.Action != b.Action || payload.ProjectId != projectID ||
 			payload.BaseBranch != op.Base || payload.Host != projectpublisher.Host || payload.Provider != "github" ||
-			payload.Repo != projectpublisher.Repo || op.Lease != "" {
+			payload.Repo != projectpublisher.Repo || op.Lease != deref(payload.Lease) {
 			return g, fail(403, "Publishing command does not match the repository operation")
+		}
+		relay = payload.PackArtifactId != nil
+		if relay && (b.HostId != projectpublisher.Executor || op.Action != "publish_draft" || deref(payload.SourceExecutionId) == "") {
+			return g, fail(403, "Publishing pack command is outside its relay scope")
 		}
 		if payload.ExpectedHeadSha != nil && *payload.ExpectedHeadSha != op.Head {
 			return g, fail(403, "Publishing command head changed")
@@ -156,8 +186,10 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if projectID != "fleet" || settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Required(ref) {
 		return g, fail(403, "Project does not grant the repository publisher")
 	}
-	if !slices.Contains([]string{"status", "publish_draft", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}, op.Action) ||
-		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 {
+	if !slices.Contains([]string{"capabilities", "status", "publish_draft", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}, op.Action) ||
+		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 ||
+		(op.Lease != "" && !forgeSHAPattern.MatchString(op.Lease)) ||
+		(op.Action == "publish_draft" && (op.Head == "" || strings.TrimSpace(op.Title) == "")) {
 		return g, fail(400, "Invalid publishing action or head")
 	}
 	op.MergeMethod = "squash"
@@ -177,8 +209,17 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	var obs hostPollObservationPayload
 	if json.Unmarshal(row.Payload, &obs) != nil || obs.Capabilities == nil ||
-		!contract.HasCapability(*obs.Capabilities, projectpublisher.Capability) {
-		return g, fail(409, "Host has no verified repository App capability")
+		!publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) {
+		return g, fail(409, "Host has no verified repository App route")
+	}
+	if b.HostId != projectpublisher.Executor || relay {
+		online, err := publishingOnlineHosts(q)
+		if err != nil {
+			return g, err
+		}
+		if !publishingAppHostReady(q, online) {
+			return g, fail(409, "Repository App publisher route on PDS18 is unavailable")
+		}
 	}
 	// The coordinator already authorized this operator's veto. An open PR can outlive its session or task.
 	if hostJob && op.Action == "cancel_merge_request" {
@@ -208,25 +249,40 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	if session.ProjectID != projectID || (session.Branch != nil && !*session.Branch) ||
 		session.ArchivedAt != nil || session.DirectorAccessRevokedAt != nil ||
-		(op.Action != "status" && session.Access == "read") {
+		(op.Action != "status" && op.Action != "capabilities" && session.Access == "read") {
 		return g, fail(403, "Publishing requires a writable session branch")
 	}
-	if (!hostJob || op.Action == "publish_draft" || op.Action == "record_code_review") && deref(e.HostID) != b.HostId {
-		return g, fail(403, "Publishing source is not on PDS18")
+	if !relay && (!hostJob || op.Action == "publish_draft" || op.Action == "record_code_review") && deref(e.HostID) != b.HostId {
+		return g, fail(403, "Publishing source is not on the calling host")
 	}
-	if !hostJob || op.Action == "record_code_review" {
+	if !hostJob || op.Action == "record_code_review" || relay || b.PackArtifactId != nil {
 		if e.State != "running" || e.unconfirmed() || isTrue(e.StopRequested) || isTrue(e.TaskStopRequested) {
 			return g, fail(409, "Publishing requires an active source execution")
 		}
-		actor, err := forgeResolveActor(q, e, projectID, q.host.Holder)
+		holder := q.host.Holder
+		if relay {
+			h, err := hostRecordByID(q, deref(e.HostID))
+			if err != nil {
+				return g, err
+			}
+			if h == nil || h.removed() || deref(h.Holder) == "" {
+				return g, fail(403, "Publishing source host is unavailable")
+			}
+			holder = *h.Holder
+		}
+		actor, err := forgeResolveActor(q, e, projectID, holder)
 		if err != nil {
 			return g, err
 		}
-		if !hostJob {
+		if !hostJob || b.PackArtifactId != nil {
 			person = actor
 		}
+		if relay && (person == nil || person.Email != actor.Email) {
+			return g, fail(403, "Publishing relay actor changed")
+		}
 	}
-	if op.Action != "status" {
+	g.person = person
+	if op.Action != "status" && op.Action != "capabilities" {
 		dispatch, err := executionGetAs[dispatchExecution](q, e.ID)
 		if err != nil {
 			return g, err
@@ -302,4 +358,87 @@ func appBranchExecution(q *Request, prefix, branch string) (agentExecution, erro
 		}
 	}
 	return none, nil
+}
+
+func publishingAppHostReady(q *Request, online []publishingHostView) bool {
+	return slices.ContainsFunc(online, func(h publishingHostView) bool {
+		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, "fleet") &&
+			publishingAppExecutorReady(h.caps)
+	})
+}
+
+func publishingAppExecutorReady(caps []string) bool {
+	return contract.HasCapability(caps, projectpublisher.Capability) &&
+		contract.HasCapability(caps, projectpublisher.SourceCapability)
+}
+
+// queueAppPack journals one relay per source execution and request. A repeated host delivery reads the
+// same command even if the first reply was lost. Legacy callers without a request ID use the pack ID.
+func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, error) {
+	if !forgeArtifactPattern.MatchString(packID) || g.source == "" || g.person == nil {
+		return "", fail(400, "Invalid publishing pack binding")
+	}
+	x, err := artifactRow(withTx(q), q.app, packID)
+	if err != nil {
+		return "", err
+	}
+	if x.State != "stored" || x.ID != packID || deref(x.ExecutionID) != g.source || deref(x.ProjectID) != "fleet" ||
+		x.MediaType != projectpublisher.PackMediaType || x.Name != "publishing-"+g.op.Head+".pack" || x.Size <= 0 {
+		return "", fail(403, "Publishing pack does not match the source execution and head")
+	}
+	op := g.op
+	payload := contract.PublishingCommandPayload{
+		Action: op.Action, RequestId: g.request, ProjectId: "fleet", Provider: "github", Host: projectpublisher.Host,
+		Repo: projectpublisher.Repo, Branch: &op.Branch, BaseBranch: op.Base, MergeMethod: op.MergeMethod,
+		ExpectedHeadSha: &op.Head, SourceExecutionId: &g.source, Title: &op.Title, Body: &op.Body,
+		PackArtifactId: &packID, Lease: optStr(op.Lease),
+	}
+	cmdID := fmt.Sprintf("publishing-pack-%x", sha256.Sum256([]byte(g.source+"\x00"+firstString(g.request, packID))))
+	if err := acquireTxLock(q, cmdID); err != nil {
+		return "", err
+	}
+	c, err := commandGet(q, cmdID)
+	switch {
+	case errors.Is(err, errNotFound):
+		sub := *q
+		sub.person = g.person
+		return cmdID, insertPublishingCommand(&sub, projectpublisher.Executor, cmdID, payload)
+	case err != nil:
+		return "", err
+	}
+	var old contract.PublishingCommandPayload
+	if json.Unmarshal(c.Payload, &old) != nil || c.HostID != projectpublisher.Executor || c.Kind != string(contract.CommandKindPublishing) ||
+		old.Action != payload.Action || old.ProjectId != payload.ProjectId || old.RequestId != payload.RequestId ||
+		deref(old.SourceExecutionId) != g.source || deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
+		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease {
+		return "", fail(409, "Publishing request already binds a different draft")
+	}
+	return cmdID, nil
+}
+
+func appPackResult(q *Request, cmdID string) (contract.PublishingAppReply, error) {
+	var reply contract.PublishingAppReply
+	// The host relay has its own bounded push and reports later. Keep each read within the host outbox deadline.
+	ch, cleanup := publishingRegisterWaiter(cmdID)
+	defer cleanup()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		pubMu.Lock()
+		out := pubCmdOutcomes[cmdID]
+		pubMu.Unlock()
+		if out.outcome == "completed" && len(out.result) > 0 {
+			reply.Result = out.result
+		} else if out.outcome == "completed" || out.outcome == "" {
+			reply.Pending = ptr(true)
+		} else {
+			reply.Error = ptr(firstString(out.errMsg, "Repository App draft unconfirmed; inspect live status before retry"))
+		}
+	case <-timer.C:
+		reply.Pending = ptr(true)
+	case <-q.ctx().Done():
+		return reply, q.ctx().Err()
+	}
+	return reply, nil
 }

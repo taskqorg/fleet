@@ -211,6 +211,9 @@ Fleet models repository change publication through one shared **Publishing** con
   The coordinator authorizes scoped operations. The dedicated publisher service verifies the installation and renews its token.
   The host systemd socket unit owns the Unix listener. The publisher requires that listener at startup and checks the accepted connection's Linux peer UID for every request.
   Readiness and status identify the App and repository. Missing App readiness blocks publication.
+  Fleet coding hosts can use the coordinator route to that publisher. A remote draft supplies a verified Git object pack from its source execution through Fleet artifact transport.
+  Placement requires a host with the repository grant and pack transport, and a ready PDS18 publisher.
+  See [remote Fleet publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing).
   The design approval issuer and CI recovery grants remain separate. See the [operator procedure](deploy/infrastructure/README.md#fleet-publishing-identity).
 - **Failed-job logs:** Both publishing MCP servers expose the read-only `ci_logs` tool. It takes a provider job ID and the exact SHA of the granted execution branch's live head. The failed provider job must match the bound repository, branch and SHA. The job ID identifies the specific job attempt. Report the workflow attempt number where the provider supplies it.
   Return failed step or stage metadata, selected error windows and the job tail in a structured reply of at most 16 KiB after JSON encoding. Flag omitted content, unavailable sources and incomplete scans. Label the end of an incomplete scan explicitly.
