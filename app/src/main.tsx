@@ -6,6 +6,7 @@ import { render, type JSX } from '@solidjs/web';
 import { createAgent, registerTools } from '@ui-sdk/core/agent';
 import { AppShell, EntityCards, Empty, Button, ListDetail, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
 import { useLocation, useSearch, syncLocation } from './router.ts';
+import { botConversationOrigin, botConversationRoute } from './bot-conversation-route.ts';
 import { projectCodesPending, setProjectCodes } from './routes.ts';
 import type { InfraSection } from './views/hosts.tsx';
 import { keepScroll, notifyServerUIHash, probeSiteRelease, setBeforeReload, startVersionChecks, versionInfo, tabVersion } from './version.ts';
@@ -31,6 +32,7 @@ declare global {
 const Projects = lazy(() => import('./views/projects.tsx'), { export: 'Projects' });
 const Home = lazy(() => import('./views/home.tsx'), { export: 'Home' });
 const Conversations = lazy(() => import('./views/conversations.tsx'), { export: 'Conversations' });
+const BotConversation = lazy(() => import('./views/session.tsx'), { export: 'BotConversation' });
 const Infrastructure = lazy(() => import('./views/hosts.tsx'), { export: 'Hosts' });
 // Back from Access's sign-in (Sign in again opens ?signin so the service worker goes to the network): drop the marker.
 if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('signin')) {
@@ -187,7 +189,7 @@ const found = (kind: Hit['kind'], go: (to: string) => void): SpotlightProvider =
 function App() {
   const [loc, go] = useLocation();
   const query = useSearch();
-  const current = createMemo(() => loc().split('/')[1] || 'overview');
+  const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().split('/')[1] || 'overview');
   const activeNav = createMemo(() => sectionOf(current()));
   const shellTitle = createMemo(() => NAV.find(w => w.id === activeNav())?.label ?? '');
   const me = useOp('me', {});
@@ -401,6 +403,8 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
   });
   const libSection = createMemo(() => { const m = libMatch(); return m ? (m[1] ?? 'idle') as LibrarySection : null; });
   const libId = createMemo(() => { const m = libMatch(); return m?.[2] ? decodeSegment(m[2]) : undefined; });
+  const botConversation = createMemo(() => botConversationRoute(loc()));
+  const suspendedLibrary = createMemo(() => loc().startsWith('/conversations/') ? botConversationOrigin() : null);
   const infraSection = createMemo(() => infraRoute()?.section ?? null);
   const infraId = createMemo(() => infraRoute()?.id);
   // Projects (pages/projects.md): the catalogue and its facets render in one view.
@@ -422,8 +426,15 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
         <Match when={codesPending()}>
           <Empty text="Loading…" />
         </Match>
-        <Match when={libSection()}>
-          {sec => <Library section={sec()} id={libId()} />}
+        <Match when={!!(libSection() || botConversation() || suspendedLibrary())}>
+          <Show when={!!(libSection() || suspendedLibrary())}>
+            <div hidden={!!suspendedLibrary()} style={{ display: suspendedLibrary() ? 'none' : 'contents' }}>
+              <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
+                suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />
+            </div>
+          </Show>
+          <Show when={botConversation()} keyed>{route => <BotConversation {...route} />}</Show>
+          <Show when={suspendedLibrary() && !botConversation()}><Conversations id={itemId()} /></Show>
         </Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}

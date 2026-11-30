@@ -33,6 +33,8 @@ Manifest requests include the existing sign-in credentials through Cloudflare Ac
 
 Conversation with a product manager (PM) is the primary way to discuss and assign work. A PM is an ordinary conversation in a chosen agent with role-specific instructions, tools and project access. Conversations may span related projects; they are not permanent project channels. Conversation has no separate request object.
 
+From Library › Bots, **Talk to it** opens the bot's conversation across the work area and identifies Library as its source. The labelled return link and browser Back restore the source bot, focus and scroll. Standalone conversation links and Home keep their own frames. See [Session frames](docs/design-system/pages/session.md#frames).
+
 - Projects and tasks: create and configure projects, describe work and set priorities.
 - Execution: balance work and track progress.
 - Spend: show cumulative spend on each Tasks and Projects list row, linking to its detail breakdown; a conversation shows its spend under Details only (OR-54).

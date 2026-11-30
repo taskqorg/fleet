@@ -1,7 +1,8 @@
 // A persistent bot's definition in Library (pages/library.md, Bots root): runtime controls, automations, tasks, runs and
 // settings. Its open questions show on Home; its cost is a purpose on System > Spend (OR-54).
-import { For, Match, Show, Switch, createMemo, createSignal, untrack } from 'solid-js';
-import { useLocation, useSearch } from '../router.ts';
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
+import { useLocation } from '../router.ts';
+import { openBotConversation } from '../bot-conversation-route.ts';
 import {
   Ago, Avatar, Button, Choice, DataTable, DetailSection, Empty, EntityCode, EntityPicker, ErrorBanner,
   KvRow, ListEnd, ProblemRow, Skeleton, StateBadge, TabBar, TextField, states as uiStates, causeOf, type Pager,
@@ -63,12 +64,41 @@ export function BotDetail(props: {
   projects: { id: string; label: string; icon: 'folder-open' }[];
   onClose: () => void;
   onReload: () => void;
+  suspended?: boolean;
+  search?: string;
 }) {
   const [, go] = useLocation();
   // The bot's pin (nav-rail.md, Pinned): its Library pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.bots);
-  const search = useSearch();
-  const params = createMemo(() => new URLSearchParams(search()));
+  const params = createMemo(() => new URLSearchParams(props.search));
+  let pane: HTMLElement | undefined;
+  let originView: { detail: number; tree: number; work: number; opener: string } | undefined;
+  const tree = () => pane?.closest('[data-ui=list-detail]')?.querySelector<HTMLElement>('[data-ui=catalogue-tree] .vl');
+  const work = () => pane?.closest('main');
+  const openConversation = (session: string, standalone = false) => {
+    originView = { detail: pane?.scrollTop ?? 0, tree: tree()?.scrollTop ?? 0, work: work()?.scrollTop ?? 0,
+      opener: standalone ? '.bot-standalone' : '.bot-talk' };
+    openBotConversation(session, standalone ? undefined : props.bot.code || props.bot.id);
+  };
+  const restoreOpener = () => {
+    if (props.suspended || !pane?.isConnected) return;
+    pane.querySelector<HTMLElement>(originView?.opener ?? '.bot-talk')?.focus({ preventScroll: true });
+    if (!originView) return;
+    pane.scrollTop = originView.detail;
+    const list = tree();
+    if (list) list.scrollTop = originView.tree;
+    const main = work();
+    if (main) main.scrollTop = originView.work;
+  };
+  createEffect(() => props.suspended, (suspended, previous) => {
+    if (!suspended && previous) requestAnimationFrame(restoreOpener);
+  });
+  onSettled(() => {
+    if (history.state?.focusTalkToBot) {
+      history.replaceState(null, '');
+      requestAnimationFrame(restoreOpener);
+    }
+  });
   const tab = () => BOT_TABS.find(t => t.id === params().get('tab'))?.id ?? 'activity';
   const showTab = (tab: BotTab, extra: Record<string, string> = {}) => {
     go(tab === 'activity' ? path(props.bot)
@@ -143,11 +173,11 @@ export function BotDetail(props: {
 
   // Outer CSS grid keeps TabBar fixed at the top while .detail remains the column's sole vertical scroller (OR-25).
   return (
-    <div style={{ display: 'grid', 'grid-template-rows': 'auto minmax(0, 1fr)', 'min-width': 0, 'min-height': 0, background: 'var(--surface)' }}>
+    <div style={{ display: 'grid', 'grid-template-rows': 'auto minmax(0, 1fr)', 'grid-template-columns': 'minmax(0, 1fr)', 'min-width': 0, 'min-height': 0, background: 'var(--surface)' }}>
       <div style={{ 'padding-inline': 'clamp(var(--space-3), calc(8% - var(--space-7)), var(--space-6))', 'padding-top': 'var(--space-3)' }}>
         <TabBar cls="detail-tabs" label="Bot sections" tabs={tabsWithCounts()} value={tab()} onChange={setTab} />
       </div>
-      <article class="detail" data-ui="detail" tabindex={-1} aria-label={`${props.bot.settings.name} ${tab()}`}>
+      <article ref={el => { pane = el; }} class="detail" data-ui="detail" tabindex={-1} aria-label={`${props.bot.settings.name} ${tab()}`}>
         <header class="detail-h">
           <Avatar letter={props.bot.settings.name} tone="success" size="lg" picture={botPicture(props.bot)} color={botColor(props.bot)} state={botAvatarState(props.bot)} />
           <div class="stack" style={{ gap: 'var(--space-1)', 'min-width': 0, flex: '1 1 auto' }}>
@@ -168,7 +198,7 @@ export function BotDetail(props: {
           </div>
           <div class="row" style={{ gap: 'var(--space-2)', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
             <Show when={props.bot.conversationId}>
-              {sid => <Button label="Talk to it" icon="messages-square" onClick={() => go('/conversations/' + encodeURIComponent(sid()))} />}
+              {sid => <Button label="Talk to it" icon="messages-square" cls="bot-talk" onClick={() => openConversation(sid())} />}
             </Show>
             <Button label={tab() === 'automations' ? 'Run bot now' : 'Run now'} icon="play" kind="primary" busy={actionBusy()} onClick={() => void runAction('run')} />
             <Button label={(props.bot.paused ? 'Resume' : 'Pause') + (tab() === 'automations' ? ' bot' : '')} icon={props.bot.paused ? 'play' : 'pause'} busy={actionBusy()} onClick={() => void runAction('pause')} />
@@ -191,6 +221,7 @@ export function BotDetail(props: {
                 projectNames={props.projectNames}
                 tasks={tasks()}
                 runs={runs()}
+                onOpenConversation={id => openConversation(id, true)}
                 onSelectTab={setTab}
                 tabHref={t => path(props.bot) + '?' + new URLSearchParams({ tab: t })}
               />
@@ -233,6 +264,7 @@ function BotOverviewTab(props: {
   projectNames: Map<string, string>;
   tasks: BotTask[];
   runs: BotRun[];
+  onOpenConversation: (id: string) => void;
   onSelectTab: (tab: BotTab) => void;
   tabHref: (tab: BotTab) => string;
 }) {
@@ -258,7 +290,7 @@ function BotOverviewTab(props: {
           label="Conversation"
           value={
             props.bot.conversationId
-              ? <span class="row" style={{ gap: 'var(--space-2)' }}><EntityCode kind="conversation" id={props.bot.conversationId} /><Button label="Open" kind="quiet" onClick={() => go('/conversations/' + encodeURIComponent(props.bot.conversationId!))} /></span>
+              ? <span class="row" style={{ gap: 'var(--space-2)' }}><EntityCode kind="conversation" id={props.bot.conversationId} /><Button label="Open" kind="quiet" cls="bot-standalone" onClick={() => props.onOpenConversation(props.bot.conversationId!)} /></span>
               : <span class="muted">Not created</span>
           }
         />

@@ -1,12 +1,13 @@
-// The one session view (docs/design-system/pages/session.md, OR-51): every bot, PM and task run opens here, from Home
-// (`/home/C-…`, full width) and from Conversations (`/conversations/C-…`, the work area). Light chat: messages as prose,
+// The one session view (docs/design-system/pages/session.md, OR-51). Home and Library bot entry use the full work area.
+// Standalone entry uses the Conversations work area. Light chat: messages as prose,
 // tool calls folded into one line each (OR-52), questions as cards answered in place (OR-53), no metrics header, model
 // badge or cost (OR-54); the context panel is a side panel (side-panel.md): a column on the right, a sheet on a phone.
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
 import { currentUrl, useLocation } from '../router.ts';
+import { openStandaloneFromBotConversation, returnToBot } from '../bot-conversation-route.ts';
 import {
   Avatar, ProjectChip, StateDot, QuestionCard, OpenQuestion, Thread, ContextPanel, SidePanel, Composer, TimerChip, CommandPreview,
-  Button, ActionMenu, SearchField, ProjectSetMenu, ErrorBanner, Skeleton, DropZone, InlineForm, TextField, DetailSection, Disclosure, KvRow,
+  Button, Icon, ActionMenu, SearchField, ProjectSetMenu, ErrorBanner, Skeleton, DropZone, InlineForm, TextField, DetailSection, Disclosure, KvRow,
   EntityCode, EntityPicker, agentLabel, harnesses, writeClip, zone, life as lifeIn, statesOf, timeOf, plural, clock,
   type VirtualListHandle, type CatalogueTreeNode, type IconName, type Harness, type ComposerChip, type Life, type AvatarMark,
   type Timer, type Member, type PlanStep, type Automation, type RelatedTask,
@@ -37,27 +38,52 @@ export const isSessionCode = (s: string) => /^C-[A-Z0-9]+-\d+$/i.test(s);
 const lifeOfSession = (s: string): Life => lifeIn('session', s);
 const ACTIVE: string[] = statesOf('session', ['working', 'waiting']);
 
-/** Where the view sits: Home opens it full width right of the navigation, Conversations in its work area (session.md, Frames). */
-export type SessionFrame = 'home' | 'conversations';
+export type SessionFrame = 'home' | 'conversations' | 'bot';
+
+type SessionProps = { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void; sourceBot?: string };
+
+export function BotConversation(props: { session: string; bot: string }) {
+  return <SessionView id={props.session} frame="bot" sourceBot={props.bot} />;
+}
+
+function BotReturn(props: { bot: string; label: string }) {
+  return <a class="btn quiet sv-return" href={'/library/bots/' + encodeURIComponent(props.bot)} aria-label={props.label}
+    data-tip={props.label} onClick={event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      returnToBot(props.bot);
+    }}><Icon name="arrow-left" />Library</a>;
+}
+
+const focusBotFrame = (el: HTMLElement) => requestAnimationFrame(() => {
+  if (!el.isConnected || document.activeElement !== document.body) return;
+  const menu = history.state?.focusBotConversationMenu && el.querySelector<HTMLElement>('.action-menu button');
+  if (menu) history.replaceState({ ...history.state, focusBotConversationMenu: undefined }, '');
+  (menu || el).focus({ preventScroll: true });
+});
 
 /**
- * The one session view. `id` is the session's code (`C-FLT-12`) or its id; Home mounts it with `frame="home"`, Conversations
- * with `frame="conversations"` in the work area. `onClose` shows a Close icon in the head (the Conversations frame);
- * `onTitle` receives the session's name (Home titles the shell header with it).
+ * Opens a session by code (`C-FLT-12`) or id. `onClose` shows the Conversations close action.
+ * `sourceBot` supplies the Library return. `onTitle` gives Home the session name.
  */
-export function SessionView(props: { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void }) {
+export function SessionView(props: SessionProps) {
   const code = () => (isSessionCode(props.id) ? props.id : null);
   const resolved = useOp('entity_resolve', () => (code() ? { code: code()! } : null));
   const sessionId = createMemo(() => (code() ? (resolved.data?.type === 'C' ? resolved.data.id : undefined) : props.id));
   return (
-    <Switch fallback={<article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session"><Skeleton rows={6} /></article>}>
+    <Switch fallback={<article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+      <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label="Return to bot in Library" />}</Show><Skeleton rows={6} /></div>
+    </article>}>
       <Match when={code() && resolved.error}>
         <article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
-          <ErrorBanner text={`${props.id} not found: ${resolved.error}`} onRetry={resolved.reload} />
+          <div class="sv-main">
+            <Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label="Return to bot in Library" />}</Show>
+            <ErrorBanner text={`${props.id} not found: ${resolved.error}`} onRetry={resolved.reload} />
+          </div>
         </article>
       </Match>
       <Match when={sessionId()} keyed>
-        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} />}
+        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} />}
       </Match>
     </Switch>
   );
@@ -72,7 +98,7 @@ function subjectLink(subject: string, title: string) {
   return href ? <a class="chip" href={href}>{title}</a> : <span class="chip">{title}</span>;
 }
 
-function Session(props: { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void }) {
+function Session(props: SessionProps) {
   const [, go] = useLocation();
   const alive = useAlive();
   // One read for the screen (session_view, docs/designs/fleet-conversations.md "Session view"): the head, the composer
@@ -148,6 +174,11 @@ function Session(props: { id: string; frame: SessionFrame; onClose?: () => void;
   // the rail and Home do (owner, 2026-11-26); the harness mark belongs to agent runs.
   const bots = useOp('bot_list', () => (s()?.botId ? {} : null), { quiet: 2000 });
   const bot = createMemo(() => (bots.data?.bots ?? []).find(b => b.id === s()?.botId));
+  const sourceLabel = () => {
+    const b = bot();
+    return b && (b.code?.toLowerCase() === props.sourceBot?.toLowerCase() || b.id === props.sourceBot) ? b.name : 'bot';
+  };
+  const returnLabel = () => `Return to ${sourceLabel()} in Library`;
   const avatar = createMemo<AvatarMark>(() => {
     const b = bot();
     if (b) return { letter: b.name.slice(0, 1).toUpperCase(), picture: botPicture(b), color: botColor(b) };
@@ -384,9 +415,10 @@ function Session(props: { id: string; frame: SessionFrame; onClose?: () => void;
   return (
     <Switch
       fallback={
-        <article class="detail session-view" data-ui="detail" data-frame={props.frame} tabindex={-1} aria-label={title()}>
+        <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.frame} tabindex={-1} aria-label={title()}>
           <div class="sv-main">
             <header class="sv-head">
+              <Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
               <Avatar {...avatar()} state={avatarState()} tip={bot()?.name} />
               <h2 class="sv-name" data-tip={title()}>{title()}</h2>
               <Show when={projectName()}>{n => <ProjectChip name={n()} />}</Show>
@@ -412,6 +444,10 @@ function Session(props: { id: string; frame: SessionFrame; onClose?: () => void;
                 label="Actions"
                 disabledReason={off() ? 'offline' : undefined}
                 items={[
+                  ...(props.sourceBot ? [
+                    { label: returnLabel(), icon: 'arrow-left' as const, onClick: () => returnToBot(props.sourceBot!) },
+                    { label: 'Open standalone conversation', icon: 'external-link' as const, onClick: () => openStandaloneFromBotConversation(s()?.code ?? props.id) },
+                  ] : []),
                   { label: 'Details', icon: 'info', onClick: () => setPanel(p => (p === 'details' ? null : 'details')) },
                   { label: pins.has(props.id) ? 'Unpin' : 'Pin to navigation', icon: pins.has(props.id) ? 'pin-off' : 'pin', onClick: () => pins.toggle(props.id) },
                   { label: 'Copy link', icon: 'link', onClick: copyLink },
@@ -555,10 +591,16 @@ function Session(props: { id: string; frame: SessionFrame; onClose?: () => void;
       }
     >
       <Match when={sDoc.error && !s()}>
-        <article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session"><ErrorBanner text={`Session did not load: ${sDoc.error}`} onRetry={sDoc.reload} /></article>
+        <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+          <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
+            <ErrorBanner text={`Session did not load: ${sDoc.error}`} onRetry={sDoc.reload} />
+          </div>
+        </article>
       </Match>
       <Match when={!s()}>
-        <article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session"><Skeleton rows={6} /></article>
+        <article class="detail session-view" data-ui="detail" tabindex={-1} aria-label="Session">
+          <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show><Skeleton rows={6} /></div>
+        </article>
       </Match>
     </Switch>
   );

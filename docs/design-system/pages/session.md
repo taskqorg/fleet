@@ -5,9 +5,10 @@
 **App routes:**
 * `/home/C-FLT-12`: opened from Home; the rail keeps Home highlighted.
 * `/conversations/C-FLT-12`: opened from Conversations, from a project's Sessions facet, from a link or from Spotlight; the rail highlights Conversations.
+* `/conversations/C-FLT-12/from/B-FLT-1`: opened from **Talk to it** in a Library bot's detail; the rail and shell title identify Library.
 * `/conversations/<uuid>` (the current route) redirects to the code URL ([OR-38](../owner-rules.md), UR-69).
 
-Both URLs render the same view; only the frame around it differs (see **Frames**). The frame is an [owner decision](#owner-decisions).
+These URLs render the same session view in their respective [frames](#frames).
 
 **Purpose.** The one place where a person works with a bot, a project PM or a task run ([principles](../owner-rules.md#principles-card) 2). It answers "what is this session doing, what does it need from me, and what has it done?" in that order.
 
@@ -44,7 +45,8 @@ From top to bottom, then the context panel on the right:
 |---|---|---|
 | Home (a session card, the composer, Wake) | `/home/C-…` | Full width right of the navigation; the shell header title is the session's name; Back returns to Home with its scroll ([OR-27](../owner-rules.md), UR-64). |
 | Conversations, a project's Sessions facet, a link, Spotlight | `/conversations/C-…` | The work area of Conversations, the session list stays in the control column with the row selected ([OR-24](../owner-rules.md), [OR-47](../owner-rules.md)). |
-| A phone (390 px) | either | The view fills the screen above the bottom bar; the context panel is a sheet opened from the Context toggle in the shell header ([OR-60](../owner-rules.md)). |
+| Library › Bots › Talk to it | `/conversations/C-…/from/B-…` | Full width with a labelled return arrow and a Library return action in the menu. Browser Back and the return action restore the bot's tab, opener focus and scroll for an in-app visit. A direct link can return to the bot's Overview. The menu can open the standalone conversation. |
+| A phone (390 px) | any session frame | The view fills the screen above the bottom bar. The context panel is a sheet opened from the Context toggle in the shell header ([OR-60](../owner-rules.md)). |
 
 ## States
 
@@ -82,8 +84,8 @@ From top to bottom, then the context panel on the right:
 
 ## Owner decisions
 
-Decided by the owner on 2026-11-25 ([decisions](../decisions.md)):
-1. **Frame from Home:** `/home/C-…`, full width, Home stays highlighted; from anywhere else `/conversations/C-…` with the list.
+See [decisions](../decisions.md) for the shared session behavior.
+1. **Frames:** Home and Library bot entry open full width. Standalone and Conversations entry keep the Conversations list.
 2. **Context panel:** a column right of the transcript; on a phone, a sheet.
 3. **Conversations v2** (picks a2 b2 c2): results show only real outputs; MCP receipts are diagnostic, hidden and deleted after 7 days; work-item threads in one Home session per bot; tool chips per kind.
 
