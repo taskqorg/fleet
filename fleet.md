@@ -27,11 +27,11 @@ Deliver the operator and architect interfaces on the web first, across all proje
 
 The navigation has seven sections (Home, Live, Conversations, Projects, Lab, Library, System); Bots are in Library for every signed-in person, and the owner also sees System › People. See [information architecture](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) for the full section map.
 
-Chromium installs each built workspace with its Fleet name and shared Fleet icon and launches its start URL standalone. Manifest scope `/` keeps workspace navigation in the installed window. The app advertises the current workspace's manifest on direct entry, in-app navigation, Back and Forward.
+Chromium can install each built workspace with its Fleet name and shared Fleet icon and launch its start URL standalone. Scope `/` keeps navigation between built workspaces in the installed window. The current workspace advertises its manifest on direct entry, in-app navigation, Back and Forward.
 
 Manifest requests use the current Cloudflare Access credentials. Installing grants no access and caches no authenticated API data.
 
-Use a product manager (PM) conversation as the primary way to discuss and assign work. The chosen agent has role-specific instructions, tools and project access. Conversations can span related projects and are distinct from permanent project channels. A conversation has no separate request object.
+Use an ordinary product manager (PM) conversation as the main way to discuss and assign work. Choose an agent with role-specific instructions, tools and project access. Conversations can span related projects. They differ from permanent project channels and have no separate request object.
 
 [Session frames](docs/design-system/pages/session.md#frames) define Library bot entry and return.
 
