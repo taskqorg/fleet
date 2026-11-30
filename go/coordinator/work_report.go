@@ -320,7 +320,7 @@ func workTaskState(r db.WorkReportRunsRow) string {
 }
 
 var (
-	workProblemPath   = regexp.MustCompile(`(^|[\s"'(=:])/[^\s"')]+`)
+	workProblemPath   = regexp.MustCompile(`(^|[\s"'(=:])(?:/|[a-zA-Z]:[\\/]|\\\\)[^\s"')]+`)
 	workProblemID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\b[0-9a-f]{8,}\b|\d{6,}`)
 	workProblemSpaces = regexp.MustCompile(`\s+`)
 )

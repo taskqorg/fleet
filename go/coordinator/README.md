@@ -97,6 +97,8 @@ The three independent fixed-header reads use one ordered batch under the same pr
 
 ## Invariants
 
+- `agent_liveness.go` checks confirmed native agent turns that their hosts still report active. It uses saved native events, rechecks under the execution lock, and requests the existing host stop without cancelling queued work. Confirmed repeated bot launch failures use one Problem per bot. Change triggers and queued automatic wakes check the failed execution's bot ownership, while independent wakes keep their usual admission and successful native launch or Problem closure clears suppression.
+
 - Bot dispatch uses a transcript handoff when the current Codex thread was last started under a different conversation directory, including threads inherited by migration 117. A failed preparation receipt alone does not establish that a native thread ran in the new directory.
 - A queued run that names its host fails on the pass after its first skip, with the skip reason as its problem and error `unplaceable`, when no subscription of its harness is bound to that host ([`pinnedHostLacks`](./dispatch.go)); a bound subscription at its limit, an offline host or a sealed design offer keeps it waiting.
 

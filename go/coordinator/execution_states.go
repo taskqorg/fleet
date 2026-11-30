@@ -106,6 +106,11 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 		return false, err
 	}
 	if ends {
+		if cur.Kind == db.ExecutionKindAgentRun && ev.To == "failed" {
+			if err := confirmedBotLaunchFailure(q, id); err != nil {
+				return false, err
+			}
+		}
 		if cur.Kind != db.ExecutionKindToolRun {
 			if err := writeTotals(q, id); err != nil {
 				return false, err

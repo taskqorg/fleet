@@ -642,6 +642,11 @@ func executionPutRaw(q *Request, e rawObject) error {
 			if _, err := executionTransition(q, id, executionEvent{To: state, KeepEnd: true}); err != nil {
 				return err
 			}
+			if executionEnds(state) && e.text("automaticStop") == nativeInactivity {
+				if err := settleInactivitySteers(q, id, sess.ID); err != nil {
+					return err
+				}
+			}
 		}
 	} else if executionEnds(state) {
 		if err := writeTotals(q, id); err != nil {
@@ -841,10 +846,11 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 			return rep, err
 		}
 	}
-	if automaticStop != "" {
+	humanTookOver := automaticStop == "" && e.AutomaticStop == nativeInactivity
+	if automaticStop != "" || humanTookOver {
 		e.AutomaticStop = automaticStop
 	}
-	firstStop := !isTrue(e.StopRequested) && !e.terminal() // a stop of a finished run cancels nothing queued
+	firstStop := (!isTrue(e.StopRequested) || humanTookOver) && !e.terminal() // a stop of a finished run cancels nothing queued
 	e.StopRequested = ptr(true)
 	if taskCancellation {
 		e.TaskStopRequested = ptr(true)
@@ -1580,6 +1586,12 @@ func executionAbandon(q *Request, id, reason string) (string, error) {
 	prev := e.State
 	if e.terminal() {
 		return prev, nil
+	}
+	if e.AutomaticStop == nativeInactivity {
+		// Read handout evidence before abandonment retires the pending commands.
+		if err := settleInactivitySteers(q, id, e.SessionID); err != nil {
+			return "", err
+		}
 	}
 	abandoned := "abandoned"
 	if _, err := commandStop(q, commandStopFilter{executionID: &id, statuses: []db.CommandStatus{db.CommandStatusPending, db.CommandStatusUnknown}, detail: &abandoned}); err != nil {
