@@ -82,7 +82,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
 	case "fail":
-		if t.State == db.TaskStateQueued && kind != "dependency" && kind != "stalled" {
+		if t.State == db.TaskStateQueued && kind != "dependency" {
 			return out, fail(409, "The task is queued for work")
 		}
 		_, err = taskTransition(q, t.ID, "recovery_fail", "")
@@ -142,10 +142,19 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		return fail(409, "Task work or an answer continuation is pending")
 	}
 	if kind == "stalled" {
-		if _, err := q.db().TaskWakeForAction(q.ctx(), &t.ID); !errors.Is(err, pgx.ErrNoRows) {
-			if err != nil {
+		offering := false
+		if action == "offer" {
+			_, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			offering = err == nil
+		}
+		pending, err := q.db().TaskLivenessWakePending(q.ctx(), db.TaskLivenessWakePendingParams{TaskID: t.ID, Offering: offering})
+		if err != nil {
+			return err
+		}
+		if pending {
 			return fail(409, "A task lifecycle wake is pending")
 		}
 	}

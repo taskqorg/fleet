@@ -10,6 +10,7 @@ import (
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func wakeFixedProblems(q *Request, ids []string) error {
@@ -23,13 +24,30 @@ func wakeFixedProblems(q *Request, ids []string) error {
 	return kitNotify(q, taskWakeQueue)
 }
 
-func wakeLandedProblemFixes(q *Request, projects, fixes []string) error {
-	if len(projects) == 0 || len(fixes) == 0 {
-		return nil
+func linkedProblemLandings(q *Request, projects []string, candidates []deliveryMergedPR) ([]db.TaskLandedProblemsRow, error) {
+	var fixes []string
+	var at []pgtype.Timestamptz
+	for _, pr := range candidates {
+		landedAt, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+		if pr.Delivered && pr.URL != "" && err == nil {
+			fixes = append(fixes, pr.URL)
+			at = append(at, tsOf(&landedAt))
+		}
 	}
-	ids, err := q.db().TaskLandedProblems(q.ctx(), db.TaskLandedProblemsParams{ProjectIds: projects, Fixes: fixes})
+	if len(projects) == 0 || len(fixes) == 0 {
+		return nil, nil
+	}
+	return q.db().TaskLandedProblems(q.ctx(), db.TaskLandedProblemsParams{ProjectIds: projects, Fixes: fixes, LandingTimes: at})
+}
+
+func wakeLandedProblemFixes(q *Request, projects []string, candidates []deliveryMergedPR) error {
+	rows, err := linkedProblemLandings(q, projects, candidates)
 	if err != nil {
 		return err
+	}
+	var ids []string
+	for _, row := range rows {
+		ids = append(ids, row.ID)
 	}
 	return wakeFixedProblems(q, ids)
 }
@@ -78,6 +96,9 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 	}
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if fmt.Sprintf("problem-task:%s:%d:%s", p.ID, p.Reopened, id) != w.ID {
+		return "Problem occurrence superseded", time.Time{}, nil
 	}
 	if p.ProjectID != nil && deref(t.ProjectID) != *p.ProjectID {
 		return "task project changed", time.Time{}, nil
@@ -165,6 +186,10 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			}
 			stages, err := taskDeliveryStages(q, []string{id})
 			if err != nil || deliveryInFlight(stages[id]) {
+				return err
+			}
+			active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), &id)
+			if err != nil || len(active) != 0 {
 				return err
 			}
 			t, err := taskLoad(q, id)

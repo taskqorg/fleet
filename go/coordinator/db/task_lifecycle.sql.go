@@ -471,30 +471,39 @@ func (q *Queries) TaskGeneratedRecoveryDecisions(ctx context.Context, taskID *st
 }
 
 const taskLandedProblems = `-- name: TaskLandedProblems :many
-SELECT p.id FROM problem p
+SELECT DISTINCT p.id,p.work FROM problem p
+LEFT JOIN task_wake prev ON prev.id='problem:'||p.id||':'||(p.reopened-1)||':closed'
 WHERE (p.project_id IS NULL OR p.project_id=ANY($1::text[])) AND p.state='open'
  AND p.work=ANY($2::text[])
- AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='problem:'||p.id)
+ AND (p.reopened=0 OR ($3::timestamptz[])[array_position($2::text[],p.work)]
+   >=coalesce(prev.created_at,p.phase_at))
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='problem:'||p.id||':'||p.reopened||':landed')
 `
 
 type TaskLandedProblemsParams struct {
-	ProjectIds []string
-	Fixes      []string
+	ProjectIds   []string
+	Fixes        []string
+	LandingTimes []pgtype.Timestamptz
 }
 
-func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblemsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskLandedProblems, arg.ProjectIds, arg.Fixes)
+type TaskLandedProblemsRow struct {
+	ID   string
+	Work string
+}
+
+func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblemsParams) ([]TaskLandedProblemsRow, error) {
+	rows, err := q.db.Query(ctx, taskLandedProblems, arg.ProjectIds, arg.Fixes, arg.LandingTimes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []TaskLandedProblemsRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i TaskLandedProblemsRow
+		if err := rows.Scan(&i.ID, &i.Work); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -522,7 +531,11 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
    WHERE s.task_id=t.id AND e.task_id IS NULL AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting'))
  AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
    WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
- AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=t.id AND w.disposition IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=t.id AND w.disposition IS NULL
+   AND (w.kind<>'problem-task' OR NOT EXISTS (SELECT 1 FROM question offer WHERE offer.task_id=t.id
+    AND offer.kind='acceptance' AND offer.state='open' AND offer.addressed_to LIKE 'bot:%' AND offer.tombstoned_at IS NULL)))
+ AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
+   WHERE s.task_id=t.id AND tr.enabled AND tr.next_at IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
@@ -559,9 +572,26 @@ func (q *Queries) TaskLivenessDue(ctx context.Context, arg TaskLivenessDueParams
 	return items, nil
 }
 
+const taskLivenessWakePending = `-- name: TaskLivenessWakePending :one
+SELECT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=$1::text AND w.disposition IS NULL
+ AND (w.kind<>'problem-task' OR NOT $2::boolean))::boolean
+`
+
+type TaskLivenessWakePendingParams struct {
+	TaskID   string
+	Offering bool
+}
+
+func (q *Queries) TaskLivenessWakePending(ctx context.Context, arg TaskLivenessWakePendingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskLivenessWakePending, arg.TaskID, arg.Offering)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskProblemDependentWake = `-- name: TaskProblemDependentWake :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id,created_at)
-SELECT 'problem-task:'||w.source_id||':'||t.id,'problem-task',w.source_id,t.id,t.project_id,w.created_at
+SELECT 'problem-task:'||w.source_id||':'||split_part(w.id,':',3)||':'||t.id,'problem-task',w.source_id,t.id,t.project_id,w.created_at
 FROM task_wake w CROSS JOIN task t
 WHERE w.id=$1::text AND t.id=$2::text
 ON CONFLICT (id) DO NOTHING
@@ -619,7 +649,8 @@ func (q *Queries) TaskProblemDependents(ctx context.Context, arg TaskProblemDepe
 
 const taskProblemWake = `-- name: TaskProblemWake :many
 INSERT INTO task_wake(id,kind,source_id,project_id)
-SELECT 'problem:'||p.id,'problem',p.id,p.project_id
+SELECT 'problem:'||p.id||':'||p.reopened||':'||CASE WHEN p.state='open' THEN 'landed' ELSE 'closed' END,
+ 'problem',p.id,p.project_id
 FROM problem p WHERE p.id=ANY($1::text[])
 ON CONFLICT (id) DO NOTHING RETURNING id
 `

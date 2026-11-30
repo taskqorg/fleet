@@ -690,12 +690,16 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 	}
 	var stale []string
 	for _, row := range rows {
-		if row.QuestionID != nil || row.ExecutionID == "" || row.ExecutionID == latest.ID {
+		if row.QuestionID != nil || row.ExecutionID == latest.ID {
 			continue
 		}
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
-		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result", "stalled":
+		case "stalled":
 			stale = append(stale, row.ID)
+		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result", "problem_unblocked":
+			if row.ExecutionID != "" {
+				stale = append(stale, row.ID)
+			}
 		}
 	}
 	return problemsCloseIDs(q, stale, "cleared")
