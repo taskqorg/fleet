@@ -566,7 +566,10 @@ func youtrackChoose(b db.YoutrackBinding, link db.YoutrackTask, assignment *yout
 		(hint == nil || hint.matches(*assignment)) {
 		return assignment
 	}
-	if link.TaskID == nil || !link.AssignmentAuthorized || wakes && assignment.At > link.DecisionMs {
+	// The identity's re-assignment of an existing task authorizes the reviewer's later comments in this same pass:
+	// youtrackObserve records it only afterwards, and a comment passed over here keeps its receipt.
+	authorized := link.AssignmentAuthorized || assignment != nil && !wakes && assignment.At >= link.AssignmentMs
+	if link.TaskID == nil || !authorized || wakes && assignment.At > link.DecisionMs {
 		return nil
 	}
 	since := max(link.DecisionMs, link.AssignmentMs)

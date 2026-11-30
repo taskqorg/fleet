@@ -633,6 +633,8 @@ func TestYoutrackAgentHandoffSelection(t *testing.T) {
 		{"on: bot assigns back to the reviewer, who does nothing", on, started, []youtrackActivity{agent, back}, ""},
 		{"on: bot takes the issue back itself", on, returned, []youtrackActivity{back, again}, ""},
 		{"on: bot takes the issue back before its return is observed", on, started, []youtrackActivity{agent, back, again}, ""},
+		{"on: reviewer comment seen together with the bot's own re-assignment", on, returned, []youtrackActivity{back, again, reply}, reply.ID},
+		{"off: the same re-assignment supersedes the handoff", off, returned, []youtrackActivity{back, again, reply}, ""},
 		{"on: a comment from before the bot's own re-assignment", on, started, []youtrackActivity{back, early, again}, ""},
 		{"on: reviewer assigns the issue back", on, returned, []youtrackActivity{back, ytTestAssignment(ytTestFirst, "assign.return", ytTestReviewer, ytTestBot, 320)}, "assign.return"},
 	} {
