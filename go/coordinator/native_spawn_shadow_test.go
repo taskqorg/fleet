@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"fleet/contract"
@@ -129,11 +128,21 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 	raceGeneration := strings.Repeat("c", 64)
 	a := e2big(dispatch("race-a", primary), raceGeneration)
 	b := e2big(dispatch("race-b", primary), raceGeneration)
-	var wg sync.WaitGroup
-	for _, r := range []contract.Receipt{a, b, a} {
-		wg.Go(func() { receipt(r) })
+	concurrent := []contract.Receipt{a, b, a}
+	results := make(chan error, len(concurrent))
+	for _, r := range concurrent {
+		go func() {
+			results <- e.app.store.Write(e.ctx, nil, receiptLocks(&r), func(q *Request) error {
+				_, _, err := e.app.statusReceiptIn(q, &r)
+				return err
+			})
+		}()
 	}
-	wg.Wait()
+	for range concurrent {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
 	check(a, "first_failure", "", "failed")
 	check(b, "first_failure", "", "failed")
 

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +74,7 @@ func TestNativeSpawnGenerationUsesSizeAndBuild(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("comparable direct ELF launch is measured on Linux")
 	}
+	t.Setenv("TMPDIR", "/tmp") // the native worker launches with a short base for Unix sockets
 	root := t.TempDir()
 	asset := harnessrelease.Asset{SHA256: strings.Repeat("a", 64)}
 	path := filepath.Join(root, asset.Executable("codex"))
@@ -84,8 +87,23 @@ func TestNativeSpawnGenerationUsesSizeAndBuild(t *testing.T) {
 	executorVersion := "1.261130.0"
 	release := harnessRelease{root: root, assets: map[string]harnessrelease.Asset{"codex": asset}}
 	generation := func(path, arg, env string) string {
-		cmd := exec.Command(path, arg)
+		o, err := newLocalMCPOwner(&workerMCPStore{}, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer removeMCPOwnerDir(o.dir)
+		defer o.close()
+		if got := len(filepath.Base(o.dir)); got != len("fleet-mcp-")+10 {
+			t.Fatalf("variable owner path width: %d", got)
+		}
+		servers, err := wrapMCPServers(M{"fixture": M{"command": exe(), "args": []any{"fixture"}}}, o.socket, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(path, "exec", "-c", arg)
 		cmd.Env = []string{env}
+		Harnesses["codex"].WireMCP(cmd, nil, servers, nil)
+		cmd, _ = Harnesses["codex"].Protocol(cmd, root, "", nil, servers)
 		return str0(nativeLaunchGeneration(cmd, "codex", release, executorVersion))
 	}
 	first := generation(path, "turn-a", "NAME=first")
@@ -102,6 +120,56 @@ func TestNativeSpawnGenerationUsesSizeAndBuild(t *testing.T) {
 	executorVersion = "1.261130.1"
 	if generation(path, "turn-a", "NAME=first") == first {
 		t.Fatal("executor generation change was ignored")
+	}
+}
+
+func TestNativeSpawnReceiptRollsBackToLegacyCoordinator(t *testing.T) {
+	for _, status := range []contract.ReceiptStatus{contract.ReceiptStatusStarted, contract.ReceiptStatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			db := journal(t)
+			defer db.Close()
+			receipt := contract.Receipt{HostId: "fixture", CommandId: "cmd", ExecutionId: "run", Status: status}
+			receipt.NativeSpawn = &contract.NativeSpawnEvidence{Stage: contract.NativeSpawnStageNativeProcessSpawn}
+			if status == contract.ReceiptStatusFailed {
+				errno := contract.NativeSpawnErrnoE2BIG
+				receipt.NativeSpawn.Errno = &errno
+			}
+			if err := queueTo(db, contract.RouteReceipts, receipt); err != nil {
+				t.Fatal(err)
+			}
+			attempts := make(chan contract.Receipt, 2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var got contract.Receipt
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				attempts <- got
+				w.Header().Set("Content-Type", "application/json")
+				if got.NativeSpawn != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(`{"statusCode":400,"error":"Bad Request","message":"Unknown field nativeSpawn"}`))
+					return
+				}
+				var durable string
+				if err := db.QueryRow("SELECT body FROM outbox").Scan(&durable); err != nil || jAt(decM(durable), "nativeSpawn") != nil {
+					t.Errorf("legacy attempt began before its journal write: %v", err)
+				}
+				w.Write([]byte(`{"ok":true}`))
+			}))
+			defer srv.Close()
+			if err := flush(db, srv.URL, "token", receipt.HostId); err != nil {
+				t.Fatal(err)
+			}
+			if len(attempts) != 2 {
+				t.Fatalf("expected two attempts, got %d", len(attempts))
+			}
+			typed, legacy := <-attempts, <-attempts
+			if typed.NativeSpawn == nil || legacy.NativeSpawn != nil ||
+				legacy.CommandId != receipt.CommandId || legacy.ExecutionId != receipt.ExecutionId ||
+				legacy.Status != receipt.Status || count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 {
+				t.Fatalf("original lifecycle did not settle through legacy retry: %+v / %+v", typed, legacy)
+			}
+		})
 	}
 }
 

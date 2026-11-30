@@ -844,6 +844,22 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			hold(true)
 			return nil
 		case answerReject:
+			// A rolled-back coordinator rejects the optional field during decoding, before touching the command.
+			// Keep the same row and lifecycle receipt. Persist the downgrade before retrying it once.
+			if r.route == contract.RouteReceipts.Path && a.status == http.StatusBadRequest &&
+				typedRaw[contract.OpError]([]byte(a.text)).Message == "Unknown field nativeSpawn" {
+				var body string
+				err := db.QueryRow(`UPDATE outbox SET body=json_remove(body,'$.nativeSpawn')
+					WHERE rowid=? AND json_type(body,'$.nativeSpawn')='object' RETURNING body`, r.n).Scan(&body)
+				if err == nil {
+					rows[i].body = body
+					retryDone(r.n)
+					continue
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
 			reason := fmt.Sprintf("coordinator %d %s", a.status, a.text)
 			_, deleg := value["delegation"]
 			_, key := value["agentToolKey"]
