@@ -1,6 +1,6 @@
 # Session view
 
-**Status.** Built ([FLT-49](https://youtrack.ufobe.com/issue/FLT-49)): `SessionView` in [`app/src/views/session.tsx`](../../../app/src/views/session.tsx), its transcript is `Thread quiet`, folded by [`packages/ui/src/controls/tool-fold.ts`](../../../packages/ui/src/controls/tool-fold.ts). Home mounts it at `/home/C-…` ([FLT-48](https://youtrack.ufobe.com/issue/FLT-48)); Conversations mounts it in its work area. The `/conversations/<uuid>` redirect to the code URL comes with the Conversations rebuild.
+**Status.** Built ([FLT-49](https://youtrack.ufobe.com/issue/FLT-49)). Home, Conversations and Library bot entry use [`SessionView`](../../../app/src/views/session.tsx). Its transcript is `Thread quiet`, folded by [`tool-fold.ts`](../../../packages/ui/src/controls/tool-fold.ts). The `/conversations/<uuid>` redirect to the code URL comes with the Conversations rebuild.
 
 **App routes:**
 * `/home/C-FLT-12`: opened from Home; the rail keeps Home highlighted.
@@ -74,7 +74,7 @@ The Library frame applies to the conversation opened from **Talk to it**. Openin
 
 | Part | Read or action |
 |---|---|
-| Head and state | the URL code resolves to the session ([D17](../decisions.md#2026-11-10-d17-human-entity-codes)), then `session_get`; state from the one vocabulary |
+| Head and state | The URL code resolves to the session ([D17](../decisions.md#2026-11-10-d17-human-entity-codes)). `session_view` reads the head and state. |
 | Transcript | `thread_entries` and `thread_blocks` with paging, `thread_search`; tool calls folded by the rule in **Tool lines** below |
 | Question card | `questions_list` for the session; answered with `questions_answer` |
 | Composer | `thread_composer`, `message_send`; Stop is `execution_stop` |
