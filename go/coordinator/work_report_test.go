@@ -124,7 +124,7 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	w := out.Waste
 	if len(w.FailedLaunches) != 2 || w.FailedLaunches[0].Count != 2 || w.FailedLaunches[0].Started != 0 ||
 		w.FailedLaunches[0].Problem != "preparation failed: harness did not start: fork/exec # no such file" ||
-		w.FailedLaunches[1].Problem != "harness protocol failed: thread/resume rejected (RPC -#)" || w.FailedLaunches[1].Started != 1 || w.FailedLaunches[0].Repeated {
+		w.FailedLaunches[1].Problem != "harness protocol failed: thread/resume rejected (RPC -32600)" || w.FailedLaunches[1].Started != 1 || w.FailedLaunches[0].Repeated {
 		t.Fatalf("failed launches %+v", w.FailedLaunches)
 	}
 	if w.SmallRuns.Count != 1 || *w.SmallRuns.Of != 2 || w.SmallRuns.Cost.Usd != 0.5 {

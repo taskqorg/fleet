@@ -111,6 +111,8 @@ type workReportIn struct {
 	prs                          []contract.DeliveryPr // merged in [from, to)
 	prProjects                   []string              // the project of each
 	refreshedAt                  string
+	deliveryProblem              string // the delivery pass's last problem
+	deliveryFrom                 string // the day the delivery history starts (YYYY-MM-DD)
 }
 
 func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (contract.AnalyticsWorkReportReply, error) {
@@ -184,7 +186,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
-		in.delivery, in.refreshedAt = err == nil, st.RefreshedAt
+		in.delivery, in.refreshedAt, in.deliveryProblem, in.deliveryFrom = err == nil, st.RefreshedAt, st.Problem, st.BackfilledFrom
 	}
 	if in.delivery {
 		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{MergedFrom: in.from.Format(time.RFC3339), MergedTo: in.to.Format(time.RFC3339)})
@@ -319,7 +321,7 @@ func workTaskState(r db.WorkReportRunsRow) string {
 
 var (
 	workProblemPath   = regexp.MustCompile(`(^|[\s"'(=:])/[^\s"')]+`)
-	workProblemID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\b[0-9a-f]{8,}\b|\d{5,}`)
+	workProblemID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\b[0-9a-f]{8,}\b|\d{6,}`)
 	workProblemSpaces = regexp.MustCompile(`\s+`)
 )
 
@@ -651,6 +653,12 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 				row.Cost = workCost{}.figure()
 			}
 			unit.PrCost = append(unit.PrCost, row)
+		}
+		if in.deliveryProblem != "" {
+			out.Notes = append(out.Notes, "The delivery history's last refresh failed ("+in.deliveryProblem+"): merged pull requests and delivery may be incomplete.")
+		}
+		if in.deliveryFrom != "" && in.from.Format("2006-01-02") < in.deliveryFrom {
+			out.Notes = append(out.Notes, "The delivery history starts on "+in.deliveryFrom+", inside or after the windows: merged pull requests and delivery before it are not counted.")
 		}
 		slices.SortFunc(unit.PrCost, func(a, b contract.WorkReportPrCost) int { return cmp.Compare(a.ProjectId, b.ProjectId) })
 	} else {
