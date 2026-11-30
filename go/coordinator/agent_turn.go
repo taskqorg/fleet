@@ -21,14 +21,21 @@ func agentExecutions(q *Request, sid string) ([]agentExecution, error) {
 	return executionsAs[agentExecution](q, &sid)
 }
 
+// agentActive: the session's oldest run that has not ended, nil when every run has. One row by the state column
+// (ExecutionActiveOfSession): promotion, message_send and the task lifecycle ask this under DISPATCH or the session's
+// lock, and reading every run's record to answer it held those locks for seconds on a long conversation.
 func agentActive(q *Request, sid string) (*agentExecution, error) {
-	es, err := agentExecutions(q, sid)
-	for i := range es {
-		if !es[i].terminal() {
-			return &es[i], err
-		}
+	r, err := q.db().ExecutionActiveOfSession(q.ctx(), &sid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
-	return nil, err
+	e, err := executionAs[agentExecution](r)
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
 }
 
 // agentProvenance: who sent a message and its trace (a queued message carries both to its turn).
