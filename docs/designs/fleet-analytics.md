@@ -100,7 +100,7 @@ Failed launches are failed runs, started or not; a run cancelled before it start
 | `repeatedFailures` | 5 | A failed-launch reason seen more often is flagged `repeated`. |
 | `smallRunOutputTokens` | 300 | A succeeded bot run with fewer output tokens is a small run (a poll). |
 | `cacheReadPerTurn` | 400000 | A run with more cache-read tokens per turn is context-heavy. |
-| `sessionsPerTask` | 2 | A task with at least this many sessions running in the window is duplicate work. |
+| `sessionsPerTask` | 2 | A task with at least this many sessions that are not reviews running in the window is duplicate work. |
 | `reviewSessionsPerTask` | 2 | A task with at least this many review sessions is counted. |
 | `reviewProfile` | `review` | A profile is a review profile when a part of its id (between `-` or `_`) starts with this text. |
 | `stuckHours` | 2 | An agent run still preparing and never started for longer is stuck. |

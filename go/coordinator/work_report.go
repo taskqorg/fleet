@@ -584,10 +584,12 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	dup := contract.WorkReportDuplicates{Top: []contract.WorkReportTask{}}
 	var dupCost, reviewCost workCost
 	for id, t := range tasks {
-		many, reviewed := int64(len(t.sessions)) >= th.sessionsPerTask, int64(len(t.review)) >= th.reviewSessionsPerTask
+		// A worker and its reviewer are the normal flow: only sessions that are not reviews make a task duplicate work.
+		workers := int64(len(t.sessions) - len(t.review))
+		many, reviewed := workers >= th.sessionsPerTask, int64(len(t.review)) >= th.reviewSessionsPerTask
 		if many {
 			dup.Tasks++
-			dup.Sessions += int64(len(t.sessions))
+			dup.Sessions += workers
 			dupCost.merge(t.cost)
 		}
 		if reviewed {

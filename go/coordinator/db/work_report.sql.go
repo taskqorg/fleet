@@ -106,7 +106,7 @@ func (q *Queries) WorkReportNotStarted(ctx context.Context, arg WorkReportNotSta
 const workReportPreparing = `-- name: WorkReportPreparing :many
 SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id,
   coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
-  (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'createdAt')::bigint / 1000.0) ELSE e.updated_at END)::pg_catalog.timestamptz AS since
+  (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$' THEN to_timestamp((e.data->>'createdAt')::float8 / 1000.0) ELSE e.updated_at END)::pg_catalog.timestamptz AS since
 FROM execution e
 WHERE e.kind = 'agent_run' AND e.state = 'preparing' AND e.started_at IS NULL AND e.ended_at IS NULL
 ORDER BY since, e.id

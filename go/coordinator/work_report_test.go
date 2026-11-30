@@ -133,7 +133,7 @@ func TestAnalyticsWorkReport(t *testing.T) {
 	if w.ContextWeight.Count != 1 || w.ContextWeight.Top[0].ExecutionId != "wr-b" || w.ContextWeight.Top[0].CacheReadPerTurn != 1_000_000 || w.ContextWeight.Cost.Usd != 20 {
 		t.Fatalf("context weight %+v", w.ContextWeight)
 	}
-	if d := w.DuplicateWork; d.Tasks != 1 || d.Sessions != 4 || d.Cost.Usd != 33 || d.ReviewTasks != 1 || d.ReviewSessions != 2 || d.ReviewCost.Usd != 3 || d.Top[0].TaskId != "wr-t" {
+	if d := w.DuplicateWork; d.Tasks != 1 || d.Sessions != 2 || d.Cost.Usd != 33 || d.ReviewTasks != 1 || d.ReviewSessions != 2 || d.ReviewCost.Usd != 3 || d.Top[0].TaskId != "wr-t" {
 		t.Fatalf("duplicate work %+v", d)
 	}
 	if q := w.QuestionChurn; q.Asked != 2 || q.Withdrawn != 1 || q.OpenNow != 1 || q.OldestOpenHours == nil || *q.OldestOpenHours != 5 {
