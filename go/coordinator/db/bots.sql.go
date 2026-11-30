@@ -20,7 +20,8 @@ SELECT id,
        coalesce(data->'dispatch'->>'workspaceKey', '')::text AS workspace_key,
        coalesce(data->'dispatch'->>'workingDirectory', data->'workspaceSnapshot'->>'workingDirectory', '')::text AS working_directory,
        coalesce(data->'workspaceSnapshot'->'project', '{}'::jsonb)::jsonb AS workspace_project,
-       coalesce(data->>'nativeSessionId', '')::text AS native_session_id
+       coalesce(data->>'nativeSessionId', '')::text AS native_session_id,
+       (state = 'succeeded')::boolean AS succeeded
 FROM execution
 WHERE session_id = $1 AND id <> $2 AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
   AND data->'effectiveAccount'->>'binding' = $3::text
@@ -43,9 +44,11 @@ type BotAccountLastDispatchRow struct {
 	WorkingDirectory string
 	WorkspaceProject []byte
 	NativeSessionID  string
+	Succeeded        bool
 }
 
 // The account binding's latest run of the conversation, as BotLastSessionDispatch reads a run, with its native thread.
+// A run records the thread it was asked to resume even when the resume was refused, so the caller needs succeeded.
 func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLastDispatchParams) (BotAccountLastDispatchRow, error) {
 	row := q.db.QueryRow(ctx, botAccountLastDispatch, arg.SessionID, arg.ID, arg.Binding)
 	var i BotAccountLastDispatchRow
@@ -58,6 +61,7 @@ func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLast
 		&i.WorkingDirectory,
 		&i.WorkspaceProject,
 		&i.NativeSessionID,
+		&i.Succeeded,
 	)
 	return i, err
 }

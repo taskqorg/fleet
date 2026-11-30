@@ -472,9 +472,10 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	return dispatchSessionPut(q, liveSession)
 }
 
-// botAccountThread: the native thread the account binding's latest run of this conversation started on, when that run
-// was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns after
-// it; "" when the account has no such thread (its latest run never started on one, as after a refused resume).
+// botAccountThread: the native thread the account binding's latest run of this conversation ran a turn on, when that
+// run was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns
+// after it; "" when the account has no such thread. Only a succeeded latest run proves the thread: a failed run
+// records the thread it was asked to resume even when the harness refused it.
 func botAccountThread(q *Request, e *dispatchExecution, sid, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
 	x, err := q.db().BotAccountLastDispatch(q.ctx(), db.BotAccountLastDispatchParams{SessionID: &sid, ID: e.ID, Binding: binding})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -482,7 +483,7 @@ func botAccountThread(q *Request, e *dispatchExecution, sid, binding, host, dir 
 	} else if err != nil {
 		return "", nil, err
 	}
-	if x.NativeSessionID == "" || x.HostID != host || x.ProjectID != deref(d.ProjectID) || x.Harness != d.Harness || x.WorkspaceKey != deref(d.WorkspaceKey) ||
+	if !x.Succeeded || x.NativeSessionID == "" || x.HostID != host || x.ProjectID != deref(d.ProjectID) || x.Harness != d.Harness || x.WorkspaceKey != deref(d.WorkspaceKey) ||
 		effectiveBotWorkingDir(x.WorkingDirectory, x.WorkspaceProject, x.HostID) != dir {
 		return "", nil, nil
 	}
