@@ -327,7 +327,13 @@
   .li-side [data-reason="5"] { --swatch: var(--li-reason-5); }
   .li-side [data-reason="6"] { --swatch: var(--li-reason-6); }
   .li-side p { margin-top: var(--space-1); font-size: var(--font-size-xs); }
-  .li-side .li-stall { margin: 0 0 var(--space-1); color: var(--danger-fg); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
+  .li-side [data-reason="stall"] dt i { display: none; }
+  .li-side [data-alert] :is(dt, dd) { color: var(--danger-fg); font-weight: var(--font-weight-medium); }
+  /* The note always takes two lines, so a longer note for one hour does not move the page; its full text is the tooltip. */
+  .li-side .li-note { block-size: 2lh; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  .li-latest { min-block-size: 0; padding-block: 0; }
+  .li-when:not([data-kept]) .li-latest { visibility: hidden; }
+  .li-stat time { white-space: nowrap; }
   .li-when { display: flex; align-items: center; gap: var(--space-2); }
   .li-plot:focus-visible { outline: var(--size-focus-ring) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
   .li-axis {
