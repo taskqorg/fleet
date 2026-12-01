@@ -2,7 +2,7 @@
 import { ProjectTile, projectIdentity } from './identity.tsx';
 import { createContext, createEffect, createMemo, createSignal, For, onSettled, Show, untrack, useContext } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { type IconName, type Harness, type EntityKind, entityKinds, codeKind, ENTITY_CODE, states, actions, harnesses } from '../registry.ts';
+import { type Family, type StateOf, type IconName, type Harness, type EntityKind, entityKinds, codeKind, ENTITY_CODE, states, actions, harnesses } from '../registry.ts';
 import { bytes, count, duration } from '../format.ts';
 import { APP_URL_REF, HASH_REF, PR_REF, UUID_REF } from '../markdown.ts';
 import type { EntityCardReply } from '../../../../contracts/generated/ops.ts';
@@ -73,7 +73,14 @@ export function TooltipLayer(p: { delay?: number }) {
 
 /* ---------- Entity code and card (controls/entity-card.md; D17, OR-38) ---------- */
 
-export type EntityCardData = EntityCardReply;
+type CardFactState = { [F in Family]: { family: F; state: StateOf<F> } }[Family];
+export type EntityCardData = Omit<EntityCardReply, 'kind'> & {
+  kind: EntityKind;
+  /** Derived presentation of a named fact. Coordinator replies keep their existing fact contract. */
+  factStates?: Readonly<Record<string, CardFactState>>;
+  /** The reference is already in focus at its exact destination. */
+  alreadyOpen?: boolean;
+};
 /** A reference: a kind with its id, or a D17 code alone (the card resolves it). */
 export type EntityRef = { kind: EntityKind; id?: string; code?: string };
 export type EntityCardRead = { data: EntityCardData | null; error: string | null; retry?: () => void };
@@ -83,7 +90,7 @@ export type EntityLive = { kind: EntityKind; id: string; code: string | null; st
  *  `live` holds a rendered reference's live state (one batched registry, entity-card.md "Live state of many references"); `src` is the bytes URL of a result preview. */
 export type EntityCardSource = {
   useCard: (ref: EntityRef) => EntityCardRead;
-  open?: (path: string) => void;
+  open?: (path: string, launch?: { anchor: HTMLElement; ref: EntityRef }) => void;
   live?: (ref: EntityRef | { id: string; kind?: undefined }) => { read: () => EntityLive | null | undefined; release: () => void };
   src?: (resultId: string) => string;
 };
@@ -113,6 +120,8 @@ function stateOf(kind: EntityKind, state: string | null | undefined): { label: s
  *  hover); the click never opens the row (OR-26). The UUID is never shown. */
 export function EntityCode(p: {
   code?: string | null; id?: string | null; kind?: EntityKind; cls?: string; label?: boolean; form?: EntityForm;
+  /** Private pilot hook for the compact image reference preview. */
+  imagePreview?: { id: string; expanded: boolean; toggle: (anchor: HTMLElement) => void };
   /** The title the parent already has (`full`), shown until the live state names it. */ title?: string | null;
   /** The state the parent already has, shown until the live state arrives. */ state?: string | null;
 }) {
@@ -209,11 +218,16 @@ export function EntityCode(p: {
             ]}
             data-ui="entity-code"
             data-state={st()?.state}
-            aria-haspopup="dialog"
-            aria-expanded={open() ? 'true' : 'false'}
-            aria-controls={open() ? CARD_ID : undefined}
-            aria-label={name()}
-            onClick={toggle}
+            {...(p.imagePreview ? { interestfor: p.imagePreview.id } : {})}
+            aria-haspopup={p.imagePreview ? undefined : 'dialog'}
+            aria-expanded={(p.imagePreview ? p.imagePreview.expanded : open()) ? 'true' : 'false'}
+            aria-controls={p.imagePreview?.id ?? (open() ? CARD_ID : undefined)}
+            aria-label={p.imagePreview ? `Preview image ${code()}` : name()}
+            onClick={e => {
+              if (!p.imagePreview) return toggle(e);
+              e.stopPropagation();
+              p.imagePreview.toggle(e.currentTarget);
+            }}
           >
             {inner()}
           </button>
@@ -334,6 +348,7 @@ function EntityCardDialog(p: { cur: Shown }) {
     >
       <CardBody
         r={p.cur.ref}
+        launcher={p.cur.anchor}
         onOpen={() => {
           const a = p.cur.anchor;
           showCard(null);
@@ -351,7 +366,7 @@ export function EntityCardLayer() {
   return <Show when={shown()} keyed>{c => <EntityCardDialog cur={c} />}</Show>;
 }
 
-function CardBody(p: { r: EntityRef; onOpen: () => void }) {
+function CardBody(p: { r: EntityRef; launcher: HTMLElement; onOpen: () => void }) {
   const source = useContext(EntityCards);
   const read: EntityCardRead = source ? source.useCard(untrack(() => p.r)) : { data: null, error: 'Details are not available here' };
   const k = createMemo(() => entityKinds[p.r.kind]);
@@ -379,7 +394,7 @@ function CardBody(p: { r: EntityRef; onOpen: () => void }) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     p.onOpen();
-    if (source?.open) source.open(path); else location.assign(path);
+    if (source?.open) source.open(path, { anchor: p.launcher, ref: p.r }); else location.assign(path);
   };
   const family = () => k().family;
   const state = createMemo(() => {
@@ -439,7 +454,11 @@ function CardBody(p: { r: EntityRef; onOpen: () => void }) {
                   {f => (
                     <div>
                       <dt>{f.label}</dt>
-                      <dd class={f.type === 'text' || f.type === 'time' ? undefined : 'mono'}>{factText(f)}</dd>
+                      <dd class={f.type === 'text' || f.type === 'time' ? undefined : 'mono'}>
+                        <Show when={data.factStates?.[f.label]} fallback={factText(f)}>{presentation =>
+                          <StateBadge family={presentation().family} state={presentation().state as never} />
+                        }</Show>
+                      </dd>
                     </div>
                   )}
                 </For>
@@ -457,10 +476,11 @@ function CardBody(p: { r: EntityRef; onOpen: () => void }) {
           tabindex={0}
           role={c()?.path ? undefined : 'link'}
           aria-disabled={c()?.path ? undefined : 'true'}
-          data-tip={c()?.path ? undefined : read.error ? 'Not available' : 'Loading'}
+          aria-current={c()?.alreadyOpen ? 'location' : undefined}
+          data-tip={c()?.path || c()?.alreadyOpen ? undefined : read.error || c() ? 'Not available' : 'Loading'}
           onClick={go}
         >
-          <Icon name="arrow-right" /><span>Open</span>
+          <Icon name="arrow-right" /><span>{c()?.alreadyOpen ? 'Already open' : 'Open'}</span>
         </a>
         <For each={copies()}>{([label, value]) => <CopyButton label={label} value={value} />}</For>
         <Show when={c()?.url} keyed>

@@ -18,11 +18,12 @@ export function DetailHead(p: {
   actions?: JSX.Element;
   /** Close icon (OR-15); omit where the item is the whole page. */
   onClose?: () => void;
+  closeLabel?: string;
 }) {
   return (
     <header class="dhead" data-ui="detail-head">
       <div class="detail-h">
-        <Show when={p.onClose} keyed>{close => <Button label="Close" icon="x" iconOnly kind="quiet" onClick={close} />}</Show>
+        <Show when={p.onClose} keyed>{close => <Button label={p.closeLabel ?? 'Close'} icon="x" iconOnly kind="quiet" onClick={close} />}</Show>
         <Show when={p.crumb}><span class="muted mono">{p.crumb}</span></Show>
         <span class="grow" />
         {p.actions}

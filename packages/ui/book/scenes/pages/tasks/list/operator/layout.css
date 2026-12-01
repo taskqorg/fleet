@@ -1,0 +1,40 @@
+.operator-journey .operator-fixture, .operator-journey .operator-panel { display: grid; justify-items: start; gap: var(--space-2); }
+.operator-journey .operator-panel { padding: var(--space-3); }
+.operator-journey .operator-actions, .operator-journey .operator-event, .operator-journey .operator-fixture .seg-group { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; min-inline-size: 0; }
+.operator-journey .operator-fixture .seg-group { gap: 0; }
+.operator-journey .operator-fixture .seg { min-block-size: 44px; }
+.operator-journey .operator-activate { min-block-size: 44px; white-space: normal; text-align: start; }
+.operator-journey .operator-event { padding: var(--space-2) var(--space-3); border-block-end: 1px solid var(--line); }
+.operator-journey .operator-event[aria-current="true"] { background: var(--selected); }
+.operator-journey .operator-event > span:first-child { flex: 1 1 9rem; }
+.operator-journey .operator-links { padding-inline-start: var(--space-5); overflow-wrap: anywhere; }
+.operator-journey .operator-boundary { display: grid; justify-items: start; gap: var(--space-3); }
+.operator-journey > h1 { text-wrap: balance; }
+.history-preview .presets { display: flex; flex-wrap: wrap; }
+.history-preview .history-preview-entry { min-inline-size: 0; }
+.history-preview .history-preview-entry[aria-current=true] > .live-list .lr-in { background: var(--selected); }
+
+@media (max-width: 700px) {
+  .operator-host-chart-actions button, [data-host-chart-inspector] button {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+}
+
+.operator-live-work .shared-task-row {
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  grid-template-areas: "status task" ". facts";
+  grid-template-rows: auto auto;
+  min-block-size: var(--size-hit-phone);
+  padding-block: var(--space-2);
+}
+.operator-live-work .task-row-reason:empty { display: none; }
+.operator-live-work .task-row-facts .row-facts { justify-content: flex-end; }
+.operator-live-work .task-row-actions { display: none; }
+.operator-live-work .task-row-meta { flex-wrap: wrap; }
+.operator-live-work .shared-task-row[data-static] { cursor: default; }
+.operator-live-work .live-list > li + li { border-block-start: 1px solid var(--line); }
+
+.operator-project-counts .lr-qualified { gap: var(--space-1); }
+.operator-project-counts .lr-counts { flex-wrap: wrap; column-gap: var(--space-2); row-gap: 0; }
+.operator-project-counts .lrow[data-state=stale] { opacity: 1; color: var(--fg-muted); }

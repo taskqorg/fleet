@@ -30,7 +30,7 @@ export function AcceptanceEvidence(p: { q: AcceptanceEvidenceRow }) {
             {tag => <><EntityCode kind="release" id={tag} code={tag} cls="inline" />{' '}</>}
           </Show>
           <For each={artifacts()}>
-            {id => <><EntityCode kind="result" id={id} label cls="inline" />{' '}</>}
+            {id => <><EntityCode kind="result" id={id} code={/^R-[A-Z0-9]+-\d+$/.test(id) ? id : undefined} label cls="inline" />{' '}</>}
           </For>
         </p>
       </Show>

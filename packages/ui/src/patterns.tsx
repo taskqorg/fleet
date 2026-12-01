@@ -331,6 +331,10 @@ export function AppShell(p: {
   const setPinned = (ids: string[]) => (p.onPins ?? setOwn)(ids);
   // The Pinned zone's switch (user menu, every rail item's menu); read live, so a menu shows the current state.
   const zoneSwitch = () => (p.pinnedZone ? { get on() { return p.pinnedZone!.on; }, set: p.pinnedZone.set } : undefined);
+  const userFoot = () => {
+    const user = p.user;
+    return user ? <UserBlock name={user.name} onLogout={user.onLogout} version={user.version} pinned={zoneSwitch()} /> : undefined;
+  };
   // Side panels (side-panel.md): the navigation (`nav`) and every right panel share one store of open state and widths.
   const [panelSlot, setPanelSlot] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const ownPanels = ownPanelStore(panelSlot);
@@ -412,12 +416,12 @@ export function AppShell(p: {
               </Show>
             </>
           }
-          foot={<Show when={p.user}>{u => <UserBlock name={u().name} onLogout={u().onLogout} version={u().version} pinned={zoneSwitch()} />}</Show>}
+          foot={userFoot()}
           zone={<Show when={p.pinnedZone?.on}><RailPinned {...p.pinnedZone!.zone} /></Show>}
           pinnedZone={zoneSwitch()}
         />
         {/* OR-60: below 760 px the bottom bar of five replaces the rail (CSS shows one of them). */}
-        <BottomBar items={p.nav} tabs={barTabs} current={p.current} onGo={p.onGo} extra={p.pinnedZone?.on ? done => <RailPinnedStrip {...p.pinnedZone!.zone} onDone={done} /> : undefined} foot={<Show when={p.user}>{u => <UserBlock name={u().name} onLogout={u().onLogout} version={u().version} pinned={zoneSwitch()} />}</Show>} />
+        <BottomBar items={p.nav} tabs={barTabs} current={p.current} onGo={p.onGo} extra={p.pinnedZone?.on ? done => <RailPinnedStrip {...p.pinnedZone!.zone} onDone={done} /> : undefined} foot={userFoot()} />
         <div class="shell-col">
           <Show when={!mini()}><Divider name="rail" /></Show>
           {/* OR-43: one header over the control column and the work area, whatever page is below: the collapse toggle (OR-42),

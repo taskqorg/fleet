@@ -1,6 +1,7 @@
 // Identity colour and fact glyphs (controls/project-tile.md, controls/fact-count.md, OR-72, OR-73).
 // A project's tile carries its code in its identity colour (never a state); a fact is a glyph and a number on its tone.
 import { For, Show, createSignal } from 'solid-js';
+import { Radio, RadioGroup } from '@ui-sdk/solid/radio';
 import vocabulary from '../../../../contracts/vocabulary.json' with { type: 'json' };
 import { Icon } from './primitives.tsx';
 import { factKinds, type FactKind } from '../registry.ts';
@@ -75,29 +76,30 @@ export function FactCounts(p: { facts: Partial<Record<FactKind, number | null | 
 /** The identity picker of Setup (project) and Settings & Memory (bot): Auto and the eight colours, then the pattern.
  * A radio group each; Auto clears the setting. */
 export function IdentityPicker(p: { code: string; auto?: string; color?: string | null; pattern?: string | null; onColor: (c: IdentityColor | null) => void; onPattern: (x: IdentityPattern | null) => void }) {
-  const auto = () => !p.color || !(identityColors as string[]).includes(p.color);
+  const colour = () => identityColors.find(c => c === p.color) ?? 'auto';
+  const pattern = () => p.pattern === 'hatch' ? 'hatch' : 'solid';
   return (
     <div class="idpick" data-ui="identity-picker">
-      <div class="idpick-row" role="radiogroup" aria-label="Colour">
-        <button type="button" role="radio" aria-checked={auto() ? 'true' : 'false'} class={['idpick-sw auto', `id-${identityColor(p.code, p.auto)}`, { on: auto() }]} data-tip="Auto: the colour Fleet gave it" onClick={() => p.onColor(null)}>
-          <span class="idpick-auto">A</span>
-        </button>
+      <RadioGroup class="idpick-row" aria-label="Colour" value={colour()}
+        onValueChange={c => p.onColor(c === 'auto' ? null : c)}>
+        <Radio value="auto" aria-label="Auto" class={['idpick-sw auto', `id-${identityColor(p.code, p.auto)}`]} data-tip="Auto: the colour Fleet gave it">
+          <span class="idpick-auto" aria-hidden="true">A</span>
+        </Radio>
         <For each={identityColors}>
-          {c => (
-            <button type="button" role="radio" aria-checked={p.color === c ? 'true' : 'false'} aria-label={c} data-tip={c} class={['idpick-sw', `id-${c}`, { on: p.color === c }]} onClick={() => p.onColor(c)} />
-          )}
+          {c => <Radio value={c} aria-label={c} data-tip={c} class={['idpick-sw', `id-${c}`]} />}
         </For>
-      </div>
-      <div class="idpick-row" role="radiogroup" aria-label="Pattern">
-        <For each={['solid', 'hatch'] as IdentityPattern[]}>
+      </RadioGroup>
+      <RadioGroup class="idpick-row" aria-label="Pattern" value={pattern()}
+        onValueChange={x => p.onPattern(x === 'solid' ? null : x)}>
+        <For each={['solid', 'hatch'] as const}>
           {x => (
-            <button type="button" role="radio" aria-checked={(p.pattern ?? 'solid') === x ? 'true' : 'false'} class={['idpick-pat', { on: (p.pattern ?? 'solid') === x }]} onClick={() => p.onPattern(x === 'solid' ? null : x)}>
+            <Radio value={x} class="idpick-pat">
               <ProjectTile code={p.code} color={p.color || p.auto} pattern={x} size="sm" />
               <span>{x === 'solid' ? 'Solid' : 'Hatched'}</span>
-            </button>
+            </Radio>
           )}
         </For>
-      </div>
+      </RadioGroup>
     </div>
   );
 }

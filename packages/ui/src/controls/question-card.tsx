@@ -5,7 +5,33 @@ import { createDraft } from '../drafts.ts';
 import { isSubmitEnter } from '../keys.ts';
 import { Button, Ago } from './primitives.tsx';
 import { EntityCode, linkCodes } from './overlays.tsx';
-import type { QuestionChoice } from '../answer.ts';
+import type { QuestionAnswerReceipt, QuestionChoice } from '../answer.ts';
+
+/** Hand focus to a confirmed receipt when the answered branch removes the focused control. */
+export function answerReceiptFocus<T>(read: () => T | undefined) {
+  let open: HTMLElement | undefined;
+  let restore = false;
+  return {
+    answered: () => {
+      const answer = read();
+      // Read focus before Show removes the open card. Closed or unrelated cards have no focus to return.
+      if (answer && open?.isConnected) restore = open.contains(open.ownerDocument.activeElement);
+      return answer;
+    },
+    open: (element: HTMLElement) => {
+      open = element;
+      restore = false;
+    },
+    receipt: (element: HTMLElement) => {
+      if (!restore) return;
+      restore = false;
+      queueMicrotask(() => {
+        const doc = element.ownerDocument;
+        if (element.isConnected && doc.activeElement === doc.body) element.focus({ preventScroll: true });
+      });
+    },
+  };
+}
 
 /**
  * Open: the question, its choices as buttons in the asker's order (the asker's default is primary), then a one-line
@@ -17,8 +43,11 @@ export function QuestionCard(p: {
   question: string; context?: JSX.Element; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
-  answered?: { answer: string; at: number };
+  answered?: QuestionAnswerReceipt;
+  typed?: boolean;
+  secretDisabledReason?: string;
   onAnswer?: (answer: string) => void;
+  readOnly?: boolean;
   /** A key request: the one-line field takes the key (write-only) and Add key sends it here, never to onAnswer. */
   onSecret?: (value: string) => void;
   /** Where the typed answer is kept (drafts.ts), e.g. `question:<id>`: a remount or reload keeps it. A key is never kept. */
@@ -27,19 +56,20 @@ export function QuestionCard(p: {
   const [answer, setAnswer, clearAnswer] = createDraft(() => p.draftKey);
   const [secret, setSecret] = createSignal('');
   const danger = () => p.tone === 'danger';
+  const settlement = answerReceiptFocus(() => p.answered);
   // An answered question has no draft left.
   createEffect(() => !!p.answered, done => { if (done) clearAnswer(); });
   const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s.trim()); };
-  const addKey = () => { const v = secret().trim(); if (v && !p.answering) p.onSecret?.(v); };
+  const addKey = () => { const v = secret().trim(); if (v && !p.answering && !p.secretDisabledReason) p.onSecret?.(v); };
   const ref = () => (p.code || p.questionId)
     ? <div class="qcard-head"><EntityCode kind="question" code={p.code} id={p.questionId} form="code" /></div>
     : null;
   return (
     <Show
-      when={p.answered}
+      when={settlement.answered()}
       keyed
       fallback={
-        <div class={['qcard', { danger: danger() }]} data-ui="question-card" role="group" aria-label={p.question} onClick={e => e.stopPropagation()}>
+        <div ref={settlement.open} class={['qcard', { danger: danger() }]} data-ui="question-card" role="group" aria-label={p.question} onClick={e => e.stopPropagation()}>
           {ref()}
           {/* Codes, Fleet links and UUIDs in the text are entity references (OR-38, OR-44), never raw ids or URLs. */}
           <p class="qcard-q">{linkCodes(p.question, 0)}</p>
@@ -71,10 +101,10 @@ export function QuestionCard(p: {
                 onInput={e => setSecret(e.currentTarget.value)}
                 onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); addKey(); } }}
               />
-              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={secret().trim() ? undefined : 'Paste the key first'} onClick={addKey} />
+              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={p.secretDisabledReason ?? (secret().trim() ? undefined : 'Paste the key first')} onClick={addKey} />
             </div>
           </Show>
-          <Show when={!danger() && !p.onSecret}>
+          <Show when={!p.readOnly && !danger() && !p.onSecret && p.typed !== false}>
             <input
               class="qcard-answer"
               value={answer()}
@@ -88,7 +118,7 @@ export function QuestionCard(p: {
         </div>
       }
     >
-      {a => <div class="qcard answered" data-ui="question-card" role="status">{ref()}<span>Answered · {a.answer} · <Ago t={a.at} /></span></div>}
+      {a => <div ref={settlement.receipt} class="qcard answered" data-ui="question-card" role="status" tabindex={-1}>{ref()}<span>Answered · {a.answer}{a.by ? ' · ' + a.by : ''} · <Ago t={a.at} />{a.delivered === false ? ' · delivery pending' : a.delivered === true ? ' · delivered' : ''}</span></div>}
     </Show>
   );
 }

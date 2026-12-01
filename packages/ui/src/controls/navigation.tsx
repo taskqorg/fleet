@@ -413,18 +413,30 @@ export function BottomBar(p: {
   const tabIds = createMemo(() => p.tabs ?? p.items.slice(0, 4).map(i => i.id));
   const tabs = createMemo(() => tabIds().map(id => p.items.find(i => i.id === id)).filter((x): x is NavItem => !!x));
   const more = createMemo(() => p.items.filter(i => !tabIds().includes(i.id)));
+  const hasMore = createMemo(() => more().length > 0 || !!p.foot || !!p.extra);
+  createEffect(hasMore, available => { if (!available) setOpen(false); });
   const inMore = createMemo(() => more().some(i => i.id === p.current));
   let ref: HTMLElement | undefined;
+  let trigger: HTMLButtonElement | undefined;
+  const dismiss = () => {
+    setOpen(false);
+    trigger?.focus({ preventScroll: true });
+  };
   createEffect(open, on => {
     if (!on) return;
-    const close = (e: Event) => {
-      if (e instanceof KeyboardEvent) { if (e.key !== 'Escape') return; e.stopPropagation(); ref?.querySelector<HTMLElement>('.tab-more')?.focus(); }
-      else if (ref?.contains(e.target as Node)) return;
-      setOpen(false);
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key !== 'Escape' : ref?.contains(event.target as Node)) return;
+      // A click in the work area dismisses the sheet before it can activate a covered control.
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
     };
-    document.addEventListener('pointerdown', close);
+    document.addEventListener('click', close, true);
     document.addEventListener('keydown', close, true);
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close, true); };
+    return () => {
+      document.removeEventListener('click', close, true);
+      document.removeEventListener('keydown', close, true);
+    };
   });
   const go = (id: string) => { setOpen(false); p.onGo(id); };
   return (
@@ -442,14 +454,15 @@ export function BottomBar(p: {
           </a>
         )}
       </For>
-      <Show when={more().length > 0 || p.foot}>
+      <Show when={hasMore()}>
         <button
           type="button"
           class={['tab-i', 'tab-more', { cur: inMore() }]}
           aria-haspopup="menu"
           aria-expanded={open() ? 'true' : 'false'}
           aria-current={inMore() ? 'page' : undefined}
-          onClick={() => setOpen(v => !v)}
+          ref={el => { trigger = el; }}
+          onClick={() => open() ? dismiss() : setOpen(true)}
         >
           <span class="tab-ic"><Icon name={actions.more} /></span>
           <span class="nm">More</span>

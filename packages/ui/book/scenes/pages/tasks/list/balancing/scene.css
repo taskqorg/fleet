@@ -1,0 +1,245 @@
+
+/* Unsigned Balancing scene layout. Only the private preview emits these classes. */
+:is(.bal-page, .bal-resource-view) {
+  padding: var(--space-4) clamp(12px, 2.2vw, 32px) var(--space-6);
+  max-width: 1500px;
+  margin-inline: auto;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+:is(.bal-page, .bal-resource-view) :is(h1, h3, p, dl, dd) { margin: 0; }
+:is(.bal-page, .bal-resource-view) h1 {
+  font-size: clamp(25px, 3vw, 34px);
+  line-height: 1.12;
+  letter-spacing: -.025em;
+  margin-block: 3px 4px;
+}
+:is(.bal-page, .bal-resource-view) :is(.bal-top, .bal-head, .bal-scope) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.bal-head { padding-block: var(--space-1) var(--space-2); }
+.bal-head p { color: var(--fg-muted); }
+.bal-back { gap: var(--space-2); }
+.bal-top-right { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+:is(.bal-page, .bal-resource-view) .chip { display: inline-flex; align-items: center; gap: var(--space-1); padding-inline: var(--space-2); width: fit-content; }
+:is(.bal-page, .bal-resource-view) .chip:is(.t-success, .t-attention, .t-danger) { color: var(--tone-fg); background: var(--tone-bg); }
+.bal-link {
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  text-decoration: none;
+  min-height: 28px;
+}
+.bal-link:hover, .bal-link[aria-current] { text-decoration: underline; }
+.bal-link .icon { width: 14px; height: 14px; flex: none; }
+.bal-back { color: var(--fg); }
+.bal-scope {
+  padding: 4px var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.bal-scope > span { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
+.bal-scope .icon { color: var(--fg-muted); }
+.bal-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.bal-resources, .bal-inspector { display: grid; gap: var(--space-3); min-width: 0; }
+.bal-head-note { font-size: var(--font-size-xs); text-align: end; }
+.bal-list { list-style: none; padding: 0; margin: 0; }
+.bal-list > li + li { border-top: 1px solid var(--line-soft); }
+.bal-list > li[data-selected] { background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+.bal-host {
+  display: grid;
+  grid-template-columns: minmax(118px, 1fr) minmax(0, 1.4fr) minmax(85px, .8fr) auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+}
+.bal-host[data-paused] { box-shadow: inset 3px 0 var(--attention-fg); }
+.bal-resource-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-1); min-width: 0; }
+.bal-resource-title .btn { max-width: 100%; padding-inline: var(--space-1); }
+.bal-resource-title .btn span { overflow-wrap: anywhere; }
+.bal-resource-title > .muted { font-size: var(--font-size-xs); }
+.bal-tags { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
+.bal-slots { display: grid; gap: var(--space-1); }
+.bal-slots .fill, .bal-quota .fill { max-width: 10rem; }
+.bal-contact { font-size: var(--font-size-xs); text-align: end; }
+.bal-foot {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--font-size-sm);
+}
+.bal-account {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  grid-template-areas: "identity quota" "policy quota";
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+}
+.bal-account > .bal-resource-title { grid-area: identity; }
+.bal-account-title { grid-area: policy; }
+.bal-quota { grid-area: quota; }
+.bal-account-title, .bal-quota, .bal-quota-window { display: grid; gap: var(--space-1); min-width: 0; }
+.bal-quota-provenance {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-1) 0;
+  font-size: var(--font-size-sm);
+}
+.bal-quota-provenance dt { font-weight: 600; }
+.bal-quota-provenance dd { margin-inline-start: 0; color: var(--fg-muted); }
+@media (max-width: 540px) {
+  .bal-quota-summary { min-block-size: var(--size-hit-phone); align-content: center; }
+}
+.bal-account-title > .muted, .bal-quota > .muted { font-size: var(--font-size-sm); }
+.bal-account-detail {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--font-size-sm);
+}
+.bal-account-detail > div { display: grid; align-content: start; gap: var(--space-1); }
+.bal-body { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+.bal-run { display: flex; align-items: center; gap: var(--space-2); }
+.bal-run h3 { font-size: var(--font-size-md); letter-spacing: .01em; }
+.bal-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  align-items: baseline;
+}
+.bal-facts dt { color: var(--fg-muted); }
+.bal-facts dd { overflow-wrap: anywhere; }
+.bal-project-facts { grid-template-columns: minmax(94px, max-content) minmax(0, 1fr); }
+.bal-notice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.bal-notice .icon { flex: none; align-self: center; }
+.bal-notice-inline { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
+.bal-draft-context { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.bal-draft .bal-body { gap: var(--space-3); }
+.bal-draft textarea { min-height: 9rem; }
+.bal-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.bal-compare > div { display: grid; gap: var(--space-1); padding: var(--space-2) var(--space-3); }
+.bal-compare > div + div { border-inline-start: 1px solid var(--line); background: color-mix(in srgb, var(--attention-fg) 8%, var(--surface)); }
+.bal-origin-content { margin: 0; padding: var(--space-3) var(--space-4); }
+.bal-origin-hosts { list-style: none; display: grid; gap: var(--space-2); }
+.bal-origin-hosts li { display: flex; justify-content: space-between; max-width: 24rem; }
+.bal-origin-links { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); border-top: 1px solid var(--line); }
+.bal-footer { display: flex; gap: var(--space-2) var(--space-4); flex-wrap: wrap; justify-content: space-between; padding-block-start: var(--space-2); }
+.bal-scenarios { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
+@media (max-width: 890px) {
+  .bal-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  :is(.bal-page, .bal-resource-view) { padding-block-start: var(--space-2); }
+  :is(.bal-page, .bal-resource-view) .panel-h { padding-inline: var(--space-3); }
+  .bal-host {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'name contact' 'status slots';
+    gap: var(--space-1) var(--space-2);
+    padding-inline: var(--space-3);
+  }
+  .bal-host .bal-resource-title { grid-area: name; }
+  .bal-host .bal-contact { grid-area: contact; }
+  .bal-host .bal-tags { grid-area: status; }
+  .bal-host .bal-slots { grid-area: slots; min-width: 64px; }
+  .bal-account { grid-template-areas: "identity identity" "policy quota"; padding-inline: var(--space-3); }
+  .bal-account-detail { grid-template-columns: 1fr; }
+  .bal-facts { gap: var(--space-1) var(--space-2); }
+  .bal-body, .bal-foot { padding-inline: var(--space-3); }
+  :is(.bal-page, .bal-resource-view) :is(.btn, .bal-link) { min-height: 44px; }
+}
+:is(.bal-page, .bal-resource-view) .fill-wrap { display: block; }
+:is(.bal-page, .bal-resource-view) .fill-wrap .legend { display: none; }
+
+/* Private Balancing reuse revision. The scene keeps the same cards and gives each fact its own label. */
+:is(.bal-page, .bal-resource-view) .bal-host {
+  grid-template-columns: minmax(105px, .8fr) minmax(0, 2fr) minmax(70px, .6fr) minmax(94px, max-content);
+}
+:is(.bal-page, .bal-resource-view) .bal-host-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+:is(.bal-page, .bal-resource-view) .bal-host-facts > div { min-width: 0; }
+:is(.bal-page, .bal-resource-view) .bal-host-facts dt { color: var(--fg-muted); font-size: var(--font-size-xs); }
+:is(.bal-page, .bal-resource-view) .bal-host-facts dd { min-width: 0; }
+:is(.bal-page, .bal-resource-view) .bal-host-facts .chip { height: auto; min-height: var(--size-chip); white-space: normal; }
+:is(.bal-page, .bal-resource-view) .bal-reference { display: inline-flex; align-items: center; min-width: 0; }
+:is(.bal-page, .bal-resource-view) .bal-reference .ec-cd { overflow-wrap: anywhere; }
+:is(.bal-page, .bal-resource-view) .bal-host-action { display: grid; justify-items: end; min-width: 0; gap: var(--space-1); }
+:is(.bal-page, .bal-resource-view) .bal-contact { white-space: normal; line-height: 1.2; }
+:is(.bal-page, .bal-resource-view) .bal-host-action .btn { font-size: var(--font-size-xs); }
+:is(.bal-page, .bal-resource-view) :is(.bal-account-intake, .bal-login, .bal-run-meta, .bal-recipient, .bal-project-controls) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-width: 0;
+}
+:is(.bal-page, .bal-resource-view) .bal-run h3 { font-size: var(--font-size-lg); }
+:is(.bal-page, .bal-resource-view) .bal-run h3 .bal-link { min-height: 28px; }
+:is(.bal-page, .bal-resource-view) .bal-login .bal-reference { flex: 0 1 auto; }
+:is(.bal-page, .bal-resource-view) .bal-account-detail { grid-template-columns: minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr); }
+:is(.bal-page, .bal-resource-view) .bal-project-controls .entity-picker { min-width: 0; }
+@media (max-width: 540px) {
+  :is(.bal-page, .bal-resource-view) .bal-host {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: 'name action' 'status status' 'slots slots';
+  }
+  :is(.bal-page, .bal-resource-view) .bal-host-action { grid-area: action; }
+  :is(.bal-page, .bal-resource-view) .bal-host-facts { grid-area: status; }
+  :is(.bal-page, .bal-resource-view) .bal-host .bal-contact { grid-area: auto; }
+  :is(.bal-page, .bal-resource-view) .bal-host-facts .badge { white-space: normal; }
+  :is(.bal-page, .bal-resource-view) .bal-account-detail { grid-template-columns: 1fr; }
+  :is(.bal-page, .bal-resource-view) :is(.bal-reference .ec-code, .bal-run .ec-code, .bal-run h3 .bal-link) { min-height: var(--size-hit-phone); }
+}
+:is(.bal-page, .bal-resource-view) .bal-slots { min-width: 0; }
+:is(.bal-page, .bal-resource-view) .bal-host .bal-slots .fill { width: 100%; max-width: 100%; min-width: 0; }
+
+.bal-inline-state { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
+.bal-expanded-host { min-width: 0; display: grid; gap: var(--space-2); }
+.bal-expanded-host .hb-name .bal-reference { min-width: 0; }
+.bal-expanded-host > .muted { margin: 0; }
+:is(.bal-page, .bal-resource-view) .bal-run .ec-full { flex-wrap: wrap; }
+:is(.bal-page, .bal-resource-view) .bal-account > .bal-resource-title { align-items: center; }
+:is(.bal-page, .bal-resource-view) .bal-host .bal-resource-title { row-gap: var(--space-1); }
+:is(.bal-page, .bal-resource-view) .bal-draft-context > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+:is(.bal-page, .bal-resource-view) .bal-slots { min-width: 0; }
+:is(.bal-page, .bal-resource-view) .bal-host .bal-slots .fill { max-width: 100%; min-width: 0; width: 100%; }
+@media (max-width: 540px) {
+  :is(.bal-page, .bal-resource-view) .ec-code { min-height: var(--size-hit-phone); }
+}
+
+.bal-quota .fill {
+  width: 100%;
+  max-width: min(100%, 10rem);
+  min-width: 0;
+}
+:is(.bal-page, .bal-resource-view) .bal-resource-title .ec-reference {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 540px) {
+  .bal-account > .bal-resource-title .ec-copy button {
+    min-inline-size: var(--size-hit-phone);
+  }
+}

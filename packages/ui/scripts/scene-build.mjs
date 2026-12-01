@@ -15,12 +15,12 @@ export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const sceneCss = 'html,body,#app{height:100%}';
 const bundleOptions = {
   bundle: true, minify: true, write: false, format: 'iife', target: 'es2022',
-  conditions: ['solid'], plugins: [solidEsbuildPlugin()], legalComments: 'none',
+  conditions: ['solid'], loader: { '.png': 'dataurl' }, plugins: [solidEsbuildPlugin()], legalComments: 'none',
 };
 
 export function previewDocument(js, title, css, recipe) {
   const restrictions = recipe
-    ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">'
+    ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; media-src data:; frame-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">'
     : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">${restrictions}
@@ -118,9 +118,16 @@ export async function buildScene(scene, state) {
   });
   const builtInputs = Object.keys(bundle.metafile.inputs).filter(path => path !== '<stdin>');
   assertPreviewInputs(scene, builtInputs);
-  const inputs = [...new Set([...localInputs, ...linkedSpecs(scene.spec), ...builtInputs,
+  const rowStyle = 'packages/ui/src/styles/task-list-row.css';
+  const sceneStyles = path === '/tasks/connected'
+    ? ['task-list.css', 'quick.css', 'context-viewer.css', 'context.css', 'connected.css', 'result-formats/scene.css', 'results-catalogue/scene.css', 'balancing/scene.css', 'configure/scene.css', 'operator/layout.css', 'library/layout.css', 'lab/layout.css', 'conversation/layout.css', 'steering/work-controls.css', 'system/layout.css', 'system/onboarding.css'].map(file => scene.dir + '/' + file).concat(rowStyle)
+    : [];
+  const privateTokens = sceneStyles.length ? scene.dir + '/context-viewer.tokens.json' : undefined;
+  const tokenCss = privateTokens ? '.qiv{' + Object.entries(JSON.parse(readFileSync(resolve(repository, privateTokens), 'utf8')))
+    .map(([key, value]) => key + ':' + value).join(';') + '}' : '';
+  const inputs = [...new Set([...localInputs, ...linkedSpecs(scene.spec), ...builtInputs, ...sceneStyles, ...(privateTokens ? [privateTokens] : []),
     ...['fixture.ts', 'scene.json'].map(name => scene.dir + '/' + name)].map(localPath))].sort();
-  const css = uiCss(sceneCss);
+  const css = uiCss([sceneCss, tokenCss, ...sceneStyles.map(file => readFileSync(resolve(repository, file), 'utf8'))].join('\n'));
   const recipe = {
     version: 1, scene: scene.key, state, path, landmark: scene.stateLandmarks[state] ?? scene.landmark,
     clock: NOW, timeZone: 'UTC', locale: 'en-US', dpr: 1, reducedMotion: true, matrix: captureMatrix,

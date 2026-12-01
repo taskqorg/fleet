@@ -184,6 +184,10 @@ export const states = {
     all: { label: 'Accepting work', tone: 'success', icon: 'circle-check' },
     paused: { label: 'Paused', tone: 'neutral', icon: 'pause' },
   },
+  placementEligibility: {
+    unknown: { label: 'Unknown', tone: 'neutral', icon: 'circle-dashed' },
+    weeklyExhausted: { label: 'Weekly quota exhausted', tone: 'danger', icon: 'circle-slash' },
+  },
   /** A definition kept in git (agent, pipeline, catalogue entry): its draft and qualification state (patterns/definition-editor.md). */
   definition: {
     draft: { label: 'Draft', tone: 'attention', icon: 'file-plus-2' },

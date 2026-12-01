@@ -12,3 +12,10 @@ export * from './charts.tsx';
 export * from './result-formats.ts';
 export * from './infinite.tsx';
 export * from './drafts.ts';
+
+export * from './controls/task-list-row.tsx';
+
+export type { Ops } from '../../../contracts/generated/ops.ts';
+
+export { HostBandWithGraphs, HostGraphRunFacts, type HostGraphOptions, type HostGraphMode } from './controls/host-graphs.tsx';
+export type { HostGraphRun, Outcome as HostGraphOutcome, Sample as HostGraphSample } from './controls/host-graphs-model.ts';

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/system.md",
+  "route": "/system",
+  "states": {
+    "default": "/system/balancing",
+    "system": "/system",
+    "live": "/system/balancing-live",
+    "paused": "/system/balancing-paused",
+    "scoped": "/system/balancing-scoped",
+    "stale": "/system/balancing-stale",
+    "readonly": "/system/balancing-readonly",
+    "empty": "/system/balancing-empty",
+    "draft": "/system/balancing-draft"
+  },
+  "landmark": "[data-balancing]",
+  "stateLandmarks": {
+    "paused": "[data-paused]",
+    "draft": "[data-draft]",
+    "empty": "[data-empty]"
+  }
+}

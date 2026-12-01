@@ -56,6 +56,64 @@ export function answerLabels(q: Pick<OpenQuestionRow, 'kind' | 'options'>): stri
 export const answerChoices = (q: Pick<OpenQuestionRow, 'kind' | 'options'>): QuestionChoice[] =>
   answerLabels(q).map((label, i) => ({ label, primary: i === 0 && !keyConnection(q.options) }));
 
+/** Effective facts joined by exact question ID. A raw choices array is never permission or answer semantics. */
+export type QuestionAnswerFacts = {
+  access: 'recipient' | 'nonrecipient' | 'denied' | 'unknown';
+  lifecycle: 'open' | 'answered' | 'withdrawn';
+  offer?: 'current' | 'superseded' | 'unknown';
+  /** Effective per-action authority. Offer freshness is a separate prerequisite for Accept. */
+  acceptance?: { accept: 'allowed' | 'denied' | 'unknown'; reject: 'allowed' | 'denied' | 'unknown' };
+  optionOnly?: boolean;
+};
+
+export type QuestionAnswerPolicy = {
+  mode: 'read-only' | 'options' | 'typed' | 'key';
+  choices: QuestionChoice[];
+  reason?: string;
+};
+
+export function questionAnswerPolicy(q: OpenQuestionRow, facts: QuestionAnswerFacts): QuestionAnswerPolicy {
+  const read = (reason?: string): QuestionAnswerPolicy => ({ mode: 'read-only', choices: [], reason });
+  if (facts.lifecycle === 'answered') return read();
+  if (facts.lifecycle === 'withdrawn') return read('This question was withdrawn.');
+  if (facts.access === 'nonrecipient') return read('Waiting for the named recipient.');
+  if (facts.access === 'denied') return read('You can read this question. Answer permission is denied.');
+  if (facts.access === 'unknown') return read('Answer permission is unavailable.');
+  if (q.kind === 'acceptance') {
+    const offerNote = facts.offer === 'superseded' ? 'A newer offer replaced this one.'
+      : facts.offer !== 'current' ? 'Current offer eligibility is unavailable.' : undefined;
+    const choices = answerChoices({ kind: 'acceptance' }).filter(choice => choice.label === 'accepted'
+      ? facts.offer === 'current' && facts.acceptance?.accept === 'allowed'
+      : facts.acceptance?.reject === 'allowed');
+    if (!choices.length) return read([offerNote, 'No decision authority is available.'].filter(Boolean).join(' '));
+    return { mode: 'options', choices, reason: offerNote };
+  }
+  if (facts.offer === 'superseded') return read('A newer offer replaced this one.');
+  if (facts.offer === 'unknown') return read('Current offer eligibility is unavailable.');
+  if (q.kind === 'secret') return keyConnection(q.options)
+    ? { mode: 'key', choices: answerChoices(q) }
+    : read('The requested connection is unavailable.');
+  const markedAuthority = q.deliveryAuthority || deliveryAuthorityChoices(q.options) !== undefined;
+  const choices = Array.isArray(q.options) || (markedAuthority && !keyConnection(q.options)) ? answerChoices(q) : [];
+  if (markedAuthority || facts.optionOnly) {
+    return choices.length ? { mode: 'options', choices } : read('The permitted answers are unavailable.');
+  }
+  if (q.kind === 'agent_question') return { mode: 'typed', choices };
+  return read('Answer mode is unavailable.');
+}
+
+export type QuestionAnswerReceipt = { answer: string; at: number; by?: string; delivered?: boolean };
+export type QuestionAnswerControls = {
+  choices: QuestionChoice[];
+  typed: boolean;
+  answering?: string;
+  answered?: QuestionAnswerReceipt;
+  onAnswer?: (answer: string) => void;
+  onSecret?: (value: string) => Promise<void>;
+  secretDisabledReason?: string;
+  draftKey?: string;
+};
+
 /** How the app sends answers: `questions_answer` (retried while its outcome is unknown) and `connections_key_add`. */
 export type AnswerIO<R = unknown> = {
   online: () => boolean;

@@ -1,0 +1,35 @@
+/* Private preview stylesheet for the shared task entity row. */
+.task-row-list {container:task-row-list / inline-size;min-inline-size:0}
+.shared-task-row {
+  display:grid;grid-template-columns:1.5rem minmax(0,1fr) minmax(0,10rem) 4rem;
+  grid-template-areas:"status task facts actions";align-items:center;
+  min-inline-size:0;min-block-size:76px;block-size:100%;box-sizing:border-box;
+  gap:var(--space-2);padding:var(--space-1) var(--space-3);cursor:pointer;
+}
+.shared-task-row.task-row-selected {background:var(--selected);box-shadow:inset 3px 0 var(--accent)}
+.task-row-state {grid-area:status;align-self:start;padding-block-start:var(--space-2)}
+.task-row-core {grid-area:task;min-inline-size:0;display:grid;gap:var(--space-1)}
+.task-row-title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;overflow-wrap:anywhere;font-weight:var(--font-weight-medium);line-height:1.2}
+.task-row-title:focus-visible {outline-offset:-2px}
+.task-row-meta {display:flex;align-items:center;min-height:1rem;gap:var(--space-2);min-inline-size:0;color:var(--fg-muted);font-size:var(--font-size-xs)}
+.task-row-meta .ptile {flex:none}
+.task-row-reason {min-block-size:1lh;color:var(--fg-muted);font-size:var(--font-size-xs);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;overflow-wrap:anywhere}
+.task-row-facts {grid-area:facts;min-inline-size:0}
+.task-row-facts .row-facts {display:flex;justify-content:flex-end;flex-wrap:wrap}
+.task-row-actions {grid-area:actions;display:flex;justify-content:flex-end;align-items:center;gap:var(--space-1)}
+.task-row-actions .btn {flex:none}
+@container task-row-list (max-width:559px) {
+  .shared-task-row {grid-template-columns:1.25rem minmax(0,1fr) 3rem;grid-template-areas:"status task actions" ". facts actions";grid-template-rows:1fr auto;min-block-size:116px;gap:var(--space-1) var(--space-2);padding-inline:var(--space-2)}
+  .task-row-title,.task-row-reason {-webkit-line-clamp:2}
+  .task-row-core {align-self:center}
+  .task-row-facts .row-facts {justify-content:flex-start}
+  .task-row-actions {flex-direction:column-reverse;align-items:flex-end}
+}
+@media(pointer:coarse) {
+  .task-row-actions .btn {min-inline-size:var(--size-hit-phone);min-block-size:var(--size-hit-phone)}
+  .shared-task-row {grid-template-columns:1.5rem minmax(0,1fr) minmax(0,10rem) 6rem}
+  .task-row-actions .row-check {min-inline-size:var(--size-hit-phone);min-block-size:var(--size-hit-phone)}
+  @container task-row-list (max-width:559px) {
+    .shared-task-row {grid-template-columns:1.25rem minmax(0,1fr) 3rem}
+  }
+}

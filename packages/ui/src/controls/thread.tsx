@@ -9,13 +9,14 @@ import { createWindow, ListEnd } from '../infinite.tsx';
 import { parse, renderBlocks, type TextHook } from '../markdown.tsx';
 import { author, clipMessage, writeClip } from '../clip.ts';
 import { isSubmitEnter } from '../keys.ts';
+import { createDraft } from '../drafts.ts';
 import tokens from '../../tokens.json';
 import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, HarnessMark, Empty, ErrorBanner, copyText, SearchBox } from './primitives.tsx';
 import { EntityCode, linkCodes } from './overlays.tsx';
 import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
 import { ToolLine, type ToolCallIO } from './tool-line.tsx';
-import { QuestionCard } from './question-card.tsx';
+import { answerReceiptFocus, QuestionCard } from './question-card.tsx';
 import { keyConnection } from '../answer.ts';
 import { foldBlocks, type FoldedRow } from './tool-fold.ts';
 import { jsonRecords, parseDiff, type KvNode, type DiffFile } from '../result-formats.ts';
@@ -36,9 +37,18 @@ type DecisionProps = {
   onAnswer?: (answer: string) => void | Promise<unknown>;
   /** A key request: a write-only password field replaces the typed answer; the value goes to onSecret only, never to onAnswer. */
   onSecret?: (value: string) => Promise<unknown>;
+  secretDisabledReason?: string;
+  draftKey?: string;
+  showDelivery?: boolean;
 };
+
+type BoundDecisionAnswer = Pick<DecisionProps, 'typed' | 'options' | 'answering' | 'answered' | 'onAnswer' | 'onSecret' | 'draftKey' | 'secretDisabledReason' | 'showDelivery'>;
+
 export function DecisionBlock(p: DecisionProps) {
-  const [text, setText] = createSignal('');
+  const [text, setText, clearText] = createDraft(() => p.draftKey);
+  const [keyValue, setKeyValue] = createSignal('');
+  const settlement = answerReceiptFocus(() => p.answered);
+  createEffect(() => !!p.answered, done => { if (done && p.draftKey) clearText(); });
   const [failed, setFailed] = createSignal<string | null>(null);
   const send = (s: string) => {
     if (!s.trim() || p.answering) return;
@@ -48,17 +58,18 @@ export function DecisionBlock(p: DecisionProps) {
   };
   // The field clears once the key is stored; a refusal shows its reason, never the value.
   const secret = () => {
-    const v = text().trim();
-    if (!v || !p.onSecret) return;
+    const v = keyValue().trim();
+    if (!v || !p.onSecret || p.secretDisabledReason || p.answering) return;
     setFailed(null);
-    p.onSecret(v).then(() => setText(''), e => setFailed(String((e as Error | null)?.message ?? e)));
+    p.onSecret(v).then(() => setKeyValue(''), e => setFailed(String((e as Error | null)?.message ?? e)));
   };
   return (
     <Show
-      when={p.answered}
+      when={settlement.answered()}
       keyed
       fallback={
         <div
+          ref={settlement.open}
           class="decision"
           data-ui="decision-block"
           role="group"
@@ -88,6 +99,7 @@ export function DecisionBlock(p: DecisionProps) {
                     value={text()}
                     placeholder="Answer"
                     aria-label="Typed answer"
+                    disabled={!!p.answering}
                     onInput={e => setText(e.currentTarget.value)}
                     onKeyDown={e => { if (isSubmitEnter(e)) send(text()); }}
                   />
@@ -98,13 +110,14 @@ export function DecisionBlock(p: DecisionProps) {
                 type="password"
                 autocomplete="off"
                 spellcheck="false"
-                value={text()}
+                value={keyValue()}
                 placeholder="Paste key"
                 aria-label="Key value"
-                onInput={e => setText(e.currentTarget.value)}
+                disabled={!!p.answering}
+                onInput={e => setKeyValue(e.currentTarget.value)}
                 onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); secret(); } }}
               />
-              <Button label="Add key" icon="shield" kind="primary" disabledReason={text().trim() ? undefined : 'paste the key first'} onClick={secret} />
+              <Button label="Add key" icon="shield" kind="primary" disabledReason={p.secretDisabledReason ?? (keyValue().trim() ? undefined : 'Paste the key first')} onClick={secret} />
             </Show>
           </div>
           <Show when={failed()} keyed>{err => <div class="error" role="alert">{err}</div>}</Show>
@@ -115,18 +128,18 @@ export function DecisionBlock(p: DecisionProps) {
         <Show
           when={p.timeInRow}
           fallback={
-            <div class="decision answered" data-ui="decision-block" role="status">
+            <div ref={settlement.receipt} class="decision answered" data-ui="decision-block" role="status" tabindex={-1}>
               <Icon name={a.delivered ? 'check-check' : 'history'} />
-              <span>{linkCodes(p.question, 0)} <b>{a.answer}</b> · {a.by} · <Ago t={a.at} />{a.delivered ? '' : ' · delivery pending'}</span>
+              <span>{linkCodes(p.question, 0)} <b>{a.answer}</b> · {a.by} · <Ago t={a.at} />{a.delivered ? (p.showDelivery ? ' · delivered' : '') : ' · delivery pending'}</span>
             </div>
           }
         >
-          <div class="decision answered thread-answer" data-ui="decision-block" role="status">
+          <div ref={settlement.receipt} class="decision answered thread-answer" data-ui="decision-block" role="status" tabindex={-1}>
             <div class="dq"><Icon name="message-circle-question" label="Question" /><span>{linkCodes(p.question, 0)}</span></div>
             <div class="decision-reply">
               <span class="muted">Answer</span>{' '}
               {p.technicalAnswer ? <CodeBlock text={a.answer} /> : <b>{a.answer}</b>}
-              {!a.delivered && ' · delivery pending'}
+              {a.delivered ? (p.showDelivery ? ' · delivered' : '') : ' · delivery pending'}
             </div>
           </div>
         </Show>
@@ -139,9 +152,9 @@ export function DecisionBlock(p: DecisionProps) {
 
 type ResultProps = {
   /** The name as people read it (fileLabel: no UUID or hash, OR-38); the stored file name stays the download name. */
-  name: string; type: string; size: number; source: JSX.Element; href?: string;
+  name: string; type: string; size?: number; source: JSX.Element; href?: string;
   /** The result's D17 code and id: the code shows beside the name, the id only as its copy tooltip (OR-38). */
-  code?: string | null; id?: string; download?: string;
+  code?: string | null; id?: string; download?: string; downloadReason?: string; onCompare?: () => void;
   copies: { where: string; state: StateOf<'copy'> }[];
   tabs: string[]; tab: string; onTab: (t: string) => void; children: JSX.Element;
 };
@@ -151,19 +164,19 @@ export function ResultViewer(p: ResultProps) {
       <header class="rv-h">
         <Icon name="file-text" /><b class="nm">{p.name}</b>
         <Show when={p.code}>{c => <EntityCode code={c()} id={p.id} kind="result" />}</Show>
-        <span class="muted">{p.type} · {bytes(p.size).text} · {p.source}</span>
+        <span class="muted">{p.type}<Show when={p.size !== undefined}> · {bytes(p.size!).text}</Show> · {p.source}</span>
         <For each={p.copies}>{c => <StateBadge family="copy" state={c.state} reason={c.where} compact />}</For>
         <span class="grow" />
         <TabBar label={`${p.name} views`} tabs={p.tabs.map(t => ({ id: t, label: t }))} value={p.tab} onChange={p.onTab} />
-        <Button label="Compare" icon="list" iconOnly kbd="c" />
+        <Button label="Compare" icon="list" iconOnly onClick={p.onCompare} disabledReason={p.onCompare ? undefined : "Comparison is unavailable for this result"} />
         <Show
           when={p.href}
           keyed
-          fallback={<Button label="Download" icon={actions.download} iconOnly />}
+          fallback={<Button label="Download" icon={actions.download} iconOnly disabledReason={p.downloadReason ?? 'No readable source is available'} />}
         >
           {href => <a class="btn default icon-only" data-ui="button" href={href} download={p.download ?? p.name} aria-label="Download" data-tip="Download"><Icon name={actions.download} /></a>}
         </Show>
-        <Button label="Share" icon={actions.share} iconOnly />
+        <Button label="Share" icon={actions.share} iconOnly disabledReason="Sharing is unavailable for this result" />
       </header>
       <div class="rv-b" role="tabpanel">{p.children}</div>
     </section>
@@ -212,14 +225,20 @@ const PAGE_BYTES = 65536;
  * HTML runs in a sandboxed frame without same-origin access (scripts on an opaque origin, no network), SVG as an image
  * (no scripts), Markdown as nodes, JSON indented, CSV as a table. Copy and download always take the source. Bytes come from `src`.
  */
-export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
+export function ArtifactView(p: {
+  a: ArtifactMeta; src: string;
+  /** Private book fixture adapters. App callers keep the browser transport and remembered view. */
+  read?: (src: string, init?: RequestInit) => Promise<Response>;
+  initialMode?: 'preview' | 'source';
+  onModeChange?: (mode: 'preview' | 'source') => void;
+}) {
   const kind = createMemo(() => viewOf(p.a.mediaType));
   const fmt = createMemo(() => kind() === 'text' ? renderOf(p.a.mediaType, p.a.name) : null);
   const [text, setText] = createSignal('', { ownedWrite: true });
   const [next, setNext] = createSignal(0, { ownedWrite: true });
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
   const [err, setErr] = createSignal<string | null>(null, { ownedWrite: true });
-  const [mode, setMode] = createSignal<'preview' | 'source'>(untrack(() => fmt() ? modeOf(fmt()!) : 'source'), { ownedWrite: true });
+  const [mode, setMode] = createSignal<'preview' | 'source'>(untrack(() => fmt() ? p.initialMode ?? modeOf(fmt()!) : 'source'), { ownedWrite: true });
   let decoder = new TextDecoder();
 
   const more = async () => {
@@ -227,7 +246,7 @@ export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
     if (untrack(busy) || n >= a.size) return;
     setBusy(true);
     try {
-      const r = await fetch(src, { headers: { range: `bytes=${n}-${Math.min(a.size, n + PAGE_BYTES) - 1}` }, credentials: 'same-origin' });
+      const r = await (p.read ?? fetch)(src, { headers: { range: `bytes=${n}-${Math.min(a.size, n + PAGE_BYTES) - 1}` }, credentials: 'same-origin' });
       if (!r.ok) throw new Error(`${r.status}`);
       const b = new Uint8Array(await r.arrayBuffer());
       setText(t => t + decoder.decode(b, { stream: n + b.length < a.size })); /* one decoder per artifact: a character split across pages stays whole */
@@ -244,7 +263,7 @@ export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
     setText('');
     setNext(0);
     const f = untrack(fmt);
-    setMode(f ? modeOf(f) : 'source');
+    setMode(f ? p.initialMode ?? modeOf(f) : 'source');
     decoder = new TextDecoder();
   });
 
@@ -254,7 +273,9 @@ export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
 
   const flip = () => {
     const m = mode() === 'preview' ? 'source' : 'preview';
+    if (p.onModeChange) { p.onModeChange(m); return; }
     setMode(m);
+    if (p.initialMode) return;
     try { sessionStorage.setItem('fleet.av.' + fmt(), m); } catch { /* session-only memory is optional */ }
   };
 
@@ -325,7 +346,7 @@ export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
             icon={actions.copy}
             iconOnly
             kind="quiet"
-            onClick={() => (next() < p.a.size ? fetch(p.src, { credentials: 'same-origin' }).then(r => r.text()) : Promise.resolve(text())).then(copyText).catch(e => setErr((e as Error).message))}
+            onClick={() => (next() < p.a.size ? (p.read ?? fetch)(p.src, { credentials: 'same-origin' }).then(r => r.text()) : Promise.resolve(text())).then(copyText).catch(e => setErr((e as Error).message))}
           />
         </div>
         {fmt() && mode() === 'preview' ? rendered() : scroller(<pre><code>{text()}</code></pre>)}
@@ -578,7 +599,7 @@ function namedFiles(files: ArtifactMeta[], fallback: string) {
 }
 
 /** A message's files: an image as a fixed-size thumbnail, any other file as a chip with its name and size (controls/composer.md). */
-export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string) => void; src?: (id: string) => string }) {
+export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string) => void; src?: (id: string) => string; href?: (id: string) => string }) {
   const items = createMemo(() => namedFiles(p.files, 'Attachment'));
   return (
     <div class="msg-files" aria-label="Attachments">
@@ -588,7 +609,7 @@ export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string) =
           return (
             <a
               class={['att', { img: image() }]}
-              href={`/results/${encodeURIComponent(a.id)}`}
+              href={p.href?.(a.id) ?? `/results/${encodeURIComponent(a.id)}`}
               data-tip={`${a.name} · ${bytes(a.size).text}`}
               onClick={e => { if (p.onOpen && !e.metaKey && !e.ctrlKey) { e.preventDefault(); p.onOpen(a.id); } }}
             >
@@ -694,6 +715,7 @@ export function ReasoningRow(p: {
 /** A question in the thread (DecisionBlock); answered, it collapses to one line with the answer and who gave it. */
 export function QuestionRow(p: {
   text: string; options: unknown[]; state: string; answer?: string; answeredBy?: string; askedAt?: number | null; answeredAt?: number | null; now: number; onAnswer?: (a: string) => void; onSecret?: (value: string) => Promise<unknown>; technicalAnswer?: boolean;
+  boundAnswer?: BoundDecisionAnswer; context?: JSX.Element; askedBy?: string; addressedTo?: string;
 }) {
   const answered = createMemo(() => p.state === 'answered' && p.answer !== undefined);
   return (
@@ -701,8 +723,9 @@ export function QuestionRow(p: {
       <div class="th-question">
         <DecisionBlock
           question={p.text}
-          askedBy="agent"
-          addressedTo="you"
+          askedBy={p.askedBy ?? 'agent'}
+          addressedTo={p.addressedTo ?? 'you'}
+          context={p.context}
           since={p.askedAt ?? p.now}
           now={p.now}
           timeInRow
@@ -711,9 +734,11 @@ export function QuestionRow(p: {
           answered={answered() ? { by: actor(p.answeredBy) || 'operator', answer: p.answer!, at: p.answeredAt ?? p.now, delivered: true } : undefined}
           onAnswer={p.onAnswer}
           onSecret={p.onSecret}
+          {...p.boundAnswer}
         />
       </div>
-      <ThreadService at={answered() ? p.answeredAt : p.askedAt} meta={answered() ? (actor(p.answeredBy) || 'Operator') : undefined} />
+      <ThreadService at={p.boundAnswer?.answered?.at ?? (answered() ? p.answeredAt : p.askedAt)}
+        meta={p.boundAnswer?.answered?.by ?? (answered() ? (actor(p.answeredBy) || 'Operator') : undefined)} />
     </div>
   );
 }

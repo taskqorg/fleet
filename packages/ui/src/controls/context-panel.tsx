@@ -135,8 +135,9 @@ export type RelatedTask = { id: string; code?: string; title: string; state: Lif
  * Sections in this order, each hidden when empty (OR-29): Plan (`Plan · 3 of 5`), Timers, Automations, Swarm
  * (`Swarm · 2 of 3 done`), Tasks, then a quiet line that points to Details for model, tokens, cost and ids (OR-54).
  */
-export function ContextPanel(p: {
-  plan?: PlanStep[]; timers?: Timer[]; automations?: Automation[]; swarm?: Member[]; tasks?: RelatedTask[]; loading?: boolean;
+export function ContextPanel<T extends RelatedTask = RelatedTask>(p: {
+  taskRow?: (task: T) => JSX.Element;
+  plan?: PlanStep[]; timers?: Timer[]; automations?: Automation[]; swarm?: Member[]; tasks?: T[]; loading?: boolean;
   onHide?: () => void; onTimer?: (id: string, action: 'pause' | 'edit' | 'cancel') => void;
   /** Opens a swarm member's session or a task in the app (a plain click); without it the link loads the page. */
   onOpen?: (href: string) => void;
@@ -174,7 +175,7 @@ export function ContextPanel(p: {
         </Show>
         <Show when={(p.tasks ?? []).length > 0}>
           <Part title="Tasks">
-            <For each={p.tasks}>{t => <TaskLink code={t.code} title={t.title} state={t.state} href={t.href} onOpen={p.onOpen} />}</For>
+            <For each={p.tasks}>{t => p.taskRow ? p.taskRow(t) : <TaskLink code={t.code} title={t.title} state={t.state} href={t.href} onOpen={p.onOpen} />}</For>
           </Part>
         </Show>
         <p class="ctx-details">Model, tokens, cost and ids: Details</p>

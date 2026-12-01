@@ -15,6 +15,7 @@ export function DataTable(p: {
   head: JSX.Element;
   children: JSX.Element;
   cls?: string;
+  stackAt?: number;
 }) {
   let frame: HTMLDivElement | undefined;
   onSettled(() => {
@@ -28,7 +29,7 @@ export function DataTable(p: {
       if (!table) return;
       labelCells(table);
       f.classList.remove('stacked');
-      if (table.getBoundingClientRect().width > f.clientWidth + 1) f.classList.add('stacked');
+      if (f.clientWidth < (p.stackAt ?? 0) || table.getBoundingClientRect().width > f.clientWidth + 1) f.classList.add('stacked');
     };
     const ro = new ResizeObserver(fit);
     const mo = new MutationObserver(later);
@@ -137,15 +138,22 @@ export function TabBar<T extends string>(p: {
     const list = wrap.querySelector<HTMLElement>('[role=tablist]');
     if (!list) return;
     const tabs = [...list.querySelectorAll<HTMLElement>('[role=tab]')];
-    if (tabs.length === p.tabs.length) widths = tabs.map(t => t.offsetWidth);
+    if (tabs.length === p.tabs.length) widths = tabs.map(t => t.getBoundingClientRect().width);
     if (widths.length !== p.tabs.length) return;
     const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
     const room = wrap.clientWidth;
     const all = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
     if (all <= room) { setFit(Infinity); return; }
     const more = (parseFloat(getComputedStyle(wrap).getPropertyValue('--size-clock')) || 64) + gap;
-    let n = 0, used = 0;
-    while (n < widths.length && used + widths[n] + (n ? gap : 0) + more <= room) used += widths[n] + (n++ ? gap : 0);
+    const active = p.tabs.findIndex(tab => tab.id === p.value);
+    let n = 0, prefix = 0;
+    for (const width of widths) {
+      // shown() substitutes the selected tab for the last prefix tab when the selection is outside it.
+      const last = active > n ? widths[active]! : width;
+      if (prefix + last + n * gap + more > room) break;
+      prefix += width;
+      n++;
+    }
     setFit(Math.max(1, n));
   };
   // New tabs, labels or counts change the widths: show every tab again, measure on the next frame, fold again.
@@ -153,6 +161,10 @@ export function TabBar<T extends string>(p: {
     widths = [];
     setFit(Infinity);
     const raf = requestAnimationFrame(() => layout());
+    return () => cancelAnimationFrame(raf);
+  });
+  createEffect(() => p.value, () => {
+    const raf = requestAnimationFrame(layout);
     return () => cancelAnimationFrame(raf);
   });
   onSettled(() => {

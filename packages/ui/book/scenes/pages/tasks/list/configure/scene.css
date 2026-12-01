@@ -1,0 +1,14 @@
+.fixture-scene { overflow-wrap: anywhere; }
+.fixture-scene .kv { min-width: 0; }
+.fixture-scene .fixture-actions { gap: var(--space-2); flex-wrap: wrap; }
+.fixture-scene [role="status"]:empty { display: none; }
+.fixture-scene .set-more { align-self: flex-start; }
+@media (pointer: coarse) {
+  .fixture-scene a { display: inline-flex; align-items: center; min-height: 44px; }
+}
+@media (max-width: 600px) {
+  .fixture-bot-detail .detail-h { min-width: 0; flex-wrap: wrap; }
+  .fixture-bot-detail .fixture-bot-actions { min-width: 0; }
+  .fixture-scene a { display: inline-flex; align-items: center; min-height: 44px; }
+  .fixture-scene .fixture-edit { min-width: 44px; min-height: 44px; }
+}

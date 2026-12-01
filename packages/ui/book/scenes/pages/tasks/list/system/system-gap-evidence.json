@@ -1,0 +1,196 @@
+{
+  "packetAt": "2026-12-06T20:12:00+00:00",
+  "readAt": "2026-12-06T20:18:00Z",
+  "processReadAt": "2026-12-06T20:19:00Z",
+  "stores": [
+    {
+      "id": "mac",
+      "host_id": "sample-mac",
+      "state": "reachable",
+      "capacity_bytes": 480000000000,
+      "used_bytes": null,
+      "free_space_warning_bytes": null,
+      "requires_logon": false
+    },
+    {
+      "id": "sample-store",
+      "host_id": "sample-linux",
+      "state": "reachable",
+      "capacity_bytes": 130000000000,
+      "used_bytes": null,
+      "free_space_warning_bytes": null,
+      "requires_logon": false
+    },
+    {
+      "id": "sample-win",
+      "host_id": "sample-win",
+      "state": "unreachable",
+      "capacity_bytes": 670000000000,
+      "used_bytes": null,
+      "free_space_warning_bytes": null,
+      "requires_logon": true
+    }
+  ],
+  "latestStores": [
+    {
+      "id": "mac",
+      "host_id": "sample-mac",
+      "state": "reachable",
+      "capacity_bytes": 480000000000,
+      "used_bytes": null,
+      "free_space_warning_bytes": null,
+      "requires_logon": false
+    },
+    {
+      "id": "sample-store",
+      "host_id": "sample-linux",
+      "state": "reachable",
+      "capacity_bytes": 130000000000,
+      "used_bytes": null,
+      "free_space_warning_bytes": null,
+      "requires_logon": false
+    },
+    {
+      "id": "sample-win",
+      "host_id": "sample-win",
+      "state": "unreachable",
+      "capacity_bytes": 670000000000,
+      "used_bytes": null,
+      "free_space_warning_bytes": null,
+      "requires_logon": true
+    }
+  ],
+  "placements": [
+    {
+      "projectId": "fleet",
+      "artifactLocations": null,
+      "setupKeys": [
+        "checks",
+        "state"
+      ]
+    },
+    {
+      "projectId": "archive",
+      "artifactLocations": null,
+      "setupKeys": [
+        "checks",
+        "state"
+      ]
+    }
+  ],
+  "witnesses": [
+    {
+      "id": "00000000-0000-4000-8000-00000000021b",
+      "code": "R-FLT-8232",
+      "projectId": "fleet",
+      "state": "stored",
+      "copies": [
+        {
+          "storeId": "sample-store",
+          "hostId": null,
+          "state": "verified",
+          "verifiedAt": null
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000021c",
+      "code": "R-ARC-8233",
+      "projectId": "archive",
+      "state": "stored",
+      "copies": [
+        {
+          "storeId": "sample-store",
+          "hostId": null,
+          "state": "verified",
+          "verifiedAt": null
+        }
+      ]
+    },
+    {
+      "id": "script-sample-storage-check",
+      "code": "R-ARC-8234",
+      "projectId": "archive",
+      "state": "stored",
+      "copies": [
+        {
+          "storeId": "sample-store",
+          "hostId": null,
+          "state": "verified",
+          "verifiedAt": null
+        }
+      ]
+    }
+  ],
+  "accounts": {
+    "all": 9
+  },
+  "withQuota": 6,
+  "withoutQuota": 3,
+  "current": {
+    "status": 200,
+    "coordinator": {
+      "version": "1.200101.10",
+      "started": "2026-12-06T13:59:00Z",
+      "offered": "1.200101.10"
+    },
+    "ui": {
+      "version": "1.200101.10",
+      "kind": "bundled"
+    },
+    "staleAfterMs": 45000,
+    "hosts": [
+      {
+        "id": "sample-linux",
+        "version": "1.200101.10",
+        "lastSeenAt": "2026-12-06T20:18:00Z",
+        "fresh": true,
+        "behind": false,
+        "reportedTarget": "1.200101.10"
+      },
+      {
+        "id": "sample-win",
+        "version": "1.200101.10",
+        "lastSeenAt": "2026-12-06T17:56:00Z",
+        "fresh": false,
+        "behind": false,
+        "reportedTarget": "1.200101.10"
+      },
+      {
+        "id": "sample-mac",
+        "version": "1.200101.10",
+        "lastSeenAt": "2026-12-06T20:18:00Z",
+        "fresh": true,
+        "behind": false,
+        "reportedTarget": "1.200101.10"
+      }
+    ]
+  },
+  "switch": {
+    "at": "2026-12-06T13:00:00Z",
+    "version": "1.200101.10",
+    "state": "ok",
+    "known": 14,
+    "brought": 0
+  },
+  "processes": [
+    {
+      "host": "sample-mac",
+      "name": "executor",
+      "at": "2026-12-06T20:18:00Z",
+      "measured": true
+    },
+    {
+      "host": "sample-linux",
+      "name": "executor",
+      "at": "2026-12-06T20:18:00Z",
+      "measured": true
+    },
+    {
+      "host": "sample-win",
+      "name": "executor",
+      "at": "2026-12-06T17:55:00Z",
+      "measured": true
+    }
+  ]
+}

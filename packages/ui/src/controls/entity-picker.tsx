@@ -1,5 +1,6 @@
 // Inline single/multiple entity picker combining a chip trigger with a searchable CatalogueTree.
 // Specs: docs/design-system/controls/entity-picker.md (OR-9, OR-14, OR-38, OR-45).
+import type { JSX } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { actions } from '../registry.ts';
 import { Icon, Button, ErrorBanner, Skeleton } from './primitives.tsx';
@@ -30,6 +31,18 @@ export type EntityPickerBaseProps = {
   onToggleFolder?: (folderId: string, collapsed: boolean) => void;
   onPin?: (node: CatalogueTreeNode) => void;
   class?: string;
+  /** Single-field presentation for the private Quick Start scene. */
+  field?: {
+    recents: CatalogueTreeNode[];
+    browseLabel: string;
+    recentLabel: string;
+    context?: string;
+    initialOpen?: boolean;
+    initialQuery?: string;
+    renderValueIcon?: (node: CatalogueTreeNode) => JSX.Element;
+    rowHeight?: number;
+    emptyText?: string;
+  };
 };
 
 export type EntityPickerProps =
@@ -53,8 +66,9 @@ export function EntityPicker(props: EntityPickerProps) {
   const maxChips = () => props.maxChips ?? DEFAULT_MAX_CHIPS;
   const disabled = () => !!props.disabledReason;
 
-  const [open, setOpen] = createSignal(false);
-  const [query, setQuery] = createSignal('');
+  const [open, setOpen] = createSignal(props.field?.initialOpen ?? false);
+  const [browsing, setBrowsing] = createSignal(false);
+  const [query, setQuery] = createSignal(props.field?.initialQuery ?? '');
   const [includeArchived, setIncludeArchived] = createSignal(false);
   const [ownCollapsed, setOwnCollapsed] = createSignal<Record<string, boolean>>({});
 
@@ -84,11 +98,26 @@ export function EntityPicker(props: EntityPickerProps) {
   });
 
   const collapsedMap = createMemo(() => props.collapsed ?? ownCollapsed());
-
-  const closeAndRefocus = () => {
+  const currentNode = createMemo(() => nodeMap().get(selectedIds()[0] ?? ''));
+  const treeNodes = createMemo(() => {
+    const field = props.field;
+    return field && field.recents.length && !browsing() && !query().trim() ? field.recents : activeNodes();
+  });
+  const visibleRows = createMemo(() => props.field
+    ? flattenCatalogueTree(treeNodes(), {query:query(),collapsed:collapsedMap()}).length
+    : undefined);
+  const resetPanel = () => {
     setOpen(false);
     setQuery('');
-    requestAnimationFrame(() => triggerRef?.focus());
+    if (props.field) {
+      setBrowsing(false);
+      setOwnCollapsed({});
+    }
+  };
+
+  const closeAndRefocus = () => {
+    resetPanel();
+    requestAnimationFrame(() => triggerRef?.focus({ preventScroll: true }));
   };
 
   createEffect(open, isOpen => {
@@ -96,8 +125,7 @@ export function EntityPicker(props: EntityPickerProps) {
     queueMicrotask(() => panelRef?.querySelector<HTMLInputElement>('.search input')?.focus());
     const onPointerDown = (e: PointerEvent) => {
       if (!rootRef?.contains(e.target as Node)) {
-        setOpen(false);
-        setQuery('');
+        resetPanel();
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -173,7 +201,7 @@ export function EntityPicker(props: EntityPickerProps) {
 
   const handleSearchConfirm = () => {
     if (mode() !== 'single') return;
-    const flat = flattenCatalogueTree(activeNodes(), { query: query(), collapsed: collapsedMap() });
+    const flat = flattenCatalogueTree(treeNodes(), { query: query(), collapsed: collapsedMap() });
     const firstLeaf = flat.find(r => !r.isFolder && !r.node.disabled);
     if (firstLeaf) toggleLeaf(firstLeaf.node);
   };
@@ -208,6 +236,7 @@ export function EntityPicker(props: EntityPickerProps) {
 
   return (
     <div ref={el => { rootRef = el; }} class={['ep', props.class]} data-ui="entity-picker">
+      <Show when={props.field} fallback={<>
       <span id={labelId} class="ep-label">{props.label}</span>
       <div
         class={['ep-trigger', { open: open(), disabled: disabled() }]}
@@ -280,6 +309,34 @@ export function EntityPicker(props: EntityPickerProps) {
           </span>
         </button>
       </div>
+      </>}>{field => (
+        <button
+          ref={el => { triggerRef = el; }}
+          type="button"
+          class={['ep-trigger ep-field-trigger', { open: open(), disabled: disabled() }]}
+          aria-label={`${props.label}: ${currentNode()?.label ?? props.placeholder ?? 'None selected'}${currentNode()?.sub ? `, ${currentNode()?.sub}` : ''}${field().context ? `, ${field().context}` : ''}`}
+          aria-expanded={open() ? 'true' : 'false'}
+          aria-controls={open() ? panelId : undefined}
+          aria-disabled={disabled() ? 'true' : undefined}
+          onKeyDown={e => { if (open() && e.key === 'Escape') onPanelKeyDown(e); }}
+          onClick={() => {
+            if (disabled()) return;
+            if (open()) closeAndRefocus();
+            else setOpen(true);
+          }}
+        >
+          <span class="ep-field-icon" aria-hidden="true">
+            <Show when={currentNode()} keyed fallback={<Icon name="folder-open" />}>
+              {node => field().renderValueIcon?.(node) ?? <Icon name={node.icon ?? 'folder-open'} />}
+            </Show>
+          </span>
+          <span class="ep-field-value">
+            <span class="ep-field-name">{currentNode()?.label ?? props.placeholder ?? 'None selected'}</span>
+            <Show when={field().context}>{context => <span class="ep-field-context">{context()}</span>}</Show>
+          </span>
+          <span class={['chev', { open: open() }]}><Icon name={actions.expand} /></span>
+        </button>
+      )}</Show>
 
       <Show when={open()}>
         <div
@@ -288,6 +345,7 @@ export function EntityPicker(props: EntityPickerProps) {
           class="ep-panel"
           role="region"
           aria-label={`${props.label} picker`}
+          style={props.field ? {'--ep-visible-rows':visibleRows(), '--ep-row-height':`${props.field.rowHeight ?? 48}px`} : undefined}
           onKeyDown={onPanelKeyDown}
         >
           <div class="ep-bar">
@@ -308,6 +366,9 @@ export function EntityPicker(props: EntityPickerProps) {
                 />
                 <span>Include archived</span>
               </label>
+            </Show>
+            <Show when={props.field}>
+              <Button label={`Close ${props.label.toLowerCase()} picker`} icon="x" iconOnly kind="quiet" onClick={closeAndRefocus} />
             </Show>
             <Show when={mode() === 'multiple'}>
               <Button label="Done" kind="quiet" onClick={closeAndRefocus} />
@@ -343,12 +404,14 @@ export function EntityPicker(props: EntityPickerProps) {
             <Show when={!props.loading} fallback={<Skeleton rows={4} />}>
               <CatalogueTree
                 class="ep-tree"
-                nodes={activeNodes()}
+                nodes={treeNodes()}
                 label={props.label}
                 mode={mode()}
                 selectedId={props.mode !== 'multiple' ? props.value : null}
                 selectedIds={mode() === 'multiple' ? selectedIds() : undefined}
                 query={query()}
+                rowHeight={props.field?.rowHeight}
+                emptyText={props.field?.emptyText}
                 collapsed={collapsedMap()}
                 onToggle={toggleFolder}
                 onSelect={handleTreeSelect}
@@ -357,6 +420,16 @@ export function EntityPicker(props: EntityPickerProps) {
                 onPin={props.onPin}
               />
             </Show>
+          </Show>
+          <Show when={props.field && !query().trim() && props.field.recents.length}>
+            <div class="ep-field-footer">
+              <Button label={browsing() ? props.field!.recentLabel : props.field!.browseLabel}
+                icon={browsing() ? 'history' : 'list'} kind="quiet" onClick={() => {
+                  setBrowsing(value => !value);
+                  const list = panelRef?.querySelector<HTMLElement>('.ep-tree .vl');
+                  if (list) list.scrollTop = 0;
+                }} />
+            </div>
           </Show>
         </div>
       </Show>

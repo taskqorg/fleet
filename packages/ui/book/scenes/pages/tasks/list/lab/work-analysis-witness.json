@@ -1,0 +1,140 @@
+{
+  "schema": "fleet-readonly-work-analysis-to-lab.v1",
+  "stableId": "DB-LAB-ANALYSIS-TO-EXPERIMENT",
+  "asOfUtc": "2026-12-06T20:45:00+00:00",
+  "sourceCommit": "0000000000000000000000000000000000000001",
+  "scope": "Synthetic analytics sample. Design journey from work evidence to a scoped Lab draft is a target. Actions stay inside the demo.",
+  "analytics": {
+    "query": {
+      "projectId": "archive",
+      "window": {
+        "from": "2026-11-29T20:45:00+00:00",
+        "to": "2026-12-06T20:45:00+00:00"
+      },
+      "dimensions": [
+        "pipeline",
+        "kind"
+      ],
+      "measures": [
+        "executions",
+        "failed",
+        "wall_ms"
+      ]
+    },
+    "returnedRows": 10,
+    "unknownAttributionRows": 2794,
+    "hidden": 0,
+    "selectedGroups": [
+      {
+        "dimensions": {
+          "kind": "agent_run",
+          "pipeline": "sample-doc-classifier"
+        },
+        "measures": {
+          "executions": {
+            "basis": "measured",
+            "value": 255
+          },
+          "failed": {
+            "basis": "measured",
+            "value": 0
+          },
+          "wall_ms": {
+            "basis": "measured",
+            "value": 12996226
+          }
+        }
+      },
+      {
+        "dimensions": {
+          "kind": "host_job",
+          "pipeline": "sample-doc-classifier"
+        },
+        "measures": {
+          "executions": {
+            "basis": "measured",
+            "value": 501
+          },
+          "failed": {
+            "basis": "measured",
+            "value": 7
+          },
+          "wall_ms": {
+            "basis": "unavailable",
+            "partial": "499 of 501 measured",
+            "value": 6032446
+          }
+        }
+      },
+      {
+        "dimensions": {
+          "kind": "agent_run",
+          "pipeline": "unknown"
+        },
+        "measures": {
+          "executions": {
+            "basis": "measured",
+            "value": 365
+          },
+          "failed": {
+            "basis": "measured",
+            "value": 6
+          },
+          "wall_ms": {
+            "basis": "unavailable",
+            "partial": "363 of 365 measured",
+            "value": 22985834
+          }
+        }
+      },
+      {
+        "dimensions": {
+          "kind": "tool_run",
+          "pipeline": "unknown"
+        },
+        "measures": {
+          "executions": {
+            "basis": "measured",
+            "value": 1400
+          },
+          "failed": {
+            "basis": "measured",
+            "value": 33
+          },
+          "wall_ms": {
+            "basis": "measured",
+            "value": 170475
+          }
+        }
+      }
+    ],
+    "note": "Use these separate measured/partially measured cohorts. No result quality score is defined here. Summed execution wall time does not establish elapsed task time."
+  },
+  "lab": {
+    "canonicalExperiment": "https://fleet.example.invalid/lab/00000000-0000-4000-8000-00000000020d",
+    "pipeline": "sample-doc-classifier",
+    "projectId": "archive",
+    "state": "done",
+    "decision": "inconclusive",
+    "trialCounts": {
+      "failed": 8,
+      "succeeded": 8
+    },
+    "scoresProvidingSourceExecutionId": 0,
+    "comparisonRows": 0,
+    "registryUseCase": {
+      "id": "archive:document-recognition",
+      "status": "current",
+      "lab_fit": "work",
+      "maturity": "synthetic ready"
+    },
+    "draftRoute": "https://fleet.example.invalid/lab/new?useCase=archive%3Adocument-recognition",
+    "draftRouteSource": "Lab use-case menu/Run in Lab routes here. Read and scoped draft actions need different authorization."
+  },
+  "boundaries": [
+    "The sample analytics and sample Lab run are separate. Treat sample analytics independently of the sample experiment score.",
+    "The registry marks the use case synthetic ready. Work evidence may motivate an experiment without establishing an example entitlement or measured comparison.",
+    "Use the existing Lab draft editor and experiment phases. A prefilled evidence reference or operator-entered hypothesis remains a draft until persisted; creating, launching and promoting remain separate from evidence reads.",
+    "The prototype demonstrates local navigation only."
+  ]
+}

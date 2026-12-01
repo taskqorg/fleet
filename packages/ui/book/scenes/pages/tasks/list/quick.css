@@ -1,0 +1,70 @@
+/* Private T-FLT-8159 preview composition. */
+  .pilot-list-head,.pilot-tools { padding:var(--space-3) var(--space-4); }
+  .pilot-list-head { display:flex; align-items:center; gap:var(--space-3); border-bottom:1px solid var(--line); }
+  .pilot-list-head h2 { margin:0; font-size:var(--font-size-md); }
+  .pilot-list-head .pilot-count { margin-left:auto; }
+  .pilot-count { display:inline-flex; align-items:center; gap:var(--space-1); color:var(--attention-fg); }
+  .pilot-rows { list-style:none; margin:0; padding:0; }
+  .pilot-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--space-3); min-height:3.65rem; padding:var(--space-2) var(--space-4); border-bottom:1px solid var(--line); text-decoration:none; color:var(--fg); }
+  .pilot-row:hover,.pilot-row[aria-current=true] { background:var(--hover); }
+  .pilot-row[aria-current=true] { box-shadow:inset 2px 0 var(--attention-fg); }
+  .pilot-row:focus-visible { outline-offset:-2px; }
+  .pilot-row-text { display:grid; gap:var(--space-1); min-width:0; }
+  .pilot-row-title,.pilot-row-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pilot-row-title { font-weight:600; }
+  .pilot-row-meta { font-size:var(--font-size-xs); color:var(--fg-muted); }
+  .pilot-row-age { color:var(--fg-muted); font-size:var(--font-size-xs); }
+  .pilot-detail-content { inline-size:100%; max-inline-size:44rem; }
+  .pilot-detail-content p,.pilot-summary p,.pilot-review p { line-height:1.55; }
+  .pilot-detail-content .qcard-answer { min-block-size:var(--size-hit-phone); }
+  .pilot-detail-content .qcard-choices { flex-wrap:wrap; }
+  .pilot-detail-content .qcard-q { overflow-wrap:anywhere; }
+  .pilot-detail-content .qcard { min-width:0; }
+  .pilot-source { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2); }
+  .pilot-summary { max-width:34rem; padding:var(--space-5); }
+  .pilot-summary h2,.pilot-review h2 { margin-top:0; }
+  .pilot-review { max-width:48rem; }
+  .pilot-review section+section { margin-top:var(--space-5); }
+  .pilot-case-grid { display:grid; grid-template-columns:auto repeat(2,minmax(0,1fr)); gap:var(--space-2) var(--space-4); align-items:center; }
+  .pilot-baseline { padding:var(--space-4); }
+  .pilot-baseline .scard { min-width:0; }
+  .pilot-inline { display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; }
+  .pilot-read-note { max-width:43rem; }
+  @media(max-width:1100px) { .pilot-detail-content .detail-h .btn { min-width:var(--size-hit-phone); min-height:var(--size-hit-phone); } }
+  @media(max-width:760px) {
+    .pilot-row { min-height:4rem; }
+    .shell-main:has(> .pilot-detail-content) { padding-inline:var(--space-3); }
+    .pilot-case-grid { gap:var(--space-2); }
+  }
+
+/* Private T-FLT-8159 project field. Controls and data come from EntityPicker. */
+.pilot-project-picker { max-inline-size: min(100%,var(--size-ctl)); }
+.pilot-project-picker .ep-field-trigger { inline-size: 100%; text-align: start; flex-wrap: nowrap; gap: var(--space-2); min-block-size: var(--size-hit-phone); color: var(--fg); }
+.pilot-project-picker .ep-field-icon { display: inline-flex; flex: none; }
+.pilot-project-picker .ep-field-value { display: grid; flex: 1; min-inline-size: 0; }
+.pilot-project-picker .ep-field-name { font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
+.pilot-project-picker .ep-field-context { color: var(--fg-muted); font-size: var(--font-size-xs); }
+.pilot-project-picker .ep-bar { flex-wrap: nowrap; }
+.pilot-project-picker .ep-bar .search { flex: 1; min-inline-size: 0; min-block-size: var(--size-hit-phone); }
+.pilot-project-picker .ep-bar .search input { inline-size: 100%; min-inline-size: 0; }
+.pilot-project-picker .ep-bar .btn, .pilot-project-picker .ep-field-footer .btn { min-block-size: var(--size-hit-phone); min-inline-size: var(--size-hit-phone); }
+.pilot-project-picker .ep-tree { --list-height: min(16rem,calc(var(--ep-visible-rows) * var(--ep-row-height))); }
+.pilot-project-picker .cat-row .cat-sub { display: none; }
+.new-conversation:has(.pilot-project-picker) .composer-chip[data-fact=project] {
+  max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere;
+}
+.pilot-project-picker .cat-row .cat-label { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.pilot-project-picker .cat-tw { min-block-size: var(--size-hit-phone); min-inline-size: var(--size-hit-phone); }
+
+/* Home communication donor controls in the existing phone shell. */
+@media (max-width: 720px) {
+  .shell-h:has([data-book-focus="global-new-conversation"]),
+  :is([data-quick-talk], [data-quick-new]) :is(.btn, .target-chip, .target-search, .pick-row, .composer textarea),
+  [data-book-focus="global-new-conversation"] .btn {
+    min-block-size: var(--size-hit-phone);
+  }
+  :is([data-quick-talk], [data-quick-new]) .btn.icon-only,
+  [data-book-focus="global-new-conversation"] .btn {
+    min-inline-size: var(--size-hit-phone);
+  }
+}

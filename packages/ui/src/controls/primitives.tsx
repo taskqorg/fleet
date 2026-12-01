@@ -33,17 +33,18 @@ export function Button(p: ButtonProps) {
   return (
     <SdkButton
       data-ui="button"
-      class={['btn', p.kind ?? 'default', { 'icon-only': !!p.iconOnly, 'row-link': !!p.rowLink, busy: !!p.busy }, p.cls]}
+      class={['btn', p.kind ?? 'default', { 'icon-only': !!p.iconOnly, 'row-link': !!p.rowLink, busy: !!p.busy, 'busy-text': !!p.busy && !p.icon && !p.iconOnly }, p.cls]}
       disabled={disabled()}
       focusableWhenDisabled={true}
       aria-label={p.iconOnly ? p.label : p.name}
+      aria-description={p.disabledReason || undefined}
       data-tip={p.disabledReason ?? p.tip ?? (p.iconOnly ? p.label : undefined)}
       aria-pressed={p.pressed === undefined ? undefined : p.pressed ? 'true' : 'false'}
       onClick={e => {
         if (!disabled()) p.onClick?.(e);
       }}
     >
-      <Show when={p.icon} keyed>{icon => <Icon name={icon} />}</Show>
+      <Show when={p.busy && (p.icon || p.iconOnly) ? 'circle-dashed' : p.icon} keyed>{icon => <Icon name={icon} />}</Show>
       <Show when={!p.iconOnly}><span>{p.label}</span></Show>
       <Show when={p.kbd} keyed>{kbd => <kbd>{kbd}</kbd>}</Show>
     </SdkButton>

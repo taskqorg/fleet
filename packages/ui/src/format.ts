@@ -319,3 +319,9 @@ export function peerFence(values: readonly number[]): number | undefined {
   const i = s.length >> 1;
   return 10 * (s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2);
 }
+
+// Fixed-zone time labels for an hourly UTC study window and its clipped intervals.
+const utcHour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' });
+const utcTime = new Intl.DateTimeFormat('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone: 'UTC' });
+export const utcHourLabel = (t: number) => utcHour.format(t);
+export const utcTimeLabel = (t: number) => utcTime.format(t);

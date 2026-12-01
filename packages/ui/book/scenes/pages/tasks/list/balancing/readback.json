@@ -1,0 +1,156 @@
+{
+  "asOfUtc": "2026-12-06T19:56:00+00:00",
+  "hostReads": [
+    {
+      "host": "sample-linux",
+      "contactFresh": true,
+      "lastSeenAt": "2026-12-06T19:55:00+00:00",
+      "reportedRunning": 4,
+      "limit": 26,
+      "intakeFieldPresent": false
+    },
+    {
+      "host": "sample-win",
+      "contactFresh": false,
+      "lastSeenAt": "2026-12-06T17:56:00+00:00",
+      "reportedRunning": 2,
+      "limit": null,
+      "intakeFieldPresent": false
+    },
+    {
+      "host": "sample-mac",
+      "contactFresh": true,
+      "lastSeenAt": "2026-12-06T19:55:00+00:00",
+      "reportedRunning": 0,
+      "limit": 10,
+      "intakeFieldPresent": false
+    }
+  ],
+  "accountReads": [
+    {
+      "name": "sample-primary",
+      "harness": "codex",
+      "intake": "all",
+      "hostBindingCount": 3,
+      "quotaWindows": [
+        {
+          "period": "weekly",
+          "percentUsed": 8,
+          "percentRemaining": 92,
+          "lastReadingAt": "2026-12-06T10:53:00+00:00",
+          "resetsAt": "2026-12-12T17:45:00+00:00"
+        }
+      ]
+    },
+    {
+      "name": "sample-secondary",
+      "harness": "codex",
+      "intake": "all",
+      "hostBindingCount": 4,
+      "quotaWindows": [
+        {
+          "period": "weekly",
+          "percentUsed": 66,
+          "percentRemaining": 34,
+          "lastReadingAt": "2026-12-06T19:56:00+00:00",
+          "resetsAt": "2026-12-12T15:33:00+00:00"
+        }
+      ]
+    },
+    {
+      "name": "sample-claude",
+      "harness": "claude",
+      "intake": "all",
+      "hostBindingCount": 4,
+      "quotaWindows": [
+        {
+          "period": "weekly",
+          "percentUsed": 100,
+          "percentRemaining": 0,
+          "lastReadingAt": "2026-12-06T11:41:00+00:00",
+          "resetsAt": "2026-12-07T04:06:00+00:00"
+        },
+        {
+          "period": "weekly-fable",
+          "percentUsed": 8,
+          "percentRemaining": 92,
+          "lastReadingAt": "2026-12-06T11:41:00+00:00",
+          "resetsAt": "2026-12-07T04:06:00+00:00"
+        }
+      ]
+    },
+    {
+      "name": "sample-antigravity",
+      "harness": "antigravity",
+      "intake": "all",
+      "hostBindingCount": 4,
+      "quotaWindows": []
+    },
+    {
+      "name": "sample-codex-linux",
+      "harness": "codex",
+      "intake": "all",
+      "hostBindingCount": 3,
+      "quotaWindows": [
+        {
+          "period": "weekly",
+          "percentUsed": 9,
+          "percentRemaining": 91,
+          "lastReadingAt": "2026-12-06T11:51:00+00:00",
+          "resetsAt": "2026-12-12T17:45:00+00:00"
+        }
+      ]
+    },
+    {
+      "name": "sample-graph-linux",
+      "harness": "antigravity",
+      "intake": "all",
+      "hostBindingCount": 3,
+      "quotaWindows": []
+    },
+    {
+      "name": "sample-codex-win",
+      "harness": "codex",
+      "intake": "all",
+      "hostBindingCount": 3,
+      "quotaWindows": [
+        {
+          "period": "weekly",
+          "percentUsed": 61,
+          "percentRemaining": 39,
+          "lastReadingAt": "2026-12-06T17:56:00+00:00",
+          "resetsAt": "2026-12-12T15:33:00+00:00"
+        }
+      ]
+    }
+  ],
+  "placementExamples": [
+    {
+      "atUtc": "2026-12-06T19:40:00Z",
+      "host": "sample-linux",
+      "subscription": "sample-secondary",
+      "candidates": [
+        {
+          "host": "sample-linux",
+          "subscription": "sample-secondary",
+          "warningCount": 3
+        },
+        {
+          "host": "sample-linux",
+          "subscription": "sample-codex-linux",
+          "warningCount": 3
+        }
+      ],
+      "scope": "One synthetic placement example."
+    }
+  ],
+  "accountIds": {
+    "sample-primary": "00000000-0000-4000-8000-0000000001f8",
+    "sample-secondary": "00000000-0000-4000-8000-0000000001f9",
+    "sample-claude": "00000000-0000-4000-8000-0000000001fa",
+    "sample-antigravity": "00000000-0000-4000-8000-0000000001fb",
+    "sample-codex-linux": "00000000-0000-4000-8000-0000000001fc",
+    "sample-graph-linux": "00000000-0000-4000-8000-0000000001fd",
+    "sample-codex-win": "00000000-0000-4000-8000-0000000001fe"
+  }
+}

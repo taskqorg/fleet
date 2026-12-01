@@ -58,6 +58,8 @@ export const entityKinds = {
   experiment: { label: 'Experiment', icon: 'chart-no-axes-column', family: 'experiment' },
   project: { label: 'Project', icon: 'folder-open', family: null },
   host: { label: 'Host', icon: 'panels-top-left', family: 'host' },
+  // Private reuse candidate. No coordinator kind or permission contract is added.
+  account: { label: 'Account', icon: 'shield', family: 'subscription' },
   agent: { label: 'Agent', icon: 'bot', family: null },
   pipeline: { label: 'Pipeline', icon: 'network', family: null },
   pull_request: { label: 'Pull request', icon: 'git-pull-request', family: 'delivery' },
