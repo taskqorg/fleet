@@ -1,16 +1,19 @@
 package main
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"fleet/contract"
+	"fleet/harnessrelease"
 )
 
 // Requirement: a connection lacking a catalogue tool that Fleet uses shows as missing in connections_drift, naming the
@@ -165,6 +168,7 @@ func TestConnectionsTokenSet(t *testing.T) {
 	if len(set.Connections) != 2 || !slices.Contains(set.Refused, "missing") {
 		t.Fatalf("set: %+v", set)
 	}
+
 	var list contract.ConnectionsTokenListReply
 	e.opInto(t, "connections_token_list", map[string]any{}, h, &list)
 	n := 0
@@ -185,5 +189,29 @@ func TestConnectionsTokenSet(t *testing.T) {
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/connections_token_set", map[string]any{"name": "nobody", "connections": []string{"github"}}, h); code != 404 {
 		t.Fatalf("unknown token: %d", code)
+	}
+}
+
+// Agents rely on the generated file_at schema to choose arguments the gateway accepts.
+func TestGitHubFileAtSchema(t *testing.T) {
+	spec := connectionToolSpec("file_at", gatewayProviders["github"].Tools["file_at"])
+	var schema struct {
+		Properties map[string]struct{ Type, Pattern string }
+	}
+	if err := json.Unmarshal(spec.InputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	patterns := snapshotProviders()["github"].Tools["file_at"].PathPatterns
+	for _, field := range []string{"path", "ref"} {
+		p := schema.Properties[field]
+		if p.Type != "string" || p.Pattern == "" || p.Pattern != patterns[field] {
+			t.Fatalf("file_at %s schema = %+v, want string with gateway pattern %q", field, p, patterns[field])
+		}
+	}
+	path := regexp.MustCompile(patterns["path"])
+	for _, k := range harnessrelease.Kinds {
+		if pinPath := "config/" + k.File; !path.MatchString(pinPath) {
+			t.Errorf("file_at rejects %s pin path %q", k.Name, pinPath)
+		}
 	}
 }
