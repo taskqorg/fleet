@@ -54,6 +54,10 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			strings.TrimSpace(str0(args.RequestId)) == "") {
 		return nil, errors.New("rebase recovery requires the existing PR number, distinct exact local and remote heads, a stored review artifact and requestId; read status and use the owning branch")
 	}
+	if args.PackArtifactId != nil &&
+		(action != projectpublisher.RepublishDraft || ctx.HostId == projectpublisher.Executor || !validForgeArtifact(*args.PackArtifactId)) {
+		return nil, errors.New("a stored pack ID is only allowed for remote Fleet rebase recovery")
+	}
 	if !ctx.SkipWorktreeHead {
 		if ctx.Branch == "" || (!ctx.ReportPublishing && push && ctx.Branch == ctx.Base) ||
 			(ctx.ReportPublishing && ctx.Branch != ctx.SessionBranch) {
@@ -89,14 +93,24 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 	}
 	if push && ctx.HostId != projectpublisher.Executor {
-		id, err := uploadPublishingPack(ctx, source, head)
-		if err != nil {
-			return nil, err
+		req.PackArtifactId = args.PackArtifactId
+		if req.PackArtifactId == nil {
+			id, stored, err := uploadPublishingPack(ctx, source, head)
+			if err != nil {
+				return nil, err
+			}
+			if !stored {
+				if action != projectpublisher.RepublishDraft {
+					return nil, errors.New("publishing pack upload unconfirmed")
+				}
+				return M{"state": "pack_pending", "published": false, "packArtifactId": id, "requestId": *args.RequestId,
+					"next": "Wait for the pack artifact to be stored, read live PR status, and retry the same recovery with this packArtifactId."}, nil
+			}
+			req.PackArtifactId = &id
 		}
 		if err := checkAppLocalHead(ctx, head, true); err != nil {
 			return nil, err
 		}
-		req.PackArtifactId = &id
 	}
 	var reply contract.PublishingAppReply
 	for deadline := time.Now().Add(2 * time.Minute); ; {
@@ -250,19 +264,19 @@ func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) 
 	return nil, errors.New("cannot pack execution objects")
 }
 
-func uploadPublishingPack(ctx forgeContext, source, head string) (string, error) {
+func uploadPublishingPack(ctx forgeContext, source, head string) (string, bool, error) {
 	db, err := openJournal(ctx.Journal)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer db.Close()
 	dir := filepath.Join(filepath.Dir(ctx.Journal), "spool")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	pack, err := createPublishingPack(ctx, head, dir)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	path := pack.Name()
 	pack.Close()
@@ -271,24 +285,31 @@ func uploadPublishingPack(ctx forgeContext, source, head string) (string, error)
 		"mediaType": projectpublisher.PackMediaType, "executionId": source}
 	if err := enqueue(db, id, "upload", body); err != nil {
 		os.Remove(path)
-		return "", err
+		return "", false, err
 	}
 	r, err := wait(db, "transfers", id, 120, false)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if r == nil {
-		return "", errors.New("publishing pack upload unconfirmed")
+		return id, false, nil
 	}
 	result := typed[struct {
 		ArtifactId string `json:"artifactId"`
 		State      string `json:"state"`
 		Error      string `json:"error"`
 	}](r.Value)
-	if result.State != "stored" || result.ArtifactId == "" {
-		return "", errors.New(firstStr(result.Error, "publishing pack unavailable"))
+	switch result.State {
+	case "stored":
+		if result.ArtifactId != "" {
+			return result.ArtifactId, true, nil
+		}
+	case "pending", "verifying", "copying":
+		if result.ArtifactId != "" {
+			return result.ArtifactId, false, nil
+		}
 	}
-	return result.ArtifactId, nil
+	return "", false, errors.New(firstStr(result.Error, "publishing pack unavailable"))
 }
 
 func (c *transferClient) publishingPack(command, artifact, source string) (io.ReadCloser, error) {
@@ -298,7 +319,7 @@ func (c *transferClient) publishingPack(command, artifact, source string) (io.Re
 	if f != nil {
 		return nil, f
 	}
-	if r.Id != artifact || str0(r.ExecutionId) != source || r.State != "stored" || r.Url == nil {
+	if r.Id != artifact || (source != "" && str0(r.ExecutionId) != source) || r.State != "stored" || r.Url == nil {
 		return nil, errors.New("publishing pack does not match the granted execution")
 	}
 	pack, f := c.get(*r.Url)

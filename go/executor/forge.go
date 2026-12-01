@@ -319,7 +319,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For Fleet rebase recovery on an existing PR, provide number, expectedRemoteHeadSha, expectedHeadSha, artifactId and requestId together. Read status before retrying.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For Fleet rebase recovery on an existing PR, provide number, expectedRemoteHeadSha, expectedHeadSha, artifactId and requestId together. If the pack is pending, wait for it to be stored, then read status and retry the same recovery with packArtifactId.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -332,6 +332,7 @@ var publishingTools = []any{
 				"expectedRemoteHeadSha": M{"type": "string", "pattern": "^[0-9a-f]{40}$"},
 				"number":                M{"type": "integer", "minimum": 1},
 				"artifactId":            M{"type": "string"},
+				"packArtifactId":        M{"type": "string", "description": "Existing verified pack for the same Fleet recovery, task, managed workspace and exact head."},
 				"sourceExecutionId":     M{"type": "string"},
 			},
 		},
@@ -424,6 +425,7 @@ type publishingArgs struct {
 	Body                  *string `json:"body"`
 	ExpectedHeadSha       *string `json:"expectedHeadSha"`
 	ArtifactId            *string `json:"artifactId"`
+	PackArtifactId        *string `json:"packArtifactId"`
 	Description           *string `json:"description"`
 	MergeMethod           *string `json:"mergeMethod"`
 	SourceExecutionId     *string `json:"sourceExecutionId"`
@@ -1811,7 +1813,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 	}
 	allowed := map[string]map[string]bool{
 		"capabilities":         {},
-		"publish_draft":        {"requestId": true, "title": true, "body": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true},
+		"publish_draft":        {"requestId": true, "title": true, "body": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true, "packArtifactId": true},
 		"status":               {"expectedHeadSha": true},
 		"record_code_review":   {"requestId": true, "expectedHeadSha": true, "artifactId": true, "description": true, "sourceExecutionId": true},
 		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
@@ -1832,7 +1834,11 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		_, lease := keys["expectedRemoteHeadSha"]
 		_, number := keys["number"]
 		_, artifact := keys["artifactId"]
-		if lease || number || artifact {
+		_, pack := keys["packArtifactId"]
+		if pack && a.PackArtifactId == nil {
+			return nil, errors.New("invalid publishing pack artifact ID")
+		}
+		if lease || number || artifact || pack {
 			name = projectpublisher.RepublishDraft
 			a.leaseSHA = str0(a.ExpectedRemoteHeadSha)
 		}
@@ -2062,7 +2068,12 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 	if p.PackArtifactId != nil {
 		ctx.openPublishingPack = func() (io.ReadCloser, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
-			return client.publishingPack(cid, *p.PackArtifactId, str0(p.SourceExecutionId))
+			source := str0(p.SourceExecutionId)
+			if p.Action == projectpublisher.RepublishDraft {
+				// The coordinator authorizes the exact pack ID, which can predate this turn.
+				source = ""
+			}
+			return client.publishingPack(cid, *p.PackArtifactId, source)
 		}
 	}
 	var mergeMethod *string

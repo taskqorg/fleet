@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -267,13 +268,70 @@ func (u *updater) runPDS18() error {
 	}
 	if r := u.cycle(exec, autoUpdate, offered); r != nil {
 		exec.st.Last = r
-		pruneStage(stage, offered())
-		return save()
+		hostChanged = true
 	}
 	pruneStage(stage, offered())
 	if hostChanged {
-		return save()
+		if err := save(); err != nil {
+			return err
+		}
 	}
+	return reconcilePublisher(execR)
+}
+
+// The systemd socket remains active across a publisher restart. A stopped service
+// will load the current binary on demand, including after an executor rollback.
+func reconcilePublisher(releases *os.Root) error {
+	if _, err := releases.Stat("current/healthy"); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	const socket, service = "fleet-project-publisher.socket", "fleet-project-publisher.service"
+	active, err := exec.Command("systemctl", "show", "--property=ActiveState", "--value", socket).Output()
+	if err != nil {
+		return fmt.Errorf("publisher socket state: %w", err)
+	}
+	if strings.TrimSpace(string(active)) != "active" {
+		return nil
+	}
+	current, err := releases.Stat("current/fleet-executor")
+	if err != nil {
+		return fmt.Errorf("publisher release binary: %w", err)
+	}
+	matches := func() (bool, error) {
+		out, err := exec.Command("systemctl", "show", "--property=MainPID", "--value", service).Output()
+		if err != nil {
+			return false, fmt.Errorf("publisher MainPID: %w", err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil || pid < 0 {
+			return false, errors.New("invalid publisher MainPID")
+		}
+		if pid == 0 {
+			return true, nil // socket activation will use current
+		}
+		running, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+		if err != nil {
+			return false, fmt.Errorf("publisher running binary: %w", err)
+		}
+		return os.SameFile(current, running), nil
+	}
+	ok, err := matches()
+	if err != nil || ok {
+		return err
+	}
+	if err := command("systemctl", "try-restart", service)(); err != nil {
+		return err
+	}
+	ok, err = matches()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("publisher running binary still differs from the healthy executor release")
+	}
+	log.Print("publisher reconciled with the healthy executor release")
 	return nil
 }
 

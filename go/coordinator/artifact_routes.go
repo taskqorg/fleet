@@ -274,7 +274,10 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 				var publication contract.PublishingCommandPayload
 				if hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
 					publication.ProjectId == "fleet" && projectpublisher.PushAction(publication.Action) &&
-					deref(publication.PackArtifactId) == x.ID && deref(publication.SourceExecutionId) == deref(x.ExecutionID) {
+					deref(publication.PackArtifactId) == x.ID &&
+					(deref(publication.SourceExecutionId) == deref(x.ExecutionID) ||
+						(publication.Action == projectpublisher.RepublishDraft && x.MediaType == projectpublisher.PackMediaType &&
+							x.Name == "publishing-"+deref(publication.ExpectedHeadSha)+".pack")) {
 					return x, nil
 				}
 			case "artifact-copy", "artifact-verify":

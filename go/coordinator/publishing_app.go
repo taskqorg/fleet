@@ -121,11 +121,13 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 }
 
 type appPublishingGrant struct {
-	op               projectpublisher.Operation
-	source, request  string
-	recoveryArtifact string
-	review           contract.ForgeReviewRequest
-	person           *Person
+	op                projectpublisher.Operation
+	source, request   string
+	recoveryArtifact  string
+	recoveryTask      string
+	recoveryWorkspace string
+	review            contract.ForgeReviewRequest
+	person            *Person
 }
 
 // The coordinator derives authority from the dispatched command and current project grant. The executor
@@ -371,6 +373,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, err
 		}
 		g.recoveryArtifact = artifactID
+		g.recoveryTask, g.recoveryWorkspace = taskID, publicationExecutionBranch("", e)
 	}
 	if op.Action == "record_code_review" {
 		if reviewCommand == "" {
@@ -445,9 +448,24 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if x.State != "stored" || x.ID != packID || deref(x.ExecutionID) != g.source || deref(x.ProjectID) != "fleet" ||
+	if x.ID != packID || deref(x.ProjectID) != "fleet" || deref(x.ExecutionID) == "" ||
 		x.MediaType != projectpublisher.PackMediaType || x.Name != "publishing-"+g.op.Head+".pack" || x.Size <= 0 {
 		return "", fail(403, "Publishing pack does not match the source execution and head")
+	}
+	if deref(x.ExecutionID) != g.source {
+		if g.op.Action != projectpublisher.RepublishDraft || deref(x.TaskID) != g.recoveryTask {
+			return "", fail(403, "Publishing pack does not match the recovery task and workspace")
+		}
+		prior, err := getExecution(q, deref(x.ExecutionID))
+		if err != nil {
+			return "", err
+		}
+		if publicationExecutionBranch("", prior) != g.recoveryWorkspace {
+			return "", fail(403, "Publishing pack does not match the recovery task and workspace")
+		}
+	}
+	if x.State != "stored" {
+		return "", fail(409, fmt.Sprintf("Publishing pack is %s; check artifact state before retrying the same recovery request", x.State))
 	}
 	op := g.op
 	payload := contract.PublishingCommandPayload{
