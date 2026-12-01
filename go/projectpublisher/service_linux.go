@@ -27,8 +27,6 @@ import (
 
 const gitRemote = "https://github.com/" + Repo + ".git"
 
-var pushUnconfirmed = errors.New("project-push-unconfirmed; inspect remote branch before retry")
-
 type peerKey struct{}
 
 type publisher struct {
@@ -329,7 +327,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		return
 	}
 	g := github{installation: p.installation, token: t}
-	pushPack := func() error {
+	pushPack := func(ctx context.Context) error {
 		err := push(ctx, op, pack, t)
 		if errors.Is(err, pushUnconfirmed) {
 			p.installation.invalidate(t.value)
@@ -337,15 +335,12 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		return err
 	}
 	var result map[string]any
-	if op.Action == RepublishDraft {
-		result, err = g.republish(ctx, op, pushPack)
-	} else {
-		if pack != nil {
-			if err := pushPack(); err != nil {
-				writeReply(w, Reply{}, err)
-				return
-			}
-		}
+	switch op.Action {
+	case RepublishDraft:
+		result, err = g.republish(ctx, op, func() error { return pushPack(ctx) })
+	case "publish_draft":
+		result, err = g.draft(ctx, op, pushPack)
+	default:
 		result, err = g.publication(ctx, op)
 	}
 	if err != nil {

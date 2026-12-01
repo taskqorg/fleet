@@ -269,7 +269,7 @@ func capabilities(productionBrowserReady bool) []string {
 	if forgeRepoGrantedRef(fleetRepo) {
 		if os.Getenv("FLEET_HOST_ID") == projectpublisher.Executor {
 			if forgeLoginVerified(projectpublisher.Mode, projectpublisher.Host) {
-				c = append(c, projectpublisher.Capability, projectpublisher.SourceCapability, projectpublisher.PackReuseCapability)
+				c = append(c, projectpublisher.Capability, projectpublisher.SourceCapability, projectpublisher.PackReuseCapability, projectpublisher.DraftPackReuseCapability)
 			}
 		} else if _, err := exec.LookPath("git"); err == nil {
 			c = append(c, projectpublisher.SourceCapability)

@@ -4,8 +4,10 @@ package projectpublisher
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -35,6 +37,15 @@ const (
 	PackPending         = "pack_pending"
 	PackUnreserved      = "pack_unreserved"
 )
+
+const (
+	DraftPackReuseCapability = "publishing-app-draft-pack-reuse-v1:github:github.com:taskqorg/fleet"
+	DraftPackPrefix          = "draft-pack-"
+)
+
+func DraftPackID(execution, request string) string {
+	return fmt.Sprintf("%s%x", DraftPackPrefix, sha256.Sum256([]byte(execution+"\x00"+request)))
+}
 
 func Required(ref contract.RepoRef) bool {
 	return ref.Provider == "github" && ref.Host == Host && strings.EqualFold(ref.Slug, Repo)

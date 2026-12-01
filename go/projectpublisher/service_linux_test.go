@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,7 +34,8 @@ func TestPublishingAppAPI(t *testing.T) {
 	var operational string
 	var author, description, target string
 	var ready, queued bool
-	var statusWrites int
+	var statusWrites, draftWrites int
+	var branchExists bool
 	permissionsJSON, _ := json.Marshal(permissions)
 	repositoryJSON := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
 
@@ -102,6 +104,13 @@ func TestPublishingAppAPI(t *testing.T) {
 				Repo, !ready, author, head, branch, repositoryJSON, repositoryJSON)
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET " + repoPath + "/git/ref/heads/" + branch:
+			if !branchExists {
+				missing := reply("{}")
+				missing.StatusCode = http.StatusNotFound
+				return missing, nil
+			}
+			return reply(fmt.Sprintf(`{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, "refs/heads/"+branch, head)), nil
 		case "GET " + repoPath + "/pulls/42":
 			return reply(pr()), nil
 		case "GET " + repoPath + "/pulls":
@@ -113,8 +122,11 @@ func TestPublishingAppAPI(t *testing.T) {
 			}
 			return reply("[" + pr() + "]"), nil
 		case "POST " + repoPath + "/pulls":
+			draftWrites++
 			author = Actor
-			return reply(pr()), nil
+			lost := reply("{}")
+			lost.StatusCode = http.StatusBadGateway
+			return lost, nil
 		case "POST " + repoPath + "/statuses/" + head:
 			var input struct {
 				Description string `json:"description"`
@@ -214,15 +226,28 @@ func TestPublishingAppAPI(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"state":"UNPUBLISHED"`) {
 		t.Fatalf("unexpected unpublished status %s", w.Body)
 	}
-	// Enter the provider stage after the Git pack push. The fixture sends no pack to live GitHub.
+	repo := github{installation: installation, token: p.installation.cached}
+	draftCtx, cancelDraft := context.WithTimeout(context.Background(), draftReadbackTime)
+	defer cancelDraft()
+	created, err := repo.draft(draftCtx, approved, func(pushCtx context.Context) error {
+		if !errors.Is(pushCtx.Err(), context.DeadlineExceeded) || draftCtx.Err() != nil {
+			t.Fatalf("Git timeout did not preserve a live readback context: git=%v draft=%v", pushCtx.Err(), draftCtx.Err())
+		}
+		branchExists = true
+		return pushUnconfirmed
+	})
+	if err != nil || !branchExists || created["number"] != int64(42) || draftWrites != 1 {
+		t.Fatalf("draft creation receipt was not reconciled: %v %v (writes %d)", created, err, draftWrites)
+	}
+	// The provider already has the branch and draft. This readback needs no Git transport.
 	w = httptest.NewRecorder()
 	p.run(w, httptest.NewRequest(http.MethodPost, "/push", nil), approved, nil)
-	if !strings.Contains(w.Body.String(), `"pullRequestAuthor":"`+Actor+`"`) {
-		t.Fatalf("draft author unconfirmed: %s", w.Body)
+	if !strings.Contains(w.Body.String(), `"pullRequestAuthor":"`+Actor+`"`) ||
+		!strings.Contains(w.Body.String(), `"existing":true`) || draftWrites != 1 {
+		t.Fatalf("draft readback failed or duplicated publication: %s (writes %d)", w.Body, draftWrites)
 	}
 	recovery := Operation{Action: RepublishDraft, Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Lease: head}
 	var pushCalls int
-	repo := github{installation: installation, token: p.installation.cached}
 	gitPush := func() error {
 		pushCalls++
 		head = recovery.Head

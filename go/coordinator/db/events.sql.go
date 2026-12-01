@@ -568,3 +568,43 @@ func (q *Queries) EventsTransportConflicts(ctx context.Context, executionID stri
 	}
 	return items, nil
 }
+
+const legacyDraftRequestMatches = `-- name: LegacyDraftRequestMatches :one
+SELECT coalesce(bool_and(coalesce(
+  item->>'server' = 'project-publishing'
+  AND item->>'status' = 'failed'
+  AND item->'error'->>'message' LIKE '%publishing pack upload unconfirmed'
+  AND item->'arguments'->>'requestId' = $1::text
+  AND item->'arguments'->>'expectedHeadSha' = $2::text
+  AND item->'arguments'->>'title' = $3::text
+  AND item->'arguments'->>'body' = $4::text, false)), false)::boolean
+FROM (
+  SELECT payload#>'{data,item}' AS item FROM event
+  WHERE execution_id = $5 AND project_id = 'fleet' AND NOT delta AND type = 'item.completed'
+) AS completed
+WHERE item->>'type' = 'mcpToolCall' AND item->>'server' IN ('project-publishing', 'project-forge')
+  AND item->>'tool' = 'publish_draft'
+`
+
+type LegacyDraftRequestMatchesParams struct {
+	RequestID   string
+	HeadSha     string
+	Title       string
+	Body        string
+	ExecutionID *string
+}
+
+// Old pack reservations have no request ID. Reuse only when the producing
+// execution's retained draft attempts all identify the same timed-out request.
+func (q *Queries) LegacyDraftRequestMatches(ctx context.Context, arg LegacyDraftRequestMatchesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, legacyDraftRequestMatches,
+		arg.RequestID,
+		arg.HeadSha,
+		arg.Title,
+		arg.Body,
+		arg.ExecutionID,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
