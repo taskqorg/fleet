@@ -342,15 +342,29 @@ func uploadPublishingPack(ctx forgeContext, source, head string) (string, string
 
 func awaitPublishingPack(db *sql.DB, id string, seconds int) (string, string, error) {
 	r, err := wait(db, "transfers", id, seconds, false)
-	if err == nil && r == nil {
-		// Completion may time out after the upload has already reserved its artifact.
-		r, _, err = reply(db, "transfers", id, true)
-	}
 	if err != nil {
 		return "", "", err
 	}
 	if r == nil {
-		return id, projectpublisher.PackUnreserved, nil
+		// Verification backoff overwrites the reply, while the upload body retains
+		// its reservation. Read the terminal state and reservation in one snapshot.
+		var state, body string
+		var raw sql.NullString
+		if err := db.QueryRow("SELECT state,body,response FROM transfers WHERE id=?", id).Scan(&state, &body, &raw); err != nil {
+			return "", "", err
+		}
+		switch state {
+		case "done", "failed":
+			r, err = readReply(raw.String)
+			if err != nil {
+				return "", "", err
+			}
+		default:
+			if reserved := str0(readJob(body).ArtifactId); reserved != "" {
+				return reserved, projectpublisher.PackPending, nil
+			}
+			return id, projectpublisher.PackUnreserved, nil
+		}
 	}
 	result := typed[struct {
 		ArtifactId string `json:"artifactId"`
