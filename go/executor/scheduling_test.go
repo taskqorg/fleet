@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -25,8 +26,7 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES(?,?,1)", "retained", body); err != nil {
 		t.Fatal(err)
 	}
-	// Both records travel through the existing diagnosis tail. The send must already be visible
-	// while the coordinator holds the reply, since that process can leave without an outcome.
+	// The send must already be visible when the coordinator receives the request.
 	f, err := os.CreateTemp(t.TempDir(), "executor.log")
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,10 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	e.stopCtx = ctx
 	firstPollKey := "host=\"fake\" release=\"" + version + "\" executorStartedAt=1796057875324000 traceId=" + span.TraceID
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == pollRoute && r.URL.Query().Has("wait") {
+		if r.URL.Path == pollRoute {
+			if r.URL.Query().Has("wait") {
+				t.Error("the startup exchange asked the coordinator to hold the poll")
+			}
 			tail := strings.Join(logTail(f.Name(), 10), "\n")
 			if !strings.Contains(tail, "first command poll send: "+firstPollKey) {
 				t.Errorf("the send receipt was missing while the request was in flight: %q", tail)
@@ -64,6 +67,15 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if lastSignal == nil || lastSignal.Target == nil || *lastSignal.Target != "1.2.3" || lastSignal.AutoUpdate != "off" ||
 		lastSignal.ExecutorStartedAt == nil || *lastSignal.ExecutorStartedAt != e.startedAt {
 		t.Fatal("typed poll lost update fields")
+	}
+	data, err := os.ReadFile(filepath.Join(e.root, "update", "update.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signal updateSignal
+	if json.Unmarshal(data, &signal) != nil || !signal.PollOk || signal.Running != version ||
+		signal.ExecutorStartedAt == nil || *signal.ExecutorStartedAt != e.startedAt {
+		t.Fatalf("startup exchange did not persist health for this process: %+v", signal)
 	}
 	if _, err := e.poll(); err != nil {
 		t.Fatal(err)
