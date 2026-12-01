@@ -1,13 +1,14 @@
 # Session view
 
-**Status.** Built ([FLT-49](https://youtrack.ufobe.com/issue/FLT-49)): `SessionView` in [`app/src/views/session.tsx`](../../../app/src/views/session.tsx), its transcript is `Thread quiet`, folded by [`packages/ui/src/controls/tool-fold.ts`](../../../packages/ui/src/controls/tool-fold.ts). Home mounts it at `/home/C-…` ([FLT-48](https://youtrack.ufobe.com/issue/FLT-48)); Conversations mounts it in its work area. The `/conversations/<uuid>` redirect to the code URL comes with the Conversations rebuild.
+**Status.** Built ([FLT-49](https://youtrack.ufobe.com/issue/FLT-49)). Home, Conversations and Library bot entry use [`SessionView`](../../../app/src/views/session.tsx). Its transcript is `Thread quiet`, folded by [`tool-fold.ts`](../../../packages/ui/src/controls/tool-fold.ts). The `/conversations/<uuid>` redirect to the code URL comes with the Conversations rebuild.
 
 **App routes:**
 * `/home/C-FLT-12`: opened from Home; the rail keeps Home highlighted.
 * `/conversations/C-FLT-12`: opened from Conversations, from a project's Sessions facet, from a link or from Spotlight; the rail highlights Conversations.
+* `/conversations/C-FLT-12/from/B-FLT-1`: opened from **Talk to it** in a Library bot's detail; the rail and shell title identify Library.
 * `/conversations/<uuid>` (the current route) redirects to the code URL ([OR-38](../owner-rules.md), UR-69).
 
-Both URLs render the same view; only the frame around it differs (see **Frames**). The frame is an [owner decision](#owner-decisions).
+These URLs render the same session view in their respective [frames](#frames). Library entry uses the conversation code when available and accepts the session id when the code has yet to load.
 
 **Purpose.** The one place where a person works with a bot, a project PM or a task run ([principles](../owner-rules.md#principles-card) 2). It answers "what is this session doing, what does it need from me, and what has it done?" in that order.
 
@@ -16,6 +17,7 @@ Both URLs render the same view; only the frame around it differs (see **Frames**
 From top to bottom, then the context panel on the right:
 
 1. **Session head** (one line under the [shell header](../patterns/app-shell.md)):
+   * Library entry starts with a labelled return arrow. Its Actions menu also offers the Library return and the standalone conversation.
    * the avatar (a bot's mark, or `P` in the project's colour for a PM), the session's name and its project chip;
    * the [state dot and word](../controls/state-badge.md#dot-and-word) (OR-55);
    * while the session has a timer, the [timer chip](../controls/context-panel.md#timer-chip) (`5m · in 3m`, `paused · 5m`); a click opens Context (owner pick A, 2026-11-25);
@@ -44,7 +46,10 @@ From top to bottom, then the context panel on the right:
 |---|---|---|
 | Home (a session card, the composer, Wake) | `/home/C-…` | Full width right of the navigation; the shell header title is the session's name; Back returns to Home with its scroll ([OR-27](../owner-rules.md), UR-64). |
 | Conversations, a project's Sessions facet, a link, Spotlight | `/conversations/C-…` | The work area of Conversations, the session list stays in the control column with the row selected ([OR-24](../owner-rules.md), [OR-47](../owner-rules.md)). |
-| A phone (390 px) | either | The view fills the screen above the bottom bar; the context panel is a sheet opened from the Context toggle in the shell header ([OR-60](../owner-rules.md)). |
+| Library › Bots › Talk to it | `/conversations/C-…/from/B-…` | Full width with a labelled return arrow and a Library return action in the menu. Browser Back and the return action restore the bot's tab, opener focus and scroll for an in-app visit. A direct link can return to the bot's Overview. The menu can open the standalone conversation. |
+| A phone (390 px) | any session frame | The view fills the screen above the bottom bar. The context panel is a sheet opened from the Context toggle in the shell header ([OR-60](../owner-rules.md)). |
+
+The Library frame applies to the conversation opened from **Talk to it**. Opening another conversation from its thread uses that conversation’s standalone frame.
 
 ## States
 
@@ -69,7 +74,7 @@ From top to bottom, then the context panel on the right:
 
 | Part | Read or action |
 |---|---|
-| Head and state | the URL code resolves to the session ([D17](../decisions.md#2026-11-10-d17-human-entity-codes)), then `session_get`; state from the one vocabulary |
+| Head and state | The URL code resolves to the session ([D17](../decisions.md#2026-11-10-d17-human-entity-codes)). `session_view` reads the head and state. |
 | Transcript | `thread_entries` and `thread_blocks` with paging, `thread_search`; tool calls folded by the rule in **Tool lines** below |
 | Question card | `questions_list` for the session; answered with `questions_answer` |
 | Composer | `thread_composer`, `message_send`; Stop is `execution_stop` |
@@ -82,8 +87,8 @@ From top to bottom, then the context panel on the right:
 
 ## Owner decisions
 
-Decided by the owner on 2026-11-25 ([decisions](../decisions.md)):
-1. **Frame from Home:** `/home/C-…`, full width, Home stays highlighted; from anywhere else `/conversations/C-…` with the list.
+See [decisions](../decisions.md) for the shared session behavior.
+1. **Frames:** Home and Library bot entry open full width. Standalone and Conversations entry keep the Conversations list.
 2. **Context panel:** a column right of the transcript; on a phone, a sheet.
 3. **Conversations v2** (picks a2 b2 c2): results show only real outputs; MCP receipts are diagnostic, hidden and deleted after 7 days; work-item threads in one Home session per bot; tool chips per kind.
 

@@ -1,5 +1,6 @@
 /* Semantic data tables (OR-25, modern-web-guidance responsive-table) and disclosures. */
 @layer controls {
+  .bot-task-title.btn { max-inline-size: 100%; block-size: auto; white-space: normal; overflow-wrap: anywhere; text-align: start; }
   /* OR-66: the frame never scrolls sideways. DataTable stacks the rows (.stacked) when the columns do not fit. */
   .table-frame {
     max-inline-size: 100%;

@@ -33,7 +33,7 @@ Earlier rails had 15, then 9 sections. Legacy routes remain reachable as deep li
 | Earlier section (`registry.ts`) | Destination | Target route | Notes |
 |---|---|---|---|
 | `Overview` | `Home` (sessions and their questions) and `Live` (the technical picture) | `/home`, `/live` | The Needs-you inbox becomes questions on session cards (`OR-40`, `OR-53`). |
-| `Conversations` | `Conversations`; one session view everywhere | `/conversations/C-FLT-12`, from Home `/home/C-FLT-12` | [Session view](../design-system/pages/session.md) (`OR-51`). |
+| `Conversations` | `Conversations`; one session view everywhere | Standalone `/conversations/C-FLT-12`, Home `/home/C-FLT-12`, Library bot entry `/conversations/C-FLT-12/from/B-FLT-1` | [Session view](../design-system/pages/session.md) (`OR-51`). |
 | `Projects` | `Projects` with facets | `/projects/FLT` | Sessions · Tasks · Delivery · Results · Rules & methods. |
 | `Tasks`, `Results`, `Delivery` (and `/publishing`) | Facets of `Projects` and of the session that does the work; Spotlight finds them | `/projects/FLT/tasks/T-FLT-42`, `/projects/FLT/results/<id>`, `/projects/FLT/delivery/<n>` | Work is reached through who does it; across projects, the facet tabs of `/projects`. |
 | `Lab`, `Personal Lab` | `Lab` | `/lab`, `/lab/E-FLT-7` | `/personal-lab` becomes the saved view "Mine". |

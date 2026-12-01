@@ -35,7 +35,7 @@ export const pathname: Accessor<string> = () => locCell.value;
 export const currentUrl = () => (typeof location !== 'undefined' ? readInternal() : locCell.value + (searchCell.value ? '?' + searchCell.value : ''));
 export const search: Accessor<string> = () => searchCell.value;
 
-export function navigate(to: string, opts?: { replace?: boolean }) {
+export function navigate(to: string, opts?: { replace?: boolean; state?: unknown }) {
   if (typeof location === 'undefined' || typeof history === 'undefined') {
     const [pathPart, ...rest] = internalUrl(to.split('#')[0] || '/').split('?');
     locCell.value = pathPart || '/';
@@ -44,8 +44,8 @@ export function navigate(to: string, opts?: { replace?: boolean }) {
   }
   const url = new URL(to, location.origin);
   const next = targetUrl(url.pathname + url.search) + url.hash;
-  if (opts?.replace) history.replaceState(null, '', next);
-  else history.pushState(null, '', next);
+  if (opts?.replace) history.replaceState(opts.state ?? null, '', next);
+  else history.pushState(opts?.state ?? null, '', next);
   syncLocation();
 }
 

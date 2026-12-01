@@ -27,11 +27,13 @@ Deliver the operator and architect interfaces on the web first, across all proje
 
 The navigation has seven sections (Home, Live, Conversations, Projects, Lab, Library, System); Bots are in Library for every signed-in person, and the owner also sees System › People. See [information architecture](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) for the full section map.
 
-Chromium must be able to install each built workspace with its Fleet name and shared Fleet icon, launch its start URL standalone, and keep navigation between built workspaces in the installed window (manifest scope `/`). The page advertises the current workspace's manifest on direct entry and after in-app navigation, including browser Back and Forward.
+Chromium can install each built workspace with its Fleet name and shared Fleet icon and launch its start URL standalone. Scope `/` keeps navigation between built workspaces in the installed window. The current workspace advertises its manifest on direct entry, in-app navigation, Back and Forward.
 
-Manifest requests include the existing sign-in credentials through Cloudflare Access; installation does not grant access or cache authenticated API data.
+Manifest requests use the current Cloudflare Access credentials. Installing grants no access and caches no authenticated API data.
 
-Conversation with a product manager (PM) is the primary way to discuss and assign work. A PM is an ordinary conversation in a chosen agent with role-specific instructions, tools and project access. Conversations may span related projects; they are not permanent project channels. Conversation has no separate request object.
+Use an ordinary product manager (PM) conversation as the main way to discuss and assign work. Choose an agent with role-specific instructions, tools and project access. Conversations can span related projects. They differ from permanent project channels and have no separate request object.
+
+[Session frames](docs/design-system/pages/session.md#frames) define Library bot entry and return.
 
 - Projects and tasks: create and configure projects, describe work and set priorities.
 - Execution: balance work and track progress.
