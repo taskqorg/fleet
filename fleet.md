@@ -98,9 +98,7 @@ A task may have multiple executions for creation, review and rework. Later execu
 
 Created tasks continue without an open PM session; closing a session window does not cancel the task. An agent finishing does not establish task acceptance.
 
-Manual acceptance is not required for every task. Project rules determine which results need human acceptance and which can be accepted automatically. Operators can inspect results and intervene.
-
-Task acceptance selects a specific eligible result. Automatic acceptance of an agent result requires confirmed successful execution and a successful work report.
+Acceptance selects an eligible result under project and task rules. Operators can inspect and intervene. Agent auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results without a PR requirement auto-accept without a card.
 
 Task acceptance selects primary task work. A worker that a director starts for the task from outside it is primary. Work started inside the task, an invoked pipeline or a step cannot stand in for its parent task result. When the pipeline itself is the primary task work, its confirmed successful run supplies its verified canonical result artifact.
 
