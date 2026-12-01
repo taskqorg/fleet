@@ -58,24 +58,29 @@ SELECT EXISTS(SELECT 1 FROM managed_account
 
 -- name: AccountBindingQuotaIdentity :one
 -- Use only a native limits response for this exact account, host and binding.
-SELECT coalesce(CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,quotaIdentityFingerprint}'
+-- Finish matching the binding's commands before touching their limit readings.
+WITH binding_commands AS MATERIALIZED (
+ SELECT x.id, x.kind='agent_run' AS is_run, x.started_at, x.data, c.seq
+ FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
+      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+)
+SELECT coalesce(CASE WHEN c.is_run THEN e.payload #>> '{data,quotaIdentityFingerprint}'
   WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
   THEN encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
   END, '')::text AS fingerprint,
-  (CASE WHEN x.kind='agent_run' AND x.started_at IS NOT NULL
-    THEN (extract(epoch FROM x.started_at)*1000)::bigint
-    WHEN jsonb_typeof(x.data->'createdAt') = 'number'
-    THEN (x.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
- FROM execution x JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
- WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
- AND e.type='limit_reading' AND NOT e.delta
- AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
-       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits'
-       AND e.payload #>> '{data,source}'='probe')
-  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
-      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
-      AND e.payload #>> '{data,source}'='execution'
-      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'))
+  (CASE WHEN c.is_run AND c.started_at IS NOT NULL
+    THEN (extract(epoch FROM c.started_at)*1000)::bigint
+    WHEN jsonb_typeof(c.data->'createdAt') = 'number'
+    THEN (c.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
+ FROM binding_commands c JOIN event e ON e.execution_id=c.id
+ WHERE e.type='limit_reading' AND NOT e.delta
+ AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'
+     ELSE e.payload #>> '{data,source}'='probe' END
  ORDER BY c.seq DESC, e.seq DESC LIMIT 1;
 
 -- name: AccountQuotaReadings :many
