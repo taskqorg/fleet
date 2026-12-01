@@ -437,7 +437,12 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	}
 	var a answer
 	var pollOutcome string
-	if e.startedAt != 0 && e.firstPollSent.CompareAndSwap(false, true) {
+	first := e.firstPollSent.CompareAndSwap(false, true)
+	if first {
+		// Startup preparation and a full coordinator hold can outlast the updater's probe window.
+		wait = 0
+	}
+	if first && e.startedAt != 0 {
 		traceID, _, _ := obs.ParseTraceparent(obs.Traceparent(ctx))
 		e.logFirstPoll("send", traceID, "", 0)
 		defer func() {
@@ -499,7 +504,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	return reply, &sig, err
 }
 
-// heldPoll waits for the coordinator's held poll while this goroutine keeps ticking, so a process exit, its output,
+// heldPoll waits for the command poll (immediate on startup) while this goroutine keeps ticking, so a process exit, its output,
 // a script deadline, update drain, and resource samples never wait up to longPollWait for the answer. A tick failure
 // cancels the poll, waits for its goroutine and drops any reply: the executor stops, and commands without a receipt
 // stay pending on the coordinator (host_poll.go selects status 'pending') for delivery again.

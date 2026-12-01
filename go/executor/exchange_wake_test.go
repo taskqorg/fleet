@@ -78,7 +78,11 @@ func TestHeldPollStopsOnShutdown(t *testing.T) {
 	e, _ := scriptExecutor(t)
 	f := newHeldPoll(t, e)
 	stopCtx, cancelStop := context.WithCancel(context.Background())
+	defer cancelStop()
 	e.stopCtx = stopCtx
+	if err := e.exchange(); err != nil {
+		t.Fatalf("startup exchange: %v", err)
+	}
 	returned := make(chan error, 1)
 	go func() { returned <- e.exchange() }()
 	f.waitHeld(t)
