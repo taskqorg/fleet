@@ -418,7 +418,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
 	// the conversation held that lock for 15 s and 68 s on bot conversations of 529 and 1090 runs whose runs changed
 	// host (2026-11-30, C-DAM-570 and C-FLT-941), with every GLOBAL writer queued behind a receipt waiting for it.
-	turns, err := transcriptRecent(q, liveSession.ID, pid)
+	turns, err := transcriptRecent(q, liveSession.ID, pid, e.ID)
 	if err != nil {
 		return err
 	}

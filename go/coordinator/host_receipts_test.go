@@ -50,8 +50,9 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 		if got := deref(payload.NativeSessionId); got != wantNative {
 			t.Fatalf("start native ID = %q, want %q", got, wantNative)
 		}
-		if wantNative == "" && !strings.Contains(deref(payload.Text), "Current request:\n"+text) {
-			t.Fatal("fresh start omitted the handoff")
+		if wantNative == "" && (!strings.Contains(deref(payload.Text), "Current request:\n"+text) ||
+			strings.Count(deref(payload.Text), text) != 1) {
+			t.Fatalf("fresh start lost the handoff or repeated the new request: %q", deref(payload.Text))
 		}
 		return command
 	}
@@ -177,14 +178,17 @@ func TestCodexForkRecoveryRetainsHistory(t *testing.T) {
 	 ('context-unknown','agent_run','failed','unconfirmed','context-child','windows','codex',now(),'{"startedAt":3}'),
 	 ('native-unknown','agent_run','failed','unconfirmed','native-child','windows','codex',now(),'{"startedAt":4}');
 	 INSERT INTO message (id,session_id,execution_id,text,payload) VALUES
-	 ('m-before','fork-parent','parent-before','source context','{}'),
+	 ('m-before','fork-parent','parent-before','source context at fork','{}'),
 	 ('m-after','fork-parent','parent-after','private later source turn','{}'),
 	 ('m-context','context-child','context-unknown','uncertain side effect','{}'),
-	 ('m-native','native-child','native-unknown','uncertain side effect','{}');`); err != nil {
+	 ('m-native','native-child','native-unknown','uncertain side effect','{}');
+	 INSERT INTO event (id,execution_id,session_id,delta,type,event_seq,payload)
+	 VALUES ('late-reply','parent-before','fork-parent',false,'item.completed',1,
+	  '{"data":{"fleetNormalized":{"blocks":[{"kind":"text","role":"agent","markdown":"private reply retained after fork"}]}}}');`); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		h := agentHandoff{ID: "initial-fork-context", SessionID: "context-child", Strategy: "fork_summary",
+		h := agentHandoff{ID: "initial-fork-context", SessionID: "context-child", Strategy: "fork_summary", Text: "source context at fork",
 			Turns: []string{"parent-before"}, State: "delivered", ExecutionID: "context-unknown"}
 		if err := handoffPut(q, &h); err != nil {
 			return err
@@ -214,6 +218,7 @@ func TestCodexForkRecoveryRetainsHistory(t *testing.T) {
 			p := agentView[contract.StartPayload](command.Payload)
 			text := deref(p.Text)
 			if deref(p.NativeSessionId) != "" || strings.Contains(text, "private later source turn") ||
+				strings.Contains(text, "private reply retained after fork") ||
 				!strings.Contains(text, "[codex, unconfirmed]\nUser: uncertain side effect") ||
 				!strings.HasSuffix(text, "Current request:\nnew request") ||
 				strings.Contains(text, "source context") != (id == "context-child") ||
@@ -358,7 +363,7 @@ func TestBoundedHandoffReadsRecentRepliesOnly(t *testing.T) {
 		if whole, err = transcriptForProject(q, session, "specq"); err != nil {
 			return err
 		}
-		recent, err = transcriptRecent(q, session, "specq")
+		recent, err = transcriptRecent(q, session, "specq", "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
