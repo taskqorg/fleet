@@ -758,7 +758,8 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := settleTask(q, id, ""); err != nil || pending {
+	state, err := settleTask(q, id, "")
+	if err != nil || pending {
 		return false, err
 	}
 	if bindingFailure {
@@ -766,6 +767,15 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if !needsDecision && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed) {
 		return false, nil
+	}
+	if !needsDecision && (state == "in_progress" || state == "waiting") {
+		open = slices.DeleteFunc(open, func(offer db.TaskOpenAcceptancesRow) bool {
+			return slices.Contains(superseded, offer.ID)
+		})
+		accepted, err := autoAcceptNonPRBotResult(q, task, latest, open)
+		if accepted || err != nil {
+			return accepted, err
+		}
 	}
 	t, err := q.db().TaskIdle(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1239,15 +1249,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 		if cur.Kind == db.QuestionKindAcceptance {
 			if answer == "accepted" {
-				if _, err := taskTransition(q, t, "accepted", ""); err != nil {
-					return nil, err
-				}
-				ids := []string{}
-				ids = append(ids, data.ArtifactIds...)
-				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t, AcceptedBy: &by, ArtifactIds: ids}); err != nil {
-					return nil, err
-				}
-				if err := deliveredTeardown(q, t); err != nil {
+				if err := acceptTaskResult(q, t, by, data.ArtifactIds); err != nil {
 					return nil, err
 				}
 			}
@@ -1287,6 +1289,18 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	return questionRecord(q, id)
+}
+
+func acceptTaskResult(q *Request, id, by string, artifacts []string) error {
+	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
+		return err
+	}
+	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
+		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...),
+	}); err != nil {
+		return err
+	}
+	return deliveredTeardown(q, id)
 }
 
 // excludeCheck: an excludeProjectIds list holds no empty id (a JSON null decodes to one), so an exclusion is never skipped
