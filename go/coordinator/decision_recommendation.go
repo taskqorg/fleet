@@ -97,12 +97,17 @@ func recommendDecision(q *Request, r *contract.QuestionRecommendRequest) (contra
 	if err := checkQuestionRecommendation(r.Recommendation, choices); err != nil {
 		return out, err
 	}
-	patch := map[string]any{}
+	if r.Recommendation == nil && r.Presentation == nil {
+		return out, fail(400, "Supply a recommendation or localized decision copy")
+	}
+	patch := struct {
+		Recommendation *contract.QuestionRecommendation       `json:"inboxRecommendation,omitempty"`
+		Presentation   *contract.TelegramDecisionPresentation `json:"inboxPresentation,omitempty"`
+	}{Recommendation: r.Recommendation, Presentation: r.Presentation}
 	if r.Recommendation != nil {
 		if rec := decisionRecommendation(data); rec != nil && *rec != *r.Recommendation {
 			return out, fail(409, "The decision already has another recommendation")
 		}
-		patch["inboxRecommendation"] = r.Recommendation
 	}
 	if p := r.Presentation; p != nil {
 		if p.Language != "ru" || !deliveryDecisionLine(p.Summary, 400) || len(p.Options) != len(choices) {
@@ -123,10 +128,6 @@ func recommendDecision(q *Request, r *contract.QuestionRecommendRequest) (contra
 		if data.InboxPresentation != nil && !bytes.Equal(jsonBytes(data.InboxPresentation), jsonBytes(p)) {
 			return out, fail(409, "The decision already has localized copy")
 		}
-		patch["inboxPresentation"] = p
-	}
-	if len(patch) == 0 {
-		return out, fail(400, "Supply a recommendation or localized decision copy")
 	}
 	n, err := q.db().TelegramDecisionSaveRecommendation(q.ctx(), db.TelegramDecisionSaveRecommendationParams{
 		ID: row.ID, Copy: jsonBytes(patch),
