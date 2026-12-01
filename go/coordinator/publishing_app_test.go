@@ -82,14 +82,20 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		prior := newID()
 		request := "invented-initial-draft"
 		pack := projectpublisher.DraftPackID(prior, request)
+		legacyPack := newID()
 		write(func(q *Request) error {
 			if err := executionWrite(q, &agentExecution{ID: prior, SessionID: session, ProjectID: "fleet", TaskID: task.Id, HostID: ptr("invented-remote"),
 				State: "succeeded", CreatedAt: now.UnixMilli(), Dispatch: &agentDispatch{ProjectID: ptr("fleet"), WorkspaceKey: ptr(key)}}); err != nil {
 				return err
 			}
-			return q.db().ArtInsert(q.ctx(), db.ArtInsertParams{ID: pack, ProjectID: ptr("fleet"), Scope: "prod",
+			row := db.ArtInsertParams{ID: pack, ProjectID: ptr("fleet"), Scope: "prod",
 				ContentHash: strings.Repeat("c", 64), Size: 23, MediaType: projectpublisher.PackMediaType, Name: "publishing-" + *b.ExpectedHeadSha + ".pack",
-				ExecutionID: &prior, TaskID: &task.Id, Role: "diagnostic", State: "pending"})
+				ExecutionID: &prior, TaskID: &task.Id, Role: "diagnostic", State: "pending"}
+			if err := q.db().ArtInsert(q.ctx(), row); err != nil {
+				return err
+			}
+			row.ID, row.State = legacyPack, "stored"
+			return q.db().ArtInsert(q.ctx(), row)
 		})
 		g := appPublishingGrant{source: source, request: request, packTask: task.Id, packSession: session,
 			packWorkspace: "/" + contract.WorkspaceSession(session, key), packReuseReady: true,
@@ -118,10 +124,30 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			if id, err := queueAppPack(q, other, pack); id != "" || !strings.Contains(fmt.Sprint(err), "not advertised") {
 				t.Fatalf("older relay got a cross-turn pack: %s, %v", id, err)
 			}
+			if id, err := queueAppPack(q, g, legacyPack); id != "" || !strings.Contains(fmt.Sprint(err), "no unambiguous retained draft request") {
+				t.Fatalf("legacy pack without provenance got a relay: %s, %v", id, err)
+			}
+			if err := q.db().EventsInsert(q.ctx(), jsonBytes([]doc{{
+				"id": newID(), "delta": false, "executionId": prior, "sessionId": session, "projectId": "fleet",
+				"seq": 1, "type": "item.completed", "at": now.UnixMilli(),
+				"payload": doc{"data": doc{"item": doc{"type": "mcpToolCall", "server": "project-publishing", "tool": "publish_draft", "status": "failed",
+					"error":     doc{"message": "publishing pack upload unconfirmed"},
+					"arguments": doc{"requestId": request, "expectedHeadSha": g.op.Head, "title": g.op.Title, "body": g.op.Body}}}},
+			}})); err != nil {
+				return err
+			}
+			other = g
+			other.request = "another-draft"
+			if id, err := queueAppPack(q, other, legacyPack); id != "" || !strings.Contains(fmt.Sprint(err), "no unambiguous retained draft request") {
+				t.Fatalf("legacy pack crossed requests: %s, %v", id, err)
+			}
 			var err error
-			relay, err = queueAppPack(q, g, pack)
+			relay, err = queueAppPack(q, g, legacyPack)
 			if err != nil {
 				return err
+			}
+			if relay != appPackCommandID(source, request) {
+				t.Fatal("initial relay must keep its rollback-compatible identity")
 			}
 			c, err := commandGet(q, relay)
 			if err != nil {
@@ -131,7 +157,7 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			if err := json.Unmarshal(c.Payload, &payload); err != nil {
 				return err
 			}
-			if deref(payload.PackArtifactId) != pack || deref(payload.SourceExecutionId) != source ||
+			if deref(payload.PackArtifactId) != legacyPack || deref(payload.SourceExecutionId) != source ||
 				deref(payload.ExpectedHeadSha) != g.op.Head || deref(payload.Branch) != branch || payload.RequestId != request {
 				t.Fatalf("relay changed the request or pack binding: %+v", payload)
 			}
@@ -144,7 +170,9 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			}, auditExtra{ProjectID: ptr("fleet")})
 		})
 		write(func(q *Request) error {
-			if id, err := queueAppPack(q, g, ""); id != relay || err != nil {
+			later := g
+			later.source = newID() // the active source has already been scoped by the caller
+			if id, err := queueAppPack(q, later, ""); id != relay || err != nil {
 				t.Fatalf("same request did not reconcile the existing relay: %s, %v", id, err)
 			}
 			return nil

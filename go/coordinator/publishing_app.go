@@ -472,7 +472,7 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	op := g.op
 	recovery := op.Action == projectpublisher.RepublishDraft
 	cmdID := appPackCommandID(g.source, firstString(g.request, packID))
-	if g.packTask != "" && strings.TrimSpace(g.request) != "" {
+	if recovery {
 		cmdID = appPackCommandID(g.packTask+"\x00"+op.Branch, g.request)
 	}
 	id, err := existingAppPackRelay(q, g, cmdID)
@@ -502,7 +502,8 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		return "", fail(403, "Publishing pack does not match the source execution and head")
 	}
 	packSource := deref(x.ExecutionID)
-	if !recovery && strings.HasPrefix(packID, projectpublisher.DraftPackPrefix) &&
+	requestBoundPack := strings.HasPrefix(packID, projectpublisher.DraftPackPrefix)
+	if !recovery && requestBoundPack &&
 		packID != projectpublisher.DraftPackID(packSource, g.request) {
 		return "", fail(403, "Publishing pack belongs to another draft request")
 	}
@@ -515,8 +516,20 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 			return "", err
 		}
 		if prior.SessionID != g.packSession || publicationExecutionBranch("", prior) != g.packWorkspace ||
-			firstString(prior.dispatchProject(), prior.ProjectID) != "fleet" {
+			firstString(prior.dispatchProject(), prior.ProjectID) != "fleet" ||
+			(prior.TaskID != "" && prior.TaskID != g.packTask) {
 			return "", fail(403, "Publishing pack does not match the owning task session and workspace")
+		}
+		if !recovery && !requestBoundPack {
+			matches, err := q.db().LegacyDraftRequestMatches(q.ctx(), db.LegacyDraftRequestMatchesParams{
+				ExecutionID: &packSource, RequestID: g.request, HeadSha: op.Head, Title: op.Title, Body: op.Body,
+			})
+			if err != nil {
+				return "", err
+			}
+			if !matches {
+				return "", fail(403, "Legacy publishing pack has no unambiguous retained draft request")
+			}
 		}
 	}
 	switch x.State {
@@ -558,8 +571,8 @@ func existingAppPackRelay(q *Request, g appPublishingGrant, cmdID string) (strin
 	if g.packTask == "" || strings.TrimSpace(g.request) == "" {
 		return "", nil
 	}
-	// The preceding release keyed the relay by source execution. Check the owning
-	// workspace's previous turns independently of any pack supplied in this call.
+	// Check the owning workspace's earlier source-keyed relays independently
+	// of any pack supplied here. Initial drafts retain that key for rollback.
 	prior, err := executionsAs[agentExecution](q, &g.packSession)
 	if err != nil {
 		return "", err
@@ -571,6 +584,9 @@ func existingAppPackRelay(q *Request, g appPublishingGrant, cmdID string) (strin
 			continue
 		}
 		id := appPackCommandID(e.ID, g.request)
+		if id == cmdID {
+			continue
+		}
 		c, err := commandGet(q, id)
 		if errors.Is(err, errNotFound) {
 			continue
@@ -594,6 +610,7 @@ func matchAppPackRelay(c agentCommand, g appPublishingGrant) error {
 	var old contract.PublishingCommandPayload
 	if json.Unmarshal(c.Payload, &old) != nil || c.HostID != projectpublisher.Executor || c.Kind != string(contract.CommandKindPublishing) ||
 		old.Action != op.Action || old.ProjectId != "fleet" || old.RequestId != g.request ||
+		old.Provider != "github" || old.Host != projectpublisher.Host || old.Repo != projectpublisher.Repo || old.BaseBranch != op.Base ||
 		(g.packTask == "" && deref(old.SourceExecutionId) != g.source) ||
 		deref(old.PackArtifactId) == "" || deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
 		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease ||

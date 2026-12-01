@@ -228,7 +228,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	repo := github{installation: installation, token: p.installation.cached}
 	created, err := repo.draft(context.Background(), approved, func() error {
 		branchExists = true
-		return nil
+		return pushUnconfirmed
 	})
 	if err != nil || !branchExists || created["number"] != int64(42) || draftWrites != 1 {
 		t.Fatalf("draft creation receipt was not reconciled: %v %v (writes %d)", created, err, draftWrites)

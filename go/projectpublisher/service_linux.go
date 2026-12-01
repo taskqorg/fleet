@@ -27,8 +27,6 @@ import (
 
 const gitRemote = "https://github.com/" + Repo + ".git"
 
-var pushUnconfirmed = errors.New("project-push-unconfirmed; inspect remote branch before retry")
-
 type peerKey struct{}
 
 type publisher struct {

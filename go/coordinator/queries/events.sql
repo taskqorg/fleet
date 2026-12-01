@@ -45,6 +45,24 @@ SELECT * FROM event WHERE execution_id=$1 ORDER BY seq;
 -- name: EventByID :one
 SELECT * FROM event WHERE id=$1;
 
+-- name: LegacyDraftRequestMatches :one
+-- Old pack reservations have no request ID. Reuse only when the producing
+-- execution's retained draft attempts all identify the same timed-out request.
+SELECT coalesce(bool_and(coalesce(
+  item->>'server' = 'project-publishing'
+  AND item->>'status' = 'failed'
+  AND item->'error'->>'message' LIKE '%publishing pack upload unconfirmed'
+  AND item->'arguments'->>'requestId' = @request_id::text
+  AND item->'arguments'->>'expectedHeadSha' = @head_sha::text
+  AND item->'arguments'->>'title' = @title::text
+  AND item->'arguments'->>'body' = @body::text, false)), false)::boolean
+FROM (
+  SELECT payload#>'{data,item}' AS item FROM event
+  WHERE execution_id = @execution_id AND project_id = 'fleet' AND NOT delta AND type = 'item.completed'
+) AS completed
+WHERE item->>'type' = 'mcpToolCall' AND item->>'server' IN ('project-publishing', 'project-forge')
+  AND item->>'tool' = 'publish_draft';
+
 -- name: EventsAtSeq :many
 -- The events and deltas of an execution at sequence @seq.
 SELECT * FROM event WHERE execution_id= @execution_id AND event_seq= @seq ORDER BY seq;

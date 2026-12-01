@@ -114,7 +114,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 				return nil, err
 			}
 			if state != "stored" {
-				return pendingPublishingPack(*args.RequestId, id, state), nil
+				return pendingPublishingPack(*args.RequestId, head, id, state), nil
 			}
 			req.PackArtifactId = &id
 			if err := checkAppLocalHead(ctx, head, true); err != nil {
@@ -187,13 +187,13 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if remotePush && req.PackArtifactId != nil {
 		switch out["state"] {
 		case projectpublisher.PackPending:
-			return pendingPublishingPack(*args.RequestId, *req.PackArtifactId, projectpublisher.PackPending), nil
+			return pendingPublishingPack(*args.RequestId, head, *req.PackArtifactId, projectpublisher.PackPending), nil
 		case projectpublisher.PackUnreserved:
 			id := *req.PackArtifactId
 			if failedPublishingTransfer(ctx, id, head) {
 				return nil, errors.New("publishing pack transfer failed before reservation. Read live status before staging another pack")
 			}
-			return pendingPublishingPack(*args.RequestId, id, projectpublisher.PackUnreserved), nil
+			return pendingPublishingPack(*args.RequestId, head, id, projectpublisher.PackUnreserved), nil
 		}
 	}
 	if args.RequestId != nil {
@@ -215,12 +215,12 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	return out, nil
 }
 
-func pendingPublishingPack(request, artifact, state string) M {
-	next := "Read live PR status, then resume the same draft request and exact head with this packArtifactId. For a rebase, confirm the remote lease still matches."
+func pendingPublishingPack(request, head, artifact, state string) M {
+	next := "Read live PR status, then resume the same request with project-publishing.publish_draft using this packArtifactId and expectedHeadSha. For a rebase, confirm the remote lease still matches."
 	if state == projectpublisher.PackUnreserved {
-		next = "Fleet has no visible reservation for this pack yet. If this is the ID returned by your transfer, read live status and resume the same request with it. Resume on the source host to check a pre-reservation failure."
+		next = "Fleet has no visible reservation for this pack yet. Read live status, then resume the same request with project-publishing.publish_draft using this packArtifactId and expectedHeadSha. Resume on the source host to check a pre-reservation failure."
 	}
-	return M{"state": state, "published": false, "packArtifactId": artifact, "requestId": request, "next": next}
+	return M{"state": state, "published": false, "packArtifactId": artifact, "requestId": request, "expectedHeadSha": head, "next": next}
 }
 
 func failedPublishingTransfer(ctx forgeContext, id, head string) bool {

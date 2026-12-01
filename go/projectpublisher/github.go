@@ -14,6 +14,8 @@ import (
 
 const repoPath = "/repos/" + Repo
 
+var pushUnconfirmed = errors.New("project-push-unconfirmed; inspect remote branch before retry")
+
 func validSHA(s string) bool {
 	if len(s) != 40 || s != strings.ToLower(s) {
 		return false
@@ -221,7 +223,13 @@ func (g github) draft(ctx context.Context, op Operation, push func() error) (map
 			return nil, errors.New("pull request and branch heads disagree; read status before retrying")
 		}
 		if err := push(); err != nil {
-			return nil, err
+			if !errors.Is(err, pushUnconfirmed) {
+				return nil, err
+			}
+			observed, readErr := g.branchHead(ctx, op.Branch)
+			if readErr != nil || observed != op.Head {
+				return nil, err
+			}
 		}
 	}
 	return g.publication(ctx, op)

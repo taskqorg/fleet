@@ -45,7 +45,8 @@ func TestRemoteInitialDraftPackResume(t *testing.T) {
 	}
 	args := publishingArgs{Title: &title, Body: &body, RequestId: &request, PackArtifactId: &pack, ExpectedHeadSha: &head}
 	pending, err := appPublishing(ctx, ref, "publish_draft", args)
-	if err != nil || pending["state"] != projectpublisher.PackPending || pending["packArtifactId"] != pack || pending["requestId"] != request {
+	if err != nil || pending["state"] != projectpublisher.PackPending || pending["packArtifactId"] != pack ||
+		pending["requestId"] != request || pending["expectedHeadSha"] != head {
 		t.Fatalf("pending draft lost its continuation: %v %v", pending, err)
 	}
 	resumed, err := appPublishing(ctx, ref, "publish_draft", args)
