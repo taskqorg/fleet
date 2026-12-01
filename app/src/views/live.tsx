@@ -90,10 +90,6 @@ export function Live(props: { wall: boolean }) {
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const indices = useView('analytics_live_indices', () => props.wall ? null : {});
-  const lowFlow = createMemo(() => {
-    const share = indices.data?.flow.at(-1)?.share;
-    return share != null && share <= 0.05;
-  });
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
@@ -325,9 +321,7 @@ export function Live(props: { wall: boolean }) {
     <div class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
-        <Show when={pill().state !== 'working' || !lowFlow()}>
-          <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
-        </Show>
+        <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
         <span class="grow" />
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>

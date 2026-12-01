@@ -11,7 +11,7 @@
 A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall mode the page fills the screen. From top to bottom:
 
 1. **Status bar.**
-   * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest observed Flow is 5% or less.
+   * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
    * The focus (OR-34) and the clock.
 2. **Flow and Cost per result.** The [linked hourly charts](#flow-and-cost-per-result) lead the left column on normal Live.
 3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:

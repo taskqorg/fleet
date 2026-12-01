@@ -17,6 +17,7 @@ const reasonNames: Record<string, string> = {
 const share = (n: number | null | undefined) => n == null ? 'Unavailable' : percent(n, 1).text;
 const usd = (n: number | null | undefined) => n == null ? 'Unavailable' : money(n).text;
 const decimal = (n: number | null | undefined) => n == null ? 'Unavailable' : n.toLocaleString('en', {maximumFractionDigits: 1});
+const lowFlow = (point: Flow | undefined) => point?.share != null && point.share <= 0.05;
 const reasonKey = (reason: string) => reason === 'held' ? 'paused' : Object.hasOwn(reasonNames, reason) ? reason : 'unknown';
 const sumReasons = (p: Flow | undefined, key: string) => p?.reasons.reduce((n, r) =>
   n + (reasonKey(r.reason) === key ? r.tasks : 0), 0) ?? 0;
@@ -27,7 +28,10 @@ const costState = (p: Cost | undefined) => !p ? 'missing' : p.index != null ? (p
 function costReason(p: Cost | undefined) {
   if (!p) return 'No cost data for this hour.';
   const state = costState(p);
-  if (state === 'partial') return `Partial coverage · ${p.baselineDaysKnown} of 7 usable baseline days${p.unpricedRuns ? ` · ${p.unpricedRuns} runs with incomplete prices` : ''}`;
+  if (state === 'partial') {
+    if (p.baselineDaysKnown === 7 && !p.unpricedRuns) return 'Partial coverage · Some baseline runs lack complete prices.';
+    return `Partial coverage · ${p.baselineDaysKnown} of 7 usable baseline days${p.unpricedRuns ? ` · ${p.unpricedRuns} runs with incomplete prices` : ''}`;
+  }
   if (state === 'unpriced') return `${p.unpricedRuns} ${p.unpricedRuns === 1 ? 'run lacks' : 'runs lack'} complete pricing.`;
   if (state === 'baseline') return p.baselineDaysKnown === 7 ? 'The baseline mean is unavailable or zero.' :
     `${p.baselineDaysKnown} of 7 baseline days can be priced with a result.`;
@@ -196,7 +200,8 @@ export function LiveIndices(p: { data?: Reply | null; error?: boolean; retry?: (
   const pricedHours = () => p.data?.cost.filter(x => x.index !== null).length ?? 0;
   const baselineHours = () => p.data?.cost.filter(x => costState(x) === 'baseline').length ?? 0;
 
-  return <section class="li" aria-label="Live work indices" onKeyDown={e => { if (e.key === 'Escape') reset(); }}>
+  return <section class="li" aria-label="Live work indices" data-low-flow={lowFlow(f()) || lowFlow(p.data?.flow.at(-1)) ? '' : undefined}
+    onKeyDown={e => { if (e.key === 'Escape') reset(); }}>
     <Show when={hours().length} fallback={<div class="li-card">
       <h2 ref={flowHeading} tabindex="-1">Flow and cost per result</h2>
       <Show when={p.error} fallback={<p class="li-muted">{p.data ? 'No completed hours in this window.' : 'Loading hourly data…'}</p>}>

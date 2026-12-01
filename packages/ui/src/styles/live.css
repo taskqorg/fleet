@@ -109,6 +109,7 @@
   .live { container: live / inline-size; display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; padding: var(--space-4) var(--space-5) var(--space-6); }
   .live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; min-block-size: var(--size-chip); }
   .live-bar > .spill { min-width: 0; }
+  .live:has(.li[data-low-flow]) .live-bar > .spill[data-state=working] { display: none; }
   .live-bar .brand { flex: none; }
   .live-focus { font-size: var(--font-size-sm); white-space: nowrap; }
   .live-clock { font-size: var(--font-size-2xl); font-weight: var(--font-weight-bold); font-variant-numeric: tabular-nums; }
