@@ -24,4 +24,10 @@ func TestDispatchHostLivenessDuringPass(t *testing.T) {
 	if !k.hostOnline(a, "polling", now) {
 		t.Fatal("host with a newer poll is offline in the same dispatch pass")
 	}
+
+	a.enterHostPoll("first-poll")
+	defer a.exitHostPoll("first-poll")
+	if k.hostOnline(a, "first-poll", nowMs()) {
+		t.Fatal("first poll made a host eligible without its observation in the pass")
+	}
 }

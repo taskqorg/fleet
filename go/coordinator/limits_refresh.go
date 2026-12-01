@@ -47,7 +47,7 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen m
 	now := float64(nowMs())
 	for _, c := range candidates {
 		s := c.limitAccount
-		if s == nil || now-q.app.effectiveHostSeen(c.Host, persistedSeen[c.Host]) >= onlineMs {
+		if s == nil || now-q.app.placementHostSeen(persistedSeen, c.Host) >= onlineMs {
 			continue
 		}
 		switch harness := accountHarness(*s); harness {
@@ -185,7 +185,7 @@ func requestLimitProbe(q *Request, id, harness string, bindings []quotaProbeBind
 			reason = "binding " + binding + " on " + host + " is not ready; login needed"
 		case !allowed:
 			reason = harness + " is not allowed on host " + host
-		case now-q.app.effectiveHostSeen(host, persistedSeen[host]) >= onlineMs:
+		case now-q.app.placementHostSeen(persistedSeen, host) >= onlineMs:
 			reason = "host " + host + " is offline"
 		default:
 			mode, trigger := "limits", ""

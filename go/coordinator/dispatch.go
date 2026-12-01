@@ -296,7 +296,16 @@ type dispatchContext struct {
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
 
 func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
-	return float64(now)-a.effectiveHostSeen(id, k.persistedSeen[id]) < onlineMs
+	return float64(now)-a.placementHostSeen(k.persistedSeen, id) < onlineMs
+}
+
+// placementHostSeen refreshes liveness only for hosts whose observation was captured.
+func (a *App) placementHostSeen(persistedSeen map[string]float64, id string) float64 {
+	seen, observed := persistedSeen[id]
+	if !observed {
+		return 0
+	}
+	return a.effectiveHostSeen(id, seen)
 }
 
 // dispatchHost: the fields dispatch reads of a live execution host record (hostsLive).
@@ -855,7 +864,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	dp := x.payload()
 	appReady := deref(projectID) == "fleet" && k.hosts[projectpublisher.Executor].ID != "" &&
-		a.effectiveHostSeen(projectpublisher.Executor, k.persistedSeen[projectpublisher.Executor]) > float64(nowMs()-hostStaleMs) &&
+		a.placementHostSeen(k.persistedSeen, projectpublisher.Executor) > float64(nowMs()-hostStaleMs) &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	limitNow, limitInterval := nowMs(), limitRefreshInterval()
