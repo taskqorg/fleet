@@ -404,4 +404,86 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		}
 		return nil
 	})
+	// Old roomless cards may have been answered before any Russian copy arrived.
+	exec(`INSERT INTO bot(id, project_id, director, revision) VALUES ('tg-duty','hello-world',$1,1)`, testOwnerEmail)
+	exec(`INSERT INTO execution(id, kind, state, observation, bot_id, directed_by)
+		VALUES ('tg-localizer','agent_run','running','confirmed','tg-duty',$1)`, testOwnerEmail)
+	exec(`INSERT INTO telegram_outbox(id, chat_id, kind, edit_message_id, text, state)
+		VALUES ('qlog:'||$1,$2,'edit',$3,'Earlier answer history','sent')`, id, chat, message)
+	write(func(q *Request) error {
+		candidates, err := q.db().TelegramAnsweredPrivateCardsToLocalize(q.ctx())
+		if err != nil {
+			return err
+		}
+		if len(candidates) != 1 || candidates[0].ID != id {
+			t.Fatal("answered Russian card was not eligible for backfill")
+		}
+		if count, err := q.db().TelegramDecisionAskRecommendation(q.ctx(), db.TelegramDecisionAskRecommendationParams{
+			ID: id, BotID: "tg-duty", Russian: true,
+		}); err != nil || count != 1 {
+			t.Fatalf("answered card localization could not be assigned: %d, %v", count, err)
+		}
+		before, err := q.db().TaskQuestion(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:tg-localizer"
+		if _, err := recommendDecision(q, &contract.QuestionRecommendRequest{
+			QuestionCode:   deref(before.Code),
+			Recommendation: &contract.QuestionRecommendation{Option: "A", Reason: "Earlier draft"},
+			Presentation: &contract.TelegramDecisionPresentation{
+				Language: "ru", Summary: "Какую подпись поставить на карточке?",
+				Options: map[string]contract.TelegramDecisionOption{
+					"A":          {Label: "Первая подпись", Effect: "Оставить исходную подпись"},
+					"B":          {Label: "Вторая подпись", Effect: "Поставить подпись из глоссария"},
+					designRework: {Label: "На доработку", Effect: "Вернуть работу с замечаниями"},
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		after, err := q.db().TaskQuestion(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if deref(after.Answer) != deref(before.Answer) || deref(after.AnsweredBy) != deref(before.AnsweredBy) ||
+			after.AnsweredAt == nil || !after.AnsweredAt.Equal(*before.AnsweredAt) {
+			t.Fatal("localization changed the recorded decision")
+		}
+		row, data, _, err := telegramPrivateDecision(q, id, true)
+		if err != nil {
+			return err
+		}
+		fresh, freshKeys, err := telegramDecisionContent(q, row, data, "choice", "ru", nil, true)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(fresh, "Рекомендация: Вторая подпись") ||
+			freshKeys.InlineKeyboard[0][0]["callback_data"] != "qp:"+id+":1" {
+			t.Fatal("localized fresh copy changed the recommended answer value or order")
+		}
+		_, englishKeys, err := telegramDecisionContent(q, row, data, "choice", "en", nil, true)
+		if err != nil {
+			return err
+		}
+		if englishKeys.InlineKeyboard[0][0]["text"] != "B" {
+			t.Fatal("Russian presentation replaced the English option labels")
+		}
+		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
+		if err != nil {
+			return err
+		}
+		if len(edits) != 1 || edits[0].EditID != "qlog:"+id+":ru" || deref64(edits[0].TelegramMessageID) != message {
+			t.Fatal("late localization did not target the answered card")
+		}
+		text, keys, err := telegramPrivateDecisionEnd(q, edits[0])
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(text, "Какую подпись поставить на карточке?") || !strings.Contains(text, "Ответ: Вторая подпись") ||
+			strings.Contains(string(jsonBytes(keys)), "callback_data") {
+			t.Fatal("localized history lost the question or recorded answer")
+		}
+		return nil
+	})
 }
