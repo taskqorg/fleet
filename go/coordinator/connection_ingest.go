@@ -29,7 +29,8 @@ var ingestMu sync.Mutex
 type connIngestTimingKey struct{}
 
 type connIngestTiming struct {
-	mutexWait, spoolReadParse, spoolCleanup, dedupRead, spendWake  time.Duration
+	mutexWait, spoolReadParse, spoolCleanup, spendWake             time.Duration
+	dedupRead, dedupQuery                                          time.Duration
 	writeAdmission, writeLock, writeWork, writeSettlement          time.Duration
 	writeBackoff, endHooks                                         time.Duration
 	files, fileReadErrors, lineBytes, candidates, duplicates       int
@@ -44,7 +45,8 @@ func (t *connIngestTiming) record(span *obs.Span, added int) {
 		time time.Duration
 	}{
 		{"mutex_wait", t.mutexWait}, {"spool_read_parse", t.spoolReadParse}, {"spool_cleanup", t.spoolCleanup},
-		{"dedup_read", t.dedupRead}, {"write_admission", t.writeAdmission}, {"write_lock", t.writeLock},
+		{"dedup_read", t.dedupRead}, {"dedup_query", t.dedupQuery},
+		{"write_admission", t.writeAdmission}, {"write_lock", t.writeLock},
 		{"write_work", t.writeWork}, {"write_settlement", t.writeSettlement}, {"write_backoff", t.writeBackoff},
 		{"end_hooks", t.endHooks}, {"spend_wake", t.spendWake},
 	} {
@@ -230,7 +232,10 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		if len(callIDs) > 0 {
 			start := time.Now()
 			err := a.store.Read(ctx, nil, func(q *Request) error {
-				rs, err := q.db().ConnCallPhases(q.ctx(), callIDs)
+				queries, queryCtx := q.db(), q.ctx()
+				queryStart := time.Now()
+				rs, err := queries.ConnCallPhases(queryCtx, callIDs)
+				timing.dedupQuery += time.Since(queryStart)
 				if err != nil {
 					return err
 				}
