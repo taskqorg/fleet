@@ -340,18 +340,30 @@ func telegramRoomAnswerLabel(choice, lang string) string {
 }
 
 func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) error {
+	p, err := telegramRoomQuestionPayload(q, id, questionID, kind, text, lang, chat, thread, workID, sessionID, replyTo)
+	if err != nil {
+		return err
+	}
+	return telegramOutbox(q, p)
+}
+
+func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) (_ db.TelegramOutboxAddParams, err error) {
+	if stage := telegramWatchStageOf(q, telegramWatchRender); stage != nil {
+		start := time.Now()
+		defer func() { stage.record(start, err) }()
+	}
 	rows := [][]map[string]string{}
 	body, err := telegramQuestionBody(q, questionID, text, lang)
 	if err != nil {
-		return err
+		return db.TelegramOutboxAddParams{}, err
 	}
 	qr, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
 	if err != nil {
-		return err
+		return db.TelegramOutboxAddParams{}, err
 	}
 	var data telegramDecisionData
 	if err := json.Unmarshal(qr.Data, &data); err != nil {
-		return err
+		return db.TelegramOutboxAddParams{}, err
 	}
 	if kind == "secret" {
 		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
@@ -387,7 +399,7 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 	if len(rows) > 0 {
 		p.Payload = jsonBytes(tgMarkup{InlineKeyboard: rows})
 	}
-	return telegramOutbox(q, p)
+	return p, nil
 }
 
 // telegramNeeds (/needs): the open questions of the room's work (a group) or of the person's home conversation and
@@ -543,10 +555,21 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 
 // telegramWatch: one pass of questions and milestones.
 func telegramWatch(ctx context.Context, a *App) error {
-	if ready, err := telegramReady(ctx, a); err != nil || !ready {
+	_, readiness := obs.Start(ctx, "telegram.watch.readiness", obs.KindCheck)
+	ready, err := telegramReady(ctx, a)
+	if err == nil {
+		readiness.Set("fleet.ready", strconv.FormatBool(ready))
+	} else {
+		readiness.Set("missing.ready", "check_failed")
+	}
+	readiness.End(err)
+	if err != nil || !ready {
 		return err
 	}
-	return a.store.Write(ctx, nil, []string{"problems:telegram-delivery"}, func(q *Request) error {
+	ctx, write := obs.Start(ctx, "telegram.watch.write", obs.KindCheck)
+	var timings telegramWatchTimings
+	ctx = context.WithValue(ctx, telegramWatchTimingsKey{}, &timings)
+	err = a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
 		now := time.Now()
 		push, err := q.db().TelegramQuestionsToPush(q.ctx())
 		if err != nil {
@@ -603,9 +626,16 @@ func telegramWatch(ctx context.Context, a *App) error {
 		}
 		return telegramOverlaps(q)
 	})
+	timings.setAttrs(write)
+	write.End(err)
+	return err
 }
 
-func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (string, error) {
+func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ string, err error) {
+	if stage := telegramWatchStageOf(q, telegramWatchRender); stage != nil {
+		start := time.Now()
+		defer func() { stage.record(start, err) }()
+	}
 	lang, zone := "", ""
 	tp, err := q.db().TelegramPersonByUser(q.ctx(), x.ChatID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -777,7 +807,7 @@ func telegramMilestones(q *Request, now time.Time) error {
 		}
 		for _, e := range events {
 			id := "ms:" + w.ID + ":" + e.key
-			if _, err := q.db().TelegramOutboxGet(q.ctx(), id); err == nil {
+			if _, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, id); err == nil {
 				continue
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err

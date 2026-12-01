@@ -58,7 +58,7 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 }
 
 func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind string, tp db.TelegramPerson, person *Person) error {
-	cards, err := q.db().TelegramCardDeliveries(q.ctx(), db.TelegramCardDeliveriesParams{QuestionID: row.ID, ChatID: tp.TelegramUserID})
+	cards, err := telegramWatchOutboxRead(q, q.db().TelegramCardDeliveries, db.TelegramCardDeliveriesParams{QuestionID: row.ID, ChatID: tp.TelegramUserID})
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 		return nil
 	}
 	if collapsed && !pending {
-		repair, err := q.db().TelegramOutboxGet(q.ctx(), "qrepair:"+row.ID)
+		repair, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, "qrepair:"+row.ID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -120,7 +120,7 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 	}
 	if pending {
 		if !row.DeliveryReported {
-			return kitNotify(q, "telegram-send")
+			return telegramWakePendingOutbox(q)
 		}
 		return nil
 	}

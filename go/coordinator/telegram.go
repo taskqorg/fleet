@@ -593,7 +593,11 @@ func telegramDone(q *Request, id, outcome, workID string) error {
 	return q.db().TelegramUpdateDone(q.ctx(), db.TelegramUpdateDoneParams{ID: id, Outcome: outcome, WorkID: w})
 }
 
-func telegramOutbox(q *Request, p db.TelegramOutboxAddParams) error {
+func telegramOutbox(q *Request, p db.TelegramOutboxAddParams) (err error) {
+	if stage := telegramWatchStageOf(q, telegramWatchOutbox); stage != nil {
+		start := time.Now()
+		defer func() { stage.record(start, err) }()
+	}
 	if err := q.db().TelegramOutboxAdd(q.ctx(), p); err != nil {
 		return err
 	}
