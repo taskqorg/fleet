@@ -8,6 +8,7 @@ import (
 	"context"
 	"log"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -155,14 +156,20 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 	}()
 }
 
+type coalescedMode uint8
+
+const coalescedSerial coalescedMode = 1
+
 // coalesced returns a trigger that runs fn soon in the background, once for every burst of triggers, with the
 // argument of the burst's last trigger: a trigger while a run is queued joins it; one during a run queues the next.
+// With coalescedSerial, the active worker drains the pending slot after each run, so callbacks cannot overlap.
 // Callers trigger after their commit (afterCommit), so the run reads what they wrote; what the run needs from the
 // caller's state is its argument, read by the caller, never a global read in the background. A failure is logged as
 // name.
-func coalesced[T any](name string, fn func(context.Context, T) error) func(T) {
+func coalesced[T any](name string, fn func(context.Context, T) error, modes ...coalescedMode) func(T) {
+	serial := slices.Contains(modes, coalescedSerial)
 	var mu sync.Mutex
-	queued := false
+	var queued, running bool
 	var arg T
 	return func(v T) {
 		mu.Lock()
@@ -182,19 +189,32 @@ func coalesced[T any](name string, fn func(context.Context, T) error) func(T) {
 			}
 			bg = sc.bg
 		}
+		if running {
+			queued = true
+			return
+		}
 		if !bg.tryAdd() {
 			return
 		}
 		queued = true
+		running = serial
 		go func() {
 			defer bg.done()
 			mu.Lock()
-			queued = false
-			v := arg
-			mu.Unlock()
-			if err := fn(ctx, v); err != nil && ctx.Err() == nil {
-				log.Printf("%s: %v", name, err)
+			for queued {
+				queued = false
+				v := arg
+				mu.Unlock()
+				if err := fn(ctx, v); err != nil && ctx.Err() == nil {
+					log.Printf("%s: %v", name, err)
+				}
+				if !serial {
+					return
+				}
+				mu.Lock()
 			}
+			running = false
+			mu.Unlock()
 		}()
 	}
 }
