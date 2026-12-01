@@ -155,7 +155,7 @@ ON CONFLICT DO NOTHING;
 -- The oldest pending item of each chat when it is due: one chat's messages leave one at a time, in order.
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, created_at, id
+  ORDER BY chat_id, (kind = 'photo'), created_at, id
 ) o WHERE o.next_attempt_at <= sqlc.arg(now)::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT sqlc.arg(lim);
 
 -- name: TelegramOutboxGet :one
@@ -347,7 +347,16 @@ CROSS JOIN LATERAL (VALUES (CASE
   WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id
   WHEN o.id LIKE 'qp:%' THEN 'qlog:' || substr(o.id, 4)
   ELSE 'qend:' || o.id END
-  || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) edit(id)
+  || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) history(id)
+LEFT JOIN telegram_outbox prior_history ON prior_history.id=history.id
+-- Older Russian acceptance history omitted recommendations that were already stored.
+CROSS JOIN LATERAL (VALUES (CASE WHEN q.kind='acceptance' AND q.state='answered' AND o.id LIKE 'qp:%'
+    AND tp.language='ru' AND q.data ?& ARRAY['inboxPresentation','inboxRecommendation']
+    AND q.data->'inboxRecommendation'->>'option' IN ('accepted','rejected')
+    AND prior_history.state='sent' AND prior_history.telegram_message_id=o.telegram_message_id
+    AND position('**Рекомендация:' in prior_history.text)=0
+  THEN 'qlog:' || substr(o.id, 4) || ':recommendation:ru'
+  ELSE history.id END)) edit(id)
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)

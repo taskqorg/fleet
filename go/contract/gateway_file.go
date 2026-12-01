@@ -77,6 +77,12 @@ func GatewayUpload(ctx context.Context, t GatewayTarget, connection, tool string
 	return line
 }
 
+// GatewayTelegramPhoto uploads a protected photo as a reply to a private decision message.
+func GatewayTelegramPhoto(ctx context.Context, t GatewayTarget, chatID, messageID int64, caption string, u Upload) CallLine {
+	return GatewayUpload(ctx, t, "telegram", "send_photo",
+		map[string]any{"chat_id": chatID, "message_id": messageID, "caption": caption}, u)
+}
+
 // Download names where a downloaded file goes: <Root>/<Folder...>/<Prefix>-<name>, name from the gateway's X-Fleet-File
 // made safe (SafeName). Root is the caller's trusted folder (the run's input folder, FLEET_FILES_OUT); Folder elements
 // (for example attachments, TGT-12) and Prefix come from the caller and the call's arguments.

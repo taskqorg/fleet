@@ -1834,3 +1834,73 @@ func TestGateway401InsufficientScopePreservesKey(t *testing.T) {
 	expect(t, lastMerge["disabled"], nil, "insufficient_scope did not disable key")
 	expect(t, field(lastMerge, "keyProblem", "status"), float64(401), "keyProblem records 401")
 }
+
+// A private decision photo has an exact caption and bytes, and cannot be sent by a run token.
+func TestTelegramPhotoUpload(t *testing.T) {
+	const key = "invented-telegram-key"
+	const unprivileged = "invented-plain-run"
+	data := []byte("invented frame bytes")
+	providerCalls := make(chan string, 2)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		f, _, err := r.FormFile("photo")
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		defer f.Close()
+		got, err := io.ReadAll(f)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Errorf("wrong photo bytes: %v", err)
+		}
+		if r.URL.Path != "/bot"+key+"/sendPhoto" || r.FormValue("chat_id") != "42" ||
+			r.FormValue("reply_parameters") != `{"message_id":104}` || r.FormValue("protect_content") != "true" {
+			t.Error("photo target, reply or content protection differs")
+		}
+		providerCalls <- r.FormValue("caption")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":105,"photo":[{}]}}`)
+	}))
+	defer provider.Close()
+	gw := newFixture(t, provider.URL, "invented-unused-key")
+	dir := filepath.Join(gw.dir, "keys", "telegram")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fp(key)), []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap := testSnapshot(provider.URL, nil, []string{testToken, unprivileged}, "all")
+	snap["providers"] = map[string]any{"telegram": map[string]any{"baseUrl": provider.URL, "keyPath": "/bot",
+		"tools": map[string]any{"send_photo": map[string]any{"method": "POST", "path": "/sendPhoto", "file": "upload", "unit": "calls"}}}}
+	snap["connections"] = map[string]any{"telegram": map[string]any{"provider": "telegram", "tools": []string{"send_photo"},
+		"intake": "all", "keys": []map[string]any{{"id": fp(key), "state": "active"}}}}
+	tokens := snap["tokens"].([]map[string]any)
+	for _, token := range tokens {
+		token["connections"] = []string{"telegram"}
+	}
+	tokens[0]["systemActor"] = "coordinator"
+	gw.write(snap)
+	gw.adoptWritten()
+	upload := func(token, caption string) contract.CallLine {
+		return contract.GatewayTelegramPhoto(context.Background(), contract.GatewayTarget{URL: "http://" + gw.address, Token: token},
+			42, 104, caption, contract.Upload{File: bytes.NewReader(data), Size: int64(len(data)),
+				Name: "desktop-dark.png", MediaType: "image/png", Sha256: shaHex(data)})
+	}
+	expect(t, upload(unprivileged, "A · Desktop dark").Outcome, contract.CallOutcomeError, "unprivileged")
+	expect(t, upload(testToken, key).Outcome, contract.CallOutcomeError, "caption secret scan")
+	expect(t, upload(testToken, "A · Desktop dark").Outcome, contract.CallOutcomeOk, "upload")
+	select {
+	case caption := <-providerCalls:
+		expect(t, caption, "A · Desktop dark", "caption")
+	default:
+		t.Fatal("no Telegram photo request")
+	}
+	expect(t, len(providerCalls), 0, "unauthorized provider requests")
+}

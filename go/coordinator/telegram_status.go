@@ -22,6 +22,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func init() {
@@ -356,7 +357,7 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
 	}
 	if card := data.productChoiceCard(lang); card != nil {
-		body, rows = telegramStructuredChoice(card, data.presentation(lang), tgChoices(qr.Options), lang, "q:"+questionID+":", true)
+		body, rows = telegramStructuredChoice(card, data.presentation(lang), tgChoices(qr.Options), lang, "q:"+questionID+":", true, nil, "")
 	} else if !telegramOnlyAct(kind, data) {
 		row := []map[string]string{}
 		for i, c := range tgChoices(qr.Options) {
@@ -482,6 +483,10 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 				return out
 			}
 		}
+		var persist *obs.Span
+		if at.private {
+			ctx, persist = obs.Start(ctx, "telegram.private-answer-persist", obs.KindCheck)
+		}
 		pq := scopedRequest(ctx, a, p)
 		out.err = a.store.Write(ctx, pq, []string{GLOBAL}, func(pq *Request) error {
 			if err := refreshRequestAccess(pq); err != nil {
@@ -531,6 +536,7 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			}
 			return kitNotify(pq, "telegram-reply")
 		})
+		persist.End(out.err)
 		return out
 	}
 }
