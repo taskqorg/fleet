@@ -211,8 +211,19 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 			if !held {
 				return advisoryBusyError(k)
 			}
-		} else if err := db.New(tx).AdvisoryXactLock(ctx, k); err != nil {
-			return err
+		} else {
+			timing, _ := ctx.Value(connIngestTimingKey{}).(*connIngestTiming)
+			var start time.Time
+			if timing != nil {
+				start = time.Now()
+			}
+			err := db.New(tx).AdvisoryXactLock(ctx, k)
+			if timing != nil {
+				timing.writeLock += time.Since(start)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		r, _ := lockRank(k)
 		st.held[k] = true
@@ -346,7 +357,9 @@ func retryable(err error) bool {
 // the auth cache and shared stream generations untouched.
 func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []string, retry bool, fn func(pgx.Tx) error) error {
 	var sorted []string
+	var timing *connIngestTiming
 	if write {
+		timing, _ = ctx.Value(connIngestTimingKey{}).(*connIngestTiming)
 		var err error
 		sorted, err = sortLocks(locks)
 		if err != nil {
@@ -370,21 +383,33 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		}
 	}
 	for attempt := 0; ; attempt++ {
-		err := s.once(ctx, sc, write, sorted, fn)
+		err := s.once(ctx, sc, write, sorted, timing, fn)
 		if err == nil || !retry || !retryable(err) {
 			return err
 		}
+		var start time.Time
+		if timing != nil {
+			timing.writeRetries++
+			start = time.Now()
+		}
 		delay := time.NewTimer(time.Duration(rand.Float64() * float64(min(200, 5<<min(attempt, 6))) * float64(time.Millisecond)))
+		var cancelErr error
 		select {
 		case <-ctx.Done():
 			delay.Stop()
-			return ctx.Err()
+			cancelErr = ctx.Err()
 		case <-delay.C:
+		}
+		if timing != nil {
+			timing.writeBackoff += time.Since(start)
+		}
+		if cancelErr != nil {
+			return cancelErr
 		}
 	}
 }
 
-func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, fn func(pgx.Tx) error) error {
+func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, timing *connIngestTiming, fn func(pgx.Tx) error) error {
 	opts := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	if !write {
 		opts = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -403,7 +428,21 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	} else {
 		begin.Set("fleet.pool", "write")
 	}
+	var admissionStart, workEnd time.Time
+	if timing != nil {
+		timing.writeAttempts++
+		admissionStart = time.Now()
+	}
 	err := pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
+		if timing != nil {
+			workStart, lockBefore := time.Now(), timing.writeLock
+			timing.writeBegun++
+			timing.writeAdmission += workStart.Sub(admissionStart)
+			defer func() {
+				workEnd = time.Now()
+				timing.writeWork += workEnd.Sub(workStart) - (timing.writeLock - lockBefore)
+			}()
+		}
 		begin.End(nil)
 		t = tx
 		txLockStates.Store(tx, &txLockState{write: write, held: map[string]bool{}})
@@ -439,14 +478,33 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		return fn(tx)
 	})
+	if timing != nil {
+		if workEnd.IsZero() {
+			timing.writeAdmission += time.Since(admissionStart)
+		} else {
+			timing.writeSettlement += time.Since(workEnd)
+		}
+		if err == nil {
+			timing.writeCommitted++
+		}
+	}
 	begin.End(err)
 	deliveryDB.End(err)
 	if t != nil {
 		txLockStates.Delete(t)
 	}
 	if hooks, _ := endHooks.LoadAndDelete(t); hooks != nil {
-		for _, h := range *hooks.(*[]func(bool)) {
+		callbacks := *hooks.(*[]func(bool))
+		var start time.Time
+		if timing != nil {
+			start = time.Now()
+		}
+		for _, h := range callbacks {
 			h(err == nil)
+		}
+		if timing != nil {
+			timing.endHooks += time.Since(start)
+			timing.hooks += len(callbacks)
 		}
 	}
 	return err
