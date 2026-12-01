@@ -227,11 +227,17 @@ LIMIT 50;
 
 -- name: TelegramPrivateDecisions :many
 -- Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
-SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id,
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
+  coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
   coalesce(push.state, '')::text AS pushed, push.sent_at,
+  (coalesce(q.updated_at <= push.created_at, false) OR EXISTS (
+    SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id
+  ))::boolean AS copy_queued,
+  EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qrem:' || q.id) AS reminder_edit,
+  EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qr:' || q.id) AS legacy_reminder,
   coalesce((
     SELECT jsonb_agg(jsonb_build_object('code', wait.code, 'project', wait.project) ORDER BY wait.seq)
     FROM (
@@ -251,16 +257,21 @@ LEFT JOIN telegram_outbox push ON push.id='qp:' || q.id
 WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
-  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
-  AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
-  AND (q.kind IN ('acceptance','secret')
-       OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
-       OR q.data->>'escalation'='only-you'
-       OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (q.task_id IS NOT NULL OR q.session_id IS NOT NULL))
-       OR (q.kind IN ('agent_question','operator_decision') AND coalesce(q.addressed_to, '') <> ''))
+  AND (
+    @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent'
+    OR (
+      coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+      AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
+      AND (q.kind IN ('acceptance','secret')
+        OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
+        OR q.data->>'escalation' IN ('only-you','product','authority'))
+    )
+  )
   AND (sqlc.narg(question_id)::text IS NOT NULL AND q.id=sqlc.narg(question_id)
        OR sqlc.narg(question_id)::text IS NULL
-       AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id OR o.id='qr:' || q.id)
+       AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
+       AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
+            OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id))
        AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
 ORDER BY q.seq;
@@ -273,23 +284,40 @@ UPDATE question SET data=jsonb_set(data, '{recommendationBot}', to_jsonb(@bot_id
 WHERE id = @id AND state='open' AND NOT (data ? 'recommendationBot');
 
 -- name: TelegramDecisionSaveRecommendation :execrows
-UPDATE question SET data=jsonb_set(data, '{inboxRecommendation}', @recommendation::jsonb)
-WHERE question.id = @id AND question.state='open' AND NOT (question.data ? 'inboxRecommendation')
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qp:' || question.id, 'q:' || question.id));
+UPDATE question SET data=data || @copy::jsonb
+WHERE question.id = @id AND question.state='open';
 
 -- name: TelegramDecisionReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
 
 -- name: TelegramQuestionsEnded :many
 -- Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
-SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text,
+SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
-  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
+  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
-WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR o.id LIKE 'qr:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
+WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox hide WHERE hide.id='qclear:' || o.id)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id =
-    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)
+    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)
+LIMIT 50;
+
+-- name: TelegramLegacyDecisionNotices :many
+-- Clear old live counters and standalone reminders after their decision closes.
+SELECT o.id, o.chat_id, o.telegram_message_id
+FROM telegram_outbox o
+WHERE o.state='sent' AND o.telegram_message_id IS NOT NULL
+  AND ((o.id LIKE 'qb:%' AND o.payload IS NULL)
+    OR (o.id LIKE 'qr:%' AND EXISTS (
+      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state <> 'open'))
+    OR (o.id LIKE 'qp:%' AND EXISTS (
+      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state='open'
+        AND q.kind IN ('agent_question', 'operator_decision')
+        AND NOT (q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority'])
+        AND NOT coalesce(q.data->>'escalation' IN ('only-you','product','authority'), false))))
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox edit WHERE edit.id='qclear:' || o.id)
+ORDER BY o.created_at
 LIMIT 50;
 
 -- name: TelegramQuestionMessage :one

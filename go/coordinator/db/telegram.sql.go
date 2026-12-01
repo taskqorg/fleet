@@ -80,18 +80,17 @@ func (q *Queries) TelegramDecisionReworkNote(ctx context.Context, arg TelegramDe
 }
 
 const telegramDecisionSaveRecommendation = `-- name: TelegramDecisionSaveRecommendation :execrows
-UPDATE question SET data=jsonb_set(data, '{inboxRecommendation}', $1::jsonb)
-WHERE question.id = $2 AND question.state='open' AND NOT (question.data ? 'inboxRecommendation')
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qp:' || question.id, 'q:' || question.id))
+UPDATE question SET data=data || $1::jsonb
+WHERE question.id = $2 AND question.state='open'
 `
 
 type TelegramDecisionSaveRecommendationParams struct {
-	Recommendation []byte
-	ID             string
+	Copy []byte
+	ID   string
 }
 
 func (q *Queries) TelegramDecisionSaveRecommendation(ctx context.Context, arg TelegramDecisionSaveRecommendationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, telegramDecisionSaveRecommendation, arg.Recommendation, arg.ID)
+	result, err := q.db.Exec(ctx, telegramDecisionSaveRecommendation, arg.Copy, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -179,6 +178,50 @@ func (q *Queries) TelegramIntakeHealth(ctx context.Context) (TelegramIntakeHealt
 		&i.LastAt,
 	)
 	return i, err
+}
+
+const telegramLegacyDecisionNotices = `-- name: TelegramLegacyDecisionNotices :many
+SELECT o.id, o.chat_id, o.telegram_message_id
+FROM telegram_outbox o
+WHERE o.state='sent' AND o.telegram_message_id IS NOT NULL
+  AND ((o.id LIKE 'qb:%' AND o.payload IS NULL)
+    OR (o.id LIKE 'qr:%' AND EXISTS (
+      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state <> 'open'))
+    OR (o.id LIKE 'qp:%' AND EXISTS (
+      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state='open'
+        AND q.kind IN ('agent_question', 'operator_decision')
+        AND NOT (q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority'])
+        AND NOT coalesce(q.data->>'escalation' IN ('only-you','product','authority'), false))))
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox edit WHERE edit.id='qclear:' || o.id)
+ORDER BY o.created_at
+LIMIT 50
+`
+
+type TelegramLegacyDecisionNoticesRow struct {
+	ID                string
+	ChatID            int64
+	TelegramMessageID *int64
+}
+
+// Clear old live counters and standalone reminders after their decision closes.
+func (q *Queries) TelegramLegacyDecisionNotices(ctx context.Context) ([]TelegramLegacyDecisionNoticesRow, error) {
+	rows, err := q.db.Query(ctx, telegramLegacyDecisionNotices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramLegacyDecisionNoticesRow
+	for rows.Next() {
+		var i TelegramLegacyDecisionNoticesRow
+		if err := rows.Scan(&i.ID, &i.ChatID, &i.TelegramMessageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const telegramLinkAdd = `-- name: TelegramLinkAdd :exec
@@ -725,11 +768,17 @@ func (q *Queries) TelegramPrivateCardDrop(ctx context.Context, id string) error 
 }
 
 const telegramPrivateDecisions = `-- name: TelegramPrivateDecisions :many
-SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id,
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
+  coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
   coalesce(push.state, '')::text AS pushed, push.sent_at,
+  (coalesce(q.updated_at <= push.created_at, false) OR EXISTS (
+    SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id
+  ))::boolean AS copy_queued,
+  EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qrem:' || q.id) AS reminder_edit,
+  EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qr:' || q.id) AS legacy_reminder,
   coalesce((
     SELECT jsonb_agg(jsonb_build_object('code', wait.code, 'project', wait.project) ORDER BY wait.seq)
     FROM (
@@ -749,16 +798,21 @@ LEFT JOIN telegram_outbox push ON push.id='qp:' || q.id
 WHERE (q.state='open' OR $1::boolean AND $2::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
-  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
-  AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
-  AND (q.kind IN ('acceptance','secret')
-       OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
-       OR q.data->>'escalation'='only-you'
-       OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (q.task_id IS NOT NULL OR q.session_id IS NOT NULL))
-       OR (q.kind IN ('agent_question','operator_decision') AND coalesce(q.addressed_to, '') <> ''))
+  AND (
+    $1::boolean AND $2::text IS NOT NULL AND push.state='sent'
+    OR (
+      coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+      AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
+      AND (q.kind IN ('acceptance','secret')
+        OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
+        OR q.data->>'escalation' IN ('only-you','product','authority'))
+    )
+  )
   AND ($2::text IS NOT NULL AND q.id=$2
        OR $2::text IS NULL
-       AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id OR o.id='qr:' || q.id)
+       AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
+       AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
+            OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id))
        AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
 ORDER BY q.seq
@@ -770,19 +824,25 @@ type TelegramPrivateDecisionsParams struct {
 }
 
 type TelegramPrivateDecisionsRow struct {
-	ID        string
-	Code      *string
-	Kind      string
-	Text      string
-	Options   []byte
-	Data      []byte
-	TaskID    *string
-	SessionID *string
-	Project   string
-	Holder    string
-	Pushed    string
-	SentAt    *time.Time
-	Waiting   []byte
+	ID             string
+	Code           *string
+	Kind           string
+	Text           string
+	Options        []byte
+	Data           []byte
+	TaskID         *string
+	SessionID      *string
+	TaskCode       *string
+	TaskTitle      string
+	TaskOutcome    string
+	Project        string
+	Holder         string
+	Pushed         string
+	SentAt         *time.Time
+	CopyQueued     bool
+	ReminderEdit   bool
+	LegacyReminder bool
+	Waiting        []byte
 }
 
 // Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
@@ -804,10 +864,16 @@ func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPriv
 			&i.Data,
 			&i.TaskID,
 			&i.SessionID,
+			&i.TaskCode,
+			&i.TaskTitle,
+			&i.TaskOutcome,
 			&i.Project,
 			&i.Holder,
 			&i.Pushed,
 			&i.SentAt,
+			&i.CopyQueued,
+			&i.ReminderEdit,
+			&i.LegacyReminder,
 			&i.Waiting,
 		); err != nil {
 			return nil, err
@@ -876,14 +942,15 @@ func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuest
 }
 
 const telegramQuestionsEnded = `-- name: TelegramQuestionsEnded :many
-SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text,
+SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
-  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
+  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
-WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR o.id LIKE 'qr:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
+WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox hide WHERE hide.id='qclear:' || o.id)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id =
-    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)
+    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)
 LIMIT 50
 `
 
@@ -893,6 +960,7 @@ type TelegramQuestionsEndedRow struct {
 	Answer            string
 	AnsweredBy        string
 	Text              string
+	AnsweredAt        *time.Time
 	CardID            string
 	ChatID            int64
 	TelegramMessageID *int64
@@ -915,6 +983,7 @@ func (q *Queries) TelegramQuestionsEnded(ctx context.Context) ([]TelegramQuestio
 			&i.Answer,
 			&i.AnsweredBy,
 			&i.Text,
+			&i.AnsweredAt,
 			&i.CardID,
 			&i.ChatID,
 			&i.TelegramMessageID,

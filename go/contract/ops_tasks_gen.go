@@ -1990,14 +1990,22 @@ func (v *QuestionRecommendReply) Validate() error {
 }
 
 type QuestionRecommendRequest struct {
-	QuestionCode   string                 `json:"questionCode"`
-	Recommendation QuestionRecommendation `json:"recommendation"`
+	Presentation   *TelegramDecisionPresentation `json:"presentation,omitempty"`
+	QuestionCode   string                        `json:"questionCode"`
+	Recommendation *QuestionRecommendation       `json:"recommendation,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *QuestionRecommendRequest) Validate() error {
-	if err := Check(&v.Recommendation, "recommendation"); err != nil {
-		return err
+	if v.Presentation != nil {
+		if err := Check(v.Presentation, "presentation"); err != nil {
+			return err
+		}
+	}
+	if v.Recommendation != nil {
+		if err := Check(v.Recommendation, "recommendation"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -3481,6 +3489,28 @@ func (v TaskVisualImpact) Valid() bool {
 	return false
 }
 
+type TelegramDecisionOption struct {
+	Effect string `json:"effect"`
+	Label  string `json:"label"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelegramDecisionOption) Validate() error {
+	return nil
+}
+
+type TelegramDecisionPresentation struct {
+	Language string                            `json:"language"`
+	Options  map[string]TelegramDecisionOption `json:"options,omitempty"`
+	Reason   *string                           `json:"reason,omitempty"`
+	Summary  string                            `json:"summary"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelegramDecisionPresentation) Validate() error {
+	return nil
+}
+
 func init() {
 	for n, o := range map[string]Operation{
 		"entity_card":             {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "A short card of one entity: code (T-FLT-42, Q-…, C-…, old codes too) or kind (task, question, conversation, execution, result, experiment, project, host, agent, pipeline, pull_request as owner/repo#n, release as its tag) with id. Returns its state, title, project, harness, last time, 1-4 facts, the app path and an outside url; unknown and forbidden are both 404", Changes: []string{"task", "question", "session", "artifact", "experiment", "host", "definition", "delivery", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"A code, or a kind with its id, or an id alone (a UUID: its kind is looked up among runs, tasks, conversations, results, questions and experiments). Unknown and forbidden both answer 404.\",\"additionalProperties\":false,\"properties\":{\"code\":{\"$comment\":\"A D17 code (T-, Q-, C-; old codes too), case-insensitive.\",\"type\":\"string\"},\"id\":{\"$comment\":\"The entity id: a UUID, a host, project, agent or pipeline id, owner/repo#number for a pull request, a release tag (v1.2.3, ui-1.2.2-v1.2.3).\",\"type\":\"string\"},\"kind\":{\"$comment\":\"What an entity reference names (docs/design-system/controls/entity-card.md).\",\"enum\":[\"task\",\"question\",\"conversation\",\"execution\",\"result\",\"experiment\",\"project\",\"host\",\"agent\",\"pipeline\",\"pull_request\",\"release\"],\"type\":\"string\"}},\"type\":\"object\"}")},
@@ -3506,7 +3536,7 @@ func init() {
 		"question_answer":         {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answers a project question, or any other question by id.", InputSchema: json.RawMessage("{\"$comment\":\"Answers a project question, or any other question by id.\",\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
 		"question_ask":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Ask a project question (projectId, requestId, text); read its answer with question_history. Report persistent CI or delivery access and diagnostic blockers with publishing_report_blocker", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"addressedTo\":{\"type\":\"string\"},\"choice\":{\"additionalProperties\":false,\"properties\":{\"options\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"unsealedArtifacts\":{\"$comment\":\"For an unsealed Fleet design choice, map each option to the stored draft artifact IDs of the offered task\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"}},\"required\":[\"options\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
 		"question_history":        {Read: true, Long: false, Errors: []int{404}, Auth: "project:projectId", Agent: "tool", Description: "Questions asked in a project (projectId) with their answers", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
-		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason before a private decision card is sent. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\",\"recommendation\"],\"type\":\"object\"}")},
+		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason or localized copy for a private decision card. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"presentation\":{\"additionalProperties\":false,\"properties\":{\"language\":{\"enum\":[\"ru\"],\"type\":\"string\"},\"options\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"label\",\"effect\"],\"type\":\"object\"},\"description\":\"Map exact offered options to Russian labels and consequences. Never change answer values.\",\"type\":\"object\"},\"reason\":{\"description\":\"The recommendation's reason in Russian.\",\"type\":\"string\"},\"summary\":{\"description\":\"One sentence in Russian. For acceptance state what was delivered. For a choice state the decision.\",\"type\":\"string\"}},\"required\":[\"language\",\"summary\"],\"type\":\"object\"},\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\"],\"type\":\"object\"}")},
 		"questions":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "bound:session", Description: "List questions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_answer":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answer a question (questionId, answer, optional artifactIds)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
 		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by project, task, state or kind", Changes: []string{"question"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},

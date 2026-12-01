@@ -293,7 +293,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 			return err
 		}
 		if qu.State != db.QuestionStateWithdrawn || len(edits) != 1 ||
-			edits[0].ID != first || edits[0].State != "withdrawn" || edits[0].EditID != "qend:qp:"+first {
+			edits[0].ID != first || edits[0].State != "withdrawn" || edits[0].EditID != "qlog:"+first {
 			t.Fatalf("stale card was not withdrawn in Telegram and web: %s / %+v", qu.State, edits)
 		}
 		return nil

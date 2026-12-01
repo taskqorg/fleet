@@ -16,22 +16,23 @@ import (
 )
 
 type telegramDecisionData struct {
-	RecommendationBot   string                           `json:"recommendationBot"`
-	InboxRecommendation *contract.QuestionRecommendation `json:"inboxRecommendation"`
-	DesignOffer         *designSeal                      `json:"designOffer"`
-	ProductChoice       *contract.ProductChoice          `json:"productChoice"`
-	Approval            *approvalScope                   `json:"approval"`
-	DeliveryAuthority   json.RawMessage                  `json:"deliveryAuthority"`
-	Access              json.RawMessage                  `json:"access"`
-	BudgetAsk           json.RawMessage                  `json:"budgetAsk"`
-	Escalation          string                           `json:"escalation"`
-	ArtifactIDs         []string                         `json:"artifactIds"`
-	Delivery            *deliveryMergedPR                `json:"delivery"`
+	RecommendationBot   string                                 `json:"recommendationBot"`
+	InboxPresentation   *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
+	InboxRecommendation *contract.QuestionRecommendation       `json:"inboxRecommendation"`
+	DesignOffer         *designSeal                            `json:"designOffer"`
+	ProductChoice       *contract.ProductChoice                `json:"productChoice"`
+	Approval            *approvalScope                         `json:"approval"`
+	DeliveryAuthority   *contract.DeliveryAuthorityDecision    `json:"deliveryAuthority"`
+	Access              json.RawMessage                        `json:"access"`
+	BudgetAsk           json.RawMessage                        `json:"budgetAsk"`
+	Escalation          string                                 `json:"escalation"`
+	ArtifactIDs         []string                               `json:"artifactIds"`
+	Delivery            *deliveryMergedPR                      `json:"delivery"`
 }
 
 func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
 	switch {
-	case data.Approval != nil || data.DeliveryAuthority != nil:
+	case data.Approval != nil || data.DeliveryAuthority != nil || data.Escalation == "authority":
 		return "authority"
 	case telegramOnlyAct(row.Kind, data):
 		return "act"
@@ -139,28 +140,15 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		id := "qp:" + row.ID
 		if row.Pushed == "sent" {
-			seconds := *n.ReminderSeconds
-			if len(waiting) == 0 || seconds == 0 || now.Unix()-row.SentAt.Unix() < seconds {
-				continue
-			}
-			original, err := q.db().TelegramOutboxGet(q.ctx(), id)
-			if err != nil {
-				return err
-			}
-			if original.ChatID != chat || original.TelegramMessageID == nil {
-				continue
-			}
-			id = "qr:" + row.ID
-			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text",
-				ReplyTo: original.TelegramMessageID, Text: say(tp.Language, "decisionReminder", strings.Join(waiting, ", "))}); err != nil {
+			if err := telegramRefreshPrivateDecision(q, row, data, kind, tp.Language, chat, waiting, n, now); err != nil {
 				return err
 			}
 			continue
 		}
-		if kind != "act" && data.RecommendationBot == "" && data.DeliveryAuthority == nil && decisionRecommendation(data) == nil {
-			deferred, err := askDecisionRecommendation(q, row)
+		if kind != "act" && data.RecommendationBot == "" &&
+			(tp.Language == "ru" || data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
+			deferred, err := askDecisionRecommendation(q, row, tp.Language)
 			if err != nil {
 				return err
 			}
@@ -179,7 +167,7 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if len(batch) > 1 {
 			first := batch[0]
 			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qb:" + first.row.ID, ChatID: chat, Kind: "text",
-				Text: say(first.lang, "decisionBatch", strconv.Itoa(len(batch)))}); err != nil {
+				Text: say(first.lang, "decisionBatch", ""), Payload: jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{}})}); err != nil {
 				return err
 			}
 		}
@@ -192,71 +180,228 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 	return nil
 }
 
+func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, chat int64,
+	waiting []string, n *contract.TelegramNotify, now time.Time,
+) error {
+	seconds := *n.ReminderSeconds
+	remind := !row.ReminderEdit && !row.LegacyReminder && len(waiting) > 0 && seconds > 0 && now.Unix()-row.SentAt.Unix() >= seconds
+	copyDue := !row.CopyQueued && (data.InboxPresentation != nil || data.InboxRecommendation != nil)
+	if !remind && !copyDue {
+		return nil
+	}
+	original, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+row.ID)
+	if err != nil || original.ChatID != chat || original.TelegramMessageID == nil {
+		return err
+	}
+	body, keys, err := telegramDecisionContent(q, row, data, kind, lang, waiting, true)
+	if err != nil {
+		return err
+	}
+	if remind || row.ReminderEdit && len(waiting) > 0 {
+		body += "\n\n" + say(lang, "decisionReminder", strings.Join(waiting, ", "))
+	}
+	id := "qcopy:" + row.ID
+	if remind {
+		id = "qrem:" + row.ID
+	}
+	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "edit",
+		EditMessageID: original.TelegramMessageID, Text: body, Payload: jsonBytes(keys)})
+}
+
 func telegramPrivateDecisionCard(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind string, chat int64, lang string, waiting []string) error {
-	id := "qp:" + row.ID
-	text := telegramFirstLine(row.Text)
+	body, keys, err := telegramDecisionContent(q, row, data, kind, lang, waiting, true)
+	if err != nil {
+		return err
+	}
+	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qp:" + row.ID, ChatID: chat, Kind: "text", Text: body,
+		SessionID: row.SessionID, Payload: jsonBytes(keys)})
+}
+
+func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (string, tgMarkup, error) {
+	task := deref(row.TaskCode)
+	if row.TaskID != nil {
+		task = taskRef(row.TaskCode, *row.TaskID)
+	}
+	question, details := telegramDecisionCopy(row.Text)
 	rows := [][]map[string]string{}
 	link := telegramDecisionLink(row, data)
-	choices, labels := telegramDecisionChoices(row.Options, data, lang)
+	var evidence string
 	switch kind {
 	case "act":
-		text = say(lang, "decisionAct", "")
+		// Secret and account specifics stay in Fleet.
+		question, details = say(lang, "decisionAct", ""), ""
 	case "authority":
-		body, err := telegramQuestionBody(q, row.ID, row.Text, lang)
-		if err != nil {
-			return err
+		if data.Approval != nil {
+			body, err := telegramQuestionBody(q, row.ID, row.Text, lang)
+			if err != nil {
+				return "", tgMarkup{}, err
+			}
+			question, details = telegramDecisionCopy(body)
 		}
-		text = body
 	case "acceptance":
+		question = say(lang, "decisionAcceptQuestion", "")
 		offered, err := q.db().TaskAcceptanceContext(q.ctx(), []string{row.ID})
 		if err != nil {
-			return err
+			return "", tgMarkup{}, err
 		}
+		var summary string
 		if len(offered) > 0 {
-			var delivery deliveryMergedPR
-			if data.Delivery != nil {
-				delivery = *data.Delivery
-			}
-			context := acceptanceContext(offered[0], delivery, contract.PublishingHostRecord{})
-			text = firstString(deref(context.Summary), text)
+			o := offered[0]
+			// Older reports sometimes start with only the task code. Read the following outcome.
+			report := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(o.Report), task))
+			report = strings.TrimLeft(report, ".: \t\r\n")
+			summary, _ = acceptanceReport(report)
+			summary = firstString(summary, acceptanceExcerpt(o.ArtifactSummary))
 		}
-		evidence := link
-		if browserOrigin != "" && len(data.ArtifactIDs) > 0 {
-			evidence = telegramFleetLink("/results/", data.ArtifactIDs[0])
-		} else if data.Delivery != nil && data.Delivery.URL != "" {
+		if data.Delivery != nil {
+			summary = firstString(summary, data.Delivery.Title)
 			evidence = data.Delivery.URL
 		}
-		if evidence != "" {
-			rows = append(rows, []map[string]string{{"text": say(lang, "decisionEvidence", ""), "url": evidence}})
+		if browserOrigin != "" && len(data.ArtifactIDs) > 0 {
+			evidence = telegramFleetLink("/results/", data.ArtifactIDs[0])
+		}
+		switch {
+		case summary != "":
+			details = say(lang, "decisionOutcome", clip(summary, 420))
+		case !strings.HasPrefix(row.Text, "Accept the result of: ") && strings.Trim(row.Text, " .:\t\r\n") != task:
+			details = acceptanceExcerpt(row.Text)
+		case row.TaskOutcome != "":
+			details = say(lang, "decisionExpected", clip(row.TaskOutcome, 420))
+		default:
+			details = say(lang, "decisionNoOutcome", "")
 		}
 	case "choice":
 		if data.DesignOffer != nil {
-			text = say(lang, "decisionDesign", "")
+			question = say(lang, "decisionDesign", "")
 		}
-		if data.DesignOffer != nil || data.ProductChoice != nil {
-			text += "\n" + say(lang, "decisionReply", "")
+	}
+
+	presentation := data.presentation(lang)
+	if presentation != nil {
+		if kind == "acceptance" {
+			details = say(lang, "decisionOutcome", presentation.Summary)
 		} else {
-			text = row.Text + "\n" + say(lang, "replyToAnswer", "")
+			question = presentation.Summary
+			if kind != "authority" {
+				details = ""
+			}
 		}
 	}
-	if rec := decisionRecommendation(data); rec != nil {
-		text += "\n" + say(lang, "decisionRecommended", rec.Option+" · "+telegramFirstLine(rec.Reason))
+	lines := []string{clip(question, 400)}
+	ref := strings.Join(unique([]string{deref(row.Code), task}), " · ")
+	ref = strings.Trim(ref, " ·")
+	if ref != "" {
+		lines = append(lines, ref)
 	}
-	if kind != "act" {
+	if row.TaskTitle != "" && presentation == nil {
+		lines = append(lines, clip(row.TaskTitle, 240))
+	}
+	choices, labels := telegramDecisionChoices(row.Options, data, lang)
+	if details != "" {
+		lines = append(lines, clip(details, 600))
+	}
+	if open {
+		order := make([]int, len(choices))
 		for i := range choices {
-			rows = append(rows, []map[string]string{{
-				"text": labels[i], "callback_data": "qp:" + row.ID + ":" + strconv.Itoa(i),
-			}})
+			order[i] = i
+		}
+		rec := decisionRecommendation(data)
+		if rec == nil && data.DeliveryAuthority != nil {
+			rec = &contract.QuestionRecommendation{Option: data.DeliveryAuthority.Recommendation}
+		}
+		if rec != nil {
+			if i := slices.Index(choices, rec.Option); i >= 0 {
+				copy(order[1:i+1], order[:i])
+				order[0] = i
+				reason := rec.Reason
+				if presentation != nil && presentation.Reason != nil {
+					reason = *presentation.Reason
+				}
+				recommended := labels[i]
+				if reason != "" {
+					recommended += " · " + clip(telegramFirstLine(reason), 250)
+				}
+				lines = append(lines, say(lang, "decisionRecommended", recommended))
+			}
+		} else if kind != "act" && len(choices) > 1 {
+			lines = append(lines, say(lang, "decisionNoRecommendation", ""))
+		}
+		if kind != "act" {
+			for _, i := range order {
+				rows = append(rows, []map[string]string{{
+					"text": labels[i], "callback_data": "qp:" + row.ID + ":" + strconv.Itoa(i),
+				}})
+				effect := telegramDecisionEffect(choices[i], kind, lang)
+				if a := data.DeliveryAuthority; a != nil {
+					for _, choice := range a.Choices {
+						if choice.Label == choices[i] {
+							effect = choice.Consequence
+							break
+						}
+					}
+				}
+				if presentation != nil {
+					effect = firstString(presentation.Options[choices[i]].Effect, effect)
+				}
+				lines = append(lines, "• "+clip(labels[i], 95)+" — "+effect)
+			}
+		}
+		switch {
+		case kind == "act":
+			lines = append(lines, say(lang, "decisionWaitAct", ""))
+		case kind == "authority":
+			lines = append(lines, say(lang, "decisionWaitAuthority", ""))
+		default:
+			lines = append(lines, say(lang, "decisionWait", ""))
+		}
+		if len(waiting) > 0 {
+			lines = append(lines, say(lang, "decisionWaiting", strings.Join(waiting, ", ")))
+		}
+		if kind == "choice" && (data.DesignOffer != nil || data.ProductChoice != nil) {
+			lines = append(lines, say(lang, "decisionReply", ""))
 		}
 	}
-	if len(waiting) > 0 && kind == "choice" {
-		text += "\n" + say(lang, "decisionWaiting", strings.Join(waiting, ", "))
+	if evidence != "" && evidence != link {
+		rows = append(rows, []map[string]string{{"text": say(lang, "decisionEvidence", ""), "url": evidence}})
 	}
 	if link != "" {
-		rows = append(rows, []map[string]string{{"text": say(lang, "open", ""), "url": link}})
+		rows = append(rows, []map[string]string{{"text": say(lang, "decisionOpen", ""), "url": link}})
 	}
-	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: text, SessionID: row.SessionID,
-		Payload: jsonBytes(tgMarkup{InlineKeyboard: rows})})
+	return strings.Join(lines, "\n"), tgMarkup{InlineKeyboard: rows}, nil
+}
+
+func telegramDecisionCopy(text string) (string, string) {
+	line, rest, hasRest := strings.Cut(strings.TrimSpace(text), "\n")
+	if at := strings.Index(line, "?"); at >= 0 {
+		return line[:at+1], strings.TrimSpace(line[at+1:] + "\n" + rest)
+	}
+	if hasRest {
+		return strings.TrimSpace(line), strings.TrimSpace(rest)
+	}
+	return strings.TrimSpace(line), ""
+}
+
+func telegramDecisionEffect(choice, kind, lang string) string {
+	switch choice {
+	case "accepted", "rejected", designRework:
+		return say(lang, "effect"+choice, "")
+	case approvalYes:
+		return say(lang, "effectApprove", "")
+	case approvalNo:
+		return say(lang, "effectDecline", "")
+	default:
+		if kind == "authority" {
+			return say(lang, "effectAuthority", "")
+		}
+		return say(lang, "effectChoice", "")
+	}
+}
+
+func (d telegramDecisionData) presentation(lang string) *contract.TelegramDecisionPresentation {
+	if d.InboxPresentation != nil && d.InboxPresentation.Language == lang {
+		return d.InboxPresentation
+	}
+	return nil
 }
 
 func telegramDecisionChoices(raw []byte, data telegramDecisionData, lang string) (choices, labels []string) {
@@ -276,6 +421,9 @@ func telegramDecisionChoices(raw []byte, data telegramDecisionData, lang string)
 					}
 				}
 			}
+		}
+		if p := data.presentation(lang); p != nil {
+			label = firstString(p.Options[choice].Label, label)
 		}
 		labels = append(labels, label)
 	}
@@ -329,39 +477,72 @@ func telegramPrivateCardID(id string) bool {
 	return strings.HasPrefix(id, "qp:") || strings.HasPrefix(id, "qr:")
 }
 
-func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (string, error) {
-	lang := ""
+func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (string, tgMarkup, error) {
+	empty := tgMarkup{InlineKeyboard: [][]map[string]string{}}
 	tp, err := q.db().TelegramPersonByUser(q.ctx(), x.ChatID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return say("", "decisionClosed", ""), empty, nil
 	}
-	if err == nil {
-		lang = tp.Language
-	}
-	if x.State == "withdrawn" {
-		return "— " + say(lang, "withdrawn", ""), nil
-	}
-	row, _, holder, err := telegramPrivateDecision(q, x.ID, true)
 	if err != nil {
-		return "", err
+		return "", empty, err
+	}
+	lang := tp.Language
+	row, data, holder, err := telegramPrivateDecision(q, x.ID, true)
+	if err != nil {
+		return "", empty, err
 	}
 	if holder == nil || holder.Email != tp.Email {
-		return say(lang, "decisionClosed", ""), nil
+		return say(lang, "decisionClosed", ""), empty, nil
 	}
 	person, err := resolveAccessTx(q.ctx(), q.tx, holder.Email)
 	if err != nil {
-		return "", err
+		return "", empty, err
 	}
-	if !mayAccessProjectID(person, row.Project) {
-		return say(lang, "decisionClosed", ""), nil
+	if person == nil || person.machine() || !mayAccessProjectID(person, row.Project) {
+		return say(lang, "decisionClosed", ""), empty, nil
+	}
+	body, keys, err := telegramDecisionContent(q, row, data, telegramDecisionKind(row, data), lang, nil, false)
+	if err != nil {
+		return "", empty, err
+	}
+	if x.State != "answered" {
+		return body + "\n\n— " + say(lang, "withdrawn", ""), keys, nil
 	}
 	answer := x.Answer
-	if answer == approvalYes || answer == approvalNo {
-		answer = say(lang, "btn"+strings.ReplaceAll(answer, " ", ""), "")
-	} else if answer == designRework {
-		answer = say(lang, "decision"+designRework, "")
+	choices, labels := telegramDecisionChoices(row.Options, data, lang)
+	if i := slices.Index(choices, answer); i >= 0 {
+		answer = labels[i]
 	}
-	return "✓ " + clip(answer, 300), nil
+	who, _, _ := strings.Cut(x.AnsweredBy, "@")
+	if p := q.peopleSnapshot().person(x.AnsweredBy); p != nil && p.Name != "" {
+		who = p.Name
+	}
+	at := say(lang, "decisionUnknownTime", "")
+	if x.AnsweredAt != nil {
+		at = x.AnsweredAt.UTC().Format(time.RFC3339)
+	}
+	return body + "\n\n✓ " + say(lang, "decisionAnswered", strings.Join([]string{
+		clip(answer, 300), firstString(who, say(lang, "decisionUnknownActor", "")), at,
+	}, " · ")), keys, nil
+}
+
+func telegramClearLegacyDecisionNotices(q *Request) error {
+	notices, err := q.db().TelegramLegacyDecisionNotices(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, notice := range notices {
+		tp, err := q.db().TelegramPersonByUser(q.ctx(), notice.ChatID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qclear:" + notice.ID, ChatID: notice.ChatID,
+			Kind: "edit", EditMessageID: notice.TelegramMessageID, Text: say(tp.Language, "decisionArchive", ""),
+			Payload: jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{}})}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func telegramDecisionWaiting(row db.TelegramPrivateDecisionsRow, person *Person) ([]string, error) {
@@ -399,7 +580,7 @@ func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now 
 		return false, err
 	}
 	n := settings.TelegramNotify
-	if strings.HasPrefix(o.ID, "qr:") {
+	if strings.HasPrefix(o.ID, "qrem:") {
 		waiting, err := telegramDecisionWaiting(row, p)
 		if err != nil {
 			return false, err
@@ -413,13 +594,40 @@ func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now 
 }
 
 func init() {
-	keys := []string{"Batch", "Reminder", "Closed", "Act", "Design", "Recommended", "Reply", "Waiting", "Evidence", "accepted", "rejected", designRework}
-	for lang, words := range map[string][]string{
-		"en": {"Decisions waiting in Fleet: %s", "Still waiting for your decision · %s", "Decision closed in Fleet.", "Open Fleet to complete this action.", "Which design should Fleet implement?", "Recommended: %s", "Reply to request rework with a note.", "Waiting: %s", "Evidence", "Accept", "Reject", "Rework"},
-		"ru": {"Решения, которые ждут в Fleet: %s", "Ваше решение всё ещё ждут · %s", "Решение закрыто во Fleet.", "Выполните действие во Fleet.", "Какой вариант дизайна реализовать?", "Рекомендация: %s", "Ответьте на сообщение, чтобы отправить замечания.", "Ожидают: %s", "Результат", "Принять", "Отклонить", "На доработку"},
+	for key, words := range map[string][2]string{
+		"decisionBatch":            {"Fleet decision cards", "Карточки решений Fleet"},
+		"decisionReminder":         {"Still waiting for your decision · %s", "Вашего решения всё ещё ждут · %s"},
+		"decisionClosed":           {"Decision closed in Fleet.", "Решение закрыто в Fleet."},
+		"decisionArchive":          {"See the decision cards in this chat.", "См. карточки решений в этом чате."},
+		"decisionAct":              {"Can you complete the requested action in Fleet?", "Можете выполнить запрошенное действие в Fleet?"},
+		"decisionDesign":           {"Which design should Fleet implement?", "Какой вариант дизайна реализовать?"},
+		"decisionAcceptQuestion":   {"Do you accept the delivered result?", "Принять результат работы?"},
+		"decisionOutcome":          {"Delivered: %s", "Результат: %s"},
+		"decisionExpected":         {"Expected outcome: %s", "Ожидаемый результат: %s"},
+		"decisionNoOutcome":        {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
+		"decisionRecommended":      {"Recommended: %s", "Рекомендация: %s"},
+		"decisionNoRecommendation": {"No recommendation was recorded.", "Рекомендация пока не указана."},
+		"decisionReply":            {"Reply to send a rework note.", "Ответьте на сообщение, чтобы отправить замечания."},
+		"decisionWaiting":          {"Waiting: %s", "Ожидают: %s"},
+		"decisionWait":             {"Without an answer, this decision stays open.", "Без ответа решение останется открытым."},
+		"decisionWaitAct":          {"The request stays open until the action is completed in Fleet.", "Запрос останется открытым до выполнения действия в Fleet."},
+		"decisionWaitAuthority":    {"Without an answer, the requested action remains unauthorized.", "Без ответа разрешение на действие не будет выдано."},
+		"decisionEvidence":         {"Evidence", "Результат и проверки"},
+		"decisionOpen":             {"Open in Fleet", "Открыть в Fleet"},
+		"decisionaccepted":         {"Accept", "Принять"},
+		"decisionrejected":         {"Reject", "Отклонить"},
+		"decision" + designRework:  {"Rework", "На доработку"},
+		"decisionAnswered":         {"Answered: %s", "Ответ: %s"},
+		"decisionUnknownTime":      {"Time unavailable", "Время неизвестно"},
+		"decisionUnknownActor":     {"Author unavailable", "Автор неизвестен"},
+		"effectaccepted":           {"accept the offered result", "принять предложенный результат"},
+		"effectrejected":           {"decline acceptance of the result", "отклонить предложенный результат"},
+		"effect" + designRework:    {"return the proposal for changes", "вернуть предложение на доработку"},
+		"effectApprove":            {"authorize the stated action", "разрешить указанное действие"},
+		"effectDecline":            {"decline the requested authorization", "отказать в разрешении"},
+		"effectAuthority":          {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
+		"effectChoice":             {"record this choice in Fleet", "зафиксировать этот выбор в Fleet"},
 	} {
-		for i, key := range keys {
-			telegramWords[lang]["decision"+key] = words[i]
-		}
+		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]
 	}
 }

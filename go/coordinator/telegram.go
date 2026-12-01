@@ -1324,7 +1324,10 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	if line, ok := c.Result.(contract.CallLine); ok {
 		return telegramSent(q, now, o, line)
 	}
-	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") {
+	if strings.HasPrefix(o.ID, "qr:") || strings.HasPrefix(o.ID, "qb:") && len(o.Payload) == 0 {
+		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+	}
+	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") {
 		_, ref, _ := strings.Cut(o.ID, ":")
 		id, _, _ := strings.Cut(ref, ":")
 		allowed, err := telegramPrivateSendAllowed(q, o, id, now)
