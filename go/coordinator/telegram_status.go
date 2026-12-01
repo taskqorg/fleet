@@ -331,6 +331,13 @@ func telegramQuestionBody(q *Request, questionID, text, lang string) (string, er
 	return body + "\n" + say(lang, "approvalWaiting", strings.Join(approverNames(approvers(q, a.ProjectID, sc.Action)), ", ")), nil
 }
 
+func telegramRoomAnswerLabel(choice, lang string) string {
+	if choice == approvalYes || choice == approvalNo {
+		choice = say(lang, "btn"+strings.ReplaceAll(choice, " ", ""), "")
+	}
+	return clip(choice, 30)
+}
+
 func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) error {
 	rows := [][]map[string]string{}
 	body, err := telegramQuestionBody(q, questionID, text, lang)
@@ -354,11 +361,7 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 			if i == 6 {
 				break
 			}
-			label := c
-			if c == approvalYes || c == approvalNo {
-				label = say(lang, "btn"+strings.ReplaceAll(c, " ", ""), "")
-			}
-			row = append(row, map[string]string{"text": clip(label, 30), "callback_data": "q:" + questionID + ":" + strconv.Itoa(i)})
+			row = append(row, map[string]string{"text": telegramRoomAnswerLabel(c, lang), "callback_data": "q:" + questionID + ":" + strconv.Itoa(i)})
 			if len(row) == 2 {
 				rows, row = append(rows, row), []map[string]string{}
 			}
@@ -560,6 +563,9 @@ func telegramWatch(ctx context.Context, a *App) error {
 			}
 		}
 		if err := telegramPrivateDecisions(q, now); err != nil {
+			return err
+		}
+		if err := telegramRepairCollapsedCards(q); err != nil {
 			return err
 		}
 		if err := telegramLocalizeAnsweredDecisions(q); err != nil {

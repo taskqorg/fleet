@@ -264,7 +264,9 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
       AND (q.kind IN ('acceptance','secret')
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
-        OR q.data->>'escalation' IN ('only-you','product','authority'))
+        OR q.data->>'escalation' IN ('only-you','product','authority')
+        OR (sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent' AND push.telegram_message_id IS NOT NULL
+            AND q.kind IN ('agent_question','operator_decision')))
     )
   )
   AND (sqlc.narg(question_id)::text IS NOT NULL AND q.id=sqlc.narg(question_id)
@@ -320,7 +322,6 @@ CROSS JOIN LATERAL (VALUES (CASE
   || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) edit(id)
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox hide WHERE hide.id='qclear:' || o.id)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
   AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR NOT EXISTS (
     SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || q.id, 'qlog:' || q.id || ':ru')))
@@ -333,15 +334,19 @@ FROM telegram_outbox o
 WHERE o.state='sent' AND o.telegram_message_id IS NOT NULL
   AND ((o.id LIKE 'qb:%' AND o.payload IS NULL)
     OR (o.id LIKE 'qr:%' AND EXISTS (
-      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state <> 'open'))
-    OR (o.id LIKE 'qp:%' AND EXISTS (
-      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state='open'
-        AND q.kind IN ('agent_question', 'operator_decision')
-        AND NOT (q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority'])
-        AND NOT coalesce(q.data->>'escalation' IN ('only-you','product','authority'), false))))
+      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state <> 'open')))
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox edit WHERE edit.id='qclear:' || o.id)
 ORDER BY o.created_at
 LIMIT 50;
+
+-- name: TelegramCollapsedOpenCards :many
+-- Recover acknowledged legacy cleanup on original private cards that still need an answer.
+SELECT q.id, o.chat_id, o.telegram_message_id
+FROM telegram_outbox o JOIN question q ON o.id='qp:' || q.id
+JOIN telegram_outbox hide ON hide.id='qclear:' || o.id AND hide.state='sent'
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND o.state='sent' AND o.telegram_message_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox repair WHERE repair.id='qrepair:' || q.id)
+ORDER BY q.seq;
 
 -- name: TelegramQuestionMessage :one
 -- The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
