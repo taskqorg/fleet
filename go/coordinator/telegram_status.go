@@ -356,7 +356,7 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
 	}
 	if card := data.productChoiceCard(lang); card != nil {
-		body, rows = telegramStructuredChoice(card, tgChoices(qr.Options), lang, "q:"+questionID+":", true)
+		body, rows = telegramStructuredChoice(card, data.presentation(lang), tgChoices(qr.Options), lang, "q:"+questionID+":", true)
 	} else if !telegramOnlyAct(kind, data) {
 		row := []map[string]string{}
 		for i, c := range tgChoices(qr.Options) {
