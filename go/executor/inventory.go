@@ -32,14 +32,13 @@ type inventoryEntry struct {
 
 // worktreesIn: the worktree directories of a session directory (its own and its workspaces'); set-aside copies
 // (worktree-stale-*) are not worktrees git knows, so they are left to teardown's removeStale.
-func worktreesIn(p string) []string {
+// Only a real directory under root counts (fleetOwned): Fleet makes its worktrees as real directories, so a link, or
+// a workspace that links out of the root, is never listed, measured or torn down.
+func worktreesIn(p, root string) []string {
 	var out []string
-	if exists(filepath.Join(p, "worktree", ".git")) {
-		out = append(out, filepath.Join(p, "worktree"))
-	}
 	ws, _ := filepath.Glob(filepath.Join(p, "workspaces", "*", "worktree"))
-	for _, w := range ws {
-		if exists(filepath.Join(w, ".git")) {
+	for _, w := range append([]string{filepath.Join(p, "worktree")}, ws...) {
+		if fleetOwned(w, []string{root}) && exists(filepath.Join(w, ".git")) {
 			out = append(out, w)
 		}
 	}
@@ -64,7 +63,7 @@ func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
 				continue
 			}
 			size := treeSize(p)
-			ws := worktreesIn(p)
+			ws := worktreesIn(p, root)
 			if len(ws) == 0 {
 				otherBytes += float64(size)
 				otherCount++
@@ -224,7 +223,7 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 			candidate.Outcome = block
 			if block == "" {
 				var removed cleanupLedger
-				removed, candidate.Outcome = teardownUnknown(w, en.id)
+				removed, candidate.Outcome = teardownUnknown(w, en.id, []string{en.root})
 				c.add(removed)
 			}
 			report.Candidates = append(report.Candidates, candidate)
@@ -236,7 +235,7 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 // teardownUnknown: the worktree of a session the coordinator has no live row for goes through teardown with the
 // default keepWhen; its outputs go first, since no session can collect them any more. The branch goes only when merged
 // (git branch -d).
-func teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcome) {
+func teardownUnknown(w, session string, roots []string) (cleanupLedger, contract.InventoryOutcome) {
 	var c cleanupLedger
 	common, err := hardenedGit("-C", w, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
@@ -249,7 +248,7 @@ func teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcom
 		name = session + "-" + filepath.Base(dir)
 	}
 	size := treeSize(w)
-	t, outcome := teardownWithOutcome(dir, name, top, contract.ProjectContext{}, teardownOptions{dropOutput: true})
+	t, outcome := teardownWithOutcome(dir, name, top, contract.ProjectContext{}, teardownOptions{dropOutput: true, roots: roots})
 	if t.Removed {
 		c.dirs++
 		c.bytes += size
