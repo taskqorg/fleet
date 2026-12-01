@@ -329,31 +329,33 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 }
 
 func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contract.DesignUnsealedGetReply, error) {
-	var out contract.DesignUnsealedGetReply
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	if !mayAccessProjectID(q.person, deref(t.ProjectID)) {
-		return out, errNotFound
+		return nil, errNotFound
 	}
 	row, inForce, err := unsealedDesignInForce(q, t.ID)
 	if err != nil {
-		return out, err
+		return nil, err
+	}
+	if row.ID == "" {
+		return jsonBytes(contract.DesignUnsealedAbsentReply{State: "absent", TaskId: t.ID}), nil
 	}
 	s, err := unsealedDesignRecord(row)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	if s == nil {
-		return out, errNotFound
+		return nil, errNotFound
 	}
 	reply := s.reply(row, inForce)
 	switch t.State {
 	case db.TaskStatePaused, db.TaskStateCancelled, db.TaskStateFailed:
 		reply.State = "inactive"
 	}
-	return contract.DesignUnsealedGetReply(reply), nil
+	return jsonBytes(reply), nil
 }
 
 func init() {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		return ""
 	}
 	session := newID()
-	e.registerHost(t, "unsealed-host")
+	hostSecret := e.registerHost(t, "unsealed-host")
 	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,$2,$3,$4)", session, project, task.Id, testOwnerEmail)
 	writer := func() string {
 		id := newID()
@@ -64,6 +65,39 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		})
 	}
 	first := writer()
+	getSelection := func(taskID string, headers map[string]string) (int, doc) {
+		t.Helper()
+		return e.callJSON(t, "POST", "/api/ops/design_unsealed_get", doc{"taskId": taskID}, headers)
+	}
+	// T-FLT-289: only an authorized read can confirm absence. A hidden task and a missing task are opaque.
+	missingCode, missing := getSelection(newID(), e.ownerHeaders())
+	outsider := e.ownerHeaders()
+	outsider["X-Fleet-Person"] = "outsider@trial.test"
+	if code, hidden := getSelection(task.Id, outsider); code != 404 || missingCode != 404 || !reflect.DeepEqual(hidden, missing) {
+		t.Fatalf("hidden and missing tasks must return the same 404: hidden %d %v, missing %d %v", code, hidden, missingCode, missing)
+	}
+	if code, absent := getSelection(task.Id, e.ownerHeaders()); code != 200 || absent["state"] != "absent" || absent["taskId"] != task.Id || len(absent) != 2 {
+		t.Fatalf("visible task without a selection: %d %v", code, absent)
+	}
+	command := newID()
+	exec("INSERT INTO command (id,execution_id,host_id,project_id,kind,status,payload,handed_out) VALUES ($1,$2,'unsealed-host',$3,'start','started','{}',true)", command, first, project)
+	agentGet := func(taskID string) (int, doc) {
+		t.Helper()
+		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: "unsealed-host", CommandId: command, ExecutionId: &first,
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
+				"name": "design_unsealed_get", "arguments": doc{"taskId": taskID},
+			}}),
+		}, map[string]string{"Authorization": "Bearer " + hostSecret})
+	}
+	if code, receipt := agentGet(task.Id); code != 200 || !reflect.DeepEqual(receipt["result"], doc{
+		"content": []any{doc{"type": "text", "text": string(jsonBytes(doc{"state": "absent", "taskId": task.Id}))}},
+	}) {
+		t.Fatalf("absence did not reach the host as a successful MCP result: %d %v", code, receipt)
+	}
+	if code, receipt := agentGet(newID()); code != 404 || !reflect.DeepEqual(receipt, missing) {
+		t.Fatalf("missing task did not reach the host as a generic refusal: %d %v", code, receipt)
+	}
 	if got := wait(claim(first, "c1")); got != "Waiting for the first sealed design offer" {
 		t.Fatalf("a task without any decision did not keep its sealed wait: %q", got)
 	}
@@ -123,7 +157,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		inputs[1] != (contract.InputArtifact{ArtifactId: source, Path: prefix + "unsealed-2-source.tar.gz"}) {
 		t.Fatalf("writer inputs are not the selected artifacts: %+v", inputs)
 	}
-	for _, mark := range []string{"UNSEALED design selection", "decision "+deref(row.Code)+")", "no digest of sealed originals and no four-frame references", "Owner note: Option one as drawn."} {
+	for _, mark := range []string{"UNSEALED design selection", "decision " + deref(row.Code) + ")", "no digest of sealed originals and no four-frame references", "Owner note: Option one as drawn."} {
 		if !strings.Contains(notice, mark) {
 			t.Fatalf("writer notice lacks %q: %q", mark, notice)
 		}
@@ -134,7 +168,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{draft}}, e.ownerHeaders()); code != 409 {
 		t.Fatalf("a replacement stranded the running writer: %d", code)
 	}
-	var read contract.DesignUnsealedGetReply
+	var read contract.DesignUnsealedSelectReply
 	var now contract.TaskDetail
 	e.opInto(t, "design_unsealed_get", doc{"taskId": task.Id}, e.ownerHeaders(), &read)
 	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &now)
