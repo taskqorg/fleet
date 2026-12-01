@@ -540,7 +540,7 @@ func telegramWatch(ctx context.Context, a *App) error {
 	if ready, err := telegramReady(ctx, a); err != nil || !ready {
 		return err
 	}
-	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+	return a.store.Write(ctx, nil, []string{"problems:telegram-delivery"}, func(q *Request) error {
 		now := time.Now()
 		push, err := q.db().TelegramQuestionsToPush(q.ctx())
 		if err != nil {
@@ -557,10 +557,13 @@ func telegramWatch(ctx context.Context, a *App) error {
 				return err
 			}
 		}
-		if err := telegramPrivateDecisions(q, now); err != nil {
+		if err := telegramRepairCollapsedCards(q); err != nil {
 			return err
 		}
-		if err := telegramRepairCollapsedCards(q); err != nil {
+		if err := telegramCheckDecisionDelivery(q, now); err != nil {
+			return err
+		}
+		if err := telegramPrivateDecisions(q, now); err != nil {
 			return err
 		}
 		if err := telegramLocalizeAnsweredDecisions(q); err != nil {

@@ -128,7 +128,7 @@ Missing results, failed runs, incomplete reports, spent budgets, failed dependen
 
 The project duty bot can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on tasks it does not manage. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects. See [task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner).
 
-Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share eligibility for acceptances, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority.
+Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share eligibility for acceptances, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
 
 When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
 
