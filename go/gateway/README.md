@@ -21,6 +21,7 @@
 - `fleet-gateway selftest` checks snapshot parsing and date derivation.
 - `fleet-gateway serve <config.json>` accepts authenticated `/v1/call/<connection>/<tool>` requests and health/usage routes on a loopback listener. `/healthz` reports the `limits` of each connection that has any and the file calls in flight (`transfers`); `/v1/usage` reports typed per-key provider usage or an explicit `unknown` reason.
 - `fleet-gateway guard [127.0.0.1:9471]` serves `/verify` for Caddy forward authentication.
+- Unsupported command names or argument counts print usage to stderr and exit with status 2 without sending an error event.
 - Gateway snapshots use `contract.GatewaySnapshot`; provider calls produce durable `contract.CallLine` records.
 
 ## Invariants
