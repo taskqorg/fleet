@@ -487,3 +487,87 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		return nil
 	})
 }
+
+func TestTelegramLegacyOpenCardRepair(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const chat int64 = 918002 // invented
+	lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind) VALUES ($1,$2,0,'private')`, telegramRoomID(chat, 0), chat)
+	for i, id := range []string{"sole", "collapsed", "complete-duplicate", "incomplete-duplicate"} {
+		options := `["One","Two"]`
+		if id == "collapsed" {
+			options = "null"
+		}
+		body := "Full question " + id + "\n" + strings.Repeat("More context. ", 60)
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,addressed_to)
+			VALUES ($1,'agent_question','hello-world',$2,$3::jsonb,$4)`, id, body, options, testOwnerEmail)
+		var originalKeys [][]map[string]string
+		if id != "collapsed" {
+			originalKeys = [][]map[string]string{
+				{{"text": "One", "callback_data": "qp:" + id + ":0"}},
+				{{"text": "Two", "callback_data": "qp:" + id + ":1"}},
+			}
+		}
+		lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,payload,state,telegram_message_id,sent_at)
+			VALUES ('qp:'||$1,$2,'text',$3,$4,'sent',$5,now())`, id, chat, body, jsonBytes(tgMarkup{InlineKeyboard: originalKeys}), i+10)
+		if id != "sole" {
+			lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state,telegram_message_id,edit_message_id)
+				VALUES ('qclear:qp:'||$1,$2,'edit','Archived','sent',$3,$3)`, id, chat, i+10)
+		}
+		if id == "complete-duplicate" || id == "incomplete-duplicate" {
+			first := map[string]string{"text": "One", "callback_data": "q:" + id + ":0"}
+			keys := [][]map[string]string{{first}}
+			if id == "complete-duplicate" {
+				keys[0] = append(keys[0], map[string]string{"text": "Two", "callback_data": "q:" + id + ":1"})
+			}
+			lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,payload,state,telegram_message_id)
+				VALUES ('q:'||$1,$2,'text',$3,$4,'sent',$5)`, id, chat, body, jsonBytes(tgMarkup{InlineKeyboard: keys}), i+20)
+		}
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := telegramClearLegacyDecisionNotices(q); err != nil {
+			return err
+		}
+		if err := telegramPrivateDecisions(q, time.Now()); err != nil {
+			return err
+		}
+		for range 2 {
+			if err := telegramRepairCollapsedCards(q); err != nil {
+				return err
+			}
+		}
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qclear:qp:sole"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal("cleanup scheduled an edit against the only open card")
+		}
+		_, _, holder, err := telegramPrivateDecision(q, "sole", false)
+		if err != nil || holder == nil || holder.Email != testOwnerEmail {
+			t.Fatal("existing legacy card lost its answer route")
+		}
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qrepair:complete-duplicate"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal("a confirmed usable duplicate caused an unnecessary repair")
+		}
+		for _, tc := range []struct {
+			id      string
+			message int64
+			answer  string
+		}{{"collapsed", 11, say("ru", "replyToAnswer", "")}, {"incomplete-duplicate", 13, "qp:incomplete-duplicate:1"}} {
+			edit, err := q.db().TelegramOutboxGet(q.ctx(), "qrepair:"+tc.id)
+			if err != nil {
+				return err
+			}
+			if edit.Kind != "edit" || deref64(edit.EditMessageID) != tc.message ||
+				!strings.Contains(edit.Text, "Full question "+tc.id) ||
+				!strings.Contains(edit.Text+string(edit.Payload), tc.answer) ||
+				tc.id == "collapsed" && !strings.Contains(edit.Text, strings.Repeat("More context. ", 60)) {
+				t.Fatalf("repair did not restore the original actionable card for %s", tc.id)
+			}
+			allowed, err := telegramPrivateSendAllowed(q, edit, tc.id, time.Now())
+			if err != nil || !allowed {
+				t.Fatalf("repair was blocked for its still-authorized chat: %v", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

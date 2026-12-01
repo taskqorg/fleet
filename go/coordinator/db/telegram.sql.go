@@ -84,6 +84,42 @@ func (q *Queries) TelegramAuthorRecentWork(ctx context.Context, arg TelegramAuth
 	return i, err
 }
 
+const telegramCollapsedOpenCards = `-- name: TelegramCollapsedOpenCards :many
+SELECT q.id, o.chat_id, o.telegram_message_id
+FROM telegram_outbox o JOIN question q ON o.id='qp:' || q.id
+JOIN telegram_outbox hide ON hide.id='qclear:' || o.id AND hide.state='sent'
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND o.state='sent' AND o.telegram_message_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox repair WHERE repair.id='qrepair:' || q.id)
+ORDER BY q.seq
+`
+
+type TelegramCollapsedOpenCardsRow struct {
+	ID                string
+	ChatID            int64
+	TelegramMessageID *int64
+}
+
+// Recover acknowledged legacy cleanup on original private cards that still need an answer.
+func (q *Queries) TelegramCollapsedOpenCards(ctx context.Context) ([]TelegramCollapsedOpenCardsRow, error) {
+	rows, err := q.db.Query(ctx, telegramCollapsedOpenCards)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramCollapsedOpenCardsRow
+	for rows.Next() {
+		var i TelegramCollapsedOpenCardsRow
+		if err := rows.Scan(&i.ID, &i.ChatID, &i.TelegramMessageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const telegramDecisionAskRecommendation = `-- name: TelegramDecisionAskRecommendation :execrows
 UPDATE question SET data=data || jsonb_build_object('recommendationBot', $1::text)
        || CASE WHEN $2::boolean THEN '{"inboxRussianRequested":true}'::jsonb ELSE '{}'::jsonb END
@@ -230,12 +266,7 @@ FROM telegram_outbox o
 WHERE o.state='sent' AND o.telegram_message_id IS NOT NULL
   AND ((o.id LIKE 'qb:%' AND o.payload IS NULL)
     OR (o.id LIKE 'qr:%' AND EXISTS (
-      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state <> 'open'))
-    OR (o.id LIKE 'qp:%' AND EXISTS (
-      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state='open'
-        AND q.kind IN ('agent_question', 'operator_decision')
-        AND NOT (q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority'])
-        AND NOT coalesce(q.data->>'escalation' IN ('only-you','product','authority'), false))))
+      SELECT 1 FROM question q WHERE q.id=split_part(o.id, ':', 2) AND q.state <> 'open')))
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox edit WHERE edit.id='qclear:' || o.id)
 ORDER BY o.created_at
 LIMIT 50
@@ -849,7 +880,9 @@ WHERE (q.state='open' OR $1::boolean AND $2::text IS NOT NULL)
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
       AND (q.kind IN ('acceptance','secret')
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
-        OR q.data->>'escalation' IN ('only-you','product','authority'))
+        OR q.data->>'escalation' IN ('only-you','product','authority')
+        OR ($2::text IS NOT NULL AND push.state='sent' AND push.telegram_message_id IS NOT NULL
+            AND q.kind IN ('agent_question','operator_decision')))
     )
   )
   AND ($2::text IS NOT NULL AND q.id=$2
@@ -998,7 +1031,6 @@ CROSS JOIN LATERAL (VALUES (CASE
   || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) edit(id)
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox hide WHERE hide.id='qclear:' || o.id)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
   AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR NOT EXISTS (
     SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || q.id, 'qlog:' || q.id || ':ru')))
