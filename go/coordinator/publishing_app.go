@@ -21,7 +21,9 @@ import (
 
 func init() { hostRoute(contract.RoutePublishingApp, publishingAppRoute) }
 
-var errPublishingPackPending = errors.New("publishing pack pending")
+type appPackState string
+
+func (s appPackState) Error() string { return string(s) }
 
 func publishingAppRoute(q *Request, b *contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
 	return publishApp(q, b, projectpublisher.Authorize)
@@ -50,8 +52,8 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		if err != nil {
 			return err
 		}
-		if b.PackArtifactId != nil {
-			relayCommand, err = queueAppPack(rq, g, *b.PackArtifactId)
+		if b.PackArtifactId != nil || (b.HostId != projectpublisher.Executor && g.op.Action == projectpublisher.RepublishDraft) {
+			relayCommand, err = queueAppPack(rq, g, deref(b.PackArtifactId))
 			return err
 		}
 		if fenced {
@@ -66,10 +68,11 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		}
 		return nil
 	})
-	if errors.Is(err, errPublishingPackPending) {
+	var packState appPackState
+	if errors.As(err, &packState) {
 		reply.Result = jsonBytes(struct {
 			State string `json:"state"`
-		}{State: "pack_pending"})
+		}{State: string(packState)})
 		return reply, nil
 	}
 	if err != nil {
@@ -134,6 +137,7 @@ type appPublishingGrant struct {
 	recoveryArtifact  string
 	recoveryTask      string
 	recoveryWorkspace string
+	recoverySession   string
 	packReuseReady    bool
 	review            contract.ForgeReviewRequest
 	person            *Person
@@ -172,7 +176,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if b.PackArtifactId != nil && (b.HostId == projectpublisher.Executor || !push) {
 		return g, fail(400, "Publishing pack is only allowed for a remote draft")
 	}
-	if b.HostId != projectpublisher.Executor && push && b.PackArtifactId == nil {
+	if b.HostId != projectpublisher.Executor && push && !recovery && b.PackArtifactId == nil {
 		return g, fail(400, "Remote draft requires its verified publishing pack")
 	}
 	if b.PackArtifactId != nil && !hostJob {
@@ -385,7 +389,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, err
 		}
 		g.recoveryArtifact = artifactID
-		g.recoveryTask, g.recoveryWorkspace = taskID, publicationExecutionBranch("", e)
+		g.recoveryTask, g.recoveryWorkspace, g.recoverySession = taskID, publicationExecutionBranch("", e), e.SessionID
 	}
 	if op.Action == "record_code_review" {
 		if reviewCommand == "" {
@@ -453,24 +457,40 @@ func publishingAppExecutorReady(caps []string) bool {
 // queueAppPack holds the source execution lock. Recovery also holds the veto lock
 // and journals one relay per owning task, branch and request across executions.
 func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, error) {
-	if !forgeArtifactPattern.MatchString(packID) || g.source == "" || g.person == nil {
+	if g.source == "" || g.person == nil || (packID != "" && !forgeArtifactPattern.MatchString(packID)) {
 		return "", fail(400, "Invalid publishing pack binding")
+	}
+	op := g.op
+	recovery := op.Action == projectpublisher.RepublishDraft
+	cmdID := appPackCommandID(g.source, firstString(g.request, packID))
+	if recovery {
+		cmdID = appPackCommandID(g.recoveryTask+"\x00"+op.Branch, g.request)
+		id, err := existingAppRecoveryRelay(q, g, cmdID)
+		if err != nil || id != "" {
+			return id, err
+		}
+		if packID == "" {
+			return "", appPackState(projectpublisher.PackRequired)
+		}
 	}
 	x, err := artifactRow(withTx(q), q.app, packID)
 	if err != nil {
+		var unavailable *HTTPError
+		if recovery && errors.As(err, &unavailable) && unavailable.Code == 404 {
+			return "", appPackState(projectpublisher.PackUnreserved)
+		}
 		return "", err
 	}
 	if x.ID != packID || deref(x.ProjectID) != "fleet" || deref(x.ExecutionID) == "" ||
-		x.MediaType != projectpublisher.PackMediaType || x.Name != "publishing-"+g.op.Head+".pack" || x.Size <= 0 {
+		x.MediaType != projectpublisher.PackMediaType || x.Name != "publishing-"+op.Head+".pack" || x.Size <= 0 {
 		return "", fail(403, "Publishing pack does not match the source execution and head")
 	}
 	packSource := deref(x.ExecutionID)
-	recovery := g.op.Action == projectpublisher.RepublishDraft
 	if packSource != g.source {
 		if !recovery || deref(x.TaskID) != g.recoveryTask {
 			return "", fail(403, "Publishing pack does not match the recovery task and workspace")
 		}
-		prior, err := getExecution(q, deref(x.ExecutionID))
+		prior, err := getExecution(q, packSource)
 		if err != nil {
 			return "", err
 		}
@@ -482,13 +502,24 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	case "stored":
 	case "pending", "verifying", "copying":
 		if recovery {
-			return "", errPublishingPackPending
+			return "", appPackState(projectpublisher.PackPending)
 		}
 		return "", fail(409, "Publishing pack is still pending. Read live status before retrying")
 	default:
-		return "", fail(409, "Publishing pack could not be stored; read live status and resolve the transfer failure before staging another pack")
+		return "", fail(409, "Publishing pack could not be stored. Read live status and resolve the transfer failure before staging another pack")
 	}
-	op := g.op
+	if !recovery {
+		c, err := commandGet(q, cmdID)
+		if err == nil {
+			return cmdID, matchAppPackRelay(c, g)
+		}
+		if !errors.Is(err, errNotFound) {
+			return "", err
+		}
+	}
+	if packSource != g.source && !g.packReuseReady {
+		return "", fail(409, "PDS18 executor has not advertised verified pack reuse. Wait for the updated relay and read live status before retrying")
+	}
 	payload := contract.PublishingCommandPayload{
 		Action: op.Action, RequestId: g.request, ProjectId: "fleet", Provider: "github", Host: projectpublisher.Host,
 		Repo: projectpublisher.Repo, Branch: &op.Branch, BaseBranch: op.Base, MergeMethod: op.MergeMethod,
@@ -498,39 +529,62 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	if op.Number > 0 {
 		payload.Number = &op.Number
 	}
-	cmdID := appPackCommandID(g.source, firstString(g.request, packID))
-	if recovery {
-		cmdID = appPackCommandID(g.recoveryTask+"\x00"+op.Branch, g.request)
-	}
+	sub := *q
+	sub.person = g.person
+	return cmdID, insertPublishingCommand(&sub, projectpublisher.Executor, cmdID, payload)
+}
+
+func existingAppRecoveryRelay(q *Request, g appPublishingGrant, cmdID string) (string, error) {
 	c, err := commandGet(q, cmdID)
-	if recovery && errors.Is(err, errNotFound) {
-		// A relay from the preceding release used the pack's source execution as its key.
-		legacyID := appPackCommandID(packSource, g.request)
-		if old, lookupErr := commandGet(q, legacyID); !errors.Is(lookupErr, errNotFound) {
-			cmdID, c, err = legacyID, old, lookupErr
-		}
+	if err == nil {
+		return cmdID, matchAppPackRelay(c, g)
 	}
-	switch {
-	case errors.Is(err, errNotFound):
-		if packSource != g.source && !g.packReuseReady {
-			return "", fail(409, "PDS18 executor has not advertised verified pack reuse; wait for the updated relay and read live status before retrying")
-		}
-		sub := *q
-		sub.person = g.person
-		return cmdID, insertPublishingCommand(&sub, projectpublisher.Executor, cmdID, payload)
-	case err != nil:
+	if !errors.Is(err, errNotFound) {
 		return "", err
 	}
+	// The preceding release keyed the relay by source execution. Check the owning
+	// workspace's previous turns independently of any pack supplied in this call.
+	prior, err := executionsAs[agentExecution](q, &g.recoverySession)
+	if err != nil {
+		return "", err
+	}
+	var found string
+	for _, e := range prior {
+		if deref(e.HostID) == "" || (e.TaskID != "" && e.TaskID != g.recoveryTask) ||
+			publicationExecutionBranch("", e) != g.recoveryWorkspace {
+			continue
+		}
+		id := appPackCommandID(e.ID, g.request)
+		c, err := commandGet(q, id)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if found != "" {
+			return "", fail(409, "Multiple legacy recovery relays share this request. Read live PR status")
+		}
+		if err := matchAppPackRelay(c, g); err != nil {
+			return "", err
+		}
+		found = id
+	}
+	return found, nil
+}
+
+func matchAppPackRelay(c agentCommand, g appPublishingGrant) error {
+	op := g.op
 	var old contract.PublishingCommandPayload
 	if json.Unmarshal(c.Payload, &old) != nil || c.HostID != projectpublisher.Executor || c.Kind != string(contract.CommandKindPublishing) ||
-		old.Action != payload.Action || old.ProjectId != payload.ProjectId || old.RequestId != payload.RequestId ||
-		(!recovery && deref(old.SourceExecutionId) != g.source) || (recovery && deref(old.PackArtifactId) != packID) ||
-		deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
+		old.Action != op.Action || old.ProjectId != "fleet" || old.RequestId != g.request ||
+		(op.Action != projectpublisher.RepublishDraft && deref(old.SourceExecutionId) != g.source) ||
+		deref(old.PackArtifactId) == "" || deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
 		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease ||
 		valueOr(old.Number) != op.Number || deref(old.ArtifactId) != g.recoveryArtifact {
-		return "", fail(409, "Publishing request already binds a different draft")
+		return fail(409, "Publishing request already binds a different draft")
 	}
-	return cmdID, nil
+	return nil
 }
 
 func appPackCommandID(scope, request string) string {

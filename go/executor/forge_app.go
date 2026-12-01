@@ -93,27 +93,30 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			return appJournalRequest(ctx, r)
 		}
 	}
-	if push && ctx.HostId != projectpublisher.Executor {
-		req.PackArtifactId = args.PackArtifactId
-		if req.PackArtifactId == nil {
-			id, stored, err := uploadPublishingPack(ctx, source, head)
+	remotePush := push && ctx.HostId != projectpublisher.Executor
+	remoteRecovery := remotePush && action == projectpublisher.RepublishDraft
+	req.PackArtifactId = args.PackArtifactId
+	needPack := remotePush && !remoteRecovery
+	var reply contract.PublishingAppReply
+	for deadline := time.Now().Add(2 * time.Minute); ; {
+		if needPack {
+			id, state, err := uploadPublishingPack(ctx, source, head)
 			if err != nil {
 				return nil, err
 			}
-			if !stored {
-				if action != projectpublisher.RepublishDraft {
+			if state != "stored" {
+				if !remoteRecovery {
 					return nil, errors.New("publishing pack upload unconfirmed")
 				}
-				return pendingPublishingPack(*args.RequestId, id), nil
+				return pendingPublishingPack(*args.RequestId, id, state), nil
 			}
 			req.PackArtifactId = &id
+			if err := checkAppLocalHead(ctx, head, true); err != nil {
+				return nil, err
+			}
+			needPack = false
+			deadline = time.Now().Add(2 * time.Minute)
 		}
-		if err := checkAppLocalHead(ctx, head, true); err != nil {
-			return nil, err
-		}
-	}
-	var reply contract.PublishingAppReply
-	for deadline := time.Now().Add(2 * time.Minute); ; {
 		reply, err = request(req)
 		if err != nil {
 			if action == projectpublisher.RepublishDraft && req.PackArtifactId != nil {
@@ -123,6 +126,13 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 		if reply.Error != nil {
 			return nil, errors.New(*reply.Error)
+		}
+		if remoteRecovery && req.PackArtifactId == nil && typedRaw[struct {
+			State string `json:"state"`
+		}](reply.Result).State == projectpublisher.PackRequired {
+			needPack = true
+			req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
+			continue
 		}
 		if reply.Pending == nil || !*reply.Pending {
 			break
@@ -135,7 +145,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 		req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
 	}
-	if push && req.PackArtifactId == nil {
+	if push && !remotePush {
 		if reply.Ticket == nil || *reply.Ticket == "" {
 			return nil, errors.New("repository App push ticket missing")
 		}
@@ -162,10 +172,16 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if action == projectpublisher.RepublishDraft {
 		out["artifactId"] = *args.ArtifactId
 		if req.PackArtifactId != nil {
-			if out["state"] == "pack_pending" {
-				return pendingPublishingPack(*args.RequestId, *req.PackArtifactId), nil
+			switch out["state"] {
+			case projectpublisher.PackPending:
+				return pendingPublishingPack(*args.RequestId, *req.PackArtifactId, projectpublisher.PackPending), nil
+			case projectpublisher.PackUnreserved:
+				id := *req.PackArtifactId
+				if failedPublishingTransfer(ctx, id, head) {
+					return nil, errors.New("publishing pack transfer failed before reservation. Read live status before staging another pack")
+				}
+				return pendingPublishingPack(*args.RequestId, id, projectpublisher.PackUnreserved), nil
 			}
-			out["packArtifactId"] = *req.PackArtifactId
 		}
 	}
 	if args.RequestId != nil {
@@ -185,9 +201,25 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	return out, nil
 }
 
-func pendingPublishingPack(request, artifact string) M {
-	return M{"state": "pack_pending", "published": false, "packArtifactId": artifact, "requestId": request,
-		"next": "Read live PR status. If the lease still matches, resume the same recovery with this packArtifactId. It publishes only once the pack is stored."}
+func pendingPublishingPack(request, artifact, state string) M {
+	next := "Read live PR status. If the lease still matches, resume the same recovery with this packArtifactId. It publishes only once the pack is stored."
+	if state == projectpublisher.PackUnreserved {
+		next = "Fleet has no visible reservation for this pack yet. If this is the ID returned by your transfer, read live status and resume the same recovery with it. Resume on the source host to check a pre-reservation failure."
+	}
+	return M{"state": state, "published": false, "packArtifactId": artifact, "requestId": request, "next": next}
+}
+
+func failedPublishingTransfer(ctx forgeContext, id, head string) bool {
+	db, err := openJournal(ctx.Journal)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var state string
+	err = db.QueryRow(`SELECT state FROM transfers WHERE id=? AND kind='upload'
+		AND json_extract(body,'$.publishingBranch')=? AND json_extract(body,'$.name')=?`,
+		id, ctx.Branch, "publishing-"+head+".pack").Scan(&state)
+	return err == nil && state == "failed"
 }
 
 func appJournalRequest(ctx forgeContext, req contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
@@ -281,35 +313,35 @@ func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) 
 	return nil, errors.New("cannot pack execution objects")
 }
 
-func uploadPublishingPack(ctx forgeContext, source, head string) (string, bool, error) {
+func uploadPublishingPack(ctx forgeContext, source, head string) (string, string, error) {
 	db, err := openJournal(ctx.Journal)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	defer db.Close()
 	dir := filepath.Join(filepath.Dir(ctx.Journal), "spool")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	pack, err := createPublishingPack(ctx, head, dir)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	path := pack.Name()
 	pack.Close()
 	id := newID()
 	body := M{"path": path, "spool": true, "name": "publishing-" + head + ".pack",
-		"mediaType": projectpublisher.PackMediaType, "executionId": source}
+		"mediaType": projectpublisher.PackMediaType, "executionId": source, "publishingBranch": ctx.Branch}
 	if err := enqueue(db, id, "upload", body); err != nil {
 		os.Remove(path)
-		return "", false, err
+		return "", "", err
 	}
 	r, err := wait(db, "transfers", id, 120, false)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	if r == nil {
-		return id, false, nil
+		return id, projectpublisher.PackUnreserved, nil
 	}
 	result := typed[struct {
 		ArtifactId string `json:"artifactId"`
@@ -319,14 +351,14 @@ func uploadPublishingPack(ctx forgeContext, source, head string) (string, bool, 
 	switch result.State {
 	case "stored":
 		if result.ArtifactId != "" {
-			return result.ArtifactId, true, nil
+			return result.ArtifactId, "stored", nil
 		}
 	case "pending", "verifying", "copying":
 		if result.ArtifactId != "" {
-			return result.ArtifactId, false, nil
+			return result.ArtifactId, projectpublisher.PackPending, nil
 		}
 	}
-	return "", false, errors.New(firstStr(result.Error, "publishing pack unavailable"))
+	return "", "", errors.New(firstStr(result.Error, "publishing pack unavailable"))
 }
 
 func (c *transferClient) publishingPack(command, artifact, source string) (io.ReadCloser, error) {
