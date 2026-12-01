@@ -92,7 +92,7 @@ func scriptHost(q *Request, projectID, director string) (string, error) {
 			switch {
 			case !ok || k.spare(id) != spare || deref(h.Intake) == "paused":
 			case !q.app.holderMayRun(deref(h.Holder), projectID, director): // the same trust gate as dispatch
-			case !(float64(now)-k.seen[id] < onlineMs) || !inList(k.caps[id], "script"):
+			case !k.hostOnline(q.app, id, now) || !inList(k.caps[id], "script"):
 			case hostOverloadReason(id, k.loads[id], now) != "":
 			// Queued steps take no slot (work-allocation B7), but a host full with running and queued work is skipped, so a
 			// burst of unpinned steps spreads over the hosts instead of queueing on the first.
