@@ -396,6 +396,12 @@ A preset is what a new conversation does now. It names a project role and a syst
 
 The page `/conversations/new` ([conversations page](../design-system/pages/conversations.md), [start picker](../design-system/controls/start-picker.md)) shows the project, the presets of that project, the composer and the chips of what the start uses; Send is `session_start` with the shown preset, access and branch. The New conversation button sits in the shell header next to the section title (`ShellActions`).
 
+### Fleet Review placement
+
+The standard Fleet Review preset and reviewer role offer Auto, Claude Sonnet and Codex GPT-6.2 Sol. The Fleet-only reviewer delegation uses the same placement policy. In the built-in `coding-task-reviewed` pipeline, this applies to new Fleet runs of the designated read-only review step. Explicit profile, model, account and host pins retain their scope.
+
+Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A reset requests a fresh quota reading. Dispatch retains one execution while waiting and atomically binds the selected profile to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
+
 ### Attachments
 
 A message may carry files. Owner decision of 2026-11-17; the control is the [composer](../design-system/controls/composer.md).
@@ -439,6 +445,7 @@ question / artifact / execution rows (same seq) ------+
 ### Live check
 
 The browser check and its captured fixtures were deleted on 2026-11-25 ([checks per change](fleet-delivery-pipeline.md#checks-per-change)). A change to the conversation screen is checked live on the deployed site: newest entry visible on open; scroll up loads older pages without anchor drift; jump to a search hit; expand keeps the header in place; streaming append with the pill; one question answer; reply copy; stop on one of two executions; at 1440 and 390 px the header shows the title before the code and profile and fits its width; result names stay inside the column; copy icons show on hover or focus without moving the row, and always on touch; Rename stores the title and updates the list.
+
 
 ## Non-Functional Requirements
 

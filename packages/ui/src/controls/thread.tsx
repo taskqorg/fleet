@@ -10,7 +10,7 @@ import { parse, renderBlocks, type TextHook } from '../markdown.tsx';
 import { author, clipMessage, writeClip } from '../clip.ts';
 import { isSubmitEnter } from '../keys.ts';
 import tokens from '../../tokens.json';
-import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, HarnessMark, Empty, ErrorBanner, copyText, SearchBox } from './primitives.tsx';
+import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, HarnessMark, Empty, ErrorBanner, copyText, SearchBox, ProblemRow } from './primitives.tsx';
 import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
 import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
@@ -779,6 +779,7 @@ export function BoundaryRow(p: {
   session?: string; executionId: string; state: StateOf<'execution'>; mark: Mark; startedAt?: number | null; endedAt?: number | null; now: number; resources?: ResourceSummary; onStop?: () => void; stopReason?: string;
   /** Why a run not started or waiting has not gone on (dispatch's skip reason); shown while it is open. */
   waitDetail?: string | null;
+  reviewNote?: string | null;
 }) {
   const active = createMemo(() => (openStates('execution') as string[]).includes(p.state));
   const secs = createMemo(() =>
@@ -805,7 +806,8 @@ export function BoundaryRow(p: {
             <EntityCode id={p.executionId} kind="execution" label />
             <Show when={p.session} keyed>{sid => <EntityCode id={sid} kind="conversation" />}</Show>
             <AgentMark harness={p.mark.harness} model={p.mark.model} effort={p.mark.effort} />
-            <Show when={active() && p.waitDetail} keyed>{w => <span class="chip t-attention" data-ui="boundary-wait">Waiting: {w}</span>}</Show>
+            <Show when={active() && p.waitDetail} keyed>{w => <span class="chip t-attention" data-ui="boundary-wait" role="status">{w.startsWith('Waiting for ') ? w : `Waiting: ${w}`}</span>}</Show>
+            <Show when={p.reviewNote} keyed>{note => <span class="muted" role="status">{note}</span>}</Show>
             <span class="th-svc">
               <Show when={p.resources?.tokens?.total != null && (p.resources.tokens.basis !== 'unavailable' || p.resources.tokens.total > 0)}>
                 <span class="hc" data-tip="Tokens">
@@ -985,8 +987,12 @@ export function Thread(p: {
         );
       }
       case 'result': return <ResultRow artifacts={b.artifacts} deliveryStage={b.deliveryStage} onOpen={p.onOpenResult} src={p.resultSrc} />;
-      case 'boundary': return (
-        <BoundaryRow
+      case 'boundary': {
+        if (b.reviewPending && b.waitDetail) {
+          const [title, ...facts] = b.waitDetail.split('. ');
+          return <div role="status" data-ui="boundary-wait"><ProblemRow severity="warning" title={title} facts={facts.join('. ')} actions={[]} /></div>;
+        }
+        return <BoundaryRow
           session={p.showSession ? b.sessionId ?? undefined : undefined}
           executionId={b.executionId}
           state={b.state}
@@ -996,10 +1002,11 @@ export function Thread(p: {
           now={p.now}
           resources={b.resources}
           waitDetail={b.waitDetail}
+          reviewNote={b.reviewNote}
           stopReason={p.stopReason}
           onStop={p.onStop && (openStates('execution') as string[]).includes(b.state) ? () => p.onStop!(b.executionId) : undefined}
-        />
-      );
+        />;
+      }
       default: return null;
     }
   };

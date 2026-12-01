@@ -356,22 +356,33 @@ func (q *Queries) SessionDelegations(ctx context.Context, sessionID string) ([][
 const sessionOpenBySubject = `-- name: SessionOpenBySubject :one
 SELECT id FROM session
 WHERE subject = $1::text AND bot_id IS NULL AND archived_at IS NULL AND tombstoned_at IS NULL
- AND payload->'agentConfig'->>'id' IS NOT DISTINCT FROM $2::text
- AND coalesce(payload->>'role','') = $3::text
+ AND ((NOT $2::boolean AND payload->'agentConfig'->>'id' IS NOT DISTINCT FROM $3::text)
+   OR ($4::boolean AND project_id='fleet' AND (
+      (payload->>'reviewChoice'='auto' AND payload->'reviewPending'='true'::jsonb)
+      OR ($2::boolean AND payload->'agentConfig'->>'id' IN ('claude-reviewer','codex-reviewer')))))
+ AND coalesce(payload->>'role','') = $5::text
 ORDER BY seq DESC
 LIMIT 1
 `
 
 type SessionOpenBySubjectParams struct {
-	Subject   string
-	ProfileID *string
-	Role      string
+	Subject     string
+	AutoReview  bool
+	ProfileID   *string
+	FleetReview bool
+	Role        string
 }
 
 // The open conversation of one agent (a profile and role, not a bot) about a subject: at most one exists
 // (fleet-conversations.md#entities; a bot's is BotConversationBySubject).
 func (q *Queries) SessionOpenBySubject(ctx context.Context, arg SessionOpenBySubjectParams) (string, error) {
-	row := q.db.QueryRow(ctx, sessionOpenBySubject, arg.Subject, arg.ProfileID, arg.Role)
+	row := q.db.QueryRow(ctx, sessionOpenBySubject,
+		arg.Subject,
+		arg.AutoReview,
+		arg.ProfileID,
+		arg.FleetReview,
+		arg.Role,
+	)
 	var id string
 	err := row.Scan(&id)
 	return id, err

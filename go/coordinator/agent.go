@@ -257,6 +257,9 @@ type agentSession struct {
 	PipelineRunID           string                 `json:"pipelineRunId,omitempty"`
 	BotID                   string                 `json:"botId,omitempty"`
 	AgentConfig             json.RawMessage        `json:"agentConfig,omitempty"`
+	ReviewChoice            string                 `json:"reviewChoice,omitempty"`
+	ReviewRequestHash       string                 `json:"reviewRequestHash,omitempty"`
+	ReviewPending           bool                   `json:"reviewPending,omitempty"`
 	StartRequest            string                 `json:"startRequest,omitempty"`
 	Role                    string                 `json:"role,omitempty"`
 	SiteTargetID            string                 `json:"siteTargetId,omitempty"`
@@ -294,6 +297,7 @@ func (s *agentSession) profile() (agentProfile, bool) { return profileOf(s.Agent
 
 // agentDispatch: an execution's dispatch record: where and how it starts (dispatch.go reads it as dispatchSpec).
 type agentDispatch struct {
+	Reviewer         string          `json:"reviewer,omitempty"`
 	Harness          string          `json:"harness"`
 	ProjectID        *string         `json:"projectId"`
 	WorkingDirectory *string         `json:"workingDirectory"`

@@ -31,3 +31,11 @@ test('chips count calls and failures; a recovered failure leaves the line quiet'
   const failedLine = foldBlocks([tool('2:0', 'commandExecution', 'failed', { command: 'git push' })] as never)[0] as typeof line;
   assert.equal(failedLine.state, 'failed');
 });
+
+
+test('quiet conversations keep Fleet Review placement and waits visible', () => {
+  const b = { kind: 'boundary', key: '1:0', executionId: 'e', state: 'preparing' } as const;
+  const wait = { ...b, reviewPending: true, waitDetail: 'Waiting for a reviewer. Eligible hosts are busy.' };
+  const chosen = { ...b, state: 'running' as const, reviewNote: 'Auto chose Codex GPT-6.2 Sol.' };
+  assert.deepEqual(foldBlocks([{ ...b, waitDetail: 'Ordinary wait' }, wait, chosen]), [wait, chosen]);
+});

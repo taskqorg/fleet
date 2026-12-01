@@ -627,6 +627,12 @@ export type PresetOption = {
   /** What the preset sets, in words (agent, access, branch, starter), shown on the card. */ facts: string[];
   /** Why it cannot start here; the card stays visible and disabled. */ unavailable?: string;
 };
+export const reviewerOptions = [
+  { id: 'auto' as const, name: 'Auto', description: 'Fleet chooses an eligible reviewer when the review can start.', facts: [] },
+  { id: 'claude' as const, name: 'Claude Sonnet', description: 'Run this review with Claude.', facts: [] },
+  { id: 'codex' as const, name: 'Codex GPT-6.2 Sol', description: 'Run this review with Codex.', facts: [] },
+] satisfies PresetOption[];
+
 /** What a new conversation does (fleet-conversations.md "Start a conversation"): one card per preset, its description and what it sets. */
 export function PresetPicker(p: { presets: PresetOption[]; value: string | null; onChange: (id: string) => void; label?: string }) {
   return (

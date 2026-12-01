@@ -161,6 +161,7 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 	if err := run.merge(o.Extra); err != nil {
 		return nil, err
 	}
+	run.FleetReview = run.project() == fleetReviewProject && def.ID == "coding-task-reviewed" && def.Version == 2 && o.ExperimentID == "" && o.draft == nil && !o.hasDraftBase
 	if err := taskAllowsWork(q, firstString(run.DeliveryID, run.TaskID)); err != nil {
 		return nil, err
 	}

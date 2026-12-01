@@ -233,7 +233,7 @@ Run and control agents through their harnesses under the [runtime boundary](docs
 
 An agent configuration combines a harness, model and settings, instructions, skills, tools and environment requirements. Fleet prepares the harness configuration explicitly; personal host instructions, memory, tools, hooks and settings are not inherited.
 
-A role defines an agent's purpose through instructions and tools, not a hard-coded agent type. Provide standard roles, including PM, worker and reviewer; projects may adapt them or add their own.
+Roles use instructions and tools to give agents their purpose. Projects can adapt or add roles. Standard roles include PM, worker and [reviewer](docs/designs/fleet-conversations.md#fleet-review-placement).
 
 An execution binds a configuration version and role to inputs, an environment, permissions, a session and a task when applicable.
 

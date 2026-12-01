@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/conversations.md",
+  "route": "/conversations",
+  "states": {
+    "default": "/conversations/new",
+    "auto-codex": "/conversations/auto-finds-codex",
+    "claude-waits": "/conversations/claude-waits",
+    "no-resource": "/conversations/no-reviewer-free",
+    "list": "/conversations"
+  },
+  "landmark": "[data-ui=app-shell]"
+}

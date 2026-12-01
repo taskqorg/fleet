@@ -37,6 +37,7 @@ type runRecord struct {
 	PipelineID        string                            `json:"pipelineId"`
 	Pipeline          string                            `json:"pipeline,omitempty"`
 	Example           json.RawMessage                   `json:"example,omitempty"`
+	FleetReview       bool                              `json:"fleetReview,omitempty"`
 	Overrides         pipelineOverrides                 `json:"overrides"`
 	State             string                            `json:"state"`
 	Observation       string                            `json:"observation,omitempty"`

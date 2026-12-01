@@ -714,7 +714,7 @@ func runPrefix(q *Request, old *runRecord, def *pipelineDef) ([]runStep, error) 
 		if _, _, err := pipelineAuthorityStamp(q, old, i, connection, tool, ""); err != nil {
 			return nil, err
 		}
-		if definition.Kind == "agent" {
+		if definition.Kind == "agent" && !autoReviewStep(old, definition) {
 			same, err := sameAgentStep(q, e.ExecutionID, definition, &old.Overrides)
 			if err != nil {
 				return nil, err
