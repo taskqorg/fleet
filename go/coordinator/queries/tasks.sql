@@ -186,11 +186,15 @@ SELECT * FROM question WHERE id=$1 FOR UPDATE;
 -- name: TaskAccept :exec
 UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[] WHERE id= @id;
 
+-- name: QuestionSetReworkNote :exec
+UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
+
 -- name: TaskQuestions :many
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
- (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to
+ (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,
+ CASE WHEN data ? 'productChoice' THEN jsonb_build_object('productChoice', data->'productChoice', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))

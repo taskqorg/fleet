@@ -731,9 +731,10 @@ func init() {
 				r.TaskId != nil && *r.TaskId != deref(found[0].TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
+			d.Hint = productChoiceHint(r)
 			return d, nil
 		}
-		v := contract.ProjectQuestion{Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
+		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
 		at := time.UnixMilli(v.CreatedAt).UTC()
 		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at}
 		var parentBotID string
@@ -761,7 +762,12 @@ func init() {
 			return v, err
 		}
 		if holder != "" {
-			return v, q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID})
+			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID}); err != nil {
+				return v, err
+			}
+			row, err := q.db().TaskQuestion(q.ctx(), ask.ID)
+			v.Code, v.Choice = row.Code, r.Choice
+			return v, err
 		}
 		if parentBotID != "" {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + parentBotID, ID: ask.ID}); err != nil {
@@ -1067,6 +1073,10 @@ func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	ms := func(t time.Time) int64 { return int64(math.Round(float64(t.UnixMicro()) / 1000)) }
 	v := contract.ProjectQuestion{Id: x.ID, ProjectId: deref(x.ProjectID), RequestId: deref(x.RequestID), Text: x.Text, State: string(x.State),
 		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy)}
+	var data productChoiceData
+	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {
+		v.Code, v.Choice = x.Code, data.Choice
+	}
 	if x.State == db.QuestionStateOpen {
 		v.State = "waiting"
 	}

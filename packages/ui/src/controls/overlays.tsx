@@ -354,7 +354,7 @@ function EntityCardDialog(p: { cur: Shown; onImage: OpenQuestionImage }) {
 type QuestionPicture = { src: string; title: string };
 type OpenQuestionImage = (picture: QuestionPicture, anchor: HTMLElement, blocked: () => void, available?: () => boolean) => void;
 let openQuestionImage: OpenQuestionImage | undefined;
-export function QuestionImages(p: { text: string; questionId?: string | null; artifactIds?: unknown }) {
+export function QuestionImages(p: { text: string; questionId?: string | null; artifactIds?: unknown; compact?: boolean }) {
   const source = useContext(EntityCards);
   const refs = createMemo(() => [...new Set([
     ...(Array.isArray(p.artifactIds) ? p.artifactIds.filter((id): id is string => typeof id === 'string') : []),
@@ -386,7 +386,7 @@ export function QuestionImages(p: { text: string; questionId?: string | null; ar
   createEffect(images, restoreReference);
   return <div class="qiv-attachments" ref={el => { list = el; }}>
     <For each={images()} keyed={data => data.id}>{data =>
-      <QuestionImageAttachment data={data()} src={source!.src!} questionId={p.questionId} />
+      <QuestionImageAttachment data={data()} src={source!.src!} questionId={p.questionId} compact={p.compact} />
     }</For>
   </div>;
 }
@@ -467,13 +467,19 @@ function OriginalImageLink(p: { href: string; questionId?: string | null; label?
   }}>{p.label ?? 'Open original'}</a>;
 }
 
-function QuestionImageAttachment(p: { data: EntityLive; src: (id: string) => string; questionId?: string | null }) {
+function QuestionImageAttachment(p: { data: EntityLive; src: (id: string) => string; questionId?: string | null; compact?: boolean }) {
   const [blocked, setBlocked] = createSignal(false);
   const original = () => p.src(p.data.id);
   const thumbnail = () => p.data.preview?.view === 'image' && p.data.preview.resultId !== p.data.id ? p.data.preview.resultId : undefined;
   const open = (e: MouseEvent) => openQuestionImage?.(
     { src: original(), title: p.data.title }, e.currentTarget as HTMLElement, () => setBlocked(true),
   );
+  if (p.compact) {
+    return <div class="qiv-compact">
+      <Button label={`View ${p.data.title}`} icon="paperclip" kind="quiet" onClick={open} />
+      <Show when={blocked()}><OriginalImageLink href={original()} questionId={p.questionId} /></Show>
+    </div>;
+  }
   return (
     <div class="qiv-attachment">
       <Show when={thumbnail()} keyed fallback={<span class="qiv-thumbnail-placeholder" aria-hidden="true"><Icon name="file-text" /></span>}>

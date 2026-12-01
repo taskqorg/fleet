@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -226,6 +227,25 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 	if row.TaskID != nil {
 		task = taskRef(row.TaskCode, *row.TaskID)
 	}
+	if card := data.productChoiceCard(lang); kind == "choice" && card != nil {
+		lines := []string{card.Decision}
+		var rows [][]map[string]string
+		if open {
+			var body string
+			body, rows = telegramStructuredChoice(card, tgChoices(row.Options), lang, "qp:"+row.ID+":")
+			lines = []string{body}
+			if len(waiting) > 0 {
+				lines = append(lines, say(lang, "decisionWaiting", strings.Join(waiting, ", ")))
+			}
+		}
+		if ref := strings.Join(unique([]string{deref(row.Code), task}), " · "); strings.Trim(ref, " ·") != "" {
+			lines = append(lines, strings.Trim(ref, " ·"))
+		}
+		if link := telegramDecisionLink(row, data); link != "" {
+			rows = append(rows, []map[string]string{{"text": say(lang, "decisionOpen", ""), "url": link}})
+		}
+		return strings.Join(lines, "\n"), tgMarkup{InlineKeyboard: rows}, nil
+	}
 	question, details := telegramDecisionCopy(row.Text)
 	rows := [][]map[string]string{}
 	link := telegramDecisionLink(row, data)
@@ -382,6 +402,44 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 	return strings.Join(lines, "\n"), tgMarkup{InlineKeyboard: rows}, nil
 }
 
+func telegramStructuredChoice(card *contract.ProductChoiceCard, choices []string, lang, callbackPrefix string) (string, [][]map[string]string) {
+	lines := []string{card.Decision}
+	if card.Recommendation != nil {
+		for _, option := range card.Options {
+			if option.Value == card.Recommendation.Option {
+				lines = append(lines, say(lang, "decisionRecommended", option.Label+" · "+card.Recommendation.Reason))
+				break
+			}
+		}
+	}
+	if card.Unsealed != nil && *card.Unsealed {
+		lines = append(lines, say(lang, "decisionUnsealed", ""))
+	}
+	buttons := make([]map[string]string, 0, len(card.Options))
+	for _, option := range card.Options {
+		lines = append(lines, "• "+option.Label+" — "+option.Effect)
+		for _, id := range option.ImageArtifactIds {
+			if url := telegramFleetLink("/results/", id); url != "" {
+				lines = append(lines, "["+say(lang, "decisionImage", "")+"]("+url+")")
+			}
+		}
+		for _, id := range option.DraftArtifactIds {
+			if url := telegramFleetLink("/results/", id); url != "" && !slices.Contains(option.ImageArtifactIds, id) {
+				lines = append(lines, "["+say(lang, "decisionDraft", "")+"]("+url+")")
+			}
+		}
+		if i := slices.Index(choices, option.Value); i >= 0 {
+			buttons = append(buttons, map[string]string{"text": option.Label, "callback_data": callbackPrefix + strconv.Itoa(i)})
+		}
+	}
+	lines = append(lines, card.OnSilence, say(lang, "decisionReply", ""))
+	rows := [][]map[string]string{buttons}
+	if i := slices.Index(choices, designRework); i >= 0 {
+		rows = append(rows, []map[string]string{{"text": say(lang, "decision"+designRework, ""), "callback_data": callbackPrefix + strconv.Itoa(i)}})
+	}
+	return strings.Join(lines, "\n"), rows
+}
+
 func telegramDecisionCopy(text string) (string, string) {
 	line, rest, hasRest := strings.Cut(strings.TrimSpace(text), "\n")
 	if at := strings.Index(line, "?"); at >= 0 {
@@ -418,6 +476,7 @@ func (d telegramDecisionData) presentation(lang string) *contract.TelegramDecisi
 
 func telegramDecisionChoices(raw []byte, data telegramDecisionData, lang string) (choices, labels []string) {
 	choices = tgChoices(raw)
+	card := data.productChoiceCard(lang)
 	for _, choice := range choices {
 		label := choice
 		switch choice {
@@ -436,6 +495,11 @@ func telegramDecisionChoices(raw []byte, data telegramDecisionData, lang string)
 		}
 		if p := data.presentation(lang); p != nil {
 			label = firstString(p.Options[choice].Label, label)
+		}
+		if card != nil {
+			if i := slices.IndexFunc(card.Options, func(o contract.ProductChoiceCardOption) bool { return o.Value == choice }); i >= 0 {
+				label = card.Options[i].Label
+			}
 		}
 		labels = append(labels, label)
 	}
@@ -564,7 +628,7 @@ func telegramRepairCollapsedCards(q *Request) error {
 		}
 		if err == nil && replacement.ChatID == card.ChatID && replacement.ThreadID == 0 &&
 			deref64(replacement.TelegramMessageID) != deref64(card.TelegramMessageID) &&
-			telegramUsableRoomCard(replacement, row, tp.Language) {
+			telegramUsableRoomCard(replacement, row, data, tp.Language) {
 			_, ended := q.db().TelegramOutboxGet(q.ctx(), "qend:"+row.ID)
 			if errors.Is(ended, pgx.ErrNoRows) {
 				continue
@@ -590,8 +654,18 @@ func telegramRepairCollapsedCards(q *Request) error {
 	return nil
 }
 
-func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisionsRow, lang string) bool {
-	if o.State != "sent" || o.TelegramMessageID == nil || o.Kind != "text" || strings.TrimSpace(row.Text) == "" || !strings.Contains(o.Text, row.Text) {
+func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) bool {
+	if o.State != "sent" || o.TelegramMessageID == nil || o.Kind != "text" {
+		return false
+	}
+	if card := data.productChoiceCard(lang); card != nil {
+		body, buttons := telegramStructuredChoice(card, tgChoices(row.Options), lang, "q:"+row.ID+":")
+		var keys tgMarkup
+		return o.Text == body && json.Unmarshal(o.Payload, &keys) == nil &&
+			len(keys.InlineKeyboard) >= len(buttons) && slices.EqualFunc(keys.InlineKeyboard[:len(buttons)], buttons,
+			func(a, b []map[string]string) bool { return slices.EqualFunc(a, b, maps.Equal) })
+	}
+	if strings.TrimSpace(row.Text) == "" || !strings.Contains(o.Text, row.Text) {
 		return false
 	}
 	choices := tgChoices(row.Options)
@@ -720,6 +794,9 @@ func init() {
 		"effectApprove":            {"authorize the stated action", "разрешить указанное действие"},
 		"effectDecline":            {"decline the requested authorization", "отказать в разрешении"},
 		"effectAuthority":          {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
+		"decisionUnsealed":         {"Unsealed design draft", "Незапечатанный черновик дизайна"},
+		"decisionDraft":            {"View draft in Fleet", "Открыть черновик во Fleet"},
+		"decisionImage":            {"View image in Fleet", "Открыть изображение во Fleet"},
 		"effectChoice":             {"record this choice in Fleet", "зафиксировать этот выбор в Fleet"},
 	} {
 		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]

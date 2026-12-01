@@ -305,9 +305,6 @@ WHERE question.id = @id
 UPDATE question SET data=data || @copy::jsonb
 WHERE question.id = @id AND (question.state='open' OR @localize_answered::boolean AND question.state='answered');
 
--- name: TelegramDecisionReworkNote :exec
-UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
-
 -- name: TelegramQuestionsEnded :many
 -- Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
 SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.answered_at,

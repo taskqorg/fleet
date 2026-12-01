@@ -110,8 +110,9 @@ func (q *Queries) SessionViewLastMessage(ctx context.Context, sessionID string) 
 }
 
 const sessionViewOpenQuestions = `-- name: SessionViewOpenQuestions :many
-SELECT x.id, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id,
- (CASE WHEN $1::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids
+SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id,
+ (CASE WHEN $1::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
+ CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question x WHERE x.session_id = ANY ($2::text[]) AND x.state = 'open' ORDER BY x.asked_at
 `
 
@@ -122,12 +123,14 @@ type SessionViewOpenQuestionsParams struct {
 
 type SessionViewOpenQuestionsRow struct {
 	ID          string
+	Code        *string
 	SessionID   string
 	Kind        string
 	Text        string
 	Options     []byte
 	ExecutionID *string
 	ArtifactIds []byte
+	ChoiceData  []byte
 }
 
 // Open questions of the given sessions, oldest first.
@@ -142,12 +145,14 @@ func (q *Queries) SessionViewOpenQuestions(ctx context.Context, arg SessionViewO
 		var i SessionViewOpenQuestionsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Code,
 			&i.SessionID,
 			&i.Kind,
 			&i.Text,
 			&i.Options,
 			&i.ExecutionID,
 			&i.ArtifactIds,
+			&i.ChoiceData,
 		); err != nil {
 			return nil, err
 		}

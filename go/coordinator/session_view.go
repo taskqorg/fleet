@@ -117,7 +117,11 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 	}
 	out.Questions = make([]contract.SessionViewQuestion, 0, len(qs))
 	for _, x := range qs {
-		question := contract.SessionViewQuestion{Id: x.ID, SessionId: x.SessionID, Kind: x.Kind, Text: x.Text,
+		choice, err := productChoiceForWeb(q, x.ChoiceData)
+		if err != nil {
+			return out, err
+		}
+		question := contract.SessionViewQuestion{ChoiceCard: choice, Id: x.ID, Code: x.Code, SessionId: x.SessionID, Kind: x.Kind, Text: x.Text,
 			Options: choiceLabels(x.Options), ExecutionId: x.ExecutionID}
 		var artifactIDs []string
 		// A null array element decodes as an empty string. Omit the entire malformed list.

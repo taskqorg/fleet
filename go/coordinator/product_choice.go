@@ -2,11 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type productChoiceData struct {
@@ -15,7 +21,7 @@ type productChoiceData struct {
 
 func checkQuestionRecommendation(rec *contract.QuestionRecommendation, options []string) error {
 	if rec != nil && (!slices.Contains(options, rec.Option) || strings.TrimSpace(rec.Reason) == "") {
-		return fail(400, "Recommend an offered option and give the reason")
+		return fail(400, "Set recommendation.option to an offered value and give a recommendation.reason")
 	}
 	return nil
 }
@@ -47,9 +53,12 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	}
 	if len(choice.Options) == 0 || len(unique(choice.Options)) != len(choice.Options) ||
 		slices.ContainsFunc(choice.Options, func(o string) bool { return strings.TrimSpace(o) == "" || o == designRework }) {
-		return "", fail(400, "Offer distinct, nonempty choices")
+		return "", fail(400, "Set choice.options to distinct, nonempty answer values other than Rework")
 	}
 	if err := checkQuestionRecommendation(choice.Recommendation, choice.Options); err != nil {
+		return "", err
+	}
+	if err := validateProductChoiceDetails(q, ask.ProjectID, choice); err != nil {
 		return "", err
 	}
 	holder := firstString(strings.ToLower(deref(r.AddressedTo)), deref(task.DirectedBy), ownerEmail(q))
@@ -87,6 +96,9 @@ func productChoiceMayAnswer(q *Request, question db.Question, answer string) err
 	if json.Unmarshal(question.Data, &data) != nil || data.Choice == nil {
 		return nil
 	}
+	if len(data.Choice.UnsealedArtifacts) > 0 && !humanFleetOwner(q) {
+		return fail(403, "Only the Fleet owner can answer this unsealed design choice")
+	}
 	if q.agent != "" || q.caller != nil || q.person == nil || q.person.machine() || q.person.Email != deref(question.AddressedTo) ||
 		!mayAccessProjectID(q.person, deref(question.ProjectID)) {
 		return fail(403, "Only the addressed Fleet person can answer this choice")
@@ -112,4 +124,133 @@ func questionAnswerWithReworkNote(row db.Question) string {
 		return answer + "\n" + data.Note
 	}
 	return answer
+}
+
+var proseChoiceItem = regexp.MustCompile(`(?m)^[\t ]*([0-9]+)[.)][\t ]+\S`)
+
+func productChoiceHint(r *contract.QuestionAskRequest) *string {
+	if r.Choice != nil {
+		return nil
+	}
+	previous := 0
+	for _, item := range proseChoiceItem.FindAllStringSubmatch(r.Text, -1) {
+		n, err := strconv.Atoi(item[1])
+		if err == nil && n == 2 && previous == 1 {
+			return ptr(`When asking a choice, fill choice. Example: {"choice":{"decision":"Which digest should Fleet send?","onSilence":"The digest stays paused.","options":["compact","full"],"optionDetails":{"compact":{"label":"Compact digest","effect":"Send blockers and decisions."},"full":{"label":"Full digest","effect":"Send all updates."}},"recommendation":{"option":"compact","reason":"Routine updates remain in Fleet."}}}`)
+		}
+		previous = n
+	}
+	return nil
+}
+
+func hasProductChoiceDetails(c *contract.ProductChoice) bool {
+	return c != nil && (c.Decision != nil || c.OnSilence != nil || c.OptionDetails != nil)
+}
+
+func validateProductChoiceDetails(q *Request, project string, c *contract.ProductChoice) error {
+	if !hasProductChoiceDetails(c) {
+		return nil
+	}
+	if !deliveryDecisionLine(deref(c.Decision), 400) {
+		return fail(400, "Set choice.decision to one plain line of up to 400 characters")
+	}
+	if !deliveryDecisionLine(deref(c.OnSilence), 240) {
+		return fail(400, "Set choice.onSilence to one plain line of up to 240 characters")
+	}
+	if len(c.Options) < 2 || len(c.Options) > 5 {
+		return fail(400, "Give a structured choice two to five values in choice.options")
+	}
+	if c.Recommendation != nil && !deliveryDecisionLine(c.Recommendation.Reason, 240) {
+		return fail(400, "Set choice.recommendation.reason to one plain line of up to 240 characters")
+	}
+	labels := map[string]bool{}
+	for _, value := range c.Options {
+		option, ok := c.OptionDetails[value]
+		field := fmt.Sprintf("choice.optionDetails[%q]", value)
+		if !ok {
+			return fail(400, "Set "+field+".label and "+field+".effect")
+		}
+		label := strings.ToLower(deref(option.Label))
+		if !deliveryDecisionLine(deref(option.Label), 64) || labels[label] ||
+			label == strings.ToLower(say("en", "decision"+designRework, "")) {
+			return fail(400, "Set "+field+".label to a unique short label of up to 64 characters, distinct from Rework")
+		}
+		labels[label] = true
+		if !deliveryDecisionLine(deref(option.Effect), 240) {
+			return fail(400, "Set "+field+".effect to one plain line of up to 240 characters")
+		}
+		if len(option.ImageArtifactIds) != len(unique(option.ImageArtifactIds)) {
+			return fail(400, "Name each image once in "+field+".imageArtifactIds")
+		}
+		for i, id := range option.ImageArtifactIds {
+			a, err := q.db().DesignOfferArtifact(q.ctx(), id)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err != nil || deref(a.ProjectID) != project || a.DeletedAt != nil || a.Size <= 0 || !strings.HasPrefix(strings.ToLower(a.MediaType), "image/") {
+				return fail(400, fmt.Sprintf("Set %s.imageArtifactIds[%d] to a stored image artifact ID in this project", field, i))
+			}
+		}
+	}
+	if len(c.OptionDetails) != len(c.Options) {
+		return fail(400, "Remove choice.optionDetails entries that are not in choice.options")
+	}
+	return nil
+}
+
+// Both renderers read the same order, visible copy and answer values. Presentation overlays only the copy.
+func (d telegramDecisionData) productChoiceCard(lang string) *contract.ProductChoiceCard {
+	c := d.ProductChoice
+	if !hasProductChoiceDetails(c) {
+		return nil
+	}
+	card := &contract.ProductChoiceCard{Decision: deref(c.Decision), OnSilence: deref(c.OnSilence), Recommendation: decisionRecommendation(d)}
+	if len(c.UnsealedArtifacts) > 0 {
+		card.Unsealed = ptr(true)
+	}
+	presentation := d.presentation(lang)
+	if presentation != nil {
+		card.Decision = presentation.Summary
+		card.OnSilence = firstString(deref(presentation.OnSilence), card.OnSilence)
+		if card.Recommendation != nil && presentation.Reason != nil {
+			rec := *card.Recommendation
+			rec.Reason = *presentation.Reason
+			card.Recommendation = &rec
+		}
+	}
+	for _, value := range c.Options {
+		option := c.OptionDetails[value]
+		item := contract.ProductChoiceCardOption{Value: value, Label: deref(option.Label), Effect: deref(option.Effect), ImageArtifactIds: option.ImageArtifactIds,
+			DraftArtifactIds: c.UnsealedArtifacts[value]}
+		if presentation != nil {
+			copy := presentation.Options[value]
+			item.Label = firstString(copy.Label, item.Label)
+			item.Effect = firstString(copy.Effect, item.Effect)
+		}
+		card.Options = append(card.Options, item)
+	}
+	if card.Recommendation != nil {
+		if i := slices.IndexFunc(card.Options, func(o contract.ProductChoiceCardOption) bool { return o.Value == card.Recommendation.Option }); i > 0 {
+			recommended := card.Options[i]
+			copy(card.Options[1:i+1], card.Options[:i])
+			card.Options[0] = recommended
+		}
+	}
+	return card
+}
+
+func productChoiceForWeb(q *Request, raw []byte) (*contract.ProductChoiceCard, error) {
+	var data telegramDecisionData
+	if json.Unmarshal(raw, &data) != nil || !hasProductChoiceDetails(data.ProductChoice) {
+		return nil, nil
+	}
+	lang := ""
+	if q.person != nil && data.InboxPresentation != nil {
+		person, err := q.db().TelegramPersonGet(q.ctx(), q.person.Email)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		lang = person.Language
+	}
+	return data.productChoiceCard(lang), nil
 }

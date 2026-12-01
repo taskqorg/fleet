@@ -60,6 +60,16 @@
   .qcard-q .btn.ec-hash { height: auto; }
   .qcard-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .qcard .btn { height: var(--size-chip); }
+  .qcard-decision { min-inline-size: 0; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+  .qcard-decision p { margin: var(--space-2) 0 0; color: var(--fg-muted); }
+  .qcard-effects { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+  .qcard-effects li { display: grid; gap: var(--space-1); min-inline-size: 0; }
+  .qcard-effects li > span { color: var(--fg-muted); }
+  .qcard[data-structured-choice] .btn { max-inline-size: 100%; height: auto; min-block-size: var(--size-chip); white-space: normal; overflow-wrap: anywhere; }
+  .qcard[data-structured-choice] .btn > span { min-inline-size: 0; }
+  @media (max-width: 480px), (pointer: coarse) {
+    .qcard[data-structured-choice] .btn, .qcard[data-structured-choice] .qcard-answer { min-block-size: var(--size-hit-phone); min-inline-size: var(--size-hit-phone); }
+  }
   .qcard .btn.default { background: none; }
   .qcard-answer { height: var(--size-chip); min-width: 0; padding: var(--space-1) var(--space-3); border: 1px solid var(--attention-line); border-radius: var(--radius-md); background: none; color: var(--fg); font: inherit; font-size: var(--font-size-sm); }
   .qcard-answer::placeholder { color: var(--fg-faint); }

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/session.md",
+  "route": "/conversations",
+  "states": {
+    "default": "/conversations/structured-choice-summary"
+  },
+  "landmark": "[data-ui=question-card]"
+}

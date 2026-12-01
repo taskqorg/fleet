@@ -830,9 +830,12 @@ func (v *ProblemsListRequest) Validate() error {
 func (*ProblemsListRequest) Closed() bool { return true }
 
 type ProductChoice struct {
-	Options           []string                `json:"options"`
-	Recommendation    *QuestionRecommendation `json:"recommendation,omitempty"`
-	UnsealedArtifacts map[string][]string     `json:"unsealedArtifacts,omitempty"`
+	Decision          *string                        `json:"decision,omitempty"`
+	OnSilence         *string                        `json:"onSilence,omitempty"`
+	OptionDetails     map[string]ProductChoiceOption `json:"optionDetails,omitempty"`
+	Options           []string                       `json:"options"`
+	Recommendation    *QuestionRecommendation        `json:"recommendation,omitempty"`
+	UnsealedArtifacts map[string][]string            `json:"unsealedArtifacts,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -845,6 +848,56 @@ func (v *ProductChoice) Validate() error {
 			return err
 		}
 	}
+	return nil
+}
+
+type ProductChoiceCard struct {
+	Decision       string                    `json:"decision"`
+	OnSilence      string                    `json:"onSilence"`
+	Options        []ProductChoiceCardOption `json:"options"`
+	Recommendation *QuestionRecommendation   `json:"recommendation,omitempty"`
+	Unsealed       *bool                     `json:"unsealed,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProductChoiceCard) Validate() error {
+	if v.Options == nil {
+		return Missing("options")
+	}
+	for i := range v.Options {
+		if err := Check(&v.Options[i], "options"); err != nil {
+			return err
+		}
+	}
+	if v.Recommendation != nil {
+		if err := Check(v.Recommendation, "recommendation"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ProductChoiceCardOption struct {
+	DraftArtifactIds []string `json:"draftArtifactIds,omitempty"`
+	Effect           string   `json:"effect"`
+	ImageArtifactIds []string `json:"imageArtifactIds,omitempty"`
+	Label            string   `json:"label"`
+	Value            string   `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProductChoiceCardOption) Validate() error {
+	return nil
+}
+
+type ProductChoiceOption struct {
+	Effect           *string  `json:"effect,omitempty"`
+	ImageArtifactIds []string `json:"imageArtifactIds,omitempty"`
+	Label            *string  `json:"label,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProductChoiceOption) Validate() error {
 	return nil
 }
 
@@ -1283,20 +1336,28 @@ func (v *ProjectPipelineViewRequest) Validate() error {
 
 // ProjectQuestion: A project question to the operator; state waiting or answered.
 type ProjectQuestion struct {
-	Actor      string  `json:"actor"`
-	Answer     *string `json:"answer,omitempty"`
-	AnsweredAt *int64  `json:"answeredAt,omitempty"`
-	AnsweredBy *string `json:"answeredBy,omitempty"`
-	CreatedAt  int64   `json:"createdAt"`
-	Id         string  `json:"id"`
-	ProjectId  string  `json:"projectId"`
-	RequestId  string  `json:"requestId"`
-	State      string  `json:"state"`
-	Text       string  `json:"text"`
+	Actor      string         `json:"actor"`
+	Answer     *string        `json:"answer,omitempty"`
+	AnsweredAt *int64         `json:"answeredAt,omitempty"`
+	AnsweredBy *string        `json:"answeredBy,omitempty"`
+	Choice     *ProductChoice `json:"choice,omitempty"`
+	Code       *string        `json:"code,omitempty"`
+	CreatedAt  int64          `json:"createdAt"`
+	Hint       *string        `json:"hint,omitempty"`
+	Id         string         `json:"id"`
+	ProjectId  string         `json:"projectId"`
+	RequestId  string         `json:"requestId"`
+	State      string         `json:"state"`
+	Text       string         `json:"text"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectQuestion) Validate() error {
+	if v.Choice != nil {
+		if err := Check(v.Choice, "choice"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -2031,6 +2092,7 @@ type QuestionRow struct {
 	AskedAt     string             `json:"askedAt"`
 	AskedBy     *string            `json:"askedBy"`
 	Cause       json.RawMessage    `json:"cause,omitempty"`
+	ChoiceCard  *ProductChoiceCard `json:"choiceCard,omitempty"`
 	Code        *string            `json:"code"`
 	ExecutionId *string            `json:"executionId"`
 	Id          string             `json:"id"`
@@ -2048,6 +2110,11 @@ type QuestionRow struct {
 func (v *QuestionRow) Validate() error {
 	if v.Acceptance != nil {
 		if err := Check(v.Acceptance, "acceptance"); err != nil {
+			return err
+		}
+	}
+	if v.ChoiceCard != nil {
+		if err := Check(v.ChoiceCard, "choiceCard"); err != nil {
 			return err
 		}
 	}
@@ -2076,6 +2143,7 @@ type QuestionsAnswerRequest struct {
 	Answer      string   `json:"answer"`
 	ArtifactIds []string `json:"artifactIds,omitempty"`
 	QuestionId  string   `json:"questionId"`
+	ReworkNote  *string  `json:"reworkNote,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -3500,10 +3568,11 @@ func (v *TelegramDecisionOption) Validate() error {
 }
 
 type TelegramDecisionPresentation struct {
-	Language string                            `json:"language"`
-	Options  map[string]TelegramDecisionOption `json:"options,omitempty"`
-	Reason   *string                           `json:"reason,omitempty"`
-	Summary  string                            `json:"summary"`
+	Language  string                            `json:"language"`
+	OnSilence *string                           `json:"onSilence,omitempty"`
+	Options   map[string]TelegramDecisionOption `json:"options,omitempty"`
+	Reason    *string                           `json:"reason,omitempty"`
+	Summary   string                            `json:"summary"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -3534,11 +3603,11 @@ func init() {
 		"project_view":            {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "One project's Overview in one read (docs/design-system/pages/projects.md): its open questions and the Lab decisions waiting for you (finished experiments without a decision, each variant with its score, trials, failures, median time and cost), tasks in flight, the pipelines it uses grouped by job (catalogue methods in use or scoped to it and the pipelines its Lab experiments ran, each with its best result on the project's sample), the latest results and conversations, and delivery (pull requests in flight, merged count, the last merge). Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "experiment", "artifact", "delivery:delivery-state:", "definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"projects_view":           {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The Projects screen in one read: each visible project's open questions, sessions working and tasks in flight (the catalogue, every project), and the summary over the focus (projectIds or excludeProjectIds, '-' is work outside projects): the open questions waiting for you (the first 3 and how many), each project's sessions working and tasks in flight, and the pull requests in flight. Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "delivery:delivery-state:", "definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"$comment\":\"The summary leaves these projects out ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"The summary's focus: only these projects ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"question_answer":         {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answers a project question, or any other question by id.", InputSchema: json.RawMessage("{\"$comment\":\"Answers a project question, or any other question by id.\",\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
-		"question_ask":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Ask a project question (projectId, requestId, text); read its answer with question_history. Report persistent CI or delivery access and diagnostic blockers with publishing_report_blocker", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"addressedTo\":{\"type\":\"string\"},\"choice\":{\"additionalProperties\":false,\"properties\":{\"options\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"unsealedArtifacts\":{\"$comment\":\"For an unsealed Fleet design choice, map each option to the stored draft artifact IDs of the offered task\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"}},\"required\":[\"options\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
+		"question_ask":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Ask a project question (projectId, requestId, text). For a decision between options supply choice in English: decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and recommendation with option and reason. Read its answer with question_history. Report persistent delivery blockers with publishing_report_blocker.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"addressedTo\":{\"type\":\"string\"},\"choice\":{\"additionalProperties\":false,\"properties\":{\"decision\":{\"description\":\"One sentence that states the decision.\",\"type\":\"string\"},\"onSilence\":{\"description\":\"One sentence that states what happens if nobody answers.\",\"type\":\"string\"},\"optionDetails\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"description\":\"What happens when this option is chosen.\",\"type\":\"string\"},\"imageArtifactIds\":{\"items\":{\"description\":\"ID of a stored image artifact in this project.\",\"type\":\"string\"},\"type\":\"array\"},\"label\":{\"description\":\"Short button label.\",\"type\":\"string\"}},\"type\":\"object\"},\"type\":\"object\"},\"options\":{\"items\":{\"description\":\"Stable value returned as the answer.\",\"type\":\"string\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"unsealedArtifacts\":{\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"description\":\"Exact option values mapped to stored draft artifact IDs of the visual Fleet task.\",\"type\":\"object\"}},\"required\":[\"options\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
 		"question_history":        {Read: true, Long: false, Errors: []int{404}, Auth: "project:projectId", Agent: "tool", Description: "Questions asked in a project (projectId) with their answers", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
-		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason or localized copy for a private decision card. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"presentation\":{\"additionalProperties\":false,\"properties\":{\"language\":{\"enum\":[\"ru\"],\"type\":\"string\"},\"options\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"label\",\"effect\"],\"type\":\"object\"},\"description\":\"Map exact offered options to Russian labels and consequences. Never change answer values.\",\"type\":\"object\"},\"reason\":{\"description\":\"The recommendation's reason in Russian.\",\"type\":\"string\"},\"summary\":{\"description\":\"One sentence in Russian. For acceptance state what was delivered. For a choice state the decision.\",\"type\":\"string\"}},\"required\":[\"language\",\"summary\"],\"type\":\"object\"},\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\"],\"type\":\"object\"}")},
+		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason or localized copy for a private decision card. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"presentation\":{\"additionalProperties\":false,\"properties\":{\"language\":{\"enum\":[\"ru\"],\"type\":\"string\"},\"onSilence\":{\"description\":\"The consequence of silence in Russian, preserving the English meaning.\",\"type\":\"string\"},\"options\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"label\",\"effect\"],\"type\":\"object\"},\"description\":\"Map exact offered options to Russian labels and consequences. Never change answer values.\",\"type\":\"object\"},\"reason\":{\"description\":\"The recommendation's reason in Russian.\",\"type\":\"string\"},\"summary\":{\"description\":\"One sentence in Russian. For acceptance state what was delivered. For a choice state the decision.\",\"type\":\"string\"}},\"required\":[\"language\",\"summary\"],\"type\":\"object\"},\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\"],\"type\":\"object\"}")},
 		"questions":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "bound:session", Description: "List questions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"questions_answer":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answer a question (questionId, answer, optional artifactIds)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
+		"questions_answer":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answer a question (questionId, answer, optional artifactIds or reworkNote for Request changes)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"reworkNote\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
 		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by project, task, state or kind", Changes: []string{"question"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_withdraw":      {Read: false, Long: false, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner or full access: withdraw open questions that no longer need anyone (ids up to 1000, reason); one audit row each; skipped lists ids not open", InputSchema: json.RawMessage("{\"$comment\":\"Owner or full access: withdraws open questions that no longer need anyone; one setting-change audit row per question.\",\"additionalProperties\":false,\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"reason\"],\"type\":\"object\"}")},
 		"task_cancel":             {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},

@@ -12,6 +12,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const questionSetReworkNote = `-- name: QuestionSetReworkNote :exec
+UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb($1::text)) WHERE id = $2 AND state='open'
+`
+
+type QuestionSetReworkNoteParams struct {
+	Note string
+	ID   string
+}
+
+func (q *Queries) QuestionSetReworkNote(ctx context.Context, arg QuestionSetReworkNoteParams) error {
+	_, err := q.db.Exec(ctx, questionSetReworkNote, arg.Note, arg.ID)
+	return err
+}
+
 const taskAccept = `-- name: TaskAccept :exec
 UPDATE task SET accepted_by= $1,accepted_at=now(),accepted_artifact_ids= $2::text[] WHERE id= $3
 `
@@ -1509,7 +1523,8 @@ func (q *Queries) TaskQuestionLock(ctx context.Context, id string) (TaskQuestion
 
 const taskQuestions = `-- name: TaskQuestions :many
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
- (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to
+ (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,
+ CASE WHEN data ? 'productChoice' THEN jsonb_build_object('productChoice', data->'productChoice', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question
 WHERE ($1::text IS NULL OR id = $1)
  AND ($2::text IS NULL OR task_id = $2)
@@ -1564,6 +1579,7 @@ type TaskQuestionsRow struct {
 	Cause       []byte
 	ReworkNote  string
 	AddressedTo *string
+	ChoiceData  []byte
 }
 
 // Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
@@ -1609,6 +1625,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 			&i.Cause,
 			&i.ReworkNote,
 			&i.AddressedTo,
+			&i.ChoiceData,
 		); err != nil {
 			return nil, err
 		}

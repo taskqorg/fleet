@@ -1360,7 +1360,11 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		if string(r.Cause) == "null" {
 			r.Cause = nil
 		}
-		out = append(out, contract.QuestionRow{Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
+		choice, err := productChoiceForWeb(q, r.ChoiceData)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: r.Text, Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), AddressedTo: strPtr(r.AddressedTo)})
 	}
@@ -2322,6 +2326,29 @@ func init() {
 		}
 		for _, x := range r.ArtifactIds {
 			ids = append(ids, x)
+		}
+		if r.ReworkNote != nil {
+			row, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return none, errNotFound
+			}
+			if err != nil {
+				return none, err
+			}
+			var data telegramDecisionData
+			if err := json.Unmarshal(row.Data, &data); err != nil {
+				return none, err
+			}
+			note := strings.TrimSpace(*r.ReworkNote)
+			if answer != designRework || note == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil {
+				return none, fail(400, "A reworkNote must accompany Rework on a product or design choice and contain up to 4000 characters")
+			}
+			if row.State == db.QuestionStateAnswered && questionAnswerWithReworkNote(row) != designRework+"\n"+note {
+				return none, fail(409, "Question already answered with a different rework note")
+			}
+			if err := q.db().QuestionSetReworkNote(q.ctx(), db.QuestionSetReworkNoteParams{ID: id, Note: note}); err != nil {
+				return none, err
+			}
 		}
 		if _, err := answerQuestion(q, id, answer, actor(q, "operator"), ids); err != nil {
 			return none, err
