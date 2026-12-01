@@ -27,7 +27,7 @@ type schema map[string]any
 
 var allowed = map[string]bool{"type": true, "properties": true, "required": true, "additionalProperties": true, "unevaluatedProperties": true, "items": true,
 	"enum": true, "$ref": true, "minimum": true, "$comment": true, "const": true, "oneOf": true,
-	"description": true, "default": true, "minItems": true, "maxItems": true}
+	"description": true, "default": true, "minItems": true, "maxItems": true, "maxLength": true}
 
 func check(s schema, where string) {
 	for k := range s {
