@@ -229,7 +229,7 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
 
 ### Agent execution
 
-Run and control agents through their harnesses under the [runtime boundary](docs/runtime-integration.md). Preserve supported harness capabilities, including images, history and session controls, as harnesses evolve.
+Follow the [runtime boundary](docs/runtime-integration.md) and [harness contract](docs/designs/fleet-harness-contract.md). Preserve images, history, session controls and other supported harness capabilities.
 
 An agent configuration combines a harness, model and settings, instructions, skills, tools and environment requirements. Fleet prepares the harness configuration explicitly; personal host instructions, memory, tools, hooks and settings are not inherited.
 

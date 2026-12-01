@@ -43,6 +43,7 @@
 | Configuration | [configuration.md](configuration.md) | Where settings live and resolve: project settings and defaults, project setup and readiness, capabilities and pipelines, host settings. | none |
 | Deployment | [deployment.md](deployment.md) | Physical responsibility boundaries and hosts. | none |
 | Runtime integration | [runtime-integration.md](runtime-integration.md) | Responsibility boundaries for agent execution. | [runtime-boundary-review.md](runtime-boundary-review.md), [harness-session-comparison.md](harness-session-comparison.md), [agentq-reuse-boundary.md](agentq-reuse-boundary.md), [agent-tools-inventory.md](agent-tools-inventory.md), [component-reuse-review.md](component-reuse-review.md) |
+| Production harnesses | [designs/fleet-harness-contract.md](designs/fleet-harness-contract.md) | Minimum production adapter contract and source coverage for Claude Code, Codex and Antigravity. | none |
 | Execution continuity | [execution-continuity.md](execution-continuity.md) | Preserving work and continuing after an execution stops. | none |
 | Coordinator build | [coordinator-build.md](coordinator-build.md) | Local build, test and run of the coordinator. | none |
 | Executor build | [executor-build.md](executor-build.md) | Executor build and checks. | none |
