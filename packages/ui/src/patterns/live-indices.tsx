@@ -108,7 +108,9 @@ function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: M
     hours.forEach((at, i) => {
       const value = mode === 'flow' ? flow.get(at)?.share : cost.get(at + HOUR)?.index;
       if (value == null) { last = null; return; }
-      const x = (i + .5) * cell, y = yAt(value);
+      const over = value > max;
+      const x = (i + .5) * cell, y = yAt(over ? max : value);
+      if (over) ctx.fillRect(x - 1, 0, 2, 4);
       if (last) {
         ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(x, y); ctx.stroke();
       } else {
@@ -178,7 +180,10 @@ export function LiveIndices(p: {
     ? [`${r.tasks} ${preparingWait(r.waitReason)}`] : []).join(', ');
   const reasons = createMemo(() => reasonKeys.filter(key => [...flow().values()].some(pt => sumReasons(pt, key))));
   const states = createMemo(() => [...new Set(hours().map(at => costState(cost().get(at + HOUR))))]);
-  const costMax = createMemo(() => Math.ceil(Math.max(150, ...[...cost().values()].map(p => p.index ?? 0)) / 50) * 50);
+  // The axis follows the 95th percentile, so one outlier hour does not flatten the rest of the week.
+  const costValues = createMemo(() => [...cost().values()].flatMap(p => p.index == null ? [] : [p.index]).sort((x, y) => x - y));
+  const costMax = createMemo(() => Math.ceil(Math.max(150, costValues()[Math.ceil(costValues().length * .95) - 1] ?? 0) / 50) * 50);
+  const costClipped = () => (costValues().at(-1) ?? 0) > costMax();
   const costHasIndex = () => states().includes('priced') || states().includes('partial');
   const formatHour = () => `${day(at())} · ${time(at())}–${time(at() + HOUR)}`;
   const atPointer = (e: MouseEvent & {currentTarget: HTMLElement}) => {
@@ -187,7 +192,7 @@ export function LiveIndices(p: {
   };
   const ticks = () => [0, .25, .5, .75, 1].map(n => day(hours()[Math.floor(n * (hours().length - 1))]));
   const axis = (mode: 'flow' | 'cost') => <div class="li-axis" aria-hidden="true">
-    <For each={mode === 'flow' ? ['100%', '50%', '0%'] : [costMax(), 100, 0]}>{(v, i) => (
+    <For each={mode === 'flow' ? ['100%', '50%', '0%'] : [costClipped() ? costMax() + '+' : costMax(), 100, 0]}>{(v, i) => (
       <span style={mode === 'cost' && i() === 1 ? {position: 'absolute', top: ((1 - 100 / costMax()) * 100) + '%',
         right: 'var(--space-2)', transform: 'translateY(-50%)'} : undefined}>{v}</span>
     )}</For>
