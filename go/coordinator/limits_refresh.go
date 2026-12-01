@@ -34,7 +34,7 @@ type quotaProbeBinding struct {
 	accountBinding
 }
 
-func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string]float64, aliases map[string]string) error {
+func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen map[string]float64, aliases map[string]string) error {
 	type request struct {
 		harness  string
 		since    time.Time
@@ -47,7 +47,7 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string
 	now := float64(nowMs())
 	for _, c := range candidates {
 		s := c.limitAccount
-		if s == nil || now-seen[c.Host] >= onlineMs {
+		if s == nil || now-q.app.placementHostSeen(persistedSeen, c.Host) >= onlineMs {
 			continue
 		}
 		switch harness := accountHarness(*s); harness {
@@ -71,7 +71,7 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, seen map[string
 	}
 	for _, id := range ordered {
 		r := byAccount[id]
-		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, seen, r.accounts, r.hosts, r.since); err != nil {
+		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since); err != nil {
 			return err
 		}
 	}
@@ -114,13 +114,13 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 	if err != nil {
 		return reply, err
 	}
-	seen := map[string]float64{}
+	persistedSeen := map[string]float64{}
 	for _, o := range obs {
 		var at float64
 		if o.LastSeenAt != nil {
 			at = math.Round(float64(o.LastSeenAt.UnixMicro()) / 1000)
 		}
-		seen[o.ID] = q.app.effectiveHostSeen(o.ID, at)
+		persistedSeen[o.ID] = at
 	}
 	for _, a := range targets {
 		var hosts []string
@@ -133,7 +133,7 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 				bindings = append(bindings, quotaProbeBinding{a.ID, b})
 			}
 		}
-		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), bindings, seen, []string{a.ID}, hosts, time.Time{})
+		sent, reason, err := requestLimitProbe(q, a.ID, deref(a.Harness), bindings, persistedSeen, []string{a.ID}, hosts, time.Time{})
 		if err != nil {
 			return reply, err
 		}
@@ -146,7 +146,7 @@ func subscriptionLimitsRefresh(q *Request, req *contract.SubscriptionLimitsRefre
 	return reply, nil
 }
 
-func requestLimitProbe(q *Request, id, harness string, bindings []quotaProbeBinding, seen map[string]float64, accountIDs, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
+func requestLimitProbe(q *Request, id, harness string, bindings []quotaProbeBinding, persistedSeen map[string]float64, accountIDs, hosts []string, since time.Time) (contract.LimitRefreshSent, string, error) {
 	sent := contract.LimitRefreshSent{SubscriptionId: id}
 	params := db.AccountLimitProbesParams{AccountIds: accountIDs, Hosts: hosts,
 		Since: pgtype.Timestamptz{Time: since, Valid: !since.IsZero()}}
@@ -185,7 +185,7 @@ func requestLimitProbe(q *Request, id, harness string, bindings []quotaProbeBind
 			reason = "binding " + binding + " on " + host + " is not ready; login needed"
 		case !allowed:
 			reason = harness + " is not allowed on host " + host
-		case now-seen[host] >= onlineMs:
+		case now-q.app.placementHostSeen(persistedSeen, host) >= onlineMs:
 			reason = "host " + host + " is offline"
 		default:
 			mode, trigger := "limits", ""

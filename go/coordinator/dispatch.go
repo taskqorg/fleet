@@ -278,7 +278,7 @@ type candidate struct {
 type dispatchContext struct {
 	hostIDs       []string                // the ids of hosts in host order
 	hosts         map[string]dispatchHost // registered execution hosts (roles empty)
-	seen          map[string]float64
+	persistedSeen map[string]float64      // database fallback for live liveness checks
 	caps          map[string][]string
 	roots         map[string][]string
 	conns         map[string][]string             // git connection names each host reported; absent: unknown
@@ -294,6 +294,19 @@ type dispatchContext struct {
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
+
+func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
+	return float64(now)-a.placementHostSeen(k.persistedSeen, id) < onlineMs
+}
+
+// placementHostSeen refreshes liveness only for hosts whose observation was captured.
+func (a *App) placementHostSeen(persistedSeen map[string]float64, id string) float64 {
+	seen, observed := persistedSeen[id]
+	if !observed {
+		return 0
+	}
+	return a.effectiveHostSeen(id, seen)
+}
 
 // dispatchHost: the fields dispatch reads of a live execution host record (hostsLive).
 type dispatchHost struct {
@@ -347,7 +360,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, seen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, settings: map[string]contract.PersonSettings{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, settings: map[string]contract.PersonSettings{}}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
@@ -367,7 +380,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 			return nil, err
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
-		k.seen[r.ID] = q.app.effectiveHostSeen(r.ID, timeMs(r.LastSeenAt))
+		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)
 		}
@@ -851,7 +864,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	dp := x.payload()
 	appReady := deref(projectID) == "fleet" && k.hosts[projectpublisher.Executor].ID != "" &&
-		k.seen[projectpublisher.Executor] > float64(nowMs()-hostStaleMs) &&
+		a.placementHostSeen(k.persistedSeen, projectpublisher.Executor) > float64(nowMs()-hostStaleMs) &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	limitNow, limitInterval := nowMs(), limitRefreshInterval()
@@ -1033,7 +1046,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			now := nowMs()
-			if !(float64(now)-k.seen[id] < onlineMs) {
+			if !k.hostOnline(a, id, now) {
 				skip(id+" is offline", "host:"+id+":offline")
 				continue
 			}
@@ -1174,8 +1187,8 @@ func (st *dispatchStalls) add(cause string, s dispatchStall) {
 // for a pipeline step, GLOBAL: DISPATCH serializes placement (slot counts), and a transaction per execution keeps it
 // held for one placement, never for the whole queue, so the writes waiting on GLOBAL and DISPATCH (terminal receipts,
 // agent tools, the other passes) interleave with a long queue (incident 2026-11-26: one pass held them about 30 s per
-// run of 37 queued sessions). The hosts' context is read once per pass; a run ending meanwhile only frees a slot this
-// pass does not count yet. polling == "" evaluates and assigns every host.
+// run of 37 queued sessions). Host context is read once per pass, and liveness also reads the current poll cache.
+// A run ending meanwhile only frees a slot this pass does not count yet. polling == "" evaluates and assigns every host.
 func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	var ids []string
 	var k *dispatchContext
@@ -1309,7 +1322,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		if err := refreshPlacementLimits(q, cs, k.seen, k.quotaAliases); err != nil {
+		if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
 			return err
 		}
 		var best *candidate
