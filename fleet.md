@@ -245,9 +245,7 @@ A conversation is one line of work: one subject, one clean agent context and one
 
 An execution may start or continue a session according to harness capabilities. Task, execution and session lifecycles remain distinct. [Continuation and handoff](docs/execution-continuity.md#continuation-and-handoff) preserve work when accounts, agents or environments change.
 
-When a continuation moves hosts, start a fresh native session with the retained handoff. Validate the native identity against the execution's start command and receipts. A rejected nonterminal receipt leaves execution outcome open. If the harness rejects native resume before a turn starts and the executor confirms cleanup, report the resume failure as a failed execution.
-
-Codex publishes a reusable thread identity after the native turn starts. Explicit input-size rejection before acceptance is a failed execution after confirmed cleanup. If an earlier launch left no reusable thread, the next queued request gets a bounded history handoff preserving fork context and unconfirmed outcomes without replaying requests.
+A host move starts fresh with the retained handoff. Validate native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. A pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](docs/execution-continuity.md#codex-recovery) preserves queued work.
 
 Conversations exposes a [manual fresh-session boundary](docs/execution-continuity.md#fresh-session-example) with a retained routing decision, handoff packet and execution lineage.
 
