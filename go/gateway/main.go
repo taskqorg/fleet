@@ -22,6 +22,8 @@ import (
 // version is set at build time with -ldflags "-X main.version=<commit>".
 var version = "dev"
 
+var errUsage = errors.New("usage: fleet-gateway selftest | serve <config.json> | guard [127.0.0.1:9471]")
+
 func main() {
 	// Unexpected errors and panics go to Bugsink (docs/designs/fleet-error-tracking.md), as in the coordinator.
 	host, _ := os.Hostname()
@@ -36,8 +38,10 @@ func main() {
 		}
 	}()
 	if err := run(os.Args[1:]); err != nil {
-		errtrack.Capture(err, map[string]string{"span": "main"})
-		errtrack.Flush(2 * time.Second)
+		if err != errUsage {
+			errtrack.Capture(err, map[string]string{"span": "main"})
+			errtrack.Flush(2 * time.Second)
+		}
 		fmt.Fprintf(os.Stderr, "fleet-gateway: %v\n", err)
 		os.Exit(2)
 	}
@@ -64,7 +68,7 @@ func run(args []string) error {
 			return err
 		}
 		return serve(config, listener, terminated())
-	case len(args) >= 1 && args[0] == "guard":
+	case len(args) >= 1 && len(args) <= 2 && args[0] == "guard":
 		address := "127.0.0.1:9471"
 		if len(args) == 2 {
 			address = args[1]
@@ -92,7 +96,7 @@ func run(args []string) error {
 		<-drained
 		return nil
 	}
-	return errors.New("usage: fleet-gateway selftest | serve <config.json> | guard [127.0.0.1:9471]")
+	return errUsage
 }
 
 func terminated() <-chan struct{} {
