@@ -552,21 +552,24 @@ func (q *Queries) AccountQuotaLinkSet(ctx context.Context, arg AccountQuotaLinkS
 }
 
 const accountQuotaReadings = `-- name: AccountQuotaReadings :many
-WITH readings AS (
- SELECT x.account_id::text AS account_id, x.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
-  row_number() OVER (PARTITION BY x.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
- FROM execution x
- JOIN command c ON c.execution_id=x.id JOIN event e ON e.execution_id=x.id
- CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+WITH quota_commands AS MATERIALIZED (
+ SELECT x.id, x.account_id, x.host_id, x.kind='agent_run' AS is_run
+ FROM execution x JOIN command c ON c.execution_id=x.id
  WHERE x.account_id=ANY($2::text[]) AND c.host_id=x.host_id
- AND e.type='limit_reading' AND NOT e.delta
- AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
-       AND c.payload #>> '{payload,mode}'='limits' AND e.payload #>> '{data,source}'='probe'
-       AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
-       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>x.account_id))
-  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb
-      AND e.payload #>> '{data,source}'='execution'
-      AND e.payload #>> '{data,quotaIdentityFingerprint}'=($3::jsonb->>x.account_id)))
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+), readings AS (
+ SELECT c.account_id::text AS account_id, c.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
+  row_number() OVER (PARTITION BY c.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
+ FROM quota_commands c JOIN event e ON e.execution_id=c.id
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+ WHERE e.type='limit_reading' AND NOT e.delta
+ AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
+      AND e.payload #>> '{data,quotaIdentityFingerprint}'=($3::jsonb->>c.account_id)
+     ELSE e.payload #>> '{data,source}'='probe'
+      AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
+      AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>c.account_id)
+     END
  AND ($1::timestamptz IS NULL OR e.updated_at >= $1::timestamptz)
 )
 SELECT account_id, host_id, reading, updated_at, event_seq FROM readings
@@ -589,6 +592,7 @@ type AccountQuotaReadingsRow struct {
 }
 
 // Share only events with native proof for these verified group members. Keep caller visibility.
+// Match the command once before joining its history so repeated events do not reread command payloads.
 func (q *Queries) AccountQuotaReadings(ctx context.Context, arg AccountQuotaReadingsParams) ([]AccountQuotaReadingsRow, error) {
 	rows, err := q.db.Query(ctx, accountQuotaReadings, arg.Since, arg.MemberIds, arg.Members)
 	if err != nil {
