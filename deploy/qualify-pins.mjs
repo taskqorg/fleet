@@ -120,7 +120,8 @@ const errorText = v => v?.error ? `error ${v.error.code}: ${String(v.error.messa
 async function versionCheck(exe, version) {
   const dir = await home();
   try {
-    const out = execFileSync(exe, ['--version'], { env: { ...baseEnv(dir), DISABLE_AUTOUPDATER: '1' }, timeout: 30000, encoding: 'utf8' });
+    // pnpm can switch to the checkout's packageManager even with a private HOME.
+    const out = execFileSync(exe, ['--version'], { env: { ...baseEnv(dir), DISABLE_AUTOUPDATER: '1' }, cwd: dir, timeout: 30000, encoding: 'utf8' });
     return { ok: out.includes(version), detail: out.trim().split('\n')[0].slice(0, 200) };
   } catch (err) {
     return { ok: false, detail: String(err.message).slice(0, 300) };
