@@ -280,7 +280,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	cfg, hasCfg := p["agentConfig"] // the profile as received: evidence and hashes keep its bytes
 	var profile contract.Profile
 	if hasCfg {
-		if profile, err = contract.ParseProfile([]byte(enc(cfg))); err != nil {
+		if profile, err = contract.ParseProfile([]byte(enc(cfg))); err == nil && profile.ModelClass != nil {
+			err = errors.New("model class was not resolved by the coordinator")
+		}
+		if err != nil {
 			// The run fails with the validation message as its problem, never as an unreported end.
 			if err := e.event(c, 1, contract.FleetEventTypePreparationFailed, contract.PreparationFailed{Reason: "invalid profile: " + err.Error()}); err != nil {
 				return err

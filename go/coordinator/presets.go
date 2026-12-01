@@ -218,13 +218,10 @@ func sessionPresets(q *Request, r *contract.SessionPresetsRequest) (contract.Ses
 			x.ReviewerPicker = ptr(true)
 		}
 		if profile != nil {
-			var pr struct {
-				Harness string `json:"harness"`
-				Model   string `json:"model"`
-				Effort  string `json:"effort"`
-			}
-			jsonRoundTrip(profile, &pr)
-			x.Harness, x.Model, x.Effort = ptr(firstString(pr.Harness, "codex")), optStr(pr.Model), optStr(pr.Effort)
+			raw := jsonBytes(profile)
+			pr, _ := profileOf(raw)
+			effort, _ := jsonText(pr.Effort)
+			x.ModelClass, x.Harness, x.Model, x.Effort = optStr(pr.ModelClass), optStr(profileHarness(raw)), optStr(pr.Model), optStr(effort)
 		}
 		out.Presets = append(out.Presets, x)
 	}

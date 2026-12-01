@@ -97,6 +97,18 @@ func recentUsage(q *Request, days int64, kinds ...string) (map[string]map[string
 // of its methods names the pipeline or the profile.
 func usedByDefinitions(q *Request, kind, id string) ([]contract.DefinitionKey, error) {
 	out := []contract.DefinitionKey{}
+	if kind == "model-class" {
+		profiles, err := headTexts(q, "agent")
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range profiles {
+			if p, _ := profileOf(h.text); p.ModelClass == id {
+				out = append(out, contract.DefinitionKey{Kind: contract.DefinitionKindAgent, Id: h.id})
+			}
+		}
+		return out, nil
+	}
 	if kind == "catalogue" {
 		return out, nil
 	}

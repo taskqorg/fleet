@@ -24,6 +24,7 @@ import (
 func init() {
 	op("person_settings_get", personSettingsGet)
 	op("person_settings_set", personSettingsSet)
+	op("balance_set", balanceSet)
 }
 
 // settingsEmail: the caller, or another person for the owner only.
@@ -66,7 +67,7 @@ func personSettings(q *Request, email string) (contract.PersonSettings, error) {
 		return ps, err
 	}
 	if raw != nil {
-		// ponytail: only person_settings_set writes this payload, through checked typed fields; a field that does not
+		// ponytail: the settings operations write this payload through checked typed fields; a field that does not
 		// read (a hand edit) stays at its default instead of locking the person out of get, set and dispatch.
 		_ = json.Unmarshal(raw, &ps)
 		ps.Email = email
@@ -112,22 +113,37 @@ func personSettings(q *Request, email string) (contract.PersonSettings, error) {
 // personSettingPayload: the person-setting row's payload, the settings fields under their record names (email is the
 // row's column).
 type personSettingPayload struct {
-	Order          contract.DispatchOrder   `json:"order"`
-	Pins           []string                 `json:"pins"`
-	Views          []contract.SavedView     `json:"views"`
-	Focus          []string                 `json:"focus"`
-	FocusPresets   []contract.FocusPreset   `json:"focusPresets"`
-	Ignored        []string                 `json:"ignored"`
-	Widths         map[string]int64         `json:"widths"`
-	RowPins        map[string][]string      `json:"rowPins"`
-	NavCollapsed   bool                     `json:"navCollapsed"`
-	RailPinned     bool                     `json:"railPinned"`
-	NavCounters    map[string]string        `json:"navCounters"`
-	LastViews      map[string]string        `json:"lastViews"`
-	ListGroups     map[string][]string      `json:"listGroups"`
-	Panels         map[string]bool          `json:"panels"`
-	TelegramNotify *contract.TelegramNotify `json:"telegramNotify,omitempty"`
-	Timezone       string                   `json:"timezone,omitempty"`
+	HarnessPreferences map[string]contract.BalancePreferenceSetting `json:"harnessPreferences,omitempty"`
+	ModelPreferences   map[string]contract.BalancePreferenceSetting `json:"modelPreferences,omitempty"`
+	Order              contract.DispatchOrder                       `json:"order"`
+	Pins               []string                                     `json:"pins"`
+	Views              []contract.SavedView                         `json:"views"`
+	Focus              []string                                     `json:"focus"`
+	FocusPresets       []contract.FocusPreset                       `json:"focusPresets"`
+	Ignored            []string                                     `json:"ignored"`
+	Widths             map[string]int64                             `json:"widths"`
+	RowPins            map[string][]string                          `json:"rowPins"`
+	NavCollapsed       bool                                         `json:"navCollapsed"`
+	RailPinned         bool                                         `json:"railPinned"`
+	NavCounters        map[string]string                            `json:"navCounters"`
+	LastViews          map[string]string                            `json:"lastViews"`
+	ListGroups         map[string][]string                          `json:"listGroups"`
+	Panels             map[string]bool                              `json:"panels"`
+	TelegramNotify     *contract.TelegramNotify                     `json:"telegramNotify,omitempty"`
+	Timezone           string                                       `json:"timezone,omitempty"`
+}
+
+// putPersonSettings writes under the caller's person lock and unscoped transaction.
+func putPersonSettings(q *Request, ps contract.PersonSettings) error {
+	payload := personSettingPayload{Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
+		Ignored: ps.Ignored, Widths: ps.Widths, RowPins: ps.RowPins, NavCollapsed: ps.NavCollapsed, RailPinned: ps.RailPinned,
+		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, Timezone: ps.Timezone,
+		TelegramNotify: ps.TelegramNotify, HarnessPreferences: ps.HarnessPreferences, ModelPreferences: ps.ModelPreferences}
+	return putPersonSettingPayload(q, ps.Email, jsonBytes(payload))
+}
+
+func putPersonSettingPayload(q *Request, email string, payload []byte) error {
+	return q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: "person-setting:" + email, Email: email, Payload: payload})
 }
 
 func orEmpty(xs []string) []string {
@@ -146,12 +162,6 @@ func unique(xs []string) []string {
 		}
 	}
 	return out
-}
-
-// dispatchOrder: the director's order setting; list when unset.
-func dispatchOrder(q *Request, email string) (contract.DispatchOrder, error) {
-	ps, err := personSettings(q, email)
-	return ps.Order, err
 }
 
 func personSettingsGet(q *Request, r *contract.PersonSettingsGetRequest) (contract.PersonSettings, error) {
@@ -389,10 +399,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		}
 	}
 	_, err = unscoped(q, func() (struct{}, error) {
-		payload := personSettingPayload{Order: next.Order, Pins: next.Pins, Views: next.Views, Focus: next.Focus, FocusPresets: next.FocusPresets,
-			Ignored: next.Ignored, Widths: next.Widths, RowPins: next.RowPins, NavCollapsed: next.NavCollapsed, RailPinned: next.RailPinned, NavCounters: next.NavCounters,
-			LastViews: next.LastViews, ListGroups: next.ListGroups, Panels: next.Panels, Timezone: next.Timezone, TelegramNotify: next.TelegramNotify}
-		if err := q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: "person-setting:" + email, Email: email, Payload: jsonBytes(payload)}); err != nil {
+		if err := putPersonSettings(q, next); err != nil {
 			return struct{}{}, err
 		}
 		change := func(field string, previous, value any) error {

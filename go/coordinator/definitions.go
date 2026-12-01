@@ -80,6 +80,13 @@ func validDefinition(kind, id string, raw []byte) error {
 	case "project":
 		_, err := projectBundle(id, json.RawMessage(raw)) // projectBundle and projectSettings (projects.go) validate the open bundle
 		return err
+	case "model-class":
+		if _, err := contract.ParseModelClass(raw); err != nil {
+			return err
+		}
+		if head.ID != id {
+			return fmt.Errorf("id differs from the file name")
+		}
 	case "agent":
 		if _, err := contract.ParseProfile(raw); err != nil {
 			return err
@@ -143,6 +150,7 @@ func shippedDefinitions() (files []definitionFile, broken map[string]error) {
 			files = append(files, f)
 		}
 	}
+	read("model-class", filepath.Join(configDir(), "model-classes"), "config/model-classes")
 	read("agent", profilesDir(), "config/agents")
 	read("pipeline", filepath.Join(configDir(), "pipelines"), "config/pipelines")
 	if raw, err := os.ReadFile(filepath.Join(configDir(), "catalogue.json")); err == nil {
@@ -387,6 +395,10 @@ func definitionContent(kind string, raw []byte) (contract.DefinitionContent, err
 		var p contract.ProjectBundle
 		err = json.Unmarshal(raw, &p)
 		c.Project = &p
+	case "model-class":
+		var p contract.ModelClassDefinition
+		err = json.Unmarshal(raw, &p)
+		c.ModelClass = &p
 	case "agent":
 		var p contract.AgentDefinition
 		err = json.Unmarshal(raw, &p)
@@ -403,12 +415,15 @@ func definitionContent(kind string, raw []byte) (contract.DefinitionContent, err
 	return c, err
 }
 
-// profileHarness: an agent profile's harness; codex when the profile names none (definition_list, search agent:).
+// profileHarness: the named harness, or Codex for a legacy fixed profile with an implicit harness.
 func profileHarness(content []byte) string {
 	var p contract.Profile
 	json.Unmarshal(content, &p)
 	if p.Harness != nil {
 		return string(*p.Harness)
+	}
+	if p.ModelClass != nil {
+		return ""
 	}
 	return "codex"
 }
@@ -432,10 +447,10 @@ func definitionName(x definitionRow) string {
 
 func definitionKind(k contract.DefinitionKind) error {
 	switch k {
-	case contract.DefinitionKindAgent, contract.DefinitionKindPipeline, contract.DefinitionKindCatalogue, contract.DefinitionKindProject:
+	case contract.DefinitionKindAgent, contract.DefinitionKindPipeline, contract.DefinitionKindCatalogue, contract.DefinitionKindProject, contract.DefinitionKindModelClass:
 		return nil
 	}
-	return fail(400, "kind: agent, pipeline or catalogue")
+	return fail(400, "kind: agent, pipeline, catalogue, project or model-class")
 }
 
 // projectRoleProfiles: profile -> "project:role" for every live project's roles; with execution, also the profiles its
@@ -555,7 +570,8 @@ func definitionListOf(q *Request, r *contract.DefinitionListRequest, usage map[s
 			json.Unmarshal(x.Content, &p)
 			f := contract.AgentListFacts{
 				Harness:    profileHarness(x.Content),
-				Model:      p.Model,
+				ModelClass: p.ModelClass,
+				Model:      deref(p.Model),
 				Effort:     p.Effort,
 				Roles:      append([]string{}, roles[x.ID]...),
 				Purpose:    p.Purpose,

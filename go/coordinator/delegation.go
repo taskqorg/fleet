@@ -285,7 +285,8 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		}
 		profile = jsonBytes(trusted)
 	}
-	if reviewer == "" && (req.ProfileId == codexReviewProfile || delegationAgentOf(profile).harness() != pcfg.harness()) {
+	childProfile, _ := profileOf(profile)
+	if reviewer == "" && (req.ProfileId == codexReviewProfile || childProfile.ModelClass == "" && delegationAgentOf(profile).harness() != pcfg.harness()) {
 		return nil, fail(403, "Cross-harness child needs an explicit account binding")
 	}
 	session := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: profile, ParentExecutionID: parent.ID, Account: ps.Account}

@@ -39,10 +39,17 @@ func ParseProfile(raw []byte) (Profile, error) {
 	}
 	var top map[string]json.RawMessage
 	json.Unmarshal(raw, &top)
-	for _, k := range []string{"id", "model", "instructions", "mcpServers"} {
+	for _, k := range []string{"id", "instructions", "mcpServers"} {
 		if _, ok := top[k]; !ok {
 			return p, fmt.Errorf("invalid profile: %s is missing", k)
 		}
+	}
+	if p.ModelClass == nil {
+		if _, ok := top["model"]; !ok {
+			return p, errors.New("invalid profile: model is missing")
+		}
+	} else if _, ok := top["model"]; ok || top["effort"] != nil {
+		return p, errors.New("model and effort belong to the model class")
 	}
 	return p, p.check()
 }
@@ -86,6 +93,19 @@ func exact(raw json.RawMessage, t reflect.Type) error {
 		t = t.Elem()
 	}
 	switch t.Kind() {
+	case reflect.Map:
+		if t.Elem().Kind() == reflect.Struct {
+			var entries map[string]json.RawMessage
+			json.Unmarshal(raw, &entries)
+			for _, value := range entries {
+				if string(value) == "null" {
+					return errors.New("profile setting must not be null")
+				}
+				if err := exact(value, t.Elem()); err != nil {
+					return err
+				}
+			}
+		}
 	case reflect.Slice:
 		var items []json.RawMessage
 		json.Unmarshal(raw, &items)
@@ -130,8 +150,8 @@ var grantID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
 func badArg(s string) bool { return s == "" || s[0] == '-' }
 
 func (p Profile) check() error {
-	if badArg(p.Id) || len(p.Id) > 80 || badArg(p.Model) || len(p.Instructions) > 16384 {
-		return errors.New("unsupported agent profile: id, model or instructions")
+	if badArg(p.Id) || len(p.Id) > 80 || len(p.Instructions) > 16384 {
+		return errors.New("unsupported agent profile: id or instructions")
 	}
 	if p.CodeMode != nil && !p.CodeMode.Valid() {
 		return errors.New("codeMode must be add or only")
@@ -206,6 +226,37 @@ func (p Profile) check() error {
 	if p.Experiment != nil && *p.Experiment == "" {
 		return errors.New("invalid profile experiment")
 	}
+	if p.ModelClass != nil {
+		if !grantID.MatchString(*p.ModelClass) ||
+			(p.Required != nil && *p.Required) != (p.Harness != nil) ||
+			p.Harness != nil && !p.Harness.Valid() {
+			return errors.New("modelClass requires a class id; a harness filter requires harness and required: true")
+		}
+		for harness, settings := range p.HarnessSettings {
+			h := ProfileHarness(harness)
+			if !h.Valid() || h == ProfileHarnessClaude ||
+				h == ProfileHarnessCodex && (settings.Mode != nil || settings.IncludeDefaultCustomizations != nil) {
+				return fmt.Errorf("unsupported harnessSettings for %s", harness)
+			}
+			if err := settings.Check(); err != nil {
+				return err
+			}
+		}
+		if p.HarnessCandidate != nil {
+			return errors.New("harnessCandidate requires a fixed profile")
+		}
+		return nil
+	}
+	if p.Required != nil || p.HarnessSettings != nil {
+		return errors.New("required and harnessSettings need a modelClass")
+	}
+	return p.checkFixed()
+}
+
+func (p Profile) checkFixed() error {
+	if p.Model == nil || badArg(*p.Model) {
+		return errors.New("unsupported agent profile: model")
+	}
 	role := ""
 	if p.InstructionRole != nil {
 		role = *p.InstructionRole
@@ -254,4 +305,44 @@ func (s *AntigravitySettings) Check() error {
 		return errors.New("unmapped Antigravity setting")
 	}
 	return nil
+}
+
+// ProfileForCandidate resolves a class profile using the same native requirements as a fixed profile.
+func (p Profile) ProfileForCandidate(c ModelClassCandidate) (Profile, error) {
+	if p.Harness != nil && *p.Harness != c.Harness {
+		return Profile{}, errors.New("profile requires " + string(*p.Harness))
+	}
+	if settings, ok := p.HarnessSettings[string(c.Harness)]; ok {
+		p.Settings = &settings
+	}
+	p.ModelClass, p.Required, p.HarnessSettings = nil, nil, nil
+	p.Harness, p.Model, p.Effort = &c.Harness, &c.Model, c.Effort
+	if p.InstructionRole == nil {
+		switch c.Harness {
+		case ProfileHarnessClaude:
+			role := "system"
+			p.InstructionRole = &role
+		case ProfileHarnessAcp, ProfileHarnessAntigravity:
+			role := "user"
+			p.InstructionRole = &role
+		}
+	}
+	return p, p.checkFixed()
+}
+
+// ParseModelClass checks stored classes before they can supply native arguments.
+func ParseModelClass(raw []byte) (ModelClassDefinition, error) {
+	var class ModelClassDefinition
+	if err := strict(raw, &class); err != nil {
+		return class, err
+	}
+	if !grantID.MatchString(class.Id) || len(class.Candidates) == 0 {
+		return class, errors.New("model class needs an id and at least one candidate")
+	}
+	for _, c := range class.Candidates {
+		if _, err := (Profile{}).ProfileForCandidate(c); err != nil {
+			return class, fmt.Errorf("%s/%s: %w", c.Harness, c.Model, err)
+		}
+	}
+	return class, nil
 }

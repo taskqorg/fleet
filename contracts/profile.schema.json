@@ -2,9 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Agent profile (agentConfig): config/agents/*.json, Lab configurations and the start command. go/contract.ParseProfile is the one validator, used by the coordinator and the executor; it refuses unknown keys and checks the per-harness rules this subset cannot say. See contracts/README.md for the supported keyword subset.",
   "$defs": {
-    "Profile": {"type": "object", "additionalProperties": false, "required": ["id", "model", "instructions", "mcpServers"], "properties": {
+    "Profile": {"type": "object", "additionalProperties": false, "required": ["id", "instructions", "mcpServers"], "properties": {
       "id": {"type": "string"},
       "harness": {"$ref": "#/$defs/ProfileHarness"},
+      "harnessSettings": {"type": "object", "additionalProperties": {"$ref": "#/$defs/AntigravitySettings"}, "$comment": "Optional settings by harness for a class-backed profile. An entry replaces settings for that harness."},
+      "modelClass": {"type": "string", "$comment": "Shared model class for a first claim; omit model and effort."},
+      "required": {"type": "boolean", "$comment": "With modelClass, require the explicitly named harness."},
       "model": {"type": "string"},
       "effort": {"$comment": "Codex only (required there); null or absent for the other harnesses.", "type": ["string", "null"]},
       "instructionRole": {"$comment": "codex: developer (or absent); claude: system; antigravity and acp: user.", "type": "string"},
@@ -30,6 +33,8 @@
       "variantOf": {"$comment": "Base profile id when created as a Lab variant.", "type": "string"},
       "experiment": {"$comment": "Lab experiment id that created this variant.", "type": "string"},
       "harnessCandidate": {"$comment": "Host qualification of a proposed CLI pin (docs/designs/fleet-host-updates.md, step 4): the Lab override candidate puts it here; the executor stages and runs it instead of its release's pin.", "$ref": "#/$defs/HarnessCandidate"}}},
+    "ModelClassCandidate": {"type": "object", "additionalProperties": false, "required": ["harness", "model"], "properties": {
+      "harness": {"$ref": "#/$defs/ProfileHarness"}, "model": {"type": "string"}, "effort": {"type": "string"}}},
     "HarnessCandidate": {"type": "object", "additionalProperties": false, "required": ["name", "asset"], "properties": {
       "name": {"$ref": "#/$defs/ProfileHarness"},
       "asset": {"$ref": "#/$defs/HarnessCandidateAsset"}}},

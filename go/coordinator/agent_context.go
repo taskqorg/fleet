@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,13 +40,62 @@ func knownHost(q *Request, id string) (bool, error) {
 }
 
 func refreshProfile(q *Request, s *agentSession) error {
-	if p, ok := s.profile(); ok {
-		profile, err := readTrustedProfile(q, p.ID)
-		if err != nil {
+	p, ok := s.profile()
+	if !ok {
+		return nil
+	}
+	profile, err := readTrustedProfile(q, p.ID)
+	if err != nil {
+		return err
+	}
+	source := json.RawMessage(jsonBytes(profile))
+	target, _ := profileOf(source)
+	if s.ModelBinding != nil {
+		if target.ModelClass != s.ModelBinding.Class.Id {
+			// A changed class is a new placement and requires an explicit session transition.
+			return nil
+		}
+		previous := s.ModelBinding.Profile
+		oldConfig := s.AgentConfig
+		if err := retainSessionModel(q, s, source); err != nil {
 			return err
 		}
-		s.AgentConfig = jsonBytes(profile)
+		if bytes.Equal(oldConfig, s.AgentConfig) && previous.ContentSha == s.ModelBinding.Profile.ContentSha &&
+			previous.Revision == s.ModelBinding.Profile.Revision {
+			return nil
+		}
+		return sessionPut(q, s)
 	}
+	if p.ModelClass == "" && target.ModelClass != "" {
+		// A legacy fixed session keeps its existing pair when the profile starts using a class.
+		return nil
+	}
+	if p.ModelClass != "" && !bytes.Equal(s.AgentConfig, source) {
+		s.AgentConfig = source
+		return sessionPut(q, s)
+	}
+	s.AgentConfig = source
+	return nil
+}
+
+// retainSessionModel reapplies a profile revision with the session's already selected pair.
+func retainSessionModel(q *Request, s *agentSession, source json.RawMessage) error {
+	current, _ := profileOf(s.AgentConfig)
+	cfg, err := contract.ParseProfile(source)
+	if err != nil {
+		return err
+	}
+	effort, _ := jsonText(current.Effort)
+	profile, err := cfg.ProfileForCandidate(contract.ModelClassCandidate{Harness: contract.ProfileHarness(s.harness()), Model: current.Model, Effort: optStr(effort)})
+	if err != nil {
+		return fail(409, "The profile no longer allows this session's bound model: "+err.Error())
+	}
+	ref, err := definitionRef(q, "agent", cfg.Id, jsonValue(source))
+	if err != nil {
+		return err
+	}
+	s.AgentConfig = jsonBytes(profile)
+	s.ModelBinding = &modelClassBinding{Class: s.ModelBinding.Class, Profile: ref}
 	return nil
 }
 
@@ -689,7 +739,18 @@ func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransit
 		natives[fromKey] = prev
 	}
 	next := s
-	next.AgentConfig, next.NativeSessions, next.PendingTransition = profile, natives, nil
+	next.NativeSessions, next.PendingTransition = natives, nil
+	if s.ModelBinding != nil && target.ID == current.ID && target.ModelClass == s.ModelBinding.Class.Id {
+		if err := retainSessionModel(q, &next, profile); err != nil {
+			var he *HTTPError
+			if !asHTTP(err, &he) || he.Code != 409 {
+				return none, err
+			}
+			next.AgentConfig, next.ModelBinding = profile, nil
+		}
+	} else {
+		next.AgentConfig, next.ModelBinding = profile, nil
+	}
 	if selecting && project != s.ProjectID {
 		es, err := agentExecutions(q, sid)
 		if err != nil {
@@ -730,7 +791,7 @@ func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransit
 	toKey := next.continuationKey()
 	typ := "create_with_handoff"
 	if s.NativeSessionID != "" {
-		from, to := sideOf(fromKey, s.AgentConfig), sideOf(toKey, profile)
+		from, to := sideOf(fromKey, s.AgentConfig), sideOf(toKey, next.AgentConfig)
 		switch {
 		case from[0] != to[0]:
 		case from[3] != to[3]:
@@ -855,7 +916,7 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), ForkOf: &fo, DirectedBy: source.DirectedBy, Account: source.Account, ProjectID: source.ProjectID, Preset: source.Preset,
 		Access: source.Access, Branch: source.Branch, Starter: source.Starter}
 	if jsonGiven(source.AgentConfig) {
-		s.AgentConfig = source.AgentConfig
+		s.AgentConfig, s.ModelBinding = source.AgentConfig, source.ModelBinding
 	}
 	if r.CallerSessionId != nil {
 		s.CreatedBySessionID = *r.CallerSessionId

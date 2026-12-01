@@ -259,6 +259,11 @@ type candidateSubscription struct {
 type candidate struct {
 	Reviewer      string `json:"reviewer,omitempty"`
 	reviewProfile json.RawMessage
+	Harness       string  `json:"harness,omitempty"`
+	Model         string  `json:"model,omitempty"`
+	Effort        *string `json:"effort,omitempty"`
+	modelProfile  json.RawMessage
+	modelClassRef *contract.DefinitionRef
 	Subscription  *candidateSubscription `json:"subscription"`
 	Host          string                 `json:"host"`
 	Skipped       string                 `json:"skipped,omitempty"`
@@ -284,7 +289,7 @@ type dispatchContext struct {
 	localReadings map[string][]Reading
 	quotaAliases  map[string]string
 	quotaMembers  map[string]string
-	orders        map[string]contract.DispatchOrder // the directors' order setting, read once per pass
+	settings      map[string]contract.PersonSettings // directors’ placement settings, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -339,7 +344,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, seen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, orders: map[string]contract.DispatchOrder{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, seen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, settings: map[string]contract.PersonSettings{}}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
@@ -703,8 +708,8 @@ func (e *dispatchExecution) projectID() *string {
 	return e.Dispatch.ProjectID
 }
 
-// rankCandidates: the ordered candidate list of one queued execution.
-func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
+// rankFixedCandidates applies subscription and host placement for one resolved harness and model.
+func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	var x dispatchSpec
 	if e.Dispatch != nil {
 		x = *e.Dispatch
@@ -712,6 +717,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	dir := deref(e.DirectedBy)
 	projectID := x.ProjectID
 	harness := x.Harness
+	effort, _ := jsonText(e.Effort)
 	order := []string{}
 	if deref(x.Host) != "" {
 		order = []string{*x.Host}
@@ -781,7 +787,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 			if len(order) > 0 {
 				host = order[0]
 			}
-			return []*candidate{{Subscription: subOf(s), Host: host, Warnings: []string{}, Skipped: fmt.Sprintf("%s is a %s subscription, not %s", deref(s.Name), deref(s.Harness), harness), Cause: "subscription:" + s.ID + ":harness"}}, nil
+			return []*candidate{{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: host, Warnings: []string{}, Skipped: fmt.Sprintf("%s is a %s subscription, not %s", deref(s.Name), deref(s.Harness), harness), Cause: "subscription:" + s.ID + ":harness"}}, nil
 		}
 		subs = []*dispatchAccountRec{s}
 	} else {
@@ -859,7 +865,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					continue
 				}
 			}
-			c := &candidate{Subscription: subOf(s), Host: id, Warnings: []string{}}
+			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: id, Warnings: []string{}}
 			out = append(out, c)
 			skip := func(reason, cause string) { c.Skipped, c.Cause = reason, cause }
 			if !ok {
@@ -1042,15 +1048,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	}
 	// The director's order setting (section 8): soonest_reset uses limit about to reset first, with the terms warning.
 	if dir != "" {
-		order, ok := k.orders[dir]
-		if !ok {
-			o, err := dispatchOrder(q, dir)
-			if err != nil {
-				return nil, err
-			}
-			order, k.orders[dir] = o, o
+		ps, err := k.directorSettings(q, dir)
+		if err != nil {
+			return nil, err
 		}
-		if order == contract.DispatchOrderSoonestReset {
+		if ps.Order == contract.DispatchOrderSoonestReset {
 			soonestReset(out, k.readings, k.quotaAliases)
 			subs := map[string]bool{}
 			for _, c := range out {
@@ -1137,7 +1139,10 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 		w = jsonBytes(struct {
 			Subscription *candidateSubscription `json:"subscription"`
 			Host         string                 `json:"host"`
-		}{winner.Subscription, winner.Host})
+			Harness      string                 `json:"harness,omitempty"`
+			Model        string                 `json:"model,omitempty"`
+			Effort       *string                `json:"effort,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort})
 	}
 	return q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
 }
@@ -1387,6 +1392,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 				if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 					return err
+				}
+				if best.modelClassRef != nil {
+					best.Skipped, best.Cause = queued.StopDetail, "placement:start-refused"
+					return recordDecision(q, &queued, polling, cs, nil)
 				}
 				return nil
 			}
@@ -1687,6 +1696,8 @@ type dispatchSession struct {
 	BotID               *string                    `json:"-"`
 	row                 db.Session                 `json:"-"`
 	rest                recordRest
+
+	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
 
 type dispatchSessionPayload struct {
@@ -1702,6 +1713,8 @@ type dispatchSessionPayload struct {
 	Branch              *bool                      `json:"branch,omitempty"`
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
+
+	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
 
 func (s *dispatchSession) UnmarshalJSON(b []byte) error {
@@ -1744,6 +1757,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		DeliveryID:          s.DeliveryID,
 		Account:             s.Account,
 		AgentConfig:         s.AgentConfig,
+		ModelBinding:        s.ModelBinding,
 		Setup:               s.Setup,
 		NativeSessionID:     s.NativeSessionID,
 		ForkNativeSessionID: s.ForkNativeSessionID,

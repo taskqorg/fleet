@@ -110,7 +110,7 @@ Each kind of definition has exactly one home, and one way to change it. Nobody c
 
 | Kind | Home | The store holds |
 |---|---|---|
-| Agents, pipelines, the catalogue (product definitions) | The repository (`config/`), changed by a pull request: review, CI, auto-merge | The released content as revisions, drafts, and hotfixes on their way to a pull request |
+| Agents, pipelines, model classes, the catalogue (product definitions) | The repository (`config/`), changed by a pull request: review, CI, auto-merge | The released content as revisions, drafts, and hotfixes on their way to a pull request |
 | Skills, triggers | The repository; the release reads the files | Nothing |
 | Projects, bots, system settings, connections and keys (installation state) | The store; changed by `project_update`, `bot_settings_save` and the settings operations | Everything; `config/projects/*` only seeds a fresh database |
 | Lab variants | Their experiment | The variant until the experiment is decided |
@@ -195,6 +195,8 @@ git: definition_export  ──▶  unified diff of every ahead definition agains
 4. **Readable history.** `source` (`repo`, `editor`, `lab`, `agent`) is shown on each History row with its link: Lab revisions name the experiment and variant, agent revisions the execution and its director. A filter hides Lab and agent revisions.
 5. **Backups.** Definitions, revisions and drafts are Postgres tables, so the coordinator database backups and restore (the recovery operations) cover them with no extra step. A restore to an older backup rolls definitions back with everything else; the seed then fills only definitions the restored store lacks.
 6. **Lost database.** A fresh database imports the seed, which is the code repository's `config/` (or, with stage 2, the owner can seed from the mirror by pointing `FLEET_PROJECT_CONFIG_DIRECTORY` at a checkout of it).
+
+Model classes follow the product definition operations over `config/model-classes/<id>.json`. An execution pins the class revision at enqueue and resolves its harness, model and effort at first claim. The session keeps that pair and class revision for continuations. See [work allocation](../work-allocation.md#model-classes).
 
 ### Reconcile at start
 

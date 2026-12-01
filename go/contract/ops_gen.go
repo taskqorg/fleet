@@ -225,14 +225,15 @@ func (v *DefinitionConflict) Validate() error {
 type DefinitionKind string
 
 const (
-	DefinitionKindAgent     DefinitionKind = "agent"
-	DefinitionKindPipeline  DefinitionKind = "pipeline"
-	DefinitionKindCatalogue DefinitionKind = "catalogue"
-	DefinitionKindProject   DefinitionKind = "project"
+	DefinitionKindAgent      DefinitionKind = "agent"
+	DefinitionKindPipeline   DefinitionKind = "pipeline"
+	DefinitionKindCatalogue  DefinitionKind = "catalogue"
+	DefinitionKindProject    DefinitionKind = "project"
+	DefinitionKindModelClass DefinitionKind = "model-class"
 )
 
 // DefinitionKindValues lists every DefinitionKind in schema order.
-var DefinitionKindValues = []DefinitionKind{DefinitionKindAgent, DefinitionKindPipeline, DefinitionKindCatalogue, DefinitionKindProject}
+var DefinitionKindValues = []DefinitionKind{DefinitionKindAgent, DefinitionKindPipeline, DefinitionKindCatalogue, DefinitionKindProject, DefinitionKindModelClass}
 
 // Valid: v is one of the schema's values.
 func (v DefinitionKind) Valid() bool {

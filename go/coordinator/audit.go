@@ -23,6 +23,11 @@ type auditExtra struct {
 
 // audit records that target's field changed from prev to next.
 func audit(q *Request, target, field string, prev, next any, extra auditExtra) error {
+	_, err := auditChange(q, target, field, prev, next, extra)
+	return err
+}
+
+func auditChange(q *Request, target, field string, prev, next any, extra auditExtra) (string, error) {
 	var onBehalfOf *string
 	if q.agent != "" && q.person != nil { // an agent's change: the execution acts for its director (fleet-pm-agent.md §1)
 		onBehalfOf = &q.person.Email
@@ -33,8 +38,10 @@ func audit(q *Request, target, field string, prev, next any, extra auditExtra) e
 		AskedBy    *string `json:"askedBy,omitempty"`
 		AnsweredBy *string `json:"answeredBy,omitempty"`
 	}{extra.Reason, extra.Note, extra.AskedBy, extra.AnsweredBy})
-	return q.db().AuditInsert(q.ctx(), db.AuditInsertParams{ID: newID(), Target: target, Field: field, Previous: auditValue(prev), Value: auditValue(next),
+	id := newID()
+	err := q.db().AuditInsert(q.ctx(), db.AuditInsertParams{ID: id, Target: target, Field: field, Previous: auditValue(prev), Value: auditValue(next),
 		Actor: actor(q, "fleet"), OnBehalfOf: onBehalfOf, Holder: optStr(extra.Holder), ProjectID: extra.ProjectID, Payload: payload})
+	return id, err
 }
 
 // auditValue: v as stored; an absent value (nil, JSON null) is NULL.

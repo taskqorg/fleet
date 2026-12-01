@@ -1,0 +1,167 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"fleet/contract"
+)
+
+// B5/B6: the director can move a fresh coding start to eligible Antigravity capacity, while
+// a Codex requirement prevents the same preference from redirecting a different start.
+func TestCodingModelClassPlacement(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	var class contract.DefinitionGetReply
+	e.opInto(t, "definition_get", doc{"kind": "model-class", "id": "coding"}, h, &class)
+	if class.Path != "config/model-classes/coding.json" || class.Content.ModelClass == nil {
+		t.Fatalf("coding class did not reconcile: %+v", class)
+	}
+	var draft contract.DefinitionDraftPutReply
+	e.opInto(t, "definition_draft_put", doc{"kind": "model-class", "id": "coding", "baseRevision": class.Revision,
+		"content": class.Content}, h, &draft)
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "balance-fixture", "id": "balance-fixture", "content": doc{
+		"settings": doc{"id": "balance-fixture", "name": "Model class placement fixture",
+			"roles": doc{"worker": "coding-worker"}, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
+	}}, h, &project)
+
+	models := map[string]string{
+		"codex": "gpt-6.2-sol", "antigravity": "gemini-3.8-flash-low",
+	}
+	for harness, model := range models {
+		host := harness + "-test-host"
+		secret := e.registerHost(t, host)
+		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1)},
+		}, map[string]string{"Authorization": "Bearer " + secret})
+		if code != 200 {
+			t.Fatalf("poll %s: %d %v", host, code, body)
+		}
+		binding := doc{"hostId": host, "binding": harness + "-test-login", "readiness": "ready", "models": []string{model}}
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		 VALUES ($1,$1,$2,$3,'all',$4)`, harness+"-test-account", harness, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
+	}
+	assertStart := func(t *testing.T, id, want, native string) []candidate {
+		t.Helper()
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		var decision contract.RouteDecisionsReply
+		e.opInto(t, "route_decisions", doc{"executionId": id}, h, &decision)
+		if len(decision.Decisions) == 0 {
+			t.Fatal("route decision missing")
+		}
+		route := decision.Decisions[len(decision.Decisions)-1]
+		var winner candidate
+		if err := json.Unmarshal(route.Winner, &winner); err != nil {
+			t.Fatal(err)
+		}
+		if winner.Harness != want || winner.Model != models[want] || winner.Host != want+"-test-host" {
+			t.Fatalf("winner %+v, want %s/%s; candidates %s", winner, want, models[want], route.Candidates)
+		}
+		var payload, session []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT c.payload->'payload', s.payload
+		 FROM command c JOIN session s ON s.id=c.session_id WHERE c.execution_id=$1 AND c.kind='start'`, id).Scan(&payload, &session); err != nil {
+			t.Fatal(err)
+		}
+		var command contract.StartPayload
+		if err := json.Unmarshal(payload, &command); err != nil {
+			t.Fatal(err)
+		}
+		if deref(command.Harness) != want || deref(command.Model) != models[want] || deref(command.Account) != want+"-test-login" || deref(command.NativeSessionId) != native {
+			t.Fatalf("start command did not use the selected model and binding: %s", payload)
+		}
+		if want == "antigravity" {
+			profile, err := contract.ParseProfile(jsonBytes(command.AgentConfig))
+			if err != nil || profile.Settings == nil || !isTrue(profile.Settings.Sandbox) ||
+				profile.Settings.Mode == nil || *profile.Settings.Mode != contract.AntigravityModeAcceptEdits {
+				t.Fatalf("Antigravity did not receive write-capable settings: %+v, %v", profile.Settings, err)
+			}
+		}
+		var stored agentSession
+		if err := json.Unmarshal(session, &stored); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := stored.profile()
+		if stored.ModelBinding == nil || stored.ModelBinding.Class.Revision != class.Revision || p.Harness != want || p.Model != models[want] {
+			t.Fatal("session did not retain the resolved pair and pinned class revision")
+		}
+		var candidates []candidate
+		if err := json.Unmarshal(route.Candidates, &candidates); err != nil {
+			t.Fatal(err)
+		}
+		return candidates
+	}
+
+	start := func(t *testing.T, request, profile, want string) (contract.SessionStartReply, []candidate) {
+		t.Helper()
+		var session contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": profile,
+			"requestId": request, "text": "Run the invented coding placement fixture."}, h, &session)
+		id, _ := jsonText(session.ExecutionId)
+		return session, assertStart(t, id, want, "")
+	}
+
+	t.Run("Antigravity preference moves an eligible coding start", func(t *testing.T) {
+		var compatibility contract.AgentCompatibilityReply
+		e.opInto(t, "agent_compatibility", doc{"id": "coding-worker"}, h, &compatibility)
+		if !slices.ContainsFunc(compatibility.Rows, func(row contract.CompatibilityRow) bool {
+			return row.Harness == "antigravity" && row.Model == models["antigravity"]
+		}) {
+			t.Fatalf("the class-backed profile omits its Antigravity candidate: %+v", compatibility.Rows)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/balance_set", doc{
+			"item": doc{"kind": "host", "id": "antigravity-test-host"}, "field": "intake", "value": "prefer",
+		}, h); code != 400 {
+			t.Fatalf("balance_set accepted a field outside director preferences: %d %v", code, body)
+		}
+		start(t, "balance-default", "coding-worker", "codex")
+
+		var preference contract.BalanceSetReply
+		until := nowMs() + time.Hour.Milliseconds()
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "antigravity"}, "field": "preference",
+			"value": "prefer", "until": until, "reason": "Invented routing fixture"}, h, &preference)
+		if preference.ChangeId == nil || preference.Effective != contract.BalancePreferencePrefer {
+			t.Fatalf("preference was not audited: %+v", preference)
+		}
+		var settings contract.PersonSettings
+		e.opInto(t, "person_settings_get", doc{}, h, &settings)
+		p := settings.HarnessPreferences["antigravity"]
+		if p.Until == nil || *p.Until != until || effectivePreference(p, until) != contract.BalancePreferenceDefault {
+			t.Fatalf("temporary preference did not retain its expiry and fallback: %+v", p)
+		}
+		session, _ := start(t, "balance-preferred", "coding-worker", "antigravity")
+
+		item := doc{"kind": "harness", "id": "antigravity"}
+		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "avoid"}, h, &preference)
+		firstID, _ := jsonText(session.ExecutionId)
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', started_at=now(), ended_at=now() WHERE id=$1`, firstID)
+		const native = "invented-antigravity-native-id"
+		lifecycleSQL(t, e, `UPDATE session SET payload=payload || jsonb_build_object('nativeSessionId', $2::text) WHERE id=$1`, session.SessionId, native)
+		var next struct {
+			ExecutionID string `json:"executionId"`
+		}
+		e.opInto(t, "message_send", doc{"sessionId": session.SessionId, "requestId": "balance-continuation",
+			"text": "Continue the invented coding fixture."}, h, &next)
+		assertStart(t, next.ExecutionID, "antigravity", native)
+		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "prefer"}, h, &preference)
+	})
+
+	t.Run("Codex-required profile stays on Codex", func(t *testing.T) {
+		const profile = "balance-requires-codex"
+		var created contract.DefinitionCreateReply
+		e.opInto(t, "definition_create", doc{"kind": "agent", "id": profile, "message": "Invented required harness fixture",
+			"content": doc{"agent": doc{"id": profile, "modelClass": "coding", "harness": "codex", "required": true,
+				"instructions": "Run the placement fixture.", "mcpServers": []doc{}}}}, h, &created)
+		_, candidates := start(t, "balance-required", profile, "codex")
+		if !slices.ContainsFunc(candidates, func(c candidate) bool {
+			return c.Harness == "antigravity" && c.Skipped == "profile requires codex"
+		}) {
+			t.Fatalf("the required harness skip was absent: %+v", candidates)
+		}
+	})
+}

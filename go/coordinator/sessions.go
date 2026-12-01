@@ -341,6 +341,8 @@ type sessionPayload struct {
 	TransitionCleanup    json.RawMessage        `json:"transitionCleanup,omitempty"`
 	Focus                *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID string                 `json:"readinessOfSessionId,omitempty"`
+
+	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
 
 func sessionOf(r db.Session) (agentSession, error) {
@@ -517,6 +519,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		ReviewPending:        s.ReviewPending,
 		DeliveryID:           s.DeliveryID,
 		AgentConfig:          s.AgentConfig,
+		ModelBinding:         s.ModelBinding,
 		StartRequest:         s.StartRequest,
 		Role:                 s.Role,
 		SiteTargetID:         s.SiteTargetID,

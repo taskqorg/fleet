@@ -1382,6 +1382,7 @@ type SessionPreset struct {
 	Harness        *string             `json:"harness,omitempty"`
 	Id             string              `json:"id"`
 	Model          *string             `json:"model,omitempty"`
+	ModelClass     *string             `json:"modelClass,omitempty"`
 	Name           string              `json:"name"`
 	ProfileId      *string             `json:"profileId,omitempty"`
 	ReviewerPicker *bool               `json:"reviewerPicker,omitempty"`
