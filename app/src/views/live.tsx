@@ -7,12 +7,12 @@ import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveRow, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps,
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
-import { useOp } from '../store.ts';
+import { useOp, useView } from '../store.ts';
 import { prefs, scopeIds, noProject } from '../prefs.ts';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
@@ -89,6 +89,11 @@ export function Live(props: { wall: boolean }) {
   const projectsOp = useOp('project_list', {});
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
+  const indices = useView('analytics_live_indices', () => props.wall ? null : {});
+  const lowFlow = createMemo(() => {
+    const share = indices.data?.flow.at(-1)?.share;
+    return share != null && share <= 0.05;
+  });
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
@@ -308,13 +313,21 @@ export function Live(props: { wall: boolean }) {
     return f.length ? f.slice(0, 2).map(p => projectName().get(p) ?? p).join(', ') + (f.length > 2 ? ` +${f.length - 2}` : '') : 'all projects';
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
+  const figuresBlock = () => (
+    <section class="live-figures" aria-label="Figures">
+      <For each={figures()}>{f => (
+        <FigureTile label={f.label} value={f.value} kind={f.kind ?? 'count'} of={f.of} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || !runnersOp.data} />
+      )}</For>
+    </section>
+  );
 
   return (
     <div class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
-        <StatusPill state={pill().state} text={(pill() as { text?: string }).text} more={(pill() as { more?: number }).more} at={(pill() as { at?: number }).at}
-          onOpen={(pill() as { host?: string | null }).host ? open('/system') : undefined} />
+        <Show when={pill().state !== 'working' || !lowFlow()}>
+          <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
+        </Show>
         <span class="grow" />
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
@@ -322,20 +335,22 @@ export function Live(props: { wall: boolean }) {
         </Show>
       </header>
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
-      <section class="live-figures" aria-label="Figures">
-        <For each={figures()}>{f => (
-          <FigureTile label={f.label} value={f.value} kind={f.kind ?? 'count'} of={f.of} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || !runnersOp.data} />
-        )}</For>
-      </section>
+      <Show when={props.wall}>{figuresBlock()}</Show>
       <div class="live-cols">
-        <section class="live-hosts" aria-label="Hosts">
-          <h2 class="live-h">Hosts · worker slots · 24h runs <span class="mono">{bands().length || ''}</span></h2>
-          <Show when={hostsOp.data} fallback={<><HostBand name="Loading" state="loading" /><HostBand name="Loading" state="loading" /></>}>
-            <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
-              <For each={bands()} keyed={b => b.id}>{b => <HostBand {...b().props} />}</For>
-            </Show>
+        <div class="live-main">
+          <Show when={!props.wall}>
+            <LiveIndices data={indices.data} error={Boolean(indices.error)} retry={indices.reload} />
+            {figuresBlock()}
           </Show>
-        </section>
+          <section class="live-hosts" aria-label="Hosts">
+            <h2 class="live-h">Hosts · worker slots · 24h runs <span class="mono">{bands().length || ''}</span></h2>
+            <Show when={hostsOp.data} fallback={<><HostBand name="Loading" state="loading" /><HostBand name="Loading" state="loading" /></>}>
+              <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
+                <For each={bands()} keyed={b => b.id}>{b => <HostBand {...b().props} />}</For>
+              </Show>
+            </Show>
+          </section>
+        </div>
         <aside class="live-side" aria-label="Now">
           <Show when={projectRows().length}>
             <section aria-label="Projects now">

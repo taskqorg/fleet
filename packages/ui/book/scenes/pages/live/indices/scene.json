@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/live.md",
+  "route": "/live",
+  "states": {
+    "default": "/live/indices"
+  },
+  "landmark": ".li article"
+}

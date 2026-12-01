@@ -434,7 +434,7 @@ Three records: a run with its conditions and results; an assessment of runs with
 
 Architects and assisting agents write assessments. Recommendation changes require architect authority, which may be delegated to an agent; otherwise the agent proposes the change as a question. Updating a recommendation preserves earlier runs and assessments; new work reads current recommendations when choosing a method.
 
-Agents query recommendations by work kind and project with scope fallback and resolved usage conditions. Assessments remain accessible. People and agents use [work analysis](docs/designs/fleet-lab.md#work-analysis) to inspect the work cycle, attribute resources and improve rules, tools and configurations. The [Live work indices](docs/designs/fleet-analytics.md#live-work-indices) serve HAL0, agents and the future Live charts.
+Agents query recommendations by work kind and project with scope fallback and resolved usage conditions. Assessments remain accessible. People and agents use [work analysis](docs/designs/fleet-lab.md#work-analysis) to inspect the work cycle, attribute resources and improve rules, tools and configurations. [Live work indices](docs/designs/fleet-analytics.md#live-work-indices) serve HAL0, agents and Live. The cost index uses known prices and marks partial coverage.
 
 Observation confidence is separate from execution state. Lost contact means current execution is unconfirmed, not failed or cancelled; show the last known state and the uncertainty.
 

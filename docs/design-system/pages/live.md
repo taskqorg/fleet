@@ -11,9 +11,10 @@
 A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall mode the page fills the screen. From top to bottom:
 
 1. **Status bar.**
-   * The product mark and the fleet status pill: "All systems working" in the success tone, or the first problem in words in the danger tone, with a count when there are more ([OR-56](../owner-rules.md)).
+   * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest observed Flow is 5% or less.
    * The focus (OR-34) and the clock.
-2. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
+2. **Flow and Cost per result.** The [linked hourly charts](#flow-and-cost-per-result) lead the left column on normal Live.
+3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
    * Agents working (busy slots of all slots)
    * Agent runs today (plus host jobs and tool calls)
    * Tasks done today (with the lead-time median)
@@ -22,7 +23,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * Failed starts in the last 6 hours (with the cause)
 
    Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip.
-3. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
+4. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
    * Head: state dot, name, platform and free disk.
    * Gauges for CPU, memory and disk.
    * The day's runs and active time.
@@ -33,7 +34,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
      * A failing slot is outlined in the danger tone and says what fails, how many times (`×N`), how long ago the latest failed start was, and when it retries.
      * A failed start is a current problem only until the host starts a run that does not fail: after that it stays in the strip and the Failed starts figure, and the band is no longer red. Failed starts count runs on hosts only, never tool calls; tool calls are no Live problem either (a refused key shows on System).
    * A 24-hour strip of runs, one tick per run window, with failures in the danger tone; marks at −24 h, −18 h, −12 h, −6 h and now.
-4. **Side column.**
+5. **Side column.**
    * Projects now: running, queued and done counts per project, with a sparkline.
    * In work: open tasks (working, then waiting, then queued, longest in work first) with their work facts: agent turns, the agent and the time in work, last; the latest attempt and the time in its state on hover. A task stuck in retries shows here between attempts. An idle task awaiting its result stays in Tasks and leaves In work unless delivery is in flight.
    * Delivery: pull requests moving through checks, merge, release and install, each with its time since opened (time in the stage on hover) and its stage chip.
@@ -75,7 +76,7 @@ Each line says why in words: who set it, when, until, what it moved. A subscript
 * **Stale or offline:** the last known picture stays, dimmed, with "Last update 2m ago" in the status bar; nothing pulses ([offline marker](../controls/offline-marker.md)).
 * **No hosts:** one tile that explains how to register a host, linking to System › Hosts.
 * **Phone (390 px):**
-  * Figures in two columns, then one host band per screen width with slots stacked.
+  * Flow and Cost per result, then figures in two columns and one host band per screen width with slots stacked.
   * The side column moves below the hosts.
 
 ## Inventory
@@ -94,6 +95,7 @@ Each line says why in words: who set it, when, until, what it moved. A subscript
 
 | Part | Read |
 |---|---|
+| Hourly charts | `analytics_live_indices`: the last seven days of complete hourly fleet observations under the viewer’s access |
 | Host bands | `hosts_list`: `slotLimit`, `running`, `runningByHarness`, `queued`, `problems`, `pollError`, `lastSeenAt` |
 | Gauges | `hosts_list` `load`: CPU (`100 * load1 / cpus`), memory (`memFree` of `memTotal`) and free disk (`diskFree`), while the host polls and the reading is under 2 minutes old |
 | Slot tiles | `hosts_list` `runs` in slot order: tile *i* shows `runs[i]` (title and harness from `executions_runners`; code, project, `executions` and `startedAt` from `task_page`); a band covers `max(slotLimit, running)` slots |
@@ -132,3 +134,9 @@ Settled on 25 Nov ([FLT-47](https://youtrack.ufobe.com/issue/FLT-47)): CPU load 
 ## Design board
 
 The rendered states are on the [design board](../README.md#design-board), canvas [screens/live.bl](../board/screens/live.bl): normal and "something breaks" in wall mode at 1920 px, then Live inside the app shell at 1440 px. Every part is an instance of a block on [blocks.bl](../board/blocks.bl) (see Blocks above). Totals were taken from the live Runners screen on 24 Nov; slot contents are illustrative. An approved state is rebuilt from `packages/ui` and the book (OR-13).
+
+## Flow and cost per result
+
+On normal Live, the left column opens with Flow above Cost per result, before figures and host bands. The [book scene](../../../packages/ui/book/scenes/pages/live/indices/scene.json) uses the same composition. Flow plots hourly movement and a reasons band tall enough to see the waiting groups. Both charts inspect the same hour through either plot or the keyboard and touch slider. Latest and Escape return to the latest complete hour.
+
+The cost index compares a rolling 24-hour cost per result with a seven-day baseline of 100. The coverage strip distinguishes partial prices, complete prices and unavailable reasons. Hourly details mark partial values and show fixed-basket cost per turn, turns per result and bot spend share where available. On read failure, Retry refreshes both charts. The rest of Live stays available. [Metric definitions](../../designs/fleet-analytics.md#live-work-indices).

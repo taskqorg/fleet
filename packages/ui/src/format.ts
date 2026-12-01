@@ -89,6 +89,13 @@ export function hourLabel(t: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Compact day and clock labels for the Live time axis, in the viewer's zone by default. */
+export function liveChartLabels(timeZone?: string) {
+  const day = new Intl.DateTimeFormat('en', { timeZone, month: 'short', day: 'numeric' });
+  const hour = new Intl.DateTimeFormat('en', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return { day: day.format, hour: hour.format };
+}
+
 /** Time left until a future moment (a reset countdown): 40s, 4m, 2h, 3d, then the date; "now" when it has passed. */
 export function countdown(t: number, now: number): Formatted {
   const s = Math.floor((t - now) / 1000);
