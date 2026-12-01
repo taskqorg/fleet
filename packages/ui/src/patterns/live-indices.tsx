@@ -211,7 +211,6 @@ export function LiveIndices(p: {
   const openMax = createMemo(() => Math.max(0, ...[...flow().values()].map(x => x.eligible)));
   const costValues = createMemo(() => [...cost().values()].flatMap(p => p.index == null ? [] : [p.index]).sort((x, y) => x - y));
   const costMax = createMemo(() => Math.ceil(Math.max(150, costValues()[Math.ceil(costValues().length * .95) - 1] ?? 0) / 50) * 50);
-  const costClipped = () => (costValues().at(-1) ?? 0) > costMax();
   const costHasIndex = () => states().includes('priced') || states().includes('partial');
   /** Hours in a row without movement, ending at the inspected hour. */
   const stallHours = () => {
@@ -228,13 +227,6 @@ export function LiveIndices(p: {
   const days = createMemo(() => hours().flatMap((h, i) => i && day(h) !== day(hours()[i - 1]) ? [i] : []));
   const dates = () => <div class="li-dates" aria-hidden="true">
     <For each={days().filter(i => i / hours().length < .93)}>{i => <span style={{ left: (i / hours().length * 100) + '%' }}>{day(hours()[i])}</span>}</For>
-  </div>;
-  const percentTick = (n: number) => Math.round(n * 100) + '%';
-  const axis = (mode: 'flow' | 'cost') => <div class="li-axis" aria-hidden="true">
-    <For each={mode === 'flow' ? [percentTick(flowMax()), percentTick(flowMax() / 2), '0%'] : [costClipped() ? costMax() + '+' : costMax(), 100]}>{(v, i) => (
-      <span style={mode === 'cost' && i() === 1 ? {position: 'absolute', top: ((1 - 100 / costMax()) * 100) + '%',
-        right: 'var(--space-2)', transform: 'translateY(-50%)'} : undefined}>{v}</span>
-    )}</For>
   </div>;
   const reset = () => { setHover(undefined); pick(); };
   const step = (by: number) => pick(hours()[Math.max(0, Math.min(hours().length - 1, index() + by))]);
@@ -294,12 +286,10 @@ export function LiveIndices(p: {
         </header>
         <div class="li-body">
           <div class="li-chart">
-            {axis('flow')}
             {plotArea('flow', <>
               <div class="li-line"><Plot mode="flow" hours={hours()} flow={flow()} cost={cost()} max={flowMax()} days={days()} /></div>
               <div class="li-band"><Plot mode="reasons" hours={hours()} flow={flow()} cost={cost()} max={openMax()} days={days()} /></div>
             </>)}
-            <span class="li-axis-note" aria-hidden="true">{openMax()}</span>
             {dates()}
           </div>
           <dl class="li-side">
@@ -319,7 +309,6 @@ export function LiveIndices(p: {
         </header>
         <div class="li-body">
           <div class="li-chart">
-            <Show when={costHasIndex()}>{axis('cost')}</Show>
             {plotArea('cost', <>
               <Show when={costHasIndex()} fallback={<div class="li-gap">
                 <Icon name="info" /><div><strong>No comparable hours</strong>

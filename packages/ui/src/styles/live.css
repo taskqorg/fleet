@@ -308,8 +308,7 @@
     .li-body { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
     .li-dates span:nth-child(even) { display: none; }
   }
-  .li-chart { display: grid; grid-template-columns: 46px minmax(0, 1fr); min-inline-size: 0; }
-  .li-axis-note { grid-area: 1 / 1; align-self: end; margin-block-end: calc(44px - 1.3em); padding-inline-end: var(--space-2); text-align: end; font-size: var(--font-size-xs); color: var(--fg-muted); white-space: nowrap; }
+  .li-chart { display: grid; min-inline-size: 0; }
   .li-side { margin: 0; display: grid; gap: 2px; font-size: var(--font-size-sm); }
   .li-side > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); color: var(--fg-muted); }
   .li-side dt { display: flex; align-items: center; gap: var(--space-2); min-inline-size: 0; }
@@ -335,19 +334,8 @@
   .li-stat time { white-space: nowrap; }
   .li-when { display: flex; align-items: center; gap: var(--space-2); }
   .li-plot:focus-visible { outline: var(--size-focus-ring) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
-  .li-axis {
-    position: relative;
-    grid-area: 1 / 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    height: 72px;
-    padding-inline-end: var(--space-2);
-    text-align: end;
-  }
-  .li-axis span { white-space: nowrap; }
-  .li-axis span, .li-dates { font-size: var(--font-size-xs); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
-  .li-plot { grid-area: 1 / 2; position: relative; cursor: crosshair; touch-action: pan-y; }
+  .li-dates { font-size: var(--font-size-xs); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+  .li-plot { grid-area: 1 / 1; position: relative; cursor: crosshair; touch-action: pan-y; }
   .li-line { height: 72px; }
   .li-plot canvas { display: block; width: 100%; height: 100%; }
   .li-band {
@@ -366,7 +354,7 @@
     background: var(--fg);
     box-shadow: 0 0 0 1px var(--surface);
   }
-  .li-dates { grid-area: 2 / 2; position: relative; height: 1.4em; margin-top: var(--space-1); overflow: hidden; }
+  .li-dates { grid-area: 2 / 1; position: relative; height: 1.4em; margin-top: var(--space-1); overflow: hidden; }
   .li-dates span { position: absolute; top: 0; padding-inline-start: var(--space-1); white-space: nowrap; }
   .li-legend {
     list-style: none;
