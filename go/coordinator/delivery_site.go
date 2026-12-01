@@ -21,7 +21,9 @@ const (
 // A longer lapse starts a new coverage interval for every release.
 const deliverySiteCoverageStep = 3 * deliverySiteInterval
 
-func startDeliverySiteObservations(ctx context.Context, record func(context.Context, string, string, time.Time) error) {
+type deliverySiteRecorder func(context.Context, string, string, time.Time) (bool, error)
+
+func startDeliverySiteObservations(ctx context.Context, record deliverySiteRecorder) {
 	observed := false
 	everyWake(ctx, "delivery-site", deliverySiteInterval, nil, true, func(ctx context.Context, _ bool) error {
 		qualified, err := observeDeliverySite(ctx, record)
@@ -36,7 +38,7 @@ func startDeliverySiteObservations(ctx context.Context, record func(context.Cont
 	})
 }
 
-func observeDeliverySite(ctx context.Context, record func(context.Context, string, string, time.Time) error) (bool, error) {
+func observeDeliverySite(ctx context.Context, record deliverySiteRecorder) (bool, error) {
 	// The database can answer before the updater has passed the gateway
 	// and Access guard probes. A previous release's marker cannot qualify this one.
 	if !runningReleaseHealthy(releaseDir()) {
@@ -46,15 +48,16 @@ func observeDeliverySite(ctx context.Context, record func(context.Context, strin
 	if !releaseVersionRe.MatchString(ui) {
 		return false, nil
 	}
-	err := record(ctx, version, ui, time.Now().UTC())
-	return err == nil, err
+	return record(ctx, version, ui, time.Now().UTC())
 }
 
 // A committed sighting also proves the coordinator can write to the database.
 // This pass makes no forge calls.
-func (a *App) recordDeliverySite(ctx context.Context, coordinator, ui string, at time.Time) error {
+func (a *App) recordDeliverySite(ctx context.Context, coordinator, ui string, at time.Time) (bool, error) {
 	at = at.UTC().Truncate(time.Microsecond)
-	return a.store.Write(ctx, nil, []string{"project:" + ciProject}, func(q *Request) error {
+	written := false
+	err := a.store.Write(ctx, nil, []string{"project:" + ciProject}, func(q *Request) error {
+		written = false // Store.Write can retry the transaction.
 		d := q.db()
 		last, err := d.DeliverySiteLatest(q.ctx())
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -63,6 +66,7 @@ func (a *App) recordDeliverySite(ctx context.Context, coordinator, ui string, at
 		if !at.After(last.LastSeen) {
 			return nil
 		}
+		written = true
 		coveredFrom := at
 		if last.CoveredFrom != nil && at.Sub(last.LastSeen) <= deliverySiteCoverageStep {
 			coveredFrom = *last.CoveredFrom
@@ -74,6 +78,7 @@ func (a *App) recordDeliverySite(ctx context.Context, coordinator, ui string, at
 			FirstSeen: at, CoveredFrom: &coveredFrom, CoordinatorVersion: coordinator, UiVersion: ui, ProjectID: ciProject,
 		})
 	})
+	return written && err == nil, err
 }
 
 type deliverySiteEvidence struct {
