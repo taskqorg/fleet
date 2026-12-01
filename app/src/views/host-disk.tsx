@@ -37,7 +37,7 @@ export function HostDisk(p: { host: HostRow; clockOffsetMs?: number }) {
     const left = () => (d().teardown ?? 0) + (d().unknown ?? 0);
     return <DetailSection title="Disk" action={<span class="muted">inventory <AgeChip t={d().at} clockOffsetMs={p.clockOffsetMs} /></span>}>
       <div class="disk-head">
-        <span class="disk-figure"><b>{gb(total())}</b> <span class="muted">Fleet on disk{k().free != null ? ` · ${gb(k().free)} free` : ''}</span></span>
+        <span class="disk-figure"><b>{gb(total())}</b> <span class="muted">Fleet on disk</span></span>
         <Show when={growth() != null && growth()! > 0}>
           <span class="disk-figure attention"><b>+{gb(growth())}</b> <span class="muted">in 24 h</span></span>
         </Show>

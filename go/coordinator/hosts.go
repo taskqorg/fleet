@@ -40,7 +40,11 @@ func init() {
 	op("hosts_update", hostsUpdate)
 	op("hosts_rotate_secret", hostsRotateSecret)
 	op("hosts_list", func(q *Request, r *contract.HostsListRequest) (contract.HostsListReply, error) {
-		return hostsListReply(q, r.IncludeRemoved != nil && *r.IncludeRemoved)
+		reply, err := hostsListReply(q, r.IncludeRemoved != nil && *r.IncludeRemoved)
+		if err == nil {
+			addHostDiskCapacity(&reply)
+		}
+		return reply, err
 	})
 	op("route_decisions", routeDecisions)
 }

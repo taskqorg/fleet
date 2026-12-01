@@ -160,6 +160,21 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 
 `hosts_list` shows the latest reading as `disk`. `telemetry_disk {host?, project?, days}` returns the daily maximum per attribute from ClickHouse for trends. The artifact store keeps its own store readings.
 
+### Disk capacity
+
+The host heartbeat records bytes available to the executor on its data filesystem. This is also the monitored volume for exhaustion. A separate artifact or system volume needs its own reading. The inventory describes Fleet-owned files.
+
+The rules pass reads the past 24 hours of valid executor heartbeats from ClickHouse. `hosts_list.diskCapacity` serves the same snapshot, with the latest reading in each one-hour bucket and a gap for any empty bucket. The burn rate is the loss in available bytes per hour between the latest reading and the reading closest to one hour earlier within 45 to 75 minutes. Time to full divides latest available bytes by a positive burn rate. Zero available bytes means full. A reading older than three minutes or an unavailable collection makes the current forecast unknown. Flat or rising free space has no projected exhaustion.
+
+| Level | Available bytes | Projected time to full |
+|---|---|---|
+| Warning | At or below 10 GB | At or below 24 hours |
+| Critical | At or below 2 GB | At or below 1 hour |
+
+Either condition triggers the level. When both levels apply, use critical. Byte thresholds use decimal units. The settings are `FLEET_RULE_DISK_CAPACITY_WARN_BYTES`, `FLEET_RULE_DISK_CAPACITY_CRITICAL_BYTES`, `FLEET_RULE_DISK_CAPACITY_WARN_HOURS`, and `FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS`.
+
+One rule finding opens a bot-owned `problem:host:<id>:disk-capacity` problem. Its text updates as the level changes. Missing telemetry or a missing forecast preserves an open problem until the rule confirms recovery. Recovery uses the normal consecutive clean passes, and inactive hosts leave the rule’s scope.
+
 ### 13. Rules
 
 Each is a row of the [rules pass](fleet-telemetry.md#6-rules); every number is a setting with a permissive default, and each finding becomes a problem with a bot owner (HAL0 by default), shown on System, never a button for the operator.
