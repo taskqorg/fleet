@@ -3070,6 +3070,7 @@ type PublishingAppRequest struct {
 	HostId          string  `json:"hostId"`
 	Lease           *string `json:"lease,omitempty"`
 	MergeMethod     *string `json:"mergeMethod,omitempty"`
+	Number          *int64  `json:"number,omitempty"`
 	PackArtifactId  *string `json:"packArtifactId,omitempty"`
 	RequestId       *string `json:"requestId,omitempty"`
 	Title           *string `json:"title,omitempty"`

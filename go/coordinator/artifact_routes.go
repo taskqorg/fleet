@@ -273,7 +273,7 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 			case string(contract.CommandKindPublishing):
 				var publication contract.PublishingCommandPayload
 				if hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
-					publication.ProjectId == "fleet" && publication.Action == "publish_draft" &&
+					publication.ProjectId == "fleet" && projectpublisher.PushAction(publication.Action) &&
 					deref(publication.PackArtifactId) == x.ID && deref(publication.SourceExecutionId) == deref(x.ExecutionID) {
 					return x, nil
 				}

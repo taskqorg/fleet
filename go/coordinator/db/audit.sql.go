@@ -11,7 +11,7 @@ import (
 
 const auditAppPackResult = `-- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field = 'publish_draft' AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'republish_draft') AND project_id = 'fleet'
   AND value->>'commandId' = $1::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1
 `
@@ -21,6 +21,90 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	var value []byte
 	err := row.Scan(&value)
 	return value, err
+}
+
+const auditFleetRepublishOwned = `-- name: AuditFleetRepublishOwned :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
+ WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
+   AND a.field = 'publish_draft' AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
+   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $1::text
+   AND a.value->>'branch' = $2::text AND e.project_id = 'fleet' AND e.task_id = $3::text
+)
+`
+
+type AuditFleetRepublishOwnedParams struct {
+	Number string
+	Branch string
+	TaskID string
+}
+
+// Bind an existing App publication to the same task, repository, branch and PR.
+func (q *Queries) AuditFleetRepublishOwned(ctx context.Context, arg AuditFleetRepublishOwnedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditFleetRepublishOwned, arg.Number, arg.Branch, arg.TaskID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const auditFleetRepublishVeto = `-- name: AuditFleetRepublishVeto :one
+WITH history AS (
+ SELECT seq, field, value FROM audit_log
+ WHERE target = 'publishing:taskqorg/fleet' AND project_id = 'fleet'
+   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request')
+   AND value->>'error' IS NULL
+), binding AS (
+ SELECT value->>'number' AS number, value->>'branch' AS branch
+ FROM history
+ WHERE field IN ('publish_draft', 'republish_draft', 'status', 'cancel_merge_request')
+   AND nullif(value->>'number', '') IS NOT NULL AND value->>'number' <> '0'
+   AND nullif(value->>'branch', '') IS NOT NULL
+   AND ($1::text = '' OR value->>'number' = $1::text)
+   AND ($2::text = '' OR value->>'branch' = $2::text)
+ ORDER BY seq DESC LIMIT 1
+), scope AS (
+ SELECT nullif($1::text, '') AS number,
+        coalesce(nullif($2::text, ''), (SELECT branch FROM binding)) AS branch
+), decisions AS (
+ SELECT h.seq, h.field,
+        coalesce(h.value->>'number', receipt.value->>'number') AS number,
+        coalesce(nullif(h.value->>'branch', ''), receipt.value->>'branch') AS branch
+ FROM history h
+ LEFT JOIN LATERAL (
+   SELECT r.value FROM history r
+   WHERE h.field = 'merge_veto_legacy' AND r.field = 'cancel_merge_request'
+     AND r.value->>'commandId' = h.value->>'commandId'
+   ORDER BY r.seq DESC LIMIT 1
+ ) receipt ON true
+ WHERE h.field IN ('merge_veto', 'merge_resume')
+    OR (h.field = 'merge_veto_legacy' AND receipt.value IS NOT NULL)
+    OR (h.field = 'cancel_merge_request' AND NOT EXISTS (
+      SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy')
+        AND i.value->>'commandId' = h.value->>'commandId'
+    ))
+)
+SELECT coalesce((
+ SELECT d.field <> 'merge_resume' FROM decisions d CROSS JOIN scope s
+ WHERE (s.number = d.number OR s.branch = d.branch)
+   AND (s.number IS NULL OR d.number IS NULL OR d.number = s.number)
+   AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
+ ORDER BY d.seq DESC LIMIT 1
+), false)::boolean AS vetoed
+`
+
+type AuditFleetRepublishVetoParams struct {
+	Number string
+	Branch string
+}
+
+// Apply intent order, with completion required for a cancellation issued on an old mediator.
+func (q *Queries) AuditFleetRepublishVeto(ctx context.Context, arg AuditFleetRepublishVetoParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditFleetRepublishVeto, arg.Number, arg.Branch)
+	var vetoed bool
+	err := row.Scan(&vetoed)
+	return vetoed, err
 }
 
 const auditInsert = `-- name: AuditInsert :exec

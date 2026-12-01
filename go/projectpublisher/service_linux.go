@@ -35,7 +35,9 @@ type publisher struct {
 	installation          *installation
 	coordinator, executor uint32
 	mu                    sync.Mutex
-	tickets               map[string]pushTicket
+	// ponytail: serialize recovery and vetoes across this publisher; use per-PR locks if operations contend.
+	recoveryMu sync.Mutex
+	tickets    map[string]pushTicket
 }
 
 type pushTicket struct {
@@ -186,7 +188,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-operation-invalid"))
 			return
 		}
-		if op.Action == "publish_draft" {
+		if PushAction(op.Action) {
 			if _, err := p.installation.access(r.Context()); err != nil {
 				writeReply(w, Reply{}, err)
 				return
@@ -195,11 +197,48 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{Ticket: ticket}, nil)
 			return
 		}
+		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" {
+			p.recoveryMu.Lock()
+			defer p.recoveryMu.Unlock()
+		}
+		if op.Action == FenceRecovery {
+			if op.Branch == "" {
+				token, err := p.installation.access(r.Context())
+				if err != nil {
+					writeReply(w, Reply{}, err)
+					return
+				}
+				lookup := op
+				lookup.Action = "cancel_merge_request"
+				pr, err := (github{installation: p.installation, token: token}).lookup(r.Context(), lookup, "all")
+				if err != nil {
+					writeReply(w, Reply{}, err)
+					return
+				}
+				op.Branch = pr.Head.Ref
+			}
+			p.revokeRecoveries(op)
+			result, err := json.Marshal(struct {
+				Fenced bool   `json:"fenced"`
+				Branch string `json:"branch"`
+			}{true, op.Branch})
+			writeReply(w, Reply{Result: result}, err)
+			return
+		}
+		if op.Action == "cancel_merge_request" {
+			p.revokeRecoveries(op)
+		}
 		p.run(w, r, op, nil)
 	case r.Method == http.MethodPost && r.URL.Path == "/push" && uid == p.executor:
+		p.recoveryMu.Lock()
 		op, ok := p.consume(r.Header.Get("X-Fleet-Publish-Ticket"))
+		if ok && op.Action == RepublishDraft {
+			defer p.recoveryMu.Unlock()
+		} else {
+			p.recoveryMu.Unlock()
+		}
 		if !ok {
-			writeReply(w, Reply{}, errors.New("publisher-push-ticket-invalid"))
+			writeReply(w, Reply{}, errors.New("publisher-push-ticket-invalid; read the current PR status before retrying"))
 			return
 		}
 		p.run(w, r, op, r.Body)
@@ -230,22 +269,38 @@ func (p *publisher) consume(ticket string) (Operation, bool) {
 	return t.op, ok && time.Now().Before(t.expires)
 }
 
+// A veto and a recovery ref update are ordered under recoveryMu. A veto that
+// arrives first invalidates an outstanding recovery ticket for that PR.
+func (p *publisher) revokeRecoveries(veto Operation) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, t := range p.tickets {
+		if t.op.Action == RepublishDraft &&
+			(veto.Number == 0 || t.op.Number == veto.Number) &&
+			(veto.Branch == "" || t.op.Branch == veto.Branch) {
+			delete(p.tickets, id)
+		}
+	}
+}
+
 func validOperation(op Operation) bool {
-	if op.Base != "main" || op.Number < 0 || (op.Head != "" && !validSHA(op.Head)) ||
+	if op.Base != "main" || op.Number < 0 || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
 		strings.ContainsAny(op.Branch, " ~^:?*[\\\x00\t\n\r") || strings.Contains(op.Branch, "..") {
 		return false
 	}
-	if op.Action == "cancel_merge_request" {
+	if op.Action == FenceRecovery || op.Action == "cancel_merge_request" {
 		return op.Branch != "" || op.Number > 0
 	}
 	if !strings.HasPrefix(op.Branch, "fleet/") || len(op.Branch) <= len("fleet/") {
 		return false
 	}
 	switch op.Action {
-	case "status":
+	case "status", ResolveMergeTarget:
 		return true
 	case "publish_draft":
-		return validSHA(op.Head) && (op.Lease == "" || validSHA(op.Lease)) && strings.TrimSpace(op.Title) != ""
+		return validSHA(op.Head) && op.Number == 0 && strings.TrimSpace(op.Title) != ""
+	case RepublishDraft:
+		return validSHA(op.Head) && validSHA(op.Lease) && op.Head != op.Lease && op.Number > 0
 	case "mark_ready":
 		return true
 	case "record_code_review":
@@ -273,17 +328,26 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		writeReply(w, Reply{}, err)
 		return
 	}
-	if pack != nil {
-		if err := push(ctx, op, pack, t); err != nil {
-			if errors.Is(err, pushUnconfirmed) {
-				p.installation.invalidate(t.value)
-			}
-			writeReply(w, Reply{}, err)
-			return
-		}
-	}
 	g := github{installation: p.installation, token: t}
-	result, err := g.publication(ctx, op)
+	pushPack := func() error {
+		err := push(ctx, op, pack, t)
+		if errors.Is(err, pushUnconfirmed) {
+			p.installation.invalidate(t.value)
+		}
+		return err
+	}
+	var result map[string]any
+	if op.Action == RepublishDraft {
+		result, err = g.republish(ctx, op, pushPack)
+	} else {
+		if pack != nil {
+			if err := pushPack(); err != nil {
+				writeReply(w, Reply{}, err)
+				return
+			}
+		}
+		result, err = g.publication(ctx, op)
+	}
 	if err != nil {
 		writeReply(w, Reply{}, err)
 		return

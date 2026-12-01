@@ -39,6 +39,64 @@ FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
 
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field = 'publish_draft' AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'republish_draft') AND project_id = 'fleet'
   AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1;
+
+
+-- name: AuditFleetRepublishOwned :one
+-- Bind an existing App publication to the same task, repository, branch and PR.
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
+ WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
+   AND a.field = 'publish_draft' AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
+   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = @number::text
+   AND a.value->>'branch' = @branch::text AND e.project_id = 'fleet' AND e.task_id = @task_id::text
+);
+
+-- name: AuditFleetRepublishVeto :one
+-- Apply intent order, with completion required for a cancellation issued on an old mediator.
+WITH history AS (
+ SELECT seq, field, value FROM audit_log
+ WHERE target = 'publishing:taskqorg/fleet' AND project_id = 'fleet'
+   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request')
+   AND value->>'error' IS NULL
+), binding AS (
+ SELECT value->>'number' AS number, value->>'branch' AS branch
+ FROM history
+ WHERE field IN ('publish_draft', 'republish_draft', 'status', 'cancel_merge_request')
+   AND nullif(value->>'number', '') IS NOT NULL AND value->>'number' <> '0'
+   AND nullif(value->>'branch', '') IS NOT NULL
+   AND (@number::text = '' OR value->>'number' = @number::text)
+   AND (@branch::text = '' OR value->>'branch' = @branch::text)
+ ORDER BY seq DESC LIMIT 1
+), scope AS (
+ SELECT nullif(@number::text, '') AS number,
+        coalesce(nullif(@branch::text, ''), (SELECT branch FROM binding)) AS branch
+), decisions AS (
+ SELECT h.seq, h.field,
+        coalesce(h.value->>'number', receipt.value->>'number') AS number,
+        coalesce(nullif(h.value->>'branch', ''), receipt.value->>'branch') AS branch
+ FROM history h
+ LEFT JOIN LATERAL (
+   SELECT r.value FROM history r
+   WHERE h.field = 'merge_veto_legacy' AND r.field = 'cancel_merge_request'
+     AND r.value->>'commandId' = h.value->>'commandId'
+   ORDER BY r.seq DESC LIMIT 1
+ ) receipt ON true
+ WHERE h.field IN ('merge_veto', 'merge_resume')
+    OR (h.field = 'merge_veto_legacy' AND receipt.value IS NOT NULL)
+    OR (h.field = 'cancel_merge_request' AND NOT EXISTS (
+      SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy')
+        AND i.value->>'commandId' = h.value->>'commandId'
+    ))
+)
+SELECT coalesce((
+ SELECT d.field <> 'merge_resume' FROM decisions d CROSS JOIN scope s
+ WHERE (s.number = d.number OR s.branch = d.branch)
+   AND (s.number IS NULL OR d.number IS NULL OR d.number = s.number)
+   AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
+ ORDER BY d.seq DESC LIMIT 1
+), false)::boolean AS vetoed;

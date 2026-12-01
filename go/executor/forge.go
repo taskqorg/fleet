@@ -259,7 +259,7 @@ var forgeTools = []any{
 	ciLogsTool,
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request or merge request. Accepts an explicit remote-head lease for rebased fleet/* branches. Never merges.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request or merge request. Accepts a remote-head lease for supported legacy routes. Use project-publishing for rebasing an existing Fleet PR. Never merges.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -319,17 +319,20 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). Enforces optional expectedHeadSha fencing.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For Fleet rebase recovery on an existing PR, provide number, expectedRemoteHeadSha, expectedHeadSha, artifactId and requestId together. Read status before retrying.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
 			"required":             []any{"title", "body"},
 			"properties": M{
-				"requestId":         M{"type": "string"},
-				"title":             M{"type": "string"},
-				"body":              M{"type": "string"},
-				"expectedHeadSha":   M{"type": "string"},
-				"sourceExecutionId": M{"type": "string"},
+				"requestId":             M{"type": "string"},
+				"title":                 M{"type": "string"},
+				"body":                  M{"type": "string"},
+				"expectedHeadSha":       M{"type": "string"},
+				"expectedRemoteHeadSha": M{"type": "string", "pattern": "^[0-9a-f]{40}$"},
+				"number":                M{"type": "integer", "minimum": 1},
+				"artifactId":            M{"type": "string"},
+				"sourceExecutionId":     M{"type": "string"},
 			},
 		},
 	},
@@ -416,15 +419,17 @@ type forgeArgs struct {
 
 // publishingArgs are the unified arguments of project-publishing MCP tools.
 type publishingArgs struct {
-	RequestId         *string `json:"requestId"`
-	Title             *string `json:"title"`
-	Body              *string `json:"body"`
-	ExpectedHeadSha   *string `json:"expectedHeadSha"`
-	ArtifactId        *string `json:"artifactId"`
-	Description       *string `json:"description"`
-	MergeMethod       *string `json:"mergeMethod"`
-	SourceExecutionId *string `json:"sourceExecutionId"`
-	leaseSHA          string
+	RequestId             *string `json:"requestId"`
+	Title                 *string `json:"title"`
+	Body                  *string `json:"body"`
+	ExpectedHeadSha       *string `json:"expectedHeadSha"`
+	ArtifactId            *string `json:"artifactId"`
+	Description           *string `json:"description"`
+	MergeMethod           *string `json:"mergeMethod"`
+	SourceExecutionId     *string `json:"sourceExecutionId"`
+	ExpectedRemoteHeadSha *string `json:"expectedRemoteHeadSha"`
+	Number                *int64  `json:"number"`
+	leaseSHA              string
 }
 
 // pubView normalizes a GitHub PR or GitLab MR for shared validation and replies.
@@ -1598,6 +1603,9 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
 		return appPublishing(ctx, ref, action, args)
 	}
+	if action == projectpublisher.RepublishDraft {
+		return nil, errors.New("managed rebase recovery is only granted for the Fleet repository App; report the blocked PR to the orchestrator")
+	}
 	ref, adapter, err := validatePublishingContext(ctx)
 	if err != nil {
 		return nil, err
@@ -1803,7 +1811,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 	}
 	allowed := map[string]map[string]bool{
 		"capabilities":         {},
-		"publish_draft":        {"requestId": true, "title": true, "body": true, "expectedHeadSha": true, "sourceExecutionId": true},
+		"publish_draft":        {"requestId": true, "title": true, "body": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true},
 		"status":               {"expectedHeadSha": true},
 		"record_code_review":   {"requestId": true, "expectedHeadSha": true, "artifactId": true, "description": true, "sourceExecutionId": true},
 		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
@@ -1820,6 +1828,15 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		}
 	}
 	a := typed[publishingArgs](keys)
+	if name == "publish_draft" {
+		_, lease := keys["expectedRemoteHeadSha"]
+		_, number := keys["number"]
+		_, artifact := keys["artifactId"]
+		if lease || number || artifact {
+			name = projectpublisher.RepublishDraft
+			a.leaseSHA = str0(a.ExpectedRemoteHeadSha)
+		}
+	}
 	ctx := typed[forgeContext](context)
 	out, err := executePublishingAction(ctx, name, a)
 	if err != nil {
@@ -2000,7 +2017,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 	if p.Number != nil {
 		num = *p.Number
 	}
-	skipHead := (p.Action != "publish_draft" && p.Action != "record_code_review") || p.PackArtifactId != nil
+	skipHead := (!projectpublisher.PushAction(p.Action) && p.Action != "record_code_review") || p.PackArtifactId != nil
 	workdir := os.TempDir()
 	var sourceErr error
 	if !skipHead {
@@ -2066,6 +2083,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 			Description:       p.Description,
 			MergeMethod:       mergeMethod,
 			SourceExecutionId: p.SourceExecutionId,
+			Number:            p.Number,
 			leaseSHA:          str0(p.Lease),
 		})
 	}

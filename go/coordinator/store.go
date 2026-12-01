@@ -54,7 +54,7 @@ var deletedHostRoutes = map[string]bool{"/api/hosts/poll": true, "/api/hosts/rec
 // Canonical advisory-lock hierarchy. Within any transaction, requested locks are sorted and deduplicated by (rank, key),
 // and dynamic lock acquisition rejects any lock ordered before or equal to a lock already held in the transaction:
 //
-//	GLOBAL < DISPATCH < project:* < bot:* < task:* < bot-subject:*, session-subject:* < session:* < experiment:* < execution:* < host:* < usageKey:* < person-setting:* < budget:* < problems:* < board:*
+//	GLOBAL < DISPATCH < project:*, publishing:* < bot:* < task:* < bot-subject:*, session-subject:* < session:* < experiment:* < execution:* < host:* < usageKey:* < person-setting:* < budget:* < problems:* < board:*
 const (
 	GLOBAL   = "fleet:write"
 	DISPATCH = "dispatch"
@@ -68,6 +68,8 @@ func lockRank(key string) (int, error) {
 	case key == DISPATCH:
 		return 1, nil
 	case strings.HasPrefix(key, "project:") && len(key) > len("project:"):
+		return 2, nil
+	case strings.HasPrefix(key, "publishing:") && len(key) > len("publishing:"):
 		return 2, nil
 	case strings.HasPrefix(key, "bot:") && len(key) > len("bot:"):
 		return 3, nil

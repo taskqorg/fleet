@@ -220,6 +220,38 @@ func TestPublishingAppAPI(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"pullRequestAuthor":"`+Actor+`"`) {
 		t.Fatalf("draft author unconfirmed: %s", w.Body)
 	}
+	recovery := Operation{Action: RepublishDraft, Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Lease: head}
+	var pushCalls int
+	repo := github{installation: installation, token: p.installation.cached}
+	gitPush := func() error {
+		pushCalls++
+		head = recovery.Head
+		return nil
+	}
+	stale := recovery
+	stale.Lease = strings.Repeat("c", 40)
+	if _, err := repo.republish(context.Background(), stale, gitPush); err == nil || !strings.Contains(err.Error(), "stale remote lease") || pushCalls != 0 {
+		t.Fatalf("stale lease reached Git: %v, calls=%d", err, pushCalls)
+	}
+	fresh := recovery
+	fresh.Branch = "fleet/invented-fresh-workspace-for-same-task"
+	if _, err := repo.republish(context.Background(), fresh, gitPush); err == nil || !strings.Contains(err.Error(), "binding-mismatch") || pushCalls != 0 {
+		t.Fatalf("fresh workspace reached Git: %v, calls=%d", err, pushCalls)
+	}
+	queued = true
+	if _, err := repo.republish(context.Background(), recovery, gitPush); err == nil || !strings.Contains(err.Error(), "active merge request") || pushCalls != 0 {
+		t.Fatalf("queued PR reached Git: %v, calls=%d", err, pushCalls)
+	}
+	queued = false
+	if _, err := repo.republish(context.Background(), recovery, func() error { return pushUnconfirmed }); !strings.Contains(fmt.Sprint(err), "read status before retrying") || head != recovery.Lease {
+		t.Fatalf("a Git lease race was reported as published: %v, head=%s", err, head)
+	}
+	result, err := repo.republish(context.Background(), recovery, gitPush)
+	if err != nil || result["headSha"] != recovery.Head || result["number"] != int64(42) || result["existing"] != true || pushCalls != 1 {
+		t.Fatalf("existing PR failed to republish: %v, %v, calls=%d", result, err, pushCalls)
+	}
+	head = recovery.Lease
+
 	op.Action, op.Head, op.Description, op.TargetURL = "record_code_review", strings.Repeat("b", 40), "medium, 0 findings fixed", "https://example.test/review"
 	if w := serve(1, "/operation", op); statusWrites != 0 || !strings.Contains(w.Body.String(), "reviewed head") {
 		t.Fatal("mismatched head permitted status write")
@@ -242,7 +274,21 @@ func TestPublishingAppAPI(t *testing.T) {
 	if w := serve(1, "/operation", op); operational == old || mints != 4 || !strings.Contains(w.Body.String(), `"state":"QUEUED"`) {
 		t.Fatalf("status after forced rotation: %s", w.Body)
 	}
-	op.Action, op.Number, op.Branch = "cancel_merge_request", 42, ""
+	recoveryTicket := p.issue(recovery)
+	unrelated := recovery
+	unrelated.Number, unrelated.Branch = 43, "fleet/invented-unrelated"
+	otherTicket := p.issue(unrelated)
+	op.Action, op.Number, op.Branch, op.Head = FenceRecovery, 42, "", ""
+	if w := serve(1, "/operation", op); !strings.Contains(w.Body.String(), `"fenced":true`) || !queued {
+		t.Fatalf("coordinator fence must revoke tickets before the provider cancellation dispatch: %s", w.Body)
+	}
+	if _, ok := p.consume(recoveryTicket); ok {
+		t.Fatal("recovery ticket survived the pre-dispatch veto fence")
+	}
+	if _, ok := p.consume(otherTicket); !ok {
+		t.Fatal("veto invalidated an unrelated PR's recovery ticket")
+	}
+	op.Action = "cancel_merge_request"
 	if w := serve(1, "/operation", op); queued || !strings.Contains(w.Body.String(), `"cancelled":true`) {
 		t.Fatalf("operator cancellation failed: %s", w.Body)
 	}
