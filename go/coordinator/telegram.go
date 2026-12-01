@@ -429,6 +429,8 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 			return telegramDone(q, row.ID, "command", "")
 		}
 		return telegramDone(q, row.ID, "delivered", res.workID)
+	case tgNotifySaved:
+		return telegramNotifyResult(q, &row, m, tp.Language, false, res)
 	case tgDecided:
 		return telegramApply(q, c, &row, room, m, tp, p, res.decision)
 	}
@@ -456,7 +458,7 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 	if r := m.ReplyToMessage; r != nil {
 		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID})
 		if err == nil {
-			telegramAnswer(q, c, p, qm, text, tgAnswerAt{chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, roomID: room.ID, email: tp.Email})
+			telegramAnswer(q, c, p, qm.QuestionID, text, tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, roomID: room.ID, email: tp.Email})
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -815,8 +817,11 @@ func telegramTap(q *Request, now time.Time, c *kitClaim, row *db.TelegramUpdate,
 		}
 	}
 	parts := strings.Split(cb.Data, ":")
-	if len(parts) == 3 && parts[0] == "q" {
-		return telegramQuestionTap(q, c, row, cb, parts[1], parts[2])
+	if len(parts) == 3 && parts[0] == "notify" {
+		return telegramNotifyTap(q, c, row, cb, parts[1:])
+	}
+	if len(parts) == 3 && (parts[0] == "q" || parts[0] == "qp") {
+		return telegramQuestionTap(q, c, row, cb, parts[1], parts[2], parts[0] == "qp")
 	}
 	if len(parts) == 3 && (parts[0] == "j" || parts[0] == "sep") {
 		return telegramOverlapTap(q, row, cb, parts[0] == "j", parts[1], parts[2])
@@ -1318,6 +1323,17 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	}
 	if line, ok := c.Result.(contract.CallLine); ok {
 		return telegramSent(q, now, o, line)
+	}
+	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") {
+		_, ref, _ := strings.Cut(o.ID, ":")
+		id, _, _ := strings.Cut(ref, ":")
+		allowed, err := telegramPrivateSendAllowed(q, o, id, now)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
 	}
 	tool, args := "send_message", tgArgs{ChatID: o.ChatID}
 	switch o.Kind {

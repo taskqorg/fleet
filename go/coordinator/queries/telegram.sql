@@ -220,40 +220,86 @@ JOIN telegram_work w ON w.session_id = q.session_id AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND q.asked_at > clock_timestamp() - interval '2 days'
   AND NOT (q.data ? 'deliveryAuthority')
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id = 'q:' || q.id)
+  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id))
 LIMIT 50;
 
--- name: TelegramDeliveryAuthorityToPush :many
--- Only the owner's linked private chat receives delivery authority cards, including bot conversations without Telegram work.
-SELECT q.id, q.kind::text AS kind, q.text, q.session_id, r.chat_id, p.language
+-- name: TelegramPrivateDecisions :many
+-- Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id,
+  coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
+  coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
+    nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
+  coalesce(push.state, '')::text AS pushed, push.sent_at,
+  coalesce((
+    SELECT jsonb_agg(jsonb_build_object('code', wait.code, 'project', wait.project) ORDER BY wait.seq)
+    FROM (
+      SELECT coalesce(t.code, t.id) AS code, coalesce(t.project_id, '') AS project, t.seq
+      WHERE t.state='waiting' AND (t.wait_reason IN ('question', 'awaiting result') OR q.kind='acceptance')
+      UNION ALL
+      SELECT coalesce(dependent.code, dependent.id), coalesce(dependent.project_id, ''), dependent.seq
+      FROM task_dependency d JOIN task dependent ON dependent.id=d.task_id
+      WHERE d.depends_on_task_id=t.id AND d.kind='blocks' AND t.state='waiting'
+        AND dependent.state IN ('queued','waiting') AND dependent.tombstoned_at IS NULL
+    ) wait
+  ), '[]'::jsonb)::jsonb AS waiting
 FROM question q
-JOIN telegram_person p ON p.email = @owner::text
-JOIN telegram_room r ON r.chat_id = p.telegram_user_id AND r.kind = 'private' AND r.thread_id = 0
-WHERE q.state = 'open' AND q.data ? 'deliveryAuthority'
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id = 'q:' || q.id)
-ORDER BY q.asked_at
-LIMIT 50;
+LEFT JOIN task t ON t.id=q.task_id AND t.tombstoned_at IS NULL
+LEFT JOIN session s ON s.id=q.session_id AND s.tombstoned_at IS NULL
+LEFT JOIN telegram_outbox push ON push.id='qp:' || q.id
+WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
+  AND q.tombstoned_at IS NULL
+  AND (q.task_id IS NULL OR t.id IS NOT NULL)
+  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
+  AND (q.kind IN ('acceptance','secret')
+       OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
+       OR q.data->>'escalation'='only-you'
+       OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (q.task_id IS NOT NULL OR q.session_id IS NOT NULL))
+       OR (q.kind IN ('agent_question','operator_decision') AND coalesce(q.addressed_to, '') <> ''))
+  AND (sqlc.narg(question_id)::text IS NOT NULL AND q.id=sqlc.narg(question_id)
+       OR sqlc.narg(question_id)::text IS NULL
+       AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id OR o.id='qr:' || q.id)
+       AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
+          SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
+ORDER BY q.seq;
+
+-- name: TelegramPrivateCardDrop :exec
+DELETE FROM telegram_outbox WHERE id=$1 AND state='pending';
+
+-- name: TelegramDecisionAskRecommendation :execrows
+UPDATE question SET data=jsonb_set(data, '{recommendationBot}', to_jsonb(@bot_id::text))
+WHERE id = @id AND state='open' AND NOT (data ? 'recommendationBot');
+
+-- name: TelegramDecisionSaveRecommendation :execrows
+UPDATE question SET data=jsonb_set(data, '{inboxRecommendation}', @recommendation::jsonb)
+WHERE question.id = @id AND question.state='open' AND NOT (question.data ? 'inboxRecommendation')
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qp:' || question.id, 'q:' || question.id));
+
+-- name: TelegramDecisionReworkNote :exec
+UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
 
 -- name: TelegramQuestionsEnded :many
 -- Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
 SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text,
-  o.chat_id, o.telegram_message_id,
-  (CASE WHEN o.id LIKE 'qn:%' THEN 'qend:' || o.id ELSE 'qend:' || q.id END)::text AS edit_id
+  o.id AS card_id, o.chat_id, o.telegram_message_id,
+  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
-WHERE (o.id = 'q:' || q.id OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
+WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR o.id LIKE 'qr:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id =
-    CASE WHEN o.id LIKE 'qn:%' THEN 'qend:' || o.id ELSE 'qend:' || q.id END)
+    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)
 LIMIT 50;
 
 -- name: TelegramQuestionMessage :one
 -- The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
--- Ids: q:<question> (the push) and qn:<question>:<update> (a /needs listing).
-SELECT split_part(id, ':', 2)::text AS question_id FROM telegram_outbox WHERE chat_id = @chat_id AND telegram_message_id = @telegram_message_id
-  AND (id LIKE 'q:%' OR id LIKE 'qn:%') LIMIT 1;
+-- The IDs distinguish room cards, /needs replies, private cards and reminders.
+SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHERE chat_id = @chat_id AND telegram_message_id = @telegram_message_id
+  AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1;
 
 -- name: TelegramQuestionGet :one
-SELECT id, kind::text AS kind, state::text AS state, text, options, session_id, project_id FROM question WHERE id = $1;
+SELECT id, kind::text AS kind, state::text AS state, text, options, data, session_id, project_id FROM question WHERE id = $1;
 
 -- name: TelegramTaskByRef :one
 -- A task by its code (FLT-12) or id, for /status and the milestone pass.
@@ -263,7 +309,10 @@ SELECT id, code, title, state::text AS state, wait_reason, project_id FROM task 
 -- Open questions of a group room's work items, or (private) of the work items the person opened (their private
 -- chat's current conversation included), oldest first (/needs).
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
-WHERE q.state = 'open' AND NOT (q.data ? 'deliveryAuthority') AND q.session_id IN (
+WHERE q.state = 'open' AND NOT (q.data ? 'deliveryAuthority')
+  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
+  AND q.session_id IN (
   SELECT w.session_id FROM telegram_work w WHERE w.closed_at IS NULL
     AND ((NOT @private::boolean AND w.room_id = @room_id) OR (@private::boolean AND w.created_by = @email)))
 ORDER BY q.asked_at LIMIT 10;
@@ -305,8 +354,11 @@ SELECT coalesce(title, '')::text FROM session WHERE id = $1;
 
 -- name: TelegramNeedsAll :many
 -- Every open question, newest first, for a person's /needs in a private chat (filtered by their projects in Go).
-SELECT id, kind::text AS kind, text, session_id, coalesce(project_id, '')::text AS project_id FROM question
+SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
 WHERE state = 'open' AND (@include_delivery_authority::boolean OR NOT (data ? 'deliveryAuthority'))
+  AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
 ORDER BY asked_at DESC LIMIT 100;
 
 -- name: TelegramAuthorRecentWork :one

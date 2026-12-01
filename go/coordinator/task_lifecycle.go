@@ -214,7 +214,8 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err := kitLock(q, "session:"+sid); err != nil {
 		return "", time.Time{}, err
 	}
-	receipt, conflict, err := questionReplyReceipt(q, sid, w.ID, questionReplyText(question.ID, question.Text, deref(question.Answer)))
+	answer := questionAnswerWithReworkNote(question)
+	receipt, conflict, err := questionReplyReceipt(q, sid, w.ID, questionReplyText(question.ID, question.Text, answer))
 	if err != nil || receipt != "" {
 		return receipt, time.Time{}, err
 	}
@@ -276,7 +277,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil || busy || !asking.terminal() || asking.unconfirmed() {
 		return "", now.Add(5 * time.Second), err
 	}
-	_, err = submitQuestionReply(q, sid, question.ID, question.Text, deref(question.Answer))
+	_, err = submitQuestionReply(q, sid, question.ID, question.Text, answer)
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && he.Code < 500 {

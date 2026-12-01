@@ -337,15 +337,19 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 	if err != nil {
 		return err
 	}
+	qr, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
+	if err != nil {
+		return err
+	}
+	var data telegramDecisionData
+	if err := json.Unmarshal(qr.Data, &data); err != nil {
+		return err
+	}
 	if kind == "secret" {
 		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
 	}
-	if kind != "secret" {
+	if !telegramOnlyAct(kind, data) {
 		row := []map[string]string{}
-		qr, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
-		if err != nil {
-			return err
-		}
 		for i, c := range tgChoices(qr.Options) {
 			if i == 6 {
 				break
@@ -395,8 +399,26 @@ func telegramNeeds(q *Request, row *db.TelegramUpdate, room db.TelegramRoom, tp 
 			if n == 10 || p == nil {
 				break
 			}
-			if x.ProjectID == "" && !fullAccess(p) || x.ProjectID != "" && !mayAccessProjectID(p, x.ProjectID) {
+			if !mayAccessProjectID(p, x.ProjectID) || x.AddressedTo != nil && *x.AddressedTo != p.Email {
 				continue
+			}
+			candidate, data, holder, err := telegramPrivateDecision(q, x.ID, false)
+			if err != nil {
+				return 0, err
+			}
+			if holder != nil {
+				if holder.Email != p.Email {
+					continue
+				}
+				// The inbox owns roomless cards, including quiet-hour and off settings.
+				if data.DeliveryAuthority != nil || candidate.SessionID == nil {
+					continue
+				}
+				if _, err := q.db().TelegramWorkBySession(q.ctx(), db.TelegramWorkBySessionParams{RoomID: room.ID, SessionID: *candidate.SessionID}); errors.Is(err, pgx.ErrNoRows) {
+					continue
+				} else if err != nil {
+					return 0, err
+				}
 			}
 			if err := telegramQuestionMessage(q, "qn:"+x.ID+":"+row.ID, x.ID, x.Kind, x.Text, tp.Language, room.ChatID, 0, "", deref(x.SessionID), nil); err != nil {
 				return 0, err
@@ -422,6 +444,7 @@ func telegramNeeds(q *Request, row *db.TelegramUpdate, room db.TelegramRoom, tp 
 type tgAnswerAt struct {
 	chat, thread, message int64
 	roomID, email         string
+	private, replied      bool
 }
 
 func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer string, at tgAnswerAt) {
@@ -434,8 +457,13 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			out.err = err
 			return out
 		}
-		if qr.Kind == "secret" {
-			out.err = fail(403, "keys are added in Fleet, never in chat")
+		var questionData telegramDecisionData
+		if err := json.Unmarshal(qr.Data, &questionData); err != nil {
+			out.err = err
+			return out
+		}
+		if telegramOnlyAct(qr.Kind, questionData) {
+			out.err = fail(403, "Open Fleet to complete this request")
 			return out
 		}
 		if !mayAccessProjectID(p, deref(qr.ProjectID)) && deref(qr.ProjectID) != "" {
@@ -458,6 +486,36 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 		out.err = a.store.Write(ctx, pq, []string{GLOBAL}, func(pq *Request) error {
 			if err := refreshRequestAccess(pq); err != nil {
 				return err
+			}
+			if pq.person == nil || pq.person.Email != p.Email {
+				return fail(403, "The linked Fleet person is unavailable")
+			}
+			if at.private {
+				if err := telegramCheckLinkedPerson(pq, p.Email, at.chat); err != nil {
+					return err
+				}
+				decision, data, holder, err := telegramPrivateDecision(pq, questionID, false)
+				if err != nil {
+					return err
+				}
+				if holder == nil || pq.person == nil || holder.Email != pq.person.Email {
+					return fail(403, "This decision waits for its Fleet addressee")
+				}
+				kind := telegramDecisionKind(decision, data)
+				if kind == "act" {
+					return fail(403, "Open Fleet to complete this request")
+				}
+				if at.replied && kind == "choice" {
+					if data.DesignOffer != nil || data.ProductChoice != nil {
+						if len([]rune(answer)) > 4000 {
+							return fail(400, "The rework note exceeds 4000 characters")
+						}
+						if err := pq.db().TelegramDecisionReworkNote(pq.ctx(), db.TelegramDecisionReworkNoteParams{ID: questionID, Note: answer}); err != nil {
+							return err
+						}
+						answer = designRework
+					}
+				}
 			}
 			pq.body = jsonBytes(contract.QuestionsAnswerRequest{QuestionId: questionID, Answer: answer})
 			if _, err := operations["questions_answer"].h(pq); err != nil { // as the web app: an agent's question gets the reply delivered
@@ -506,45 +564,25 @@ func telegramWatch(ctx context.Context, a *App) error {
 				return err
 			}
 		}
-		if owner := ownerEmail(q); owner != "" {
-			cards, err := q.db().TelegramDeliveryAuthorityToPush(q.ctx(), owner)
-			if err != nil {
-				return err
-			}
-			for _, x := range cards {
-				if err := telegramQuestionMessage(q, "q:"+x.ID, x.ID, x.Kind, x.Text, x.Language, x.ChatID, 0, "", deref(x.SessionID), nil); err != nil {
-					return err
-				}
-			}
+		if err := telegramPrivateDecisions(q, now); err != nil {
+			return err
 		}
 		ended, err := q.db().TelegramQuestionsEnded(q.ctx())
 		if err != nil {
 			return err
 		}
 		for _, x := range ended {
-			// The answerer reads the edit first: their language; a withdrawn question keeps the default.
-			lang := ""
-			if tp, err := q.db().TelegramPersonGet(q.ctx(), x.AnsweredBy); err == nil {
-				lang = tp.Language
+			var text string
+			if telegramPrivateCardID(x.CardID) {
+				text, err = telegramPrivateDecisionEnd(q, x)
+			} else {
+				text, err = telegramRoomDecisionEnd(q, x)
 			}
-			body, err := telegramQuestionBody(q, x.ID, x.Text, lang)
 			if err != nil {
 				return err
 			}
-			line := "— " + say(lang, "withdrawn", "")
-			if x.State == "answered" {
-				who := x.AnsweredBy
-				if pp := q.app.peopleSnapshot().person(who); pp != nil && pp.Name != "" {
-					who = pp.Name
-				}
-				answer := x.Answer
-				if answer == approvalYes || answer == approvalNo {
-					answer = say(lang, "btn"+strings.ReplaceAll(answer, " ", ""), "")
-				}
-				line = "✓ " + who + ": " + clip(answer, 300)
-			}
 			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: x.EditID, ChatID: x.ChatID, Kind: "edit", EditMessageID: x.TelegramMessageID,
-				Text: body + "\n" + line}); err != nil {
+				Text: text, Payload: jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{}})}); err != nil {
 				return err
 			}
 		}
@@ -553,6 +591,29 @@ func telegramWatch(ctx context.Context, a *App) error {
 		}
 		return telegramOverlaps(q)
 	})
+}
+
+func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (string, error) {
+	lang := ""
+	if tp, err := q.db().TelegramPersonGet(q.ctx(), x.AnsweredBy); err == nil {
+		lang = tp.Language
+	}
+	body, err := telegramQuestionBody(q, x.ID, x.Text, lang)
+	if err != nil {
+		return "", err
+	}
+	if x.State != "answered" {
+		return body + "\n— " + say(lang, "withdrawn", ""), nil
+	}
+	who := x.AnsweredBy
+	if p := q.peopleSnapshot().person(who); p != nil && p.Name != "" {
+		who = p.Name
+	}
+	answer := x.Answer
+	if answer == approvalYes || answer == approvalNo {
+		answer = say(lang, "btn"+strings.ReplaceAll(answer, " ", ""), "")
+	}
+	return body + "\n✓ " + who + ": " + clip(answer, 300), nil
 }
 
 // telegramOverlaps: when another Fleet conversation (any host) runs on a work item's task, the room hears once, with
@@ -717,7 +778,7 @@ func telegramMilestones(q *Request, now time.Time) error {
 }
 
 // telegramQuestionTap: a tap on a question's option answers it as the tapping person; Fleet decides whether they may.
-func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tgCallback, questionID, n string) error {
+func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tgCallback, questionID, n string, private bool) error {
 	tp, err := q.db().TelegramPersonByUser(q.ctx(), cb.From.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return telegramDone(q, row.ID, "tap-ignored", "")
@@ -747,6 +808,28 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 		return err
 	}
 	choices := tgChoices(qr.Options)
+	if private {
+		if cb.Message == nil || cb.Message.Chat.Type != "private" || cb.Message.Chat.ID != cb.From.ID {
+			return telegramDone(q, row.ID, "tap-ignored", "")
+		}
+		card, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{
+			ChatID: cb.Message.Chat.ID, TelegramMessageID: &cb.Message.MessageID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (!telegramPrivateCardID(card.ID) || card.QuestionID != questionID) {
+			return telegramDone(q, row.ID, "tap-stale", "")
+		}
+		if err != nil {
+			return err
+		}
+		decision, data, holder, err := telegramPrivateDecision(q, questionID, false)
+		if err != nil {
+			return err
+		}
+		if holder == nil || holder.Email != tp.Email || telegramDecisionKind(decision, data) == "act" {
+			return telegramDone(q, row.ID, "tap-stale", "")
+		}
+		choices, _ = telegramDecisionChoices(decision.Options, data, tp.Language)
+	}
 	i, err := strconv.Atoi(n)
 	if qr.State == "withdrawn" && cb.Message != nil {
 		room := db.TelegramRoom{ChatID: cb.Message.Chat.ID, ThreadID: cb.Message.thread()}
@@ -757,10 +840,10 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 	if qr.State != "open" || err != nil || i < 0 || i >= len(choices) {
 		return telegramDone(q, row.ID, "tap-stale", "")
 	}
-	at := tgAnswerAt{email: tp.Email}
+	at := tgAnswerAt{email: tp.Email, private: private}
 	if cb.Message != nil {
 		at = tgAnswerAt{chat: cb.Message.Chat.ID, thread: cb.Message.thread(), message: cb.Message.MessageID,
-			roomID: telegramRoomID(cb.Message.Chat.ID, cb.Message.thread()), email: tp.Email}
+			roomID: telegramRoomID(cb.Message.Chat.ID, cb.Message.thread()), email: tp.Email, private: private}
 	}
 	telegramAnswer(q, c, p, questionID, choices[i], at)
 	return nil

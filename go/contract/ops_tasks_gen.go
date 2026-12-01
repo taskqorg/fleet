@@ -829,6 +829,25 @@ func (v *ProblemsListRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*ProblemsListRequest) Closed() bool { return true }
 
+type ProductChoice struct {
+	Options           []string                `json:"options"`
+	Recommendation    *QuestionRecommendation `json:"recommendation,omitempty"`
+	UnsealedArtifacts map[string][]string     `json:"unsealedArtifacts,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProductChoice) Validate() error {
+	if v.Options == nil {
+		return Missing("options")
+	}
+	if v.Recommendation != nil {
+		if err := Check(v.Recommendation, "recommendation"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type ProjectCodeSetReply struct {
 	Code      string `json:"code"`
 	ProjectId string `json:"projectId"`
@@ -1860,9 +1879,12 @@ func (v *QuestionAnswerRequest) Validate() error {
 type QuestionAskReply = ProjectQuestion
 
 type QuestionAskRequest struct {
-	ProjectId string `json:"projectId"`
-	RequestId string `json:"requestId"`
-	Text      string `json:"text"`
+	AddressedTo *string        `json:"addressedTo,omitempty"`
+	Choice      *ProductChoice `json:"choice,omitempty"`
+	ProjectId   string         `json:"projectId"`
+	RequestId   string         `json:"requestId"`
+	TaskId      *string        `json:"taskId,omitempty"`
+	Text        string         `json:"text"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -1884,6 +1906,11 @@ func (v *QuestionAskRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *QuestionAskRequest) Validate() error {
+	if v.Choice != nil {
+		if err := Check(v.Choice, "choice"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1953,6 +1980,38 @@ func (v QuestionKind) Valid() bool {
 	return false
 }
 
+type QuestionRecommendReply struct {
+	Saved bool `json:"saved"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *QuestionRecommendReply) Validate() error {
+	return nil
+}
+
+type QuestionRecommendRequest struct {
+	QuestionCode   string                 `json:"questionCode"`
+	Recommendation QuestionRecommendation `json:"recommendation"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *QuestionRecommendRequest) Validate() error {
+	if err := Check(&v.Recommendation, "recommendation"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type QuestionRecommendation struct {
+	Option string `json:"option"`
+	Reason string `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *QuestionRecommendation) Validate() error {
+	return nil
+}
+
 // QuestionRow: One question row (questionCols in go/coordinator/tasks.go); artifactIds, cause and addressedTo only when set.
 type QuestionRow struct {
 	Acceptance  *AcceptanceContext `json:"acceptance,omitempty"`
@@ -1970,6 +2029,7 @@ type QuestionRow struct {
 	Kind        QuestionKind       `json:"kind"`
 	Options     json.RawMessage    `json:"options"`
 	ProjectId   *string            `json:"projectId"`
+	ReworkNote  *string            `json:"reworkNote,omitempty"`
 	SessionId   *string            `json:"sessionId"`
 	State       string             `json:"state"`
 	TaskId      *string            `json:"taskId"`
@@ -3444,8 +3504,9 @@ func init() {
 		"project_view":            {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "One project's Overview in one read (docs/design-system/pages/projects.md): its open questions and the Lab decisions waiting for you (finished experiments without a decision, each variant with its score, trials, failures, median time and cost), tasks in flight, the pipelines it uses grouped by job (catalogue methods in use or scoped to it and the pipelines its Lab experiments ran, each with its best result on the project's sample), the latest results and conversations, and delivery (pull requests in flight, merged count, the last merge). Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "experiment", "artifact", "delivery:delivery-state:", "definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"projects_view":           {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The Projects screen in one read: each visible project's open questions, sessions working and tasks in flight (the catalogue, every project), and the summary over the focus (projectIds or excludeProjectIds, '-' is work outside projects): the open questions waiting for you (the first 3 and how many), each project's sessions working and tasks in flight, and the pull requests in flight. Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "delivery:delivery-state:", "definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"$comment\":\"The summary leaves these projects out ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"The summary's focus: only these projects ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"question_answer":         {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answers a project question, or any other question by id.", InputSchema: json.RawMessage("{\"$comment\":\"Answers a project question, or any other question by id.\",\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
-		"question_ask":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Ask a project question (projectId, requestId, text); read its answer with question_history. Report persistent CI or delivery access and diagnostic blockers with publishing_report_blocker", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
+		"question_ask":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Ask a project question (projectId, requestId, text); read its answer with question_history. Report persistent CI or delivery access and diagnostic blockers with publishing_report_blocker", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"addressedTo\":{\"type\":\"string\"},\"choice\":{\"additionalProperties\":false,\"properties\":{\"options\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"unsealedArtifacts\":{\"$comment\":\"For an unsealed Fleet design choice, map each option to the stored draft artifact IDs of the offered task\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"}},\"required\":[\"options\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
 		"question_history":        {Read: true, Long: false, Errors: []int{404}, Auth: "project:projectId", Agent: "tool", Description: "Questions asked in a project (projectId) with their answers", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
+		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason before a private decision card is sent. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\",\"recommendation\"],\"type\":\"object\"}")},
 		"questions":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "bound:session", Description: "List questions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_answer":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answer a question (questionId, answer, optional artifactIds)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
 		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by project, task, state or kind", Changes: []string{"question"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},

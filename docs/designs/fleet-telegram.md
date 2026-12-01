@@ -79,6 +79,19 @@ Everything here is read from Fleet state; no worker turn runs.
 - **Overlap** (same pass): when another Fleet conversation, on any host, runs on one of a work item's tasks, the room hears once, with [Join it] (the work item moves to that conversation: later messages go there) and [Work separately]. A tap counts from a linked person who may see the room's project.
 - **Milestones** (same pass): a work item's room hears once when its pull request opens, fails its checks or merges, and when its task completes or fails (`ms:<work>:<event>`); the status message follows. Fleet knows delivery as pull request stages; a project's own DEV or LIVE deploys reach the chat as the worker's answers.
 
+### Private decision inbox
+
+An open decision without an active Telegram work binding goes to its addressed, linked Fleet person in the bot's private chat. For an implicit address, use the task or conversation director, then the owner. The person must still have access to the decision's project. Bot addresses and technical recovery questions receive no private decision card. Preserve the existing room route and the owner route for delivery authority.
+
+- Acceptance shows the offered result and its Fleet evidence. **Accept** and **Reject** use the ordinary acceptance operation with the offered evidence.
+- Choice shows the question, offered options, recommendation and reason when available, and the waiting task codes. The sealed design options use **Rework** as the existing request-changes answer. A reply to the choice can supply the rework note. A missing recommendation asks the configured project duty bot using `question_recommend`. The card waits at most one watch pass. The linked person has the same Fleet authority as on the web, including the sealed and unsealed owner checks.
+- Owner-only acts link to Fleet. Approvals keep their existing scope and approver checks.
+- Push one card per question. An answered or withdrawn card is edited in place. A waiting task can cause one reminder while the question stays open, two hours by default. A reminder interval of zero disables it.
+
+The `telegramNotify` field in `person_settings_get` and `person_settings_set` controls each kind independently. Instant is the default. Off suppresses a kind. The optional allow-list filters projects. Quiet hours defer cards and reminders to the end of the local window. A single window can run across midnight and names an IANA time zone. The private `/notify` command reads the same settings and can change them through the same write operation. A person's agent uses that same operation on their behalf. Cards due in the same pass share a summary and arrive in order of how many visible tasks are waiting.
+
+The designer names up to three frames for each option. Outbound design pictures are Part 2. The individually scheduled digest mode and its card links are Part 3.
+
 <a id="approvals"></a>
 ### Approvals (`approvals.go`)
 
@@ -136,7 +149,7 @@ The Hermes Telegram rooms (pds18 `~/.hermes/channel_directory.json`, sessions in
 
 ## Not built
 
-- Photos, documents and albums as session attachments: the gateway's download mode fetches a file without the key, while Telegram's file URL carries it (`/file/bot<key>/<path>`); the bytes then go to the project's artifact store through an upload. Edits of sent messages.
+- Incoming Telegram message edits and photos, documents and albums as session attachments: the gateway's download mode fetches a file without the key, while Telegram's file URL carries it (`/file/bot<key>/<path>`); the bytes then go to the project's artifact store through an upload.
 - Channel health on the System screen (a web view: drawn on the board first); agents read it from `telegram_status`.
 - The cutover of the Hermes rooms: the map is ready, the switch is the owner's (below).
 - Learning a room's project hint from use; the owner sets it with `telegram_room_set`.

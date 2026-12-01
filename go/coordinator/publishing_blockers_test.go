@@ -185,7 +185,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		owner, err := q.db().TelegramDeliveryAuthorityToPush(q.ctx(), testOwnerEmail)
+		owner, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
 		if err != nil {
 			return err
 		}
@@ -193,13 +193,23 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(ordinary) != 0 || len(owner) != 1 || owner[0].ChatID != 4100 || owner[0].ID != first ||
+		if len(ordinary) != 0 || len(owner) != 1 || owner[0].ID != first ||
 			owner[0].Text != card.Text || len(private) != 0 {
 			t.Fatalf("decision went to an unauthorized Telegram surface: %+v / %+v / %+v", ordinary, owner, private)
 		}
-		return telegramQuestionMessage(q, "q:"+first, first, string(card.Kind), card.Text, "en", 4100, 0, "", duty, nil)
+		if err := telegramPrivateDecisions(q, time.Now()); err != nil {
+			return err
+		}
+		pushed, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+first)
+		if err != nil {
+			return err
+		}
+		if pushed.ChatID != 4100 || !strings.Contains(pushed.Text, "Recommended: Keep current scope") {
+			t.Fatalf("authority card was not queued for the owner's chat: %+v", pushed)
+		}
+		return nil
 	})
-	exec(`UPDATE telegram_outbox SET state='sent', telegram_message_id=1 WHERE id=$1`, "q:"+first)
+	exec(`UPDATE telegram_outbox SET state='sent', telegram_message_id=1 WHERE id=$1`, "qp:"+first)
 	checkPrivateHistory := func(id string) {
 		t.Helper()
 		for _, email := range []string{memberEmail, starEmail, "architect@trial.test"} {
@@ -283,7 +293,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 			return err
 		}
 		if qu.State != db.QuestionStateWithdrawn || len(edits) != 1 ||
-			edits[0].ID != first || edits[0].State != "withdrawn" || edits[0].EditID != "qend:"+first {
+			edits[0].ID != first || edits[0].State != "withdrawn" || edits[0].EditID != "qend:qp:"+first {
 			t.Fatalf("stale card was not withdrawn in Telegram and web: %s / %+v", qu.State, edits)
 		}
 		return nil
