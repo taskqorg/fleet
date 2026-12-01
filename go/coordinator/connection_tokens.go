@@ -199,6 +199,11 @@ type toolSpec struct {
 	File        *contract.GatewayFileMode `json:"file,omitempty"`
 }
 
+func connectionToolSpec(name string, tool contract.GatewayTool) toolSpec {
+	return toolSpec{Name: name, Description: orNull(tool.Rest["description"]), InputSchema: orNull(tool.Rest["inputSchema"]),
+		Idempotent: tool.Idempotent, File: tool.File}
+}
+
 type connWaits struct {
 	StallMs  *int64 `json:"stallMs,omitempty"`
 	AnswerMs *int64 `json:"answerMs,omitempty"`
@@ -275,8 +280,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 			if !ok || tool.CoordinatorRequires != nil {
 				continue
 			}
-			spec.Tools = append(spec.Tools, toolSpec{Name: t, Description: orNull(tool.Rest["description"]), InputSchema: orNull(tool.Rest["inputSchema"]),
-				Idempotent: tool.Idempotent, File: tool.File})
+			spec.Tools = append(spec.Tools, connectionToolSpec(t, tool))
 			if tool.File != nil && *tool.File == contract.GatewayFileModeDownload && !slices.Contains(fileDownloads, c.Name) {
 				fileDownloads = append(fileDownloads, c.Name)
 			}

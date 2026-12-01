@@ -1062,8 +1062,17 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "headers": {"Accept": "application/vnd.github.raw+json", "User-Agent": "fleet-gateway"},
-    "description": "A file of the repository's config/ directory at a commit, as its raw bytes.",
-    "inputSchema": {"type": "object", "required": ["owner", "repo", "path", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}, "ref": {"type": "string"}}},
+    "description": "Read raw bytes of a JSON file directly under config/. The filename stem may contain only lowercase ASCII letters and hyphens. Use a full 40-character lowercase hexadecimal commit SHA.",
+    "inputSchema": {
+     "type": "object",
+     "required": ["owner", "repo", "path", "ref"],
+     "properties": {
+      "owner": {"type": "string"},
+      "repo": {"type": "string"},
+      "path": {"type": "string", "pattern": "^config/[a-z-]+\\.json$", "description": "Repository-relative path, such as config/harness-pins.json. Use config/ followed by one or more lowercase ASCII letters or hyphens and the .json extension."},
+      "ref": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Full 40-character lowercase hexadecimal commit SHA."}
+     }
+    },
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^config/[a-z-]+\\.json$", "ref": "^[0-9a-f]{40}$"}
    },
    "repos_search": {
