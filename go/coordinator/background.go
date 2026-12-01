@@ -100,8 +100,8 @@ func every(ctx context.Context, name string, d time.Duration, fn func(context.Co
 // one next run (wake is a channel with a buffer of one that producers send to without blocking). runNow runs fn at
 // start instead of after the first wait. fn's woken is true for a run that a wake or runNow started, false for one
 // the ticker started; a tick that finds a wake pending counts as woken. d <= 0 leaves only wakes and runNow; with no
-// wake as well the pass is off.
-func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan struct{}, runNow bool, fn func(ctx context.Context, woken bool) error) {
+// wake as well the pass is off. nextDelay can adjust the next timer after a pass, keeping d as the normal period.
+func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan struct{}, runNow bool, fn func(ctx context.Context, woken bool) error, nextDelay ...func() time.Duration) {
 	if d <= 0 && wake == nil {
 		return
 	}
@@ -150,7 +150,11 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 				return
 			}
 			if t != nil {
-				t.Reset(d)
+				delay := d
+				if len(nextDelay) > 0 {
+					delay = nextDelay[0]()
+				}
+				t.Reset(delay)
 			}
 		}
 	}()

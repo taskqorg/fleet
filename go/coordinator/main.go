@@ -280,7 +280,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	startDeliverySiteObservations(bgCtx, a)
+	startDeliverySiteObservations(bgCtx, a.recordDeliverySite)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

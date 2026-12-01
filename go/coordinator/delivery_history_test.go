@@ -1,17 +1,86 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+// Requirement: capture a healthy release during startup, then retain regular
+// coverage. Risk: the first pass misses the marker and adds a minute to delivery.
+func TestDeliverySiteStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker time.Duration
+	}{
+		{"already healthy", 0},
+		{"healthy after startup", 5 * time.Second},
+		{"never healthy", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "healthy")
+			markHealthy := func(t *testing.T) {
+				t.Helper()
+				if err := os.WriteFile(marker, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.marker == 0 {
+				markHealthy(t)
+			}
+			oldDir, oldVersion := releaseDir, version
+			t.Cleanup(func() { releaseDir, version = oldDir, oldVersion })
+			releaseDir, version = func() string { return dir }, "1.261201.44"
+			t.Setenv("FLEET_UI_ROOT", "")
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var sightings []time.Duration
+				started := time.Now()
+				startDeliverySiteObservations(ctx, func(_ context.Context, _, _ string, at time.Time) error {
+					sightings = append(sightings, at.Sub(started))
+					return nil
+				})
+				synctest.Wait()
+				if tc.marker < 0 {
+					time.Sleep(2 * deliverySiteInterval)
+					synctest.Wait()
+					if len(sightings) != 0 {
+						t.Fatalf("sightings without a healthy marker: %v", sightings)
+					}
+					return
+				}
+				if tc.marker > 0 {
+					time.Sleep(tc.marker)
+					synctest.Wait()
+					if len(sightings) != 0 {
+						t.Fatalf("sightings before the healthy marker: %v", sightings)
+					}
+					markHealthy(t)
+					time.Sleep(time.Second)
+					synctest.Wait()
+				}
+				time.Sleep(deliverySiteInterval)
+				synctest.Wait()
+				if len(sightings) != 2 || sightings[0] < tc.marker || sightings[0] > tc.marker+time.Second ||
+					sightings[1]-sightings[0] != deliverySiteInterval {
+					t.Fatalf("want a sighting at health and another one minute later, got %v", sightings)
+				}
+			})
+		})
+	}
+}
 
 // Requirement: delivery timing starts with a healthy coordinator. Risk: an
 // unqualified release serves locally, rolls back, and enters install metrics.
@@ -47,7 +116,9 @@ func TestDeliverySiteSkipsUnhealthyCandidate(t *testing.T) {
 	observe := func(dir, v string, offset time.Duration) {
 		t.Helper()
 		releaseDir, version = func() string { return dir }, v
-		if err := observeDeliverySite(t.Context(), app, at.Add(offset)); err != nil {
+		if _, err := observeDeliverySite(t.Context(), func(ctx context.Context, coordinator, ui string, _ time.Time) error {
+			return app.recordDeliverySite(ctx, coordinator, ui, at.Add(offset))
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
