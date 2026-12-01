@@ -12,15 +12,59 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 )
 
 var ingestMu sync.Mutex
+
+// Only the periodic ingest span publishes these totals. Write timing is passed to Store
+// for individual call writes, excluding the dedup read and the deferred spend wake.
+type connIngestTimingKey struct{}
+
+type connIngestTiming struct {
+	mutexWait, spoolReadParse, spoolCleanup, dedupRead, spendWake  time.Duration
+	writeAdmission, writeLock, writeWork, writeSettlement          time.Duration
+	writeBackoff, endHooks                                         time.Duration
+	files, fileReadErrors, lineBytes, candidates, duplicates       int
+	parseErrors, completed, retryLines, dedupReads                 int
+	writeAttempts, writeBegun, writeCommitted, writeRetries, hooks int
+	spoolScan, spendWakeOutcome                                    string
+}
+
+func (t *connIngestTiming) record(span *obs.Span, added int) {
+	for _, stage := range []struct {
+		name string
+		time time.Duration
+	}{
+		{"mutex_wait", t.mutexWait}, {"spool_read_parse", t.spoolReadParse}, {"spool_cleanup", t.spoolCleanup},
+		{"dedup_read", t.dedupRead}, {"write_admission", t.writeAdmission}, {"write_lock", t.writeLock},
+		{"write_work", t.writeWork}, {"write_settlement", t.writeSettlement}, {"write_backoff", t.writeBackoff},
+		{"end_hooks", t.endHooks}, {"spend_wake", t.spendWake},
+	} {
+		span.Set("fleet.ingest."+stage.name+"_ns", strconv.FormatInt(stage.time.Nanoseconds(), 10))
+	}
+	for _, count := range []struct {
+		name  string
+		value int
+	}{
+		{"files", t.files}, {"file_read_errors", t.fileReadErrors}, {"line_bytes", t.lineBytes},
+		{"candidates", t.candidates}, {"duplicates", t.duplicates}, {"parse_errors", t.parseErrors},
+		{"added", added}, {"completed", t.completed}, {"retry_lines", t.retryLines}, {"dedup_reads", t.dedupReads},
+		{"write_attempts", t.writeAttempts}, {"write_begun", t.writeBegun}, {"write_committed", t.writeCommitted},
+		{"write_retries", t.writeRetries}, {"end_hook_callbacks", t.hooks},
+	} {
+		span.Set("fleet.ingest."+count.name, strconv.Itoa(count.value))
+	}
+	span.Set("fleet.ingest.spool_scan", t.spoolScan)
+	span.Set("fleet.ingest.spend_wake_outcome", t.spendWakeOutcome)
+}
 
 // spoolPosition tracks the bytes already examined on the gateway's append-only file. Retry ranges
 // point to unconfirmed lines in that prefix so one bad line never makes us read the rest again.
@@ -84,25 +128,46 @@ func readSpoolLines(path string, resume spoolPosition, past bool) ([]spoolLine, 
 // acquiring GLOBAL. A past day's file is deleted once its lines are committed; a file with a line that could not be
 // imported is kept.
 func connIngestPass(ctx context.Context, a *App) (added int, err error) {
+	timing := connIngestTiming{spoolScan: "disabled", spendWakeOutcome: "skipped"}
+	writeCtx := ctx
+	if span := obs.From(ctx); span != nil && span.Name == "connections.ingest" {
+		defer func() { timing.record(span, added) }()
+		writeCtx = context.WithValue(ctx, connIngestTimingKey{}, &timing)
+	}
 	if gatewayDir() == "" {
 		return 0, nil
 	}
+	start := time.Now()
 	ingestMu.Lock()
+	timing.mutexWait = time.Since(start)
 	defer ingestMu.Unlock()
+	start = time.Now()
 	dir := filepath.Join(gatewayDir(), "state", "spool")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		timing.spoolReadParse = time.Since(start)
+		timing.spoolScan = "error"
+		if errors.Is(err, os.ErrNotExist) {
+			timing.spoolScan = "missing"
+		}
 		return 0, nil
 	}
+	timing.spoolScan = "ok"
 	// A spool pass publishes one change per scope. Tool rows themselves remain silent.
 	var changed []string
 	defer func() {
 		if len(changed) == 0 {
 			return
 		}
+		start := time.Now()
 		publishErr := a.store.Write(ctx, nil, nil, func(q *Request) error {
 			return q.db().ListSpendWakeGateway(q.ctx(), changed)
 		})
+		timing.spendWake = time.Since(start)
+		timing.spendWakeOutcome = "ok"
+		if publishErr != nil {
+			timing.spendWakeOutcome = "error"
+		}
 		err = errors.Join(err, publishErr)
 	}()
 	yesterday := time.Now().Add(-24 * time.Hour).UTC().Format("2006-01-02")
@@ -115,13 +180,18 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 	sort.Strings(names)
 	previous := a.connSpool
 	a.connSpool = make(map[string]spoolPosition, len(names))
+	timing.spoolReadParse = time.Since(start)
 	for _, f := range names {
+		start := time.Now()
+		timing.files++
 		path := filepath.Join(dir, f)
 		past := f[:10] < yesterday
 		// Retry from the previous checkpoint on a transaction failure. A past file's final line may lack a newline.
 		a.connSpool[path] = previous[path]
 		lines, pos, err := readSpoolLines(path, previous[path], past)
 		if err != nil {
+			timing.spoolReadParse += time.Since(start)
+			timing.fileReadErrors++
 			continue
 		}
 		unimported := 0
@@ -133,6 +203,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		var parsed []parsedLine
 		var callIDs []string
 		for _, line := range lines {
+			timing.lineBytes += len(line.body)
 			if len(bytes.TrimSpace(line.body)) == 0 {
 				continue
 			}
@@ -150,10 +221,15 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 			parsed = append(parsed, parsedLine{call: l, span: line.span})
 			callIDs = append(callIDs, "call:"+l.CallId)
 		}
+		timing.spoolReadParse += time.Since(start)
+		timing.parseErrors += unimported
+		timing.retryLines += unimported
+		timing.candidates += len(callIDs)
 		// Rows already recorded, with their transfer phase ("" for a one-line call).
 		existing := map[string]string{}
 		if len(callIDs) > 0 {
-			if err := a.store.Read(ctx, nil, func(q *Request) error {
+			start := time.Now()
+			err := a.store.Read(ctx, nil, func(q *Request) error {
 				rs, err := q.db().ConnCallPhases(q.ctx(), callIDs)
 				if err != nil {
 					return err
@@ -162,7 +238,10 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 					existing[r.ID] = r.Phase
 				}
 				return nil
-			}); err != nil {
+			})
+			timing.dedupRead += time.Since(start)
+			timing.dedupReads++
+			if err != nil {
 				return added, err
 			}
 		}
@@ -172,10 +251,11 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 			if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted {
 				// A transfer's completion line updates its started row, also one this pass just inserted from the same file.
 				if phase == string(contract.CallPhaseCompleted) {
+					timing.duplicates++
 					continue
 				}
 				var recorded bool
-				if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+				if err := a.store.Write(writeCtx, nil, nil, func(q *Request) error {
 					var err error
 					recorded, err = connComplete(q, l)
 					return err
@@ -183,12 +263,16 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 					return added, err
 				}
 				if !recorded {
+					timing.retryLines++
 					pos.retry = append(pos.retry, line.span)
+				} else {
+					timing.completed++
 				}
 				changed = append(changed, "call:"+l.CallId)
 				continue
 			}
 			if recorded {
+				timing.duplicates++
 				continue
 			}
 			var locks []string
@@ -196,7 +280,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				locks = []string{"usageKey:" + *l.UsageKey}
 			}
 			var ok bool
-			if err := a.store.Write(ctx, nil, locks, func(q *Request) error {
+			if err := a.store.Write(writeCtx, nil, locks, func(q *Request) error {
 				var err error
 				ok, err = connRecord(q, l)
 				if err != nil {
@@ -210,12 +294,14 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				return added, err
 			}
 			if !ok {
+				timing.retryLines++
 				pos.retry = append(pos.retry, line.span)
 			} else {
 				added++
 				changed = append(changed, "call:"+l.CallId)
 			}
 		}
+		start = time.Now()
 		if past && unimported > 0 {
 			log.Printf("spool %s: past day kept, %d line(s) not imported", f, unimported)
 		} else if past {
@@ -224,6 +310,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				info.ModTime().Equal(pos.file.ModTime()) && (parsedAny || time.Since(info.ModTime()) >= time.Minute) {
 				if err := os.Remove(path); err == nil {
 					delete(a.connSpool, path)
+					timing.spoolCleanup += time.Since(start)
 					continue
 				}
 			}
@@ -233,6 +320,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 			sort.Slice(pos.retry, func(i, j int) bool { return pos.retry[i].offset < pos.retry[j].offset })
 			a.connSpool[path] = pos
 		}
+		timing.spoolCleanup += time.Since(start)
 	}
 	return added, nil
 }
