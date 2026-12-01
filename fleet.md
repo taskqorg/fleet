@@ -130,6 +130,10 @@ The project duty bot can retry, offer an eligible result for human acceptance or
 
 Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) use coordinator eligibility for acceptances, open product choices, owner-only acts and authority decisions.
 
+A structured product choice uses one description across the web and Telegram. It gives the decision, each option's label, effect and optional stored images, the recommendation and the consequence of silence. The cards show effects before their shared action row, with the recommended option first. The asking agent writes in English and the existing decision presentation supplies recipient-language copy. A numbered choice submitted as prose is accepted with a structured-input hint.
+
+A Fleet owner can select an unsealed design draft by tapping its offered option in the web app or Telegram. The shared answer operation records the offer's stored artifacts as an unsealed selection under the owner's identity and retains the existing precedence and writer checks.
+
 When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
 
 Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.

@@ -29,6 +29,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         artifactIds={p.q.artifactIds}
         showImages={p.showImages}
         question={text()}
+        choiceCard={p.q.choiceCard}
         context={
           <Show when={p.q.kind === 'acceptance'} fallback={<Show when={authority()} keyed>{a => <Markdown text={a.evidence} />}</Show>}>
             <div class="type-sm"><AcceptanceEvidence q={p.q} /></div>
@@ -38,6 +39,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         answering={p.answers.answering(p.q.id)}
         answered={p.answers.answered(p.q.id)}
         onAnswer={a => void p.answers.send(p.q, a)}
+        onTypedAnswer={p.q.choiceCard ? note => void p.answers.send(p.q, 'Request changes', note) : undefined}
         onSecret={keyConnection(p.q.options) ? v => void p.answers.addKey(p.q, v) : undefined}
         draftKey={'question:' + p.q.id}
       />

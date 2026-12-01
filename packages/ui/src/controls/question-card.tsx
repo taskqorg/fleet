@@ -1,3 +1,4 @@
+import type { ProductChoiceCard } from '../../../../contracts/generated/ops.ts';
 import type { JSX } from '@solidjs/web';
 // Question card: the card form of a decision (controls/decision-block.md#card, OR-53, board master `Question card`).
 import { createEffect, createSignal, For, Show } from 'solid-js';
@@ -14,11 +15,12 @@ import type { QuestionChoice } from '../answer.ts';
  */
 export function QuestionCard(p: {
   code?: string | null; questionId?: string | null; artifactIds?: unknown; showImages?: boolean;
-  question: string; context?: JSX.Element; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
+  question: string; context?: JSX.Element; choiceCard?: ProductChoiceCard; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
   answered?: { answer: string; at: number };
   onAnswer?: (answer: string) => void;
+  onTypedAnswer?: (answer: string) => void;
   /** A key request: the one-line field takes the key (write-only) and Add key sends it here, never to onAnswer. */
   onSecret?: (value: string) => void;
   /** Where the typed answer is kept (drafts.ts), e.g. `question:<id>`: a remount or reload keeps it. A key is never kept. */
@@ -26,10 +28,23 @@ export function QuestionCard(p: {
 }) {
   const [answer, setAnswer, clearAnswer] = createDraft(() => p.draftKey);
   const [secret, setSecret] = createSignal('');
+  const decision = () => p.choiceCard?.decision ?? p.question;
+  const buttons = (): QuestionChoice[] => {
+    const card = p.choiceCard;
+    if (!card) return p.choices;
+    return [
+      ...card.options.map(option => ({ label: option.label, value: option.value, primary: option.value === card.recommendation?.option })),
+      ...p.choices.filter(choice => !card.options.some(option => option.value === (choice.value ?? choice.label))).map(choice => ({ ...choice, primary: false })),
+    ];
+  };
   const danger = () => p.tone === 'danger';
   // An answered question has no draft left.
   createEffect(() => !!p.answered, done => { if (done) clearAnswer(); });
   const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s.trim()); };
+  const sendTyped = () => {
+    const note = answer().trim();
+    if (note && !p.answering) (p.onTypedAnswer ?? send)(note);
+  };
   const addKey = () => { const v = secret().trim(); if (v && !p.answering) p.onSecret?.(v); };
   const ref = () => (p.code || p.questionId)
     ? <div class="qcard-head"><EntityCode kind="question" code={p.code} id={p.questionId} form="code" /></div>
@@ -39,21 +54,48 @@ export function QuestionCard(p: {
       when={p.answered}
       keyed
       fallback={
-        <div class={['qcard', { danger: danger() }]} data-ui="question-card" role="group" aria-label={p.question} data-question-images={p.showImages ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
+        <div class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!p.choiceCard || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
           {ref()}
           {/* Codes, Fleet links and UUIDs in the text are entity references (OR-38, OR-44), never raw ids or URLs. */}
-          <p class="qcard-q">{linkCodes(p.question, 0)}</p>
-          <Show when={p.showImages}><QuestionImages text={p.question} questionId={p.questionId} artifactIds={p.artifactIds} /></Show>
+          <p class="qcard-q">{linkCodes(decision(), 0)}</p>
+          <Show when={p.showImages && !p.choiceCard}><QuestionImages text={p.question} questionId={p.questionId} artifactIds={p.artifactIds} /></Show>
           {p.context}
+          <Show when={p.choiceCard}>
+            {card => (
+              <div class="qcard-decision">
+                <Show when={card().unsealed}><p>Unsealed design draft</p></Show>
+                <ul class="qcard-effects">
+                  <For each={card().options} keyed={option => option.value}>
+                    {option => (
+                      <li>
+                        <strong>{linkCodes(option().label, 0)}</strong>
+                        <span>{linkCodes(option().effect, 0)}</span>
+                        <Show when={card().recommendation?.option === option().value && card().recommendation?.reason}>
+                          <span>{linkCodes(card().recommendation!.reason, 0)}</span>
+                        </Show>
+                        <Show when={option().imageArtifactIds?.length}>
+                          <QuestionImages text="" questionId={p.questionId} artifactIds={option().imageArtifactIds} compact />
+                        </Show>
+                        <For each={option().draftArtifactIds?.filter(id => !option().imageArtifactIds?.includes(id))}>
+                          {id => <EntityCode kind="result" id={id} form="full" />}
+                        </For>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+                <p>{linkCodes(card().onSilence, 0)}</p>
+              </div>
+            )}
+          </Show>
           <div class="qcard-choices">
-            <For each={p.choices}>
+            <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button
-                  label={c.label}
-                  kind={c.primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
-                  busy={p.answering === c.label}
-                  disabledReason={p.answering && p.answering !== c.label ? 'Sending the answer' : undefined}
-                  onClick={() => send(c.label)}
+                  label={c().label}
+                  kind={c().primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
+                  busy={p.answering === (c().value ?? c().label)}
+                  disabledReason={p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer' : undefined}
+                  onClick={() => send(c().value ?? c().label)}
                 />
               )}
             </For>
@@ -79,17 +121,17 @@ export function QuestionCard(p: {
             <input
               class="qcard-answer"
               value={answer()}
-              placeholder="Answer…"
-              aria-label={`Answer: ${p.question}`}
+              placeholder={p.onTypedAnswer ? "Request rework…" : "Answer…"}
+              aria-label={`${p.onTypedAnswer ? "Request rework" : "Answer"}: ${decision()}`}
               disabled={!!p.answering}
               onInput={e => setAnswer(e.currentTarget.value)}
-              onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); send(answer()); } }}
+              onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); sendTyped(); } }}
             />
           </Show>
         </div>
       }
     >
-      {a => <div class="qcard answered" data-ui="question-card" role="status">{ref()}<span>Answered · {a.answer} · <Ago t={a.at} /></span></div>}
+      {a => <div class="qcard answered" data-ui="question-card" role="status">{ref()}<span>Answered · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer} · <Ago t={a.at} /></span></div>}
     </Show>
   );
 }

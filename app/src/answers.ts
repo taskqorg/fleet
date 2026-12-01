@@ -10,7 +10,7 @@ export function useAnswers(): Answers<Ops['questions_answer']['reply']> {
   const alive = useAlive();
   return useAnswer({
     online: () => online.value,
-    answer: (questionId, answer, onUnknown) => writeOnce('questions_answer', { questionId, answer }, onUnknown, { signal: alive }),
+    answer: (questionId, answer, onUnknown, reworkNote) => writeOnce('questions_answer', { questionId, answer, reworkNote }, onUnknown, { signal: alive }),
     addKey: (questionId, connection, value) => addRequestedKey(questionId, connection, value, alive),
   });
 }

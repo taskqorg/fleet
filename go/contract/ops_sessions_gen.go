@@ -1822,18 +1822,25 @@ func (v *SessionUpdateRequest) Validate() error {
 }
 
 type SessionViewQuestion struct {
-	ArtifactIds       []string `json:"artifactIds,omitempty"`
-	DeliveryAuthority *bool    `json:"deliveryAuthority,omitempty"`
-	ExecutionId       *string  `json:"executionId"`
-	Id                string   `json:"id"`
-	Kind              string   `json:"kind"`
-	Options           []string `json:"options"`
-	SessionId         string   `json:"sessionId"`
-	Text              string   `json:"text"`
+	ArtifactIds       []string           `json:"artifactIds,omitempty"`
+	ChoiceCard        *ProductChoiceCard `json:"choiceCard,omitempty"`
+	Code              *string            `json:"code,omitempty"`
+	DeliveryAuthority *bool              `json:"deliveryAuthority,omitempty"`
+	ExecutionId       *string            `json:"executionId"`
+	Id                string             `json:"id"`
+	Kind              string             `json:"kind"`
+	Options           []string           `json:"options"`
+	SessionId         string             `json:"sessionId"`
+	Text              string             `json:"text"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SessionViewQuestion) Validate() error {
+	if v.ChoiceCard != nil {
+		if err := Check(v.ChoiceCard, "choiceCard"); err != nil {
+			return err
+		}
+	}
 	if v.Options == nil {
 		return Missing("options")
 	}

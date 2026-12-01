@@ -355,7 +355,9 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 	if kind == "secret" {
 		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
 	}
-	if !telegramOnlyAct(kind, data) {
+	if card := data.productChoiceCard(lang); card != nil {
+		body, rows = telegramStructuredChoice(card, tgChoices(qr.Options), lang, "q:"+questionID+":")
+	} else if !telegramOnlyAct(kind, data) {
 		row := []map[string]string{}
 		for i, c := range tgChoices(qr.Options) {
 			if i == 6 {
@@ -503,19 +505,12 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 				if kind == "act" {
 					return fail(403, "Open Fleet to complete this request")
 				}
-				if at.replied && kind == "choice" {
-					if data.DesignOffer != nil || data.ProductChoice != nil {
-						if len([]rune(answer)) > 4000 {
-							return fail(400, "The rework note exceeds 4000 characters")
-						}
-						if err := pq.db().TelegramDecisionReworkNote(pq.ctx(), db.TelegramDecisionReworkNoteParams{ID: questionID, Note: answer}); err != nil {
-							return err
-						}
-						answer = designRework
-					}
-				}
 			}
-			pq.body = jsonBytes(contract.QuestionsAnswerRequest{QuestionId: questionID, Answer: answer})
+			args := contract.QuestionsAnswerRequest{QuestionId: questionID, Answer: answer}
+			if at.replied && (questionData.DesignOffer != nil || questionData.ProductChoice != nil) {
+				args.Answer, args.ReworkNote = designRework, &answer
+			}
+			pq.body = jsonBytes(args)
 			if _, err := operations["questions_answer"].h(pq); err != nil { // as the web app: an agent's question gets the reply delivered
 				return err
 			}

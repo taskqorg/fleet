@@ -5,7 +5,7 @@ import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
   ListDetail, LiveRow, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
-  SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
+  SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
   questionImageReturnPending,
   type TreeNode, type Harness, type StateOf, type Stat, states as states_, isFinished, openStates,
@@ -414,7 +414,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             const authority = () => deliveryAuthorityContent(q());
             const answer = () => answers.answered(q().id);
             return (
-              <>
+              <Show when={q().choiceCard} fallback={<>
                 <DecisionBlock
                   question={authority()?.title ?? q().text}
                   questionId={q().id}
@@ -434,7 +434,9 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                   onSecret={keyConnection(q().options) ? v => answers.addKey(q(), v) : undefined}
                 />
                 <AnswerNote answers={answers} id={q().id} />
-              </>
+              </>}>
+                <OpenQuestion q={q()} answers={answers} />
+              </Show>
             );
           }}
         </For>

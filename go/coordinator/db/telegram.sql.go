@@ -144,20 +144,6 @@ func (q *Queries) TelegramDecisionAskRecommendation(ctx context.Context, arg Tel
 	return result.RowsAffected(), nil
 }
 
-const telegramDecisionReworkNote = `-- name: TelegramDecisionReworkNote :exec
-UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb($1::text)) WHERE id = $2 AND state='open'
-`
-
-type TelegramDecisionReworkNoteParams struct {
-	Note string
-	ID   string
-}
-
-func (q *Queries) TelegramDecisionReworkNote(ctx context.Context, arg TelegramDecisionReworkNoteParams) error {
-	_, err := q.db.Exec(ctx, telegramDecisionReworkNote, arg.Note, arg.ID)
-	return err
-}
-
 const telegramDecisionSaveRecommendation = `-- name: TelegramDecisionSaveRecommendation :execrows
 UPDATE question SET data=data || $1::jsonb
 WHERE question.id = $2 AND (question.state='open' OR $3::boolean AND question.state='answered')
