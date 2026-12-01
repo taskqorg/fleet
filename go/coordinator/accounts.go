@@ -4,6 +4,7 @@ package main
 // on the holder's host, Fleet keeps only what hosts observe.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fleet/contract"
@@ -120,10 +121,11 @@ func activeQuotaLinks(q *Request) (quotaLinks, error) {
 	return activeQuotaLinksWithTrace(q, nil)
 }
 
-func activeQuotaLinksWithTrace(q *Request, span *obs.Span) (quotaLinks, error) {
+func activeQuotaLinksWithTrace(q *Request, traceCtx context.Context) (quotaLinks, error) {
 	var candidates, accountRows, bindingProof *quotaReadTiming
-	if span != nil {
-		candidates, accountRows, bindingProof = &quotaReadTiming{}, &quotaReadTiming{}, &quotaReadTiming{}
+	if traceCtx != nil {
+		span := obs.From(traceCtx)
+		candidates, accountRows, bindingProof = &quotaReadTiming{}, &quotaReadTiming{}, &quotaReadTiming{traceCtx: traceCtx}
 		defer func() {
 			candidates.record(span, "candidates")
 			accountRows.record(span, "account_rows")

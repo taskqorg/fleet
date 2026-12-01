@@ -80,7 +80,7 @@ func limitHistory(ctx context.Context, a *App, since int64, links quotaLinks) (m
 		}
 	}
 	if len(links.members) != 0 {
-		verified, err := quotaReadings(ctx, a, links, time.UnixMilli(since))
+		verified, err := quotaReadings(ctx, a, links, time.UnixMilli(since), nil)
 		if err != nil {
 			return nil, err
 		}

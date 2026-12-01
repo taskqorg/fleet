@@ -225,9 +225,15 @@ The quota phase has up to three sequential children. `dispatch.context.quota-lin
 It records total wall time and attempted calls for `AccountQuotaAliases`, account-row reads including decoding, and binding-proof lookups
 including any scope changes. The fixed attributes are `fleet.quota_links.<stage>_us` and `fleet.quota_links.<stage>_calls` for the stages
 `candidates`, `account_rows` and `binding_proof`. Zero calls means that stage was not reached.
+`dispatch.context.quota-binding-proof.sql` is a child span for each `AccountBindingQuotaIdentity` call through row scan.
+Its `db.call.ordinal` attribute counts from one within the quota-links span. Dispatch uses a coordinator background
+transaction, so the scope helper executes no scope SQL here.
 `dispatch.context.quota-route-latest` measures the `ArtLimitReadings` call for the latest visible readings.
 `dispatch.context.quota-verified-history` measures the `AccountQuotaReadings` call and its argument preparation, only when verified quota
-members exist. Decoding and merging readings in Go remain in the parent. The children carry no query text or account data.
+members exist. Its child `dispatch.context.quota-verified-history.sql` measures that call through row consumption, after argument preparation.
+Decoding reading payloads and merging readings in Go remain in the quota phase. The SQL spans are owner-only system telemetry and measure
+client-observed elapsed time. They contain no SQL text, binds, rows, account or binding data, fingerprints, raw errors or backend identifiers.
+The cause of elapsed time within these calls remains unknown without positive database evidence.
 
 **Session title stages.** The `pass.session-titles` trace records candidate and reply reads, claim, gateway preparation, the gateway round trip including the provider response, and settlement as each runs. Database stages include transaction admission and completion. Gateway preparation covers the read token and any snapshot publication it requires. The client span measures the combined round trip and records the gateway's outcome, including `unknown`. These system spans use fixed names and contain no conversation data or session or call IDs.
 
