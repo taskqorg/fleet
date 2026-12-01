@@ -17,6 +17,21 @@
 | Session | Waiting | Failed | Preparing, Running | Done | Idle, Stopped |
 | Host | | Offline | | Online | |
 
+**Wait reasons.** Why an open task is not moving, wherever it is counted or coloured (the Live [Flow chart](../pages/live.md#flow-and-cost-per-result) first). The tone says who acts next:
+
+| Reason | Tone | Who acts next |
+|---|---|---|
+| Moving | running | The agent, now |
+| Preparing | running, half strength | Fleet, before the run starts |
+| Pending wake | neutral, light | Fleet, at a scheduled time |
+| Awaiting acceptance | attention | A person |
+| Blocked | danger | Whoever owns the named Problem |
+| No run or wake | danger, hatched | Nobody: this is the stall |
+| Paused or held | neutral | Nobody until a person resumes it |
+| Unknown | faint | Not recorded |
+
+A stack of these reasons runs in this order from the bottom, so moving work sits on the flat baseline and parked work on top. A legend lists them in the stack's order from the top.
+
 **Observation overlay.** Unconfirmed state keeps the last known state word and adds a dashed outline and a hollow dot: "Running, seen 4m" (OR-2). It never turns into Failed.
 
 **Compact.** Icon only. The word and the reason are in the tooltip and accessible name, never as visible text (OR-1, D14). Used in dense columns and the execution tree. Lists use the compact form (B1, [D8](../decisions.md)); the word next to the icon is for detail views only. The tooltip follows OR-20.

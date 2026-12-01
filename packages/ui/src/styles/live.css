@@ -261,14 +261,14 @@
 }
 @layer controls {
   .li {
-    --li-reason-0: var(--danger-fg);
-    --li-reason-1: var(--attention-fg);
-    --li-reason-2: var(--running-fg);
-    --li-reason-3: var(--estimated-fg);
-    --li-reason-4: var(--success-fg);
-    --li-reason-5: var(--data-2);
-    --li-reason-6: var(--fg-muted);
-    --li-moving: var(--fg);
+    --li-moving: var(--running-fg);
+    --li-preparing: color-mix(in oklab, var(--running-fg) 50%, var(--surface));
+    --li-pending_wake: color-mix(in oklab, var(--fg-muted) 45%, var(--surface));
+    --li-awaiting_acceptance: var(--attention-fg);
+    --li-blocked_problem: var(--danger-fg);
+    --li-no_run_or_wake: var(--danger-fg);
+    --li-paused: var(--fg-muted);
+    --li-unknown: var(--fg-faint);
     --li-priced: var(--running-fg);
     --li-partial: var(--attention-fg);
     --li-baseline: var(--estimated-fg);
@@ -308,8 +308,7 @@
     .li-body { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
     .li-dates span:nth-child(even) { display: none; }
   }
-  .li-chart { display: grid; grid-template-columns: 46px minmax(0, 1fr); min-inline-size: 0; }
-  .li-axis-note { grid-area: 1 / 1; align-self: end; margin-block-end: calc(44px - 1.3em); padding-inline-end: var(--space-2); text-align: end; font-size: var(--font-size-xs); color: var(--fg-muted); white-space: nowrap; }
+  .li-chart { display: grid; min-inline-size: 0; }
   .li-side { margin: 0; display: grid; gap: 2px; font-size: var(--font-size-sm); }
   .li-side > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); color: var(--fg-muted); }
   .li-side dt { display: flex; align-items: center; gap: var(--space-2); min-inline-size: 0; }
@@ -319,14 +318,13 @@
   .li-side [data-zero] dd { color: var(--fg-faint); }
   .li-side [data-total] { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px solid var(--line-soft); }
   .li-side [data-reason="moving"] { --swatch: var(--li-moving); }
-  .li-side [data-reason="0"] { --swatch: var(--li-reason-0); }
-  .li-side [data-reason="1"] { --swatch: var(--li-reason-1); }
-  .li-side [data-reason="2"] { --swatch: var(--li-reason-2); }
-  .li-side [data-reason="3"] { --swatch: var(--li-reason-3); }
-  .li-side [data-reason="4"] { --swatch: var(--li-reason-4); }
-  .li-side [data-reason="5"] { --swatch: var(--li-reason-5); }
-  .li-side [data-reason="6"] { --swatch: var(--li-reason-6); }
-  .li-side p { margin-top: var(--space-1); font-size: var(--font-size-xs); }
+  .li-side [data-reason="preparing"] { --swatch: var(--li-preparing); }
+  .li-side [data-reason="pending_wake"] { --swatch: var(--li-pending_wake); }
+  .li-side [data-reason="awaiting_acceptance"] { --swatch: var(--li-awaiting_acceptance); }
+  .li-side [data-reason="blocked_problem"] { --swatch: var(--li-blocked_problem); }
+  .li-side [data-reason="no_run_or_wake"] dt i { background: repeating-linear-gradient(to bottom, var(--li-no_run_or_wake) 0 1px, color-mix(in oklab, var(--li-no_run_or_wake) 40%, transparent) 1px 3px); }
+  .li-side [data-reason="paused"] { --swatch: var(--li-paused); }
+  .li-side [data-reason="unknown"] { --swatch: var(--li-unknown); }
   .li-side [data-reason="stall"] dt i { display: none; }
   .li-side [data-alert] :is(dt, dd) { color: var(--danger-fg); font-weight: var(--font-weight-medium); }
   /* The note always takes two lines, so a longer note for one hour does not move the page; its full text is the tooltip. */
@@ -336,19 +334,8 @@
   .li-stat time { white-space: nowrap; }
   .li-when { display: flex; align-items: center; gap: var(--space-2); }
   .li-plot:focus-visible { outline: var(--size-focus-ring) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
-  .li-axis {
-    position: relative;
-    grid-area: 1 / 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    height: 72px;
-    padding-inline-end: var(--space-2);
-    text-align: end;
-  }
-  .li-axis span { white-space: nowrap; }
-  .li-axis span, .li-dates { font-size: var(--font-size-xs); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
-  .li-plot { grid-area: 1 / 2; position: relative; cursor: crosshair; touch-action: pan-y; }
+  .li-dates { font-size: var(--font-size-xs); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+  .li-plot { grid-area: 1 / 1; position: relative; cursor: crosshair; touch-action: pan-y; }
   .li-line { height: 72px; }
   .li-plot canvas { display: block; width: 100%; height: 100%; }
   .li-band {
@@ -367,7 +354,7 @@
     background: var(--fg);
     box-shadow: 0 0 0 1px var(--surface);
   }
-  .li-dates { grid-area: 2 / 2; position: relative; height: 1.4em; margin-top: var(--space-1); overflow: hidden; }
+  .li-dates { grid-area: 2 / 1; position: relative; height: 1.4em; margin-top: var(--space-1); overflow: hidden; }
   .li-dates span { position: absolute; top: 0; padding-inline-start: var(--space-1); white-space: nowrap; }
   .li-legend {
     list-style: none;
