@@ -110,7 +110,7 @@ In every wave, pin scope, the normal route and its neighbours, the actor, eviden
 
 #### Home retention and Live
 
-Use the Home retention matrix in Fleet as the cutover checklist. The 29 November read found open questions whose sessions were outside the Home window, including questions with no session ID. A queue sourced only from the visible Conversations sample would have lost those questions. Verify the replacements under the same live actor and project scope before removing Home.
+Use the Home retention matrix in Fleet as the cutover checklist. The 29 November read found open questions with no matching session in the Home window. Some had a session outside the window and others had no session ID. A queue sourced only from the visible Conversations sample would have lost both kinds of question. Verify the replacements under the same live actor and project scope before removing Home.
 
 - `DB-HOME-QUESTIONS` needs the ordinary Questions queue, the same typed answer in Task and Conversation, eligibility and settled receipts, and the original source return. Include records without a listed Conversation.
 - `DB-HOME-COMPOSER` needs global Talk/New with existing PM, first PM, bot wake, busy bot queue, preset, denied and return cases.
