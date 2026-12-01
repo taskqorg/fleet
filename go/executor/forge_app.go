@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -336,7 +337,15 @@ func uploadPublishingPack(ctx forgeContext, source, head string) (string, string
 		os.Remove(path)
 		return "", "", err
 	}
-	r, err := wait(db, "transfers", id, 120, false)
+	return awaitPublishingPack(db, id, 120)
+}
+
+func awaitPublishingPack(db *sql.DB, id string, seconds int) (string, string, error) {
+	r, err := wait(db, "transfers", id, seconds, false)
+	if err == nil && r == nil {
+		// Completion may time out after the upload has already reserved its artifact.
+		r, _, err = reply(db, "transfers", id, true)
+	}
 	if err != nil {
 		return "", "", err
 	}
