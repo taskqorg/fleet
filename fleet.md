@@ -492,6 +492,8 @@ Pull requests reach `main` only through the GitHub merge queue. A worker runs `/
 
 Fleet tasks declare visual impact at intake as `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). An existing task can declare or promote visual impact through `task_update.visualImpact` before its first production writer. Declared visual and unknown tasks require the owner's sealed or recorded unsealed selection before a production writer can start.
 
+`design_review_get` confirms a visible task has no sealed offer with `state: "absent"` and its `taskId`. Wait for evidence of an offer-state change before reading again. A 404 leaves the offer state unknown. Existing offers retain evidence revalidation, and absence gives no writer admission.
+
 The Fleet designer uses an isolated preview worktree with no delivery branch or forge grant. The protected verifier classifies the actual PR and merge-group changes independently of the task declaration.
 
 The Fleet designer's session tool grant excludes queue and handoff reads. Discovery omits both, and a call through the host agent endpoint returns `403 Operation is outside the Fleet designer grant` before session binding.

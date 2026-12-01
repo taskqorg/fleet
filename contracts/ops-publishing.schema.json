@@ -133,7 +133,7 @@
     "DesignVerifierEvidenceReply": {"type": "object", "additionalProperties": false,
       "required": ["number", "head", "branch", "writer", "review", "recipes"],
       "properties": {"number": {"type": "integer"}, "head": {"type": "string"}, "branch": {"type": "string"}, "writer": {"type": "string"},
-        "review": {"$ref": "ops-sessions.schema.json#/$defs/DesignReviewGetReply"},
+        "review": {"$ref": "ops-sessions.schema.json#/$defs/DesignOfferReply"},
         "recipes": {"type": "array", "items": {"$ref": "#/$defs/DesignVerifierRecipe"}},
         "sourceSha256": {"type": "string"}, "original": {"$ref": "#/$defs/DesignVerifierOriginal"}}},
     "DesignVerifierRecipe": {"type": "object", "additionalProperties": false, "required": ["scopeKey", "inputs"],
