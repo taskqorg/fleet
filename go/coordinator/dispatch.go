@@ -298,6 +298,7 @@ func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intak
 // dispatchHost: the fields dispatch reads of a live execution host record (hostsLive).
 type dispatchHost struct {
 	ID            string
+	ProjectID     *string
 	Holder        *string
 	Intake        *string
 	MaxConcurrent *int64
@@ -318,6 +319,8 @@ type hostSeen struct {
 // dispatchAccountRec: a subscription (managed_account) decoded once for dispatch.
 type dispatchAccountRec struct {
 	ID             string            `json:"-"`
+	ProjectID      *string           `json:"-"`
+	Intake         *string           `json:"-"`
 	Name           *string           `json:"-"`
 	Holder         *string           `json:"-"`
 	Harness        *string           `json:"-"`
@@ -349,7 +352,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		if !h.executes() {
 			continue
 		}
-		v := dispatchHost{ID: h.ID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent}
+		v := dispatchHost{ID: h.ID, ProjectID: h.ProjectID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent}
 		_ = lenientDecode(h.Harnesses, &v.Harnesses)
 		k.hostIDs = append(k.hostIDs, v.ID)
 		k.hosts[v.ID] = v
@@ -402,6 +405,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 			return nil, err
 		}
 		a.ID, a.Name, a.Holder, a.Harness = r.ID, r.Name, r.Holder, r.Harness
+		a.ProjectID, a.Intake = r.ProjectID, r.Intake
 		a.takeProjects = takeProjectsOf(a.Take)
 		a.parsedBindings = bindingsIn(a.Bindings)
 		accounts = append(accounts, a)

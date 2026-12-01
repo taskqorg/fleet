@@ -11,7 +11,7 @@ What people must be able to do, in the owner's words where possible. Each line n
 | B1 | **Take a resource out.** "Nobody touches the Mac now": a host or a subscription takes no new work while the others keep working. Running work finishes where it is. It comes back on command or at a time given with the command. | Host and subscription `intake: paused` (`hosts_update`, `account_update`); host `intake: spare` takes only work no other host can. Not built: a return time, a reason. |
 | B2 | **Pin a project.** "This project runs only here, only on this account": a project lists the hosts and subscriptions it may use; nothing else runs it. | Not built. The project's `subscriptions[]` only orders candidates; `environments[]` names checkouts, not a restriction. |
 | B3 | **Personal subscriptions stay personal.** A person who connects their own subscription uses only it, and nobody else's work runs on it unless that person lists the project in its take rule. | Built: the holder rule and `take.projects` ([people and access](designs/fleet-people-access.md#6-dispatch)). Not built: showing it as one line. |
-| B4 | **See quota that will go unused.** A subscription with quota left that resets before current use would spend it is visible, with how much and when, together with the work it could take. | Readings, burn, pace and projection exist (`subscription_limits`). Not built: the expected-unused figure and its place on Live. |
+| B4 | **See quota that will go unused.** A subscription with quota left that resets before current use would spend it is visible, with how much and when, together with the work it could take. | `balance_view` exposes the expected-unused figure and queued work through the agent tool. Readings and burn come from `subscription_limits`. The Live block remains pending. |
 | B5 | **Prefer or avoid an agent kind.** "Antigravity wherever possible", "keep Claude for what needs it": a preference for a harness, a model or a subscription reorders the candidates; it never breaks a requirement. | Harness and model preferences are built for new model-class starts. Subscription preferences are planned. `order: soonest_reset` per director exists. |
 | B6 | **A profile names a kind of model, not one model.** A profile says what kind of model its work needs ("a model that can code"); the candidates for that kind are listed once and shared. | Built. The coding worker uses the shared `coding` class. Fixed profiles and existing session bindings retain their pair. |
 | B7 | **Limit how much runs on a host.** At most N at once on a host. | Built: `maxConcurrent` (`hosts_update`). A pipeline host job counts once it runs; a script step handed to its host and queued in the executor does not, so a host with queued steps still takes agent runs and shows its true running count. |
@@ -75,6 +75,8 @@ A model class is a named, ordered list of candidates, each `{harness, model, eff
 
 For each subscription period with a reading, `expectedUnused = left − projected use until resetsAt`, from the readings and burn rate `subscription_limits` already derives. It is a measurement, never a threshold: no reading means unknown, never zero. A subscription with expected unused quota and queued work it could run is a *suggestion*: Live marks it and HAL0 offers "prefer `<subscription>` until reset". Nothing changes until a person confirms.
 
+`balance_view` reports expected unused quota in percentage points using the default three-hour burn window. A negative result means projected use exceeds the remaining quota. A missing or expired percent, reset time or burn estimate leaves the projection unknown. An account with no visible reading has no period rows and an unknown quota state.
+
 ## Placement and selection
 
 1. Resolve task requirements, explicit choices, project rules, access and balance state.
@@ -124,7 +126,9 @@ Balancing lives on [Live](design-system/pages/live.md) as a **Balance** block: o
 
 The built `balance_set` path accepts only `field: preference` on `item: {kind: "harness" | "model", id}` for the caller’s director. It accepts `prefer`, `default` and `avoid`. A temporary value takes an `until` Unix timestamp in milliseconds and falls back to the standing preference at expiry. A new temporary value replaces the current temporary value. Setting `default` without an expiry removes the preference. The operation records the previous and next settings in the setting-change journal and wakes dispatch. `person_settings_get` reads the stored preferences.
 
-Not built: `balance_view`, the broader `balance_set` surface including dry-run and expiry writeback, `balance_undo`, the Balance block, project `only`, subscription preferences, accounts with logins and the full B12 continuation hold policy.
+The `balance_view` agent read uses existing routing accounts and observed host bindings. Model-class rows follow definition visibility and use the same preference order as dispatch. The read returns the effective preference and provenance of any active harness or model setting.
+
+The Balance block, broader `balance_set` controls including dry-run and expiry writeback, `balance_undo`, project-only lists, subscription preferences, real-account grouping and the full B12 continuation hold remain pending.
 
 ## Running work and disconnection
 

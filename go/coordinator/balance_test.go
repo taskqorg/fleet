@@ -1,0 +1,42 @@
+package main
+
+import "testing"
+
+// FLT-56 / B4: each quota window uses the subscription_limits burn rate through its own reset.
+// An unavailable reading, reset or burn measurement must never look like measured zero.
+func TestBalanceExpectedUnused(t *testing.T) {
+	const now = 10 * hourMs
+	o := limitsDefaults(now)
+	history := []limitObs{
+		{at: now - 4*hourMs, pct: ptr(90.0)}, // Outside the burn window.
+		{at: now - 2*hourMs, pct: ptr(90.0)},
+		{at: now - hourMs, pct: ptr(10.0)}, // The reset itself consumes no quota.
+		{at: now, pct: ptr(40.0)},          // 30 points in the 3h window = 10 per hour.
+	}
+	for _, tc := range []struct {
+		name       string
+		pct, reset *float64
+		history    []limitObs
+		want       *float64
+	}{
+		{"short period", ptr(40.0), ptr(float64(now + 2*hourMs)), history, ptr(40.0)},
+		{"long period", ptr(40.0), ptr(float64(now + 8*hourMs)), history, ptr(-20.0)},
+		{"exactly spent", ptr(40.0), ptr(float64(now + 6*hourMs)), history, ptr(0.0)},
+		{"observed zero burn", ptr(10.0), ptr(float64(now + 2*hourMs)), history[1:3], ptr(90.0)},
+		{"missing reading", nil, nil, nil, nil},
+		{"missing reset", ptr(40.0), nil, history, nil},
+		{"missing burn", ptr(40.0), ptr(float64(now + hourMs)), history[3:], nil},
+		{"expired", ptr(40.0), ptr(float64(now)), history, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := balancePeriod(Reading{Period: "5h", Pct: tc.pct, ResetsAt: tc.reset, At: now, State: "known"}, tc.history, o)
+			if (got.ExpectedUnused == nil) != (tc.want == nil) ||
+				(tc.want != nil && *got.ExpectedUnused != *tc.want) {
+				t.Fatalf("expectedUnused = %v, want %v", got.ExpectedUnused, tc.want)
+			}
+			if (got.UnknownReason != nil) != (tc.want == nil) {
+				t.Errorf("unknownReason = %v with expectedUnused = %v", got.UnknownReason, got.ExpectedUnused)
+			}
+		})
+	}
+}

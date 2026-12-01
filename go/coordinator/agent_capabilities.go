@@ -21,6 +21,7 @@ var capabilityGroups = []struct {
 }{
 	{"projects", []string{"project_list", "project_detail", "project_create", "project_update", "project_readiness", "project_archive", "focus_set", "session_transition"}},
 	{"work", []string{"task_create", "task_release", "session_start", "execution_status", "search"}},
+	{"work allocation", []string{"balance_view"}},
 	{"access and settings", []string{"hosts_list", "connections_list", "connections_set_tools", "connections_key_request", "access_grants", "access_grant_ask", "service_grant_status", "service_grant_ask", "people_list", "person_settings_get", "person_settings_set", "balance_set"}},
 	{"people", []string{"ask", "approval_ask"}},
 }

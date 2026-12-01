@@ -1322,6 +1322,12 @@ type resolvedAccount struct {
 	verifyQuotaIdentity bool
 }
 
+// mayTakeAccount: authority for an explicit account choice. Automatic placement also applies its candidate rules.
+func mayTakeAccount(q *Request, director, project string, takeProjects []string) bool {
+	p := q.peopleSnapshot().person(director)
+	return project != "" && inList(takeProjects, project) || p != nil && fullAccess(p)
+}
+
 // resolveAccount: the ready binding of a subscription on a host for this director; nil when none applies. director and
 // projectID are text or absent. dispatch.go keeps the reply on its candidate.
 func resolveAccount(q *Request, selection *string, harness, host string, director, projectID any) (*resolvedAccount, error) {
@@ -1355,7 +1361,7 @@ func resolveAccount(q *Request, selection *string, harness, host string, directo
 	project, _ := projectID.(string)
 	// A take rule covers its projects; a director with full access (the owner, or a grant on *, as site-agents has
 	// in development) may take any subscription. Either way the execution records takenFrom, the real director.
-	takes := inList(takeProjectsOf(a.Take), project) && project != "" || q.peopleSnapshot().person(dir) != nil && fullAccess(q.peopleSnapshot().person(dir))
+	takes := mayTakeAccount(q, dir, project, takeProjectsOf(a.Take))
 	if selection == nil && dir != "" && a.Holder != dir && !takes {
 		return nil, nil
 	}
