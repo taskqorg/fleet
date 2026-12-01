@@ -179,6 +179,10 @@ type pipelineConnectionStamp struct {
 // pipelineAuthorityStamp holds the current authority rows through token mint or
 // command handoff. A frozen project/profile is evidence, not permanent access.
 func pipelineAuthorityStamp(q *Request, run *runRecord, index int, connection, tool, host string) (string, []string, error) {
+	return pipelineAuthorityForProfile(q, run, index, connection, tool, host, nil)
+}
+
+func pipelineAuthorityForProfile(q *Request, run *runRecord, index int, connection, tool, host string, selected rawObject) (string, []string, error) {
 	// The caller has already resolved the run in its ordinary project scope.
 	// Authority belongs to the retained initiating actor, even when a different
 	// authorized operator requests recovery. Restore caller RLS before returning.
@@ -187,13 +191,13 @@ func pipelineAuthorityStamp(q *Request, run *runRecord, index int, connection, t
 		connections []string
 	}
 	out, err := unscoped(q, func() (result, error) {
-		stamp, connections, err := pipelineAuthorityStampWithin(q, run, index, connection, tool, host)
+		stamp, connections, err := pipelineAuthorityStampWithin(q, run, index, connection, tool, host, selected)
 		return result{stamp, connections}, err
 	})
 	return out.stamp, out.connections, err
 }
 
-func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connection, tool, host string) (string, []string, error) {
+func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connection, tool, host string, selected rawObject) (string, []string, error) {
 	share := false
 	resolve := resolveAccessTx
 	if value, ok := txLockStates.Load(q.tx); ok && value.(*txLockState).write {
@@ -233,39 +237,51 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 	if connection != "" {
 		connections = append(connections, connection)
 	} else if definition.Kind == "agent" {
-		profileID := definition.Profile
-		if override := run.Overrides.Profile; override != "" {
-			profileID = override
-		}
-		if share {
-			_, err = d.PipelineProfileLiveShare(q.ctx(), profileID)
-		} else {
-			_, err = d.PipelineProfileLive(q.ctx(), profileID)
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil, fail(403, "Pipeline profile is no longer available")
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		_, profile, err := stepProfile(q, definition, &run.Overrides)
-		if err != nil {
-			return "", nil, err
-		}
-		if native := run.Steps[index].ExecutionID; native != "" {
-			same, err := sameAgentStep(q, native, definition, &run.Overrides)
+		native := run.Steps[index].ExecutionID
+		// Reservation has no native reviewer yet. It checks actor and project authority.
+		// Placement, command preparation and handoff also check the actual reviewer's authority.
+		if !autoReviewStep(run, definition) || selected != nil || native != "" {
+			var profile rawObject
+			profileID := firstString(run.Overrides.Profile, definition.Profile)
+			if selected != nil {
+				profile, profileID = selected, selected.text("id")
+			} else if autoReviewStep(run, definition) {
+				profile, err = pinnedAutoReviewer(q, native)
+				if err != nil {
+					return "", nil, err
+				}
+				profileID = profile.text("id")
+			}
+			if share {
+				_, err = d.PipelineProfileLiveShare(q.ctx(), profileID)
+			} else {
+				_, err = d.PipelineProfileLive(q.ctx(), profileID)
+			}
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil, fail(403, "Pipeline profile is no longer available")
+			}
 			if err != nil {
 				return "", nil, err
 			}
-			if !same {
-				return "", nil, fail(409, "Pipeline pinned profile changed before dispatch")
+			if profile == nil {
+				_, profile, err = stepProfile(q, definition, &run.Overrides)
+				if err != nil {
+					return "", nil, err
+				}
 			}
+			if native != "" && !autoReviewStep(run, definition) {
+				same, err := sameAgentStep(q, native, definition, &run.Overrides)
+				if err != nil {
+					return "", nil, err
+				}
+				if !same {
+					return "", nil, fail(409, "Pipeline pinned profile changed before dispatch")
+				}
+			}
+			sha := sha256hex([]byte(canonical(profile)))
+			stamp.Profile, stamp.ProfileSha256 = &profileID, &sha
+			connections = jsonStrings(profile["connections"])
 		}
-		sha := sha256hex([]byte(canonical(profile)))
-		stamp.Profile, stamp.ProfileSha256 = &profileID, &sha
-		connections = jsonStrings(agentView[struct {
-			Connections json.RawMessage `json:"connections"`
-		}](profile).Connections)
 	}
 	sort.Strings(connections)
 	stamp.Connections = []pipelineConnectionStamp{}

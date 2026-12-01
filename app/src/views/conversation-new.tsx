@@ -5,7 +5,7 @@
 // the composer (picker, paste, drop over the page) upload into the chosen project and go with the first message.
 import { Show, createEffect, createMemo, createSignal, untrack } from 'solid-js';
 import {
-  Composer, DropZone, DetailSection, ErrorBanner, ProjectPick, PresetPicker, Skeleton, Button, agentLabel, harnesses,
+  Composer, DropZone, DetailSection, ErrorBanner, ProjectPick, PresetPicker, Skeleton, Button, agentLabel, harnesses, reviewerOptions,
   type Harness, type IconName, type PickProject, type PresetOption, type StartFact, type ComposerChip,
 } from '../../../packages/ui/src/index.ts';
 import { online, writeOnce, sendingId, prepareSending, submissionKey, authorizedDraftScope, createDraftPersistence, unknownOutcome, AccessChanged, OpError, useAlive, type Ops } from '../api.ts';
@@ -38,6 +38,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
     const p = project();
     return p ? { projectId: p } : {};
   });
+  const [reviewerId, setReviewerId] = createSignal('auto');
   const [picked, setPicked] = createSignal<Record<string, string>>({});
   const [override, setOverride] = createSignal<{ access?: 'read' | 'write'; branch?: boolean }>({}, { ownedWrite: true });
   const [error, setError] = createSignal('', { ownedWrite: true });
@@ -85,12 +86,15 @@ export function NewConversation(props: { initialProject: string | null; initialR
     const xs = list(), pk = picked()[key()], role = props.initialRole;
     return xs.find(p => p.id === pk && !p.unavailable) ?? xs.find(p => !p.unavailable && !!role && p.role === role) ?? xs.find(p => !p.unavailable);
   });
+  const reviewer = createMemo(() => chosen()?.reviewerPicker
+    ? reviewerOptions.find(option => option.id === reviewerId()) ?? reviewerOptions[0]
+    : undefined);
   // Write work always has its own branch (session_start refuses write without one); read may go without.
-  const access = () => override().access ?? chosen()?.access ?? 'write';
-  const branch = () => access() === 'write' || (override().branch ?? chosen()?.branch ?? true);
+  const access = () => reviewer() ? 'read' : override().access ?? chosen()?.access ?? 'write';
+  const branch = () => !reviewer() && (access() === 'write' || (override().branch ?? chosen()?.branch ?? true));
   const options = createMemo<PresetOption[]>(() => {
     const inP = !!project();
-    return list().map(p => ({ id: p.id, name: p.name, description: p.description, icon: p.source === 'system' ? ICONS[p.id] : undefined, facts: factsOf(p, inP), unavailable: p.unavailable ?? undefined }));
+    return list().map(p => ({ id: p.id, name: p.name, description: p.description, icon: p.source === 'system' ? ICONS[p.id] : undefined, facts: p.reviewerPicker ? [] : factsOf(p, inP), unavailable: p.unavailable ?? undefined }));
   });
   const name = createMemo(() => {
     const p = project();
@@ -99,17 +103,17 @@ export function NewConversation(props: { initialProject: string | null; initialR
   const facts = createMemo<StartFact[]>(() => {
     const ch = chosen();
     if (!ch) return [];
-    const p = project(), acc = access(), br = branch(), prData = presets.data;
+    const p = project(), acc = access(), br = branch(), prData = presets.data, rv = reviewer();
     return [
       { key: 'project', icon: 'folder-open', text: name(), tip: p ? 'Project' : 'Outside projects' },
-      { key: 'agent', harness: isHarness(ch.harness) ? ch.harness : undefined, icon: 'bot', text: agentLabel(ch.model, ch.effort) || ch.profileId || '', tip: `Profile ${ch.profileId}${ch.role ? `, the project's ${ch.role} role` : ', a system profile'}` },
-      { key: 'access', icon: 'shield', text: acc === 'read' ? 'Code read only' : 'Can edit', tip: acc === 'read' ? 'The agent reads the code and runs read-only tools; Fleet operations such as tasks and pipelines stay allowed. Click to let it edit' : 'The agent may edit files; click for code read only', onClick: () => setOverride(o => ({ ...o, access: acc === 'read' ? 'write' : 'read' })) },
+      rv ? { key: 'agent', icon: 'bot', text: rv.name, tip: rv.description } : { key: 'agent', harness: isHarness(ch.harness) ? ch.harness : undefined, icon: 'bot', text: agentLabel(ch.model, ch.effort) || ch.profileId || '', tip: `Profile ${ch.profileId}${ch.role ? `, the project's ${ch.role} role` : ', a system profile'}` },
+      rv ? { key: 'access', icon: 'shield', text: 'Code read only', tip: 'This review uses read-only tools.' } : { key: 'access', icon: 'shield', text: acc === 'read' ? 'Code read only' : 'Can edit', tip: acc === 'read' ? 'The agent reads the code and runs read-only tools; Fleet operations such as tasks and pipelines stay allowed. Click to let it edit' : 'The agent may edit files; click for code read only', onClick: () => setOverride(o => ({ ...o, access: acc === 'read' ? 'write' : 'read' })) },
       ...(p ? [{
         key: 'branch',
         icon: 'git-pull-request' as IconName,
         text: br ? `${prData?.branchPrefix ?? 'fleet'}/new` : 'No branch',
-        tip: acc === 'write' ? `A new branch from ${prData?.base ?? 'the default branch'}; edits always get their own branch` : br ? `A new branch from ${prData?.base ?? 'the default branch'}; click for no branch` : `A detached copy of ${prData?.base ?? 'the default branch'}, no branch; click for a new branch`,
-        onClick: acc === 'write' ? undefined : () => setOverride(o => ({ ...o, branch: !br })),
+        tip: rv ? 'This review uses a detached checkout.' : acc === 'write' ? `A new branch from ${prData?.base ?? 'the default branch'}; edits always get their own branch` : br ? `A new branch from ${prData?.base ?? 'the default branch'}; click for no branch` : `A detached copy of ${prData?.base ?? 'the default branch'}, no branch; click for a new branch`,
+        onClick: rv || acc === 'write' ? undefined : () => setOverride(o => ({ ...o, branch: !br })),
       }] : []),
     ];
   });
@@ -119,9 +123,9 @@ export function NewConversation(props: { initialProject: string | null; initialR
   const page = { kind: 'project' as const, id: 'new', roleId: 'new' };
   const reason = () => (!online.value ? 'offline' : !chosen() ? (presets.error ? 'Presets did not load' : presets.data ? 'No preset can start here' : 'Loading presets') : undefined);
   // The settings a start would use now (read after an await, so a change during the upload wait is seen).
-  const settings = () => untrack(() => JSON.stringify({ project: project(), chosen: chosen()?.id, access: access(), branch: branch() }));
+  const settings = () => untrack(() => JSON.stringify({ project: project(), chosen: chosen()?.id, reviewer: reviewer()?.id, access: access(), branch: branch() }));
   const send = async (text: string) => {
-    const p = untrack(project), ch = untrack(chosen), acc = untrack(access), br = untrack(branch), k = untrack(key);
+    const p = untrack(project), ch = untrack(chosen), acc = untrack(access), br = untrack(branch), k = untrack(key), rv = untrack(reviewer)?.id;
     const scope = authorizedDraftScope({ kind: 'project' as const, id: k, roleId: ch?.id ?? '' }), shown = settings();
     // Files still uploading finish first; a failed one fails the start and stays on its chip.
     let attachments: string[];
@@ -131,13 +135,13 @@ export function NewConversation(props: { initialProject: string | null; initialR
     if (settings() !== shown) {
       const e = Error('The settings or files changed while the files uploaded; check them and send again.'); setError(e.message); throw e;
     }
-    const body = { ...(p ? { projectId: p, branch: br } : {}), preset: ch!.id, access: acc, text, ...(attachments.length ? { attachments } : {}) };
+    const body = { ...(p ? { projectId: p, branch: br } : {}), preset: ch!.id, access: acc, text, ...(rv ? { reviewer: rv } : {}), ...(attachments.length ? { attachments } : {}) };
     const sendKey = submissionKey(body);
     try {
       setError('');
       const request = await prepareSending(scope, 'session_start', body);
       // A retry of an unknown send keeps its original body (api.ts); never start it with other settings than shown.
-      if (request.access !== acc || (p && request.branch !== br)) {
+      if (request.access !== acc || (p && request.branch !== br) || request.reviewer !== rv) {
         throw Object.assign(Error('This text was sent with other settings and its outcome is unknown; change the text to start anew.'), { keep: true });
       }
       const r = await writeOnce('session_start', request, () => setError('unknown, retrying'), { signal: alive });
@@ -174,6 +178,11 @@ export function NewConversation(props: { initialProject: string | null; initialR
             </Show>
           </Show>
         </DetailSection>
+        <Show when={reviewer()}>
+          <DetailSection title="Reviewer">
+            <PresetPicker label="Reviewer" presets={reviewerOptions} value={reviewerId()} onChange={setReviewerId} />
+          </DetailSection>
+        </Show>
         <Show when={error()}>{err => <ErrorBanner text={err()} />}</Show>
         <Composer
           draftPersistence={draftPersistence()}

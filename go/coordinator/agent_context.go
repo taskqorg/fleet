@@ -539,6 +539,9 @@ func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransit
 	if err := sessionDirects(q, &s); err != nil {
 		return none, err
 	}
+	if s.ReviewPending {
+		return none, fail(409, "Start a separate conversation to change a pending Fleet Review")
+	}
 	current, _ := s.profile()
 	pid := firstString(b.ProfileID, current.ID)
 	if fleetDesigner(s.ProjectID, current.ID) && b.WorkingDirectory != nil {
@@ -727,6 +730,9 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	source, err := sessionLocked(q, sid)
 	if err != nil {
 		return none, err
+	}
+	if source.ReviewPending {
+		return none, fail(409, "Start a separate conversation to fork a pending Fleet Review")
 	}
 	profile, _ := source.profile()
 	if fleetDesigner(source.ProjectID, profile.ID) {
@@ -1028,6 +1034,13 @@ func sessionAttach(q *Request, r *contract.SessionTaskAttachRequest) (contract.S
 // subjectKey: a conversation subject a start may name (fleet-conversations.md#words); a run is never one.
 var subjectKey = regexp.MustCompile(`^(task|question|pr|host|delivery|trigger):\S+$`)
 
+func reviewRequestHash(q *Request, r *contract.SessionStartRequest) string {
+	request := *r
+	// A retry can come from the next turn of the same directing conversation.
+	request.CallerExecutionId = nil
+	return frameHash([]any{director(q), request})
+}
+
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
 	given := bodyKeys(q)
@@ -1042,6 +1055,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if rid == "" {
 		return none, fail(400, "Expected requestId")
 	}
+	reviewer := deref(r.Reviewer)
 	var project rawObject
 	key := pid + ":" + rid
 	if pid != "" {
@@ -1060,6 +1074,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, err
 	} else if len(old) > 0 {
 		o := old[0]
+		if o.ReviewRequestHash != "" && o.ReviewRequestHash != reviewRequestHash(q, r) {
+			return none, fail(409, "requestId already started a different Fleet Review")
+		}
 		for _, c := range []struct {
 			key      string
 			conflict bool
@@ -1069,6 +1086,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			{"branch", o.Branch != nil && (r.Branch == nil || *r.Branch != *o.Branch)},
 			{"role", o.Role != "" && deref(r.Role) != o.Role},
 			{"siteTargetId", deref(r.SiteTargetId) != o.SiteTargetID},
+			{"reviewer", reviewer != o.ReviewChoice},
 		} {
 			if given[c.key] && c.conflict {
 				return none, fail(409, "requestId already started a session with another "+c.key)
@@ -1102,7 +1120,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}](project).Roles[role])
 	} else if !givenProfile && pre != nil {
 		r, id, _, unavailable := resolvePreset(q, *pre, project)
-		if unavailable != "" {
+		if unavailable != "" && !fleetReviewPreset(pid, *pre, r, id) {
 			return none, fail(400, unavailable)
 		}
 		role, profileID = r, id
@@ -1113,6 +1131,24 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 				return none, fail(403, "Profile not in project roles")
 			}
 		}
+	}
+	scopedReview := pid == fleetReviewProject && !givenProfile && role == "reviewer" &&
+		profileID == claudeReviewProfile && (pre == nil || fleetReviewPreset(pid, *pre, role, profileID))
+	if given["reviewer"] && (!scopedReview || reviewer != reviewAuto && reviewProfileID(reviewer) == "") {
+		return none, fail(400, "Reviewer choice requires the standard Fleet Review")
+	}
+	if scopedReview && reviewer == "" && (r.Access == nil || *r.Access == "read") &&
+		!isTrue(r.Branch) && !given["siteTargetId"] {
+		reviewer = reviewAuto
+		if deref(r.Account) != "" {
+			reviewer = reviewClaude // the pre-existing account pin was on the role's Claude profile
+		}
+	}
+	if reviewer != "" && (r.Access != nil && *r.Access != "read" || isTrue(r.Branch) || given["siteTargetId"]) {
+		return none, fail(400, "Fleet Review uses a detached read-only checkout")
+	}
+	if reviewer == "" && profileID == codexReviewProfile && pid != fleetReviewProject {
+		return none, fail(403, "Codex reviewer is scoped to Fleet Review")
 	}
 	design := fleetDesigner(pid, profileID)
 	if pid == "fleet" && (role == "designer" || pre != nil && pre.ID == "design") && !design {
@@ -1125,7 +1161,16 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		role = "designer"
 	}
 	profile := roleProfile(q, profileID)
-	if profileID == "" || profile == nil {
+	if reviewer == reviewAuto {
+		profile = nil
+	} else if reviewer != "" {
+		var err error
+		profile, err = reviewProfile(q, reviewer)
+		if err != nil {
+			return none, err
+		}
+	}
+	if reviewer != reviewAuto && (profileID == "" || profile == nil) {
 		return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 	}
 	// A read-only conversation stays read-only one hop later: the sessions its agent starts are read-only too, by default
@@ -1158,6 +1203,12 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, "Expected branch true|false")
 		}
 		branch = *r.Branch
+	}
+	if reviewer != "" || profileID == codexReviewProfile {
+		if given["access"] && access != "read" || given["branch"] && branch || given["siteTargetId"] {
+			return none, fail(400, "Fleet Review uses a detached read-only checkout")
+		}
+		access, branch = "read", false
 	}
 	// Write work needs its own branch: commits on a detached worktree could never be delivered.
 	if design {
@@ -1205,10 +1256,17 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, "subject is task:, question:, pr:, host:, delivery: or trigger: and an id")
 		}
 		pp := strPtr(agentView[agentProfile](profile).ID)
-		if err := acquireTxLock(q, "session-subject:"+deref(pp)+":"+role+":"+subject); err != nil {
+		reviewSubject := pid == fleetReviewProject && (reviewer != "" || deref(pp) == claudeReviewProfile || deref(pp) == codexReviewProfile)
+		lockProfile := deref(pp)
+		if reviewSubject {
+			lockProfile = "fleet-review"
+		}
+		if err := acquireTxLock(q, "session-subject:"+lockProfile+":"+role+":"+subject); err != nil {
 			return none, err
 		}
-		id, err := q.db().SessionOpenBySubject(q.ctx(), db.SessionOpenBySubjectParams{Subject: subject, ProfileID: pp, Role: role})
+		id, err := q.db().SessionOpenBySubject(q.ctx(), db.SessionOpenBySubjectParams{
+			Subject: subject, ProfileID: pp, Role: role, FleetReview: reviewSubject, AutoReview: reviewer == reviewAuto,
+		})
 		if err == nil {
 			return none, fail(409, "Conversation "+id+" is open about "+subject+": message it, or archive it first")
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -1237,7 +1295,10 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus}
+		Focus: focus, ReviewChoice: reviewer, ReviewPending: reviewer != ""}
+	if reviewer != "" {
+		s.ReviewRequestHash = reviewRequestHash(q, r)
+	}
 	presetID := ""
 	if pre != nil {
 		presetID, s.Preset = pre.ID, pre.ID

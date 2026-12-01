@@ -316,6 +316,9 @@ func delegationsOf(q *Request, ds [][]byte, err error) ([]rawObject, error) {
 }
 
 type sessionPayload struct {
+	ReviewChoice         string                 `json:"reviewChoice,omitempty"`
+	ReviewRequestHash    string                 `json:"reviewRequestHash,omitempty"`
+	ReviewPending        bool                   `json:"reviewPending,omitempty"`
 	DeliveryID           string                 `json:"deliveryId,omitempty"`
 	AgentConfig          json.RawMessage        `json:"agentConfig,omitempty"`
 	StartRequest         string                 `json:"startRequest,omitempty"`
@@ -509,6 +512,9 @@ func sessionPutRow(q *Request, row db.Session, payload []byte) error {
 
 func sessionPut(q *Request, s *agentSession) error {
 	p := sessionPayload{
+		ReviewChoice:         s.ReviewChoice,
+		ReviewRequestHash:    s.ReviewRequestHash,
+		ReviewPending:        s.ReviewPending,
 		DeliveryID:           s.DeliveryID,
 		AgentConfig:          s.AgentConfig,
 		StartRequest:         s.StartRequest,

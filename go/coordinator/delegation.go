@@ -36,19 +36,19 @@ type delegationRoute struct {
 // delegationRec: the delegation record (put "delegation", keyed by its child execution); report and any other field
 // another area writes stay in rest.
 type delegationRec struct {
-	ID                      string              `json:"id"`
-	ParentExecutionID       string              `json:"parentExecutionId"`
-	ParentSessionID         string              `json:"parentSessionId"`
-	ChildExecutionID        string              `json:"childExecutionId"`
-	ChildSessionID          string              `json:"childSessionId"`
-	Request                 delegationReq       `json:"request"`
-	ResultRoute             delegationRoute     `json:"resultRoute"`
-	State                   string              `json:"state"`
-	RoutingError            string              `json:"routingError,omitempty"`
-	SourceTexts             map[string]string   `json:"sourceTexts,omitempty"`
-	SourceInputs            *[]delegationSource `json:"sourceInputs,omitempty"`
-	Result                  json.RawMessage       `json:"result,omitempty"` // delegationResult as stored
-	ContinuationExecutionID string                `json:"continuationExecutionId,omitempty"`
+	ID                      string                 `json:"id"`
+	ParentExecutionID       string                 `json:"parentExecutionId"`
+	ParentSessionID         string                 `json:"parentSessionId"`
+	ChildExecutionID        string                 `json:"childExecutionId"`
+	ChildSessionID          string                 `json:"childSessionId"`
+	Request                 delegationReq          `json:"request"`
+	ResultRoute             delegationRoute        `json:"resultRoute"`
+	State                   string                 `json:"state"`
+	RoutingError            string                 `json:"routingError,omitempty"`
+	SourceTexts             map[string]string      `json:"sourceTexts,omitempty"`
+	SourceInputs            *[]delegationSource    `json:"sourceInputs,omitempty"`
+	Result                  json.RawMessage        `json:"result,omitempty"` // delegationResult as stored
+	ContinuationExecutionID string                 `json:"continuationExecutionId,omitempty"`
 	Report                  *contract.WorkerReport `json:"report,omitempty"`
 	rest                    recordRest
 }
@@ -248,28 +248,53 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		return nil, fail(403, "Delegation unavailable")
 	}
 	pcfg := delegationAgentOf(parent.AgentConfig)
-	if !inList(pcfg.DelegationProfiles, req.ProfileId) {
-		return nil, fail(403, "Child profile not granted")
-	}
-	if len(existing) > 0 {
-		return nil, fail(409, "One child per invocation")
-	}
-	trusted, err := readTrustedProfile(q, req.ProfileId)
-	if err != nil {
-		return nil, err
-	}
-	profile := json.RawMessage(jsonBytes(trusted))
 	ps, err := sessionByID(q, parent.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	if delegationAgentOf(profile).harness() != pcfg.harness() {
+	reviewer := ""
+	if ps.ProjectID == fleetReviewProject && inList(pcfg.DelegationProfiles, claudeReviewProfile) {
+		switch req.ProfileId {
+		case "review-auto":
+			reviewer = reviewAuto
+		case claudeReviewProfile:
+			reviewer = reviewClaude
+		case codexReviewProfile:
+			reviewer = reviewCodex
+		}
+	}
+	if reviewer == "" && !inList(pcfg.DelegationProfiles, req.ProfileId) {
+		return nil, fail(403, "Child profile not granted")
+	}
+	if reviewer != "" && reviewer != reviewAuto && ps.Account != "" && reviewer != pcfg.harness() {
+		return nil, fail(409, "The selected reviewer cannot use the parent conversation's pinned account")
+	}
+	if len(existing) > 0 {
+		return nil, fail(409, "One child per invocation")
+	}
+	var profile json.RawMessage
+	if reviewer != reviewAuto {
+		var trusted rawObject
+		if reviewer != "" {
+			trusted, err = reviewProfile(q, reviewer)
+		} else {
+			trusted, err = readTrustedProfile(q, req.ProfileId)
+		}
+		if err != nil {
+			return nil, err
+		}
+		profile = jsonBytes(trusted)
+	}
+	if reviewer == "" && (req.ProfileId == codexReviewProfile || delegationAgentOf(profile).harness() != pcfg.harness()) {
 		return nil, fail(403, "Cross-harness child needs an explicit account binding")
 	}
 	session := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: profile, ParentExecutionID: parent.ID, Account: ps.Account}
-	if ps.Access == "read" { // a read-only conversation's child is read-only too, with no branch (presets.go)
-		branch := false
-		session.Access, session.Branch = "read", &branch
+	if ps.Access == "read" || reviewer != "" {
+		session.Access, session.Branch = "read", new(false)
+	}
+	if reviewer != "" {
+		session.ProjectID, session.HostID = ps.ProjectID, ps.HostID
+		session.ReviewChoice, session.ReviewPending = reviewer, true
 	}
 	if err := sessionPut(q, &session); err != nil {
 		return nil, err
@@ -378,6 +403,15 @@ func (a *App) delegationReady(q *Request, e rawObject) (bool, error) {
 	return ok, err
 }
 
+func delegationParentReady(q *Request, id string) (delegationExecution, bool, error) {
+	parent, err := executionGetAs[delegationExecution](q, id)
+	if err != nil || parent.State != "succeeded" {
+		return parent, false, err
+	}
+	cancelled, err := q.db().DelegationParentTaskCancelled(q.ctx(), parent.ID)
+	return parent, !cancelled, err
+}
+
 // delegationBind: delegationReady on the typed record; bound when e was written with its inputs bound.
 func (a *App) delegationBind(q *Request, e *delegationExecution) (ok, bound bool, err error) {
 	if e.ContinuationOf != nil {
@@ -392,12 +426,8 @@ func (a *App) delegationBind(q *Request, e *delegationExecution) (ok, bound bool
 	if e.ParentExecutionID == nil {
 		return true, false, nil
 	}
-	parent, err := executionGetAs[delegationExecution](q, *e.ParentExecutionID)
-	if err != nil || parent.State != "succeeded" {
-		return false, false, err
-	}
-	cancelled, err := q.db().DelegationParentTaskCancelled(q.ctx(), parent.ID)
-	if err != nil || cancelled {
+	parent, ready, err := delegationParentReady(q, *e.ParentExecutionID)
+	if err != nil || !ready {
 		return false, false, err
 	}
 	if e.InputsBound {

@@ -199,6 +199,10 @@ func sessionPresets(q *Request, r *contract.SessionPresetsRequest) (contract.Ses
 	}
 	for _, p := range ps {
 		role, profileID, profile, unavailable := resolvePreset(q, p, settings) // ponytail: one profile read per preset (five); cache by id if presets grow
+		reviewerPicker := fleetReviewPreset(deref(r.ProjectId), p, role, profileID)
+		if reviewerPicker {
+			unavailable = ""
+		}
 		if unavailable == "" && deref(r.ProjectId) == "fleet" && p.ID == "design" && (role != "designer" || profileID != designProfileID) {
 			unavailable = "Fleet Design requires the codex-designer profile in the designer role"
 		}
@@ -210,6 +214,9 @@ func sessionPresets(q *Request, r *contract.SessionPresetsRequest) (contract.Ses
 		}
 		x := contract.SessionPreset{Id: p.ID, Name: p.Name, Description: p.Description, Access: contract.SessionAccess(p.Access), Branch: p.Branch, Source: source,
 			Role: optStr(role), ProfileId: optStr(profileID), Starter: optStr(p.Starter), Unavailable: optStr(unavailable)}
+		if reviewerPicker {
+			x.ReviewerPicker = ptr(true)
+		}
 		if profile != nil {
 			var pr struct {
 				Harness string `json:"harness"`

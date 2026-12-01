@@ -569,7 +569,7 @@ func executionPutRaw(q *Request, e rawObject) error {
 	task := firstString(e.text("deliveryId"), sess.DeliveryID, sess.TaskID)
 	profile := e.object("agentConfig").text("id")
 	harness := ""
-	if kind == "agent_run" {
+	if kind == "agent_run" && (e.object("dispatch").text("reviewer") != reviewAuto || jsonIsObject(e["agentConfig"])) {
 		harness = harnessOfProfile(e["agentConfig"])
 	}
 	experiment, variant, err := executionLabContext(q, parent, project, e.val("experimentId"), e.val("variant"))

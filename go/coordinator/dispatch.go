@@ -257,15 +257,17 @@ type candidateSubscription struct {
 }
 
 type candidate struct {
-	Subscription *candidateSubscription `json:"subscription"`
-	Host         string                 `json:"host"`
-	Skipped      string                 `json:"skipped,omitempty"`
-	Cause        string                 `json:"cause,omitempty"`
-	Warnings     []string               `json:"warnings"`
-	Stop         bool                   `json:"stop,omitempty"`
-	binding      *resolvedAccount
-	limitAccount *dispatchAccountRec
-	probeSince   time.Time
+	Reviewer      string `json:"reviewer,omitempty"`
+	reviewProfile json.RawMessage
+	Subscription  *candidateSubscription `json:"subscription"`
+	Host          string                 `json:"host"`
+	Skipped       string                 `json:"skipped,omitempty"`
+	Cause         string                 `json:"cause,omitempty"`
+	Warnings      []string               `json:"warnings"`
+	Stop          bool                   `json:"stop,omitempty"`
+	binding       *resolvedAccount
+	limitAccount  *dispatchAccountRec
+	probeSince    time.Time
 }
 
 type dispatchContext struct {
@@ -589,6 +591,7 @@ func subOf(a *dispatchAccountRec) *candidateSubscription {
 
 // dispatchSpec: an execution's dispatch record (enqueue): where and how it starts.
 type dispatchSpec struct {
+	Reviewer         string          `json:"reviewer,omitempty"`
 	ProjectID        *string         `json:"projectId,omitempty"`
 	Harness          string          `json:"harness,omitempty"`
 	Host             *string         `json:"host,omitempty"`
@@ -651,6 +654,7 @@ type dispatchAgentProfile struct {
 type dispatchExecution struct {
 	ID                    string               `json:"id"`
 	SessionID             string               `json:"sessionId,omitempty"`
+	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
 	HostID                *string              `json:"hostId,omitempty"`
 	State                 string               `json:"state,omitempty"`
 	StopRequested         *bool                `json:"stopRequested,omitempty"`
@@ -908,11 +912,20 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 			checkout := deref(x.WorkingDirectory)
 			if checkout == "" {
 				for _, co := range cos {
-					if co.HostID == id {
-						checkout = co.CheckoutPath
-						break
+					if co.HostID != id {
+						continue
 					}
+					if x.Reviewer != "" && (co.CheckoutPath == "" || co.Repo != nil &&
+						(len(settings.Repos) == 0 || settings.Repos[0].ID != *co.Repo)) {
+						continue
+					}
+					checkout = co.CheckoutPath
+					break
 				}
+			}
+			if x.Reviewer != "" && len(settings.Repos) != 0 && checkout == "" {
+				skip("No compatible repository checkout on "+id, "host:"+id+":review-checkout")
+				continue
 			}
 			if haveRoots && checkout != "" {
 				// The project's environments for this host are an allow-list of their own (the executor's
@@ -955,6 +968,10 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					skip(he.Msg, causeOf(*s, id, he.Msg))
 					continue
 				}
+				if x.Reviewer != "" && b == nil {
+					skip("No compatible managed subscription", "director:"+dir+":"+harness)
+					continue
+				}
 				if b != nil {
 					b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
 				}
@@ -965,7 +982,13 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 				}
 				quota := quotaAccountID(s.ID, k.quotaAliases)
 				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], s.SwitchPct)
-				over, since := placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
+				var over string
+				var since time.Time
+				if x.Reviewer == "" {
+					over, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
+				} else {
+					over, since = reviewQuota(s.SwitchPct, readings, limitNow, limitInterval, e.Model)
+				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
 				}
@@ -977,12 +1000,16 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 					c.Warnings = append(c.Warnings, fmt.Sprintf("%s can read this login (Claude on a host held by someone else)", deref(hv.Holder)))
 				}
 			} else {
-				if harness != "codex" && deref(x.Account) == "" {
+				if (harness != "codex" || x.Reviewer != "") && deref(x.Account) == "" {
 					if elsewhere := boundElsewhere(ranked, id); elsewhere != "" {
 						skip(fmt.Sprintf("no %s subscription of %v is bound to %s (%s); run it there or without a host", harness, jsText(e.DirectedBy), id, elsewhere), "host:"+id+":subscription:"+harness)
 						continue
 					}
 					skip(fmt.Sprintf("no %s subscription of %v applies", harness, jsText(e.DirectedBy)), fmt.Sprintf("director:%v:%s", jsText(e.DirectedBy), harness))
+					continue
+				}
+				if x.Reviewer != "" {
+					skip("No compatible managed subscription", "director:"+dir+":"+harness)
 					continue
 				}
 				if dir != "" && deref(hv.Holder) != dir {
@@ -1263,7 +1290,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 		}
-		cs, err := a.rankCandidates(q, &e, k)
+		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.ParentExecutionID != nil {
+			if _, ready, err := delegationParentReady(q, *e.ParentExecutionID); err != nil || !ready {
+				return err
+			}
+		}
+		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
 			return err
 		}
@@ -1316,7 +1348,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err := exec(q, "SAVEPOINT start_command"); err != nil {
 				return err
 			}
-			if _, err := a.startCommand(q, claimed, best.Host, best.binding); err != nil {
+			if e.Dispatch != nil && e.Dispatch.Reviewer == reviewAuto && best.Reviewer == reviewCodex {
+				if claimed.rest == nil {
+					claimed.rest = recordRest{}
+				}
+				claimed.rest["reviewNote"] = jsonBytes(autoCodexReviewNote(cs))
+			}
+			if _, err := a.startCandidate(q, claimed, best); err != nil {
 				var pending *designBuildWait
 				if errors.As(err, &pending) {
 					if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
@@ -1377,7 +1415,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
 		// was queued is read by then. A Lab trial keeps its own rule and wording.
-		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason && pinnedHostLacks(&e, cs)
+		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason &&
+			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && pinnedHostLacks(&e, cs)
 		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
 			// reason, so the trial reads why instead of waiting until someone cancels it without a cause (DAM Lab,
@@ -1476,7 +1515,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if !isBackpressureCause(cause) {
+		if !isBackpressureCause(cause) && !(e.Dispatch != nil && e.Dispatch.Reviewer != "" && strings.HasSuffix(cause, ":limit")) {
 			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
 			afterCommit(q, func() { st.add(cause, s) })
 		}
@@ -1804,6 +1843,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	profile, _ := profileOf(liveSession.AgentConfig)
 	design := fleetDesigner(deref(d.ProjectID), profile.ID)
 	writes := deref(d.ProjectID) == "fleet" && !design && deref(liveSession.Access) != "read" && deref(d.Access) != "read"
+	if profile.ID == codexReviewProfile && (deref(d.ProjectID) != fleetReviewProject ||
+		deref(d.Access) != "read" || d.Branch == nil || *d.Branch) {
+		return none, fail(403, "Codex reviewer requires a detached read-only Fleet checkout")
+	}
 	if design {
 		if deref(liveSession.Role) != "designer" || presetSettingsOf(projectSettingsOf(q, "fleet")).Roles["designer"] != designProfileID {
 			return none, fail(403, "Fleet Design requires the official designer role")

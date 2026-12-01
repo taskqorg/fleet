@@ -149,6 +149,12 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: agentOpt(last), LastAccount: agentOpt(lastAccount),
 			NativeStale: nativeStale, Input: input, Payload: payloadRaw}}
+	if s.ReviewPending && s.ProjectID == fleetReviewProject && s.Access == "read" && s.Branch != nil && !*s.Branch {
+		e.Dispatch.Reviewer = s.ReviewChoice
+		if s.ReviewChoice == reviewAuto {
+			e.Dispatch.Harness, e.Model, e.Effort = "", "", nil
+		}
+	}
 	if hasProfile {
 		e.AgentConfig, e.ProfileSha256, e.Model, e.Effort = s.AgentConfig, frameHash(jsonValue(s.AgentConfig)), firstString(ac.Model, contract.HarnessDefaultModel(s.harness())), ac.Effort
 		ref, err := definitionRef(q, "agent", ac.ID, jsonValue(s.AgentConfig))

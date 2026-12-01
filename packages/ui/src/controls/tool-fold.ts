@@ -11,7 +11,7 @@ export type ToolGroup = {
   kind: 'tools'; key: string; words: string; calls: ToolCall[]; state: 'done' | 'running' | 'failed';
   secs: number; startedAt?: number; executionId: string | null;
 };
-export type FoldedRow = Of<'text'> | Of<'question'> | Of<'result'> | ToolGroup;
+export type FoldedRow = Of<'text'> | Of<'question'> | Of<'result'> | Of<'boundary'> | ToolGroup;
 
 /** Fleet's own notices to an agent (a watch timer, a wake, a run request): system events, folded like tools (OR-52). */
 export const isNotice = (b: Block): b is Of<'text'> => b.kind === 'text' && b.role === 'operator' && b.by === 'Fleet';
@@ -170,7 +170,11 @@ export function foldBlocks(blocks: Block[], executions: ReadonlyMap<string, stri
       continue;
     }
     flush();
-    if (b.kind === 'boundary') { exec = b.executionId; continue; }
+    if (b.kind === 'boundary') {
+      exec = b.executionId;
+      if (b.reviewNote || b.reviewPending && b.waitDetail) rows.push(b);
+      continue;
+    }
     // Open questions sit in the card above the transcript; withdrawn and expired ones are internal notices.
     if (b.kind === 'question' && b.state !== 'answered') continue;
     rows.push(b);

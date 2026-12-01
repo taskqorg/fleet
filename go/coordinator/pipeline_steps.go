@@ -937,6 +937,18 @@ func stepPublishes(step *pipelineDefStep, profile rawObject) bool {
 	return step.Publishes || p.Publishing
 }
 
+func fleetReviewStep(run *runRecord, step *pipelineDefStep) bool {
+	output, _ := jsonString(step.Output)
+	return run.FleetReview && run.project() == fleetReviewProject &&
+		step.ID == "review" && step.Profile == claudeReviewProfile && output == pipelineReviewReply && !step.Publishes
+}
+
+func autoReviewStep(run *runRecord, step *pipelineDefStep) bool {
+	o := run.Overrides
+	return fleetReviewStep(run, step) && o.Profile == "" && len(o.Model) == 0 &&
+		len(o.Skills) == 0 && len(o.Candidate) == 0 && o.Account == ""
+}
+
 func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecutionID, prompt string, inputs []fileRef) (string, error) {
 	if id := run.ExperimentID; id != "" {
 		requester, err := labRequester(q, id)
@@ -948,9 +960,14 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 		}
 	}
 	overrides := &run.Overrides
-	_, profile, err := stepProfile(q, step, overrides)
-	if err != nil {
-		return "", err
+	var profile rawObject
+	auto := autoReviewStep(run, step)
+	if !auto {
+		var err error
+		_, profile, err = stepProfile(q, step, overrides)
+		if err != nil {
+			return "", err
+		}
 	}
 	web := "connections"
 	if len(overrides.WebRoute) > 0 {
@@ -966,6 +983,16 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), PipelineRunID: run.ID, DirectedBy: run.director(), Account: overrides.Account,
 		ProjectID: run.project()}
+	if fleetReviewStep(run, step) || profile.text("id") == codexReviewProfile {
+		if run.project() != fleetReviewProject || profile.text("id") == codexReviewProfile && !fleetReviewStep(run, step) {
+			return "", fail(403, "Codex reviewer is scoped to Fleet Review")
+		}
+		s.Access, s.Branch = "read", new(false)
+		if auto {
+			s.ReviewChoice, s.ReviewPending = reviewAuto, true
+			prompt = strings.Replace(prompt, "inspect the staged files with Read, Glob and Grep", "inspect the staged files using your granted read-only tools", 1)
+		}
+	}
 	if err := sessionPut(q, &s); err != nil {
 		return "", err
 	}
