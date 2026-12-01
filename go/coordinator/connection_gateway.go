@@ -237,10 +237,12 @@ func schedulePublish(ctx context.Context, caller string) {
 	}
 }
 
+const snapshotCoalescing = coalescedSerial
+
 var publishSnapshot = coalesced("snapshot", func(ctx context.Context, trigger snapshotTrigger) error {
 	ctx = obs.WithRemote(obs.WithRun(ctx, trigger.run), trigger.traceparent)
 	return writeSnapshot(ctx, trigger.app, trigger.caller, "coalesced")
-})
+}, snapshotCoalescing)
 
 // secretFilesHolder: whether files in the secret directory may register keys for a connection held by holder: the owner,
 // or a known person with full access (site-agents creates connections for the owner). Another holder's connection never
