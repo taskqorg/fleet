@@ -4,5 +4,5 @@ import replay from './observed.json';
 export const observed: LiveIndicesData = {
   ...replay,
   flow: replay.flow as LiveIndicesData['flow'],
-  cost: replay.cost.map(point => ({ ...point, indexPartial: false })),
+  cost: replay.cost as LiveIndicesData['cost'],
 };

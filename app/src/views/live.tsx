@@ -72,7 +72,7 @@ const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasin
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
 type Problem = { host: string | null; cause: string; text: string; n: number; since: number; latest: number };
 type LiveReturn = { hour?: number; scroll: number; focus?: string };
-const LIVE_FOCUS = ['.li input[type="range"]', '.li-latest', '.li h2', '.live-bar button'];
+const LIVE_FOCUS = ['.li-plot[data-plot="flow"]', '.li-plot[data-plot="cost"]', '.li-latest', '.li h2', '.live-bar button'];
 
 export function Live(props: { wall: boolean }) {
   const [, go] = useLocation();
