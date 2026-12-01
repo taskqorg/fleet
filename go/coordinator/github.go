@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // githubPublicRepo: the one repository read without a key.
@@ -319,16 +320,42 @@ func readTokenFor(ctx context.Context, a *App, connection, project string) (stri
 	return readTokenForActor(ctx, a, connection, project, "coordinator")
 }
 
+// gatewayReadCaller classifies the originating work, independently of the
+// connection and cache key (Delivery and CI can share both).
+func gatewayReadCaller(ctx context.Context, system string) string {
+	if span := obs.From(ctx); span != nil {
+		switch span.Name {
+		case "pass.telegram-poll":
+			return "telegram-poll"
+		case "pass.delivery", "delivery.forge-token", "delivery.pins":
+			return "delivery"
+		case "pass.runners-ci":
+			return "runners-ci"
+		case "pass.youtrack-reconcile":
+			return "youtrack-reconcile"
+		}
+	}
+	if system == youtrackActor {
+		return "youtrack"
+	}
+	return "read-token"
+}
+
+type gatewayMintCallerKey struct{}
+
 func readTokenForActor(ctx context.Context, a *App, connection, project, system string) (string, func(), error) {
 	if !connName.MatchString(connection) {
 		return "", nil, fmt.Errorf("%s: connection-unavailable", connection)
 	}
 	key := connection + " " + project + " " + system
-	_, lockWait := telegramPollStage(ctx, "read-token-lock")
+	caller := gatewayReadCaller(ctx, system)
+	_, lockWait := gatewayTiming(ctx, "read-token-lock-wait", caller)
+	_, pollWait := telegramPollStage(ctx, "read-token-lock")
 	unlock := readTokLocks.lock(key) // concurrent reads of one key share its mint; other keys never wait
+	lockWait.End(nil)
 	defer unlock()
 	readTokMu.Lock()
-	lockWait.End(nil)
+	pollWait.End(nil)
 	if t := readToks[key]; t != nil && time.Now().Before(t.until) {
 		t.users++
 		readTokMu.Unlock()
@@ -339,21 +366,25 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 	readTokMu.Unlock()
 	exec := connection + "-read:" + newID()
 	var token string
-	mintCtx, mint := telegramPollStage(ctx, "read-token-mint")
-	err := a.store.Write(mintCtx, nil, []string{GLOBAL}, func(q *Request) error {
+	mintCtx, mint := gatewayTiming(ctx, "read-token-mint", caller)
+	_, pollMint := telegramPollStage(ctx, "read-token-mint")
+	err := a.store.Write(context.WithValue(mintCtx, gatewayMintCallerKey{}, caller), nil, []string{GLOBAL}, func(q *Request) error {
 		m, err := mintGrantFor(q, mintRun{ExecutionID: &exec, ProjectID: &project, Step: true, SystemActor: &system}, []string{connection})
 		token = deref(m.Token)
 		return err
 	})
+	mintErr := err
+	if mintErr == nil && token == "" {
+		mintErr = errConnUnavailable
+	}
+	mint.End(mintErr)
+	pollMint.End(mintErr)
 	if err != nil {
-		mint.End(err)
 		return "", nil, fmt.Errorf("token for %s: %w", connection, err)
 	}
 	if token == "" {
-		mint.End(errConnUnavailable)
 		return "", nil, fmt.Errorf("%s: %w (not granted to %s, or intake closed)", connection, errConnUnavailable, project)
 	}
-	mint.End(nil)
 	// Revoked at its end whatever happens next (its last read's release, else the read-tokens pass; a restart revokes it
 	// too: revokeSteps); its calls are ingested then. The gateway must see the token before the call; a failed snapshot
 	// revokes it at once.
@@ -363,7 +394,7 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 	readTokMu.Lock()
 	readTokEnds[exec] = t
 	readTokMu.Unlock()
-	if err := writeSnapshot(context.WithoutCancel(ctx), a); err != nil {
+	if err := writeSnapshot(context.WithoutCancel(ctx), a, caller, "sync"); err != nil {
 		readTokMu.Lock()
 		t.until, t.users = time.Time{}, 0
 		readTokMu.Unlock()

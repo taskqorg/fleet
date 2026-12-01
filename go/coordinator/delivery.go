@@ -229,10 +229,17 @@ type ghRepo struct {
 // deliverySpan traces only the periodic delivery pass and its descendants. The
 // shared forge and Store paths also serve other passes and interactive calls.
 func deliverySpan(ctx context.Context, stage string) (context.Context, *obs.Span) {
-	if parent := obs.From(ctx); parent != nil && (parent.Name == "pass.delivery" || strings.HasPrefix(parent.Name, "delivery.")) {
+	if deliverySpanParent(obs.From(ctx)) || ctx.Value(deliveryGatewayTimingKey{}) == true {
 		return obs.Start(ctx, "delivery."+stage, obs.KindInternal)
 	}
 	return ctx, nil
+}
+
+// A shared timing span can sit between the Delivery parent and its DB spans.
+type deliveryGatewayTimingKey struct{}
+
+func deliverySpanParent(span *obs.Span) bool {
+	return span != nil && (span.Name == "pass.delivery" || strings.HasPrefix(span.Name, "delivery."))
 }
 
 func deliveryPass(ctx context.Context, a *App) error {

@@ -10,6 +10,8 @@ The component groups its implementation by domain: projects, tasks, sessions and
 
 For a delivery completion gap, call `telemetry_trace` with `deliveryWindow: {fromMs, beforeMs}` in Unix milliseconds. A caller with full access gets the longest retained, completed `pass.delivery` trace whose start falls in that half-open window. The periodic pass records preflight, repository collection, samples, change notification, snapshot and task reconciliation as applicable. Forge read spans distinguish the cache lock, token preparation and outbound request. `delivery.db-begin` covers connection acquisition through PostgreSQL BEGIN. `delivery.db` includes transaction work and settlement, with the existing GLOBAL and DISPATCH lock waits nested inside it.
 
+Gateway token traces separate `gateway.read-token-lock-wait` from `gateway.read-token-mint`. A cache hit has the lock wait but no mint or synchronous publication. Each `gateway.snapshot` identifies its bounded caller, synchronous or coalesced mode, and the process-local mutex lifetime. Its wait and hold are separate spans, with the database read transaction and file publication (including encoding and rename) inside the hold. Compare overlapping wait and hold intervals under the same mutex identity to identify the holder. A missing hold leaves attribution unknown. A coalesced write takes its caller and trace from the last trigger, which can represent several changes. These diagnostic timings are check spans. The existing Telegram and Delivery operation spans remain alert inputs.
+
 Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet-standard.md); rules checked by [design_rules_test.go](design_rules_test.go) ([DESIGN_RULES.md](DESIGN_RULES.md)).
 
 ## Interface
