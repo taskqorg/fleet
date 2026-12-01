@@ -62,7 +62,7 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 	if err != nil {
 		return err
 	}
-	choices, _ := telegramDecisionChoices(row.Options, data, tp.Language)
+	choices, _, numbered := telegramDecisionChoices(row, data, tp.Language, kind)
 	var collapsed, pending, unknown, failed bool
 	for _, card := range cards {
 		switch card.State {
@@ -71,7 +71,8 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 				unknown = true
 				continue
 			}
-			if telegramActionableCard(card, row.ID, kind, tp.Language, len(choices)) {
+			if telegramActionableCard(card, row.ID, kind, tp.Language, len(choices)) ||
+				len(numbered.options) > 0 && telegramActionableCard(card, row.ID, kind, tp.Language, 0) {
 				return nil
 			}
 			collapsed = true

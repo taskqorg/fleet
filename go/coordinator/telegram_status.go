@@ -356,7 +356,7 @@ func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string
 		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
 	}
 	if card := data.productChoiceCard(lang); card != nil {
-		body, rows = telegramStructuredChoice(card, tgChoices(qr.Options), lang, "q:"+questionID+":")
+		body, rows = telegramStructuredChoice(card, tgChoices(qr.Options), lang, "q:"+questionID+":", true)
 	} else if !telegramOnlyAct(kind, data) {
 		row := []map[string]string{}
 		for i, c := range tgChoices(qr.Options) {
@@ -600,26 +600,35 @@ func telegramWatch(ctx context.Context, a *App) error {
 }
 
 func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (string, error) {
-	lang := ""
-	if tp, err := q.db().TelegramPersonGet(q.ctx(), x.AnsweredBy); err == nil {
+	lang, zone := "", ""
+	tp, err := q.db().TelegramPersonByUser(q.ctx(), x.ChatID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		tp, err = q.db().TelegramPersonGet(q.ctx(), x.AnsweredBy)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if err == nil {
 		lang = tp.Language
+		settings, err := personSettings(q, tp.Email)
+		if err != nil {
+			return "", err
+		}
+		zone = settings.Timezone
 	}
 	body, err := telegramQuestionBody(q, x.ID, x.Text, lang)
 	if err != nil {
 		return "", err
 	}
+	body = telegramCardText(body, lang)
 	if x.State != "answered" {
-		return body + "\n— " + say(lang, "withdrawn", ""), nil
-	}
-	who := x.AnsweredBy
-	if p := q.peopleSnapshot().person(who); p != nil && p.Name != "" {
-		who = p.Name
+		return body + "\n\n— " + say(lang, "withdrawn", ""), nil
 	}
 	answer := x.Answer
 	if answer == approvalYes || answer == approvalNo {
-		answer = say(lang, "btn"+strings.ReplaceAll(answer, " ", ""), "")
+		answer = telegramRoomAnswerLabel(answer, lang)
 	}
-	return body + "\n✓ " + who + ": " + clip(answer, 300), nil
+	return body + "\n\n" + telegramAnswerHistory(q, answer, x.AnsweredBy, x.AnsweredAt, lang, zone), nil
 }
 
 // telegramOverlaps: when another Fleet conversation (any host) runs on a work item's task, the room hears once, with
@@ -834,7 +843,7 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 		if holder == nil || holder.Email != tp.Email || telegramDecisionKind(decision, data) == "act" {
 			return telegramDone(q, row.ID, "tap-stale", "")
 		}
-		choices, _ = telegramDecisionChoices(decision.Options, data, tp.Language)
+		choices, _, _ = telegramDecisionChoices(decision, data, tp.Language, telegramDecisionKind(decision, data))
 	}
 	i, err := strconv.Atoi(n)
 	if qr.State == "withdrawn" && cb.Message != nil {
