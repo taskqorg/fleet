@@ -163,6 +163,70 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 	start("resume the fresh thread", "fresh-thread")
 }
 
+func TestCodexForkRecoveryRetainsHistory(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	e.registerHost(t, host)
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO session (id,payload) VALUES
+	 ('fork-parent','{}'),
+	 ('context-child','{"forkOf":{"sessionId":"fork-parent","strategy":"context_transfer"}}'),
+	 ('native-child','{"forkOf":{"sessionId":"fork-parent","strategy":"native"},"forkNativeSessionId":"parent-thread"}');
+	 INSERT INTO execution (id,kind,state,observation,session_id,host_id,harness,started_at,data) VALUES
+	 ('parent-before','agent_run','succeeded','confirmed','fork-parent','windows','codex',now(),'{"startedAt":1}'),
+	 ('parent-after','agent_run','succeeded','confirmed','fork-parent','windows','codex',now(),'{"startedAt":2}'),
+	 ('context-unknown','agent_run','failed','unconfirmed','context-child','windows','codex',now(),'{"startedAt":3}'),
+	 ('native-unknown','agent_run','failed','unconfirmed','native-child','windows','codex',now(),'{"startedAt":4}');
+	 INSERT INTO message (id,session_id,execution_id,text,payload) VALUES
+	 ('m-before','fork-parent','parent-before','source context','{}'),
+	 ('m-after','fork-parent','parent-after','private later source turn','{}'),
+	 ('m-context','context-child','context-unknown','uncertain side effect','{}'),
+	 ('m-native','native-child','native-unknown','uncertain side effect','{}');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		h := agentHandoff{ID: "initial-fork-context", SessionID: "context-child", Strategy: "fork_summary",
+			Turns: []string{"parent-before"}, State: "delivered", ExecutionID: "context-unknown"}
+		if err := handoffPut(q, &h); err != nil {
+			return err
+		}
+		fork := agentForkRecord{ID: "context-fork-record", SourceSessionID: "fork-parent", SessionID: "context-child",
+			RequestID: "context-fork", Strategy: "context_transfer", HandoffID: &h.ID}
+		if err := sessionForkPut(q, &fork, ""); err != nil {
+			return err
+		}
+		for _, id := range []string{"context-child", "native-child"} {
+			s, err := sessionByID(q, id)
+			if err != nil {
+				return err
+			}
+			turn, err := agentEnqueue(q, &s, "new request", "recover-"+id, nil, nil, host, nil)
+			if err != nil {
+				return err
+			}
+			run, err := executionGetAs[dispatchExecution](q, turn.ID)
+			if err != nil {
+				return err
+			}
+			command, err := e.app.startCommand(q, &run, host, nil)
+			if err != nil {
+				return err
+			}
+			p := agentView[contract.StartPayload](command.Payload)
+			text := deref(p.Text)
+			if deref(p.NativeSessionId) != "" || strings.Contains(text, "private later source turn") ||
+				!strings.Contains(text, "[codex, unconfirmed]\nUser: uncertain side effect") ||
+				!strings.HasSuffix(text, "Current request:\nnew request") ||
+				strings.Contains(text, "source context") != (id == "context-child") ||
+				(len(p.Fork) != 0) != (id == "native-child") {
+				t.Errorf("%s fork lost or replayed history: %q, fork %s", id, text, p.Fork)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Requirement: a run under another subscription than the one its native session lives under starts a fresh native
 // session with the whole bounded handoff; the same subscription resumes; a binding mismatch resets the thread, and so
 // does a teardown that removed the worktree since the last run (T-FLT-197: the host swept the session directory with

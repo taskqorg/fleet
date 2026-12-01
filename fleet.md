@@ -247,7 +247,7 @@ An execution may start or continue a session according to harness capabilities. 
 
 When a continuation moves hosts, start a fresh native session with the retained handoff. Validate the native identity against the execution's start command and receipts. A rejected nonterminal receipt leaves execution outcome open. If the harness rejects native resume before a turn starts and the executor confirms cleanup, report the resume failure as a failed execution.
 
-Codex publishes a reusable thread identity after the native turn starts. If an earlier launch left no reusable thread, the next queued request gets a bounded history handoff. Keep unconfirmed outcomes visible in that history without replaying their requests.
+Codex publishes a reusable thread identity after the native turn starts. Explicit input-size rejection before acceptance is a failed execution after confirmed cleanup. If an earlier launch left no reusable thread, the next queued request gets a bounded history handoff preserving fork context and unconfirmed outcomes without replaying requests.
 
 Conversations exposes a [manual fresh-session boundary](docs/execution-continuity.md#fresh-session-example) with a retained routing decision, handoff packet and execution lineage.
 

@@ -64,16 +64,27 @@ func writeFrame(w io.Writer, log *os.File, v M) (M, error) {
 }
 
 // protocolFailed is the stdout line of a protocol.failed event (contract.ProtocolFailed).
-func protocolFailed(msg, reason string, resumeRejected bool) string {
+func protocolFailed(msg, reason string, rejected error) string {
 	t := string(contract.FleetEventTypeProtocolFailed)
 	v := contract.ProtocolFailed{Type: &t, Error: msg}
 	if reason != "" {
 		v.Reason = &reason
 	}
-	if resumeRejected {
+	var resume codexResumeRejected
+	var start codexTurnStartRejected
+	switch {
+	case errors.As(rejected, &resume):
+		resumeRejected := true
 		v.ResumeRejected = &resumeRejected
+	case errors.As(rejected, &start):
+		turnStartRejected := true
+		v.TurnStartRejected = &turnStartRejected
 	}
 	return enc(v)
+}
+
+func preTurnRejected(event M) bool {
+	return jIsTrue(event, "resumeRejected") || jIsTrue(event, "turnStartRejected")
 }
 
 // readStdout journals every stdout line (raw log, fsync per line), then either passes it on or feeds the protocol.
@@ -129,14 +140,18 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 				return
 			}
 			var rejected codexResumeRejected
-			resumeRejected := errors.As(derr, &rejected)
+			var startRejected codexTurnStartRejected
 			msg := "native protocol outcome unconfirmed; no replay"
-			if resumeRejected {
+			switch {
+			case errors.As(derr, &rejected):
 				msg = "native resume failed before the turn started"
+				w.closeInput()
+			case errors.As(derr, &startRejected):
+				msg = "native turn input rejected before acceptance"
 				w.closeInput()
 			}
 			w.mu.Unlock()
-			out <- protocolFailed(msg, derr.Error(), resumeRejected)
+			out <- protocolFailed(msg, derr.Error(), derr)
 			return
 		}
 		for _, req := range requests {
@@ -146,7 +161,7 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 				if quotaDrain != nil {
 					return
 				}
-				out <- protocolFailed("outbound delivery unknown; no replay", "", false)
+				out <- protocolFailed("outbound delivery unknown; no replay", "", nil)
 				return
 			}
 			out <- enc(meta)
@@ -178,7 +193,7 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 		}
 	}
 	if acpProtocol && !acpComplete {
-		out <- protocolFailed("ACP EOF before terminal outcome; no replay", "", false)
+		out <- protocolFailed("ACP EOF before terminal outcome; no replay", "", nil)
 	}
 }
 
@@ -944,7 +959,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 					}
 				}
 			}
-			if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && (l.wire == nil || !jIsTrue(event, "resumeRejected")) {
+			if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && (l.wire == nil || !preTurnRejected(event)) {
 				l.cleanupUnknown, l.stopped = true, true
 			}
 			if projection["completed"] == true {

@@ -329,6 +329,10 @@ type codexResumeRejected string
 
 func (e codexResumeRejected) Error() string { return string(e) }
 
+type codexTurnStartRejected string
+
+func (e codexTurnStartRejected) Error() string { return string(e) }
+
 const codexQuotaReadID = 5
 
 // A notification's windows may lack identity. Ask the running native session
@@ -387,6 +391,10 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 	if f.Error.Set {
 		if f.isID(2) && s.stage == 1 && s.resume != "" {
 			return nil, nil, false, codexResumeRejected("thread/resume rejected by Codex (RPC " + f.errorCode() + ")")
+		}
+		if f.isID(3) && s.stage == 2 && s.turn == "" && f.errorCode() == "-32602" &&
+			jAt(f.Error.V, "data", "input_error_code") == "input_too_large" {
+			return nil, nil, false, codexTurnStartRejected("turn/start rejected by Codex (RPC -32602, input_too_large)")
 		}
 		return nil, nil, false, fmt.Errorf("native protocol request failed: %s", f.errorCode())
 	}

@@ -3017,10 +3017,11 @@ func (v *ProjectWorktree) Validate() error {
 }
 
 type ProtocolFailed struct {
-	Error          string  `json:"error"`
-	Reason         *string `json:"reason,omitempty"`
-	ResumeRejected *bool   `json:"resumeRejected,omitempty"`
-	Type           *string `json:"type,omitempty"`
+	Error             string  `json:"error"`
+	Reason            *string `json:"reason,omitempty"`
+	ResumeRejected    *bool   `json:"resumeRejected,omitempty"`
+	TurnStartRejected *bool   `json:"turnStartRejected,omitempty"`
+	Type              *string `json:"type,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }

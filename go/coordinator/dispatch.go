@@ -2093,15 +2093,22 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	// A Codex launch can end without an accepted turn or a reusable thread. Its handoff may already have been
 	// consumed, so rebuild history for the next queued request, without resubmitting the earlier request.
-	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == "" && sess.ForkNativeSessionID == ""
+	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	if (moved || noCodexThread) && sess.PendingHandoffID == "" {
-		var exclude []string
+		var include func(string) bool
 		if !moved {
-			exclude = []string{e.ID} // the queued request follows the recovered history
+			include = func(id string) bool { return id != e.ID } // the queued request follows the recovered history
 		}
-		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, exclude...)
+		turns, err := transcriptScoped(q, sess.ID, &sess.ProjectID, hostMoveTurns, include)
 		if err != nil {
 			return none, err
+		}
+		if noCodexThread && !moved {
+			parent, err := transcriptForkSource(q, sess.ID, sess.ProjectID, agentView[agentForkOf](liveSession.rest["forkOf"]))
+			if err != nil {
+				return none, err
+			}
+			turns = append(parent, turns...)
 		}
 		strategy, source := "host_move", "session "+sess.ID+" on "+deref(d.Last)
 		if accountChange { // the same host: the worktree is still here, only the native session is not

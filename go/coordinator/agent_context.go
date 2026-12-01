@@ -327,13 +327,13 @@ type agentTurn struct {
 
 // transcript: retained turns of a session as untrusted context.
 func transcript(q *Request, sid string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, nil, 0)
+	return transcriptScoped(q, sid, nil, 0, nil)
 }
 
 // transcriptForProject: retained turns of a session scoped to a single execution project so bot handoffs never leak
 // cross-project transcript context.
 func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, 0)
+	return transcriptScoped(q, sid, &projectID, 0, nil)
 }
 
 // transcriptRecent: transcriptForProject for a bounded handoff (host_move, account_change, native_reset and a bot's
@@ -343,8 +343,33 @@ func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error
 // whole event store (2026-11-30, C-FLT-941: 961 runs, 255 MB of events; the native_reset handoff made at ingest
 // outlasted the executor's delivery deadline on every attempt, so the batch was rolled back and resent for two hours
 // and the run's end stayed behind it in the host's outbox).
-func transcriptRecent(q *Request, sid, projectID string, exclude ...string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, hostMoveTurns, exclude...)
+func transcriptRecent(q *Request, sid, projectID string) ([]agentTurn, error) {
+	return transcriptScoped(q, sid, &projectID, hostMoveTurns, nil)
+}
+
+// A context-transfer fork can consume its first handoff without establishing native history.
+// Use only the source turns captured at the fork's boundary, within the child's current project.
+func transcriptForkSource(q *Request, sid, project string, lineage agentForkOf) ([]agentTurn, error) {
+	if lineage.Strategy != "context_transfer" {
+		return nil, nil
+	}
+	forks, err := sessionForks(q, lineage.SessionID, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, fork := range forks {
+		if fork.SessionID != sid || deref(fork.HandoffID) == "" {
+			continue
+		}
+		h, err := handoffMaybe(q, *fork.HandoffID)
+		if err != nil || h == nil || h.SessionID != sid || deref(h.ProjectID) != project {
+			return nil, err
+		}
+		return transcriptScoped(q, lineage.SessionID, &project, hostMoveTurns, func(id string) bool {
+			return slices.Contains(h.Turns, id)
+		})
+	}
+	return nil, nil
 }
 
 // transcriptFillReplies reads the reply text of the turns that have none, in place: the turns of a bounded read
@@ -373,7 +398,7 @@ func transcriptFillReplies(q *Request, turns []agentTurn) error {
 }
 
 // transcriptScoped: replies > 0 reads the reply text of the last replies turns only.
-func transcriptScoped(q *Request, sid string, projectID *string, replies int, exclude ...string) ([]agentTurn, error) {
+func transcriptScoped(q *Request, sid string, projectID *string, replies int, include func(string) bool) ([]agentTurn, error) {
 	// The turn list reads each run's id, state, project and harness, not its whole record: dispatch builds handoffs
 	// under DISPATCH, and a long conversation's records are tens of megabytes (ExecutionTurnsOfSession).
 	all, err := q.db().ExecutionTurnsOfSession(q.ctx(), sid)
@@ -382,7 +407,7 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int, ex
 	}
 	es := make([]db.ExecutionTurnsOfSessionRow, 0, len(all))
 	for _, e := range all {
-		if !slices.Contains(exclude, e.ID) && (projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID) {
+		if (include == nil || include(e.ID)) && (projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID) {
 			es = append(es, e)
 		}
 	}
@@ -470,8 +495,10 @@ func renderHandoff(turns []agentTurn, strategy, source string) string {
 		}
 		header = len(parts)
 	}
+	labels := make([]string, len(turns))
 	for i, t := range turns {
-		p := fmt.Sprintf("Turn %d [%s, %s]\nUser: %s", i+1, t.harness, t.state, t.user)
+		labels[i] = fmt.Sprintf("Turn %d [%s, %s]\nUser: ", i+1, t.harness, t.state)
+		p := labels[i] + t.user
 		if len(t.assistant) > 0 {
 			p += "\nAssistant: " + strings.Join(t.assistant, "\n")
 		}
@@ -485,10 +512,27 @@ func renderHandoff(turns []agentTurn, strategy, source string) string {
 		parts = append(parts, p)
 	}
 	out := strings.Join(parts, "\n\n")
-	// A host move can repeat for one long conversation: its handoff keeps the header and the newest text in budget.
-	if r := []rune(out); bounded && len(r) > hostMoveRunes {
-		head := []rune(strings.Join(parts[:header], "\n\n") + "\n\n…\n\n")
-		out = string(head) + string(r[len(r)-(hostMoveRunes-len(head)):])
+	// Keep the newest context within budget, retaining the outcome label of any shortened turn.
+	if bounded && len([]rune(out)) > hostMoveRunes {
+		head := strings.Join(parts[:header], "\n\n") + "\n\n…"
+		left := hostMoveRunes - len([]rune(head))
+		newest := []string{}
+		for i := len(turns) - 1; i >= 0; i-- {
+			entry := parts[header+i]
+			if size := 2 + len([]rune(entry)); size <= left {
+				newest = append(newest, entry)
+				left -= size
+				continue
+			}
+			label := strings.TrimSuffix(labels[i], "User: ") + "Excerpt: …"
+			if room := left - 2 - len([]rune(label)); room > 0 {
+				body := []rune(strings.TrimPrefix(entry, labels[i]))
+				newest = append(newest, label+string(body[len(body)-room:]))
+			}
+			break
+		}
+		slices.Reverse(newest)
+		return strings.Join(append([]string{head}, newest...), "\n\n")
 	}
 	return out
 }
