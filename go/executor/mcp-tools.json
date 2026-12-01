@@ -241,7 +241,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Ask a project question. For a decision between options, fill choice in English with decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and a recommendation with option and reason. Reuse requestId on retry and read the answer with question_history. Report persistent delivery blockers with publishing_report_blocker.",
+    "description": "Ask a project question. For a decision between options, fill choice in English with decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and a recommendation with option and reason. For draft choices put actual consequences in effect, name retained preview images in imageArtifactIds, and use unsealedArtifacts for owner-selectable drafts. Fleet adds Rework automatically, so omit rework options. Reuse requestId on retry and read the answer with question_history. Report persistent delivery blockers with publishing_report_blocker.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

@@ -236,7 +236,7 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 	task := deref(row.TaskCode)
 	ref := strings.Trim(strings.Join(unique([]string{deref(row.Code), task}), " · "), " ·")
 	if card := data.productChoiceCard(lang); kind == "choice" && card != nil {
-		body, rows := telegramStructuredChoice(card, tgChoices(row.Options), lang, "qp:"+row.ID+":", open)
+		body, rows := telegramStructuredChoice(card, data.presentation(lang), tgChoices(row.Options), lang, "qp:"+row.ID+":", open)
 		if len(waiting) > 0 {
 			body += "\n\n" + say(lang, "decisionWaiting", strings.Join(waiting, ", "))
 		}
@@ -375,8 +375,17 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 				effect = firstString(presentation.Options[choice].Effect, effect)
 			}
 			line := "• " + label
-			if kind != "acceptance" || presentation != nil && presentation.Options[choice].Effect != "" {
+			if kind == "choice" && (data.ProductChoice != nil || data.DesignOffer != nil) && effect == say(lang, "effectChoice", "") {
+				effect = ""
+			}
+			if effect != "" && (kind != "acceptance" || presentation != nil && presentation.Options[choice].Effect != "") {
 				line += " — " + telegramCardText(effect, lang)
+			}
+			if open {
+				drafts := data.decisionDrafts(choice)
+				if len(drafts) > 0 {
+					line = strings.Join(appendDecisionArtifactLinks([]string{line}, drafts, say(lang, "decisionDraft", "")), "\n")
+				}
 			}
 			options = append(options, line)
 		}
@@ -449,34 +458,82 @@ func telegramChoiceOrder(count, recommended int) []int {
 	return order
 }
 
-func telegramStructuredChoice(card *contract.ProductChoiceCard, choices []string, lang, callbackPrefix string, open bool) (string, [][]map[string]string) {
-	lines := []string{telegramCardSection(lang, "decisionHeadingSummary", telegramCardExcerpt(telegramCardText(card.Decision, lang), 400))}
+func (d telegramDecisionData) decisionDrafts(value string) []string {
+	if d.ProductChoice != nil {
+		return d.ProductChoice.UnsealedArtifacts[value]
+	}
+	if d.DesignOffer != nil {
+		for _, option := range d.DesignOffer.Request.Options {
+			if option.Key != value {
+				continue
+			}
+			var frames []string
+			for _, c := range option.Cases {
+				for _, f := range c.Frames {
+					if len(frames) == 3 {
+						return frames
+					}
+					frames = append(frames, f.ArtifactId)
+				}
+			}
+			return frames
+		}
+	}
+	return nil
+}
+
+func appendDecisionArtifactLinks(lines, ids []string, label string) []string {
+	for i, id := range ids {
+		if url := telegramFleetLink("/results/", id); url != "" {
+			text := label
+			if len(ids) > 1 {
+				text += " " + strconv.Itoa(i+1)
+			}
+			lines = append(lines, "["+text+"]("+url+")")
+		}
+	}
+	return lines
+}
+
+func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *contract.TelegramDecisionPresentation, choices []string, lang, callbackPrefix string, open bool) (string, [][]map[string]string) {
+	summary := telegramCardExcerpt(telegramCardText(card.Decision, lang), 400)
+	if lang == "ru" && presentation == nil {
+		summary = say(lang, "decisionSource", summary)
+	}
+	lines := []string{telegramCardSection(lang, "decisionHeadingSummary", summary)}
 	if card.Unsealed != nil && *card.Unsealed {
 		lines = append(lines, say(lang, "decisionUnsealed", ""))
 	}
-	var options []string
-	buttons := make([]map[string]string, 0, len(card.Options))
+	options := slices.Clone(card.Options)
+	if slices.Contains(choices, designRework) {
+		label, effect := say(lang, "decision"+designRework, ""), say(lang, "effect"+designRework, "")
+		if presentation != nil {
+			label = firstString(presentation.Options[designRework].Label, label)
+			effect = firstString(presentation.Options[designRework].Effect, effect)
+		}
+		options = append(options, contract.ProductChoiceCardOption{Value: designRework, Label: label, Effect: effect})
+	}
+	var effects []string
+	buttons := make([]map[string]string, 0, len(options))
 	recommended := -1
+	if card.Recommendation != nil {
+		recommended = slices.IndexFunc(options, func(option contract.ProductChoiceCardOption) bool {
+			return option.Value == card.Recommendation.Option
+		})
+	}
 	var recommendation string
-	for _, option := range card.Options {
+	for _, optionIndex := range telegramChoiceOrder(len(options), recommended) {
+		option := options[optionIndex]
 		label := telegramCardText(option.Label, lang)
 		optionLines := []string{"• " + label + " — " + telegramCardText(option.Effect, lang)}
 		if open {
-			for _, id := range option.ImageArtifactIds {
-				if url := telegramFleetLink("/results/", id); url != "" {
-					optionLines = append(optionLines, "["+say(lang, "decisionImage", "")+"]("+url+")")
-				}
-			}
-			for _, id := range option.DraftArtifactIds {
-				if url := telegramFleetLink("/results/", id); url != "" && !slices.Contains(option.ImageArtifactIds, id) {
-					optionLines = append(optionLines, "["+say(lang, "decisionDraft", "")+"]("+url+")")
-				}
-			}
+			optionLines = appendDecisionArtifactLinks(optionLines, option.ImageArtifactIds, say(lang, "decisionImage", ""))
+			drafts := slices.DeleteFunc(slices.Clone(option.DraftArtifactIds), func(id string) bool { return slices.Contains(option.ImageArtifactIds, id) })
+			optionLines = appendDecisionArtifactLinks(optionLines, drafts, say(lang, "decisionDraft", ""))
 		}
-		options = append(options, strings.Join(optionLines, "\n"))
+		effects = append(effects, strings.Join(optionLines, "\n"))
 		i := slices.Index(choices, option.Value)
-		if i >= 0 && card.Recommendation != nil && card.Recommendation.Option == option.Value {
-			recommended = len(buttons)
+		if i >= 0 && optionIndex == recommended {
 			recommendation = "**" + say(lang, "decisionRecommended", label) + "**"
 			if reason := telegramCardText(card.Recommendation.Reason, lang); reason != "" {
 				recommendation += "\n" + reason
@@ -486,20 +543,13 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, choices []string
 			buttons = append(buttons, map[string]string{"text": label, "callback_data": callbackPrefix + strconv.Itoa(i)})
 		}
 	}
-	lines = append(lines, telegramCardSection(lang, "decisionHeadingOptions", strings.Join(options, "\n\n")), recommendation,
+	lines = append(lines, telegramCardSection(lang, "decisionHeadingOptions", strings.Join(effects, "\n\n")), recommendation,
 		telegramCardSection(lang, "decisionHeadingConsequences", telegramCardText(card.OnSilence, lang)))
 	var rows [][]map[string]string
 	if open {
 		lines = append(lines, say(lang, "decisionReply", ""))
 		if len(buttons) > 0 {
-			ordered := make([]map[string]string, 0, len(buttons))
-			for _, i := range telegramChoiceOrder(len(buttons), recommended) {
-				ordered = append(ordered, buttons[i])
-			}
-			rows = append(rows, ordered)
-		}
-		if i := slices.Index(choices, designRework); i >= 0 {
-			rows = append(rows, []map[string]string{{"text": say(lang, "decision"+designRework, ""), "callback_data": callbackPrefix + strconv.Itoa(i)}})
+			rows = append(rows, buttons)
 		}
 	}
 	return telegramCardParagraphs(lines), rows
@@ -724,7 +774,7 @@ func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisions
 		return false
 	}
 	if card := data.productChoiceCard(lang); card != nil {
-		_, buttons := telegramStructuredChoice(card, tgChoices(row.Options), lang, "q:"+row.ID+":", true)
+		_, buttons := telegramStructuredChoice(card, data.presentation(lang), tgChoices(row.Options), lang, "q:"+row.ID+":", true)
 		var keys tgMarkup
 		if !(strings.Contains(o.Text, card.Decision) ||
 			strings.Contains(o.Text, telegramCardExcerpt(telegramCardText(card.Decision, lang), 400))) ||
@@ -850,6 +900,7 @@ func init() {
 		"decisionAcceptQuestion":      {"Do you accept the delivered result?", "Принять результат работы?"},
 		"decisionOutcome":             {"Delivered: %s", "Результат: %s"},
 		"decisionSourceOutcome":       {"Source outcome: %s", "Исходное описание результата: %s"},
+		"decisionSource":              {"Source: %s", "Исходный текст: %s"},
 		"decisionExpected":            {"Expected outcome: %s", "Ожидаемый результат: %s"},
 		"decisionNoOutcome":           {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
 		"decisionRecommended":         {"Recommended: %s", "Рекомендация: %s"},
@@ -881,8 +932,8 @@ func init() {
 		"effectDecline":               {"decline the requested authorization", "отказать в разрешении"},
 		"effectAuthority":             {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
 		"decisionUnsealed":            {"Unsealed design draft", "Незапечатанный черновик дизайна"},
-		"decisionDraft":               {"View draft in Fleet", "Открыть черновик во Fleet"},
-		"decisionImage":               {"View image in Fleet", "Открыть изображение во Fleet"},
+		"decisionDraft":               {"View draft in Fleet", "Открыть черновик в Fleet"},
+		"decisionImage":               {"View image in Fleet", "Открыть изображение в Fleet"},
 		"effectChoice":                {"record this choice in Fleet", "зафиксировать этот выбор в Fleet"},
 	} {
 		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]

@@ -38,7 +38,7 @@ func askDecisionRecommendation(q *Request, row db.TelegramPrivateDecisionsRow, l
 	code := *row.Code
 	instruction := "Read Fleet question " + code + " and its evidence. Use question_history for the original structured choice. If no recommendation is recorded and the evidence supports an offered option, use question_recommend with its exact option and a one-line reason. Leave the choice to the addressee."
 	if lang == "ru" {
-		instruction += " In the same call, supply presentation in Russian: summarize the real decision in one sentence (for acceptance, what was actually delivered) and supply the exact offered options as keys with a short Russian button label and specific consequence for each. Preserve the intent and answer values. Translate the recommendation's reason if present. For a structured choice, translate choice.onSilence into presentation.onSilence and use the structured option effects. Do not invent evidence, choices, or consequences."
+		instruction += " In the same call, supply presentation in Russian: summarize the real decision in one sentence (for acceptance, what was actually delivered) and supply the exact offered options as keys with a short Russian button label and actual consequence for each. For a product choice include Fleet's built-in 'Request changes' answer with its own Russian label and effect. Put consequences in presentation.options, not in the summary or a generic statement that Fleet records the choice. Preserve answer values. Translate the recommendation's reason if present. For a structured choice, translate choice.onSilence into presentation.onSilence and use the structured option effects. For a legacy choice, take the effects from its original question and evidence. Do not invent evidence, choices, or consequences."
 	}
 	dedupKey := "decision-recommendation:" + row.ID
 	if lang == "ru" {
@@ -163,19 +163,27 @@ func recommendDecision(q *Request, r *contract.QuestionRecommendRequest) (contra
 			return out, fail(400, "Supply a Russian summary and copy for each offered option")
 		}
 		labels := map[string]bool{}
+		structured := hasProductChoiceDetails(data.ProductChoice)
 		for _, choice := range choices {
 			o := p.Options[choice]
-			label := strings.ToLower(o.Label)
+			label := choiceCopyKey(o.Label)
 			if !deliveryDecisionLine(o.Label, 64) || !deliveryDecisionLine(o.Effect, 240) || labels[label] ||
-				hasProductChoiceDetails(data.ProductChoice) && choice != designRework && label == strings.ToLower(say("ru", "decision"+designRework, "")) {
+				structured && choice != designRework && choiceReworkLabel(label) {
 				return out, fail(400, "Supply distinct Russian button labels and a consequence for each exact offered option")
+			}
+			if structured && !choiceEffect(o.Effect, label) {
+				return out, fail(400, "Put the actual consequence in presentation.options for "+choice)
 			}
 			labels[label] = true
 		}
-		if hasProductChoiceDetails(data.ProductChoice) && !deliveryDecisionLine(deref(p.OnSilence), 240) {
+		if structured && !deliveryDecisionLine(deref(p.OnSilence), 240) {
 			return out, fail(400, "Set presentation.onSilence to the Russian consequence of silence in one line")
 		}
-		if p.Reason != nil && !deliveryDecisionLine(*p.Reason, 240) {
+		rec := recommendation
+		if rec == nil {
+			rec = decisionRecommendation(data)
+		}
+		if (p.Reason != nil || structured && rec != nil && rec.Reason != "") && !deliveryDecisionLine(deref(p.Reason), 240) {
 			return out, fail(400, "Supply the translated recommendation reason in one line")
 		}
 		if data.InboxPresentation != nil && !bytes.Equal(jsonBytes(data.InboxPresentation), jsonBytes(p)) {

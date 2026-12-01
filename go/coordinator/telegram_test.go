@@ -489,6 +489,113 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 	})
 }
 
+// FLT-85: the asking agent's effects and retained previews survive localization;
+// the recommended design and the one rework action keep their stored answer values.
+func TestTelegramStructuredDraftChoice(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	previousOrigin := browserOrigin
+	browserOrigin = "https://fleet.example.test"
+	t.Cleanup(func() { browserOrigin = previousOrigin })
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := newID(), newID()
+	exec(`INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,state)
+		VALUES ($1,'hello-world','prod',$3,9,'image/png','Desktop draft','stored'),
+		       ($2,'hello-world','prod',$4,9,'image/png','Phone draft','stored')`,
+		first, second, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	choice := doc{"decision": "Where should the warning appear?", "onSilence": "The design stays open.",
+		"options": []string{"sidebar", "header"},
+		"optionDetails": doc{
+			"sidebar": doc{"label": "Sidebar", "effect": "Show the warning below the inventory.", "imageArtifactIds": []string{first}},
+			"header":  doc{"label": "Header", "effect": "Show the warning above the inventory.", "imageArtifactIds": []string{second}},
+		}, "recommendation": doc{"option": "header", "reason": "The warning stays visible on phones."}}
+	ask := doc{"projectId": "hello-world", "requestId": "structured-draft", "text": "Choose the warning placement.", "choice": choice}
+	header := choice["optionDetails"].(doc)["header"].(doc)
+	for _, bad := range []struct{ field, value, want string }{
+		{"label", "Request a revised draft", "distinct from Rework"},
+		{"effect", "Record this choice in Fleet.", "actual consequence"},
+	} {
+		old := header[bad.field]
+		header[bad.field] = bad.value
+		status, reply := e.callJSON(t, "POST", "/api/ops/question_ask", ask, e.ownerHeaders())
+		if status != 400 || !strings.Contains(fmt.Sprint(reply), bad.want) {
+			t.Fatalf("expected a %s error: %d %v", bad.field, status, reply)
+		}
+		header[bad.field] = old
+	}
+	var result contract.QuestionAskReply
+	e.opInto(t, "question_ask", ask, e.ownerHeaders(), &result)
+	exec(`INSERT INTO bot(id, project_id, director, revision) VALUES ('draft-duty','hello-world',$1,1)`, testOwnerEmail)
+	exec(`INSERT INTO execution(id, kind, state, observation, bot_id, directed_by)
+		VALUES ('draft-localizer','agent_run','running','confirmed','draft-duty',$1)`, testOwnerEmail)
+	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		if _, err := q.db().TelegramDecisionAskRecommendation(q.ctx(), db.TelegramDecisionAskRecommendationParams{
+			ID: result.Id, BotID: "draft-duty", Russian: true,
+		}); err != nil {
+			return err
+		}
+		q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:draft-localizer"
+		copy := &contract.TelegramDecisionPresentation{
+			Language: "ru", Summary: "Где показать предупреждение?", OnSilence: ptr("Решение останется открытым."),
+			Reason: ptr("Предупреждение останется видно на телефоне."),
+			Options: map[string]contract.TelegramDecisionOption{
+				"sidebar":    {Label: "Боковая панель", Effect: "Показать предупреждение под списком."},
+				"header":     {Label: "Верх страницы", Effect: "Показать предупреждение над списком."},
+				designRework: {Label: "Вернуть на доработку", Effect: "Дизайнер подготовит новую версию."},
+			},
+		}
+		if _, err := recommendDecision(q, &contract.QuestionRecommendRequest{QuestionCode: deref(result.Code), Presentation: copy}); err != nil {
+			return err
+		}
+		row, data, _, err := telegramPrivateDecision(q, result.Id, false)
+		if err != nil {
+			return err
+		}
+		body, keys, err := telegramDecisionContent(q, row, data, "choice", "ru", nil, true)
+		if err != nil {
+			return err
+		}
+		wantCopy := []string{"Верх страницы — Показать предупреждение над списком.", "/results/" + second,
+			"Боковая панель — Показать предупреждение под списком.", "/results/" + first, "Решение останется открытым."}
+		start := 0
+		for _, want := range wantCopy {
+			at := strings.Index(body[start:], want)
+			if at < 0 {
+				t.Fatalf("missing or misplaced %q in %s", want, body)
+			}
+			start += at + len(want)
+		}
+		wantValues := []string{"1", "0", "2"}
+		wantLabels := []string{"Верх страницы", "Боковая панель", "Вернуть на доработку"}
+		if len(keys.InlineKeyboard) != 2 || len(keys.InlineKeyboard[0]) != len(wantValues) {
+			t.Fatalf("expected one shared action row and one Fleet link: %+v", keys)
+		}
+		for i, action := range keys.InlineKeyboard[0] {
+			if action["callback_data"] != "qp:"+result.Id+":"+wantValues[i] || action["text"] != wantLabels[i] {
+				t.Fatalf("unexpected action %d: %+v", i, action)
+			}
+		}
+		if strings.Contains(body, "Show the warning") || strings.Contains(body, say("ru", "effectChoice", "")) {
+			t.Fatalf("localized copy leaked the source or a placeholder: %s", body)
+		}
+		card := data.productChoiceCard("ru")
+		card.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
+		reworkBody, rework := telegramStructuredChoice(card, copy, tgChoices(row.Options), "ru", "q:", true)
+		if len(rework) != 1 || len(rework[0]) != 3 || rework[0][0]["callback_data"] != "q:2" ||
+			strings.Index(reworkBody, "• Вернуть на доработку") > strings.Index(reworkBody, "• Верх страницы") {
+			t.Fatalf("recommended rework lost its order or stable value: %s, %v", reworkBody, rework)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTelegramLegacyOpenCardRepair(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const chat int64 = 918002 // invented

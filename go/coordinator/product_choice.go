@@ -130,6 +130,9 @@ var proseChoiceItem = regexp.MustCompile(`(?m)^[\t ]*([0-9]+)[.)][\t ]+\S`)
 
 func productChoiceHint(r *contract.QuestionAskRequest) *string {
 	if r.Choice != nil {
+		if !hasProductChoiceDetails(r.Choice) {
+			return ptr("Put each option's actual consequence in choice.optionDetails, with choice.decision and choice.onSilence. For drafts, attach retained preview images to each option. Use choice.unsealedArtifacts for drafts the owner can select. Fleet adds Rework, so omit a separate rework option.")
+		}
 		return nil
 	}
 	previous := 0
@@ -145,6 +148,24 @@ func productChoiceHint(r *contract.QuestionAskRequest) *string {
 
 func hasProductChoiceDetails(c *contract.ProductChoice) bool {
 	return c != nil && (c.Decision != nil || c.OnSilence != nil || c.OptionDetails != nil)
+}
+
+func choiceCopyKey(s string) string {
+	return strings.ToLower(strings.TrimRight(strings.Join(strings.Fields(s), " "), ".!?。"))
+}
+
+func choiceReworkLabel(s string) bool {
+	switch choiceCopyKey(s) {
+	case "rework", "request changes", "request a revised draft", "на доработку", "запросить изменения", "запросить новый макет":
+		return true
+	}
+	return false
+}
+
+func choiceEffect(effect, label string) bool {
+	key := choiceCopyKey(effect)
+	return key != choiceCopyKey(label) && key != choiceCopyKey(say("en", "effectChoice", "")) &&
+		key != choiceCopyKey(say("ru", "effectChoice", ""))
 }
 
 func validateProductChoiceDetails(q *Request, project string, c *contract.ProductChoice) error {
@@ -170,14 +191,14 @@ func validateProductChoiceDetails(q *Request, project string, c *contract.Produc
 		if !ok {
 			return fail(400, "Set "+field+".label and "+field+".effect")
 		}
-		label := strings.ToLower(deref(option.Label))
+		label := choiceCopyKey(deref(option.Label))
 		if !deliveryDecisionLine(deref(option.Label), 64) || labels[label] ||
-			label == strings.ToLower(say("en", "decision"+designRework, "")) {
+			choiceReworkLabel(label) || choiceReworkLabel(value) {
 			return fail(400, "Set "+field+".label to a unique short label of up to 64 characters, distinct from Rework")
 		}
 		labels[label] = true
-		if !deliveryDecisionLine(deref(option.Effect), 240) {
-			return fail(400, "Set "+field+".effect to one plain line of up to 240 characters")
+		if !deliveryDecisionLine(deref(option.Effect), 240) || !choiceEffect(deref(option.Effect), label) {
+			return fail(400, "Set "+field+".effect to the actual consequence in one plain line of up to 240 characters")
 		}
 		if len(option.ImageArtifactIds) != len(unique(option.ImageArtifactIds)) {
 			return fail(400, "Name each image once in "+field+".imageArtifactIds")
