@@ -61,6 +61,66 @@ Session view states (the [session page](pages/session.md#states)), on prod:
 * **Done with a plan:** swarm coordinator `C-FLT-528` shows Plan 2 of 2, Swarm 2 of 2 and Tasks in the context panel.
 * **Waiting for you:** not checked. No session on prod waited for an answer during the run.
 
+### Redesign wave proposal
+
+**Status.** Proposed order for human review of the exact repository result. Fleet PM coordinates the review. Propose the next wave only after human acceptance of the plan.
+
+#### Product intent
+
+Use one Solid 2 Fleet shell and shared `packages/ui` representations for operator and administrator work. The same entity opens by a stable deep link and returns to the source that opened it, including the selection, focus and scroll position when that source still exists. Preserve Live. Keep deployed Home and its entry points available until every replacement is verified in production. Each visible UI change has an exact Fleet owner visual selection before implementation and a normal-route check of the released Fleet version.
+
+#### Settled decisions
+
+- Use one shell and shared components. Give an empty pane a useful summary and keep details on demand. Review dark first, then light, at 1440×900 and 390×844.
+- Put service and rehearsal scenarios outside product frames.
+- Give each object compact, card and full representations with shared controls. Define data, rights, freshness and errors before designing the representations.
+- Use one fullscreen image viewer for images from a question, task or conversation. Zoom in the fullscreen viewer and return to the exact thumbnail.
+- Design Balancing as its own screen with typed cards. T-FLT-231 owns that lane.
+- Keep the approved Quick Start project-choice direction.
+
+#### Rejected directions
+
+- Static Brilliant screen copies drifted from the shared components.
+- A mandatory catalogue column took the operator’s source context away.
+- Zoom inside a bounded box conflicted with the shared fullscreen viewer.
+- The v66 directions for overloaded Conversations counters and filters, flat Results with metadata at the edge, empty fields, and simulation buttons in place of product actions were rejected.
+- Removing Home before every replacement is verified live was rejected. Live remains part of the product.
+
+#### Design material, selection and verification
+
+Fleet retains accepted design material for Questions and Quick Start (T-FLT-224), project and bot settings, Delivery and Swarm (T-FLT-235), and Library, Lab and System (T-FLT-236). The v67 book shows the operations bot summary, a shorter Conversations list with Needs me and Running, compact Questions answers with openable attachments, Results detail beside its list, Work controls below messages, the Home dark overview, and service elements in book tools. T-FLT-224 and T-FLT-230 have prototype acceptances recorded under a site-agent identity. Both owner design selections were absent at the handoff. The [scenario register](inventory.md#scenario-register) records where v67 covers each state and where evidence is open.
+
+Each proposed implementation task retains its exact preview, pictures, scope, recipe and verification notes for the Fleet owner to inspect. The [sealed selection procedure](README.md#design-first) remains preferred. While sealing is unavailable, use a [picture-backed unsealed selection recorded by the signed-in Fleet owner](README.md#unsealed-owner-selection) against the exact stored task artifacts. The implementation PR names the decision code and unsealed status. Prototype acceptance leaves owner selection pending. A later answered sealed offer takes precedence.
+
+The protected renderer qualification chain stays on hold (T-FLT-219, T-FLT-204, T-FLT-199 and T-FLT-202). The monitored pilot (T-FLT-186) and renderer-dependent live verification (T-FLT-197) wait on that hold. The waves may use the unsealed path while protected parity remains unverified. The [protected check](../designs/fleet-delivery-pipeline.md#design-approval) attests sealed selections on exact pull request and combined queue candidates. Keep the pilot gaps for ordinary Questions and global Talk/New with return visible in the qualification matrix.
+
+**Wave 1 prerequisite.** Establish the exact v67 source as a repository reference branch before starting implementation. The verified reference material remains private and unpublished while a safe repository route is decided. The plan can proceed through review while the reference branch is pending.
+
+#### Proposed order and exit checks
+
+| Order and scope | Exit check | Owner selection and admission |
+|---|---|---|
+| **1. Shell, conversation entry, ordinary Questions and global Talk/New.** Shell, Home, Live, History, Questions entry and Conversations own their respective surfaces. T-FLT-224 covers Quick Start direction and T-FLT-228 covers shared button material. | On the released Fleet build, enter ordinary Questions from the shell and open a named record inside and outside the visible Conversations window. Verify direct entry, accessible parent and Back or Close to the same filter, focus and pane position. Open global Talk/New from ordinary Home and a non-Home workspace, preserve project, bot or preset context and return to the exact opener, focus, pane and draft. Check denied and unavailable states without losing the source. Name any unverified target or route, keep the two T-FLT-186 pilot gaps explicit and retain Home and Live. | **Owner-recorded unsealed selection** of each task’s stored preview and pictures when sealing is unavailable. Prefer sealed selection when available. Keep protected parity pending as a separate check. |
+| **2. Follow and decide work.** Projects owns task state and delivery scope. Bot Tasks owns its relationship and list state. Conversation owns messages, Questions owns the decision receipt, and Results owns viewers and copy provenance. Reuse T-FLT-226, T-FLT-227 and the T-FLT-189/T-FLT-201 stored-image case. | Open the same task from catalogue, project and bot views. Verify actual scope, grants and unknown facts. Exercise existing message and question direct links and missing or denied recovery. Open a stored image from ordinary Question, Task and Conversation, test fullscreen zoom, and restore the exact thumbnail, focus and scroll on Close and Back. Check recipient, eligible, read-only, already answered and retry states, and verify exact owner links and result viewer states without inheriting an image pass for other formats. | **Sealed owner selection** preferred per task. Use **owner-recorded unsealed selection** with retained pictures when sealing is unavailable. Run protected checks on sealed candidates when qualified. |
+| **3. Configure Projects and Bots.** Project Setup owns readiness, source, grants, intake, retention and resources. Library owns Bot Settings, Memory, Automations and Runs. Link T-FLT-235 material to its exact scope. | On the release, show actual owning and inherited values for a named project and bot. Verify the source link, scope and return. Distinguish read-only, denied, stale, unavailable, conflict, pending apply and confirmed readback. Use fixture rehearsals for writes until the appropriate live actor and action are authorized. Verify config data and actual policy separately. | **Sealed owner selection** preferred for per-task scope and state pictures. **Owner-recorded unsealed selection** remains available where sealing is unavailable. |
+| **4. Architect definition and evaluation workflow.** Library owns definitions, revisions and effective values. Projects owns scoped pipelines. Lab owns experiments, trials, confounders and assessment. Reuse T-FLT-236 material. | Verify a named definition’s Configuration, Effective, Diff, Compatibility, Usage and History, then the scoped pipeline and a real experiment and trial with exact return. Verify retained execution provenance, missing or partial measures, confounders, personal draft scope and separation of assessment from promotion authority. Repeat desktop and phone, dark and light, on the released routes. | **Sealed owner selection** preferred for each linked task. When sealing is unavailable the **owner-recorded unsealed selection** is the admission path. Record protected parity on sealed candidates only when the verifier qualifies. |
+| **5. System, access and Balancing.** System owns People, access, resources, versions, spend and environment findings. T-FLT-231 owns Balancing, with links from Live and Setup. | As the named authorized actor, verify real host, account, intake, resources, access and problem ownership. Retain unknown and stale values with cause and timestamp. Validate typed host, account and project cards, eligibility, preview and scope for any future authorized change. Confirm Live and Wall still provide their established behavior. Never use a reachable host, empty queue or visible control as proof of intake or write permission. | **Sealed owner selection** preferred for role and authority surfaces. **Owner-recorded unsealed selection** remains available with retained scope pictures when sealing is unavailable. Role and write verification are independent. |
+
+In every wave, pin scope, the normal route and its neighbours, the actor, evidence and affected controls before the owner choice. Verify the selected scope on the candidate and on the actual released Fleet build. Record direct entry, Back, Close, refresh, pane scroll, opener focus and missing-origin fallback separately. Mark incomplete width or theme cells and identify code, data or missing-field differences. Keep fixture interaction, live observation and protected parity separate.
+
+#### Home retention and Live
+
+Use the Home retention matrix in Fleet as the cutover checklist. The 29 November read found open questions with no matching session in the Home window. Some had a session outside the window and others had no session ID. A queue sourced only from the visible Conversations sample would have lost both kinds of question. Verify the replacements under the same live actor and project scope before removing Home.
+
+- `DB-HOME-QUESTIONS` needs the ordinary Questions queue, the same typed answer in Task and Conversation, eligibility and settled receipts, and the original source return. Include records without a listed Conversation.
+- `DB-HOME-COMPOSER` needs global Talk/New with existing PM, first PM, bot wake, busy bot queue, preset, denied and return cases.
+- `DB-HOME-CONVERSATION` needs working bookmarks, pins, cross-project visibility and direct `/home/<code>` recovery to the appropriate canonical Conversation with source context.
+- `DB-HOME-OVERVIEW` needs scoped running versus preparing counts, failure grouping and problem ownership through Live, Conversations and System. Preserve Live hosts, slots, activity, Balancing scope and Wall.
+- `DB-HOME-ASLEEP-BOT` needs the authorized Wake destination, busy feedback, denial and receipt. Keep idle and unavailable distinct.
+- `DB-HOME-EMPTY-GROUPS` needs a useful empty state, accurate loading, stale and offline states, recovery, and quiet refresh preserving scroll.
+
+The Home cutover remains pending until every row has its required production evidence. Preserve Live throughout.
+
 ## Pages and rules
 
 Which rules apply to each [page spec](pages/README.md) and whether the built page meets it today. This is a view for people and agents, never a check that fails. The evidence is the prod run above. A rule a row does not name was not checked.
