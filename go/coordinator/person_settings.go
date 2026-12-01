@@ -101,27 +101,33 @@ func personSettings(q *Request, email string) (contract.PersonSettings, error) {
 	if ps.Panels == nil {
 		ps.Panels = map[string]bool{}
 	}
+	notify := defaultTelegramNotify()
+	if ps.TelegramNotify != nil {
+		applyTelegramNotify(&notify, ps.TelegramNotify)
+	}
+	ps.TelegramNotify = &notify
 	return ps, nil
 }
 
 // personSettingPayload: the person-setting row's payload, the settings fields under their record names (email is the
 // row's column).
 type personSettingPayload struct {
-	Order        contract.DispatchOrder `json:"order"`
-	Pins         []string               `json:"pins"`
-	Views        []contract.SavedView   `json:"views"`
-	Focus        []string               `json:"focus"`
-	FocusPresets []contract.FocusPreset `json:"focusPresets"`
-	Ignored      []string               `json:"ignored"`
-	Widths       map[string]int64       `json:"widths"`
-	RowPins      map[string][]string    `json:"rowPins"`
-	NavCollapsed bool                   `json:"navCollapsed"`
-	RailPinned   bool                   `json:"railPinned"`
-	NavCounters  map[string]string      `json:"navCounters"`
-	LastViews    map[string]string      `json:"lastViews"`
-	ListGroups   map[string][]string    `json:"listGroups"`
-	Panels       map[string]bool        `json:"panels"`
-	Timezone     string                 `json:"timezone,omitempty"`
+	Order          contract.DispatchOrder   `json:"order"`
+	Pins           []string                 `json:"pins"`
+	Views          []contract.SavedView     `json:"views"`
+	Focus          []string                 `json:"focus"`
+	FocusPresets   []contract.FocusPreset   `json:"focusPresets"`
+	Ignored        []string                 `json:"ignored"`
+	Widths         map[string]int64         `json:"widths"`
+	RowPins        map[string][]string      `json:"rowPins"`
+	NavCollapsed   bool                     `json:"navCollapsed"`
+	RailPinned     bool                     `json:"railPinned"`
+	NavCounters    map[string]string        `json:"navCounters"`
+	LastViews      map[string]string        `json:"lastViews"`
+	ListGroups     map[string][]string      `json:"listGroups"`
+	Panels         map[string]bool          `json:"panels"`
+	TelegramNotify *contract.TelegramNotify `json:"telegramNotify,omitempty"`
+	Timezone       string                   `json:"timezone,omitempty"`
 }
 
 func orEmpty(xs []string) []string {
@@ -202,6 +208,14 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		}
 	}
 	next := prev
+	if r.TelegramNotify != nil {
+		if err := checkTelegramNotify(q, prev.TelegramNotify, r.TelegramNotify); err != nil {
+			return contract.PersonSettings{}, err
+		}
+		notify := *prev.TelegramNotify
+		applyTelegramNotify(&notify, r.TelegramNotify)
+		next.TelegramNotify = &notify
+	}
 	if r.Order != nil {
 		next.Order = *r.Order
 	}
@@ -377,7 +391,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 	_, err = unscoped(q, func() (struct{}, error) {
 		payload := personSettingPayload{Order: next.Order, Pins: next.Pins, Views: next.Views, Focus: next.Focus, FocusPresets: next.FocusPresets,
 			Ignored: next.Ignored, Widths: next.Widths, RowPins: next.RowPins, NavCollapsed: next.NavCollapsed, RailPinned: next.RailPinned, NavCounters: next.NavCounters,
-			LastViews: next.LastViews, ListGroups: next.ListGroups, Panels: next.Panels, Timezone: next.Timezone}
+			LastViews: next.LastViews, ListGroups: next.ListGroups, Panels: next.Panels, Timezone: next.Timezone, TelegramNotify: next.TelegramNotify}
 		if err := q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: "person-setting:" + email, Email: email, Payload: jsonBytes(payload)}); err != nil {
 			return struct{}{}, err
 		}
@@ -393,7 +407,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 			name            string
 			previous, value any
 		}{{"pins", prev.Pins, next.Pins}, {"views", prev.Views, next.Views}, {"focus", prev.Focus, next.Focus},
-			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"navCounters", prev.NavCounters, next.NavCounters}, {"timezone", prev.Timezone, next.Timezone}} {
+			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"navCounters", prev.NavCounters, next.NavCounters}, {"timezone", prev.Timezone, next.Timezone}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
 			// lastViews is where the person was and listGroups which groups they folded, not settings: they change as the person
 			// moves around a list and are not audited.
 			a, _ := json.Marshal(f.previous)

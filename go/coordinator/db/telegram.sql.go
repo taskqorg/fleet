@@ -47,52 +47,55 @@ func (q *Queries) TelegramAuthorRecentWork(ctx context.Context, arg TelegramAuth
 	return i, err
 }
 
-const telegramDeliveryAuthorityToPush = `-- name: TelegramDeliveryAuthorityToPush :many
-SELECT q.id, q.kind::text AS kind, q.text, q.session_id, r.chat_id, p.language
-FROM question q
-JOIN telegram_person p ON p.email = $1::text
-JOIN telegram_room r ON r.chat_id = p.telegram_user_id AND r.kind = 'private' AND r.thread_id = 0
-WHERE q.state = 'open' AND q.data ? 'deliveryAuthority'
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id = 'q:' || q.id)
-ORDER BY q.asked_at
-LIMIT 50
+const telegramDecisionAskRecommendation = `-- name: TelegramDecisionAskRecommendation :execrows
+UPDATE question SET data=jsonb_set(data, '{recommendationBot}', to_jsonb($1::text))
+WHERE id = $2 AND state='open' AND NOT (data ? 'recommendationBot')
 `
 
-type TelegramDeliveryAuthorityToPushRow struct {
-	ID        string
-	Kind      string
-	Text      string
-	SessionID *string
-	ChatID    int64
-	Language  string
+type TelegramDecisionAskRecommendationParams struct {
+	BotID string
+	ID    string
 }
 
-// Only the owner's linked private chat receives delivery authority cards, including bot conversations without Telegram work.
-func (q *Queries) TelegramDeliveryAuthorityToPush(ctx context.Context, owner string) ([]TelegramDeliveryAuthorityToPushRow, error) {
-	rows, err := q.db.Query(ctx, telegramDeliveryAuthorityToPush, owner)
+func (q *Queries) TelegramDecisionAskRecommendation(ctx context.Context, arg TelegramDecisionAskRecommendationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, telegramDecisionAskRecommendation, arg.BotID, arg.ID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []TelegramDeliveryAuthorityToPushRow
-	for rows.Next() {
-		var i TelegramDeliveryAuthorityToPushRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Kind,
-			&i.Text,
-			&i.SessionID,
-			&i.ChatID,
-			&i.Language,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
+	return result.RowsAffected(), nil
+}
+
+const telegramDecisionReworkNote = `-- name: TelegramDecisionReworkNote :exec
+UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb($1::text)) WHERE id = $2 AND state='open'
+`
+
+type TelegramDecisionReworkNoteParams struct {
+	Note string
+	ID   string
+}
+
+func (q *Queries) TelegramDecisionReworkNote(ctx context.Context, arg TelegramDecisionReworkNoteParams) error {
+	_, err := q.db.Exec(ctx, telegramDecisionReworkNote, arg.Note, arg.ID)
+	return err
+}
+
+const telegramDecisionSaveRecommendation = `-- name: TelegramDecisionSaveRecommendation :execrows
+UPDATE question SET data=jsonb_set(data, '{inboxRecommendation}', $1::jsonb)
+WHERE question.id = $2 AND question.state='open' AND NOT (question.data ? 'inboxRecommendation')
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qp:' || question.id, 'q:' || question.id))
+`
+
+type TelegramDecisionSaveRecommendationParams struct {
+	Recommendation []byte
+	ID             string
+}
+
+func (q *Queries) TelegramDecisionSaveRecommendation(ctx context.Context, arg TelegramDecisionSaveRecommendationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, telegramDecisionSaveRecommendation, arg.Recommendation, arg.ID)
+	if err != nil {
+		return 0, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected(), nil
 }
 
 const telegramDeliveryHealth = `-- name: TelegramDeliveryHealth :one
@@ -207,17 +210,21 @@ func (q *Queries) TelegramLinkTake(ctx context.Context, code string) (string, er
 }
 
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
-SELECT id, kind::text AS kind, text, session_id, coalesce(project_id, '')::text AS project_id FROM question
+SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
 WHERE state = 'open' AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
+  AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
 ORDER BY asked_at DESC LIMIT 100
 `
 
 type TelegramNeedsAllRow struct {
-	ID        string
-	Kind      string
-	Text      string
-	SessionID *string
-	ProjectID string
+	ID          string
+	Kind        string
+	Text        string
+	SessionID   *string
+	AddressedTo *string
+	ProjectID   string
 }
 
 // Every open question, newest first, for a person's /needs in a private chat (filtered by their projects in Go).
@@ -235,6 +242,7 @@ func (q *Queries) TelegramNeedsAll(ctx context.Context, includeDeliveryAuthority
 			&i.Kind,
 			&i.Text,
 			&i.SessionID,
+			&i.AddressedTo,
 			&i.ProjectID,
 		); err != nil {
 			return nil, err
@@ -249,7 +257,10 @@ func (q *Queries) TelegramNeedsAll(ctx context.Context, includeDeliveryAuthority
 
 const telegramOpenQuestions = `-- name: TelegramOpenQuestions :many
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
-WHERE q.state = 'open' AND NOT (q.data ? 'deliveryAuthority') AND q.session_id IN (
+WHERE q.state = 'open' AND NOT (q.data ? 'deliveryAuthority')
+  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
+  AND q.session_id IN (
   SELECT w.session_id FROM telegram_work w WHERE w.closed_at IS NULL
     AND ((NOT $1::boolean AND w.room_id = $2) OR ($1::boolean AND w.created_by = $3)))
 ORDER BY q.asked_at LIMIT 10
@@ -704,8 +715,113 @@ func (q *Queries) TelegramPersonUnlinkUser(ctx context.Context, arg TelegramPers
 	return err
 }
 
+const telegramPrivateCardDrop = `-- name: TelegramPrivateCardDrop :exec
+DELETE FROM telegram_outbox WHERE id=$1 AND state='pending'
+`
+
+func (q *Queries) TelegramPrivateCardDrop(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, telegramPrivateCardDrop, id)
+	return err
+}
+
+const telegramPrivateDecisions = `-- name: TelegramPrivateDecisions :many
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id,
+  coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
+  coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
+    nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
+  coalesce(push.state, '')::text AS pushed, push.sent_at,
+  coalesce((
+    SELECT jsonb_agg(jsonb_build_object('code', wait.code, 'project', wait.project) ORDER BY wait.seq)
+    FROM (
+      SELECT coalesce(t.code, t.id) AS code, coalesce(t.project_id, '') AS project, t.seq
+      WHERE t.state='waiting' AND (t.wait_reason IN ('question', 'awaiting result') OR q.kind='acceptance')
+      UNION ALL
+      SELECT coalesce(dependent.code, dependent.id), coalesce(dependent.project_id, ''), dependent.seq
+      FROM task_dependency d JOIN task dependent ON dependent.id=d.task_id
+      WHERE d.depends_on_task_id=t.id AND d.kind='blocks' AND t.state='waiting'
+        AND dependent.state IN ('queued','waiting') AND dependent.tombstoned_at IS NULL
+    ) wait
+  ), '[]'::jsonb)::jsonb AS waiting
+FROM question q
+LEFT JOIN task t ON t.id=q.task_id AND t.tombstoned_at IS NULL
+LEFT JOIN session s ON s.id=q.session_id AND s.tombstoned_at IS NULL
+LEFT JOIN telegram_outbox push ON push.id='qp:' || q.id
+WHERE (q.state='open' OR $1::boolean AND $2::text IS NOT NULL)
+  AND q.tombstoned_at IS NULL
+  AND (q.task_id IS NULL OR t.id IS NOT NULL)
+  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
+  AND (q.kind IN ('acceptance','secret')
+       OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
+       OR q.data->>'escalation'='only-you'
+       OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (q.task_id IS NOT NULL OR q.session_id IS NOT NULL))
+       OR (q.kind IN ('agent_question','operator_decision') AND coalesce(q.addressed_to, '') <> ''))
+  AND ($2::text IS NOT NULL AND q.id=$2
+       OR $2::text IS NULL
+       AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id OR o.id='qr:' || q.id)
+       AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
+          SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
+ORDER BY q.seq
+`
+
+type TelegramPrivateDecisionsParams struct {
+	IncludeClosed bool
+	QuestionID    *string
+}
+
+type TelegramPrivateDecisionsRow struct {
+	ID        string
+	Code      *string
+	Kind      string
+	Text      string
+	Options   []byte
+	Data      []byte
+	TaskID    *string
+	SessionID *string
+	Project   string
+	Holder    string
+	Pushed    string
+	SentAt    *time.Time
+	Waiting   []byte
+}
+
+// Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
+func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPrivateDecisionsParams) ([]TelegramPrivateDecisionsRow, error) {
+	rows, err := q.db.Query(ctx, telegramPrivateDecisions, arg.IncludeClosed, arg.QuestionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramPrivateDecisionsRow
+	for rows.Next() {
+		var i TelegramPrivateDecisionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Kind,
+			&i.Text,
+			&i.Options,
+			&i.Data,
+			&i.TaskID,
+			&i.SessionID,
+			&i.Project,
+			&i.Holder,
+			&i.Pushed,
+			&i.SentAt,
+			&i.Waiting,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const telegramQuestionGet = `-- name: TelegramQuestionGet :one
-SELECT id, kind::text AS kind, state::text AS state, text, options, session_id, project_id FROM question WHERE id = $1
+SELECT id, kind::text AS kind, state::text AS state, text, options, data, session_id, project_id FROM question WHERE id = $1
 `
 
 type TelegramQuestionGetRow struct {
@@ -714,6 +830,7 @@ type TelegramQuestionGetRow struct {
 	State     string
 	Text      string
 	Options   []byte
+	Data      []byte
 	SessionID *string
 	ProjectID *string
 }
@@ -727,6 +844,7 @@ func (q *Queries) TelegramQuestionGet(ctx context.Context, id string) (TelegramQ
 		&i.State,
 		&i.Text,
 		&i.Options,
+		&i.Data,
 		&i.SessionID,
 		&i.ProjectID,
 	)
@@ -734,8 +852,8 @@ func (q *Queries) TelegramQuestionGet(ctx context.Context, id string) (TelegramQ
 }
 
 const telegramQuestionMessage = `-- name: TelegramQuestionMessage :one
-SELECT split_part(id, ':', 2)::text AS question_id FROM telegram_outbox WHERE chat_id = $1 AND telegram_message_id = $2
-  AND (id LIKE 'q:%' OR id LIKE 'qn:%') LIMIT 1
+SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHERE chat_id = $1 AND telegram_message_id = $2
+  AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1
 `
 
 type TelegramQuestionMessageParams struct {
@@ -743,24 +861,29 @@ type TelegramQuestionMessageParams struct {
 	TelegramMessageID *int64
 }
 
+type TelegramQuestionMessageRow struct {
+	QuestionID string
+	ID         string
+}
+
 // The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
-// Ids: q:<question> (the push) and qn:<question>:<update> (a /needs listing).
-func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuestionMessageParams) (string, error) {
+// The IDs distinguish room cards, /needs replies, private cards and reminders.
+func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuestionMessageParams) (TelegramQuestionMessageRow, error) {
 	row := q.db.QueryRow(ctx, telegramQuestionMessage, arg.ChatID, arg.TelegramMessageID)
-	var question_id string
-	err := row.Scan(&question_id)
-	return question_id, err
+	var i TelegramQuestionMessageRow
+	err := row.Scan(&i.QuestionID, &i.ID)
+	return i, err
 }
 
 const telegramQuestionsEnded = `-- name: TelegramQuestionsEnded :many
 SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text,
-  o.chat_id, o.telegram_message_id,
-  (CASE WHEN o.id LIKE 'qn:%' THEN 'qend:' || o.id ELSE 'qend:' || q.id END)::text AS edit_id
+  o.id AS card_id, o.chat_id, o.telegram_message_id,
+  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
-WHERE (o.id = 'q:' || q.id OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
+WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR o.id LIKE 'qr:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id =
-    CASE WHEN o.id LIKE 'qn:%' THEN 'qend:' || o.id ELSE 'qend:' || q.id END)
+    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id ELSE 'qend:' || o.id END)
 LIMIT 50
 `
 
@@ -770,6 +893,7 @@ type TelegramQuestionsEndedRow struct {
 	Answer            string
 	AnsweredBy        string
 	Text              string
+	CardID            string
 	ChatID            int64
 	TelegramMessageID *int64
 	EditID            string
@@ -791,6 +915,7 @@ func (q *Queries) TelegramQuestionsEnded(ctx context.Context) ([]TelegramQuestio
 			&i.Answer,
 			&i.AnsweredBy,
 			&i.Text,
+			&i.CardID,
 			&i.ChatID,
 			&i.TelegramMessageID,
 			&i.EditID,
@@ -812,7 +937,9 @@ JOIN telegram_work w ON w.session_id = q.session_id AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND q.asked_at > clock_timestamp() - interval '2 days'
   AND NOT (q.data ? 'deliveryAuthority')
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id = 'q:' || q.id)
+  AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id))
 LIMIT 50
 `
 

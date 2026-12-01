@@ -128,7 +128,7 @@ Missing results, failed runs, incomplete reports, spent budgets, failed dependen
 
 The project duty bot can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on tasks it does not manage. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects. See [task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner).
 
-The people's queue includes acceptances, undecided product choices, owner-only acts and authority decisions. Home and Needs you use coordinator eligibility.
+Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) use coordinator eligibility for acceptances, open product choices, owner-only acts and authority decisions.
 
 When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
 

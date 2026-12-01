@@ -724,7 +724,11 @@ func init() {
 		}
 		if len(found) > 0 {
 			d := projectQuestionOf(found[0])
-			if d.Text != r.Text {
+			var data productChoiceData
+			_ = json.Unmarshal(found[0].Data, &data)
+			if d.Text != r.Text || !reflect.DeepEqual(data.Choice, r.Choice) ||
+				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(found[0].AddressedTo) ||
+				r.TaskId != nil && *r.TaskId != deref(found[0].TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
 			return d, nil
@@ -749,8 +753,15 @@ func init() {
 				}
 			}
 		}
+		holder, err := configureProductChoice(q, r, &ask)
+		if err != nil {
+			return v, err
+		}
 		if _, err = askQuestionAs(q, ask); err != nil {
 			return v, err
+		}
+		if holder != "" {
+			return v, q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID})
 		}
 		if parentBotID != "" {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + parentBotID, ID: ask.ID}); err != nil {

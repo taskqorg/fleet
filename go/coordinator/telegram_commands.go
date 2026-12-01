@@ -87,6 +87,8 @@ func init() {
 			}
 			return x.reply(say(x.lang, "newHome", ""))
 		}, words: map[string]tgCommandWords{"en": {"", "start a new conversation"}, "ru": {"", "начать новый разговор"}}},
+		{name: "notify", where: "private", run: telegramNotifyCommand,
+			words: map[string]tgCommandWords{"en": {"", "settings for private decision cards"}, "ru": {"", "настройки уведомлений о решениях"}}},
 		{name: "version", where: "any", run: func(x *tgCommandCall) error { return x.reply(say(x.lang, "version", version)) },
 			words: map[string]tgCommandWords{"en": {"", "the running Fleet version"}, "ru": {"", "запущенная версия Fleet"}}},
 	}

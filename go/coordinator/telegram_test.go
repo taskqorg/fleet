@@ -3,14 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func (e *testCoordEnv) telegramPass(t *testing.T, queue string) {
@@ -229,4 +234,164 @@ func TestTelegramForceNewWork(t *testing.T) {
 	if got := workTitle(forceNewWork.ReplaceAllString("Новая задача: какие варианты оплаты", "")); got != "какие варианты оплаты" {
 		t.Errorf("title %q", got)
 	}
+}
+
+// FLT-82: the roomless decision uses the linked person's scope, respects their
+// settings, and settles through the same answer path as Fleet.
+func TestTelegramPrivateDecisionFlow(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	const chat int64 = 918001 // invented
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, nil, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'en')`, testOwnerEmail, chat)
+	exec(`INSERT INTO telegram_room(id,chat_id,thread_id,kind) VALUES ($1,$2,0,'private')`, telegramRoomID(chat, 0), chat)
+	exec(`INSERT INTO task(id,project_id,title,state,wait_reason,directed_by) VALUES ('tg-choice-task','hello-world','Choose','waiting','question',$1)`, testOwnerEmail)
+
+	ask := func(request string, task string) string {
+		t.Helper()
+		var result contract.QuestionAskReply
+		body := doc{"projectId": "hello-world", "requestId": request, "text": "Which label should we use?",
+			"choice": doc{"options": []string{"A", "B"}, "recommendation": doc{"option": "A", "reason": "It matches the glossary."}}}
+		if task != "" {
+			body["taskId"] = task
+		}
+		e.opInto(t, "question_ask", body, h, &result)
+		return result.Id
+	}
+	id := ask("tg-choose", "tg-choice-task")
+	exec(`INSERT INTO question(id,kind,project_id,text,options,addressed_to) VALUES
+	 ('tg-bot-question','operator_decision','hello-world','Bot decision','["A","B"]','bot:fixture')`)
+	settings := func(patch doc) contract.PersonSettings {
+		t.Helper()
+		var result contract.PersonSettings
+		e.opInto(t, "person_settings_set", doc{"telegramNotify": patch}, h, &result)
+		return result
+	}
+	checkCard := func(now time.Time, want bool) {
+		t.Helper()
+		write(func(q *Request) error {
+			if err := telegramPrivateDecisions(q, now); err != nil {
+				return err
+			}
+			card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
+			if !want {
+				if !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("suppressed card present: %s, %v", card.ID, err)
+				}
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if card.ChatID != chat || !strings.Contains(card.Text, "It matches the glossary.") ||
+				!strings.Contains(string(card.Payload), "Rework") {
+				t.Fatalf("incorrect private decision card: %s, %s", card.Text, card.Payload)
+			}
+			_, err = q.db().TelegramOutboxGet(q.ctx(), "qp:tg-bot-question")
+			if !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal("bot-addressed question entered the inbox")
+			}
+			return nil
+		})
+	}
+	update := func(number int64, payload tgUpdate) string {
+		t.Helper()
+		id := fmt.Sprintf("tg:%d", number)
+		write(func(q *Request) error {
+			_, err := q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{ID: id, UpdateID: number, Payload: jsonBytes(payload)})
+			return err
+		})
+		e.telegramPass(t, "telegram-intake")
+		return id
+	}
+	now := time.Now().Truncate(time.Minute)
+	quiet := doc{"start": now.Add(-time.Hour).UTC().Format("15:04"), "end": now.Add(time.Hour).UTC().Format("15:04"), "timezone": "UTC"}
+	private := tgChat{ID: chat, Type: "private"}
+	sender := tgUser{ID: chat}
+	command := update(500, tgUpdate{Message: &tgMessage{MessageID: 100, From: &sender, Chat: private, Text: "/notify choice off"}})
+	if result := e.telegramUpdate(t, command); result.Outcome != "command" {
+		t.Fatalf("/notify outcome = %q", result.Outcome)
+	}
+	var prefs contract.PersonSettings
+	e.opInto(t, "person_settings_get", doc{}, h, &prefs)
+	if deref(prefs.TelegramNotify.Choice) != "off" {
+		t.Fatal("/notify did not write through person settings")
+	}
+	write(func(q *Request) error {
+		menu, err := q.db().TelegramOutboxGet(q.ctx(), "notify:"+command)
+		if err == nil && !strings.Contains(string(menu.Payload), "Choice · Off") {
+			t.Fatal("/notify did not show the saved mode")
+		}
+		return err
+	})
+	checkCard(now, false)
+	settings(doc{"choice": "instant", "quietHours": quiet})
+	checkCard(now, false)
+	checkCard(now.Add(time.Hour), true)
+	checkCard(now.Add(time.Hour), true)
+
+	// Move the synthetic card to the state Telegram records when it accepts
+	// a send. Drive the real intake queue with the linked person's callback.
+	const message int64 = 101
+	exec(`UPDATE telegram_outbox SET state='sent',telegram_message_id=$2,sent_at=$3 WHERE id=$1`, "qp:"+id, message, now)
+	write(func(q *Request) error {
+		for range 2 {
+			if err := telegramPrivateDecisions(q, now.Add(2*time.Hour)); err != nil {
+				return err
+			}
+		}
+		reminder, err := q.db().TelegramOutboxGet(q.ctx(), "qr:"+id)
+		if err != nil {
+			return err
+		}
+		if reminder.ReplyTo == nil || *reminder.ReplyTo != message {
+			t.Fatal("reminder did not point to the original card")
+		}
+		_, err = q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{
+			ID: "tg:501", UpdateID: 501, Payload: jsonBytes(tgUpdate{CallbackQuery: &tgCallback{
+				ID: "fixture-tap", From: tgUser{ID: chat}, Message: &tgMessage{MessageID: message, Chat: tgChat{ID: chat, Type: "private"}},
+				Data: "qp:" + id + ":0",
+			}}),
+		})
+		return err
+	})
+	e.telegramPass(t, "telegram-intake")
+	if update := e.telegramUpdate(t, "tg:501"); update.Outcome != "answered" {
+		t.Fatalf("callback outcome = %q", update.Outcome)
+	}
+	write(func(q *Request) error {
+		question, err := q.db().TaskQuestion(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if question.State != db.QuestionStateAnswered || deref(question.Answer) != "A" || deref(question.AnsweredBy) != testOwnerEmail {
+			t.Fatal("answer did not settle as the linked Fleet person")
+		}
+		task, err := taskLoad(q, "tg-choice-task")
+		if err != nil {
+			return err
+		}
+		if task.State == db.TaskStateWaiting && deref(task.WaitReason) == "question" {
+			t.Fatal("answer left the task blocked on the question")
+		}
+		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
+		if err != nil {
+			return err
+		}
+		if len(edits) != 1 || edits[0].EditID != "qend:qp:"+id {
+			t.Fatal("answer did not target the original card")
+		}
+		return nil
+	})
 }

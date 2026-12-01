@@ -73,6 +73,13 @@ func designEvidence(r *contract.DesignOfferRequest, retain func(id, kind, sha st
 	if strings.TrimSpace(r.RequestId) == "" || strings.TrimSpace(r.Repository) == "" || len(r.Options) < 1 || len(r.Options) > 3 {
 		return fail(400, "Provide a request ID, repository and one to three options")
 	}
+	var optionKeys []string
+	for _, option := range r.Options {
+		optionKeys = append(optionKeys, option.Key)
+	}
+	if err := checkQuestionRecommendation(r.Recommendation, optionKeys); err != nil {
+		return err
+	}
 	if err := retain(r.WalkArtifactId, "walk", "", nil, nil); err != nil {
 		return err
 	}
