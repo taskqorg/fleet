@@ -116,7 +116,7 @@ Delivery reconciliation preserves an open, explicitly selected earlier-result of
 
 When a later confirmed successful agent turn has no work report, exact verified delivery can be offered with the earlier confirmed successful work report and its eligible artifacts. The offer identifies that earlier execution and requires an explicit answer.
 
-An acceptance offer shows a short outcome and available verification from the offered result, with references to its task, selected artifacts and observed pull request and release. Missing evidence stays unknown.
+Acceptance offers go to people, including on bot-managed tasks. Each shows the result summary and available checks, with references to its task, selected artifacts and observed pull request and release. Missing evidence stays unknown.
 
 An operator may reject an open offer after its result loses eligibility. The rejection applies to the offered result.
 
@@ -138,7 +138,7 @@ Task details flag a missing completion report for the latest confirmed successfu
 
 Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
-[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work after a blocker clears, routes idle tasks to duty and returns unanswered bot acceptances to people.
+[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work after a blocker clears, routes idle tasks to duty and returns legacy bot acceptances to people.
 
 Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 

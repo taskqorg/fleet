@@ -634,13 +634,10 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	return a.ID, nil
 }
 
-// addressToManagingBot: a decision, an agent's question or a result's acceptance in a task a bot created or manages
-// goes to that bot (its Needs you trigger wakes it; it answers with question_answer or asks its owner itself), never to
-// Needs you: on 2026-11-26 Home's Waiting for you held a dozen "route a reviewer" and "fail task" items of HAL0's own
-// tasks, and on 2026-11-27 the acceptance of HAL0's fix for its own problem P-83. The bot's own questions and secret
-// requests stay with the person they ask.
+// addressToManagingBot routes task decisions and agent questions to the managing bot.
+// Acceptance offers, secret requests and the bot's own questions stay with people.
 func addressToManagingBot(q *Request, a questionAsk) error {
-	if a.TaskID == "" || (a.Kind != "operator_decision" && a.Kind != "agent_question" && a.Kind != "acceptance") {
+	if a.TaskID == "" || (a.Kind != "operator_decision" && a.Kind != "agent_question") {
 		return nil
 	}
 	bot, err := q.db().TaskManagingBot(q.ctx(), a.TaskID)
@@ -1056,16 +1053,8 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	if t.EarlierResult {
 		data.EarlierResult = &t.EarlierResult
 	}
-	row, err := taskLoad(q, t.ID)
-	if err != nil {
-		return "", err
-	}
-	human, err := acceptanceRequiresHuman(q, row)
-	if err != nil {
-		return "", err
-	}
 	return askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
-		DirectToOwner: human || t.HumanOnly, AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)})
+		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)})
 }
 
 // questionData: the fields of a question's data the answer path reads.
