@@ -222,7 +222,7 @@ WHERE q.state = 'open' AND q.asked_at > clock_timestamp() - interval '2 days'
   AND NOT (q.data ? 'deliveryAuthority')
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id))
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
 LIMIT 50;
 
 -- name: TelegramPrivateDecisions :many
@@ -232,7 +232,12 @@ SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
-  coalesce(push.state, '')::text AS pushed, push.sent_at,
+  coalesce(push.state, '')::text AS pushed, coalesce(push.id, '')::text AS card_id, push.sent_at,
+  coalesce(q.asked_at < sqlc.arg(check_before)::timestamptz, false)::boolean AS delivery_overdue,
+  CASE WHEN sqlc.arg(delivery_check)::boolean THEN EXISTS (
+    SELECT 1 FROM problem p WHERE p.cause='telegram-card:' || q.code
+  ) ELSE false END::boolean AS delivery_reported,
+  EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || q.id || ':resend') AS resend_queued,
   (coalesce(q.updated_at <= push.created_at, false) OR EXISTS (
     SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
   ))::boolean AS copy_queued,
@@ -253,7 +258,11 @@ SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id,
 FROM question q
 LEFT JOIN task t ON t.id=q.task_id AND t.tombstoned_at IS NULL
 LEFT JOIN session s ON s.id=q.session_id AND s.tombstoned_at IS NULL
-LEFT JOIN telegram_outbox push ON push.id='qp:' || q.id
+LEFT JOIN LATERAL (
+  SELECT o.id, o.state, o.created_at, o.sent_at, o.telegram_message_id FROM telegram_outbox o
+  WHERE o.id IN ('qp:' || q.id, 'qp:' || q.id || ':resend')
+  ORDER BY (o.state='sent') DESC, (o.id='qp:' || q.id || ':resend') DESC LIMIT 1
+) push ON true
 WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
@@ -265,39 +274,61 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
       AND (q.kind IN ('acceptance','secret')
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
         OR q.data->>'escalation' IN ('only-you','product','authority')
+        OR (q.kind IN ('agent_question','operator_decision') AND nullif(q.addressed_to, '') IS NOT NULL)
+        OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR (sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent' AND push.telegram_message_id IS NOT NULL
             AND q.kind IN ('agent_question','operator_decision')))
     )
   )
   AND (sqlc.narg(question_id)::text IS NOT NULL AND q.id=sqlc.narg(question_id)
        OR sqlc.narg(question_id)::text IS NULL
+       AND (
+       sqlc.arg(delivery_check)::boolean AND q.code IS NOT NULL
+       OR NOT sqlc.arg(delivery_check)::boolean
        AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
        AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
             OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
        AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
-          SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
+          SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL))))
 ORDER BY q.seq;
+
+-- name: TelegramCardDeliveries :many
+-- Latest accepted version of each original in the intended chat. Non-accepted edits never change what the person sees.
+SELECT o.id, o.state, o.telegram_message_id, coalesce(e.id, o.id)::text AS visible_id,
+  coalesce(e.text, o.text)::text AS text, CASE WHEN e.id IS NULL THEN o.payload ELSE e.payload END::jsonb AS payload
+FROM telegram_outbox o
+LEFT JOIN LATERAL (
+  SELECT edit.id, edit.text, edit.payload FROM telegram_outbox edit
+  WHERE edit.chat_id=o.chat_id AND edit.kind='edit' AND edit.edit_message_id=o.telegram_message_id
+    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id
+  ORDER BY edit.sent_at DESC NULLS LAST, edit.created_at DESC, edit.id DESC LIMIT 1
+) e ON true
+WHERE o.chat_id=sqlc.arg(chat_id)::bigint AND o.thread_id=0 AND o.kind='text'
+  AND (o.id IN ('q:' || @question_id::text, 'qp:' || @question_id::text)
+       OR starts_with(o.id, 'q:' || @question_id::text || ':')
+       OR starts_with(o.id, 'qp:' || @question_id::text || ':')
+       OR starts_with(o.id, 'qn:' || @question_id::text || ':'));
 
 -- name: TelegramPrivateCardDrop :exec
 DELETE FROM telegram_outbox WHERE id=$1 AND state='pending';
 
 -- name: TelegramAnsweredPrivateCardsToLocalize :many
 -- A Russian history edit reuses a card that was actually sent.
-SELECT q.id, o.chat_id
+SELECT DISTINCT q.id, o.chat_id
 FROM question q
-JOIN telegram_outbox o ON o.id='qp:' || q.id AND o.state='sent' AND o.telegram_message_id IS NOT NULL
+JOIN telegram_outbox o ON o.id IN ('qp:' || q.id, 'qp:' || q.id || ':resend') AND o.state='sent' AND o.telegram_message_id IS NOT NULL
 JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND tp.language='ru'
 WHERE q.state='answered' AND q.tombstoned_at IS NULL
   AND (q.kind='acceptance' OR q.data ?| ARRAY['designOffer','productChoice'])
   AND NOT (q.data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
-ORDER BY q.seq;
+ORDER BY q.id;
 
 -- name: TelegramDecisionAskRecommendation :execrows
 UPDATE question SET data=data || jsonb_build_object('recommendationBot', @bot_id::text)
        || CASE WHEN @russian::boolean THEN '{"inboxRussianRequested":true}'::jsonb ELSE '{}'::jsonb END
 WHERE question.id = @id
   AND (state='open' OR @russian::boolean AND state='answered' AND EXISTS (
-      SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id AND o.state='sent' AND o.telegram_message_id IS NOT NULL))
+      SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qp:' || question.id, 'qp:' || question.id || ':resend') AND o.state='sent' AND o.telegram_message_id IS NOT NULL))
   AND CASE WHEN @russian::boolean THEN NOT (data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
            ELSE NOT (data ? 'recommendationBot') END;
 
@@ -314,14 +345,14 @@ FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
 LEFT JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND o.id LIKE 'qp:%'
 CROSS JOIN LATERAL (VALUES (CASE
   WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id
-  WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id
+  WHEN o.id LIKE 'qp:%' THEN 'qlog:' || substr(o.id, 4)
   ELSE 'qend:' || o.id END
   || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) edit(id)
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
   AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR NOT EXISTS (
-    SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || q.id, 'qlog:' || q.id || ':ru')))
+    SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || substr(o.id, 4), 'qlog:' || substr(o.id, 4) || ':ru')))
 LIMIT 50;
 
 -- name: TelegramLegacyDecisionNotices :many

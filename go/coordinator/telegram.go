@@ -1489,12 +1489,12 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		return kitSchedule(q, "telegram-send", o.ID, now)
 	case strings.HasPrefix(code, "http-4"):
 		return settle("failed", nil, &cause)
+	case line.Outcome == contract.CallOutcomeUnknown && o.Kind == "text":
+		return settle("unknown", nil, &cause)
 	case o.Attempts >= telegramSendAttempts:
 		// A chat's items leave one at a time: an item that keeps failing before Telegram would hold every later one.
 		// After this many tries it fails with its cause (telegram_status.delivery shows it) and the chat moves on.
 		return settle("failed", nil, &cause)
-	case line.Outcome == contract.CallOutcomeUnknown && o.Kind == "text":
-		return settle("unknown", nil, &cause)
 	}
 	return err
 }

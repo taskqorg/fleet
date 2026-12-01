@@ -571,3 +571,117 @@ func TestTelegramLegacyOpenCardRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTelegramDecisionDelivery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const chat int64 = 918003 // invented
+	previousOrigin := browserOrigin
+	browserOrigin = "https://fleet.example.test"
+	t.Cleanup(func() { browserOrigin = previousOrigin })
+	lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
+	now := time.Now()
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES ('tg-delivery','hello-world',$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,session_id,text,options,request_id,addressed_to,asked_at)
+		VALUES ('fresh','agent_question','hello-world','tg-delivery','Choose a draft from the attached evidence',NULL,'fresh',NULL,$1),
+		       ('bot','agent_question','hello-world','tg-delivery','Bot question',NULL,'bot','bot:fixture',$1 - interval '1 hour')`, now)
+	for _, tc := range []struct{ id, state string }{
+		{"missing", ""}, {"wrong-chat", "sent"}, {"failed", "failed"}, {"collapsed", "sent"},
+		{"usable", "sent"}, {"repaired", "sent"}, {"pending", "pending"}, {"unknown", "unknown"},
+	} {
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,options,addressed_to,asked_at)
+			VALUES($1,'operator_decision','Choose one','["One","Two"]',$2,$3)`, tc.id, testOwnerEmail, now.Add(-6*time.Minute))
+		if tc.state == "" {
+			continue
+		}
+		keys := jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{
+			{{"text": "One", "callback_data": "qp:" + tc.id + ":0"}},
+			{{"text": "Two", "callback_data": "qp:" + tc.id + ":1"}},
+		}})
+		recipient := chat
+		if tc.id == "wrong-chat" {
+			recipient++
+		}
+		lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,payload,state,telegram_message_id,sent_at)
+			VALUES('qp:'||$1,$2,'text','Choose one',$3,$4,CASE WHEN $4='sent' THEN ascii(substr($1,1,1)) END,$5)`,
+			tc.id, recipient, keys, tc.state, now.Add(-4*time.Minute))
+		if tc.id == "collapsed" || tc.id == "repaired" || tc.id == "usable" {
+			state := "sent"
+			if tc.id == "usable" {
+				state = "failed"
+			}
+			lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state,telegram_message_id,edit_message_id,sent_at)
+				VALUES('qclear:qp:'||$1,$2,'edit','Placeholder',$3,ascii(substr($1,1,1)),ascii(substr($1,1,1)),$4)`,
+				tc.id, chat, state, now.Add(-3*time.Minute))
+		}
+		if tc.id == "repaired" {
+			lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,payload,state,telegram_message_id,edit_message_id,sent_at)
+				VALUES('qrepair:'||$1,$2,'edit','Choose one',$3,'sent',ascii(substr($1,1,1)),ascii(substr($1,1,1)),$4)`,
+				tc.id, chat, keys, now.Add(-2*time.Minute))
+		}
+	}
+	for range 2 {
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			if err := telegramCheckDecisionDelivery(q, now); err != nil {
+				return err
+			}
+			return telegramPrivateDecisions(q, now)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		id, reason string
+		resend     bool
+	}{
+		{"missing", "not enqueued", true}, {"wrong-chat", "not enqueued", true},
+		{"failed", "send failed", true}, {"collapsed", "card collapsed", true},
+		{"pending", "send failed to acknowledge (pending)", false},
+		{"unknown", "send failed to acknowledge (outcome unknown)", false},
+		{"usable", "", false}, {"repaired", "", false}, {"fresh", "", false}, {"bot", "", false},
+	} {
+		var problems, resends int
+		var reason string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(p.text), ''),
+			(SELECT count(*) FROM telegram_outbox WHERE id='qp:'||$1||':resend' AND chat_id=$2)
+			FROM problem p JOIN question q ON p.cause='telegram-card:'||q.code WHERE q.id=$1`, tc.id, chat).Scan(&problems, &reason, &resends)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (resends == 1) != tc.resend || tc.reason == "" && problems != 0 ||
+			tc.reason != "" && (problems != 1 || !strings.HasSuffix(reason, tc.reason)) {
+			t.Fatalf("%s: Problems=%d reason=%q resends=%d", tc.id, problems, reason, resends)
+		}
+	}
+	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='failed' WHERE id='qp:pending'`)
+	for range 2 {
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return telegramCheckDecisionDelivery(q, now)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var problems, retries int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),
+		(SELECT count(*) FROM telegram_outbox WHERE id='qp:pending:resend')
+		FROM problem p JOIN question q ON p.cause='telegram-card:'||q.code WHERE q.id='pending'`).Scan(&problems, &retries); err != nil {
+		t.Fatal(err)
+	}
+	if problems != 1 || retries != 1 {
+		t.Fatalf("pending card after refusal: Problems=%d resends=%d", problems, retries)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:fresh")
+		if err != nil {
+			return err
+		}
+		if card.ChatID != chat || !strings.Contains(card.Text, "Choose a draft from the attached evidence") ||
+			!strings.Contains(card.Text, say("ru", "replyToAnswer", "")) ||
+			!strings.Contains(string(card.Payload), "https://fleet.example.test") {
+			t.Fatal("fresh implicit human question lost its private reply path")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -142,7 +142,7 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if kind != "act" && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
+		if kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
 			tp.Language != "ru" && data.RecommendationBot == "" && data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
 			deferred, err := askDecisionRecommendation(q, row, tp.Language, false)
 			if err != nil {
@@ -174,7 +174,7 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 			}
 		}
 		for _, card := range batch {
-			if err := telegramPrivateDecisionCard(q, card.row, card.data, card.kind, chat, card.lang, card.waiting); err != nil {
+			if err := telegramPrivateDecisionCard(q, "qp:"+card.row.ID, card.row, card.data, card.kind, chat, card.lang, card.waiting); err != nil {
 				return err
 			}
 		}
@@ -191,7 +191,7 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 	if !remind && !copyDue {
 		return nil
 	}
-	original, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+row.ID)
+	original, err := q.db().TelegramOutboxGet(q.ctx(), row.CardID)
 	if err != nil || original.ChatID != chat || original.TelegramMessageID == nil {
 		return err
 	}
@@ -213,12 +213,12 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 		EditMessageID: original.TelegramMessageID, Text: body, Payload: jsonBytes(keys)})
 }
 
-func telegramPrivateDecisionCard(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind string, chat int64, lang string, waiting []string) error {
+func telegramPrivateDecisionCard(q *Request, id string, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind string, chat int64, lang string, waiting []string) error {
 	body, keys, err := telegramDecisionContent(q, row, data, kind, lang, waiting, true)
 	if err != nil {
 		return err
 	}
-	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qp:" + row.ID, ChatID: chat, Kind: "text", Text: body,
+	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: body,
 		SessionID: row.SessionID, Payload: jsonBytes(keys)})
 }
 
@@ -325,7 +325,7 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 		lines = append(lines, clip(row.TaskTitle, 240))
 	}
 	choices, labels := telegramDecisionChoices(row.Options, data, lang)
-	if open && kind == "choice" && len(choices) == 0 && presentation == nil {
+	if open && kind == "choice" && len(choices) == 0 {
 		lines[0] = row.Text
 	} else if details != "" {
 		lines = append(lines, clip(details, 600))
