@@ -21,6 +21,7 @@ const lowFlow = (point: Flow | undefined) => point?.share != null && point.share
 const reasonKey = (reason: string) => reason === 'held' ? 'paused' : Object.hasOwn(reasonNames, reason) ? reason : 'unknown';
 const sumReasons = (p: Flow | undefined, key: string) => p?.reasons.reduce((n, r) =>
   n + (reasonKey(r.reason) === key ? r.tasks : 0), 0) ?? 0;
+const preparingWait = (reason: string) => reason === 'auth' ? 'authentication' : reason === 'placement' ? 'host placement' : reason;
 const costState = (p: Cost | undefined) => !p ? 'missing' : p.index != null ? (p.indexPartial ? 'partial' : 'priced') :
   p.completedTasks + p.servedBotRequests === 0 ? 'no-results' :
   p.costPerResultUsd != null ? 'baseline' : p.unpricedRuns ? 'unpriced' : 'missing';
@@ -33,6 +34,7 @@ function costReason(p: Cost | undefined) {
     return `Partial coverage · ${p.baselineDaysKnown} of 7 usable baseline days${p.unpricedRuns ? ` · ${p.unpricedRuns} runs with incomplete prices` : ''}`;
   }
   if (state === 'unpriced') return `${p.unpricedRuns} ${p.unpricedRuns === 1 ? 'run lacks' : 'runs lack'} complete pricing.`;
+  if (state === 'baseline' && p.baselineMeanUsd === 0) return 'The known baseline cost per result is zero.';
   if (state === 'baseline') return p.baselineDaysKnown === 7 ? 'The baseline mean is unavailable or zero.' :
     `${p.baselineDaysKnown} of 7 baseline days can be priced with a result.`;
   if (state === 'no-results') return 'No completed results in this 24-hour window.';
@@ -136,9 +138,13 @@ const keyLabel = {
   'no-results': 'No results', missing: 'Data unavailable',
 };
 
-export function LiveIndices(p: { data?: Reply | null; error?: boolean; retry?: () => void; timezone?: string }) {
+export function LiveIndices(p: {
+  data?: Reply | null; error?: boolean; retry?: () => void; timezone?: string;
+  initialHour?: number; onPick?: (hour: number | undefined) => void;
+}) {
   const [hover, setHover] = createSignal<number>();
-  const [picked, setPicked] = createSignal<number>();
+  const [picked, setPicked] = createSignal<number | undefined>(p.initialHour);
+  const pick = (hour?: number) => { setPicked(hour); p.onPick?.(hour); };
   const [focus, setFocus] = createSignal(false);
   let restoreAfterRetry = false;
   let flowHeading: HTMLHeadingElement | undefined;
@@ -168,6 +174,8 @@ export function LiveIndices(p: { data?: Reply | null; error?: boolean; retry?: (
   const f = () => flow().get(at());
   const c = () => cost().get(at() + HOUR);
   const active = () => hover() != null || pickedIndex() >= 0 || focus();
+  const preparing = () => f()?.reasons.flatMap(r => r.reason === 'preparing' && r.waitReason
+    ? [`${r.tasks} ${preparingWait(r.waitReason)}`] : []).join(', ');
   const reasons = createMemo(() => reasonKeys.filter(key => [...flow().values()].some(pt => sumReasons(pt, key))));
   const states = createMemo(() => [...new Set(hours().map(at => costState(cost().get(at + HOUR))))]);
   const costMax = createMemo(() => Math.ceil(Math.max(150, ...[...cost().values()].map(p => p.index ?? 0)) / 50) * 50);
@@ -190,11 +198,11 @@ export function LiveIndices(p: { data?: Reply | null; error?: boolean; retry?: (
   );
   const plotArea = (selector: 'flow' | 'cost', children: JSX.Element) =>
     <div class="li-plot" data-plot={selector} onPointerMove={e => { if (e.pointerType === 'mouse') setHover(atPointer(e)); }}
-      onPointerLeave={() => setHover(undefined)} onClick={e => { setPicked(hours()[atPointer(e)]); setHover(undefined); }}>
+      onPointerLeave={() => setHover(undefined)} onClick={e => { pick(hours()[atPointer(e)]); setHover(undefined); }}>
       {children}
       <i class="li-cursor" aria-hidden="true" style={{ left: ((index() + .5) / hours().length * 100) + '%' }} />
     </div>;
-  const reset = () => { setHover(undefined); setPicked(undefined); };
+  const reset = () => { setHover(undefined); pick(); };
   const costSummary = () => c()?.index == null ? 'Index unavailable' : decimal(c()?.index) + (c()?.indexPartial ? ' · Partial' : '');
   const flowSummary = () => share(f()?.share);
   const pricedHours = () => p.data?.cost.filter(x => x.index !== null).length ?? 0;
@@ -229,7 +237,7 @@ export function LiveIndices(p: { data?: Reply | null; error?: boolean; retry?: (
           <div class="li-scrub">
             <input type="range" aria-label="Inspect an hour in both charts" min="0" max={hours().length - 1} step="1" value={index()}
               aria-describedby={detailId} aria-valuetext={`${formatHour()}, flow ${flowSummary()}, cost ${costSummary()}`}
-              onInput={e => { setHover(undefined); setPicked(hours()[e.currentTarget.valueAsNumber]); }}
+              onInput={e => { setHover(undefined); pick(hours()[e.currentTarget.valueAsNumber]); }}
               onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
             <Button kind="quiet" label="Latest" cls="li-latest" tip="Return to the latest hour" onClick={reset} />
           </div>
@@ -237,7 +245,11 @@ export function LiveIndices(p: { data?: Reply | null; error?: boolean; retry?: (
             <Show when={active()} fallback={<span>Hover or drag to inspect an hour.</span>}>
               <Show when={f()?.eligible} fallback={<span>{f() ? 'No eligible tasks in this hour.' : 'No flow data for this hour.'}</span>}>
                 <strong>{f()?.moving} of {f()?.eligible} moving</strong>
-                <For each={reasons().filter(k => sumReasons(f(), k))}>{k => <span>{sumReasons(f(), k)} {reasonNames[k].toLowerCase()}</span>}</For>
+                <For each={reasons().filter(k => sumReasons(f(), k))}>{k => (
+                  <span>{sumReasons(f(), k)} {reasonNames[k].toLowerCase()}
+                    <Show when={k === 'preparing' && preparing()} keyed>{detail => ` (${detail})`}</Show>
+                  </span>
+                )}</For>
                 <Show when={f()?.inferredOpen}><span>{f()?.inferredOpen} inferred open</span></Show>
               </Show>
             </Show>

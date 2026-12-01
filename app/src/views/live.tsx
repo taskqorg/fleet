@@ -3,7 +3,7 @@
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
 // gauges, slots in start order), executions_runners (strips, figures, slot details), executions_list (failures in
 // plain words), task_page (task codes and projects, done today), delivery_status, executions_ci, project_list.
-import { createMemo, For, Show } from 'solid-js';
+import { createEffect, createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
@@ -71,6 +71,8 @@ const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasin
 
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
 type Problem = { host: string | null; cause: string; text: string; n: number; since: number; latest: number };
+type LiveReturn = { hour?: number; scroll: number; focus?: string };
+const LIVE_FOCUS = ['.li input[type="range"]', '.li-latest', '.li h2', '.live-bar button'];
 
 export function Live(props: { wall: boolean }) {
   const [, go] = useLocation();
@@ -95,6 +97,64 @@ export function Live(props: { wall: boolean }) {
   const tick = useTick(1000);
   const now = createMemo(() => tick() + offset());
   const stale = createMemo(() => hostsOp.state === 'offline' || hostsOp.state === 'signed-out');
+
+  const hourBoundary = (time: number) => Math.floor(time / HOUR) * HOUR;
+  const clockHour = createMemo(() => hourBoundary(now()));
+  let refreshedHour: number | undefined;
+  const refreshHour = () => {
+    const hour = hourBoundary(Date.now() + offset()), end = indices.data?.to;
+    if (props.wall || document.hidden || refreshedHour === hour || !end || Date.parse(end) >= hour) return;
+    refreshedHour = hour;
+    indices.reload();
+  };
+  createEffect(() => [clockHour(), indices.data?.to] as const, refreshHour);
+  createEffect(() => props.wall, wall => {
+    if (wall) return;
+    document.addEventListener('visibilitychange', refreshHour);
+    return () => document.removeEventListener('visibilitychange', refreshHour);
+  });
+
+  let view!: HTMLDivElement;
+  const nav = window.navigation;
+  const entry = nav?.currentEntry;
+  const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
+  let pickedHour = returning?.hour;
+  let focusKey = returning?.focus;
+  const rememberFocus = (event: FocusEvent) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    focusKey = LIVE_FOCUS.find(selector => target.matches(selector)) ?? target.closest('a[href]')?.getAttribute('href') ?? focusKey;
+  };
+  createEffect(() => props.wall, wall => {
+    if (wall || !entry) return;
+    const remember = () => {
+      if (!view.isConnected || nav.currentEntry !== entry) return;
+      nav.updateCurrentEntry({ state: { ...entry.getState(), live: {
+        hour: pickedHour, scroll: view.closest('.shell-main')?.scrollTop ?? 0, focus: focusKey,
+      } satisfies LiveReturn } });
+    };
+    nav.addEventListener('navigate', remember);
+    window.addEventListener('pagehide', remember);
+    return () => {
+      nav.removeEventListener('navigate', remember);
+      window.removeEventListener('pagehide', remember);
+    };
+  });
+  createEffect(() => !props.wall && !!returning && !!(hostsOp.data || hostsOp.error) && !!(indices.data || indices.error), ready => {
+    if (!ready || !returning) return;
+    // The shell and both columns need a layout before applying the saved scroll position.
+    const frame = requestAnimationFrame(() => {
+      const scroller = view.closest('.shell-main');
+      if (scroller) scroller.scrollTop = returning.scroll;
+      const key = returning.focus;
+      const opener = key ? (LIVE_FOCUS.includes(key)
+        ? view.querySelector<HTMLElement>(key)
+        : [...view.querySelectorAll<HTMLAnchorElement>('a[href]')].find(anchor => anchor.getAttribute('href') === key))
+        : null;
+      opener?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
 
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
@@ -318,7 +378,8 @@ export function Live(props: { wall: boolean }) {
   );
 
   return (
-    <div class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}>
+    <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
+      onFocusIn={rememberFocus}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
@@ -333,7 +394,8 @@ export function Live(props: { wall: boolean }) {
       <div class="live-cols">
         <div class="live-main">
           <Show when={!props.wall}>
-            <LiveIndices data={indices.data} error={Boolean(indices.error)} retry={indices.reload} />
+            <LiveIndices data={indices.data} error={Boolean(indices.error)} retry={indices.reload}
+              initialHour={pickedHour} onPick={hour => { pickedHour = hour; }} />
             {figuresBlock()}
           </Show>
           <section class="live-hosts" aria-label="Hosts">
