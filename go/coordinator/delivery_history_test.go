@@ -1,17 +1,95 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+// Requirement: capture a healthy release during startup, then retain regular
+// coverage. Risk: the first pass misses the marker and adds a minute to delivery.
+func TestDeliverySiteStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		marker         time.Duration
+		skipFirstWrite bool
+	}{
+		{"already healthy", 0, false},
+		{"healthy after startup", 5 * time.Second, false},
+		{"never healthy", -1, false},
+		{"first write skipped", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "healthy")
+			markHealthy := func(t *testing.T) {
+				t.Helper()
+				if err := os.WriteFile(marker, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.marker == 0 {
+				markHealthy(t)
+			}
+			oldDir, oldVersion := releaseDir, version
+			t.Cleanup(func() { releaseDir, version = oldDir, oldVersion })
+			releaseDir, version = func() string { return dir }, "1.261201.44"
+			t.Setenv("FLEET_UI_ROOT", "")
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var sightings []time.Duration
+				started := time.Now()
+				skip := tc.skipFirstWrite
+				startDeliverySiteObservations(ctx, func(_ context.Context, _, _ string, at time.Time) (bool, error) {
+					if skip {
+						skip = false
+						return false, nil
+					}
+					sightings = append(sightings, at.Sub(started))
+					return true, nil
+				})
+				synctest.Wait()
+				if tc.marker < 0 {
+					time.Sleep(2 * deliverySiteInterval)
+					synctest.Wait()
+					if len(sightings) != 0 {
+						t.Fatalf("sightings without a healthy marker: %v", sightings)
+					}
+					return
+				}
+				if tc.marker > 0 {
+					time.Sleep(tc.marker)
+					synctest.Wait()
+					if len(sightings) != 0 {
+						t.Fatalf("sightings before the healthy marker: %v", sightings)
+					}
+					markHealthy(t)
+				}
+				if tc.marker > 0 || tc.skipFirstWrite {
+					time.Sleep(time.Second)
+					synctest.Wait()
+				}
+				time.Sleep(deliverySiteInterval)
+				synctest.Wait()
+				if len(sightings) != 2 || sightings[0] < tc.marker || sightings[0] > tc.marker+time.Second ||
+					sightings[1]-sightings[0] != deliverySiteInterval {
+					t.Fatalf("want a sighting at health and another one minute later, got %v", sightings)
+				}
+			})
+		})
+	}
+}
 
 // Requirement: delivery timing starts with a healthy coordinator. Risk: an
 // unqualified release serves locally, rolls back, and enters install metrics.
@@ -44,16 +122,22 @@ func TestDeliverySiteSkipsUnhealthyCandidate(t *testing.T) {
 	oldDir, oldVersion := releaseDir, version
 	t.Cleanup(func() { releaseDir, version = oldDir, oldVersion })
 	at := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
-	observe := func(dir, v string, offset time.Duration) {
+	observe := func(dir, v string, offset time.Duration, wantWritten bool) {
 		t.Helper()
 		releaseDir, version = func() string { return dir }, v
-		if err := observeDeliverySite(t.Context(), app, at.Add(offset)); err != nil {
+		written, err := observeDeliverySite(t.Context(), func(ctx context.Context, coordinator, ui string, _ time.Time) (bool, error) {
+			return app.recordDeliverySite(ctx, coordinator, ui, at.Add(offset))
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
+		if written != wantWritten {
+			t.Fatalf("version %s at +%s: written = %v, want %v", v, offset, written, wantWritten)
+		}
 	}
-	observe(previous, "1.261126.13", 0)
-	observe(candidate, "1.261126.14", time.Minute)
-	observe(previous, "1.261126.13", 2*time.Minute) // rolled back
+	observe(previous, "1.261126.13", 0, true)
+	observe(candidate, "1.261126.14", time.Minute, false)
+	observe(previous, "1.261126.13", 2*time.Minute, true) // rolled back
 	read := func(check func(deliverySiteEvidence)) {
 		t.Helper()
 		if err := store.Read(t.Context(), nil, func(q *Request) error {
@@ -83,7 +167,8 @@ func TestDeliverySiteSkipsUnhealthyCandidate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(candidate, "healthy"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	observe(candidate, "1.261126.14", 3*time.Minute)
+	observe(candidate, "1.261126.14", 2*time.Minute, false) // clock has yet to advance past the last sighting
+	observe(candidate, "1.261126.14", 3*time.Minute, true)
 	read(func(sightings deliverySiteEvidence) {
 		r := release()
 		sightings.reconcile(&r, at.Format(time.RFC3339))
