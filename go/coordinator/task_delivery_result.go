@@ -74,21 +74,25 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
 		pr.Delivered = false
 	}
-	if !pr.Delivered && pr.Stage != "ambiguous" {
+	landing := pr
+	if pr.Stage != "ambiguous" && (!pr.Delivered || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 		if err == nil {
 			old, err := retainedDelivery(previous)
 			if err != nil {
 				return err
 			}
-			if old.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
+			if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
 				return nil // A discarded branch cannot supersede confirmed delivery.
 			}
 			if old.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.MergeSHA == pr.MergeSHA {
-				if !confirmedRolloutRollback(old, pr.ObservedOn) {
+				if confirmedRolloutRollback(old, pr.ObservedOn) {
+					// A qualified replacement is itself new rollout evidence.
+					if !pr.Delivered {
+						pr.RollbackConfirmed = true
+					}
+				} else if !pr.Delivered || laterNativeDeliveryRelease(old, pr) {
 					pr = old
-				} else {
-					pr.RollbackConfirmed = true
 				}
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -105,9 +109,11 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return err
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
-		fix := pr
-		fix.URL = *t.Code
-		if err := wakeLandedProblemFixes(q, []string{*t.ProjectID}, []deliveryMergedPR{fix}); err != nil {
+		if !landing.Delivered {
+			landing = pr
+		}
+		landing.URL = *t.Code
+		if err := wakeLandedProblemFixes(q, []string{*t.ProjectID}, []deliveryMergedPR{landing}); err != nil {
 			return err
 		}
 	}
@@ -115,6 +121,16 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return nil
 	}
 	return wakeTask(q, t.ID)
+}
+
+// The rolling release read can lose the first covering release while still seeing its PR.
+// Keep the verified target and its existing live-check key when a later native release takes its place.
+func laterNativeDeliveryRelease(old, next deliveryMergedPR) bool {
+	return old.ReleaseCovered && validCommitSHA(old.ReleaseTarget) && len(old.InstalledOn) != 0 &&
+		strings.HasPrefix(old.Release, "v") && strings.HasPrefix(next.Release, "v") &&
+		releaseVersionRe.MatchString(releaseVersionOf(old.Release)) &&
+		olderVersion(releaseVersionOf(old.Release), releaseVersionOf(next.Release)) &&
+		old.DeliveredAt != "" && old.DeliveredAt < next.DeliveredAt
 }
 
 func validCommitSHA(s string) bool {
