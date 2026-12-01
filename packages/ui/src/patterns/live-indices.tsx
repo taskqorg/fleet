@@ -9,7 +9,9 @@ type Reply = LiveIndicesData;
 type Flow = Reply['flow'][number];
 type Cost = Reply['cost'][number];
 const HOUR = 3_600_000;
-const reasonKeys = ['blocked_problem', 'awaiting_acceptance', 'pending_wake', 'paused', 'preparing', 'no_run_or_wake', 'unknown'] as const;
+// Waiting groups in stack order, bottom to top, above the moving tasks: the machine acts next, then a person, then
+// nobody (stuck), then work that is parked. Tones follow the state mapping (controls/state-badge.md, wait reasons).
+const reasonKeys = ['preparing', 'pending_wake', 'awaiting_acceptance', 'blocked_problem', 'no_run_or_wake', 'paused', 'unknown'] as const;
 const reasonNames: Record<string, string> = {
   blocked_problem: 'Blocked', awaiting_acceptance: 'Awaiting acceptance', pending_wake: 'Pending wake',
   paused: 'Paused or held', preparing: 'Preparing', no_run_or_wake: 'No run or wake', unknown: 'Unknown',
@@ -89,14 +91,19 @@ function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: M
         if (!point?.eligible || !max) return;
         const x = Math.round(i * cell), width = Math.max(1, Math.round((i + 1) * cell) - x);
         let y = h;
-        const bar = (tasks: number, color: string) => {
+        const bar = (tasks: number, key: string) => {
           const size = h * tasks / max;
-          ctx.fillStyle = token(color);
-          ctx.fillRect(x, Math.round(y - size), width, Math.round(y) - Math.round(y - size));
+          const top = Math.round(y - size), height = Math.round(y) - top;
+          ctx.fillStyle = token('--li-' + key);
+          // No run and no wake is the stall itself: the danger tone, hatched to tell it from a named blocker.
+          if (key === 'no_run_or_wake') {
+            ctx.globalAlpha = .4; ctx.fillRect(x, top, width, height); ctx.globalAlpha = 1;
+            for (let row = top + ((x + top) % 4 + 4) % 4; row < top + height; row += 4) ctx.fillRect(x, row, width, 1);
+          } else ctx.fillRect(x, top, width, height);
           y -= size;
         };
-        for (const [j, key] of reasonKeys.entries()) bar(sumReasons(point, key), '--li-reason-' + j);
-        bar(point.moving, '--li-moving');
+        bar(point.moving, 'moving');
+        for (const key of reasonKeys) bar(sumReasons(point, key), key);
       });
       probe.remove();
       return;
@@ -296,9 +303,9 @@ export function LiveIndices(p: {
             {dates()}
           </div>
           <dl class="li-side">
-            {row(() => 'Moving', () => f()?.moving ?? '–', 'moving')}
-            <For each={reasons()}>{k => row(() => reasonNames[k], () => sumReasons(f(), k), reasonKeys.indexOf(k), false,
+            <For each={reasons().toReversed()}>{k => row(() => reasonNames[k], () => sumReasons(f(), k), k, false,
               () => k === 'preparing' && preparing() ? preparing() : undefined)}</For>
+            {row(() => 'Moving', () => f()?.moving ?? '–', 'moving')}
             <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
             <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
