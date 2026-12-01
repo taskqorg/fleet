@@ -254,15 +254,15 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'en')`, testOwnerEmail, chat)
+	exec(`INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
 	exec(`INSERT INTO telegram_room(id,chat_id,thread_id,kind) VALUES ($1,$2,0,'private')`, telegramRoomID(chat, 0), chat)
 	exec(`INSERT INTO task(id,project_id,title,state,wait_reason,directed_by) VALUES ('tg-choice-task','hello-world','Choose','waiting','question',$1)`, testOwnerEmail)
 
 	ask := func(request string, task string) string {
 		t.Helper()
 		var result contract.QuestionAskReply
-		body := doc{"projectId": "hello-world", "requestId": request, "text": "Which label should we use?",
-			"choice": doc{"options": []string{"A", "B"}, "recommendation": doc{"option": "A", "reason": "It matches the glossary."}}}
+		body := doc{"projectId": "hello-world", "requestId": request, "text": "Какую подпись используем?",
+			"choice": doc{"options": []string{"A", "B"}, "recommendation": doc{"option": "B", "reason": "Совпадает с глоссарием."}}}
 		if task != "" {
 			body["taskId"] = task
 		}
@@ -294,8 +294,9 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if card.ChatID != chat || !strings.Contains(card.Text, "It matches the glossary.") ||
-				!strings.Contains(string(card.Payload), "Rework") {
+			if card.ChatID != chat || !strings.Contains(card.Text, "Совпадает с глоссарием.") ||
+				!strings.Contains(string(card.Payload), "На доработку") ||
+				strings.Index(string(card.Payload), "qp:"+id+":1") > strings.Index(string(card.Payload), "qp:"+id+":0") {
 				t.Fatalf("incorrect private decision card: %s, %s", card.Text, card.Payload)
 			}
 			_, err = q.db().TelegramOutboxGet(q.ctx(), "qp:tg-bot-question")
@@ -330,7 +331,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 	}
 	write(func(q *Request) error {
 		menu, err := q.db().TelegramOutboxGet(q.ctx(), "notify:"+command)
-		if err == nil && !strings.Contains(string(menu.Payload), "Choice · Off") {
+		if err == nil && !strings.Contains(string(menu.Payload), "Выбор · Выкл.") {
 			t.Fatal("/notify did not show the saved mode")
 		}
 		return err
@@ -351,17 +352,17 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 				return err
 			}
 		}
-		reminder, err := q.db().TelegramOutboxGet(q.ctx(), "qr:"+id)
+		reminder, err := q.db().TelegramOutboxGet(q.ctx(), "qrem:"+id)
 		if err != nil {
 			return err
 		}
-		if reminder.ReplyTo == nil || *reminder.ReplyTo != message {
-			t.Fatal("reminder did not point to the original card")
+		if reminder.EditMessageID == nil || *reminder.EditMessageID != message {
+			t.Fatal("reminder did not edit the original card")
 		}
 		_, err = q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{
 			ID: "tg:501", UpdateID: 501, Payload: jsonBytes(tgUpdate{CallbackQuery: &tgCallback{
 				ID: "fixture-tap", From: tgUser{ID: chat}, Message: &tgMessage{MessageID: message, Chat: tgChat{ID: chat, Type: "private"}},
-				Data: "qp:" + id + ":0",
+				Data: "qp:" + id + ":1",
 			}}),
 		})
 		return err
@@ -375,7 +376,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if question.State != db.QuestionStateAnswered || deref(question.Answer) != "A" || deref(question.AnsweredBy) != testOwnerEmail {
+		if question.State != db.QuestionStateAnswered || deref(question.Answer) != "B" || deref(question.AnsweredBy) != testOwnerEmail {
 			t.Fatal("answer did not settle as the linked Fleet person")
 		}
 		task, err := taskLoad(q, "tg-choice-task")
@@ -389,8 +390,17 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(edits) != 1 || edits[0].EditID != "qend:qp:"+id {
+		if len(edits) != 1 || edits[0].EditID != "qlog:"+id {
 			t.Fatal("answer did not target the original card")
+		}
+		text, keys, err := telegramPrivateDecisionEnd(q, edits[0])
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(text, "Какую подпись используем?") || !strings.Contains(text, "Ответ: B · ") ||
+			edits[0].AnsweredAt == nil || !strings.Contains(text, edits[0].AnsweredAt.UTC().Format(time.RFC3339)) ||
+			strings.Contains(string(jsonBytes(keys)), "callback_data") {
+			t.Fatalf("answered card lost decision context or kept answer buttons: %q", text)
 		}
 		return nil
 	})

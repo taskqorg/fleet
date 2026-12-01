@@ -402,23 +402,18 @@ func telegramNeeds(q *Request, row *db.TelegramUpdate, room db.TelegramRoom, tp 
 			if !mayAccessProjectID(p, x.ProjectID) || x.AddressedTo != nil && *x.AddressedTo != p.Email {
 				continue
 			}
-			candidate, data, holder, err := telegramPrivateDecision(q, x.ID, false)
+			_, data, holder, err := telegramPrivateDecision(q, x.ID, false)
 			if err != nil {
 				return 0, err
 			}
-			if holder != nil {
-				if holder.Email != p.Email {
-					continue
-				}
-				// The inbox owns roomless cards, including quiet-hour and off settings.
-				if data.DeliveryAuthority != nil || candidate.SessionID == nil {
-					continue
-				}
-				if _, err := q.db().TelegramWorkBySession(q.ctx(), db.TelegramWorkBySessionParams{RoomID: room.ID, SessionID: *candidate.SessionID}); errors.Is(err, pgx.ErrNoRows) {
-					continue
-				} else if err != nil {
-					return 0, err
-				}
+			if holder != nil && holder.Email != p.Email || data.DeliveryAuthority != nil || x.SessionID == nil {
+				continue
+			}
+			// Questions without a binding belong to the inbox, with its eligibility and settings.
+			if _, err := q.db().TelegramWorkBySession(q.ctx(), db.TelegramWorkBySessionParams{RoomID: room.ID, SessionID: *x.SessionID}); errors.Is(err, pgx.ErrNoRows) {
+				continue
+			} else if err != nil {
+				return 0, err
 			}
 			if err := telegramQuestionMessage(q, "qn:"+x.ID+":"+row.ID, x.ID, x.Kind, x.Text, tp.Language, room.ChatID, 0, "", deref(x.SessionID), nil); err != nil {
 				return 0, err
@@ -573,8 +568,9 @@ func telegramWatch(ctx context.Context, a *App) error {
 		}
 		for _, x := range ended {
 			var text string
+			keys := tgMarkup{InlineKeyboard: [][]map[string]string{}}
 			if telegramPrivateCardID(x.CardID) {
-				text, err = telegramPrivateDecisionEnd(q, x)
+				text, keys, err = telegramPrivateDecisionEnd(q, x)
 			} else {
 				text, err = telegramRoomDecisionEnd(q, x)
 			}
@@ -582,9 +578,12 @@ func telegramWatch(ctx context.Context, a *App) error {
 				return err
 			}
 			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: x.EditID, ChatID: x.ChatID, Kind: "edit", EditMessageID: x.TelegramMessageID,
-				Text: text, Payload: jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{}})}); err != nil {
+				Text: text, Payload: jsonBytes(keys)}); err != nil {
 				return err
 			}
+		}
+		if err := telegramClearLegacyDecisionNotices(q); err != nil {
+			return err
 		}
 		if err := telegramMilestones(q, now); err != nil {
 			return err
