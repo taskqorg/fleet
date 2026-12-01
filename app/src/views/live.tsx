@@ -120,6 +120,8 @@ export function Live(props: { wall: boolean }) {
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
   let pickedHour = returning?.hour;
   let focusKey = returning?.focus;
+  let restoring = !!returning;
+  const cancelRestore = () => { restoring = false; };
   const rememberFocus = (event: FocusEvent) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
@@ -140,22 +142,6 @@ export function Live(props: { wall: boolean }) {
       window.removeEventListener('pagehide', remember);
     };
   });
-  createEffect(() => !props.wall && !!returning && !!(hostsOp.data || hostsOp.error) && !!(indices.data || indices.error), ready => {
-    if (!ready || !returning) return;
-    // The shell and both columns need a layout before applying the saved scroll position.
-    const frame = requestAnimationFrame(() => {
-      const scroller = view.closest('.shell-main');
-      if (scroller) scroller.scrollTop = returning.scroll;
-      const key = returning.focus;
-      const opener = key ? (LIVE_FOCUS.includes(key)
-        ? view.querySelector<HTMLElement>(key)
-        : [...view.querySelectorAll<HTMLAnchorElement>('a[href]')].find(anchor => anchor.getAttribute('href') === key))
-        : null;
-      opener?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(frame);
-  });
-
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
   const failures = createMemo(() => new Map((failuresOp.data?.executions ?? []).filter(e => e.failure).map(e => [e.id, e])));
@@ -369,6 +355,27 @@ export function Live(props: { wall: boolean }) {
     return f.length ? f.slice(0, 2).map(p => projectName().get(p) ?? p).join(', ') + (f.length > 2 ? ` +${f.length - 2}` : '') : 'all projects';
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
+  const returnReads = [indices, hostsOp, runnersOp, openTasks, doneTasks, projectsOp, deliveryOp, ciOp, recent];
+  createEffect(() => returning && !props.wall ? returnReads.flatMap(read => [read.data, read.error, read.restored]) : null, reads => {
+    if (!reads || !restoring || !returning || !(hostsOp.data || hostsOp.error) || !(indices.data || indices.error)) return;
+    // Late reads can add the opener or extend the scroll range after the charts render.
+    const frame = requestAnimationFrame(() => {
+      if (!restoring) return;
+      const scroller = view.closest('.shell-main');
+      const key = returning.focus;
+      const opener = key ? (LIVE_FOCUS.includes(key)
+        ? view.querySelector<HTMLElement>(key)
+        : [...view.querySelectorAll<HTMLAnchorElement>('a[href]')].find(anchor => anchor.getAttribute('href') === key))
+        : null;
+      const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= returning.scroll);
+      const settled = returnReads.every(read => !!(read.error || (read.data && !read.restored)));
+      if (!canRestore && !settled) return;
+      restoring = false;
+      if (scroller) scroller.scrollTop = returning.scroll;
+      opener?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
       <For each={figures()}>{f => (
@@ -379,7 +386,7 @@ export function Live(props: { wall: boolean }) {
 
   return (
     <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
-      onFocusIn={rememberFocus}>
+      onFocusIn={rememberFocus} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
