@@ -323,5 +323,8 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 			return none, err
 		}
 	}
+	if err := bindModelCandidate(q, e, selected); err != nil {
+		return none, err
+	}
 	return a.startCommand(q, e, selected.Host, selected.binding)
 }

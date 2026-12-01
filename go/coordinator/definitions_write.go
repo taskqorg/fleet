@@ -59,23 +59,21 @@ func auditDefinition(q *Request, c definitionChange) error {
 
 // contentText: the request's content of the definition's kind as canonical text, from the bytes sent (the typed struct
 // would drop a misspelled key the kind's strict validator must see), or 400 when the wrong property is set.
-func contentText(q *Request, kind contract.DefinitionKind, c contract.DefinitionContent) (string, error) {
-	n := 0
-	for _, set := range []bool{c.Agent != nil, c.Pipeline != nil, c.Catalogue != nil} {
-		if set {
-			n++
-		}
-	}
-	if n != 1 || (kind == "agent") != (c.Agent != nil) || (kind == "pipeline") != (c.Pipeline != nil) || (kind == "catalogue") != (c.Catalogue != nil) {
-		return "", fail(400, "content: exactly the property of the kind ("+string(kind)+")")
+func contentText(q *Request, kind contract.DefinitionKind) (string, error) {
+	key := string(kind)
+	switch kind {
+	case contract.DefinitionKindModelClass:
+		key = "modelClass"
+	case contract.DefinitionKindProject:
+		return "", fail(400, "Edit project settings through the project operations")
 	}
 	var b struct {
 		Content map[string]json.RawMessage `json:"content"`
 	}
-	if err := json.Unmarshal(q.body, &b); err != nil || b.Content[string(kind)] == nil {
-		return "", fail(400, "content: exactly the property of the kind ("+string(kind)+")")
+	if err := json.Unmarshal(q.body, &b); err != nil || len(b.Content) != 1 || !jsonIsObject(b.Content[key]) {
+		return "", fail(400, "content: exactly the object property "+key)
 	}
-	return canonicalText([]byte(b.Content[string(kind)]))
+	return canonicalText([]byte(b.Content[key]))
 }
 
 // problems: the kind's validator on content; a draft is stored even when it has some, a save refuses it.
@@ -277,7 +275,7 @@ func definitionDraftPut(q *Request, r *contract.DefinitionDraftPutRequest) (cont
 	if !idPattern.MatchString(r.Id) && r.Id != "catalogue" {
 		return out, fail(400, "id: a file stem (lower case, digits, -)")
 	}
-	text, err := contentText(q, r.Kind, r.Content)
+	text, err := contentText(q, r.Kind)
 	if err != nil {
 		return out, err
 	}
@@ -391,6 +389,8 @@ func shippedPath(kind, id string) string {
 		return filepath.Join(profilesDir(), id+".json")
 	case "pipeline":
 		return filepath.Join(configDir(), "pipelines", id+".json")
+	case "model-class":
+		return filepath.Join(configDir(), "model-classes", id+".json")
 	}
 	return filepath.Join(configDir(), "catalogue.json")
 }
@@ -401,6 +401,8 @@ func definitionPath(kind, id string) string {
 		return "config/agents/" + id + ".json"
 	case "pipeline":
 		return "config/pipelines/" + id + ".json"
+	case "model-class":
+		return "config/model-classes/" + id + ".json"
 	}
 	return "config/catalogue.json"
 }
@@ -456,7 +458,7 @@ func definitionSave(q *Request, r *contract.DefinitionSaveRequest) (contract.Def
 	if err := definitionKind(r.Kind); err != nil {
 		return out, err
 	}
-	text, err := contentText(q, r.Kind, r.Content)
+	text, err := contentText(q, r.Kind)
 	if err != nil {
 		return out, err
 	}
@@ -504,7 +506,7 @@ func definitionCreate(q *Request, r *contract.DefinitionCreateRequest) (contract
 	if r.Kind == "catalogue" || !idPattern.MatchString(r.Id) {
 		return out, fail(400, "id: a file stem (lower case, digits, -); the catalogue exists once")
 	}
-	text, err := contentText(q, r.Kind, r.Content)
+	text, err := contentText(q, r.Kind)
 	if err != nil {
 		return out, err
 	}
@@ -533,8 +535,8 @@ func definitionDelete(q *Request, r *contract.DefinitionDeleteRequest) (contract
 	if err := definitionKind(r.Kind); err != nil {
 		return out, err
 	}
-	if r.Kind != contract.DefinitionKindAgent && r.Kind != contract.DefinitionKindPipeline {
-		return out, fail(400, "kind: agent or pipeline (a project goes with object_delete; the catalogue exists once)")
+	if r.Kind != contract.DefinitionKindAgent && r.Kind != contract.DefinitionKindPipeline && r.Kind != contract.DefinitionKindModelClass {
+		return out, fail(400, "kind: agent, pipeline or model-class (a project goes with object_delete; the catalogue exists once)")
 	}
 	head, err := headOf(q, string(r.Kind), r.Id, !r.Preview)
 	if err != nil || head == nil {

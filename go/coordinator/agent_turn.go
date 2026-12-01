@@ -157,11 +157,25 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	}
 	if hasProfile {
 		e.AgentConfig, e.ProfileSha256, e.Model, e.Effort = s.AgentConfig, frameHash(jsonValue(s.AgentConfig)), firstString(ac.Model, contract.HarnessDefaultModel(s.harness())), ac.Effort
-		ref, err := definitionRef(q, "agent", ac.ID, jsonValue(s.AgentConfig))
-		if err != nil {
-			return none, err
+		var refs []contract.DefinitionRef
+		if s.ModelBinding != nil {
+			refs = []contract.DefinitionRef{s.ModelBinding.Profile, s.ModelBinding.Class}
+		} else {
+			ref, err := definitionRef(q, "agent", ac.ID, jsonValue(s.AgentConfig))
+			if err != nil {
+				return none, err
+			}
+			refs = []contract.DefinitionRef{ref}
 		}
-		e.Definitions = jsonBytes([]contract.DefinitionRef{ref})
+		if ac.ModelClass != "" {
+			_, classRef, err := readModelClass(q, ac.ModelClass, 0)
+			if err != nil {
+				return none, err
+			}
+			refs = append(refs, classRef)
+			e.Dispatch.Harness, e.Model, e.Effort = "", "", nil
+		}
+		e.Definitions = jsonBytes(refs)
 	}
 	if execution != nil {
 		var d, add rawObject
@@ -950,6 +964,9 @@ func agentDecorateStart(q *Request, s *agentSession, e *agentExecution, payload 
 			text := h.Text + "\n\nCurrent request:\n" + deref(payload.Text)
 			payload.Text = &text
 			h.State, h.ExecutionID = "sent", e.ID
+			if strings.HasPrefix(h.ToKey, "model-class:") {
+				h.ToKey = e.ContinuationKey
+			}
 			if err := handoffPut(q, &h); err != nil {
 				return err
 			}

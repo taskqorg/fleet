@@ -905,6 +905,40 @@ func stepProfile(q *Request, step *pipelineDefStep, overrides *pipelineOverrides
 	if err != nil {
 		return pid, nil, err
 	}
+	if classID := profile.text("modelClass"); classID != "" && (len(overrides.Model) > 0 || len(overrides.Candidate) > 0) {
+		// Explicit Lab overrides keep the profile's default harness, or the specifically requested CLI harness.
+		cfg, err := contract.ParseProfile(jsonBytes(profile))
+		if err != nil {
+			return pid, nil, err
+		}
+		class, _, err := readModelClass(q, classID, 0)
+		if err != nil {
+			return pid, nil, err
+		}
+		var pin contract.HarnessCandidate
+		if len(overrides.Candidate) > 0 {
+			if err := json.Unmarshal(overrides.Candidate, &pin); err != nil {
+				return pid, nil, fail(400, "Invalid harness candidate")
+			}
+		}
+		var resolved *contract.Profile
+		for _, c := range class.Candidates {
+			if pin.Name != "" && c.Harness != pin.Name {
+				continue
+			}
+			if fixed, err := cfg.ProfileForCandidate(c); err == nil {
+				resolved = &fixed
+				break
+			}
+		}
+		if resolved == nil {
+			return pid, nil, fail(400, "No model class candidate matches the profile and explicit override")
+		}
+		profile, err = openObject(jsonBytes(resolved))
+		if err != nil {
+			return pid, nil, err
+		}
+	}
 	if len(overrides.Model) > 0 {
 		profile["model"] = openJSON(overrides.Model)
 	}

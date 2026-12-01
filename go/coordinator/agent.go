@@ -177,11 +177,12 @@ func isTrue(b *bool) bool { return b != nil && *b }
 
 // agentProfile: the fields of an agent profile (agentConfig) this area reads.
 type agentProfile struct {
-	ID      string            `json:"id"`
-	Harness string            `json:"harness"`
-	Model   string            `json:"model"`
-	Effort  json.RawMessage   `json:"effort"`
-	Skills  []json.RawMessage `json:"skills"`
+	ID         string            `json:"id"`
+	Harness    string            `json:"harness"`
+	ModelClass string            `json:"modelClass"`
+	Model      string            `json:"model"`
+	Effort     json.RawMessage   `json:"effort"`
+	Skills     []json.RawMessage `json:"skills"`
 }
 
 // profileOf: an agentConfig's fields; ok false when there is no profile object.
@@ -281,6 +282,8 @@ type agentSession struct {
 	Focus                   *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID    string                 `json:"readinessOfSessionId,omitempty"`
 	rest                    recordRest
+
+	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
 
 func (s *agentSession) UnmarshalJSON(b []byte) error {
@@ -575,7 +578,11 @@ func harnessOf(s any) string {
 func (s *agentSession) harness() string { return harnessOfProfile(s.AgentConfig) }
 
 func (s *agentSession) continuationKey() string {
-	return s.harness() + ":" + s.Account + ":" + s.ProjectID + ":" + s.WorkingDirectory + ":" + s.WorkspaceKey
+	harness := s.harness()
+	if p, _ := s.profile(); p.ModelClass != "" {
+		harness = "model-class:" + p.ModelClass
+	}
+	return harness + ":" + s.Account + ":" + s.ProjectID + ":" + s.WorkingDirectory + ":" + s.WorkspaceKey
 }
 
 // dispatchProject: the project an execution was dispatched in.

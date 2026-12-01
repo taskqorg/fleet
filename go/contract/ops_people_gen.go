@@ -6,6 +6,107 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+type BalancePreference string
+
+const (
+	BalancePreferencePrefer  BalancePreference = "prefer"
+	BalancePreferenceDefault BalancePreference = "default"
+	BalancePreferenceAvoid   BalancePreference = "avoid"
+)
+
+// BalancePreferenceValues lists every BalancePreference in schema order.
+var BalancePreferenceValues = []BalancePreference{BalancePreferencePrefer, BalancePreferenceDefault, BalancePreferenceAvoid}
+
+// Valid: v is one of the schema's values.
+func (v BalancePreference) Valid() bool {
+	for _, x := range BalancePreferenceValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type BalancePreferenceItem struct {
+	Id   string `json:"id"`
+	Kind string `json:"kind"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalancePreferenceItem) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalancePreferenceItem) Closed() bool { return true }
+
+type BalancePreferenceSetting struct {
+	Fallback *BalancePreference `json:"fallback,omitempty"`
+	Reason   *string            `json:"reason,omitempty"`
+	SetAt    int64              `json:"setAt"`
+	SetBy    string             `json:"setBy"`
+	Until    *int64             `json:"until,omitempty"`
+	Value    BalancePreference  `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalancePreferenceSetting) Validate() error {
+	if v.Fallback != nil {
+		if err := Check(v.Fallback, "fallback"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Value, "value"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type BalanceSetReply struct {
+	ChangeId  *string                   `json:"changeId,omitempty"`
+	Effective BalancePreference         `json:"effective"`
+	Item      BalancePreferenceItem     `json:"item"`
+	Setting   *BalancePreferenceSetting `json:"setting,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceSetReply) Validate() error {
+	if err := Check(&v.Effective, "effective"); err != nil {
+		return err
+	}
+	if err := Check(&v.Item, "item"); err != nil {
+		return err
+	}
+	if v.Setting != nil {
+		if err := Check(v.Setting, "setting"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BalanceSetRequest struct {
+	Field  string                `json:"field"`
+	Item   BalancePreferenceItem `json:"item"`
+	Reason *string               `json:"reason,omitempty"`
+	Until  *int64                `json:"until,omitempty"`
+	Value  BalancePreference     `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceSetRequest) Validate() error {
+	if err := Check(&v.Item, "item"); err != nil {
+		return err
+	}
+	if err := Check(&v.Value, "value"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceSetRequest) Closed() bool { return true }
+
 // BootPerson: unknown: signed in through Access, not in Fleet's people (they read nothing until added).
 type BootPerson string
 
@@ -961,23 +1062,25 @@ func (v *PeopleUpdateRequest) Validate() error {
 }
 
 type PersonSettings struct {
-	Email          string              `json:"email"`
-	Focus          []string            `json:"focus"`
-	FocusPresets   []FocusPreset       `json:"focusPresets"`
-	Ignored        []string            `json:"ignored"`
-	LastViews      map[string]string   `json:"lastViews"`
-	ListGroups     map[string][]string `json:"listGroups"`
-	NavCollapsed   bool                `json:"navCollapsed"`
-	NavCounters    map[string]string   `json:"navCounters"`
-	Order          DispatchOrder       `json:"order"`
-	Panels         map[string]bool     `json:"panels"`
-	Pins           []string            `json:"pins"`
-	RailPinned     bool                `json:"railPinned"`
-	RowPins        map[string][]string `json:"rowPins"`
-	TelegramNotify *TelegramNotify     `json:"telegramNotify,omitempty"`
-	Timezone       string              `json:"timezone"`
-	Views          []SavedView         `json:"views"`
-	Widths         map[string]int64    `json:"widths"`
+	Email              string                              `json:"email"`
+	Focus              []string                            `json:"focus"`
+	FocusPresets       []FocusPreset                       `json:"focusPresets"`
+	HarnessPreferences map[string]BalancePreferenceSetting `json:"harnessPreferences,omitempty"`
+	Ignored            []string                            `json:"ignored"`
+	LastViews          map[string]string                   `json:"lastViews"`
+	ListGroups         map[string][]string                 `json:"listGroups"`
+	ModelPreferences   map[string]BalancePreferenceSetting `json:"modelPreferences,omitempty"`
+	NavCollapsed       bool                                `json:"navCollapsed"`
+	NavCounters        map[string]string                   `json:"navCounters"`
+	Order              DispatchOrder                       `json:"order"`
+	Panels             map[string]bool                     `json:"panels"`
+	Pins               []string                            `json:"pins"`
+	RailPinned         bool                                `json:"railPinned"`
+	RowPins            map[string][]string                 `json:"rowPins"`
+	TelegramNotify     *TelegramNotify                     `json:"telegramNotify,omitempty"`
+	Timezone           string                              `json:"timezone"`
+	Views              []SavedView                         `json:"views"`
+	Widths             map[string]int64                    `json:"widths"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1323,6 +1426,7 @@ func (v VisitPage) Valid() bool {
 
 func init() {
 	for n, o := range map[string]Operation{
+		"balance_set":         {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Set a harness or model preference for your director’s new work. Use item {kind, id}, field preference, value prefer/default/avoid, and optionally until in Unix milliseconds and a reason.", InputSchema: json.RawMessage("{\"properties\":{\"field\":{\"enum\":[\"preference\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"type\":\"integer\"},\"value\":{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"boot":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "no", Description: "The app's start in one request: who you are (me), your settings and the change stream's cursor, so the page opens after one round trip. A person signed in through Access whom Fleet does not know gets person unknown with their email, not a 403.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"focus_set":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Set a session's focus: projectIds (list in your grants) or \"*\"; with one project it is the default projectId of task_create and session_start, and task_page lists only the focus. Focus does not bind a repository checkout; use session_transition with projectId for that. Configure focus for the user’s intended granted project before project context reads", InputSchema: json.RawMessage("{\"$comment\":\"projectIds: a list of project ids in the caller's grants, or \\\"*\\\".\",\"additionalProperties\":true,\"properties\":{\"projectIds\":{},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"projectIds\"],\"type\":\"object\"}")},
 		"history_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "History: what happened in Fleet, newest first, one entry per thing (a run started or ended, a task created or moving state, a question asked or answered, an experiment created, moving or decided, a setting or access change). The same list for every scope: no filter is everything you may see; section (work, lab, system), projectIds ('-': outside projects) or one object (taskId, sessionId, hostId, botId, experimentId) narrows it; kinds, actor and outcome filter it. Consecutive entries of one subject, verb and outcome come as one entry with n and the oldest firstAt. Page older entries with before: the reply's nextCursor.", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor (a person's email, a bot id, a harness).\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned after folding (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},

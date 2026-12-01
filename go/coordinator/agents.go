@@ -125,8 +125,27 @@ func agentCompatibility(q *Request, r *contract.AgentCompatibilityRequest) (cont
 	if err != nil {
 		return out, err
 	}
-	headHarness, headModel, headEffort := firstString(head.text("harness"), "codex"), head.text("model"), head.text("effort")
-	seenHead := false
+	headCandidates := []contract.ModelClassCandidate{{
+		Harness: contract.ProfileHarness(firstString(head.text("harness"), "codex")),
+		Model:   head.text("model"), Effort: optStr(head.text("effort")),
+	}}
+	if classID := head.text("modelClass"); classID != "" {
+		cfg, err := contract.ParseProfile(jsonBytes(head))
+		if err != nil {
+			return out, err
+		}
+		class, _, err := readModelClass(q, classID, 0)
+		if err != nil {
+			return out, err
+		}
+		headCandidates = nil
+		for _, c := range class.Candidates {
+			if _, err := cfg.ProfileForCandidate(c); err == nil {
+				headCandidates = append(headCandidates, c)
+			}
+		}
+	}
+	seen := map[[3]string]bool{}
 	for _, x := range runs {
 		c := contract.CompatibilityRow{Harness: x.Harness, HarnessVersion: x.HarnessVersion, Model: x.Model}
 		json.Unmarshal(x.Effort, &c.Effort)
@@ -144,18 +163,17 @@ func agentCompatibility(q *Request, r *contract.AgentCompatibilityRequest) (cont
 		default:
 			c.State = contract.CompatibilityStateUnchecked
 		}
-		if c.Harness == headHarness && c.Model == headModel && deref(c.Effort) == headEffort {
-			seenHead = true
-		}
+		seen[[3]string{c.Harness, c.Model, deref(c.Effort)}] = true
 		out.Rows = append(out.Rows, c)
 	}
-	if !seenHead {
-		var e *string
-		if headEffort != "" {
-			e = &headEffort
+	for _, c := range headCandidates {
+		harness := string(c.Harness)
+		key := [3]string{harness, c.Model, deref(c.Effort)}
+		if seen[key] {
+			continue
 		}
-		h := hd.Head
-		out.Rows = append(out.Rows, contract.CompatibilityRow{Harness: headHarness, Model: headModel, Effort: e, Revision: &h, State: contract.CompatibilityStateUnchecked})
+		seen[key] = true
+		out.Rows = append(out.Rows, contract.CompatibilityRow{Harness: harness, Model: c.Model, Effort: c.Effort, Revision: &hd.Head, State: contract.CompatibilityStateUnchecked})
 	}
 	return out, nil
 }
