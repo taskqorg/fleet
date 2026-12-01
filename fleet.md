@@ -120,7 +120,7 @@ An acceptance offer shows a short outcome and available verification from the of
 
 An operator may reject an open offer after its result loses eligibility. The rejection applies to the offered result.
 
-A missing result enters durable reconciliation. After eligible deliveries, answers and pending work have been considered, Fleet can continue the same task session.
+Fleet reconciles a missing result against eligible deliveries, answers and pending work before continuing the task session.
 
 Recovery allows two turns in 90 minutes and requires independently verified progress for the second. Duty retries share that budget. A legacy retry answer can renew it once. Replays keep that renewal.
 
@@ -128,11 +128,7 @@ Missing results, failed runs, incomplete reports, spent budgets, failed dependen
 
 The project duty bot can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on tasks it does not manage. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects. See [task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner).
 
-Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) use coordinator eligibility for acceptances, open product choices, owner-only acts and authority decisions.
-
-A structured product choice uses one description across the web and Telegram. It gives the decision, each option's label, effect and optional stored images, the recommendation and the consequence of silence. The cards show effects before their shared action row, with the recommended option first. The asking agent writes in English and the existing decision presentation supplies recipient-language copy. A numbered choice submitted as prose is accepted with a structured-input hint.
-
-A Fleet owner can select an unsealed design draft by tapping its offered option in the web app or Telegram. The shared answer operation records the offer's stored artifacts as an unsealed selection under the owner's identity and retains the existing precedence and writer checks.
+Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share eligibility for acceptances, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority.
 
 When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
 
