@@ -337,15 +337,12 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		return err
 	}
 	var result map[string]any
-	if op.Action == RepublishDraft {
+	switch op.Action {
+	case RepublishDraft:
 		result, err = g.republish(ctx, op, pushPack)
-	} else {
-		if pack != nil {
-			if err := pushPack(); err != nil {
-				writeReply(w, Reply{}, err)
-				return
-			}
-		}
+	case "publish_draft":
+		result, err = g.draft(ctx, op, pushPack)
+	default:
 		result, err = g.publication(ctx, op)
 	}
 	if err != nil {

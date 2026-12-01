@@ -207,6 +207,44 @@ func (s pullStatus) autoMerge() bool {
 	return len(s.AutoMergeRequest) != 0 && string(s.AutoMergeRequest) != "null"
 }
 
+func (g github) draft(ctx context.Context, op Operation, push func() error) (map[string]any, error) {
+	pr, err := g.lookup(ctx, op, "open")
+	if err != nil {
+		return nil, err
+	}
+	branch, err := g.branchHead(ctx, op.Branch)
+	if err != nil {
+		return nil, err
+	}
+	if branch != op.Head {
+		if pr.Number != 0 && pr.Head.SHA != branch {
+			return nil, errors.New("pull request and branch heads disagree; read status before retrying")
+		}
+		if err := push(); err != nil {
+			return nil, err
+		}
+	}
+	return g.publication(ctx, op)
+}
+
+func (g github) branchHead(ctx context.Context, branch string) (string, error) {
+	var ref struct {
+		Ref    string
+		Object struct{ SHA, Type string }
+	}
+	err := g.rest(ctx, http.MethodGet, repoPath+"/git/ref/heads/"+url.PathEscape(branch), nil, &ref)
+	if err != nil {
+		if err.Error() == "publisher-provider-http-404" {
+			return "", nil
+		}
+		return "", err
+	}
+	if ref.Ref != "refs/heads/"+branch || ref.Object.Type != "commit" || !validSHA(ref.Object.SHA) {
+		return "", errors.New("publisher-branch-binding-mismatch")
+	}
+	return ref.Object.SHA, nil
+}
+
 // republish checks the existing PR before pushing. Git enforces the branch lease at the ref update.
 func (g github) republish(ctx context.Context, op Operation, push func() error) (map[string]any, error) {
 	pr, err := g.lookup(ctx, op, "open")
@@ -262,7 +300,12 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 		if pr.Number == 0 {
 			body := map[string]any{"head": op.Branch, "base": op.Base, "title": op.Title, "body": op.Body, "draft": true}
 			if err := g.rest(ctx, http.MethodPost, repoPath+"/pulls", body, &pr); err != nil {
-				return nil, err
+				observed, readErr := g.lookup(ctx, op, "open")
+				if readErr != nil || observed.Head.SHA != op.Head || observed.User.Login != Actor {
+					return nil, err
+				}
+				pr = observed
+				out["existing"] = true
 			}
 			if !pr.matches(op) || pr.User.Login != Actor || !pr.Draft || pr.State != "open" {
 				return nil, errors.New("publisher-draft-creation-unconfirmed")

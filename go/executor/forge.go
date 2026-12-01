@@ -319,7 +319,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For Fleet rebase recovery on an existing PR, provide number, expectedRemoteHeadSha, expectedHeadSha, artifactId and requestId together. If the pack is pending, read status and resume the same recovery with packArtifactId. The resume publishes only once the pack is stored.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery of an existing Fleet PR, also supply number, expectedRemoteHeadSha and the review artifactId.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -332,7 +332,7 @@ var publishingTools = []any{
 				"expectedRemoteHeadSha": M{"type": "string", "pattern": "^[0-9a-f]{40}$"},
 				"number":                M{"type": "integer", "minimum": 1},
 				"artifactId":            M{"type": "string"},
-				"packArtifactId":        M{"type": "string", "description": "Existing verified pack for the same Fleet recovery, task, managed workspace and exact head."},
+				"packArtifactId":        M{"type": "string", "description": "Existing pack for the same remote Fleet request, owning workspace and exact head. Publication requires a stored pack."},
 				"sourceExecutionId":     M{"type": "string"},
 			},
 		},
@@ -1605,6 +1605,9 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
 		return appPublishing(ctx, ref, action, args)
 	}
+	if args.PackArtifactId != nil {
+		return nil, errors.New("publishing pack resume is only granted for the Fleet repository App")
+	}
 	if action == projectpublisher.RepublishDraft {
 		return nil, errors.New("managed rebase recovery is only granted for the Fleet repository App; report the blocked PR to the orchestrator")
 	}
@@ -1838,7 +1841,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		if pack && a.PackArtifactId == nil {
 			return nil, errors.New("invalid publishing pack artifact ID")
 		}
-		if lease || number || artifact || pack {
+		if lease || number || artifact {
 			name = projectpublisher.RepublishDraft
 			a.leaseSHA = str0(a.ExpectedRemoteHeadSha)
 		}
@@ -1877,6 +1880,9 @@ func forgeCall(name string, arguments, context any) (any, error) {
 		out, err := executePublishingAction(ctx, "publish_draft", publishingArgs{Title: a.Title, Body: a.Body, leaseSHA: leaseSHA})
 		if err != nil {
 			return nil, err
+		}
+		if out["packArtifactId"] != nil {
+			return mcpText(out, &no), nil
 		}
 		return mcpText(M{"url": out["url"], "number": out["number"], "existing": out["existing"]}, &no), nil
 	}
@@ -2068,12 +2074,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 	if p.PackArtifactId != nil {
 		ctx.openPublishingPack = func() (io.ReadCloser, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
-			source := str0(p.SourceExecutionId)
-			if p.Action == projectpublisher.RepublishDraft {
-				// The coordinator authorizes the exact pack ID, which can predate this turn.
-				source = ""
-			}
-			return client.publishingPack(cid, *p.PackArtifactId, source)
+			return client.publishingPack(cid, *p.PackArtifactId, str0(p.ExpectedHeadSha))
 		}
 	}
 	var mergeMethod *string

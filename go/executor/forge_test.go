@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,40 @@ import (
 	"fleet/contract"
 	"fleet/projectpublisher"
 )
+
+// An initial draft can carry a pending pack through the adapter without opening
+// the source journal to stage another pack or adding the existing-PR arguments.
+func TestRemoteInitialDraftPackResume(t *testing.T) {
+	head, request, pack, title, body := strings.Repeat("a", 40), "invented-draft", newID(), "fixture", ""
+	ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+	ctx := forgeContext{ProjectId: "fleet", HostId: "invented-remote", ExecutionId: "invented-execution",
+		Repositories: projectpublisher.Repo, SkipWorktreeHead: true,
+		openPublishingPack: func() (io.ReadCloser, error) {
+			t.Fatal("resuming a remote draft must not open a local pack")
+			return nil, nil
+		}}
+	calls := 0
+	ctx.requestAppPublishing = func(r contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
+		if r.Action != "publish_draft" || str0(r.RequestId) != request || str0(r.PackArtifactId) != pack ||
+			str0(r.ExpectedHeadSha) != head || r.Number != nil || r.Lease != nil {
+			t.Fatalf("initial draft lost its request binding: %+v", r)
+		}
+		calls++
+		if calls == 1 {
+			return contract.PublishingAppReply{Result: json.RawMessage(`{"state":"pack_pending"}`)}, nil
+		}
+		return contract.PublishingAppReply{Result: json.RawMessage(fmt.Sprintf(`{"number":42,"headSha":%q}`, head))}, nil
+	}
+	args := publishingArgs{Title: &title, Body: &body, RequestId: &request, PackArtifactId: &pack, ExpectedHeadSha: &head}
+	pending, err := appPublishing(ctx, ref, "publish_draft", args)
+	if err != nil || pending["state"] != projectpublisher.PackPending || pending["packArtifactId"] != pack || pending["requestId"] != request {
+		t.Fatalf("pending draft lost its continuation: %v %v", pending, err)
+	}
+	resumed, err := appPublishing(ctx, ref, "publish_draft", args)
+	if err != nil || resumed["headSha"] != head || calls != 2 {
+		t.Fatalf("stored pack did not resume: %v %v (calls %d)", resumed, err, calls)
+	}
+}
 
 // Requirement: publication stays in the configured GitHub repository; risk: an input URL redirects credentials.
 func TestForgeRepositoryBoundary(t *testing.T) {

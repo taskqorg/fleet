@@ -276,7 +276,7 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 					publication.ProjectId == "fleet" && projectpublisher.PushAction(publication.Action) &&
 					deref(publication.PackArtifactId) == x.ID &&
 					(deref(publication.SourceExecutionId) == deref(x.ExecutionID) ||
-						(publication.Action == projectpublisher.RepublishDraft && x.MediaType == projectpublisher.PackMediaType &&
+						(x.MediaType == projectpublisher.PackMediaType &&
 							x.Name == "publishing-"+deref(publication.ExpectedHeadSha)+".pack")) {
 					return x, nil
 				}
