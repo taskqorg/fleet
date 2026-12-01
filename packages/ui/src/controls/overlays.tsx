@@ -391,16 +391,21 @@ export function QuestionImages(p: { text: string; questionId?: string | null; ar
   </div>;
 }
 
-type OriginalReturn = { questionId: string | null; href: string; reference?: string; referenceIndex?: number; scroll: number[] };
+type OriginalReturn = {
+  questionId: string | null; href: string; reference?: string; referenceIndex?: number;
+  scroll: number[]; scrollIncludesHidden?: true;
+};
 const originalReturn = (): OriginalReturn | undefined => typeof history === 'undefined' ? undefined : history.state?.questionImageOriginal;
 export function questionImageReturnPending(): boolean {
   return typeof originalReturn()?.href === 'string';
 }
 
-function scrollParents(element: HTMLElement) {
+function scrollParents(element: HTMLElement, includeHidden = false) {
   const parents: HTMLElement[] = [];
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    if (parent === document.scrollingElement || /auto|scroll/.test(getComputedStyle(parent).overflowY)) parents.push(parent);
+    const overflow = getComputedStyle(parent).overflowY;
+    if (parent === document.scrollingElement || overflow === 'auto' || overflow === 'scroll' ||
+      (includeHidden && overflow === 'hidden')) parents.push(parent);
   }
   return parents;
 }
@@ -428,7 +433,9 @@ function restoreOriginalFocus(target: () => HTMLElement | undefined) {
       // Restore after focus styles and browser scroll anchoring have settled.
       requestAnimationFrame(() => {
         if (document.activeElement !== anchor || !sameReturn()) return;
-        scrollParents(anchor).forEach((parent, i) => { if (Number.isFinite(saved.scroll[i])) parent.scrollTop = saved.scroll[i]; });
+        scrollParents(anchor, saved.scrollIncludesHidden).forEach((parent, i) => {
+          if (Number.isFinite(saved.scroll[i])) parent.scrollTop = saved.scroll[i];
+        });
         const state = { ...history.state };
         delete state.questionImageOriginal;
         history.replaceState(state, '');
@@ -451,10 +458,11 @@ function OriginalImageLink(p: { href: string; questionId?: string | null; label?
   });
   return <a class="qiv-original" ref={el => { anchor = el; }} href={p.href} rel="noreferrer" onClick={e => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const scroll = scrollParents(p.focusAnchor ?? e.currentTarget).map(parent => parent.scrollTop);
+    // The shell can scroll programmatically even when its overflow is hidden.
+    const scroll = scrollParents(p.focusAnchor ?? e.currentTarget, true).map(parent => parent.scrollTop);
     const reference = p.focusAnchor?.dataset.questionReference;
     const referenceIndex = p.focusAnchor && reference ? questionReferenceNodes(p.focusAnchor, reference).indexOf(p.focusAnchor) : undefined;
-    const saved: OriginalReturn = { questionId: p.questionId ?? null, href: p.href, reference, referenceIndex, scroll };
+    const saved: OriginalReturn = { questionId: p.questionId ?? null, href: p.href, reference, referenceIndex, scroll, scrollIncludesHidden: true };
     history.replaceState({ ...history.state, questionImageOriginal: saved }, '');
   }}>{p.label ?? 'Open original'}</a>;
 }
