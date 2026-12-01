@@ -17,8 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -2106,6 +2106,7 @@ func init() {
 			}
 		}
 		set := db.TaskUpdateFieldsParams{ID: id}
+		const maxTextLength = 4000
 		for _, f := range []struct {
 			name string
 			v    *string
@@ -2120,8 +2121,8 @@ func init() {
 				if v, err = priorityClass(v); err != nil {
 					return none, err
 				}
-			} else if len([]rune(v)) > 4000 {
-				return none, fail(400, "Invalid "+f.name)
+			} else if length := utf8.RuneCountInString(v); length > maxTextLength {
+				return none, fail(400, fmt.Sprintf("%s has %d Unicode code points (maximum %d)", f.name, length, maxTextLength))
 			}
 			*f.to = &v
 		}

@@ -36,7 +36,7 @@
     "task_release": {"read": false, "errors": [], "auth": "person", "agent": "tool", "description": "Release a held task (taskId)"},
     "task_request_acceptance": {"read": false, "errors": [400,409], "auth": "person", "agent": "tool", "description": "Request an acceptance offer. Use an existing open acceptance question if it still offers the intended eligible result. Check that the task allows acceptance and has no pending work, queued continuation or unresolved blocker. The current primary execution must have confirmed success and no report of incomplete work. A primary pipeline also needs its verified final result artifact. A task without a Fleet execution can offer an external result. Verify any required delivery and live-check evidence for the result. Omit artifactIds to use the result's stored originals, or pass only IDs from those originals and include all required ones. All required originals must already be stored. Project human acceptance policy applies."},
     "task_take": {"read": false, "errors": [400,403,409], "auth": "person", "agent": "tool", "description": "Take a task (taskId) onto your own subscription"},
-    "task_update": {"read": false, "errors": [400,403,404,409], "auth": "person", "agent": "tool", "description": "action pause, resume, cancel or fail; the other fields replace the stored value when present."},
+    "task_update": {"read": false, "errors": [400,403,404,409], "auth": "person", "agent": "tool", "description": "Update a task. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points."},
     "problems_list": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["problem"], "description": "Problems (anomalies with a bot owner), newest first; open by default."},
     "problem_get": {"read": true, "errors": [400, 404], "auth": "person", "agent": "tool", "changes": ["problem"], "description": "Get one problem. When given a P-code (such as P-12) or problem UUID, pass it as id and omit cause. A cause lookup requires the exact stored cause key of a currently open problem visible to you. Raw execution errors are diagnostic text only. A cause lookup returns HTTP 404 when there is no visible open match. Use problems_list or agent_gaps to discover existing problem records."},
     "problem_recover": {"read": false, "errors": [400, 403, 404, 409], "auth": "person", "agent": "tool", "description": "Apply bounded recovery as the assigned duty bot for a current open task recovery Problem. First read the current task and latest execution with task_get. Read publishing_status with the task's projectId and taskId. If session focus excludes the project, include it with focus_set within existing grants. Treat a refused or failed read, a publishing status error or unobserved status as unknown. Skip retry and fail while linked delivery is in pr_open (including drafts), pr_ci, mq_wait, mq_ci, releasing or installing. Retry the existing session only within its recovery budget and without a blocking unreconciled receipt. Fail only eligible idle work with a reason. Offer an eligible retained result for explicit human acceptance under the separate result rules. If an action is refused for a precondition, wait for that condition to change before repeating it. Repeating retry cannot restore an exhausted recovery budget. Preserves the director, grants, Holds, dependencies, pending work and unknown external effects."},
@@ -188,7 +188,22 @@
     "TaskTakeRequest": {"type": "object", "required": ["taskId"], "properties": {"taskId": {"type": "string"}}, "additionalProperties": true},
     "TaskVisualImpact": {"type": "string", "enum": ["visual", "unknown", "nonvisual"]},
     "TaskUpdateReply": {"$ref": "#/$defs/TaskDetail"},
-    "TaskUpdateRequest": {"type": "object", "required": ["taskId"], "properties": {"taskId": {"type": "string"}, "action": {"type": "string"}, "title": {"type": "string"}, "expectedOutcome": {"type": "string"}, "priority": {"type": "string"}, "resultDestination": {"type": "string"}, "waiveDependencyId": {"type": "string"}, "replaceDependencyId": {"type": "string"}, "visualImpact": {"$ref": "#/$defs/TaskVisualImpact"}}, "additionalProperties": true, "$comment": "action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot be changed to nonvisual."},
+    "TaskUpdateRequest": {
+      "type": "object", "required": ["taskId"],
+      "properties": {
+        "taskId": {"type": "string"},
+        "action": {"type": "string"},
+        "title": {"type": "string", "maxLength": 4000, "description": "Short name for the task. Maximum 4,000 Unicode code points."},
+        "expectedOutcome": {"type": "string", "maxLength": 4000, "description": "State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements."},
+        "priority": {"type": "string"},
+        "resultDestination": {"type": "string", "maxLength": 4000, "description": "Name where the task result must be delivered. Maximum 4,000 Unicode code points."},
+        "waiveDependencyId": {"type": "string"},
+        "replaceDependencyId": {"type": "string"},
+        "visualImpact": {"$ref": "#/$defs/TaskVisualImpact"}
+      },
+      "additionalProperties": true,
+      "$comment": "action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot be changed to nonvisual."
+    },
     "ResourceMetricNameV1": {"type": "string", "enum": ["input", "output", "cacheRead", "cacheWrite", "reasoning", "wallMs", "activeMs", "apiMs", "cpuMs", "peakMemoryBytes", "credits", "turns", "toolCalls", "toolErrors", "tokenActors", "processActors", "toolActors"]},
     "ResourceMetricV1": {"type": "object", "required": ["value", "basis", "expected", "reason"], "properties": {"value": {"type": ["string", "null"]}, "basis": {"$ref": "ops.schema.json#/$defs/ResourceBasis"}, "expected": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}, "additionalProperties": false},
     "ResourceToolV1": {"type": "object", "required": ["connection", "name", "calls", "errors"], "properties": {"connection": {"type": "string"}, "name": {"type": "string"}, "calls": {"type": "integer"}, "errors": {"type": "integer"}}, "additionalProperties": false},
