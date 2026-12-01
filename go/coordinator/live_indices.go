@@ -64,8 +64,9 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		Flow: liveFlowPoints(flow), Cost: liveCostPoints(from, to, spend, results),
 		Notes: []string{
 			"Flow uses retained task activity and recent change events. Inferred open tasks were created before the hour but have no retained state at its start. Deleted work and older hold, timer, preparation and wait state may be missing.",
-			"Known USD combines metered estimates and subscription list-price equivalents. Partial amounts are subtotals. Unpriced runs make total cost and bot spend share unavailable.",
-			"Index requires complete cost and at least one result in the current window and in each of the seven preceding 24-hour windows. Step price also requires a current price per turn for every profile in the baseline basket.",
+			"Known USD combines metered estimates and subscription list-price equivalents. Unpriced runs make bot spend share unavailable.",
+			"The index uses known USD per result and the mean across usable baseline days. It is partial if any pricing is incomplete or fewer than seven baseline days are usable. A window needs results and known prices, or results and no started runs. The baseline mean must be positive.",
+			"Step price requires a current price per turn for every profile in the baseline basket.",
 		},
 	}
 	return out, nil
@@ -136,7 +137,7 @@ type liveCostWindow struct {
 }
 
 func (w liveCostWindow) costPerResult() *float64 {
-	if w.total.unpriced > 0 {
+	if w.total.unpriced > 0 && w.total.priced == 0 {
 		return nil
 	}
 	return liveRatio(w.total.usd, float64(w.tasks+w.requests))
@@ -204,9 +205,11 @@ func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []
 		}
 		var baselineUsd float64
 		var baselineMissingTurns int64
+		var baselinePartial bool
 		basket := map[string]liveSpend{}
 		for d := 1; d <= liveBaseDays; d++ {
 			before := window(end.Add(-time.Duration(d) * day))
+			baselinePartial = baselinePartial || before.total.unpriced > 0
 			if value := before.costPerResult(); value != nil {
 				p.BaselineDaysKnown++
 				baselineUsd += *value
@@ -218,10 +221,11 @@ func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []
 				basket[profile] = base
 			}
 		}
-		if p.BaselineDaysKnown == liveBaseDays {
-			p.BaselineMeanUsd = liveRatio(baselineUsd, liveBaseDays)
+		if p.BaselineDaysKnown > 0 {
+			p.BaselineMeanUsd = liveRatio(baselineUsd, float64(p.BaselineDaysKnown))
 			if p.CostPerResultUsd != nil {
-				p.Index = liveRatio(100**p.CostPerResultUsd, *p.BaselineMeanUsd)
+				p.Index = liveRatio(100*(*p.CostPerResultUsd), *p.BaselineMeanUsd)
+				p.IndexPartial = p.Index != nil && (current.total.unpriced > 0 || baselinePartial || p.BaselineDaysKnown < liveBaseDays)
 			}
 		}
 		if baselineMissingTurns == 0 {

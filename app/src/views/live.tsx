@@ -3,16 +3,16 @@
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
 // gauges, slots in start order), executions_runners (strips, figures, slot details), executions_list (failures in
 // plain words), task_page (task codes and projects, done today), delivery_status, executions_ci, project_list.
-import { createMemo, For, Show } from 'solid-js';
+import { createEffect, createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveRow, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps,
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
-import { useOp } from '../store.ts';
+import { useOp, useView } from '../store.ts';
 import { prefs, scopeIds, noProject } from '../prefs.ts';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
@@ -71,6 +71,8 @@ const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasin
 
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
 type Problem = { host: string | null; cause: string; text: string; n: number; since: number; latest: number };
+type LiveReturn = { hour?: number; scroll: number; focus?: string };
+const LIVE_FOCUS = ['.li input[type="range"]', '.li-latest', '.li h2', '.live-bar button'];
 
 export function Live(props: { wall: boolean }) {
   const [, go] = useLocation();
@@ -89,12 +91,59 @@ export function Live(props: { wall: boolean }) {
   const projectsOp = useOp('project_list', {});
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
+  const indices = useView('analytics_live_indices', () => props.wall ? null : {});
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
   const now = createMemo(() => tick() + offset());
   const stale = createMemo(() => hostsOp.state === 'offline' || hostsOp.state === 'signed-out');
 
+  const hourBoundary = (time: number) => Math.floor(time / HOUR) * HOUR;
+  const clockHour = createMemo(() => hourBoundary(now()));
+  let refreshedHour: number | undefined;
+  const refreshHour = () => {
+    const hour = hourBoundary(Date.now() + offset()), end = indices.data?.to;
+    if (props.wall || document.hidden || refreshedHour === hour || !end || Date.parse(end) >= hour) return;
+    refreshedHour = hour;
+    indices.reload();
+  };
+  createEffect(() => [clockHour(), indices.data?.to] as const, refreshHour);
+  createEffect(() => props.wall, wall => {
+    if (wall) return;
+    document.addEventListener('visibilitychange', refreshHour);
+    return () => document.removeEventListener('visibilitychange', refreshHour);
+  });
+
+  let view!: HTMLDivElement;
+  const nav = window.navigation;
+  const entry = nav?.currentEntry;
+  const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
+  let pickedHour = returning?.hour;
+  let focusKey = returning?.focus;
+  let restoring = !!returning;
+  const cancelRestore = () => { restoring = false; };
+  const rememberFocus = (event: FocusEvent) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    cancelRestore();
+    focusKey = LIVE_FOCUS.find(selector => target.matches(selector)) ?? target.closest('a[href]')?.getAttribute('href') ?? focusKey;
+  };
+  createEffect(() => props.wall, wall => {
+    if (wall || !entry) return;
+    const remember = () => {
+      // A reload while the opener is still loading must retain the existing snapshot.
+      if (restoring || !view.isConnected || nav.currentEntry !== entry) return;
+      nav.updateCurrentEntry({ state: { ...entry.getState(), live: {
+        hour: pickedHour, scroll: view.closest('.shell-main')?.scrollTop ?? 0, focus: focusKey,
+      } satisfies LiveReturn } });
+    };
+    nav.addEventListener('navigate', remember);
+    window.addEventListener('pagehide', remember);
+    return () => {
+      nav.removeEventListener('navigate', remember);
+      window.removeEventListener('pagehide', remember);
+    };
+  });
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
   const failures = createMemo(() => new Map((failuresOp.data?.executions ?? []).filter(e => e.failure).map(e => [e.id, e])));
@@ -308,13 +357,41 @@ export function Live(props: { wall: boolean }) {
     return f.length ? f.slice(0, 2).map(p => projectName().get(p) ?? p).join(', ') + (f.length > 2 ? ` +${f.length - 2}` : '') : 'all projects';
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
+  const returnReads = [indices, hostsOp, runnersOp, openTasks, doneTasks, projectsOp, deliveryOp, ciOp, recent];
+  createEffect(() => returning && !props.wall ? returnReads.flatMap(read => [read.data, read.error, read.restored]) : null, reads => {
+    if (!reads || !restoring || !returning || !(hostsOp.data || hostsOp.error) || !(indices.data || indices.error)) return;
+    // Late reads can add the opener or extend the scroll range after the charts render.
+    const frame = requestAnimationFrame(() => {
+      if (!restoring) return;
+      const scroller = view.closest('.shell-main');
+      const key = returning.focus;
+      const opener = key ? (LIVE_FOCUS.includes(key)
+        ? view.querySelector<HTMLElement>(key)
+        : [...view.querySelectorAll<HTMLAnchorElement>('a[href]')].find(anchor => anchor.getAttribute('href') === key))
+        : null;
+      const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= returning.scroll);
+      const settled = returnReads.every(read => !!(read.error || (read.data && !read.restored)));
+      if (!canRestore && !settled) return;
+      restoring = false;
+      if (scroller) scroller.scrollTop = returning.scroll;
+      opener?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+  const figuresBlock = () => (
+    <section class="live-figures" aria-label="Figures">
+      <For each={figures()}>{f => (
+        <FigureTile label={f.label} value={f.value} kind={f.kind ?? 'count'} of={f.of} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || !runnersOp.data} />
+      )}</For>
+    </section>
+  );
 
   return (
-    <div class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}>
+    <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
+      onFocusIn={rememberFocus} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
-        <StatusPill state={pill().state} text={(pill() as { text?: string }).text} more={(pill() as { more?: number }).more} at={(pill() as { at?: number }).at}
-          onOpen={(pill() as { host?: string | null }).host ? open('/system') : undefined} />
+        <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
         <span class="grow" />
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
@@ -322,20 +399,23 @@ export function Live(props: { wall: boolean }) {
         </Show>
       </header>
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
-      <section class="live-figures" aria-label="Figures">
-        <For each={figures()}>{f => (
-          <FigureTile label={f.label} value={f.value} kind={f.kind ?? 'count'} of={f.of} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || !runnersOp.data} />
-        )}</For>
-      </section>
+      <Show when={props.wall}>{figuresBlock()}</Show>
       <div class="live-cols">
-        <section class="live-hosts" aria-label="Hosts">
-          <h2 class="live-h">Hosts · worker slots · 24h runs <span class="mono">{bands().length || ''}</span></h2>
-          <Show when={hostsOp.data} fallback={<><HostBand name="Loading" state="loading" /><HostBand name="Loading" state="loading" /></>}>
-            <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
-              <For each={bands()} keyed={b => b.id}>{b => <HostBand {...b().props} />}</For>
-            </Show>
+        <div class="live-main">
+          <Show when={!props.wall}>
+            <LiveIndices data={indices.data} error={Boolean(indices.error)} retry={indices.reload}
+              initialHour={pickedHour} onPick={hour => { pickedHour = hour; }} />
+            {figuresBlock()}
           </Show>
-        </section>
+          <section class="live-hosts" aria-label="Hosts">
+            <h2 class="live-h">Hosts · worker slots · 24h runs <span class="mono">{bands().length || ''}</span></h2>
+            <Show when={hostsOp.data} fallback={<><HostBand name="Loading" state="loading" /><HostBand name="Loading" state="loading" /></>}>
+              <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
+                <For each={bands()} keyed={b => b.id}>{b => <HostBand {...b().props} />}</For>
+              </Show>
+            </Show>
+          </section>
+        </div>
         <aside class="live-side" aria-label="Now">
           <Show when={projectRows().length}>
             <section aria-label="Projects now">
