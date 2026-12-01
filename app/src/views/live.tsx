@@ -125,12 +125,14 @@ export function Live(props: { wall: boolean }) {
   const rememberFocus = (event: FocusEvent) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
+    cancelRestore();
     focusKey = LIVE_FOCUS.find(selector => target.matches(selector)) ?? target.closest('a[href]')?.getAttribute('href') ?? focusKey;
   };
   createEffect(() => props.wall, wall => {
     if (wall || !entry) return;
     const remember = () => {
-      if (!view.isConnected || nav.currentEntry !== entry) return;
+      // A reload while the opener is still loading must retain the existing snapshot.
+      if (restoring || !view.isConnected || nav.currentEntry !== entry) return;
       nav.updateCurrentEntry({ state: { ...entry.getState(), live: {
         hour: pickedHour, scroll: view.closest('.shell-main')?.scrollTop ?? 0, focus: focusKey,
       } satisfies LiveReturn } });
