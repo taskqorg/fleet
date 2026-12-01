@@ -426,7 +426,7 @@ func (a *App) setPeople(ctx context.Context, raw []byte, strict bool, change fun
 		a.invalidateEnvCache()
 		a.wakeDispatch()
 		a.publishPeople(people)
-		schedulePublish()
+		schedulePublish(ctx, "people-sync")
 	}
 	return skipped, err
 }

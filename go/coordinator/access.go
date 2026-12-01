@@ -664,7 +664,7 @@ var accessProbeAddedKeys = coalesced("access.added-keys", func(ctx context.Conte
 	clear(addedKeys.names)
 	addedKeys.Unlock()
 	// The gateway reads keys from the snapshot: write it now, not after the publish burst, so the check uses the new key.
-	if err := writeSnapshot(ctx, a); err != nil {
+	if err := writeSnapshot(ctx, a, "access-key-check", "sync"); err != nil {
 		return err
 	}
 	var errs []error

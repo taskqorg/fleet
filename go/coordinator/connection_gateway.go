@@ -32,7 +32,7 @@ func init() {
 		}); err != nil {
 			log.Printf("connections sync: %v", err)
 		}
-		if err := writeSnapshot(ctx, a); err != nil {
+		if err := writeSnapshot(ctx, a, "startup", "sync"); err != nil {
 			log.Printf("snapshot: %v", err)
 		}
 		// Spool ingest and token revocation (FLEET_CONNECTION_TICK_MS: test seam, 0 turns it off); usage reconcile every 10 min.
@@ -150,25 +150,54 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 	return snap, nil
 }
 
-var snapshotMu sync.Mutex
+var (
+	snapshotMu sync.Mutex
+	// One identity for this mutex's lifetime, so waits and holds can be joined
+	// by overlapping intervals even across traces, without joining restarts.
+	snapshotLockID = newID()
+)
 
-func writeSnapshot(ctx context.Context, a *App) (err error) {
+func gatewayTiming(ctx context.Context, stage, caller string) (context.Context, *obs.Span) {
+	// Timing readings stay out of the operation error-spike rule. Existing
+	// Telegram and Delivery operation spans keep their existing status coverage.
+	if deliverySpanParent(obs.From(ctx)) {
+		ctx = context.WithValue(ctx, deliveryGatewayTimingKey{}, true)
+	}
+	ctx, span := obs.Start(ctx, "gateway."+stage, obs.KindCheck)
+	span.Set("fleet.caller", caller)
+	return ctx, span
+}
+
+func writeSnapshot(ctx context.Context, a *App, caller, mode string) (err error) {
 	if gatewayDir() == "" {
 		return nil
 	}
-	_, wait := telegramPollStage(ctx, "snapshot-wait")
+	pollCtx := ctx // the pre-existing Telegram spans are direct children of the poll
+	ctx, snapshot := gatewayTiming(ctx, "snapshot", caller)
+	snapshot.Set("fleet.publication_mode", mode)
+	snapshot.Set("fleet.snapshot_lock", snapshotLockID)
+	defer func() { snapshot.End(err) }()
+	_, wait := obs.Start(ctx, "gateway.snapshot-lock-wait", obs.KindCheck)
+	_, pollWait := telegramPollStage(pollCtx, "snapshot-wait")
 	snapshotMu.Lock()
 	defer snapshotMu.Unlock()
+	acquired := time.Now()
 	wait.End(nil)
+	pollWait.End(nil)
+	ctx, hold := obs.StartAt(ctx, "gateway.snapshot-lock-hold", obs.KindCheck, acquired)
+	defer func() { hold.End(err) }()
 	var s contract.GatewaySnapshot
-	readCtx, read := telegramPollStage(ctx, "snapshot-read")
+	readCtx, read := gatewayTiming(ctx, "snapshot-read", caller)
+	_, pollRead := telegramPollStage(pollCtx, "snapshot-read")
 	err = a.store.Read(readCtx, nil, func(q *Request) (err error) { s, err = connSnapshot(q); return })
+	pollRead.End(err)
 	read.End(err)
 	if err != nil {
 		return err
 	}
-	_, publication := telegramPollStage(ctx, "snapshot-publication")
-	defer func() { publication.End(err) }()
+	_, publication := obs.Start(ctx, "gateway.snapshot-publication", obs.KindCheck)
+	_, pollPublication := telegramPollStage(pollCtx, "snapshot-publication")
+	defer func() { pollPublication.End(err); publication.End(err) }()
 	if err := os.MkdirAll(gatewayDir(), 0o750); err != nil {
 		return err
 	}
@@ -183,22 +212,35 @@ func writeSnapshot(ctx context.Context, a *App) (err error) {
 // publish: the snapshot is rewritten after the caller's transaction commits (coalesced). A rewrite scheduled before the
 // commit would read the old rows, and the tick does not republish on every change.
 func publish(q *Request) {
+	ctx := q.baseCtx()
+	caller, _ := ctx.Value(gatewayMintCallerKey{}).(string)
+	schedule := func() { schedulePublish(ctx, firstString(caller, "transaction")) }
 	if q.tx == nil {
-		schedulePublish()
+		schedule()
 		return
 	}
-	afterCommit(q, schedulePublish)
+	afterCommit(q, schedule)
 }
 
-// schedulePublish rewrites the snapshot once per burst of calls (background.go); before the app runs there is none to
-// write.
-func schedulePublish() {
+// The coalescer keeps the last trigger's attribution and trace identity, using
+// its own background context for execution and cancellation.
+type snapshotTrigger struct {
+	app         *App
+	caller      string
+	traceparent string
+	run         obs.Run
+}
+
+func schedulePublish(ctx context.Context, caller string) {
 	if a := runningApp; a != nil {
-		publishSnapshot(a)
+		publishSnapshot(snapshotTrigger{a, caller, obs.Traceparent(ctx), obs.RunOf(ctx)})
 	}
 }
 
-var publishSnapshot = coalesced("snapshot", writeSnapshot)
+var publishSnapshot = coalesced("snapshot", func(ctx context.Context, trigger snapshotTrigger) error {
+	ctx = obs.WithRemote(obs.WithRun(ctx, trigger.run), trigger.traceparent)
+	return writeSnapshot(ctx, trigger.app, trigger.caller, "coalesced")
+})
 
 // secretFilesHolder: whether files in the secret directory may register keys for a connection held by holder: the owner,
 // or a known person with full access (site-agents creates connections for the owner). Another holder's connection never
@@ -347,7 +389,7 @@ func connTickPass(ctx context.Context, a *App) error {
 	}
 	lastBlockedMu.Unlock()
 	if changed {
-		schedulePublish()
+		schedulePublish(ctx, "connections-tick")
 	}
 	return nil
 }

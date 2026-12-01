@@ -200,7 +200,7 @@ func pipelineClaimCall(q *Request, run *runRecord, row, connection, tool string)
 // pipelineGateway: one provider call through the gateway with a claimed token, outside any transaction; the gateway's
 // spool line becomes the step's tool_run (ingested here, so the row exists when the step records the call).
 func pipelineGateway(ctx context.Context, a *App, row, token, connection, tool string, args any, idempotent bool) contract.CallLine {
-	writeSnapshot(ctx, a) // the gateway must see the token before the call
+	writeSnapshot(ctx, a, "pipeline", "sync") // the gateway must see the token before the call
 	line := gatewayCall(ctx, token, connection, tool, args, idempotent)
 	// Revoked at once in its own write, even when the caller left or the record fails: a live token would keep the key
 	// reachable. The recording step revokes again (idempotent), and a run's end revokes every token of its steps.
