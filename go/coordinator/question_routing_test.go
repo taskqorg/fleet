@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
 	"fleet/contract"
@@ -69,5 +70,39 @@ func TestAgentQuestionAskRoutesToManagingBot(t *testing.T) {
 		if q.Id == reply.Id {
 			t.Fatalf("managed bot question %s leaked into home_view.questions", reply.Id)
 		}
+	}
+}
+
+func TestBotManagedTaskAcceptanceRoutesToPeople(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sessionID, runID := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sessionID, runID, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id='hello-world' WHERE id=$1`, taskID)
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, runID)
+	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision)
+		VALUES ('acceptance-manager','hello-world',$1,1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind)
+		VALUES ('acceptance-manager',$1,'hello-world','managed')`, taskID)
+
+	var offer contract.QuestionRow
+	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &offer)
+	if offer.Kind != "acceptance" || offer.SessionId != nil || offer.AddressedTo != nil {
+		t.Fatalf("expected a sessionless acceptance for project people, got kind=%s session=%q addressee=%q",
+			offer.Kind, deref(offer.SessionId), deref(offer.AddressedTo))
+	}
+
+	var inbox contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, e.ownerHeaders(), &inbox)
+	if !slices.ContainsFunc(inbox.Questions, func(row contract.QuestionRow) bool { return row.Id == offer.Id }) {
+		t.Fatalf("offer %s missing from the people inbox", offer.Id)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		row, _, person, err := telegramPrivateDecision(q, offer.Id, false)
+		if err == nil && (row.ID != offer.Id || person == nil || person.Email != testOwnerEmail) {
+			t.Errorf("offer %s is ineligible for the owner's Telegram inbox", offer.Id)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
