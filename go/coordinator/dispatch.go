@@ -2091,21 +2091,34 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		}
 	}
-	// Off the native session's host or account the new native session knows nothing: hand it the earlier turns, as a fork
-	// without a native fork does.
-	if moved && sess.PendingHandoffID == "" {
-		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID)
+	// A Codex launch can end without an accepted turn or a reusable thread. Its handoff may already have been
+	// consumed, so rebuild history for the next queued request, without resubmitting the earlier request.
+	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
+	if (moved || noCodexThread) && sess.PendingHandoffID == "" {
+		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID)
 		if err != nil {
 			return none, err
+		}
+		var inherited []*agentHandoff
+		if noCodexThread && !moved {
+			snapshot, err := forkHandoffSnapshot(q, sess.ID, sess.ProjectID, agentView[agentForkOf](liveSession.rest["forkOf"]))
+			if err != nil {
+				return none, err
+			}
+			if snapshot != nil {
+				inherited = append(inherited, snapshot)
+			}
 		}
 		strategy, source := "host_move", "session "+sess.ID+" on "+deref(d.Last)
 		if accountChange { // the same host: the worktree is still here, only the native session is not
 			strategy, source = "account_change", "session "+sess.ID+" under another account"
 		}
-		if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
+		if !moved && deref(d.Last) == host {
+			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
+		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
 		}
-		if _, err := makeHandoff(q, &sess, turns, strategy, source); err != nil {
+		if _, err := makeHandoff(q, &sess, turns, strategy, source, inherited...); err != nil {
 			return none, err
 		}
 	}

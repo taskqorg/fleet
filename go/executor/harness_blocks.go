@@ -108,7 +108,9 @@ func projectEvent(h string, v M, e harnessEvent) M {
 	var session any
 	switch h {
 	case "codex":
-		session = e.ThreadID
+		if t != "thread.started" {
+			session = e.ThreadID
+		}
 	case "claude":
 		session = e.SessionID
 	default:

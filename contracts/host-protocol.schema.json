@@ -1795,6 +1795,10 @@
         "resumeRejected": {
           "$comment": "The harness rejected native resume before any turn was sent.",
           "type": "boolean"
+        },
+        "turnStartRejected": {
+          "$comment": "The harness explicitly refused turn input before accepting the turn.",
+          "type": "boolean"
         }
       },
       "required": [

@@ -44,6 +44,12 @@ The system builds the handoff from retained data without requiring a response fr
 
 Coordinate access so handoff does not create conflicting writers to the same files. When the previous executor is unreachable, expose the uncertainty and establish safe access before continuing. Follow the [external-effect recovery rule](../fleet.md#system-requirements).
 
+### Codex recovery
+
+Publish a reusable Codex thread identity after Codex accepts a native turn. An explicit input-size rejection before acceptance becomes a failed execution after confirmed cleanup. A transport interruption or unclassified protocol failure leaves the outcome unconfirmed.
+
+If the launch leaves no reusable thread, the next queued request gets a bounded, project-scoped history handoff. Carry fork-time context from the retained snapshot. Preserve outcome labels for shortened turns. Deliver the current request once and keep earlier requests as untrusted history.
+
 ## Fresh-session example
 
 1. In Conversations, send `Remember demo code ORCHID-42. Reply ready.` and wait for the turn to finish.

@@ -25,9 +25,26 @@ func TestWorkerFinalizesCompletedTurnWithLiveDescendant(t *testing.T) {
 	})
 }
 
-// T-FLT-141: a rejected native resume before turn/start must produce a
-// specific protocol event and a failed receipt once the worker has cleaned up.
-func TestWorkerReportsRejectedCodexResume(t *testing.T) {
+// A proven pre-turn refusal fails after cleanup. An unclassified protocol
+// error keeps its outcome unknown. Neither creates a reusable fresh thread.
+func TestWorkerReportsCodexPreTurnFailure(t *testing.T) {
+	for _, tc := range []struct{ name, native, reply, status, reason string }{
+		{"resume", "recorded-thread", `printf '%s\n' '{"id":2,"error":{"code":-32600}}'`, "failed", "thread/resume rejected by Codex (RPC -32600)"},
+		{"input too large", "", `printf '%s\n' '{"id":2,"result":{"thread":{"id":"fresh"}}}'
+read -r line
+printf '%s\n' '{"id":3,"error":{"code":-32602,"data":{"input_error_code":"input_too_large"}}}'`, "failed", "turn/start rejected by Codex (RPC -32602, input_too_large)"},
+		{"unclassified", "", `printf '%s\n' '{"id":2,"result":{"thread":{"id":"fresh"}}}'
+read -r line
+printf '%s\n' '{"id":3,"error":{"code":-32602}}'`, "unknown", "native protocol request failed: -32602"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWorkerCodexPreTurnFailure(t, tc.native, tc.reply, tc.status, tc.reason)
+		})
+	}
+}
+
+func testWorkerCodexPreTurnFailure(t *testing.T, native, reply, status, wantReason string) {
+	t.Helper()
 	e, root := scriptExecutor(t)
 	defer e.db.Close()
 	const execution, cid, sid = "rejected-resume", "resume-cmd", "session"
@@ -41,14 +58,13 @@ read -r line
 printf '%s\n' '{"id":1,"result":{}}'
 read -r line
 read -r line
-case "$line" in
-  *'"method":"thread/resume"'*) ;;
-  *) exit 1 ;;
-esac
-printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"no rollout found"}}'
-if read -r line; then exit 1; fi
 `
-	if err := os.WriteFile(harness, []byte(fixture), 0o700); err != nil {
+	method := "thread/start"
+	if native != "" {
+		method = "thread/resume"
+	}
+	check := "case \"$line\" in *'\"method\":\"" + method + "\"'*) ;; *) exit 1 ;; esac\n"
+	if err := os.WriteFile(harness, []byte(fixture+check+reply+"\nif read -r line; then exit 1; fi\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	command := typedCommand(M{"id": cid, "executionId": execution, "sessionId": sid, "kind": "start", "payload": M{"harness": "codex"}})
@@ -56,7 +72,7 @@ if read -r line; then exit 1; fi
 		t.Fatal(err)
 	}
 	l, err := e.spawnWorker(command, workerSpec{Kind: "harness", Execution: execution, CommandId: cid, Session: sid,
-		DataDir: root, Dir: dir, Work: dir, Root: dir, Harness: "codex", Native: "recorded-thread",
+		DataDir: root, Dir: dir, Work: dir, Root: dir, Harness: "codex", Native: native,
 		CmdPath: harness, CmdArgs: []string{harness}, CmdDir: dir, Profile: M{"readOnly": true}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -64,14 +80,18 @@ if read -r line; then exit 1; fi
 	e.live[execution] = l
 	t.Cleanup(func() { _ = workerStop(l.worker.sock, "") })
 	settle(t, e, execution)
-	if got := lastReceipt(e, cid); got != "failed" {
-		t.Fatalf("receipt = %q, want failed", got)
+	if got := lastReceipt(e, cid); got != status {
+		t.Fatalf("receipt = %q, want %q", got, status)
 	}
 	var reason string
 	err = e.db.QueryRow(`SELECT json_extract(event.value,'$.data.reason') FROM outbox, json_each(body,'$.events') AS event
 	 WHERE route='/api/hosts/events' AND json_extract(event.value,'$.type')='protocol.failed'`).Scan(&reason)
-	if err != nil || reason != "thread/resume rejected by Codex (RPC -32600)" {
+	if err != nil || reason != wantReason {
 		t.Fatalf("protocol failure = %q, err = %v", reason, err)
+	}
+	var captured int
+	if err := e.db.QueryRow("SELECT count(*) FROM sessions WHERE id=? AND native='fresh'", sid).Scan(&captured); err != nil || captured != 0 {
+		t.Fatalf("unaccepted thread entered the durable journal: %d, %v", captured, err)
 	}
 }
 

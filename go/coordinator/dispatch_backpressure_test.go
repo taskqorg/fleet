@@ -71,6 +71,12 @@ func TestHostMoveHandoffIsBounded(t *testing.T) {
 	if n := len([]rune(out)); n > hostMoveRunes || !strings.Contains(out, "local commits are not here") || !strings.Contains(out, "Only the last 12 of 40 turns") {
 		t.Fatalf("host_move handoff: %d runes", n)
 	}
+	uncertain := agentTurn{harness: "codex", state: "unconfirmed", user: strings.Repeat("中", hostMoveRunes) + "end of history"}
+	out = renderHandoff(append(turns, uncertain), "native_reset", "session s")
+	if n := len([]rune(out)); n > hostMoveRunes || !strings.Contains(out, "[codex, unconfirmed]\nExcerpt: …") ||
+		!strings.HasSuffix(out, "end of history") {
+		t.Fatalf("native_reset lost the shortened turn or its outcome (%d runes)", n)
+	}
 }
 
 // Requirement: docs/designs/fleet-host-cleanup.md#6-host-saturation: swap use above ruleSwapUsedShare of swap total

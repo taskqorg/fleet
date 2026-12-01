@@ -107,7 +107,13 @@ func TestCodexSession(t *testing.T) {
 		if s.Steer("x", "c") != nil {
 			t.Fatal("steer before turn")
 		}
-		s.Receive(j(`{"id":3,"result":{"turn":{"id":"turn"}}}`))
+		if project("codex", ev)["session"] != nil {
+			t.Fatal("thread allocation published a reusable native identity")
+		}
+		_, started, _, err := s.Receive(j(`{"id":3,"result":{"turn":{"id":"turn"}}}`))
+		if err != nil || project("codex", started)["session"] != "thread" {
+			t.Fatalf("accepted turn did not publish the thread: %v, %v", started, err)
+		}
 		if r, _, _, _ := s.Receive(j(`{"id":42,"method":"item/commandExecution/requestApproval","params":{}}`)); !has(r[0], "error") {
 			t.Fatal("approval granted")
 		}
@@ -141,6 +147,32 @@ func TestCodexSession(t *testing.T) {
 		`[{"period":"5h","status":"allowed_warning","resetsAt":1794330000000}]`)
 	eq(t, claudeLimitReading(j(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","utilization":0.29,"resetsAt":1794330000,"rateLimitType":"seven_day"}}`))["readings"],
 		`[{"period":"weekly","pct":29,"resetsAt":1794330000000,"status":"allowed"}]`)
+}
+
+func TestCodexThreadRequiresAcceptedTurn(t *testing.T) {
+	for _, notification := range []bool{false, true} {
+		s := &codexSession{root: "/w", profile: M{"text": "new request"}}
+		s.Receive(j(`{"id":1,"result":{}}`))
+		_, allocated, _, _ := s.Receive(j(`{"id":2,"result":{"thread":{"id":"fresh"}}}`))
+		if project("codex", allocated)["session"] != nil {
+			t.Fatal("fresh thread was published before Codex accepted a turn")
+		}
+		if !notification {
+			next, event, done, err := s.Receive(j(`{"id":3,"error":{"code":-32602,"data":{"input_error_code":"input_too_large"}}}`))
+			if err == nil || len(next) != 0 || event != nil || done {
+				t.Fatalf("rejected turn should retain a protocol error and send no further request: %v, %v, %v, %v", next, event, done, err)
+			}
+			continue
+		}
+		_, started, _, _ := s.Receive(j(`{"method":"turn/started","params":{"threadId":"fresh","turn":{"id":"turn"}}}`))
+		if project("codex", started)["session"] != "fresh" {
+			t.Fatal("turn/started notification did not publish the thread")
+		}
+		_, duplicate, _, _ := s.Receive(j(`{"id":3,"result":{"turn":{"id":"turn"}}}`))
+		if duplicate != nil {
+			t.Fatalf("the later reply published the turn twice: %v", duplicate)
+		}
+	}
 }
 
 // A quota notification is retained immediately. An enabled session coalesces

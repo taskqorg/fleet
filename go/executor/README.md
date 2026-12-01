@@ -28,6 +28,8 @@
 
 ## Invariants
 
+- Codex's thread allocation event retains the native ID for diagnosis. The worker journals a reusable thread and reports it to the coordinator only after Codex acknowledges the turn by reply or notification.
+
 - Command trace context and run attribution are optional for mixed-version hosts. [`spans.go`](spans.go) restores the journaled command parent for a distinct terminal execution span; absent or invalid context starts a root with `missing.parent`. Harness/provider span ingestion remains a separate capability.
 
 - Host secrets, account registries, credential homes, workspaces, Git metadata, and staged instruction sources are ownership-, path-, and symlink-checked before use ([executor_events.go: `hostSecret`](executor_events.go), [accounts.go: `runnable`](accounts.go), [attempt_context.go: `resolveAttemptContext`](attempt_context.go)).

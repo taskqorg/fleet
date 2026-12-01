@@ -50,8 +50,9 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 		if got := deref(payload.NativeSessionId); got != wantNative {
 			t.Fatalf("start native ID = %q, want %q", got, wantNative)
 		}
-		if wantNative == "" && !strings.Contains(deref(payload.Text), "Current request:\n"+text) {
-			t.Fatal("fresh start omitted the handoff")
+		if wantNative == "" && (!strings.Contains(deref(payload.Text), "Current request:\n"+text) ||
+			strings.Count(deref(payload.Text), text) != 1) {
+			t.Fatalf("fresh start lost the handoff or repeated the new request: %q", deref(payload.Text))
 		}
 		return command
 	}
@@ -117,9 +118,118 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 		}
 	}
 	fresh := start("start over", "")
-	receipt(fresh, contract.ReceiptStatusStarted, "fresh-thread", nil, 200)
-	receipt(fresh, contract.ReceiptStatusCompleted, "fresh-thread", nil, 200)
+	receipt(fresh, contract.ReceiptStatusStarted, "", nil, 200)
+	const queuedText = "inspect the current state"
+	queued := agentQueued{ID: "queued-after-reset", SessionID: session, RequestID: "req-after-reset",
+		Text: queuedText, State: "queued", CreatedAt: nowMs()}
+	write := func(f func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error { return queuedMessagePut(q, &queued) })
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM queued_message WHERE id=$1", queued.ID).Scan(&state); err != nil || state != "queued" {
+		t.Fatalf("next request moved before the fresh attempt settled: %s, %v", state, err)
+	}
+	receipt(fresh, contract.ReceiptStatusUnknown, "", nil, 200)
+	write(func(q *Request) error {
+		_, err := executionAbandon(q, fresh.ExecutionID, "fixture: worker ended without a turn outcome")
+		return err
+	})
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	var queuedRun string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state,execution_id FROM queued_message WHERE id=$1", queued.ID).Scan(&state, &queuedRun); err != nil || state != "started" || queuedRun == fresh.ExecutionID {
+		t.Fatalf("next request was not independently promoted: %s, %s, %v", state, queuedRun, err)
+	}
+	var recovered dispatchStartCommand
+	write(func(q *Request) error {
+		run, err := executionGetAs[dispatchExecution](q, queuedRun)
+		if err != nil {
+			return err
+		}
+		recovered, err = e.app.startCommand(q, &run, host, nil)
+		return err
+	})
+	payload := agentView[contract.StartPayload](recovered.Payload)
+	text := deref(payload.Text)
+	if deref(payload.NativeSessionId) != "" || !strings.Contains(text, "[codex, unconfirmed]\nUser: start over") ||
+		!strings.Contains(text, "[codex, failed]\nUser: resume the Windows thread") ||
+		!strings.HasSuffix(text, "\n\nCurrent request:\n"+queuedText) || strings.Count(text, queuedText) != 1 {
+		t.Fatalf("fresh dispatch lost or replayed history: %q", text)
+	}
+	receipt(recovered, contract.ReceiptStatusStarted, "fresh-thread", nil, 200)
+	receipt(recovered, contract.ReceiptStatusCompleted, "fresh-thread", nil, 200)
 	start("resume the fresh thread", "fresh-thread")
+}
+
+func TestCodexForkRecoveryRetainsHistory(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	e.registerHost(t, host)
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO session (id,payload) VALUES
+	 ('fork-parent','{}'),
+	 ('context-child','{"forkOf":{"sessionId":"fork-parent","strategy":"context_transfer"}}'),
+	 ('native-child','{"forkOf":{"sessionId":"fork-parent","strategy":"native"},"forkNativeSessionId":"parent-thread"}');
+	 INSERT INTO execution (id,kind,state,observation,session_id,host_id,harness,started_at,data) VALUES
+	 ('parent-before','agent_run','succeeded','confirmed','fork-parent','windows','codex',now(),'{"startedAt":1}'),
+	 ('parent-after','agent_run','succeeded','confirmed','fork-parent','windows','codex',now(),'{"startedAt":2}'),
+	 ('context-unknown','agent_run','failed','unconfirmed','context-child','windows','codex',now(),'{"startedAt":3}'),
+	 ('native-unknown','agent_run','failed','unconfirmed','native-child','windows','codex',now(),'{"startedAt":4}');
+	 INSERT INTO message (id,session_id,execution_id,text,payload) VALUES
+	 ('m-before','fork-parent','parent-before','source context at fork','{}'),
+	 ('m-after','fork-parent','parent-after','private later source turn','{}'),
+	 ('m-context','context-child','context-unknown','uncertain side effect','{}'),
+	 ('m-native','native-child','native-unknown','uncertain side effect','{}');
+	 INSERT INTO event (id,execution_id,session_id,delta,type,event_seq,payload)
+	 VALUES ('late-reply','parent-before','fork-parent',false,'item.completed',1,
+	  '{"data":{"fleetNormalized":{"blocks":[{"kind":"text","role":"agent","markdown":"private reply retained after fork"}]}}}');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		h := agentHandoff{ID: "initial-fork-context", SessionID: "context-child", Strategy: "fork_summary", Text: "source context at fork",
+			Turns: []string{"parent-before"}, State: "delivered", ExecutionID: "context-unknown"}
+		if err := handoffPut(q, &h); err != nil {
+			return err
+		}
+		fork := agentForkRecord{ID: "context-fork-record", SourceSessionID: "fork-parent", SessionID: "context-child",
+			RequestID: "context-fork", Strategy: "context_transfer", HandoffID: &h.ID}
+		if err := sessionForkPut(q, &fork, ""); err != nil {
+			return err
+		}
+		for _, id := range []string{"context-child", "native-child"} {
+			s, err := sessionByID(q, id)
+			if err != nil {
+				return err
+			}
+			turn, err := agentEnqueue(q, &s, "new request", "recover-"+id, nil, nil, host, nil)
+			if err != nil {
+				return err
+			}
+			run, err := executionGetAs[dispatchExecution](q, turn.ID)
+			if err != nil {
+				return err
+			}
+			command, err := e.app.startCommand(q, &run, host, nil)
+			if err != nil {
+				return err
+			}
+			p := agentView[contract.StartPayload](command.Payload)
+			text := deref(p.Text)
+			if deref(p.NativeSessionId) != "" || strings.Contains(text, "private later source turn") ||
+				strings.Contains(text, "private reply retained after fork") ||
+				!strings.Contains(text, "[codex, unconfirmed]\nUser: uncertain side effect") ||
+				!strings.HasSuffix(text, "Current request:\nnew request") ||
+				strings.Contains(text, "source context") != (id == "context-child") ||
+				(len(p.Fork) != 0) != (id == "native-child") {
+				t.Errorf("%s fork lost or replayed history: %q, fork %s", id, text, p.Fork)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Requirement: a run under another subscription than the one its native session lives under starts a fresh native
@@ -253,7 +363,7 @@ func TestBoundedHandoffReadsRecentRepliesOnly(t *testing.T) {
 		if whole, err = transcriptForProject(q, session, "specq"); err != nil {
 			return err
 		}
-		recent, err = transcriptRecent(q, session, "specq")
+		recent, err = transcriptRecent(q, session, "specq", "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

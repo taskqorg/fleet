@@ -78,11 +78,11 @@ func TestBotCompatibilityHandoffIsBounded(t *testing.T) {
 
 	// Another host: every turn is named, the text keeps the last turns only.
 	moved := place("mac", "b")
-	if moved.Strategy != "bot_compatibility_handoff" || len(moved.Turns) != runs+1 {
+	if moved.Strategy != "bot_compatibility_handoff" || len(moved.Turns) != runs {
 		t.Fatalf("host change: strategy %q, %d turns", moved.Strategy, len(moved.Turns))
 	}
-	first := runs + 1 - hostMoveTurns // the oldest turn the bound keeps; the run now starting is the newest, as in a host move
-	if !strings.Contains(moved.Text, fmt.Sprintf("Only the last %d of %d turns follow.", hostMoveTurns, runs+1)) ||
+	first := runs - hostMoveTurns // the oldest prior turn the bound keeps
+	if !strings.Contains(moved.Text, fmt.Sprintf("Only the last %d of %d turns follow.", hostMoveTurns, runs)) ||
 		!strings.Contains(moved.Text, "reply of "+id(runs-1)) || !strings.Contains(moved.Text, "reply of "+id(first)) ||
 		strings.Contains(moved.Text, "reply of "+id(first-1)) {
 		t.Fatalf("host change handoff is not bounded to the last %d turns:\n%s", hostMoveTurns, moved.Text)
