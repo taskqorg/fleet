@@ -207,6 +207,36 @@ func (s pullStatus) autoMerge() bool {
 	return len(s.AutoMergeRequest) != 0 && string(s.AutoMergeRequest) != "null"
 }
 
+// republish checks the existing PR before pushing. Git enforces the branch lease at the ref update.
+func (g github) republish(ctx context.Context, op Operation, push func() error) (map[string]any, error) {
+	pr, err := g.lookup(ctx, op, "open")
+	if err != nil {
+		return nil, fmt.Errorf("rebase recovery could not bind the existing PR; read status or contact the orchestrator: %w", err)
+	}
+	if pr.State != "open" {
+		return nil, errors.New("rebase recovery needs an open PR; contact the orchestrator about the closed PR")
+	}
+	if pr.Head.SHA != op.Lease {
+		return nil, fmt.Errorf("stale remote lease: PR #%d is on %s; read status and reconcile the branch before retrying", op.Number, pr.Head.SHA)
+	}
+	state, _, err := g.status(ctx, pr, false)
+	if err != nil {
+		return nil, err
+	}
+	if state.State != "OPEN" || state.autoMerge() || state.MergeQueueEntry != nil {
+		return nil, errors.New("rebase recovery requires an open PR with no active merge request; contact the orchestrator")
+	}
+	if err := push(); err != nil {
+		return nil, fmt.Errorf("rebase recovery push refused or unconfirmed; read status before retrying: %w", err)
+	}
+	out, err := g.publication(ctx, op)
+	if err != nil {
+		return nil, fmt.Errorf("rebase recovery readback unconfirmed; read the existing PR status before retrying: %w", err)
+	}
+	out["expectedRemoteHeadSha"] = op.Lease
+	return out, nil
+}
+
 func (g github) publication(ctx context.Context, op Operation) (map[string]any, error) {
 	state := "open"
 	if op.Action == "status" {
@@ -220,6 +250,13 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 		"provider": "github", "host": Host, "repo": Repo, "kind": "pull_request", "branch": op.Branch,
 		"providerActor": Actor, "publicationIdentity": Mode,
 	}
+	if op.Action == ResolveMergeTarget {
+		if pr.Number == 0 || pr.State != "open" || (op.Head != "" && pr.Head.SHA != op.Head) {
+			return nil, errors.New("merge target is not open on the expected head; read PR status before retrying")
+		}
+		return map[string]any{"number": pr.Number, "branch": pr.Head.Ref, "headSha": pr.Head.SHA}, nil
+	}
+
 	if op.Action == "publish_draft" {
 		out["existing"] = pr.Number != 0
 		if pr.Number == 0 {
@@ -249,7 +286,10 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 	if op.Action != "status" && (pr.State != "open" || (op.Head != "" && pr.Head.SHA != op.Head)) {
 		return nil, errors.New("pull request is not open on the reviewed head")
 	}
-	if op.Action == "publish_draft" {
+	if op.Action == RepublishDraft {
+		out["existing"] = true
+	}
+	if PushAction(op.Action) {
 		return out, nil
 	}
 	s, checks, err := g.status(ctx, pr, op.Action == "status")

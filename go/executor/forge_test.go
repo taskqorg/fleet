@@ -406,39 +406,49 @@ func TestGlabErrorSanitizeAndLoginScopeCheck(t *testing.T) {
 // App operations use the same publishing result journal as the legacy host jobs. A branch-only operation must
 // retain the provider's PR number so the coordinator can attach the observation to the request and task.
 func TestPublishingAppHostJobRecord(t *testing.T) {
-	t.Setenv("FLEET_FORGE_REPOSITORIES", projectpublisher.Repo)
-	e, _ := scriptExecutor(t)
-	e.host = projectpublisher.Executor
-	const branch = "fleet/invented-host-job"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != contract.RoutePublishingApp.Path {
-			t.Errorf("unexpected broker request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		var req contract.PublishingAppRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Action != "mark_ready" || req.CommandId != "app-job" {
-			t.Errorf("invalid App host request: %+v %v", req, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"result":{"number":42,"url":"https://github.com/taskqorg/fleet/pull/42","branch":"fleet/invented-host-job","isDraft":false}}`)
-	}))
-	defer server.Close()
-	e.url = server.URL
-	p := contract.PublishingCommandPayload{Action: "mark_ready", ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: projectpublisher.Repo,
-		RequestId: "invented-request", BaseBranch: "main", Prefix: optStr("fleet"), Branch: optStr(branch), MergeMethod: "squash"}
-	if err := e.run(M{"id": "app-job", "executionId": "app-host-execution", "kind": "publishing", "payload": p}); err != nil {
-		t.Fatal(err)
-	}
-	var encoded string
-	if err := e.db.QueryRow("SELECT body FROM outbox WHERE route=?", contract.RoutePublishingRecord.Path).Scan(&encoded); err != nil {
-		t.Fatal(err)
-	}
-	var rec contract.PublishingHostRecord
-	if err := json.Unmarshal([]byte(encoded), &rec); err != nil || rec.Number != 42 || rec.Branch != branch || rec.Error != nil {
-		t.Fatalf("publishing observation lost the App request number: %+v, %v", rec, err)
+	for _, action := range []string{"mark_ready", "cancel_merge_request"} {
+		t.Run(action, func(t *testing.T) {
+			var number *int64
+			if action == "cancel_merge_request" {
+				n := int64(42)
+				number = &n
+			}
+
+			t.Setenv("FLEET_FORGE_REPOSITORIES", projectpublisher.Repo)
+			e, _ := scriptExecutor(t)
+			e.host = projectpublisher.Executor
+			const branch = "fleet/invented-host-job"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.URL.Path != contract.RoutePublishingApp.Path {
+					t.Errorf("unexpected broker request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var req contract.PublishingAppRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Action != action || req.CommandId != "app-job" || req.Number != nil {
+					t.Errorf("invalid App host request: %+v %v", req, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintln(w, `{"result":{"number":42,"url":"https://github.com/taskqorg/fleet/pull/42","branch":"fleet/invented-host-job","isDraft":false}}`)
+			}))
+			defer server.Close()
+			e.url = server.URL
+			p := contract.PublishingCommandPayload{Action: action, Number: number, ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: projectpublisher.Repo,
+				RequestId: "invented-request", BaseBranch: "main", Prefix: optStr("fleet"), Branch: optStr(branch), MergeMethod: "squash"}
+			if err := e.run(M{"id": "app-job", "executionId": "app-host-execution", "kind": "publishing", "payload": p}); err != nil {
+				t.Fatal(err)
+			}
+			var encoded string
+			if err := e.db.QueryRow("SELECT body FROM outbox WHERE route=?", contract.RoutePublishingRecord.Path).Scan(&encoded); err != nil {
+				t.Fatal(err)
+			}
+			var rec contract.PublishingHostRecord
+			if err := json.Unmarshal([]byte(encoded), &rec); err != nil || rec.Number != 42 || rec.Branch != branch || rec.Error != nil {
+				t.Fatalf("publishing observation lost the App request number: %+v, %v", rec, err)
+			}
+		})
 	}
 }
 

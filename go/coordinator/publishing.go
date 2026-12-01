@@ -1029,12 +1029,20 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return "", "", "", fail(404, "Repository is not granted by project")
 	}
 
+	app := projectpublisher.Required(chosenRef)
+	if app && (p.action == "cancel_merge_request" || p.action == "request_merge") {
+		// Match the App callback's order: publishing lock before design's task lock.
+		if err := acquireTxLock(q, appRecoveryLock); err != nil {
+			return "", "", "", err
+		}
+	}
+
 	if sourceExec != nil {
 		if err := checkPublishingDesign(q, projectID, *sourceExec, p.action, chosenRef); err != nil {
 			return "", "", "", err
 		}
 	}
-	if app := projectpublisher.Required(chosenRef); app && sourceExec != nil {
+	if app && sourceExec != nil {
 		sourceSessionBranch = publicationExecutionBranch(prefix, *sourceExec)
 	}
 	branch := deref(p.branch)
@@ -1086,7 +1094,6 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	} else if deref(p.hostID) != "" {
 		requireHost = *p.hostID
 	}
-	app := projectpublisher.Required(chosenRef)
 	if app && (projectID != "fleet" || (requireHost != "" && requireHost != projectpublisher.Executor)) {
 		return "", "", "", fail(409, "Repository GitHub App publishing requires an eligible PDS18 execution")
 	}
@@ -1165,12 +1172,38 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		AutoMerge:         autoMerge,
 	}
 
+	var decision string
+	decisionBranch := branch
+	if app && (p.action == "cancel_merge_request" || p.action == "request_merge") && (payload.Number != nil || branch != "") {
+		target := projectpublisher.Operation{Base: defBranch, Number: valueOr(payload.Number), Branch: branch}
+		switch {
+		case p.action == "cancel_merge_request":
+			fencedBranch, err := fenceAppRecovery(q, target, projectpublisher.Authorize)
+			if err != nil {
+				return "", "", "", err
+			}
+			decision = "merge_veto_legacy"
+			if fencedBranch != "" {
+				decision, decisionBranch = "merge_veto", fencedBranch
+			}
+		case q.agent == "":
+			decision = "merge_resume"
+		}
+	}
 	cmdID, err = queuePublishingCommand(q, targetHost, payload)
+	if err == nil && decision != "" {
+		scope := struct {
+			Branch    *string `json:"branch,omitempty"`
+			Number    *int64  `json:"number,omitempty"`
+			CommandID string  `json:"commandId"`
+		}{Branch: optStr(decisionBranch), Number: payload.Number, CommandID: cmdID}
+		err = audit(q, "publishing:"+projectpublisher.Repo, decision, nil, scope, auditExtra{ProjectID: &projectID})
+	}
 	return projectID, targetHost, cmdID, err
 }
 
 func checkPublishingDesign(q *Request, projectID string, source agentExecution, action string, ref contract.RepoRef) error {
-	if projectID != "fleet" || !slices.Contains([]string{"publish_draft", "mark_ready", "request_merge"}, action) {
+	if projectID != "fleet" || (!projectpublisher.PushAction(action) && action != "mark_ready" && action != "request_merge") {
 		return nil
 	}
 	link, err := q.db().TaskExecutionLink(q.ctx(), source.ID)

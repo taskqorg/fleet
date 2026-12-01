@@ -16,21 +16,29 @@ import (
 )
 
 const (
-	Repo             = "taskqorg/fleet"
-	Host             = "github.com"
-	RepoID           = 1450484391
-	Mode             = "github_app"
-	Slug             = "taskqorg-fleet-publisher"
-	Actor            = Slug + "[bot]"
-	Executor         = "pds18-native"
-	Socket           = "/run/fleet-project-publisher/publisher.sock"
-	Capability       = "publishing-app:github:github.com:taskqorg/fleet"
-	SourceCapability = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
-	PackMediaType    = "application/x-git-packed-objects"
+	Repo               = "taskqorg/fleet"
+	Host               = "github.com"
+	RepoID             = 1450484391
+	Mode               = "github_app"
+	Slug               = "taskqorg-fleet-publisher"
+	Actor              = Slug + "[bot]"
+	Executor           = "pds18-native"
+	Socket             = "/run/fleet-project-publisher/publisher.sock"
+	Capability         = "publishing-app:github:github.com:taskqorg/fleet"
+	SourceCapability   = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
+	RepublishDraft     = "republish_draft"
+	FenceRecovery      = "fence_recovery"
+	ResolveMergeTarget = "resolve_merge_target"
+	PackMediaType      = "application/x-git-packed-objects"
 )
 
 func Required(ref contract.RepoRef) bool {
 	return ref.Provider == "github" && ref.Host == Host && strings.EqualFold(ref.Slug, Repo)
+}
+
+// PushAction identifies operations that redeem a ticket with a Git object pack.
+func PushAction(action string) bool {
+	return action == "publish_draft" || action == RepublishDraft
 }
 
 type Readiness struct {

@@ -47,16 +47,23 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if err != nil {
 		return nil, err
 	}
+	push := projectpublisher.PushAction(action)
+	if action == projectpublisher.RepublishDraft &&
+		(!validForgeHex40(head) || !validForgeHex40(args.leaseSHA) || head == args.leaseSHA ||
+			args.Number == nil || *args.Number <= 0 || !validForgeArtifact(str0(args.ArtifactId)) ||
+			strings.TrimSpace(str0(args.RequestId)) == "") {
+		return nil, errors.New("rebase recovery requires the existing PR number, distinct exact local and remote heads, a stored review artifact and requestId; read status and use the owning branch")
+	}
 	if !ctx.SkipWorktreeHead {
-		if ctx.Branch == "" || (!ctx.ReportPublishing && action == "publish_draft" && ctx.Branch == ctx.Base) ||
+		if ctx.Branch == "" || (!ctx.ReportPublishing && push && ctx.Branch == ctx.Base) ||
 			(ctx.ReportPublishing && ctx.Branch != ctx.SessionBranch) {
 			return nil, errors.New("execution branch changed")
 		}
-		if err := checkAppLocalHead(ctx, head, action == "publish_draft" || action == "record_code_review"); err != nil {
+		if err := checkAppLocalHead(ctx, head, push || action == "record_code_review"); err != nil {
 			return nil, err
 		}
 	}
-	if action == "publish_draft" {
+	if push {
 		if (ctx.SkipWorktreeHead && ctx.openPublishingPack == nil) || args.Title == nil || args.Body == nil || strings.TrimSpace(*args.Title) == "" {
 			return nil, errors.New("invalid App draft publication")
 		}
@@ -72,13 +79,16 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		AgentToolKey: ctx.CommandId + ":publishing-app:" + newID(), Action: action, RequestId: args.RequestId, ExpectedHeadSha: optStr(head),
 		Title: args.Title, Body: args.Body, Lease: optStr(args.leaseSHA), MergeMethod: args.MergeMethod,
 		ArtifactId: args.ArtifactId, Description: args.Description}
+	if action == projectpublisher.RepublishDraft {
+		req.Number = args.Number
+	}
 	request := ctx.requestAppPublishing
 	if request == nil {
 		request = func(r contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
 			return appJournalRequest(ctx, r)
 		}
 	}
-	if action == "publish_draft" && ctx.HostId != projectpublisher.Executor {
+	if push && ctx.HostId != projectpublisher.Executor {
 		id, err := uploadPublishingPack(ctx, source, head)
 		if err != nil {
 			return nil, err
@@ -105,7 +115,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 		req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
 	}
-	if action == "publish_draft" && req.PackArtifactId == nil {
+	if push && req.PackArtifactId == nil {
 		if reply.Ticket == nil || *reply.Ticket == "" {
 			return nil, errors.New("repository App push ticket missing")
 		}
@@ -128,6 +138,9 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			capabilities["actions"] = []string{"capabilities", "ci_logs"}
 		}
 		return capabilities, nil
+	}
+	if action == projectpublisher.RepublishDraft {
+		out["artifactId"] = *args.ArtifactId
 	}
 	if args.RequestId != nil {
 		out["requestId"] = *args.RequestId

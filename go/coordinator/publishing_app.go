@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -29,15 +32,37 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	}
 	var g appPublishingGrant
 	var relayCommand string
-	// Design admission locks the task even when it is nonvisual. Release those locks before reaching the publisher.
+	var out projectpublisher.Reply
+	var authorizeErr error
+	// Ticket issuance and merge requests share the operator veto lock. The publisher
+	// fences outstanding tickets before the transaction admits the durable veto.
+	fenced := b.Action == projectpublisher.RepublishDraft || b.Action == "request_merge"
 	err := q.app.store.Write(q.ctx(), q, nil, func(rq *Request) error {
+		if fenced {
+			if err := acquireTxLock(rq, appRecoveryLock); err != nil {
+				return err
+			}
+		}
 		var err error
 		g, err = appPublishingScope(rq, b)
-		if err != nil || b.PackArtifactId == nil {
+		if err != nil {
 			return err
 		}
-		relayCommand, err = queueAppPack(rq, g, *b.PackArtifactId)
-		return err
+		if b.PackArtifactId != nil {
+			relayCommand, err = queueAppPack(rq, g, *b.PackArtifactId)
+			return err
+		}
+		if fenced {
+			ctx, cancel := context.WithTimeout(rq.ctx(), 30*time.Second)
+			defer cancel()
+			if g.op.Action == "request_merge" {
+				if err := bindAppMergeTarget(ctx, rq, &g.op, authorize); err != nil {
+					return err
+				}
+			}
+			out, authorizeErr = authorize(ctx, g.op)
+		}
+		return nil
 	})
 	if err != nil {
 		return reply, err
@@ -63,11 +88,13 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		}
 		g.op.TargetURL = deref(evidence.TargetUrl)
 	}
-	ctx, cancel := context.WithTimeout(q.ctx(), 30*time.Second)
-	defer cancel()
-	out, err := authorize(ctx, g.op)
-	if err != nil {
-		reply.Error = ptr(err.Error())
+	if !fenced {
+		ctx, cancel := context.WithTimeout(q.ctx(), 30*time.Second)
+		defer cancel()
+		out, authorizeErr = authorize(ctx, g.op)
+	}
+	if authorizeErr != nil {
+		reply.Error = ptr(authorizeErr.Error())
 		return reply, nil
 	}
 	if out.Ticket != "" {
@@ -94,10 +121,11 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 }
 
 type appPublishingGrant struct {
-	op              projectpublisher.Operation
-	source, request string
-	review          contract.ForgeReviewRequest
-	person          *Person
+	op               projectpublisher.Operation
+	source, request  string
+	recoveryArtifact string
+	review           contract.ForgeReviewRequest
+	person           *Person
 }
 
 // The coordinator derives authority from the dispatched command and current project grant. The executor
@@ -116,6 +144,13 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	op := &g.op
 	op.Action, op.Base, op.Head = b.Action, "main", deref(b.ExpectedHeadSha)
 	op.Title, op.Body, op.Description, op.Lease = deref(b.Title), deref(b.Body), deref(b.Description), deref(b.Lease)
+	recovery := op.Action == projectpublisher.RepublishDraft
+	push := projectpublisher.PushAction(op.Action)
+	if recovery {
+		op.Number = valueOr(b.Number)
+	} else if op.Lease != "" || b.Number != nil {
+		return g, fail(403, "Use project-publishing rebase recovery on the existing PR; read its live status first")
+	}
 	artifactID, projectID, reviewCommand := deref(b.ArtifactId), c.ProjectID, ""
 	g.request = deref(b.RequestId)
 	var e agentExecution
@@ -123,10 +158,10 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	var start contract.StartPayload
 	var payload contract.PublishingCommandPayload
 	relay := false
-	if b.PackArtifactId != nil && (b.HostId == projectpublisher.Executor || b.Action != "publish_draft") {
+	if b.PackArtifactId != nil && (b.HostId == projectpublisher.Executor || !push) {
 		return g, fail(400, "Publishing pack is only allowed for a remote draft")
 	}
-	if b.HostId != projectpublisher.Executor && b.Action == "publish_draft" && b.PackArtifactId == nil {
+	if b.HostId != projectpublisher.Executor && push && b.PackArtifactId == nil {
 		return g, fail(400, "Remote draft requires its verified publishing pack")
 	}
 	if b.PackArtifactId != nil && !hostJob {
@@ -165,7 +200,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, fail(403, "Publishing command does not match the repository operation")
 		}
 		relay = payload.PackArtifactId != nil
-		if relay && (b.HostId != projectpublisher.Executor || op.Action != "publish_draft" || deref(payload.SourceExecutionId) == "") {
+		if relay && (b.HostId != projectpublisher.Executor || !push || deref(payload.SourceExecutionId) == "") {
 			return g, fail(403, "Publishing pack command is outside its relay scope")
 		}
 		if payload.ExpectedHeadSha != nil && *payload.ExpectedHeadSha != op.Head {
@@ -184,6 +219,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if payload.Number != nil {
 			op.Number = *payload.Number
 		}
+		if recovery && (!relay || valueOr(b.Number) != op.Number || deref(b.ArtifactId) != deref(payload.ArtifactId)) {
+			return g, fail(403, "Publishing relay recovery binding changed; read the existing PR status")
+		}
 		artifactID = deref(payload.ArtifactId)
 	default:
 		return g, fail(403, "Publisher command kind rejected")
@@ -196,7 +234,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if projectID != "fleet" || settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Required(ref) {
 		return g, fail(403, "Project does not grant the repository publisher")
 	}
-	if !slices.Contains([]string{"capabilities", "status", "publish_draft", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}, op.Action) ||
+	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}, op.Action) ||
 		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 ||
 		(op.Lease != "" && !forgeSHAPattern.MatchString(op.Lease)) ||
 		((b.PackArtifactId != nil || relay) && (op.Head == "" || strings.TrimSpace(op.Title) == "")) {
@@ -242,7 +280,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		op.Branch = prefix + "/" + contract.WorkspaceSession(c.SessionID, deref(start.WorkspaceKey))
 	} else if g.source != "" {
 		e, err = getExecution(q, g.source)
-	} else if op.Action != "publish_draft" && op.Action != "record_code_review" {
+	} else if !push && op.Action != "record_code_review" {
 		e, err = appBranchExecution(q, prefix, op.Branch)
 		g.source = e.ID
 	}
@@ -262,7 +300,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		(op.Action != "status" && op.Action != "capabilities" && session.Access == "read") {
 		return g, fail(403, "Publishing requires a writable session branch")
 	}
-	if !relay && (!hostJob || op.Action == "publish_draft" || op.Action == "record_code_review") && deref(e.HostID) != b.HostId {
+	if !relay && (!hostJob || push || op.Action == "record_code_review") && deref(e.HostID) != b.HostId {
 		return g, fail(403, "Publishing source is not on the calling host")
 	}
 	if !hostJob || op.Action == "record_code_review" || relay {
@@ -318,6 +356,21 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	admission.person = person
 	if err := checkPublishingDesign(&admission, projectID, e, op.Action, ref); err != nil {
 		return g, err
+	}
+	if recovery {
+		if !forgeSHAPattern.MatchString(op.Head) || !forgeSHAPattern.MatchString(op.Lease) || op.Head == op.Lease ||
+			op.Number <= 0 || strings.TrimSpace(g.request) == "" || !forgeArtifactPattern.MatchString(artifactID) ||
+			len(artifactID) > 200 || strings.Contains(artifactID, "..") {
+			return g, fail(400, "Rebase recovery requires the PR number, both exact heads, stored review and requestId; read the existing PR status")
+		}
+		taskID := firstString(e.TaskID, session.TaskID)
+		if taskID == "" || (session.TaskID != "" && session.TaskID != taskID) {
+			return g, fail(403, "Rebase recovery requires the owning task session; contact the orchestrator")
+		}
+		if err := checkAppRepublish(q, op, taskID, artifactID); err != nil {
+			return g, err
+		}
+		g.recoveryArtifact = artifactID
 	}
 	if op.Action == "record_code_review" {
 		if reviewCommand == "" {
@@ -401,7 +454,10 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		Action: op.Action, RequestId: g.request, ProjectId: "fleet", Provider: "github", Host: projectpublisher.Host,
 		Repo: projectpublisher.Repo, Branch: &op.Branch, BaseBranch: op.Base, MergeMethod: op.MergeMethod,
 		ExpectedHeadSha: &op.Head, SourceExecutionId: &g.source, Title: &op.Title, Body: &op.Body,
-		PackArtifactId: &packID, Lease: optStr(op.Lease),
+		PackArtifactId: &packID, Lease: optStr(op.Lease), ArtifactId: optStr(g.recoveryArtifact),
+	}
+	if op.Number > 0 {
+		payload.Number = &op.Number
 	}
 	cmdID := fmt.Sprintf("publishing-pack-%x", sha256.Sum256([]byte(g.source+"\x00"+firstString(g.request, packID))))
 	c, err := commandGet(q, cmdID)
@@ -417,7 +473,8 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	if json.Unmarshal(c.Payload, &old) != nil || c.HostID != projectpublisher.Executor || c.Kind != string(contract.CommandKindPublishing) ||
 		old.Action != payload.Action || old.ProjectId != payload.ProjectId || old.RequestId != payload.RequestId ||
 		deref(old.SourceExecutionId) != g.source || deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
-		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease {
+		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease ||
+		valueOr(old.Number) != op.Number || deref(old.ArtifactId) != g.recoveryArtifact {
 		return "", fail(409, "Publishing request already binds a different draft")
 	}
 	return cmdID, nil
@@ -491,4 +548,119 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 		return publishingCmdOutcome{outcome: "failed", errMsg: *record.Error}, nil
 	}
 	return publishingCmdOutcome{outcome: "completed", result: record.Result}, nil
+}
+
+func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artifactID string) error {
+	number := strconv.FormatInt(op.Number, 10)
+	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
+		TaskID: taskID, Branch: op.Branch, Number: number,
+	})
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return fail(403, "Rebase recovery requires this task's existing published PR and branch; resume its owning workspace or contact the orchestrator")
+	}
+	if err := checkAppPublishingVeto(q, op); err != nil {
+		return err
+	}
+	art, err := artifactRow(withTx(q), q.app, artifactID)
+	if err != nil {
+		return err
+	}
+	if art.State != "stored" || art.Role == "example" || deref(art.ProjectID) != "fleet" ||
+		deref(art.TaskID) != taskID || deref(art.ExecutionID) == "" {
+		return fail(403, "Rebase recovery needs a stored exact-head review from this task; save or retrieve its review before retrying")
+	}
+	content, err := artifactBytes(withTx(q), q.app, art.ID, 1<<20)
+	if err != nil {
+		return err
+	}
+	if !passingRepublishReview(string(content), op.Head) {
+		return fail(409, "Rebase recovery requires a passing review with head_sha and a Verdict section; save exact-head approval before retrying")
+	}
+	return nil
+}
+
+const appRecoveryLock = "publishing:fleet"
+
+// fenceAppRecovery runs inside the same transaction and lock as the durable hold.
+func fenceAppRecovery(q *Request, op projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) (string, error) {
+	op.Action = projectpublisher.FenceRecovery
+	out, err := authorize(q.ctx(), op)
+	if err != nil && err.Error() == "publisher-operation-invalid" {
+		// Preserve legacy cancellation; only the completed provider receipt is evidence of a veto.
+		return "", nil
+	}
+	var result struct {
+		Fenced bool   `json:"fenced"`
+		Branch string `json:"branch"`
+	}
+	if err != nil || json.Unmarshal(out.Result, &result) != nil || !result.Fenced || result.Branch == "" {
+		return "", fail(409, "Publisher recovery fence unconfirmed; read PR status before retrying the merge veto")
+	}
+	return result.Branch, nil
+}
+
+// The hold and the provider mutation must refer to the same current PR.
+func bindAppMergeTarget(ctx context.Context, q *Request, op *projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) error {
+	lookup := *op
+	lookup.Action = projectpublisher.ResolveMergeTarget
+	out, err := authorize(ctx, lookup)
+	if err != nil && err.Error() == "publisher-operation-invalid" {
+		// On an old mediator retain its existing merge route and check the known branch or number.
+		return checkAppPublishingVeto(q, op)
+	}
+	if err != nil {
+		return err
+	}
+	var live struct {
+		Number int64  `json:"number"`
+		Branch string `json:"branch"`
+		Head   string `json:"headSha"`
+	}
+	if json.Unmarshal(out.Result, &live) != nil || live.Number <= 0 || !forgeSHAPattern.MatchString(live.Head) ||
+		live.Branch != op.Branch || (op.Number != 0 && op.Number != live.Number) || (op.Head != "" && op.Head != live.Head) {
+		return fail(409, "Current merge target could not be bound; read PR status before retrying")
+	}
+	op.Number, op.Head = live.Number, live.Head
+	return checkAppPublishingVeto(q, op)
+}
+
+func checkAppPublishingVeto(q *Request, op *projectpublisher.Operation) error {
+	var number string
+	if op.Number > 0 {
+		number = strconv.FormatInt(op.Number, 10)
+	}
+	vetoed, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: number, Branch: op.Branch})
+	if err != nil {
+		return err
+	}
+	if vetoed {
+		return fail(409, "Delivery is on hold after a merge veto; ask the orchestrator to resume delivery")
+	}
+	return nil
+}
+
+func passingRepublishReview(content, head string) bool {
+	if !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
+		return false
+	}
+	// Match the report header and leading verdict instead of references in the findings.
+	bound, verdict := false, false
+	for line := range strings.Lines(content) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if verdict {
+			line = strings.ToLower(line)
+			return bound && (line == "pass" || line == "pass." || strings.HasPrefix(line, "pass. "))
+		}
+		if sha, ok := strings.CutPrefix(line, "head_sha:"); ok {
+			bound = strings.TrimSpace(sha) == head
+		}
+		verdict = line == "## Verdict"
+	}
+	return false
 }

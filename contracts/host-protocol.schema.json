@@ -47,6 +47,7 @@
         "title": {"type":"string"},
         "body": {"type":"string"},
         "lease": {"type":"string"},
+        "number": {"type":"integer"},
         "mergeMethod": {"type":"string"},
         "artifactId": {"type":"string"},
         "packArtifactId": {"type":"string"},
