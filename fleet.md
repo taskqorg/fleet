@@ -488,13 +488,15 @@ The coordinator opens `problem:backup:missing` when it finds no completed nightl
 
 Pull requests reach `main` only through the GitHub merge queue. A worker runs `/code-review` before it opens its pull request and enables auto-merge on it after the `code-review` status; the orchestrator can take any pull request out of the queue. Branches are rebased on `main`, never merged with it, and are not stacked ([delivery pipeline](docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)).
 
-**Target — visual delivery.** Every visible Fleet UI change follows [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). Owner selection of a retained preview recipe precedes production implementation. A trusted `design-approval` check covers the exact PR head and the combined merge-queue tree. Cutover requires qualified decision, admission, issuer and host evidence.
+**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The owner selects a retained preview recipe before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified decision, admission, issuer and host evidence.
 
-Fleet tasks declare visual impact at intake as `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). An existing task can declare or promote visual impact through `task_update.visualImpact` before its first production writer. Declared visual and unknown tasks require the owner's sealed or recorded unsealed selection before a production writer can start.
+At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. Visual and unknown tasks need the owner's sealed or recorded unsealed selection before a production writer starts.
 
-The Fleet designer uses an isolated preview worktree with no delivery branch or forge grant. The protected verifier classifies the actual PR and merge-group changes independently of the task declaration.
+`design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 
-The Fleet designer's session tool grant excludes queue and handoff reads. Discovery omits both, and a call through the host agent endpoint returns `403 Operation is outside the Fleet designer grant` before session binding.
+The designer's isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
+
+Designer tool discovery omits queue and handoff reads. The host agent endpoint returns `403 Operation is outside the Fleet designer grant` for either call before session binding.
 
 Every change passes `scripts/check.sh` (`pnpm run check`), the same in CI and locally ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 

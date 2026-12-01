@@ -381,6 +381,16 @@ func (v *DesignOfferRequest) Validate() error {
 	return nil
 }
 
+type DesignReviewAbsentReply struct {
+	State  string `json:"state"`
+	TaskId string `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DesignReviewAbsentReply) Validate() error {
+	return nil
+}
+
 type DesignReviewCase struct {
 	Frames           []DesignReviewFrame `json:"frames"`
 	Recipe           string              `json:"recipe"`
@@ -414,32 +424,7 @@ func (v *DesignReviewFrame) Validate() error {
 	return nil
 }
 
-type DesignReviewGetReply struct {
-	Digest         string               `json:"digest"`
-	ExecutionId    string               `json:"executionId"`
-	Options        []DesignReviewOption `json:"options"`
-	Owner          *string              `json:"owner,omitempty"`
-	ProjectId      string               `json:"projectId"`
-	QuestionId     string               `json:"questionId"`
-	Repository     string               `json:"repository"`
-	Selected       *string              `json:"selected,omitempty"`
-	State          string               `json:"state"`
-	TaskId         string               `json:"taskId"`
-	WalkArtifactId string               `json:"walkArtifactId"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *DesignReviewGetReply) Validate() error {
-	if v.Options == nil {
-		return Missing("options")
-	}
-	for i := range v.Options {
-		if err := Check(&v.Options[i], "options"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+type DesignReviewGetReply = json.RawMessage
 
 type DesignReviewGetRequest struct {
 	TaskId string `json:"taskId"`
@@ -2698,7 +2683,7 @@ func init() {
 		"changes_since":           {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "No cursor: the head, with no changes. limit is clamped to 1..1000 (default 500).", InputSchema: json.RawMessage("{\"$comment\":\"No cursor: the head, with no changes. limit is clamped to 1..1000 (default 500).\",\"additionalProperties\":true,\"properties\":{\"cursor\":{\"type\":\"integer\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\"}")},
 		"design_capture":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "tool", Description: "For the active Fleet Design execution only. Start the fixed capture with requestId and the execution's stored overlay and fixture artifact IDs. Reuse requestId to check status, verify the archive for same-execution artifact_get, or cancel. The approved host and base are selected by Fleet.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"start\",\"status\",\"stage\",\"cancel\"],\"type\":\"string\"},\"fixtureArtifactId\":{\"type\":\"string\"},\"overlayArtifactId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"action\",\"requestId\"],\"type\":\"object\"}")},
 		"design_offer":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Offer retained scene sources, live observations, recipes and four original PNGs per case to the Fleet owner. Execution and task must match the submitting design run. Supply the current question ID to replace an offer.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"options\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"cases\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"frames\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"critique\":{\"type\":\"string\"},\"sha256\":{\"type\":\"string\"},\"theme\":{\"type\":\"string\"},\"viewport\":{\"type\":\"string\"}},\"required\":[\"viewport\",\"theme\",\"artifactId\",\"sha256\",\"critique\"],\"type\":\"object\"},\"type\":\"array\"},\"recipe\":{\"type\":\"string\"},\"recipeArtifactId\":{\"type\":\"string\"},\"scopeKey\":{\"type\":\"string\"}},\"required\":[\"scopeKey\",\"recipeArtifactId\",\"recipe\",\"frames\"],\"type\":\"object\"},\"type\":\"array\"},\"key\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"sourceArtifactId\":{\"type\":\"string\"}},\"required\":[\"key\",\"label\",\"sourceArtifactId\",\"cases\"],\"type\":\"object\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"replaces\":{\"type\":\"string\"},\"repository\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"walkArtifactId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"repository\",\"walkArtifactId\",\"options\"],\"type\":\"object\"}")},
-		"design_review_get":       {Read: true, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Read the latest design offer and exact selected option. Pass the task UUID as taskId. Use the linked task UUID or find the display code (such as T-FLT-42) with search or task_page and use the task row's id. A 404 can mean the task is missing or hidden, or no review offer is available yet. If task_get is available, use the same UUID there to confirm task visibility. Before the first sealed offer, check the linked designer's progress. The active designer submits retained evidence with design_offer. An open offer awaits the owner's choice. Revalidates stored evidence. A selection alone does not attest production parity.", Changes: []string{"question", "task", "artifact"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"design_review_get":       {Read: true, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Read the latest design offer and exact selected option. Pass the task UUID as taskId. Use the linked task UUID or find the display code (such as T-FLT-42) with search or task_page and use the task row's id. A visible task with no sealed offer succeeds with state absent and taskId. Check the linked designer's progress and read again only after evidence of an offer-state change. Absence gives no writer admission. A 404 leaves offer state unknown. The active designer submits retained evidence with design_offer. An open offer awaits the owner's choice. Revalidates stored evidence. A selection alone does not attest production parity.", Changes: []string{"question", "task", "artifact"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"design_unsealed_get":     {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read the Fleet owner's newest unsealed design selection of a task (taskId, the task UUID): the decision question, the owner, the named draft artifacts with their recorded hashes and the note. A recorded selection has unsealed: true and no seal, digest of sealed originals or four-frame references exist for it. state is selected until a sealed offer is answered after it, then superseded; inactive on a paused, cancelled or failed task. Admission still rechecks the artifacts, the owner and the task at every start and publication; the writer's waitDetail names a failed check. A visible task with no unsealed selection succeeds with state absent and taskId. Continue with the sealed offer or pending owner decision and read again only after a selection-state change. Absence gives no writer admission. A 404 leaves selection state unknown. Only the owner records a selection, with design_unsealed_select.", Changes: []string{"question", "task", "artifact"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"design_unsealed_select":  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Fleet owner only, never an agent or machine identity. Record the owner's explicit choice of an unsealed design draft for one declared visual Fleet task: taskId (task UUID), artifactIds (at least one stored artifact of that task the owner looked at) and an optional note. Fleet keeps the choice as an answered owner decision marked unsealed and admits one implementation writer with those artifacts as inputs. No seal exists for it: no digest of sealed originals and no four-frame references. A sealed offer answered after it takes precedence, and a task whose latest sealed offer is already answered refuses it, as does a task whose earlier unsealed selection still has a running writer. A sealed offer cannot be answered while that writer runs.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"note\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"artifactIds\"],\"type\":\"object\"}")},
 		"direct_search":           {Read: false, Long: true, Errors: []int{}, Auth: "project:projectId", Agent: "tool", Description: "Run a direct search using an enabled method from catalogue for the selected project. Omit methodId to use the project recommendation. Idempotent by requestId.", InputSchema: json.RawMessage("{\"$comment\":\"Runs the project's method for a capability (pipeline_run) or a direct search; idempotent by requestId.\",\"additionalProperties\":false,\"properties\":{\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"query\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

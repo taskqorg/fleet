@@ -89,6 +89,15 @@ test('SL3 a created session reads back; an unknown one is 404 (risk: session row
   assert.equal((await browser('POST', '/api/ops/session_get', {sessionId: randomUUID()})).status, 404);
 });
 
+test('a sealed review read confirms absence only for a visible task (risk: false gap or task disclosure)', async () => {
+  const {id: taskId} = ok(await browser('POST', '/api/ops/task_create', {projectId: 'hello-world', title: 'Sealed review lookup smoke'}));
+  const review = (id: string, person: string) => browser('POST', '/api/ops/design_review_get', {taskId: id}, person);
+  const missing = await review(randomUUID(), OWNER);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await review(taskId, OUTSIDER), missing);
+  assert.deepEqual(ok(await review(taskId, OWNER)), {state: 'absent', taskId});
+});
+
 test('an external acceptance keeps its task reference when no linked evidence was supplied', async () => {
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const task = await op('task_create', {projectId: 'hello-world', title: 'External result acceptance smoke'});

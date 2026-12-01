@@ -55,7 +55,7 @@ func designRecord(row db.Question) (*designSeal, error) {
 	return d.Offer, nil
 }
 
-func (s *designSeal) reply(row db.Question) contract.DesignReviewGetReply {
+func (s *designSeal) reply(row db.Question) contract.DesignOfferReply {
 	state := string(row.State)
 	var selected *string
 	if row.State == db.QuestionStateAnswered {
@@ -65,7 +65,7 @@ func (s *designSeal) reply(row db.Question) contract.DesignReviewGetReply {
 			selected = row.Answer
 		}
 	}
-	return contract.DesignReviewGetReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID), ExecutionId: deref(row.ExecutionID), Repository: s.Request.Repository, Options: s.Request.Options, WalkArtifactId: s.Request.WalkArtifactId, Digest: s.Digest, State: state, Owner: row.AnsweredBy, Selected: selected}
+	return contract.DesignOfferReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID), ExecutionId: deref(row.ExecutionID), Repository: s.Request.Repository, Options: s.Request.Options, WalkArtifactId: s.Request.WalkArtifactId, Digest: s.Digest, State: state, Owner: row.AnsweredBy, Selected: selected}
 }
 
 // designEvidence checks identical case coverage, the full matrix, and original ids before resolving any bytes.
@@ -387,7 +387,7 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 	if err != nil {
 		return out, err
 	}
-	return contract.DesignOfferReply(seal.reply(row)), nil
+	return seal.reply(row), nil
 }
 
 // Artifact entity codes are rendered as navigable result cards by every web question surface.
@@ -466,41 +466,40 @@ func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) 
 }
 
 func getDesignReview(q *Request, r *contract.DesignReviewGetRequest) (contract.DesignReviewGetReply, error) {
-	var out contract.DesignReviewGetReply
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	if !mayAccessProjectID(q.person, deref(t.ProjectID)) {
-		return out, errNotFound
+		return nil, errNotFound
 	}
 	row, err := q.db().LatestDesignOffer(q.ctx(), &t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return out, errNotFound
+		return jsonBytes(contract.DesignReviewAbsentReply{State: "absent", TaskId: t.ID}), nil
 	}
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	s, err := designRecord(row)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	if s == nil {
-		return out, errNotFound
+		return nil, errNotFound
 	}
 	digest, err := designDigest(q, &s.Request, deref(t.ProjectID), t.ID, deref(row.ExecutionID), false, false)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	if digest != s.Digest {
-		return out, fail(409, "Retained design evidence has changed")
+		return nil, fail(409, "Retained design evidence has changed")
 	}
 	reply := s.reply(row)
 	switch t.State {
 	case db.TaskStatePaused, db.TaskStateCancelled, db.TaskStateFailed:
 		reply.State, reply.Selected = "inactive", nil
 	}
-	return reply, nil
+	return jsonBytes(reply), nil
 }
 
 func init() { op("design_offer", createDesignOffer); op("design_review_get", getDesignReview) }

@@ -30,4 +30,6 @@ When the same task explicitly authorizes implementation and live verification, r
 
 Read the linked writer’s execution state and `waitDetail` with `session_get`. Before the first offer, confirm the writer is pending behind native admission. When placement is available, admission waits for a sealed offer and then for the owner’s selection, or for the owner’s own recorded unsealed selection (`design_unsealed_select`, which no agent can call; read it with `design_unsealed_get`). Use `design_review_get` to read an existing offer or selection. With an existing selection, check the writer’s execution separately for admission or its concrete wait. Fleet supplies the selected sources on admission. Check the task’s open questions separately and verify that any superseded generic recovery question clears. Keep delivery open through the live check.
 
+If `design_review_get` succeeds with `state: "absent"`, check the linked designer's progress. Read the sealed review again only after evidence that the offer state changed. A 404 leaves offer state unknown.
+
 If `design_unsealed_get` succeeds with `state: "absent"`, continue with the sealed offer or the pending owner decision. Read again when a decision or another selection-state change is reported. A 404 leaves selection state unknown.

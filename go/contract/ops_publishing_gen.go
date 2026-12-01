@@ -16,7 +16,7 @@ type DesignVerifierEvidenceReply struct {
 	Number       int64                   `json:"number"`
 	Original     *DesignVerifierOriginal `json:"original,omitempty"`
 	Recipes      []DesignVerifierRecipe  `json:"recipes"`
-	Review       DesignReviewGetReply    `json:"review"`
+	Review       DesignOfferReply        `json:"review"`
 	SourceSha256 *string                 `json:"sourceSha256,omitempty"`
 	Writer       string                  `json:"writer"`
 }

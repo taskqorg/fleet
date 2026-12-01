@@ -141,6 +141,11 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if err := submit(); err != nil {
 		t.Fatal(err)
 	}
+	var review contract.DesignOfferReply
+	e.opInto(t, "design_review_get", doc{"taskId": task.Id}, e.ownerHeaders(), &review)
+	if review.State != "open" || review.QuestionId != offer.QuestionId || review.Digest != offer.Digest || review.Selected != nil {
+		t.Fatalf("unanswered sealed offer read back as %+v", review)
+	}
 	id := offer.QuestionId
 	if err := submit(); err != nil || offer.QuestionId != id {
 		t.Fatalf("retry: %v %s", err, offer.QuestionId)
@@ -190,7 +195,6 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": id, "answer": "A"}, e.ownerHeaders()); code != 200 {
 		t.Fatalf("owner choice %d %v", code, body)
 	}
-	var review contract.DesignReviewGetReply
 	e.opInto(t, "design_review_get", doc{"taskId": task.Id}, e.ownerHeaders(), &review)
 	if review.State != "selected" || deref(review.Selected) != "A" || deref(review.Owner) != testOwnerEmail || review.Digest != offer.Digest {
 		t.Fatal("different selection")
