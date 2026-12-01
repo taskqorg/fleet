@@ -252,3 +252,23 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 	}
 	return out, nil
 }
+
+// Aggregate the same heartbeat observations for the chart and the short-window forecast.
+// The recent five-minute buckets preserve a baseline close to one hour before the latest reading.
+func readDiskHeartbeats(ctx context.Context, now int64) ([]diskHeartbeat, error) {
+	var rows []diskHeartbeat
+	err := spanStore.Query(ctx, `WITH
+	{now:Int64} - toUnixTimestamp64Milli(start) AS age,
+	if(age < 7200000, intDiv(age, 300000) * 300000, intDiv(age, 3600000) * 3600000) AS bucket,
+	tuple(start, trace_id, span_id) AS sample_order
+SELECT host_id AS HostID, toUnixTimestamp64Milli(max(start)) AS At,
+	argMax(disk_free, sample_order) AS Free, argMax(trace_id, sample_order) AS TraceID
+FROM span
+WHERE service = 'executor' AND name = 'host.heartbeat'
+	AND start >= fromUnixTimestamp64Milli({since:Int64}) AND start <= fromUnixTimestamp64Milli({now:Int64})
+	AND disk_free >= 0 AND isFinite(disk_free)
+GROUP BY host_id, bucket ORDER BY HostID, At DESC`, map[string]string{
+		"now": strconv.FormatInt(now, 10), "since": strconv.FormatInt(now-diskHistoryHours*diskHourMs+1, 10),
+	}, &rows)
+	return rows, err
+}

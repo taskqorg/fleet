@@ -260,6 +260,11 @@ func problemsSet(q *Request, source, pattern string, current []Problem) error {
 // problemsSync: the full current set of one source (rules, delivery, grants): new causes open; an open cause absent
 // for problemCleanRuns runs in a row closes; a present one resets its miss count.
 func problemsSync(q *Request, source string, current []Problem) error {
+	return problemsSyncExcept(q, source, current, nil)
+}
+
+// A held cause has no current observation. Preserve its state and break the sequence of clean passes.
+func problemsSyncExcept(q *Request, source string, current []Problem, hold func(string) bool) error {
 	now := map[string]Problem{}
 	for _, p := range current {
 		now[p.Cause] = p
@@ -278,6 +283,14 @@ func problemsSync(q *Request, source string, current []Problem) error {
 			}
 			if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: h.ID, Text: text}); err != nil {
 				return err
+			}
+			continue
+		}
+		if hold != nil && hold(h.Cause) {
+			if h.Misses > 0 {
+				if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: 0}); err != nil {
+					return err
+				}
 			}
 			continue
 		}

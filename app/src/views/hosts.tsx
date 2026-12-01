@@ -9,7 +9,7 @@ import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
-  actions, bytes, copyText, duration, harnesses, matchSearch, money,
+  actions, copyText, duration, harnesses, matchSearch, money,
   type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type WorkerSlotProps,
   timeOf,
   useTick,
@@ -34,6 +34,7 @@ import { ConnectionAdd, HostAdd } from './system-add.tsx';
 import { HostUpdates } from './host-updates.tsx';
 import { HostDiagnosis } from './host-diagnosis.tsx';
 import { HostDisk } from './host-disk.tsx';
+import { HostDiskCapacity } from './host-disk-capacity.tsx';
 import { profileGaps, type CompatAccount } from '../compat.ts';
 
 export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'spend' | 'people' | 'access' | 'agents' | 'problems';
@@ -435,7 +436,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
   // Tool-call rows (one per caller) are not runs of this host's slots.
   const dayRuns = createMemo(() => (runners.data?.runs ?? []).filter(r => r.hostId === h().id && r.calls == null));
   const failures = createMemo(() => hostFailures(dayRuns(), props.now).get(h().id) ?? []);
-  const findings = createMemo(() => (found.data?.findings ?? []).filter(f => f.hostId === h().id));
+  const findings = createMemo(() => (found.data?.findings ?? []).filter(f => f.hostId === h().id && f.rule !== 'disk-capacity'));
   const RECENT = 10;
   const recentRuns = createMemo(() => (tele.data?.runs ?? []).filter(r => r.hostId === h().id).slice(0, RECENT));
   // J5: the accounts bound on this host with the models its probe found, and the profiles no account here can serve.
@@ -494,11 +495,12 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     )}</For>
     <HostBand name={h().id}
       state={!props.live ? 'offline' : problemLine() ? 'problem' : 'normal'}
-      facts={[h().platform, load()?.diskFree != null ? `${bytes(load()!.diskFree!).text} free` : ''].filter(Boolean).join(' · ')}
+      facts={h().platform ?? undefined}
       gauges={gauges()} problem={problemLine()} seen={h().lastSeenAt ?? undefined}
       day={runners.data ? `${dayRuns().length} runs · ${duration(active() / 1000).text}` : undefined}
       slots={hostSlots(h(), dayRuns(), props.onOpen)}
       strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' })) } : undefined} />
+    <HostDiskCapacity reading={h().diskCapacity} now={props.now} clockOffsetMs={props.clockOffsetMs} />
     {/* Frame 2A: one line per kind, name and version; a version off its pin in attention with the pin beside it. */}
     <Show when={h().harnessVersions?.length}>
       <DetailSection title="Agent CLIs" count={h().harnessVersions!.length}>
@@ -530,7 +532,6 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
         <KvRow icon="clock" label="Heartbeat" value={<AgeChip t={ms(r().at)} alertAfter={3 * 60} tone="danger" alertLabel="no heartbeat" clockOffsetMs={props.clockOffsetMs} />} />
         <KvRow icon="activity" label="Load (1 min)" value={<><Num m={m(r().load1)} kind="score" />{r().cpus != null && <span class="muted"> of {r().cpus} cores</span>}</>} />
         <KvRow icon="activity" label="Memory available" value={<><Num m={m(r().memFree)} kind="bytes" />{r().memTotal != null && <span class="muted"> of <Num m={m(r().memTotal)} kind="bytes" /></span>}</>} />
-        <KvRow icon="save" label="Disk free" value={<Num m={m(r().diskFree)} kind="bytes" />} />
       </>}</Show>
       <For each={processes()}>{p => (
         <KvRow icon="activity" label={p.process}

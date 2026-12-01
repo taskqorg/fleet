@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -84,6 +85,24 @@ func rulesPass(ctx context.Context, a *App) error {
 		}
 		rulesMu.Unlock()
 	}
+	var diskReadings map[string]contract.HostDiskCapacity
+	var diskErr error
+	if spanStore != nil {
+		now := nowMs()
+		rows, err := readDiskHeartbeats(ctx, now)
+		diskErr = err
+		if err == nil {
+			var diskFindings []contract.Finding
+			diskReadings, diskFindings = diskCapacityByHost(rows, now)
+			fs = append(fs, diskFindings...)
+		}
+	}
+	rulesMu.Lock()
+	diskCapacityReadOK = diskReadings != nil
+	if diskCapacityReadOK {
+		diskCapacityReadings = diskReadings
+	}
+	rulesMu.Unlock()
 	fs = groupFindings(append(fs, more...), active)
 	rulesMu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -107,21 +126,23 @@ func rulesPass(ctx context.Context, a *App) error {
 			txt = *f.Text
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers", Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
 		ps = append(ps, p)
 	}
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSync(q, "rules", ps)
+		return problemsSyncExcept(q, "rules", ps, func(cause string) bool {
+			return holdDiskCapacityProblem(cause, active, diskReadings)
+		})
 	}); err != nil {
 		return err
 	}
 	rulesMu.Lock()
 	rulesLast, rulesFindings = time.Now(), fs
 	rulesMu.Unlock()
-	return spanErr
+	return errors.Join(spanErr, diskErr)
 }
 
 // ruleProblemData: the data of a rule finding's problem (Problem.Data, problems.go, is still a map).

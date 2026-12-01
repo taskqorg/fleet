@@ -1419,6 +1419,63 @@ func (v *HostDiagnosisRequest) Validate() error {
 	return nil
 }
 
+type HostDiskCapacity struct {
+	At               int64                   `json:"at"`
+	BurnBytesPerHour *float64                `json:"burnBytesPerHour,omitempty"`
+	FreeBytes        float64                 `json:"freeBytes"`
+	HoursToFull      *float64                `json:"hoursToFull,omitempty"`
+	Points           []HostDiskCapacityPoint `json:"points"`
+	Stale            bool                    `json:"stale"`
+	Warning          *HostDiskCapacityLevel  `json:"warning,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostDiskCapacity) Validate() error {
+	if v.Points == nil {
+		return Missing("points")
+	}
+	for i := range v.Points {
+		if err := Check(&v.Points[i], "points"); err != nil {
+			return err
+		}
+	}
+	if v.Warning != nil {
+		if err := Check(v.Warning, "warning"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostDiskCapacityLevel string
+
+const (
+	HostDiskCapacityLevelWarning HostDiskCapacityLevel = "warning"
+	HostDiskCapacityLevelFailure HostDiskCapacityLevel = "failure"
+)
+
+// HostDiskCapacityLevelValues lists every HostDiskCapacityLevel in schema order.
+var HostDiskCapacityLevelValues = []HostDiskCapacityLevel{HostDiskCapacityLevelWarning, HostDiskCapacityLevelFailure}
+
+// Valid: v is one of the schema's values.
+func (v HostDiskCapacityLevel) Valid() bool {
+	for _, x := range HostDiskCapacityLevelValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type HostDiskCapacityPoint struct {
+	FreeBytes *float64 `json:"freeBytes,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostDiskCapacityPoint) Validate() error {
+	return nil
+}
+
 type HostDiskProject struct {
 	Bytes     float64 `json:"bytes"`
 	ProjectId string  `json:"projectId"`
@@ -1568,6 +1625,7 @@ type HostRow struct {
 	Capabilities     []string             `json:"capabilities"`
 	Configured       bool                 `json:"configured"`
 	Disk             *HostDiskReading     `json:"disk,omitempty"`
+	DiskCapacity     *HostDiskCapacity    `json:"diskCapacity,omitempty"`
 	HarnessVersions  []HostHarnessVersion `json:"harnessVersions,omitempty"`
 	Id               string               `json:"id"`
 	LastSeenAt       *float64             `json:"lastSeenAt"`
@@ -1600,6 +1658,11 @@ func (v *HostRow) Validate() error {
 	}
 	if v.Disk != nil {
 		if err := Check(v.Disk, "disk"); err != nil {
+			return err
+		}
+	}
+	if v.DiskCapacity != nil {
+		if err := Check(v.DiskCapacity, "diskCapacity"); err != nil {
 			return err
 		}
 	}
@@ -3747,7 +3810,7 @@ func init() {
 		"host_diagnose":         {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Diagnose a host without SSH or its files (owner or the host's holder): last poll, version, the executor's log tail with first command polls, the first decisive executor update probe, outbox and its refused rows, failed transfers, unsettled journal commands, the coordinator's unconfirmed commands, and every queued turn or step with the reason dispatch skipped this host. Asks the host for a fresh report and waits up to wait seconds (default 30, max 60; 0 asks and answers at once); an offline host answers with its latest report and its age.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"},\"wait\":{\"$comment\":\"seconds, at most 60\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"host\"],\"type\":\"object\"}")},
 		"host_diagnosis":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "A host's latest diagnosis without asking it again (the host detail's Diagnosis section): the same reply as host_diagnose with wait 0. The coordinator asks every online host for a report every few minutes, and host_diagnose asks at once.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"}},\"required\":[\"host\"],\"type\":\"object\"}")},
 		"host_update_history":   {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "A host's update history, newest first, one page per request (before: the previous reply's nextCursor): each change of the update result the host reported (version, state, reason, when), the component versions that release pins for the host (cli/codex, tool/node) and those it changed against the release the host last switched to.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"limit\":{\"$comment\":\"Entries per page (default 30, at most 100).\",\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
-		"hosts_list":            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "includeRemoved: also hosts removed by hosts_remove (state removed).", Changes: []string{"host", "execution", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"includeRemoved: also hosts removed by hosts_remove (state removed).\",\"additionalProperties\":true,\"properties\":{\"includeRemoved\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
+		"hosts_list":            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "List hosts, current readings and the Fleet data volume free-space trend, burn rate and time to full when observed. includeRemoved also lists removed hosts.", Changes: []string{"host", "execution", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"includeRemoved: also hosts removed by hosts_remove (state removed).\",\"additionalProperties\":true,\"properties\":{\"includeRemoved\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"hosts_register":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "no", Description: "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.\",\"additionalProperties\":true,\"properties\":{\"harnesses\":{},\"holder\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"maxConcurrent\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"name\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"hosts_remove":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder of the host: remove a host (id, preview). Preview first: running executions, open sessions, artifacts with no other copy; confirm cancels its running work and drops its secret and settings; the record stays for history until system_purge", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host (fleet-system-management.md, Hosts). preview true changes nothing and returns the counts; false removes: running work is cancelled, the secret and settings are dropped, the host record stays as a tombstone (state removed) for history.\",\"properties\":{\"id\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"preview\"],\"type\":\"object\"}")},
 		"hosts_rotate_secret":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
