@@ -31,8 +31,8 @@ function costReason(p: Cost | undefined) {
   if (!p) return 'No cost data for this hour.';
   const state = costState(p);
   if (state === 'partial') {
-    if (p.baselineDaysKnown === 7 && !p.unpricedRuns) return 'Partial coverage · Some baseline runs lack complete prices.';
-    return `Partial coverage · ${p.baselineDaysKnown} of 7 usable baseline days${p.unpricedRuns ? ` · ${p.unpricedRuns} runs with incomplete prices` : ''}`;
+    if (p.baselineDaysKnown === 7 && !p.unpricedRuns) return 'Partial · Some baseline runs lack prices.';
+    return `Partial · ${p.baselineDaysKnown} of 7 baseline days${p.unpricedRuns ? ` · ${p.unpricedRuns} runs lack prices` : ''}`;
   }
   if (state === 'unpriced') return `${p.unpricedRuns} ${p.unpricedRuns === 1 ? 'run lacks' : 'runs lack'} complete pricing.`;
   if (state === 'baseline' && p.baselineMeanUsd === 0) return 'The known baseline cost per result is zero.';
@@ -249,17 +249,25 @@ export function LiveIndices(p: {
       <i class="li-cursor" aria-hidden="true" style={{ left: ((index() + .5) / hours().length * 100) + '%' }} />
     </div>;
   const stat = (value: () => string, cost?: boolean) => <div class="li-stat" data-cost-status={cost ? '' : undefined}>
-    <span class="li-when"><time>{formatHour()}</time>
-      <Show when={pickedIndex() >= 0}><Button kind="quiet" label="Latest" cls="li-latest" tip="Return to the latest hour" onClick={reset} /></Show>
+    <span class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
+      <Button kind="quiet" label="Latest" cls="li-latest" tip="Return to the latest hour" onClick={reset} /><time>{formatHour()}</time>
     </span>
     <strong>{value()}</strong>
   </div>;
+  const costNote = () => costReason(c()) || `${pricedHours()} of ${hours().length} hours indexed`;
   const pricedHours = () => p.data?.cost.filter(x => x.index !== null).length ?? 0;
   const baselineHours = () => p.data?.cost.filter(x => costState(x) === 'baseline').length ?? 0;
   // Values are accessors: a row inside <For> is built once and must still follow the inspected hour.
-  const row = (label: () => string, value: () => JSX.Element, reason?: string | number, total?: boolean) =>
-    <div data-reason={reason} data-total={total ? '' : undefined} data-zero={value() === 0 ? '' : undefined}>
+  // The set of rows is fixed for the window, so inspecting an hour changes numbers and never moves the layout.
+  const row = (label: () => string, value: () => JSX.Element, reason?: string | number, total?: boolean, tip?: () => string | undefined) =>
+    <div data-reason={reason} data-total={total ? '' : undefined} data-zero={value() === 0 || value() === '–' ? '' : undefined}
+      data-alert={reason === 'stall' && value() !== '–' ? '' : undefined} title={tip?.()}>
       <dt><i aria-hidden="true" />{label()}</dt><dd>{value()}</dd></div>;
+  const anyFlow = (has: (x: Flow) => unknown) => createMemo(() => [...flow().values()].some(x => Boolean(has(x))));
+  const anyCost = (has: (x: Cost) => unknown) => createMemo(() => [...cost().values()].some(x => has(x) != null));
+  const hasInferred = anyFlow(x => x.inferredOpen), hasStall = anyFlow(x => stalled(x));
+  const hasStep = anyCost(x => x.stepPriceUsd), hasTurns = anyCost(x => x.turnsPerResult), hasBot = anyCost(x => x.botSpendShare);
+  const orDash = (n: number | null | undefined, text: (n: number) => string) => n == null ? '–' : text(n);
 
   return <section class="li" aria-label="Live work indices" data-low-flow={lowFlow(f()) || lowFlow(p.data?.flow.at(-1)) ? '' : undefined}
     onKeyDown={e => { if (e.key === 'Escape') reset(); }}>
@@ -288,12 +296,12 @@ export function LiveIndices(p: {
             {dates()}
           </div>
           <dl class="li-side">
-            <Show when={stallHours() > 1}><p class="li-stall">No task moved for {stallHours()} h</p></Show>
             {row(() => 'Moving', () => f()?.moving ?? '–', 'moving')}
-            <For each={reasons()}>{k => row(() => reasonNames[k] + (k === 'preparing' && preparing() ? ` (${preparing()})` : ''),
-              () => sumReasons(f(), k), reasonKeys.indexOf(k))}</For>
-            <Show when={f()?.inferredOpen}>{row(() => 'Inferred open', () => f()?.inferredOpen)}</Show>
+            <For each={reasons()}>{k => row(() => reasonNames[k], () => sumReasons(f(), k), reasonKeys.indexOf(k), false,
+              () => k === 'preparing' && preparing() ? preparing() : undefined)}</For>
+            <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
+            <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
           </dl>
         </div>
       </article>
@@ -323,10 +331,10 @@ export function LiveIndices(p: {
             {row(() => 'Baseline', () => usd(c()?.baselineMeanUsd))}
             {row(() => 'Results in 24 h', () => c() ? c()!.completedTasks + c()!.servedBotRequests : '–')}
             {row(() => 'Known spend in 24 h', () => usd(c()?.knownUsd))}
-            <Show when={c()?.stepPriceUsd != null}>{row(() => 'Fixed-basket cost per turn', () => usd(c()?.stepPriceUsd))}</Show>
-            <Show when={c()?.turnsPerResult != null}>{row(() => 'Turns per result', () => decimal(c()?.turnsPerResult))}</Show>
-            <Show when={c()?.botSpendShare != null}>{row(() => 'Bot spend share', () => share(c()?.botSpendShare))}</Show>
-            <p class="li-muted">{costReason(c()) || `${pricedHours()} of ${hours().length} hours indexed`}</p>
+            <Show when={hasStep()}>{row(() => 'Fixed-basket cost per turn', () => orDash(c()?.stepPriceUsd, n => usd(n)))}</Show>
+            <Show when={hasTurns()}>{row(() => 'Turns per result', () => orDash(c()?.turnsPerResult, n => decimal(n)))}</Show>
+            <Show when={hasBot()}>{row(() => 'Bot spend share', () => orDash(c()?.botSpendShare, n => share(n)))}</Show>
+            <p class="li-muted li-note" title={costNote()}>{costNote()}</p>
           </dl>
         </div>
         <Show when={states().length > 1}>
