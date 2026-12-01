@@ -433,6 +433,8 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		timing.writeAttempts++
 		admissionStart = time.Now()
 	}
+	watchAdmission := telegramWatchAdmission(ctx, sortedLocks)
+	var watchWork *obs.Span
 	err := pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
 		if timing != nil {
 			workStart, lockBefore := time.Now(), timing.writeLock
@@ -476,6 +478,10 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 				return err
 			}
 		}
+		if watchAdmission != nil {
+			watchAdmission.End(nil)
+			_, watchWork = obs.Start(ctx, "telegram.watch.tx-work", obs.KindCheck)
+		}
 		return fn(tx)
 	})
 	if timing != nil {
@@ -488,6 +494,8 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			timing.writeCommitted++
 		}
 	}
+	watchAdmission.End(err)
+	watchWork.End(err)
 	begin.End(err)
 	deliveryDB.End(err)
 	if t != nil {

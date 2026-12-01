@@ -192,7 +192,7 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 	if !remind && !copyDue && len(numbered.options) == 0 {
 		return nil
 	}
-	original, err := q.db().TelegramOutboxGet(q.ctx(), row.CardID)
+	original, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, row.CardID)
 	if err != nil || original.ChatID != chat || original.TelegramMessageID == nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 		id = "qrem:" + row.ID
 	} else if !copyDue {
 		id += ":numbered"
-		if _, err := q.db().TelegramOutboxGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, id); !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
@@ -232,7 +232,15 @@ func telegramPrivateDecisionCard(q *Request, id string, row db.TelegramPrivateDe
 		SessionID: row.SessionID, Payload: jsonBytes(keys)})
 }
 
-func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (string, tgMarkup, error) {
+func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (_ string, _ tgMarkup, err error) {
+	if stage := telegramWatchStageOf(q, telegramWatchRender); stage != nil {
+		start := time.Now()
+		defer func() { stage.record(start, err) }()
+	}
+	return telegramDecisionBody(q, row, data, kind, lang, waiting, open)
+}
+
+func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (string, tgMarkup, error) {
 	task := deref(row.TaskCode)
 	ref := strings.Trim(strings.Join(unique([]string{deref(row.Code), task}), " · "), " ·")
 	if card := data.productChoiceCard(lang); kind == "choice" && card != nil {
@@ -676,7 +684,11 @@ func telegramPrivateCardID(id string) bool {
 	return strings.HasPrefix(id, "qp:") || strings.HasPrefix(id, "qr:")
 }
 
-func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (string, tgMarkup, error) {
+func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ string, _ tgMarkup, err error) {
+	if stage := telegramWatchStageOf(q, telegramWatchRender); stage != nil {
+		start := time.Now()
+		defer func() { stage.record(start, err) }()
+	}
 	empty := tgMarkup{InlineKeyboard: [][]map[string]string{}}
 	tp, err := q.db().TelegramPersonByUser(q.ctx(), x.ChatID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -700,7 +712,7 @@ func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (str
 	if person == nil || person.machine() || !mayAccessProjectID(person, row.Project) {
 		return say(lang, "decisionClosed", ""), empty, nil
 	}
-	body, keys, err := telegramDecisionContent(q, row, data, telegramDecisionKind(row, data), lang, nil, false)
+	body, keys, err := telegramDecisionBody(q, row, data, telegramDecisionKind(row, data), lang, nil, false)
 	if err != nil {
 		return "", empty, err
 	}
@@ -739,14 +751,14 @@ func telegramRepairCollapsedCards(q *Request) error {
 		if err != nil {
 			return err
 		}
-		replacement, err := q.db().TelegramOutboxGet(q.ctx(), "q:"+row.ID)
+		replacement, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, "q:"+row.ID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if err == nil && replacement.ChatID == card.ChatID && replacement.ThreadID == 0 &&
 			deref64(replacement.TelegramMessageID) != deref64(card.TelegramMessageID) &&
 			telegramUsableRoomCard(replacement, row, data, tp.Language) {
-			_, ended := q.db().TelegramOutboxGet(q.ctx(), "qend:"+row.ID)
+			_, ended := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, "qend:"+row.ID)
 			if errors.Is(ended, pgx.ErrNoRows) {
 				continue
 			}
