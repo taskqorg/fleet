@@ -16,20 +16,24 @@ import (
 )
 
 const (
-	Repo               = "taskqorg/fleet"
-	Host               = "github.com"
-	RepoID             = 1450484391
-	Mode               = "github_app"
-	Slug               = "taskqorg-fleet-publisher"
-	Actor              = Slug + "[bot]"
-	Executor           = "pds18-native"
-	Socket             = "/run/fleet-project-publisher/publisher.sock"
-	Capability         = "publishing-app:github:github.com:taskqorg/fleet"
-	SourceCapability   = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
-	RepublishDraft     = "republish_draft"
-	FenceRecovery      = "fence_recovery"
-	ResolveMergeTarget = "resolve_merge_target"
-	PackMediaType      = "application/x-git-packed-objects"
+	Repo                = "taskqorg/fleet"
+	Host                = "github.com"
+	RepoID              = 1450484391
+	Mode                = "github_app"
+	Slug                = "taskqorg-fleet-publisher"
+	Actor               = Slug + "[bot]"
+	Executor            = "pds18-native"
+	Socket              = "/run/fleet-project-publisher/publisher.sock"
+	Capability          = "publishing-app:github:github.com:taskqorg/fleet"
+	SourceCapability    = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
+	PackReuseCapability = "publishing-app-pack-reuse-v1:github:github.com:taskqorg/fleet"
+	RepublishDraft      = "republish_draft"
+	FenceRecovery       = "fence_recovery"
+	ResolveMergeTarget  = "resolve_merge_target"
+	PackMediaType       = "application/x-git-packed-objects"
+	PackRequired        = "pack_required"
+	PackPending         = "pack_pending"
+	PackUnreserved      = "pack_unreserved"
 )
 
 func Required(ref contract.RepoRef) bool {

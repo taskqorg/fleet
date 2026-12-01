@@ -148,6 +148,7 @@ For idle executors, worst case from enable-auto-merge to the last executor, PDS1
 
 * The health probe of [fleet-self-update.md section 3.4](fleet-self-update.md#34-health-and-rollback) gains a smoke step on PDS18. After the new coordinator and gateway answer health, `fleet-update pds18` waits up to 30 seconds for the still-running PDS18 executor to complete a poll against the new coordinator: its `update.json` (under `/home/fleet-agent/.local/state/fleet/executor/update/`) shows `pollOk: true` with `at` later than the restart. That proves host authentication, the database and the poll route end to end with no new credential and no new route. A missing poll counts as an unhealthy start, so three failures roll back and raise the existing needs-you question.
 * An ops-route smoke (`/api/ops/...`) is not used: those routes need the browser secret, a named person and an Origin (`go/coordinator/main.go`, `authorize`), which `fleet-update` does not hold.
+* The PDS18 updater reconciles the separate repository publisher with the healthy executor release, including after rollback. It restarts a stale active service while keeping the activation socket in place. A stopped service starts from the current release on demand. Binary reconciliation and live App readiness are separate observations.
 * The Access-path check `deploy/infrastructure/agent-access-smoke.sh` stays a manual check for agents. It is no longer a deploy step and nobody waits on a host version to run it.
 * The deploy rule stands in this form: hosts install only releases published by `release.yml`; nobody installs a branch build or CI artifact on a host.
 
@@ -184,6 +185,8 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 * No stacks. A change that needs another one waits for it to merge, then branches from `main`. Section 2 still covers a stack that already exists.
 * A migration is its own file, `go/coordinator/migrations/<yyyymmdd>T<hhmm>Z_<slug>.sql`; the name is its id in `schema_migration`. Two branches add two different files, so they never conflict in git or take the same id, and the runner applies every id a database lacks, whichever lands first. The numbered sections of `go/coordinator/schema.sql` (1 to 122) are closed: `go/coordinator/migrations_test.go` fails on a new or repeated number and names the file form.
 * Generated files (`go/contract/*_gen.go`) are never merged by hand. On a conflict in one, take either side, run `cd go && go generate ./contract`, add the result and continue the rebase. Their schemas in `contracts/` are merged by hand, as source.
+
+* A remote recovery whose pack is still uploading returns its `packArtifactId` without dispatching publication. Read live status and resume the same recovery request with that ID. Fleet distinguishes an unconfirmed reservation, pending verification and a known transfer failure. A later execution can reuse the pack only from the same task, session, managed workspace and reviewed head, and only after PDS18 advertises pack reuse. Fleet reads any existing relay for the task, branch and request before staging another pack. The relayed operation still requires the current execution’s publishing grant and the same PR, veto, review and lease checks.
 
 **Watch to the hosts.**
 

@@ -89,12 +89,12 @@ UID and GID. Remove the temporary units and sockets.
    authorized delivery, verify the PR author, live head, matching stored
    review status creator and merge-queue state.
 
-For ordinary binary updates and key rotation, retain the active socket and
-restart only `fleet-project-publisher.service` after the release switch or
-atomic replacement of the encrypted credential. The socket unit retains
-the endpoint and queues new connections while the service restarts.
-Wait for a new installation verification timestamp and repeat the
-confined status check. Save the nonsecret observations with the delivery.
+The PDS18 updater reconciles the running publisher binary with the healthy
+executor release. It leaves the activation socket running. For key rotation,
+restart only `fleet-project-publisher.service` after atomically replacing the
+encrypted credential. The socket keeps the endpoint and queues new connections
+across the service restart. After either change, check App readiness and repeat
+the confined status check. Save the nonsecret observations with the delivery.
 
 For operator-approved rollback to the self-binding publisher:
 
