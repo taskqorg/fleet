@@ -21,6 +21,8 @@ import (
 
 func init() { hostRoute(contract.RoutePublishingApp, publishingAppRoute) }
 
+var errPublishingPackPending = errors.New("publishing pack pending")
+
 func publishingAppRoute(q *Request, b *contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
 	return publishApp(q, b, projectpublisher.Authorize)
 }
@@ -64,6 +66,12 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		}
 		return nil
 	})
+	if errors.Is(err, errPublishingPackPending) {
+		reply.Result = jsonBytes(struct {
+			State string `json:"state"`
+		}{State: "pack_pending"})
+		return reply, nil
+	}
 	if err != nil {
 		return reply, err
 	}
@@ -126,6 +134,7 @@ type appPublishingGrant struct {
 	recoveryArtifact  string
 	recoveryTask      string
 	recoveryWorkspace string
+	packReuseReady    bool
 	review            contract.ForgeReviewRequest
 	person            *Person
 }
@@ -270,6 +279,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if !publishingAppHostReady(q, online) {
 			return g, fail(409, "Repository App publisher route on PDS18 is unavailable")
 		}
+		g.packReuseReady = slices.ContainsFunc(online, func(h publishingHostView) bool {
+			return h.id == projectpublisher.Executor && contract.HasCapability(h.caps, projectpublisher.PackReuseCapability)
+		})
 	}
 	// The coordinator already authorized this operator's veto. An open PR can outlive its session or task.
 	if hostJob && op.Action == "cancel_merge_request" {
@@ -438,8 +450,8 @@ func publishingAppExecutorReady(caps []string) bool {
 		contract.HasCapability(caps, projectpublisher.SourceCapability)
 }
 
-// queueAppPack holds the source execution lock and journals one relay per source and request.
-// A repeated host delivery reads the same command. Legacy callers use the pack ID.
+// queueAppPack holds the source execution lock. Recovery also holds the veto lock
+// and journals one relay per owning task, branch and request across executions.
 func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, error) {
 	if !forgeArtifactPattern.MatchString(packID) || g.source == "" || g.person == nil {
 		return "", fail(400, "Invalid publishing pack binding")
@@ -452,8 +464,10 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		x.MediaType != projectpublisher.PackMediaType || x.Name != "publishing-"+g.op.Head+".pack" || x.Size <= 0 {
 		return "", fail(403, "Publishing pack does not match the source execution and head")
 	}
-	if deref(x.ExecutionID) != g.source {
-		if g.op.Action != projectpublisher.RepublishDraft || deref(x.TaskID) != g.recoveryTask {
+	packSource := deref(x.ExecutionID)
+	recovery := g.op.Action == projectpublisher.RepublishDraft
+	if packSource != g.source {
+		if !recovery || deref(x.TaskID) != g.recoveryTask {
 			return "", fail(403, "Publishing pack does not match the recovery task and workspace")
 		}
 		prior, err := getExecution(q, deref(x.ExecutionID))
@@ -464,8 +478,15 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 			return "", fail(403, "Publishing pack does not match the recovery task and workspace")
 		}
 	}
-	if x.State != "stored" {
-		return "", fail(409, fmt.Sprintf("Publishing pack is %s; check artifact state before retrying the same recovery request", x.State))
+	switch x.State {
+	case "stored":
+	case "pending", "verifying", "copying":
+		if recovery {
+			return "", errPublishingPackPending
+		}
+		return "", fail(409, "Publishing pack is still pending. Read live status before retrying")
+	default:
+		return "", fail(409, "Publishing pack could not be stored; read live status and resolve the transfer failure before staging another pack")
 	}
 	op := g.op
 	payload := contract.PublishingCommandPayload{
@@ -477,10 +498,23 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	if op.Number > 0 {
 		payload.Number = &op.Number
 	}
-	cmdID := fmt.Sprintf("publishing-pack-%x", sha256.Sum256([]byte(g.source+"\x00"+firstString(g.request, packID))))
+	cmdID := appPackCommandID(g.source, firstString(g.request, packID))
+	if recovery {
+		cmdID = appPackCommandID(g.recoveryTask+"\x00"+op.Branch, g.request)
+	}
 	c, err := commandGet(q, cmdID)
+	if recovery && errors.Is(err, errNotFound) {
+		// A relay from the preceding release used the pack's source execution as its key.
+		legacyID := appPackCommandID(packSource, g.request)
+		if old, lookupErr := commandGet(q, legacyID); !errors.Is(lookupErr, errNotFound) {
+			cmdID, c, err = legacyID, old, lookupErr
+		}
+	}
 	switch {
 	case errors.Is(err, errNotFound):
+		if packSource != g.source && !g.packReuseReady {
+			return "", fail(409, "PDS18 executor has not advertised verified pack reuse; wait for the updated relay and read live status before retrying")
+		}
 		sub := *q
 		sub.person = g.person
 		return cmdID, insertPublishingCommand(&sub, projectpublisher.Executor, cmdID, payload)
@@ -490,12 +524,17 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 	var old contract.PublishingCommandPayload
 	if json.Unmarshal(c.Payload, &old) != nil || c.HostID != projectpublisher.Executor || c.Kind != string(contract.CommandKindPublishing) ||
 		old.Action != payload.Action || old.ProjectId != payload.ProjectId || old.RequestId != payload.RequestId ||
-		deref(old.SourceExecutionId) != g.source || deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
+		(!recovery && deref(old.SourceExecutionId) != g.source) || (recovery && deref(old.PackArtifactId) != packID) ||
+		deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
 		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease ||
 		valueOr(old.Number) != op.Number || deref(old.ArtifactId) != g.recoveryArtifact {
 		return "", fail(409, "Publishing request already binds a different draft")
 	}
 	return cmdID, nil
+}
+
+func appPackCommandID(scope, request string) string {
+	return fmt.Sprintf("publishing-pack-%x", sha256.Sum256([]byte(scope+"\x00"+request)))
 }
 
 func appPackResult(q *Request, cmdID string) (contract.PublishingAppReply, error) {

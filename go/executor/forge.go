@@ -319,7 +319,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For Fleet rebase recovery on an existing PR, provide number, expectedRemoteHeadSha, expectedHeadSha, artifactId and requestId together. If the pack is pending, wait for it to be stored, then read status and retry the same recovery with packArtifactId.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For Fleet rebase recovery on an existing PR, provide number, expectedRemoteHeadSha, expectedHeadSha, artifactId and requestId together. If the pack is pending, read status and resume the same recovery with packArtifactId. The resume publishes only once the pack is stored.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,

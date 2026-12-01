@@ -299,7 +299,7 @@ func reconcilePublisher(releases *os.Root) error {
 	if err != nil {
 		return fmt.Errorf("publisher release binary: %w", err)
 	}
-	matches := func() (bool, error) {
+	matches := func(allowStopped bool) (bool, error) {
 		out, err := exec.Command("systemctl", "show", "--property=MainPID", "--value", service).Output()
 		if err != nil {
 			return false, fmt.Errorf("publisher MainPID: %w", err)
@@ -309,7 +309,10 @@ func reconcilePublisher(releases *os.Root) error {
 			return false, errors.New("invalid publisher MainPID")
 		}
 		if pid == 0 {
-			return true, nil // socket activation will use current
+			if allowStopped {
+				return true, nil // socket activation will use current
+			}
+			return false, errors.New("publisher restart has no live MainPID")
 		}
 		running, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
 		if err != nil {
@@ -317,14 +320,14 @@ func reconcilePublisher(releases *os.Root) error {
 		}
 		return os.SameFile(current, running), nil
 	}
-	ok, err := matches()
+	ok, err := matches(true)
 	if err != nil || ok {
 		return err
 	}
 	if err := command("systemctl", "try-restart", service)(); err != nil {
 		return err
 	}
-	ok, err = matches()
+	ok, err = matches(false)
 	if err != nil {
 		return err
 	}

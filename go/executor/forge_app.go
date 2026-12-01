@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -103,8 +104,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 				if action != projectpublisher.RepublishDraft {
 					return nil, errors.New("publishing pack upload unconfirmed")
 				}
-				return M{"state": "pack_pending", "published": false, "packArtifactId": id, "requestId": *args.RequestId,
-					"next": "Wait for the pack artifact to be stored, read live PR status, and retry the same recovery with this packArtifactId."}, nil
+				return pendingPublishingPack(*args.RequestId, id), nil
 			}
 			req.PackArtifactId = &id
 		}
@@ -116,6 +116,9 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	for deadline := time.Now().Add(2 * time.Minute); ; {
 		reply, err = request(req)
 		if err != nil {
+			if action == projectpublisher.RepublishDraft && req.PackArtifactId != nil {
+				return nil, fmt.Errorf("%w. Read live status before retrying with packArtifactId %s", err, *req.PackArtifactId)
+			}
 			return nil, err
 		}
 		if reply.Error != nil {
@@ -125,6 +128,9 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			break
 		}
 		if time.Now().After(deadline) {
+			if action == projectpublisher.RepublishDraft && req.PackArtifactId != nil {
+				return nil, fmt.Errorf("recovery relay unconfirmed. Read live status and resume the same request with packArtifactId %s", *req.PackArtifactId)
+			}
 			return nil, errors.New("repository App draft unconfirmed; inspect live status before retry")
 		}
 		req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
@@ -155,6 +161,12 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	}
 	if action == projectpublisher.RepublishDraft {
 		out["artifactId"] = *args.ArtifactId
+		if req.PackArtifactId != nil {
+			if out["state"] == "pack_pending" {
+				return pendingPublishingPack(*args.RequestId, *req.PackArtifactId), nil
+			}
+			out["packArtifactId"] = *req.PackArtifactId
+		}
 	}
 	if args.RequestId != nil {
 		out["requestId"] = *args.RequestId
@@ -171,6 +183,11 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	}
 	recordPublishingToJournal(ctx, ref, adapter, action, view, str0(args.RequestId), out)
 	return out, nil
+}
+
+func pendingPublishingPack(request, artifact string) M {
+	return M{"state": "pack_pending", "published": false, "packArtifactId": artifact, "requestId": request,
+		"next": "Read live PR status. If the lease still matches, resume the same recovery with this packArtifactId. It publishes only once the pack is stored."}
 }
 
 func appJournalRequest(ctx forgeContext, req contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
