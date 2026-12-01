@@ -299,7 +299,15 @@ func telegramPoll(ctx context.Context, a *App) error {
 	if offset > 0 {
 		args.Offset = &offset
 	}
-	r, err := tgParse(telegramCall(ctx, a, "get_updates", args))
+	// Keep the credential that Telegram polling already uses through receipt and callback feedback.
+	token, release, err := readTokenFor(ctx, a, telegramConn, "")
+	if err != nil {
+		telegramNote("telegram: no-token")
+		return nil
+	}
+	defer release()
+	r, err := tgParse(gatewayCall(ctx, token, telegramConn, "get_updates", args, true))
+	receivedAt := time.Now()
 	if err != nil {
 		telegramNote(err.Error())
 		return nil
@@ -309,7 +317,19 @@ func telegramPoll(ctx context.Context, a *App) error {
 	if err := json.Unmarshal(r.Result, &raws); err != nil || len(raws) == 0 {
 		return nil
 	}
-	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+	return telegramRecordUpdates(ctx, a, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
+		return gatewayCall(ctx, token, telegramConn, "answer_callback_query", args, true)
+	})
+}
+
+func telegramRecordUpdates(ctx context.Context, a *App, receivedAt time.Time, raws []json.RawMessage, acknowledge func(context.Context, tgArgs) contract.CallLine) error {
+	type tap struct {
+		id string
+		cb *tgCallback
+	}
+	var taps []tap
+	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		taps = taps[:0] // a transaction retry rebuilds the list from the committed inserts
 		for _, raw := range raws {
 			var u tgUpdate
 			if json.Unmarshal(raw, &u) != nil {
@@ -324,12 +344,51 @@ func telegramPoll(ctx context.Context, a *App) error {
 			} else if u.CallbackQuery != nil {
 				p.FromID = &u.CallbackQuery.From.ID
 			}
-			if _, err := q.db().TelegramUpdateAdd(q.ctx(), p); err != nil {
+			added, err := q.db().TelegramUpdateAdd(q.ctx(), p)
+			if err != nil {
 				return err
+			}
+			if added != 0 && telegramPrivateCallback(u.CallbackQuery) {
+				taps = append(taps, tap{p.ID, u.CallbackQuery})
 			}
 		}
 		return kitNotify(q, "telegram-intake")
 	})
+	if err != nil {
+		return err
+	}
+	// The intake worker can start now. Neither its authorization nor its write is part of the acknowledgment.
+	for _, tap := range taps {
+		ackCtx, span := obs.StartAt(ctx, "telegram.private-callback-ack", obs.KindCheck, receivedAt)
+		reply, ackErr := tgParse(acknowledge(ackCtx, tgArgs{CallbackQueryID: tap.cb.ID}))
+		if ackErr == nil && string(reply.Result) != "true" {
+			ackErr = errors.New("telegram: callback acknowledgment missing")
+		}
+		span.End(ackErr)
+		err = a.store.Write(ctx, nil, nil, func(q *Request) error {
+			p := telegramCallbackOutbox(tap.id, tap.cb)
+			if ackErr != nil {
+				return telegramOutbox(q, p)
+			}
+			if err := q.db().TelegramOutboxAdd(q.ctx(), p); err != nil {
+				return err
+			}
+			return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: p.ID, State: "sent"})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func telegramPrivateCallback(cb *tgCallback) bool {
+	return cb != nil && cb.ID != "" && strings.HasPrefix(cb.Data, "qp:")
+}
+
+func telegramCallbackOutbox(updateID string, cb *tgCallback) db.TelegramOutboxAddParams {
+	return db.TelegramOutboxAddParams{ID: "tap:" + updateID, ChatID: chatOf(cb), Kind: "callback",
+		Payload: jsonBytes(tgArgs{CallbackQueryID: cb.ID})}
 }
 
 func firstMessage(u *tgUpdate) *tgMessage {
@@ -811,8 +870,8 @@ func telegramApply(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Tele
 
 // telegramTap: a button tap. w:<update>:<n|new> routes an asked message; only its author's tap counts.
 func telegramTap(q *Request, now time.Time, c *kitClaim, row *db.TelegramUpdate, cb *tgCallback) error {
-	if c.Result == nil {
-		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "tap:" + row.ID, ChatID: chatOf(cb), Kind: "callback", Payload: jsonBytes(map[string]string{"callback_query_id": cb.ID})}); err != nil {
+	if c.Result == nil && !telegramPrivateCallback(cb) {
+		if err := telegramOutbox(q, telegramCallbackOutbox(row.ID, cb)); err != nil {
 			return err
 		}
 	}
@@ -1324,6 +1383,9 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	if line, ok := c.Result.(contract.CallLine); ok {
 		return telegramSent(q, now, o, line)
 	}
+	if o.Kind == "photo" {
+		return telegramDecisionPhoto(q, now, c, o)
+	}
 	if strings.HasPrefix(o.ID, "qclear:qp:") || strings.HasPrefix(o.ID, "qr:") || strings.HasPrefix(o.ID, "qb:") && len(o.Payload) == 0 {
 		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 	}
@@ -1386,7 +1448,18 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		tool, args = "answer_callback_query", tgArgs{CallbackQueryID: cb.ID}
 	}
 	a := q.app
-	c.Call = func(ctx context.Context) any { return telegramCall(ctx, a, tool, args) }
+	c.Call = func(ctx context.Context) any {
+		var edit *obs.Span
+		if o.Kind == "edit" && strings.HasPrefix(o.ID, "qlog:") {
+			ctx, edit = obs.Start(ctx, "telegram.private-history-edit", obs.KindCheck)
+		}
+		line := telegramCall(ctx, a, tool, args)
+		if edit != nil {
+			_, err := tgParse(line)
+			edit.End(err)
+		}
+		return line
+	}
 	return nil
 }
 
@@ -1396,7 +1469,14 @@ func tgRichFormatted(o db.TelegramOutbox, now time.Time) *tgRichMessage {
 	if o.Error != nil {
 		return nil
 	}
-	return &tgRichMessage{Markdown: tgRich(o.Text, now)}
+	md := tgRich(o.Text, now)
+	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qlog:") ||
+		strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qrepair:") {
+		// Telegram's paragraph rendering collapses adjacent blocks. A hard break around a nonbreaking space
+		// retains the requested empty line without changing the stored HTML and plain fallback source.
+		md = strings.ReplaceAll(md, "\n\n**", "  \n\u00a0  \n**")
+	}
+	return &tgRichMessage{Markdown: md}
 }
 
 type tgRichMessage struct {
@@ -1454,16 +1534,29 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 	}
 	if err == nil {
 		var sent struct {
-			MessageID int64 `json:"message_id"`
+			MessageID int64             `json:"message_id"`
+			Photo     []json.RawMessage `json:"photo"`
 		}
 		_ = json.Unmarshal(r.Result, &sent)
+		if o.Kind == "photo" && (sent.MessageID == 0 || len(sent.Photo) == 0) {
+			return settle("unknown", nil, ptr("no photo acknowledgment"))
+		}
 		var id *int64
 		if sent.MessageID != 0 {
 			id = &sent.MessageID
 		} else if o.Kind == "edit" {
 			id = o.EditMessageID
 		}
-		return settle("sent", id, nil)
+		if err := settle("sent", id, nil); err != nil {
+			return err
+		}
+		if id != nil && o.Kind == "text" && strings.HasPrefix(o.ID, "qp:") {
+			parts := strings.Split(o.ID, ":")
+			if len(parts) == 2 || len(parts) == 3 && parts[2] == "resend" {
+				return telegramQueueDecisionPhotos(q, o, parts[1], *id)
+			}
+		}
+		return nil
 	}
 	code := deref(line.ErrorCode)
 	cause := err.Error()
@@ -1487,10 +1580,10 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 			return err
 		}
 		return kitSchedule(q, "telegram-send", o.ID, now)
-	case strings.HasPrefix(code, "http-4"):
-		return settle("failed", nil, &cause)
-	case line.Outcome == contract.CallOutcomeUnknown && o.Kind == "text":
+	case line.Outcome == contract.CallOutcomeUnknown && (o.Kind == "text" || o.Kind == "photo"):
 		return settle("unknown", nil, &cause)
+	case o.Kind == "photo" || strings.HasPrefix(code, "http-4"):
+		return settle("failed", nil, &cause)
 	case o.Attempts >= telegramSendAttempts:
 		// A chat's items leave one at a time: an item that keeps failing before Telegram would hold every later one.
 		// After this many tries it fails with its cause (telegram_status.delivery shows it) and the chat moves on.

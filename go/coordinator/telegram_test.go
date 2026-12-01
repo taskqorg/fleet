@@ -359,14 +359,29 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if reminder.EditMessageID == nil || *reminder.EditMessageID != message {
 			t.Fatal("reminder did not edit the original card")
 		}
-		_, err = q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{
-			ID: "tg:501", UpdateID: 501, Payload: jsonBytes(tgUpdate{CallbackQuery: &tgCallback{
-				ID: "fixture-tap", From: tgUser{ID: chat}, Message: &tgMessage{MessageID: message, Chat: tgChat{ID: chat, Type: "private"}},
-				Data: "qp:" + id + ":1",
-			}}),
-		})
-		return err
+		return nil
 	})
+	raw := jsonBytes(tgUpdate{UpdateID: 501, CallbackQuery: &tgCallback{
+		ID: "fixture-tap", From: tgUser{ID: chat}, Message: &tgMessage{MessageID: message, Chat: tgChat{ID: chat, Type: "private"}},
+		Data: "qp:" + id + ":1",
+	}})
+	acks := 0
+	for range 2 {
+		err := telegramRecordUpdates(e.ctx, e.app, time.Now(), []json.RawMessage{raw}, func(_ context.Context, args tgArgs) contract.CallLine {
+			acks++
+			if row := e.telegramUpdate(t, "tg:501"); row.Outcome != "" || args.CallbackQueryID != "fixture-tap" || args.Text != nil {
+				t.Fatal("acknowledgment must follow the journal commit and precede the answer")
+			}
+			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":true}`)}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if acks != 1 {
+		t.Fatalf("callback acknowledgments = %d", acks)
+	}
+
 	e.telegramPass(t, "telegram-intake")
 	if update := e.telegramUpdate(t, "tg:501"); update.Outcome != "answered" {
 		t.Fatalf("callback outcome = %q", update.Outcome)
@@ -513,6 +528,20 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			"sidebar": doc{"label": "Sidebar", "effect": "Show the warning below the inventory.", "imageArtifactIds": []string{first}},
 			"header":  doc{"label": "Header", "effect": "Show the warning above the inventory.", "imageArtifactIds": []string{second}},
 		}, "recommendation": doc{"option": "header", "reason": "The warning stays visible on phones."}}
+	frameNames := map[string]string{first: "Desktop draft", second: "Phone draft"}
+	for _, option := range []string{"sidebar", "header"} {
+		details := choice["optionDetails"].(doc)[option].(doc)
+		ids := details["imageArtifactIds"].([]string)
+		for _, label := range []string{"Desktop dark", "Desktop light", "Mobile dark", "Mobile light"} {
+			id := newID()
+			name := option + " " + label
+			exec(`INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,state)
+				VALUES ($1,'hello-world','prod',$2,9,'image/png',$3,'stored')`, id, strings.Repeat("c", 64), name)
+			ids = append(ids, id)
+			frameNames[id] = name
+		}
+		details["imageArtifactIds"] = ids
+	}
 	ask := doc{"projectId": "hello-world", "requestId": "structured-draft", "text": "Choose the warning placement.", "choice": choice}
 	header := choice["optionDetails"].(doc)["header"].(doc)
 	for _, bad := range []struct{ field, value, want string }{
@@ -532,6 +561,10 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 	exec(`INSERT INTO bot(id, project_id, director, revision) VALUES ('draft-duty','hello-world',$1,1)`, testOwnerEmail)
 	exec(`INSERT INTO execution(id, kind, state, observation, bot_id, directed_by)
 		VALUES ('draft-localizer','agent_run','running','confirmed','draft-duty',$1)`, testOwnerEmail)
+	const chat int64 = 918008 // invented
+	exec(`INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
+	exec(`INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
+	var candidate string
 	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 		if _, err := q.db().TelegramDecisionAskRecommendation(q.ctx(), db.TelegramDecisionAskRecommendationParams{
 			ID: result.Id, BotID: "draft-duty", Russian: true,
@@ -540,7 +573,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		}
 		q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:draft-localizer"
 		copy := &contract.TelegramDecisionPresentation{
-			Language: "ru", Summary: "Где показать предупреждение?", OnSilence: ptr("Решение останется открытым."),
+			Language: "ru", Summary: "Где показать предупреждение?", OnSilence: ptr("Мобильный выпуск ждёт выбора."),
 			Reason: ptr("Предупреждение останется видно на телефоне."),
 			Options: map[string]contract.TelegramDecisionOption{
 				"sidebar":    {Label: "Боковая панель", Effect: "Показать предупреждение под списком."},
@@ -560,7 +593,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			return err
 		}
 		wantCopy := []string{"Верх страницы — Показать предупреждение над списком.", "/results/" + second,
-			"Боковая панель — Показать предупреждение под списком.", "/results/" + first, "Решение останется открытым."}
+			"Боковая панель — Показать предупреждение под списком.", "/results/" + first, "Мобильный выпуск ждёт выбора."}
 		start := 0
 		for _, want := range wantCopy {
 			at := strings.Index(body[start:], want)
@@ -582,9 +615,29 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		if strings.Contains(body, "Show the warning") || strings.Contains(body, say("ru", "effectChoice", "")) {
 			t.Fatalf("localized copy leaked the source or a placeholder: %s", body)
 		}
+		candidate = body
+		for id, name := range frameNames {
+			if !strings.Contains(body, name+"](https://fleet.example.test/results/"+id+")") {
+				t.Fatalf("frame %s lost its exact named fallback", name)
+			}
+		}
+		// Telegram has accepted the actionable message. Its optional photos use the same delivery queue.
+		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qp:" + result.Id, Kind: "text", ChatID: chat,
+			Text: body, Payload: jsonBytes(keys)}); err != nil {
+			return err
+		}
+		o, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+result.Id)
+		if err != nil {
+			return err
+		}
+		if err := telegramSent(q, time.Now(), o, contract.CallLine{Outcome: contract.CallOutcomeOk,
+			Output: json.RawMessage(`{"ok":true,"result":{"message_id":901}}`)}); err != nil {
+			return err
+		}
+
 		card := data.productChoiceCard("ru")
 		card.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
-		reworkBody, rework := telegramStructuredChoice(card, copy, tgChoices(row.Options), "ru", "q:", true)
+		reworkBody, rework := telegramStructuredChoice(card, copy, tgChoices(row.Options), "ru", "q:", true, nil, "")
 		if len(rework) != 1 || len(rework[0]) != 3 || rework[0][0]["callback_data"] != "q:2" ||
 			strings.Index(reworkBody, "• Вернуть на доработку") > strings.Index(reworkBody, "• Верх страницы") {
 			t.Fatalf("recommended rework lost its order or stable value: %s, %v", reworkBody, rework)
@@ -594,6 +647,43 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rich := tgRichFormatted(db.TelegramOutbox{ID: "qp:" + result.Id, Text: candidate}, time.Now()).Markdown
+	for _, markup := range []struct{ text, gap, heading string }{
+		{rich, "  \n\u00a0  \n", "**Варианты**"},
+		{tgHTML(candidate), "\n\n", "<b>Варианты</b>"},
+		{tgPlain(candidate), "\n\n", "Варианты"},
+	} {
+		if !strings.Contains(markup.text, markup.gap+markup.heading) {
+			t.Fatalf("option heading lost separation: %s", markup.text)
+		}
+	}
+	refused := "header Mobile light"
+	originalUpload := telegramUploadPhoto
+	t.Cleanup(func() { telegramUploadPhoto = originalUpload })
+	up := map[string]bool{}
+	telegramUploadPhoto = func(_ context.Context, _ *App, o db.TelegramOutbox, a db.Artifact) contract.CallLine {
+		if o.ChatID != chat || o.ReplyTo == nil || *o.ReplyTo != 901 || !strings.HasSuffix(o.Text, frameNames[a.ID]) || up[a.ID] {
+			t.Fatalf("incorrect or duplicate photo %s", o.Text)
+		}
+		up[a.ID] = true
+		if a.Name == refused {
+			return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}
+		}
+		return contract.CallLine{Outcome: contract.CallOutcomeOk,
+			Output: json.RawMessage(fmt.Sprintf(`{"ok":true,"result":{"message_id":%d,"photo":[{}]}}`, 901+len(up)))}
+	}
+	for range len(frameNames) + 1 {
+		e.telegramPass(t, "telegram-send")
+	}
+	var sent, failed int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE state='sent' AND telegram_message_id IS NOT NULL),
+		count(*) FILTER (WHERE state='failed') FROM telegram_outbox WHERE kind='photo'`).Scan(&sent, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if sent != 9 || failed != 1 || len(up) != 10 {
+		t.Fatalf("photo delivery: %d attempted, %d accepted, %d fallback", len(up), sent, failed)
+	}
+
 }
 
 func TestTelegramLegacyOpenCardRepair(t *testing.T) {
@@ -790,6 +880,105 @@ func TestTelegramDecisionDelivery(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const id = "accept-copy"
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by)
+		VALUES ('accept-task','hello-world','Trace delayed receipts','waiting','awaiting result',$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,data)
+		VALUES ('accept-execution','agent_run','succeeded','confirmed','accept-task',
+		        '{"report":{"summary":"Delivered the diagnosis-only outcome. Compared the receipts across three hosts. Internal notes follow."}}')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,execution_id,text,options,addressed_to)
+		VALUES ($1,'acceptance','hello-world','accept-task','accept-execution','Accept the result of: Trace delayed receipts',
+		        '["accepted","rejected"]',$2)`, id, testOwnerEmail)
+	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		row, data, _, err := telegramPrivateDecision(q, id, false)
+		if err != nil {
+			return err
+		}
+		source, _, err := telegramDecisionContent(q, row, data, "acceptance", "ru", nil, true)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(source, "Compared the receipts across three hosts. (На языке источника)") {
+			t.Fatalf("source fallback missing or mislabeled: %s", source)
+		}
+		if strings.Contains(source, "diagnosis-only") || strings.Contains(source, "Internal notes follow") || strings.Contains(source, "Рекомендация") {
+			t.Fatalf("source fallback is verbose or invented a recommendation: %s", source)
+		}
+		data.InboxRecommendation = &contract.QuestionRecommendation{Option: "accepted", Reason: "Readback established the cause."}
+		data.InboxPresentation = &contract.TelegramDecisionPresentation{
+			Language: "ru",
+			Summary:  "Результат: Сопоставлены задержки получения данных на трёх хостах. Причина установлена.",
+			Reason:   ptr("Замеры подтвердили причину."),
+			Options: map[string]contract.TelegramDecisionOption{
+				"accepted": {Label: "Принять отчёт", Effect: "Закрыть задачу с подтверждённым диагнозом."},
+				"rejected": {Label: "Вернуть отчёт", Effect: "Оставить задачу открытой для дальнейших замеров."},
+			},
+		}
+		open, keys, err := telegramDecisionContent(q, row, data, "acceptance", "ru", nil, true)
+		if err != nil {
+			return err
+		}
+		closed, history, err := telegramDecisionContent(q, row, data, "acceptance", "ru", nil, false)
+		if err != nil {
+			return err
+		}
+		for _, body := range []string{open, closed} {
+			for _, want := range []string{"**Суть**\nСопоставлены задержки", "\n\n**Варианты**", "подтверждённым диагнозом",
+				"дальнейших замеров", "\n\n**Рекомендация: Принять отчёт**"} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("localized card lacks %q: %s", want, body)
+				}
+			}
+			for _, unwanted := range []string{"Принять результат работы?", "Результат:", "Исходное описание результата:",
+				"Принять отчёт —", "Ответьте на сообщение", "diagnosis-only"} {
+				if strings.Contains(body, unwanted) {
+					t.Fatalf("localized card carries %q: %s", unwanted, body)
+				}
+			}
+		}
+		if !strings.Contains(string(jsonBytes(keys)), "qp:"+id+":0") || strings.Contains(string(jsonBytes(history)), "callback_data") {
+			t.Fatal("live actions or history retirement missing")
+		}
+		if _, err := q.tx.Exec(q.ctx(), `UPDATE question SET state='answered',answer='accepted',answered_by=$2,answered_at=now(),
+			data=$3 WHERE id=$1`, id, testOwnerEmail, jsonBytes(doc{
+			"inboxPresentation": data.InboxPresentation, "inboxRecommendation": data.InboxRecommendation,
+		})); err != nil {
+			return err
+		}
+		if _, err := q.tx.Exec(q.ctx(), `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,918009,'ru')`,
+			testOwnerEmail); err != nil {
+			return err
+		}
+		if _, err := q.tx.Exec(q.ctx(), `INSERT INTO telegram_outbox(id,chat_id,kind,state,telegram_message_id,edit_message_id,text)
+			VALUES ('qp:'||$1,918009,'text','sent',110,NULL,'Earlier original'),
+			       ('qlog:'||$1||':ru',918009,'edit','sent',110,110,'Earlier localized history')`, id); err != nil {
+			return err
+		}
+		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
+		if err != nil {
+			return err
+		}
+		if len(edits) != 1 || edits[0].EditID != "qlog:"+id+":recommendation:ru" || edits[0].TelegramMessageID == nil ||
+			*edits[0].TelegramMessageID != 110 || edits[0].AnsweredBy != testOwnerEmail || edits[0].Answer != "accepted" {
+			t.Fatalf("legacy history repair lost the original answer or message: %+v", edits)
+		}
+		use, _, err := telegramPrivateDecisionEnd(q, edits[0])
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(use, "**Рекомендация: Принять отчёт**") || !strings.Contains(use, "Ответ: Принять отчёт") {
+			t.Fatalf("repaired history did not keep the recommendation and answer: %s", use)
+		}
+
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }

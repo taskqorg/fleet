@@ -152,7 +152,7 @@ func (g *gateway) serveResumableUpload(w http.ResponseWriter, r *http.Request, q
 	var meta uploadMetadata
 	if mode != "abort" {
 		var a *answer
-		meta, a = parseUploadMetadata(r, q.t)
+		meta, a = parseUploadMetadata(r, q)
 		if a != nil {
 			refuse(a.status, a.err, "invalid upload metadata")
 			return

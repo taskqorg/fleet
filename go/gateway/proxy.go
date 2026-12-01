@@ -600,6 +600,10 @@ func (g *gateway) resolve(q *request) {
 	} else {
 		q.offered = q.offered && known && contains(c.Tools, q.tool)
 	}
+	if q.tool == "send_photo" && c.Provider == "telegram" {
+		q.offered = q.offered && isTelegramPhoto(q) && q.run != nil && q.run.SystemActor != nil &&
+			*q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
+	}
 }
 
 // admit refuses a call its token, grant, tool, intake or budget does not allow; nil admits it.
@@ -856,7 +860,7 @@ func (g *gateway) serveUpload(w http.ResponseWriter, r *http.Request, q *request
 		refuse(refusal(413, "error", "file-too-large", fmt.Sprintf("the file is larger than the connection's limit of %d bytes", fileBytes)), nil)
 		return
 	}
-	meta, a := parseUploadMetadata(r, q.t)
+	meta, a := parseUploadMetadata(r, q)
 	if a != nil {
 		refuse(a, nil)
 		return
@@ -956,9 +960,19 @@ func (g *gateway) serveUpload(w http.ResponseWriter, r *http.Request, q *request
 type uploadMetadata struct {
 	pathArgs             map[string]json.RawMessage
 	name, mediaType, sha string
+	photo                *telegramPhotoFields
 }
 
-func parseUploadMetadata(r *http.Request, t tool) (uploadMetadata, *answer) {
+type telegramPhotoFields struct {
+	chat, message int64
+	caption       string
+}
+
+func isTelegramPhoto(q *request) bool {
+	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "send_photo" && q.t.Path == "/sendPhoto"
+}
+
+func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) {
 	var args map[string]json.RawMessage
 	encoded, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(r.Header.Get("X-Fleet-Args"), "="))
 	if err != nil || json.Unmarshal(encoded, &args) != nil || args == nil {
@@ -971,8 +985,21 @@ func parseUploadMetadata(r *http.Request, t tool) (uploadMetadata, *answer) {
 	}
 	delete(args, "name")
 	delete(args, "mediaType")
+	var photo *telegramPhotoFields
+	if isTelegramPhoto(q) {
+		photo = &telegramPhotoFields{}
+		if json.Unmarshal(args["chat_id"], &photo.chat) != nil || photo.chat <= 0 ||
+			json.Unmarshal(args["message_id"], &photo.message) != nil || photo.message <= 0 ||
+			json.Unmarshal(args["caption"], &photo.caption) != nil || utf8.RuneCountInString(photo.caption) > 1024 ||
+			strings.ContainsFunc(photo.caption, unicode.IsControl) {
+			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat, decision message and plain photo caption are required")
+		}
+		delete(args, "chat_id")
+		delete(args, "message_id")
+		delete(args, "caption")
+	}
 	pathArgs := maps.Clone(args)
-	_, ok := fillPath(t, args)
+	_, ok := fillPath(q.t, args)
 	// fillPath took the path fields; any other argument has no place in a file call.
 	ok = ok && len(args) == 0
 	mediaType = strings.ToLower(mediaType)
@@ -987,7 +1014,7 @@ func parseUploadMetadata(r *http.Request, t tool) (uploadMetadata, *answer) {
 		return uploadMetadata{}, refusal(400, "error", "bad-file-name", "the file name must be 1 to 255 bytes of UTF-8 without control characters, \", \\ or /")
 	}
 
-	return uploadMetadata{pathArgs, name, mediaType, want}, nil
+	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo}, nil
 }
 
 func (g *gateway) uploadSecrets(q *request) [][]byte {
@@ -998,7 +1025,11 @@ func (g *gateway) uploadSecrets(q *request) [][]byte {
 
 func (g *gateway) uploadHasSecret(q *request, meta uploadMetadata, file *os.File, scanned [][]byte) bool {
 	current := g.uploadSecrets(q)
-	return newScanner(current).write([]byte(meta.name+"\n"+meta.mediaType)) || g.newKeyIn(file, scanned, current)
+	fields := meta.name + "\n" + meta.mediaType
+	if meta.photo != nil {
+		fields += "\n" + meta.photo.caption
+	}
+	return newScanner(current).write([]byte(fields)) || g.newKeyIn(file, scanned, current)
 }
 
 // admitUpload reads the current snapshot and validates a staged file against its current limits and tool.
@@ -1014,8 +1045,8 @@ func (g *gateway) admitUpload(q *request, meta uploadMetadata, size int64) (stri
 	}
 	args := maps.Clone(meta.pathArgs)
 	path, ok := fillPath(q.t, args)
-	if !ok || len(args) > 0 {
-		return "", refusal(400, "error", "bad-request", "the tool's path changed while the file arrived")
+	if !ok || len(args) > 0 || (meta.photo != nil) != isTelegramPhoto(q) {
+		return "", refusal(400, "error", "bad-request", "the tool changed while the file arrived")
 	}
 	return path, nil
 }
@@ -1073,7 +1104,18 @@ func (g *gateway) postUpload(w http.ResponseWriter, r *http.Request, q *request,
 	_, _, stall, answerWait := limits(again.c)
 	// One file part with the caller's name; the name rules keep it inside the quotes (RFC 7578 allows UTF-8).
 	boundary := randomHex(16)
-	head := "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + meta.name + "\"\r\nContent-Type: " + meta.mediaType + "\r\n\r\n"
+	field, head := "file", ""
+	if photo := meta.photo; photo != nil {
+		field = "photo"
+		for _, part := range [][2]string{
+			{"chat_id", strconv.FormatInt(photo.chat, 10)}, {"caption", photo.caption},
+			{"reply_parameters", fmt.Sprintf(`{"message_id":%d}`, photo.message)},
+			{"protect_content", "true"}, {"disable_notification", "true"},
+		} {
+			head += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + part[0] + "\"\r\n\r\n" + part[1] + "\r\n"
+		}
+	}
+	head += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + meta.name + "\"\r\nContent-Type: " + meta.mediaType + "\r\n\r\n"
 	tail := "\r\n--" + boundary + "--\r\n"
 	a = g.call(r.Context(), q.connection, again.c, again.p, again.t, path, body{
 		open: func() io.Reader {

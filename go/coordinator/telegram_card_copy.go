@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 var (
@@ -170,6 +171,12 @@ func telegramAnswerHistory(q *Request, answer, actor string, at *time.Time, lang
 
 func telegramAcceptanceOutcome(text string) string {
 	text = strings.TrimSpace(text)
+	for _, prefix := range []string{"Результат:", "Исходное описание результата:", "Delivered:", "Outcome:"} {
+		if strings.HasPrefix(strings.ToLower(text), strings.ToLower(prefix)) {
+			text = strings.TrimSpace(text[len(prefix):])
+			break
+		}
+	}
 	if telegramAcceptancePrompt.MatchString(text) {
 		// A restated question supplies no outcome. Keep any following outcome
 		// paragraph in older offers that bundled the prompt and report.
@@ -180,4 +187,87 @@ func telegramAcceptanceOutcome(text string) string {
 		}
 	}
 	return text
+}
+
+var telegramSentenceEnd = regexp.MustCompile(`[.!?][”»"]?\s+\p{Lu}`)
+
+func telegramCardSubstance(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if ends := telegramSentenceEnd.FindAllStringIndex(text, 2); len(ends) == 2 {
+		end := ends[1]
+		for _, r := range text[end[0]:end[1]] {
+			if unicode.IsSpace(r) {
+				break
+			}
+			end[0] += len(string(r))
+		}
+		text = text[:end[0]]
+	}
+	return telegramCardExcerpt(text, 400)
+}
+
+func telegramWaitingCopy(waiting []string, task, lang string) string {
+	if len(waiting) == 0 {
+		return ""
+	}
+	others := slices.DeleteFunc(slices.Clone(waiting), func(code string) bool { return code == task })
+	if len(others) == 0 {
+		return say(lang, "decisionCurrentTaskWaiting", "")
+	}
+	return say(lang, "decisionWaiting", strings.Join(others, ", "))
+}
+
+func telegramMaterialWait(text, lang string) string {
+	switch choiceCopyKey(text) {
+	case choiceCopyKey(say(lang, "decisionWait", "")), "the decision stays open", "the design stays open",
+		"without an answer, this decision stays open",
+		"решение останется открытым", "выбор дизайна останется открытым":
+		return ""
+	default:
+		return text
+	}
+}
+
+func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (string, error) {
+	if p := data.presentation(lang); p != nil {
+		if summary := telegramAcceptanceOutcome(p.Summary); summary != "" {
+			return telegramCardSubstance(summary), nil
+		}
+	}
+	offered, err := q.db().TaskAcceptanceContext(q.ctx(), []string{row.ID})
+	if err != nil {
+		return "", err
+	}
+	var summary string
+	if len(offered) > 0 {
+		o := offered[0]
+		report := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(o.Report), deref(row.TaskCode)))
+		report = strings.TrimLeft(report, ".: \t\r\n")
+		summary, _ = acceptanceReport(report)
+		if strings.HasPrefix(strings.ToLower(strings.TrimLeft(report, "#* ")), "delivered the diagnosis-only outcome") {
+			if i := strings.IndexAny(report, ".\n"); i >= 0 {
+				substance, _ := acceptanceReport(report[i+1:])
+				summary = firstString(substance, summary)
+			}
+		}
+		summary = firstString(telegramAcceptanceOutcome(summary), telegramAcceptanceOutcome(acceptanceExcerpt(o.ArtifactSummary)))
+	}
+	if data.Delivery != nil {
+		summary = firstString(summary, telegramAcceptanceOutcome(data.Delivery.Title))
+	}
+	source := telegramAcceptanceOutcome(row.Text)
+	if strings.Trim(source, " .:\t\r\n") == deref(row.TaskCode) {
+		source = ""
+	}
+	summary = telegramCardSubstance(firstString(summary, source))
+	if summary == "" {
+		if row.TaskOutcome == "" {
+			return say(lang, "decisionNoOutcome", ""), nil
+		}
+		summary = say(lang, "decisionExpected", telegramCardSubstance(row.TaskOutcome))
+	}
+	if lang == "ru" {
+		summary += " (" + say(lang, "decisionSourceLanguage", "") + ")"
+	}
+	return summary, nil
 }
