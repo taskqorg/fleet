@@ -16,6 +16,7 @@ Technical designs, briefs and their reviews. A design here is accepted direction
 * `fleet-triggers.md`: triggers: one mechanism for timed and change wakes of a conversation or a bot (every, daily, manual; only if changed), presets in `config/triggers/`, replacing watch, bot schedule and bot automations.
 * `fleet-swarm.md`: universal cross-harness Swarm coordination, configurable coordinator strategies, durable shared board, visual Swarm GUI and Lab evaluation.
 * `fleet-code-mode.md`: the `code` and `poll` executor MCP tools that run JavaScript with Fleet tools and granted connections as functions, in every harness.
+* `fleet-harness-contract.md`: minimum production adapter contract and source coverage for Claude Code, Codex and Antigravity.
 * `fleet-connections.md`: API key connections, the Fleet gateway copied from Pipe's read lane, per-run tokens, call methods, file transfer and deleting Pipe.
 * `fleet-project-access.md`: project resource access: access servers, grants, the owner's approval card, the provisioner, `fleet-provision` recipes and probes.
 * `fleet-conversations.md`: the conversation model (one conversation per line of work, grouped by bot, PM, room and task) and the Conversations screen: task history, paging both ways, typed transcript blocks, copy, question and result cards, the Results page.
