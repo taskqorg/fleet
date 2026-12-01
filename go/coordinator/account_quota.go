@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"time"
@@ -122,9 +123,22 @@ func quotaIdentity(q *Request, a account, timing *quotaReadTiming) (string, erro
 		// derived proof is consulted here, without widening reading visibility.
 		observed, err := timedQuotaRead(timing, func() (db.AccountBindingQuotaIdentityRow, error) {
 			return unscoped(q, func() (db.AccountBindingQuotaIdentityRow, error) {
-				return q.db().AccountBindingQuotaIdentity(q.ctx(), db.AccountBindingQuotaIdentityParams{
+				queries, ctx := q.db(), q.ctx()
+				params := db.AccountBindingQuotaIdentityParams{
 					AccountID: a.ID, HostID: deref(b.HostID), Binding: deref(b.Binding),
-				})
+				}
+				var sqlSpan *obs.Span
+				if timing != nil && timing.traceCtx != nil {
+					_, sqlSpan = obs.Start(timing.traceCtx, "dispatch.context.quota-binding-proof.sql", obs.KindInternal)
+					sqlSpan.Set("db.call.ordinal", strconv.Itoa(timing.calls+1))
+				}
+				row, err := queries.AccountBindingQuotaIdentity(ctx, params)
+				if errors.Is(err, pgx.ErrNoRows) {
+					sqlSpan.End(nil)
+				} else {
+					sqlSpan.End(err)
+				}
+				return row, err
 			})
 		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -141,10 +155,11 @@ func quotaIdentity(q *Request, a account, timing *quotaReadTiming) (string, erro
 	return fingerprint, nil
 }
 
-// Keep one timing and count per read stage, independent of the number of bindings.
+// Keep the aggregate timing and count for each quota-link read stage.
 type quotaReadTiming struct {
-	elapsed time.Duration
-	calls   int
+	elapsed  time.Duration
+	calls    int
+	traceCtx context.Context
 }
 
 func timedQuotaRead[T any](timing *quotaReadTiming, read func() (T, error)) (T, error) {

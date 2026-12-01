@@ -613,16 +613,24 @@ type Reading struct {
 	eventSeq int64
 }
 
-func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Time) ([]db.AccountQuotaReadingsRow, error) {
+func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Time, traceCtx context.Context) ([]db.AccountQuotaReadingsRow, error) {
 	ids := make([]string, 0, len(links.members))
 	for id := range links.members {
 		ids = append(ids, id)
 	}
-	return connDB(ctx, a).AccountQuotaReadings(ctx, db.AccountQuotaReadingsParams{
+	queries := connDB(ctx, a)
+	params := db.AccountQuotaReadingsParams{
 		MemberIds: ids,
 		Members:   jsonBytes(links.members),
 		Since:     pgtype.Timestamptz{Time: since, Valid: !since.IsZero()},
-	})
+	}
+	var sqlSpan *obs.Span
+	if traceCtx != nil {
+		_, sqlSpan = obs.Start(traceCtx, "dispatch.context.quota-verified-history.sql", obs.KindInternal)
+	}
+	rows, err := queries.AccountQuotaReadings(ctx, params)
+	sqlSpan.End(err)
+	return rows, err
 }
 
 func currentLimitReading(raw json.RawMessage, host *string, at time.Time, seq int64, now int64) Reading {
@@ -653,14 +661,10 @@ func latestReadings(ctx context.Context, a *App, links quotaLinks) (map[string][
 }
 
 func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, traceCtx context.Context) (map[string][]Reading, map[string][]Reading, error) {
-	start := func(name string) *obs.Span {
-		if traceCtx == nil {
-			return nil
-		}
-		_, span := obs.Start(traceCtx, name, obs.KindInternal)
-		return span
+	var latest *obs.Span
+	if traceCtx != nil {
+		_, latest = obs.Start(traceCtx, "dispatch.context.quota-route-latest", obs.KindInternal)
 	}
-	latest := start("dispatch.context.quota-route-latest")
 	rows, err := connDB(ctx, a).ArtLimitReadings(ctx)
 	latest.End(err)
 	if err != nil {
@@ -677,8 +681,12 @@ func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, trac
 		}
 	}
 	if len(links.members) != 0 {
-		history := start("dispatch.context.quota-verified-history")
-		verified, err := quotaReadings(ctx, a, links, time.Time{})
+		var historyCtx context.Context
+		var history *obs.Span
+		if traceCtx != nil {
+			historyCtx, history = obs.Start(traceCtx, "dispatch.context.quota-verified-history", obs.KindInternal)
+		}
+		verified, err := quotaReadings(ctx, a, links, time.Time{}, historyCtx)
 		history.End(err)
 		if err != nil {
 			return nil, nil, err

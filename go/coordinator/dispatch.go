@@ -405,11 +405,12 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 
 	advance("dispatch.context.quota-readings")
 	// Read links, proof, and readings on this transaction's connection and snapshot.
+	var linksCtx context.Context
 	var linkRead *obs.Span
 	if phaseCtx != nil {
-		_, linkRead = obs.Start(phaseCtx, "dispatch.context.quota-links", obs.KindInternal)
+		linksCtx, linkRead = obs.Start(phaseCtx, "dispatch.context.quota-links", obs.KindInternal)
 	}
-	links, err := activeQuotaLinksWithTrace(q, linkRead)
+	links, err := activeQuotaLinksWithTrace(q, linksCtx)
 	linkRead.End(err)
 	if err != nil {
 		return nil, err
