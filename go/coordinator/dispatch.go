@@ -2091,10 +2091,15 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		}
 	}
-	// Off the native session's host or account the new native session knows nothing: hand it the earlier turns, as a fork
-	// without a native fork does.
-	if moved && sess.PendingHandoffID == "" {
-		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID)
+	// A Codex launch can end without an accepted turn or a reusable thread. Its handoff may already have been
+	// consumed, so rebuild history for the next queued request, without resubmitting the earlier request.
+	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == "" && sess.ForkNativeSessionID == ""
+	if (moved || noCodexThread) && sess.PendingHandoffID == "" {
+		var exclude []string
+		if !moved {
+			exclude = []string{e.ID} // the queued request follows the recovered history
+		}
+		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, exclude...)
 		if err != nil {
 			return none, err
 		}
@@ -2102,7 +2107,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		if accountChange { // the same host: the worktree is still here, only the native session is not
 			strategy, source = "account_change", "session "+sess.ID+" under another account"
 		}
-		if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
+		if !moved && deref(d.Last) == host {
+			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
+		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
 		}
 		if _, err := makeHandoff(q, &sess, turns, strategy, source); err != nil {

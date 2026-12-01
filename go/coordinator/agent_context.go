@@ -343,8 +343,8 @@ func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error
 // whole event store (2026-11-30, C-FLT-941: 961 runs, 255 MB of events; the native_reset handoff made at ingest
 // outlasted the executor's delivery deadline on every attempt, so the batch was rolled back and resent for two hours
 // and the run's end stayed behind it in the host's outbox).
-func transcriptRecent(q *Request, sid, projectID string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, hostMoveTurns)
+func transcriptRecent(q *Request, sid, projectID string, exclude ...string) ([]agentTurn, error) {
+	return transcriptScoped(q, sid, &projectID, hostMoveTurns, exclude...)
 }
 
 // transcriptFillReplies reads the reply text of the turns that have none, in place: the turns of a bounded read
@@ -373,7 +373,7 @@ func transcriptFillReplies(q *Request, turns []agentTurn) error {
 }
 
 // transcriptScoped: replies > 0 reads the reply text of the last replies turns only.
-func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([]agentTurn, error) {
+func transcriptScoped(q *Request, sid string, projectID *string, replies int, exclude ...string) ([]agentTurn, error) {
 	// The turn list reads each run's id, state, project and harness, not its whole record: dispatch builds handoffs
 	// under DISPATCH, and a long conversation's records are tens of megabytes (ExecutionTurnsOfSession).
 	all, err := q.db().ExecutionTurnsOfSession(q.ctx(), sid)
@@ -382,7 +382,7 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 	}
 	es := make([]db.ExecutionTurnsOfSessionRow, 0, len(all))
 	for _, e := range all {
-		if projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID {
+		if !slices.Contains(exclude, e.ID) && (projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID) {
 			es = append(es, e)
 		}
 	}
@@ -414,7 +414,11 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int) ([
 				break
 			}
 		}
-		t := agentTurn{executionID: e.ID, state: e.State, harness: firstString(e.Harness, "codex"), user: user, assistant: text[e.ID]}
+		state := e.State
+		if e.Observation == db.ObservationUnconfirmed {
+			state = "unconfirmed"
+		}
+		t := agentTurn{executionID: e.ID, state: state, harness: firstString(e.Harness, "codex"), user: user, assistant: text[e.ID]}
 		for _, a := range arts {
 			if deref(a.ExecutionID) == e.ID {
 				t.results = append(t.results, a)

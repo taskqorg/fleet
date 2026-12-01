@@ -388,7 +388,7 @@ func (q *Queries) ExecutionTaskOf(ctx context.Context, id string) (*string, erro
 }
 
 const executionTurnsOfSession = `-- name: ExecutionTurnsOfSession :many
-SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
+SELECT e.id, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
   (CASE WHEN jsonb_typeof(x.dispatch->'projectId') = 'string' THEN x.dispatch->>'projectId' ELSE '' END)::text AS dispatch_project_id,
   (CASE WHEN jsonb_typeof(x."agentConfig"->'harness') = 'string' THEN x."agentConfig"->>'harness' ELSE '' END)::text AS harness,
   (coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,
@@ -403,6 +403,7 @@ ORDER BY e.seq
 type ExecutionTurnsOfSessionRow struct {
 	ID                 string
 	State              string
+	Observation        Observation
 	ProjectID          string
 	HostID             string
 	DispatchProjectID  string
@@ -429,6 +430,7 @@ func (q *Queries) ExecutionTurnsOfSession(ctx context.Context, sessionID string)
 		if err := rows.Scan(
 			&i.ID,
 			&i.State,
+			&i.Observation,
 			&i.ProjectID,
 			&i.HostID,
 			&i.DispatchProjectID,

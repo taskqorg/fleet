@@ -117,8 +117,49 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 		}
 	}
 	fresh := start("start over", "")
-	receipt(fresh, contract.ReceiptStatusStarted, "fresh-thread", nil, 200)
-	receipt(fresh, contract.ReceiptStatusCompleted, "fresh-thread", nil, 200)
+	receipt(fresh, contract.ReceiptStatusStarted, "", nil, 200)
+	const queuedText = "inspect the current state"
+	queued := agentQueued{ID: "queued-after-reset", SessionID: session, RequestID: "req-after-reset",
+		Text: queuedText, State: "queued", CreatedAt: nowMs()}
+	write := func(f func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error { return queuedMessagePut(q, &queued) })
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM queued_message WHERE id=$1", queued.ID).Scan(&state); err != nil || state != "queued" {
+		t.Fatalf("next request moved before the fresh attempt settled: %s, %v", state, err)
+	}
+	receipt(fresh, contract.ReceiptStatusUnknown, "", nil, 200)
+	write(func(q *Request) error {
+		_, err := executionAbandon(q, fresh.ExecutionID, "fixture: worker ended without a turn outcome")
+		return err
+	})
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	var queuedRun string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state,execution_id FROM queued_message WHERE id=$1", queued.ID).Scan(&state, &queuedRun); err != nil || state != "started" || queuedRun == fresh.ExecutionID {
+		t.Fatalf("next request was not independently promoted: %s, %s, %v", state, queuedRun, err)
+	}
+	var recovered dispatchStartCommand
+	write(func(q *Request) error {
+		run, err := executionGetAs[dispatchExecution](q, queuedRun)
+		if err != nil {
+			return err
+		}
+		recovered, err = e.app.startCommand(q, &run, host, nil)
+		return err
+	})
+	payload := agentView[contract.StartPayload](recovered.Payload)
+	text := deref(payload.Text)
+	if deref(payload.NativeSessionId) != "" || !strings.Contains(text, "[codex, unconfirmed]\nUser: start over") ||
+		!strings.Contains(text, "[codex, failed]\nUser: resume the Windows thread") ||
+		!strings.HasSuffix(text, "\n\nCurrent request:\n"+queuedText) || strings.Count(text, queuedText) != 1 {
+		t.Fatalf("fresh dispatch lost or replayed history: %q", text)
+	}
+	receipt(recovered, contract.ReceiptStatusStarted, "fresh-thread", nil, 200)
+	receipt(recovered, contract.ReceiptStatusCompleted, "fresh-thread", nil, 200)
 	start("resume the fresh thread", "fresh-thread")
 }
 

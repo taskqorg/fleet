@@ -42,7 +42,7 @@ ORDER BY seq;
 -- record there cost 63 MB of JSON per call on a bot session of 529 runs (2026-11-30, promote.enqueue 8.9 s).
 -- A field of another JSON type than its reader expects reads as absent, as the record's lenient readers take it.
 -- jsonb_to_record opens each run's data once: one -> per field decompressed it once per field (1.6 s against 0.2 s).
-SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
+SELECT e.id, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
   (CASE WHEN jsonb_typeof(x.dispatch->'projectId') = 'string' THEN x.dispatch->>'projectId' ELSE '' END)::text AS dispatch_project_id,
   (CASE WHEN jsonb_typeof(x."agentConfig"->'harness') = 'string' THEN x."agentConfig"->>'harness' ELSE '' END)::text AS harness,
   (coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,

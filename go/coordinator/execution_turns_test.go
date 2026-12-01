@@ -55,7 +55,7 @@ func TestExecutionTurnsMatchWholeRecords(t *testing.T) {
 	}
 	for i, w := range whole {
 		r := rows[i]
-		want := db.ExecutionTurnsOfSessionRow{ID: w.ID, State: w.State, ProjectID: w.ProjectID, HostID: deref(w.HostID),
+		want := db.ExecutionTurnsOfSessionRow{ID: w.ID, State: w.State, Observation: db.Observation(w.Observation), ProjectID: w.ProjectID, HostID: deref(w.HostID),
 			DispatchProjectID: w.dispatchProject(), Harness: turnHarness(w.AgentConfig), Started: jsonGiven(w.StartedAt), Actor: w.Actor,
 			EffectiveAccountID: effectiveAccountID(w.EffectiveAccount)}
 		if r != want {

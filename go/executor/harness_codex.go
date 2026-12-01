@@ -315,6 +315,16 @@ func (s *codexSession) turnRequest() M {
 	return M{"id": 3, "method": "turn/start", "params": params}
 }
 
+// A thread/start reply can allocate an ID without creating a resumable rollout.
+// Publish it to Fleet only once Codex accepts a turn on the thread.
+func (s *codexSession) observeTurnStart(id string, frame M) M {
+	if id == "" || s.turn != "" {
+		return nil
+	}
+	s.turn, s.turnStartedAtMs = id, nowMs()
+	return M{"type": "turn.started", "thread_id": s.thread, "native": frame}
+}
+
 type codexResumeRejected string
 
 func (e codexResumeRejected) Error() string { return string(e) }
@@ -438,12 +448,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		s.markInstructions(s.thread, instructions)
 		return []M{s.turnRequest()}, nil, false, nil
 	case f.isID(3) && s.stage == 2:
-		s.turn = r.Turn.ID
-		if s.turn != "" && s.turnStartedAtMs == 0 {
-			s.turnStartedAtMs = nowMs()
-		}
 		s.stage = 3
-		return nil, nil, false, nil
+		return nil, s.observeTurnStart(r.Turn.ID, v), false, nil
 	}
 	p := typed[codexParams](f.Params)
 	method := f.method()
@@ -454,11 +460,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 	if p.ThreadID == nil || s.thread == "" || *p.ThreadID != s.thread {
 		return nil, nil, false, nil
 	}
-	if method == "turn/started" && s.turn == "" {
-		s.turn = p.Turn.ID
-		if s.turn != "" && s.turnStartedAtMs == 0 {
-			s.turnStartedAtMs = nowMs()
-		}
+	if method == "turn/started" && (s.stage == 2 || s.stage == 3) {
+		return nil, s.observeTurnStart(p.Turn.ID, v), false, nil
 	}
 	if p.TurnID != nil && *p.TurnID != s.turn {
 		return nil, nil, false, nil
