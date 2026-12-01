@@ -136,6 +136,10 @@ func limitBurn(obs []limitObs, o limitOptions) *float64 {
 	return &b
 }
 
+func projectedLimitUse(burn float64, from, to int64) float64 {
+	return burn * float64(to-from) / hourMs
+}
+
 // memberLine: left falls at burn from now to 0, returns to 100 at resetsAt, then falls at the same burn until it
 // reaches 0 or one period after the reset (the next reset is unknown, so the line ends there). Fleet never guesses a
 // reset time; without one the line runs to `to` or to 0. Nothing is drawn past `to`.
@@ -157,7 +161,7 @@ func memberLine(left, burn float64, resetsAt *int64, plen int64, o limitOptions)
 			add(until, 0)
 			return 0
 		}
-		v := l - burn*float64(until-from)/hourMs
+		v := l - projectedLimitUse(burn, from, until)
 		add(until, v)
 		return v
 	}
