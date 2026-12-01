@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -226,7 +227,12 @@ func TestPublishingAppAPI(t *testing.T) {
 		t.Fatalf("unexpected unpublished status %s", w.Body)
 	}
 	repo := github{installation: installation, token: p.installation.cached}
-	created, err := repo.draft(context.Background(), approved, func() error {
+	draftCtx, cancelDraft := context.WithTimeout(context.Background(), draftReadbackTime)
+	defer cancelDraft()
+	created, err := repo.draft(draftCtx, approved, func(pushCtx context.Context) error {
+		if !errors.Is(pushCtx.Err(), context.DeadlineExceeded) || draftCtx.Err() != nil {
+			t.Fatalf("Git timeout did not preserve a live readback context: git=%v draft=%v", pushCtx.Err(), draftCtx.Err())
+		}
 		branchExists = true
 		return pushUnconfirmed
 	})

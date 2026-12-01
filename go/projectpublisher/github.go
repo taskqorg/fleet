@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const repoPath = "/repos/" + Repo
@@ -209,7 +210,9 @@ func (s pullStatus) autoMerge() bool {
 	return len(s.AutoMergeRequest) != 0 && string(s.AutoMergeRequest) != "null"
 }
 
-func (g github) draft(ctx context.Context, op Operation, push func() error) (map[string]any, error) {
+const draftReadbackTime = 10 * time.Second
+
+func (g github) draft(ctx context.Context, op Operation, push func(context.Context) error) (map[string]any, error) {
 	pr, err := g.lookup(ctx, op, "open")
 	if err != nil {
 		return nil, err
@@ -222,7 +225,15 @@ func (g github) draft(ctx context.Context, op Operation, push func() error) (map
 		if pr.Number != 0 && pr.Head.SHA != branch {
 			return nil, errors.New("pull request and branch heads disagree; read status before retrying")
 		}
-		if err := push(); err != nil {
+		// Git can time out after updating the ref. Keep part of the existing
+		// operation deadline for scoped provider readback and draft creation.
+		pushCtx := ctx
+		if deadline, ok := ctx.Deadline(); ok {
+			child, cancel := context.WithDeadline(ctx, deadline.Add(-draftReadbackTime))
+			defer cancel()
+			pushCtx = child
+		}
+		if err := push(pushCtx); err != nil {
 			if !errors.Is(err, pushUnconfirmed) {
 				return nil, err
 			}

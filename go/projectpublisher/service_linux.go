@@ -327,7 +327,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		return
 	}
 	g := github{installation: p.installation, token: t}
-	pushPack := func() error {
+	pushPack := func(ctx context.Context) error {
 		err := push(ctx, op, pack, t)
 		if errors.Is(err, pushUnconfirmed) {
 			p.installation.invalidate(t.value)
@@ -337,7 +337,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 	var result map[string]any
 	switch op.Action {
 	case RepublishDraft:
-		result, err = g.republish(ctx, op, pushPack)
+		result, err = g.republish(ctx, op, func() error { return pushPack(ctx) })
 	case "publish_draft":
 		result, err = g.draft(ctx, op, pushPack)
 	default:
