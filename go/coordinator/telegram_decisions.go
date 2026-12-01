@@ -591,7 +591,7 @@ func telegramRepairCollapsedCards(q *Request) error {
 }
 
 func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisionsRow, lang string) bool {
-	if o.State != "sent" || o.TelegramMessageID == nil || o.Kind != "text" || !strings.Contains(o.Text, row.Text) {
+	if o.State != "sent" || o.TelegramMessageID == nil || o.Kind != "text" || strings.TrimSpace(row.Text) == "" || !strings.Contains(o.Text, row.Text) {
 		return false
 	}
 	choices := tgChoices(row.Options)
@@ -602,11 +602,12 @@ func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisions
 	if json.Unmarshal(o.Payload, &keys) != nil {
 		return false
 	}
-	for i := range choices {
+	for i, choice := range choices {
 		callback := "q:" + row.ID + ":" + strconv.Itoa(i)
+		label := telegramRoomAnswerLabel(choice, lang)
 		if !slices.ContainsFunc(keys.InlineKeyboard, func(buttons []map[string]string) bool {
 			return slices.ContainsFunc(buttons, func(button map[string]string) bool {
-				return button["callback_data"] == callback && strings.TrimSpace(button["text"]) != ""
+				return button["callback_data"] == callback && button["text"] == label
 			})
 		}) {
 			return false
