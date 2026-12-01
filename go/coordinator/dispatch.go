@@ -116,31 +116,51 @@ func startDispatchLoop(ctx context.Context, a *App) {
 }
 
 func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
+	// Startup diagnostics are system timings, even if a caller runs the pass inline.
+	startupCtx := obs.WithRun(ctx, obs.Run{})
+	sweepCtx, sweepRead := obs.Start(startupCtx, "dispatch.startup.sweep-read", obs.KindCheck)
 	var sessionIDs []string
-	var needsSweep bool
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
+	var needsSweep, skipSweepEligibility bool
+	err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
-		if sessionIDs, err = q.db().DispPendingSessions(q.ctx()); err != nil {
+		_, pending := obs.Start(sweepCtx, "dispatch.startup.pending-sessions", obs.KindCheck)
+		sessionIDs, err = q.db().DispPendingSessions(q.ctx())
+		pending.End(err)
+		if err != nil {
 			return err
 		}
-		if explicit || len(sessionIDs) > 0 {
+		skipSweepEligibility = explicit || len(sessionIDs) > 0
+		if skipSweepEligibility {
 			needsSweep = true
 			return nil
 		}
+		_, eligibility := obs.Start(sweepCtx, "dispatch.startup.sweep-eligibility", obs.KindCheck)
 		needsSweep, err = q.db().DispNeedsSweep(q.ctx(), dispatchStallCauses)
+		eligibility.End(err)
 		return err
-	}); err != nil {
+	})
+	if err == nil {
+		sweepRead.Set("fleet.sweep-eligibility-skipped", fmt.Sprint(skipSweepEligibility))
+		sweepRead.Set("fleet.needs-sweep", fmt.Sprint(needsSweep))
+	}
+	sweepRead.End(err)
+	if err != nil {
 		return err
 	}
 	if !needsSweep {
 		return nil
 	}
 	var tasksStartable bool
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
+	startableCtx, startableRead := obs.Start(startupCtx, "dispatch.startup.startable-read", obs.KindCheck)
+	err = a.store.Read(ctx, nil, func(q *Request) error {
+		_, startable := obs.Start(startableCtx, "dispatch.startup.startable-tasks", obs.KindCheck)
 		ts, err := q.db().DispStartableTasks(q.ctx())
+		startable.End(err)
 		tasksStartable = len(ts) > 0
 		return err
-	}); err != nil {
+	})
+	startableRead.End(err)
+	if err != nil {
 		return err
 	}
 	// Steps in transactions of their own, so no step holds DISPATCH (and GLOBAL) while the next one works: reconcile
