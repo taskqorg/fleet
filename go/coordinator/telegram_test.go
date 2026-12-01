@@ -398,7 +398,8 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 			return err
 		}
 		if !strings.Contains(text, "Какую подпись используем?") || !strings.Contains(text, "Ответ: B · ") ||
-			edits[0].AnsweredAt == nil || !strings.Contains(text, edits[0].AnsweredAt.UTC().Format(time.RFC3339)) ||
+			edits[0].AnsweredAt == nil || !strings.Contains(text, edits[0].AnsweredAt.UTC().Format("UTC 15:04")) ||
+			strings.Contains(text, edits[0].AnsweredAt.UTC().Format(time.RFC3339)) ||
 			strings.Contains(string(jsonBytes(keys)), "callback_data") {
 			t.Fatalf("answered card lost decision context or kept answer buttons: %q", text)
 		}
