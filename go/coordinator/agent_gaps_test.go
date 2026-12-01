@@ -122,6 +122,15 @@ func TestAgentGapEventFailures(t *testing.T) {
 	const original = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation."}`
 	const lookup = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; inspect this request again. Do not repeat the mutation."}`
 	const rejected = `{"error":"Coordinator rejected delegation","statusCode":403}`
+	const notFound = `{"error":"Coordinator rejected delegation","statusCode":404,"message":"Not found"}`
+	// T-FLT-289: an absent selection is a completed read. Generic 404s still count on both agent paths.
+	var absent rawObject
+	if err := json.Unmarshal([]byte(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"mcp__fleet__design_unsealed_get","state":"completed","output":{"state":"absent","taskId":"invented-task"}}]}}`), &absent); err != nil {
+		t.Fatal(err)
+	}
+	if failures := eventFailures(absent); len(failures) != 0 {
+		t.Fatalf("normal absence produced agent gaps: %+v", failures)
+	}
 	for _, tc := range []struct{ outer, inner, code, outcome, reply, want string }{
 		{"mcp__fleet__task_get", "", "", "", original, "fleet-unconfirmed:task_get"},
 		{"mcp__fleet__agent_tool_result", "", "", "", lookup, ""},
@@ -130,6 +139,8 @@ func TestAgentGapEventFailures(t *testing.T) {
 		{"mcp__code__code", "agent_tool_result", "pending", "unknown", lookup, ""},
 		{"mcp__code__poll", "agent_tool_result", "pending", "unknown", lookup, ""},
 		{"mcp__code__poll", "task_get", "tool-error", "error", rejected, "fleet-refused:task_get"},
+		{"mcp__fleet__design_unsealed_get", "", "", "", notFound, "fleet-refused:design_unsealed_get"},
+		{"mcp__code__poll", "design_unsealed_get", "tool-error", "error", notFound, "fleet-refused:design_unsealed_get"},
 		{"mcp__fleet__agent_tool_result", "", "", "", `{"error":"Request belongs to another command"}`, "fleet-refused:agent_tool_result"},
 	} {
 		reply := tc.reply
