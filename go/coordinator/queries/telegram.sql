@@ -234,7 +234,7 @@ SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id,
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
   coalesce(push.state, '')::text AS pushed, push.sent_at,
   (coalesce(q.updated_at <= push.created_at, false) OR EXISTS (
-    SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id
+    SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
   ))::boolean AS copy_queued,
   EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qrem:' || q.id) AS reminder_edit,
   EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qr:' || q.id) AS legacy_reminder,
@@ -271,7 +271,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
        OR sqlc.narg(question_id)::text IS NULL
        AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
        AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
-            OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id))
+            OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
        AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
 ORDER BY q.seq;
@@ -279,13 +279,29 @@ ORDER BY q.seq;
 -- name: TelegramPrivateCardDrop :exec
 DELETE FROM telegram_outbox WHERE id=$1 AND state='pending';
 
+-- name: TelegramAnsweredPrivateCardsToLocalize :many
+-- A Russian history edit reuses a card that was actually sent.
+SELECT q.id, o.chat_id
+FROM question q
+JOIN telegram_outbox o ON o.id='qp:' || q.id AND o.state='sent' AND o.telegram_message_id IS NOT NULL
+JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND tp.language='ru'
+WHERE q.state='answered' AND q.tombstoned_at IS NULL
+  AND (q.kind='acceptance' OR q.data ?| ARRAY['designOffer','productChoice'])
+  AND NOT (q.data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
+ORDER BY q.seq;
+
 -- name: TelegramDecisionAskRecommendation :execrows
-UPDATE question SET data=jsonb_set(data, '{recommendationBot}', to_jsonb(@bot_id::text))
-WHERE id = @id AND state='open' AND NOT (data ? 'recommendationBot');
+UPDATE question SET data=data || jsonb_build_object('recommendationBot', @bot_id::text)
+       || CASE WHEN @russian::boolean THEN '{"inboxRussianRequested":true}'::jsonb ELSE '{}'::jsonb END
+WHERE question.id = @id
+  AND (state='open' OR @russian::boolean AND state='answered' AND EXISTS (
+      SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id AND o.state='sent' AND o.telegram_message_id IS NOT NULL))
+  AND CASE WHEN @russian::boolean THEN NOT (data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
+           ELSE NOT (data ? 'recommendationBot') END;
 
 -- name: TelegramDecisionSaveRecommendation :execrows
 UPDATE question SET data=data || @copy::jsonb
-WHERE question.id = @id AND question.state='open';
+WHERE question.id = @id AND (question.state='open' OR @localize_answered::boolean AND question.state='answered');
 
 -- name: TelegramDecisionReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
@@ -294,13 +310,20 @@ UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WH
 -- Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
 SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
-  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
+  edit.id::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
+LEFT JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND o.id LIKE 'qp:%'
+CROSS JOIN LATERAL (VALUES (CASE
+  WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id
+  WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id
+  ELSE 'qend:' || o.id END
+  || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) edit(id)
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox hide WHERE hide.id='qclear:' || o.id)
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id =
-    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
+  AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR NOT EXISTS (
+    SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || q.id, 'qlog:' || q.id || ':ru')))
 LIMIT 50;
 
 -- name: TelegramLegacyDecisionNotices :many

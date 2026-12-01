@@ -12,6 +12,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const telegramAnsweredPrivateCardsToLocalize = `-- name: TelegramAnsweredPrivateCardsToLocalize :many
+SELECT q.id, o.chat_id
+FROM question q
+JOIN telegram_outbox o ON o.id='qp:' || q.id AND o.state='sent' AND o.telegram_message_id IS NOT NULL
+JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND tp.language='ru'
+WHERE q.state='answered' AND q.tombstoned_at IS NULL
+  AND (q.kind='acceptance' OR q.data ?| ARRAY['designOffer','productChoice'])
+  AND NOT (q.data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
+ORDER BY q.seq
+`
+
+type TelegramAnsweredPrivateCardsToLocalizeRow struct {
+	ID     string
+	ChatID int64
+}
+
+// A Russian history edit reuses a card that was actually sent.
+func (q *Queries) TelegramAnsweredPrivateCardsToLocalize(ctx context.Context) ([]TelegramAnsweredPrivateCardsToLocalizeRow, error) {
+	rows, err := q.db.Query(ctx, telegramAnsweredPrivateCardsToLocalize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramAnsweredPrivateCardsToLocalizeRow
+	for rows.Next() {
+		var i TelegramAnsweredPrivateCardsToLocalizeRow
+		if err := rows.Scan(&i.ID, &i.ChatID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const telegramAuthorRecentWork = `-- name: TelegramAuthorRecentWork :one
 SELECT u.work_id::text AS work_id, u.received_at FROM telegram_update u JOIN telegram_work w ON w.id = u.work_id
 WHERE u.chat_id = $1 AND u.from_id = $2 AND u.outcome IN ('delivered', 'status') AND w.room_id = $3
@@ -48,17 +85,23 @@ func (q *Queries) TelegramAuthorRecentWork(ctx context.Context, arg TelegramAuth
 }
 
 const telegramDecisionAskRecommendation = `-- name: TelegramDecisionAskRecommendation :execrows
-UPDATE question SET data=jsonb_set(data, '{recommendationBot}', to_jsonb($1::text))
-WHERE id = $2 AND state='open' AND NOT (data ? 'recommendationBot')
+UPDATE question SET data=data || jsonb_build_object('recommendationBot', $1::text)
+       || CASE WHEN $2::boolean THEN '{"inboxRussianRequested":true}'::jsonb ELSE '{}'::jsonb END
+WHERE question.id = $3
+  AND (state='open' OR $2::boolean AND state='answered' AND EXISTS (
+      SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id AND o.state='sent' AND o.telegram_message_id IS NOT NULL))
+  AND CASE WHEN $2::boolean THEN NOT (data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
+           ELSE NOT (data ? 'recommendationBot') END
 `
 
 type TelegramDecisionAskRecommendationParams struct {
-	BotID string
-	ID    string
+	BotID   string
+	Russian bool
+	ID      string
 }
 
 func (q *Queries) TelegramDecisionAskRecommendation(ctx context.Context, arg TelegramDecisionAskRecommendationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, telegramDecisionAskRecommendation, arg.BotID, arg.ID)
+	result, err := q.db.Exec(ctx, telegramDecisionAskRecommendation, arg.BotID, arg.Russian, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -81,16 +124,17 @@ func (q *Queries) TelegramDecisionReworkNote(ctx context.Context, arg TelegramDe
 
 const telegramDecisionSaveRecommendation = `-- name: TelegramDecisionSaveRecommendation :execrows
 UPDATE question SET data=data || $1::jsonb
-WHERE question.id = $2 AND question.state='open'
+WHERE question.id = $2 AND (question.state='open' OR $3::boolean AND question.state='answered')
 `
 
 type TelegramDecisionSaveRecommendationParams struct {
-	Copy []byte
-	ID   string
+	Copy             []byte
+	ID               string
+	LocalizeAnswered bool
 }
 
 func (q *Queries) TelegramDecisionSaveRecommendation(ctx context.Context, arg TelegramDecisionSaveRecommendationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, telegramDecisionSaveRecommendation, arg.Copy, arg.ID)
+	result, err := q.db.Exec(ctx, telegramDecisionSaveRecommendation, arg.Copy, arg.ID, arg.LocalizeAnswered)
 	if err != nil {
 		return 0, err
 	}
@@ -775,7 +819,7 @@ SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id,
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
   coalesce(push.state, '')::text AS pushed, push.sent_at,
   (coalesce(q.updated_at <= push.created_at, false) OR EXISTS (
-    SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id
+    SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
   ))::boolean AS copy_queued,
   EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qrem:' || q.id) AS reminder_edit,
   EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qr:' || q.id) AS legacy_reminder,
@@ -812,7 +856,7 @@ WHERE (q.state='open' OR $1::boolean AND $2::text IS NOT NULL)
        OR $2::text IS NULL
        AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
        AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
-            OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id))
+            OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
        AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL)))
 ORDER BY q.seq
@@ -944,13 +988,20 @@ func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuest
 const telegramQuestionsEnded = `-- name: TelegramQuestionsEnded :many
 SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
-  (CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)::text AS edit_id
+  edit.id::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
+LEFT JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND o.id LIKE 'qp:%'
+CROSS JOIN LATERAL (VALUES (CASE
+  WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id
+  WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id
+  ELSE 'qend:' || o.id END
+  || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) edit(id)
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox hide WHERE hide.id='qclear:' || o.id)
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id =
-    CASE WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id WHEN o.id LIKE 'qp:%' THEN 'qlog:' || q.id ELSE 'qend:' || o.id END)
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
+  AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR NOT EXISTS (
+    SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || q.id, 'qlog:' || q.id || ':ru')))
 LIMIT 50
 `
 

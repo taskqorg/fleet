@@ -562,6 +562,9 @@ func telegramWatch(ctx context.Context, a *App) error {
 		if err := telegramPrivateDecisions(q, now); err != nil {
 			return err
 		}
+		if err := telegramLocalizeAnsweredDecisions(q); err != nil {
+			return err
+		}
 		ended, err := q.db().TelegramQuestionsEnded(q.ctx())
 		if err != nil {
 			return err

@@ -16,18 +16,19 @@ import (
 )
 
 type telegramDecisionData struct {
-	RecommendationBot   string                                 `json:"recommendationBot"`
-	InboxPresentation   *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
-	InboxRecommendation *contract.QuestionRecommendation       `json:"inboxRecommendation"`
-	DesignOffer         *designSeal                            `json:"designOffer"`
-	ProductChoice       *contract.ProductChoice                `json:"productChoice"`
-	Approval            *approvalScope                         `json:"approval"`
-	DeliveryAuthority   *contract.DeliveryAuthorityDecision    `json:"deliveryAuthority"`
-	Access              json.RawMessage                        `json:"access"`
-	BudgetAsk           json.RawMessage                        `json:"budgetAsk"`
-	Escalation          string                                 `json:"escalation"`
-	ArtifactIDs         []string                               `json:"artifactIds"`
-	Delivery            *deliveryMergedPR                      `json:"delivery"`
+	InboxRussianRequested bool                                   `json:"inboxRussianRequested"`
+	RecommendationBot     string                                 `json:"recommendationBot"`
+	InboxPresentation     *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
+	InboxRecommendation   *contract.QuestionRecommendation       `json:"inboxRecommendation"`
+	DesignOffer           *designSeal                            `json:"designOffer"`
+	ProductChoice         *contract.ProductChoice                `json:"productChoice"`
+	Approval              *approvalScope                         `json:"approval"`
+	DeliveryAuthority     *contract.DeliveryAuthorityDecision    `json:"deliveryAuthority"`
+	Access                json.RawMessage                        `json:"access"`
+	BudgetAsk             json.RawMessage                        `json:"budgetAsk"`
+	Escalation            string                                 `json:"escalation"`
+	ArtifactIDs           []string                               `json:"artifactIds"`
+	Delivery              *deliveryMergedPR                      `json:"delivery"`
 }
 
 func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
@@ -140,21 +141,21 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if err != nil {
 			return err
 		}
+		if kind != "act" && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
+			tp.Language != "ru" && data.RecommendationBot == "" && data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
+			deferred, err := askDecisionRecommendation(q, row, tp.Language, false)
+			if err != nil {
+				return err
+			}
+			if deferred && row.Pushed == "" {
+				continue
+			}
+		}
 		if row.Pushed == "sent" {
 			if err := telegramRefreshPrivateDecision(q, row, data, kind, tp.Language, chat, waiting, n, now); err != nil {
 				return err
 			}
 			continue
-		}
-		if kind != "act" && data.RecommendationBot == "" &&
-			(tp.Language == "ru" || data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
-			deferred, err := askDecisionRecommendation(q, row, tp.Language)
-			if err != nil {
-				return err
-			}
-			if deferred {
-				continue
-			}
 		}
 		if len(batches[chat]) == 0 {
 			chats = append(chats, chat)
@@ -201,6 +202,9 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 		body += "\n\n" + say(lang, "decisionReminder", strings.Join(waiting, ", "))
 	}
 	id := "qcopy:" + row.ID
+	if data.InboxPresentation != nil {
+		id += ":ru"
+	}
 	if remind {
 		id = "qrem:" + row.ID
 	}
@@ -226,6 +230,7 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 	rows := [][]map[string]string{}
 	link := telegramDecisionLink(row, data)
 	var evidence string
+	presentation := data.presentation(lang)
 	switch kind {
 	case "act":
 		// Secret and account specifics stay in Fleet.
@@ -262,7 +267,11 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 		}
 		switch {
 		case summary != "":
-			details = say(lang, "decisionOutcome", clip(summary, 420))
+			label := "decisionOutcome"
+			if lang == "ru" && presentation == nil {
+				label = "decisionSourceOutcome"
+			}
+			details = say(lang, label, clip(summary, 420))
 		case !strings.HasPrefix(row.Text, "Accept the result of: ") && strings.Trim(row.Text, " .:\t\r\n") != task:
 			details = acceptanceExcerpt(row.Text)
 		case row.TaskOutcome != "":
@@ -276,7 +285,6 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 		}
 	}
 
-	presentation := data.presentation(lang)
 	if presentation != nil {
 		if kind == "acceptance" {
 			details = say(lang, "decisionOutcome", presentation.Summary)
@@ -603,6 +611,7 @@ func init() {
 		"decisionDesign":           {"Which design should Fleet implement?", "Какой вариант дизайна реализовать?"},
 		"decisionAcceptQuestion":   {"Do you accept the delivered result?", "Принять результат работы?"},
 		"decisionOutcome":          {"Delivered: %s", "Результат: %s"},
+		"decisionSourceOutcome":    {"Source outcome: %s", "Исходное описание результата: %s"},
 		"decisionExpected":         {"Expected outcome: %s", "Ожидаемый результат: %s"},
 		"decisionNoOutcome":        {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
 		"decisionRecommended":      {"Recommended: %s", "Рекомендация: %s"},
