@@ -129,7 +129,7 @@ Before retry, check `worker_done.blockedConnection` against current grants and t
 
 Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Keep it current and record it when withdrawing a legacy card.
 
-[Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results for human acceptance or fail idle work with a reason, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
+[Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results for human acceptance, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
 An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Global Problem work codes apply in the bot's project. System fallback grants no session access on its own.
 

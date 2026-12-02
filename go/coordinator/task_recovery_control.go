@@ -24,6 +24,14 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if reason == "" || len([]rune(reason)) > 4000 {
 		return out, fail(400, "Expected a reason of 1 to 4000 characters")
 	}
+	action := string(r.Action)
+	if action == "supersede" {
+		if strings.TrimSpace(deref(r.SourceTaskId)) == "" || strings.TrimSpace(deref(r.PrUrl)) == "" {
+			return out, fail(400, "Superseding a duplicate requires sourceTaskId and prUrl")
+		}
+	} else if r.SourceTaskId != nil || r.PrUrl != nil {
+		return out, fail(400, "sourceTaskId and prUrl apply only to supersede")
+	}
 	if err := kitLock(q, DISPATCH); err != nil {
 		return out, err
 	}
@@ -76,10 +84,10 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID {
 		return out, fail(409, "The Problem describes an earlier execution")
 	}
-	if err := recoveryControlReady(q, t, latest, kind, string(r.Action)); err != nil {
+	if err := recoveryControlReady(q, t, latest, kind, action); err != nil {
 		return out, err
 	}
-	switch string(r.Action) {
+	switch action {
 	case "retry":
 		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind)
 	case "offer":
@@ -89,11 +97,15 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, fail(409, "The task is queued for work")
 		}
 		_, err = taskTransition(q, t.ID, "recovery_fail", "")
+	case "supersede":
+		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
+	default:
+		return out, fail(400, "Expected retry, offer, fail or supersede")
 	}
 	if err != nil {
 		return out, err
 	}
-	if err := audit(q, "task:"+t.ID, "recovery", nil, string(r.Action),
+	if err := audit(q, "task:"+t.ID, "recovery", nil, action,
 		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason}); err != nil {
 		return out, err
 	}
@@ -108,6 +120,65 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.Problem = problemOut(q, p)
 	}
 	return out, err
+}
+
+func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL, reason string) (string, error) {
+	if latest.ID != "" && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned") {
+		return "", fail(409, "The previous execution's outcome is unconfirmed")
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
+		if err == nil {
+			err = fail(409, "An unreconciled receipt prevents supersession")
+		}
+		return "", err
+	}
+	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
+		if err == nil {
+			err = fail(409, "The task already has scoped delivery evidence to reconcile")
+		}
+		return "", err
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
+	if err != nil {
+		return "", err
+	}
+	if len(refs) != 0 {
+		return "", fail(409, "The task already has scoped delivery evidence to reconcile")
+	}
+	if code := strings.ToUpper(sourceID); strings.HasPrefix(code, "T-") && codePattern.FindString(code) == code {
+		found, err := resolveCodes(q, []string{code})
+		if err != nil {
+			return "", err
+		}
+		if found[code].Id == "" {
+			return "", errNotFound
+		}
+		sourceID = found[code].Id
+	}
+	source, err := taskLoad(q, sourceID)
+	if err != nil {
+		return "", err
+	}
+	if source.ID == t.ID || t.ProjectID == nil || deref(source.ProjectID) != *t.ProjectID || source.State != db.TaskStateCompleted {
+		return "", fail(409, "Expected a different completed task in the same project")
+	}
+	pr, err := verifiedSupersedingDelivery(q, t, source, prURL)
+	if err != nil {
+		return "", err
+	}
+	// Cancel through the normal transition. A superseded task has no accepted result of its own.
+	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
+		return "", err
+	}
+	evidence := struct {
+		TaskID   string           `json:"taskId"`
+		Delivery deliveryMergedPR `json:"delivery"`
+	}{source.ID, pr}
+	if err := audit(q, "task:"+t.ID, "superseded_by", nil, evidence,
+		auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Superseded by %s (%s). %s", firstString(deref(source.Code), source.ID), pr.URL, reason), nil
 }
 
 func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string) error {
