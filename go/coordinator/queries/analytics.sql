@@ -410,10 +410,10 @@ WHERE da.kind = 'agent' AND dar.content IS NOT NULL AND left(dar.content, 1) = '
 
 -- name: AnalyticsWindowVisibleLeafCount :one
 -- Unfiltered visible leaf count in [win_from, win_to) under caller RLS.
-SELECT count(*)::bigint AS n
-FROM execution_spend
-WHERE started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
-  AND started_at < sqlc.arg(win_to)::pg_catalog.timestamptz;
+SELECT (
+ (SELECT count(*) FROM execution_spend WHERE started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND started_at < sqlc.arg(win_to)::pg_catalog.timestamptz) +
+ (SELECT count(*) FROM tool_call_receipt WHERE started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND started_at < sqlc.arg(win_to)::pg_catalog.timestamptz)
+)::bigint AS n;
 
 -- name: AnalyticsSpendSummary :many
 -- Single-pass spend_summary rollup over precomputed execution_spend (Index-Only Scan on fast path),
@@ -602,6 +602,28 @@ spend_items AS (
     OR (sqlc.arg(system_mode)::text = 'only' AND s.system_actor IS NOT NULL)
     OR (sqlc.arg(system_mode)::text = 'exclude' AND s.system_actor IS NULL)
    )
+
+ UNION ALL
+
+ -- Receipts keep system counts through the requested window after detailed telemetry expires.
+ SELECT CASE sqlc.arg(group_by)::text
+   WHEN 'purpose' THEN 'system'
+   WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
+   WHEN 'category' THEN ''
+   WHEN 'day' THEN to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+   ELSE 'unknown'
+  END, 'system', coalesce(e.project_id, ''),
+  NULL, NULL, NULL, count(*)::bigint, 0::bigint,
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, count(*)::bigint
+ FROM tool_call_receipt e
+ WHERE sqlc.arg(system_mode)::text IN ('include','only')
+   AND e.started_at >= sqlc.arg(win_from)::timestamptz AND e.started_at < sqlc.arg(win_to)::timestamptz
+   AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+   AND (sqlc.narg(project_ids)::text[] IS NULL OR e.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND e.project_id IS NULL))
+   AND NOT coalesce(e.project_id = ANY(sqlc.narg(exclude_ids)::text[]), false)
+   AND (NOT sqlc.arg(exclude_null)::boolean OR e.project_id IS NOT NULL)
+ GROUP BY 1,3
 
  UNION ALL
 

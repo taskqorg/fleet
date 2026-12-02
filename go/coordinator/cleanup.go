@@ -171,6 +171,8 @@ var referenceMap = []objectRef{
 	{table: "limit_reading_latest", column: "session_id", kind: "session", mode: refOwn},
 	{table: "limit_reading_latest", column: "host_id", kind: "host", mode: refKeep},
 	{table: "limit_reading_latest", column: "account_id", mode: refNone},
+	{table: "tool_call_receipt", column: "project_id", kind: "project", mode: refOwn},
+	{table: "tool_call_telemetry", column: "project_id", kind: "project", mode: refOwn},
 	{table: "execution_spend", column: "execution_id", kind: "execution", mode: refOwn},
 	{table: "execution_spend", column: "project_id", kind: "project", mode: refOwn},
 	{table: "execution_spend", column: "host_id", kind: "host", mode: refKeep},
@@ -387,7 +389,7 @@ var tombstoned = append([]string{"execution", "task", "experiment", "question", 
 var keptRows = map[string]string{}
 
 // purgeOrder: the tables system_purge deletes from, referencing rows before the rows they reference (foreign keys).
-var purgeOrder = append([]string{"bot_task", "trigger_log", "trigger", "bot", "board_message", "work_plan", "score", "experiment_note", "artifact_copy", "artifact", "question", "execution_spend", "execution_totals", "route_decision",
+var purgeOrder = append([]string{"bot_task", "trigger_log", "trigger", "bot", "board_message", "work_plan", "score", "experiment_note", "artifact_copy", "artifact", "question", "tool_call_telemetry", "tool_call_receipt", "execution_spend", "execution_totals", "route_decision",
 	"agent_tool_receipt", "closed_delta_identity", "resource_valuation", "resource_contribution", "problem_dismissal", "agent_gap",
 	"transport_conflict", "upload", "project_recommendation", "watch", "run_token", "account_inspection", "account_check", "account_catalogue",
 	"connection_key", "api_connection", "managed_account", "host_observation", "host", "person_setting", "message", "event",

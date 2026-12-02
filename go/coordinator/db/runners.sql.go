@@ -30,6 +30,11 @@ WITH summed AS (
  FROM execution e LEFT JOIN execution p ON p.id=e.parent_execution_id
  LEFT JOIN execution_totals x ON x.execution_id=e.id LEFT JOIN execution_spend s ON s.execution_id=e.id
  WHERE (e.ended_at >= $1::timestamptz OR e.ended_at IS NULL) AND e.kind='tool_run'
+ UNION ALL
+ SELECT e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
+  'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
+  NULL,NULL,NULL,1
+ FROM tool_call_telemetry e WHERE e.ended_at >= $1::timestamptz
 ), live AS (
  SELECT c.host, c.caller, c.currency, c.basis, 1::bigint AS calls, (c.state IN ('failed','cancelled'))::int::bigint AS failed,
   c.state IN ('preparing','running','waiting') AS running, c.at AS started_min, c.ended_at AS ended_max, c.wall_ms,
@@ -159,6 +164,11 @@ c AS (
  FROM execution e LEFT JOIN execution p ON p.id=e.parent_execution_id
   LEFT JOIN execution_totals x ON x.execution_id=e.id LEFT JOIN execution_spend s ON s.execution_id=e.id
  WHERE e.ended_at >= $1::timestamptz AND e.ended_at < $2::timestamptz AND e.kind='tool_run'
+ UNION ALL
+ SELECT date_trunc('hour', e.ended_at), e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
+  'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
+  NULL,NULL,NULL,1
+ FROM tool_call_telemetry e WHERE e.ended_at >= $1::timestamptz AND e.ended_at < $2::timestamptz
 )
 INSERT INTO runner_call_hour (hour, host_id, caller, project_id, directed_by, currency, basis, calls, failed, started_min, ended_max,
  wall_ms, value, unpriced, last_seq, session_id, task_id, parent_execution_id, problem, problem_seq)
@@ -306,8 +316,11 @@ func (q *Queries) RunnerRuns(ctx context.Context) ([]RunnerRunsRow, error) {
 
 const runnerRunsByKind = `-- name: RunnerRunsByKind :many
 SELECT coalesce(s.host_id, '')::text AS host_id, s.kind::text AS kind, count(*)::bigint AS runs
-FROM execution_spend s WHERE s.started_at >= $1::timestamptz AND s.kind NOT IN ('pipeline_run', 'pipeline_step')
-GROUP BY 1, 2
+FROM (
+ SELECT host_id,kind FROM execution_spend WHERE started_at >= $1::pg_catalog.timestamptz AND kind NOT IN ('pipeline_run','pipeline_step')
+ UNION ALL
+ SELECT NULL,'tool_run' FROM tool_call_receipt WHERE started_at >= $1::pg_catalog.timestamptz
+) s GROUP BY 1, 2
 `
 
 type RunnerRunsByKindRow struct {
@@ -317,7 +330,7 @@ type RunnerRunsByKindRow struct {
 }
 
 // Today's executions per host and kind (execution_spend, by start).
-func (q *Queries) RunnerRunsByKind(ctx context.Context, since pgtype.Timestamptz) ([]RunnerRunsByKindRow, error) {
+func (q *Queries) RunnerRunsByKind(ctx context.Context, since time.Time) ([]RunnerRunsByKindRow, error) {
 	rows, err := q.db.Query(ctx, runnerRunsByKind, since)
 	if err != nil {
 		return nil, err

@@ -125,7 +125,7 @@ func readSpoolLines(path string, resume spoolPosition, past bool) ([]spoolLine, 
 	return lines, pos, nil
 }
 
-// Spool ingest (§3): every gateway line becomes one tool_run with connection_cost, idempotent by callId. Each
+// Spool ingest (§3): a gateway call is recorded once by callId. Metered and work-linked calls keep execution totals. Each
 // unrecorded line runs in its own transaction locked only by "usageKey:" + key (or NOLOCK when no usageKey), never
 // acquiring GLOBAL. A past day's file is deleted once its lines are committed; a file with a line that could not be
 // imported is kept.
@@ -272,6 +272,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 					pos.retry = append(pos.retry, line.span)
 				} else {
 					timing.completed++
+					existing["call:"+l.CallId] = string(contract.CallPhaseCompleted)
 				}
 				changed = append(changed, "call:"+l.CallId)
 				continue
@@ -303,6 +304,10 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				pos.retry = append(pos.retry, line.span)
 			} else {
 				added++
+				existing["call:"+l.CallId] = ""
+				if l.Phase != nil {
+					existing["call:"+l.CallId] = string(*l.Phase)
+				}
 				changed = append(changed, "call:"+l.CallId)
 			}
 		}
@@ -397,11 +402,14 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		parent = nil
 	}
 	var pr db.ConnCallParentRow
+	var hasParent bool
 	if pid := deref(parent); pid != "" {
 		var err error
-		if pr, err = q.db().ConnCallParent(q.ctx(), pid); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		pr, err = q.db().ConnCallParent(q.ctx(), pid)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
+		hasParent = err == nil
 	}
 	var startedAt, endedAt *int64
 	if l.StartedAt > 0 {
@@ -425,6 +433,16 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	var directedBy *string
 	if director != "" {
 		directedBy = &director
+	}
+	if deref(t.SystemActor) != "" && !hasParent && director == "" && t.Personal == nil && t.ExperimentID == nil &&
+		t.PipelineRunID == nil && !t.Step && startedAt != nil &&
+		time.UnixMilli(*startedAt).Before(time.Now().UTC().Truncate(24*time.Hour).Add(48*time.Hour)) && l.Connection != "" && l.Outcome == contract.CallOutcomeOk &&
+		l.Transfer == nil && l.Phase == nil && l.Usage == nil && l.Tokens == nil && l.Disabled == nil && l.KeyProblem == nil {
+		return recordSystemToolCall(q, db.ToolCallTelemetryInsertParams{
+			ID: id, ProjectID: t.ProjectID, SystemActor: *t.SystemActor, ParentExecutionID: parent,
+			StartedAt: time.UnixMilli(*startedAt), EndedAt: time.UnixMilli(*endedAt),
+			WallMs: max(l.Ms, 0), Payload: jsonBytes(data),
+		}, l.Connection, l.Tool)
 	}
 	inserted, err := insertExecution(q, callExecution{ID: id, Kind: "tool_run", State: state, ProjectID: t.ProjectID, ParentExecutionID: parent,
 		ExperimentID: t.ExperimentID, TaskID: pr.TaskID, SessionID: pr.SessionID, DirectedBy: directedBy, StartedAt: startedAt, EndedAt: endedAt,

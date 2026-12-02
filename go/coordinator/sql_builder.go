@@ -186,7 +186,7 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 )`)
 	}
 	ctes = append(ctes,
-		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, wantCalls), strings.Join(baseConds, " AND ")),
+		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, wantCalls, system != nil && (*system == contract.SystemActivityInclude || *system == contract.SystemActivityOnly)), strings.Join(baseConds, " AND ")),
 		fmt.Sprintf(`leaves AS MATERIALIZED (
  SELECT l.*, %s%s
  FROM base_leaves l%s
@@ -203,7 +203,7 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 	leavesBaseSQL := "WITH " + strings.Join(ctes, ",\n")
 	windowVisibleExpr := "0::bigint"
 	if needWindowVisible {
-		windowVisibleExpr = "(SELECT count(*)::bigint FROM execution_spend WHERE started_at >= $1 AND started_at < $2)"
+		windowVisibleExpr = "(SELECT count(*) FROM execution_spend WHERE started_at >= $1 AND started_at < $2) + (SELECT count(*) FROM tool_call_receipt WHERE started_at >= $1 AND started_at < $2)"
 	}
 	measureSQL := sqlMeasureSelect(wantP50, wantP95)
 
@@ -341,7 +341,18 @@ var analyticsDimExpr = map[contract.AnalyticsDimension]string{
 
 // analyticsBaseLeavesSelect builds the column projection over `execution e` + `execution_totals t` + `conn_meta`,
 // skipping agent definition JSONB parsing and tool_calls jsonb_each unless requested.
-func analyticsBaseLeavesSelect(needCategory, needCalls bool) string {
+func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string {
+	source := "execution"
+	wall, wallBasis, active, activeBasis := "t.wall_ms", "coalesce(t.wall_ms_basis, 'unavailable')", "t.active_ms", "coalesce(t.active_ms_basis, 'unavailable')"
+	hasTotals := "t.execution_id IS NOT NULL"
+	if systemCalls {
+		source = "execution_observation"
+		wall = "coalesce(t.wall_ms, e.telemetry_wall_ms)"
+		active = "coalesce(t.active_ms, e.telemetry_wall_ms)"
+		wallBasis = "coalesce(t.wall_ms_basis, CASE WHEN e.telemetry_wall_ms IS NOT NULL THEN 'measured' ELSE 'unavailable' END)"
+		activeBasis = "coalesce(t.active_ms_basis, CASE WHEN e.telemetry_wall_ms IS NOT NULL THEN 'measured' ELSE 'unavailable' END)"
+		hasTotals += " OR e.telemetry_wall_ms IS NOT NULL"
+	}
 	catExpr := "NULL::text AS category,"
 	catJoin := ""
 	if needCategory {
@@ -399,7 +410,7 @@ func analyticsBaseLeavesSelect(needCategory, needCalls bool) string {
   e.started_at,
   e.ended_at,
   coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
-  (t.execution_id IS NOT NULL) AS has_totals,
+  (` + hasTotals + `) AS has_totals,
   (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND cm_acc.id IS NULL)) AS is_sub,
   t.tokens_input,
   coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
@@ -413,10 +424,10 @@ func analyticsBaseLeavesSelect(needCategory, needCalls bool) string {
   coalesce(t.tokens_cache_read_basis, 'unavailable') AS tokens_cache_read_basis,
   t.tokens_cache_write,
   coalesce(t.tokens_cache_write_basis, 'unavailable') AS tokens_cache_write_basis,
-  t.wall_ms,
-  coalesce(t.wall_ms_basis, 'unavailable') AS wall_ms_basis,
-  t.active_ms,
-  coalesce(t.active_ms_basis, 'unavailable') AS active_ms_basis,
+  ` + wall + ` AS wall_ms,
+  ` + wallBasis + ` AS wall_ms_basis,
+  ` + active + ` AS active_ms,
+  ` + activeBasis + ` AS active_ms_basis,
   t.cpu_ms,
   coalesce(t.cpu_ms_basis, 'unavailable') AS cpu_ms_basis,
   t.peak_memory_bytes,
@@ -459,7 +470,7 @@ func analyticsBaseLeavesSelect(needCategory, needCalls bool) string {
    THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
   END AS conn_amount,
   ` + callsExpr + `
- FROM execution e
+ FROM ` + source + ` e
  LEFT JOIN execution_totals t ON t.execution_id = e.id` + catJoin + `
  LEFT JOIN conn_meta cm_conn ON e.data ? 'connection' AND nullif(e.data->>'connection', '') IS NOT NULL AND cm_conn.id = 'connection:' || (e.data->>'connection')
  LEFT JOIN conn_meta cm_acc ON e.account_id IS NOT NULL AND cm_acc.id = e.account_id`

@@ -706,7 +706,7 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(data->'report')::jsonb AS report,system_actor,seq
-FROM execution
+FROM execution_observation execution
 WHERE ($1::text IS NULL OR id = $1)
  AND ($2::text IS NULL OR task_id = $2)
  AND ($3::text IS NULL OR project_id = $3)
@@ -749,10 +749,10 @@ type TaskExecutionsPageParams struct {
 }
 
 type TaskExecutionsPageRow struct {
-	ID                string
-	Kind              ExecutionKind
-	State             ExecutionState
-	Observation       Observation
+	ID                *string
+	Kind              *ExecutionKind
+	State             *ExecutionState
+	Observation       *Observation
 	LastSeenAt        *time.Time
 	ProjectID         *string
 	TaskID            *string
@@ -773,7 +773,7 @@ type TaskExecutionsPageRow struct {
 	Definitions       []byte
 	Report            []byte
 	SystemActor       *string
-	Seq               int64
+	Seq               *int64
 }
 
 // Execution rows (executions_list) in (seq, id) order after the cursor, each filter optional. system: include, only

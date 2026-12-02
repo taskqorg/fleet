@@ -105,9 +105,14 @@ func (q *Queries) BudgetSpendConnectionAmount(ctx context.Context, arg BudgetSpe
 }
 
 const budgetSpendConnectionCalls = `-- name: BudgetSpendConnectionCalls :one
-SELECT count(*)::float8 AS spend FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id
-WHERE e.kind='tool_run' AND e.data->>'connection'=$1::text
- AND ($2::text IS NULL OR (e.data->>'startedAt')::bigint >= (extract(epoch from now() - ('1 '||$2::text)::interval)*1000)::bigint)
+SELECT (
+ (SELECT count(*) FROM execution e
+  WHERE e.kind='tool_run' AND e.data->>'connection'=$1::text
+   AND ($2::text IS NULL OR (e.data->>'startedAt')::bigint >= (extract(epoch from now() - ('1 '||$2::text)::interval)*1000)::bigint))
+ +
+ (SELECT count(*) FROM tool_call_receipt r WHERE r.connection=$1::text
+   AND ($2::text IS NULL OR r.started_at >= to_timestamp((extract(epoch from now() - ('1 '||$2::text)::interval)*1000)::bigint / 1000.0)))
+)::float8 AS spend
 `
 
 type BudgetSpendConnectionCallsParams struct {

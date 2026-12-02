@@ -43,6 +43,11 @@ c AS (
  FROM execution e LEFT JOIN execution p ON p.id=e.parent_execution_id
   LEFT JOIN execution_totals x ON x.execution_id=e.id LEFT JOIN execution_spend s ON s.execution_id=e.id
  WHERE e.ended_at >= @hour_from::timestamptz AND e.ended_at < @hour_to::timestamptz AND e.kind='tool_run'
+ UNION ALL
+ SELECT date_trunc('hour', e.ended_at), e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
+  'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
+  NULL,NULL,NULL,1
+ FROM tool_call_telemetry e WHERE e.ended_at >= @hour_from::timestamptz AND e.ended_at < @hour_to::timestamptz
 )
 INSERT INTO runner_call_hour (hour, host_id, caller, project_id, directed_by, currency, basis, calls, failed, started_min, ended_max,
  wall_ms, value, unpriced, last_seq, session_id, task_id, parent_execution_id, problem, problem_seq)
@@ -89,6 +94,11 @@ WITH summed AS (
  FROM execution e LEFT JOIN execution p ON p.id=e.parent_execution_id
  LEFT JOIN execution_totals x ON x.execution_id=e.id LEFT JOIN execution_spend s ON s.execution_id=e.id
  WHERE (e.ended_at >= @live_from::timestamptz OR e.ended_at IS NULL) AND e.kind='tool_run'
+ UNION ALL
+ SELECT e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
+  'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
+  NULL,NULL,NULL,1
+ FROM tool_call_telemetry e WHERE e.ended_at >= @live_from::timestamptz
 ), live AS (
  SELECT c.host, c.caller, c.currency, c.basis, 1::bigint AS calls, (c.state IN ('failed','cancelled'))::int::bigint AS failed,
   c.state IN ('preparing','running','waiting') AS running, c.at AS started_min, c.ended_at AS ended_max, c.wall_ms,
@@ -114,8 +124,11 @@ GROUP BY r.host, r.caller ORDER BY max(r.last_seq) DESC;
 -- name: RunnerRunsByKind :many
 -- Today's executions per host and kind (execution_spend, by start).
 SELECT coalesce(s.host_id, '')::text AS host_id, s.kind::text AS kind, count(*)::bigint AS runs
-FROM execution_spend s WHERE s.started_at >= @since::timestamptz AND s.kind NOT IN ('pipeline_run', 'pipeline_step')
-GROUP BY 1, 2;
+FROM (
+ SELECT host_id,kind FROM execution_spend WHERE started_at >= @since::pg_catalog.timestamptz AND kind NOT IN ('pipeline_run','pipeline_step')
+ UNION ALL
+ SELECT NULL,'tool_run' FROM tool_call_receipt WHERE started_at >= @since::pg_catalog.timestamptz
+) s GROUP BY 1, 2;
 
 -- name: RunnerCallHoursPrune :exec
 -- Hours older than the screens' last day are dropped with their done marks.

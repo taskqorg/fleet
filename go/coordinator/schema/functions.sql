@@ -1587,6 +1587,63 @@ AS $function$
  SELECT CASE WHEN jsonb_typeof(v)='number' AND v::text ~ '^[0-9]{1,18}$' THEN v::text::bigint END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_tool_call_day(at timestamp with time zone)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+DECLARE
+ day_utc date := (at AT TIME ZONE 'UTC')::date;
+ today date := (now() AT TIME ZONE 'UTC')::date;
+ partition_name text := 'tool_call_telemetry_' || to_char(day_utc, 'YYYYMMDD');
+BEGIN
+ IF current_setting('fleet.project_ids', true) IS DISTINCT FROM '*' THEN
+  RAISE EXCEPTION 'tool telemetry maintenance requires system scope';
+ END IF;
+ IF day_utc IS NULL OR day_utc < today - 13 OR day_utc > today + 1 THEN
+  RETURN false;
+ END IF;
+ IF to_regclass('public.' || partition_name) IS NULL THEN
+  PERFORM pg_advisory_xact_lock(hashtextextended('fleet.tool_call_partitions', 0));
+  IF to_regclass('public.' || partition_name) IS NULL THEN
+   EXECUTE format('CREATE TABLE public.%I PARTITION OF public.tool_call_telemetry FOR VALUES FROM (%L) TO (%L)',
+    partition_name, day_utc::text || ' 00:00:00+00', (day_utc + 1)::text || ' 00:00:00+00');
+   EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY', partition_name);
+  END IF;
+ END IF;
+ RETURN true;
+END
+$function$;
+REVOKE ALL ON FUNCTION fleet_tool_call_day(at timestamp with time zone) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fleet_tool_call_day(at timestamp with time zone) TO fleet_app;
+
+CREATE OR REPLACE FUNCTION public.fleet_tool_call_prune()
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+DECLARE
+ old_partition text;
+ oldest text := 'tool_call_telemetry_' || to_char((now() AT TIME ZONE 'UTC')::date - 13, 'YYYYMMDD');
+BEGIN
+ IF current_setting('fleet.project_ids', true) IS DISTINCT FROM '*' THEN
+  RAISE EXCEPTION 'tool telemetry maintenance requires system scope';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('fleet.tool_call_partitions', 0));
+ FOR old_partition IN
+  SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid
+  WHERE i.inhparent='public.tool_call_telemetry'::regclass AND c.relnamespace='public'::regnamespace
+   AND c.relname ~ '^tool_call_telemetry_[0-9]{8}$' AND c.relname < oldest
+ LOOP
+  EXECUTE format('DROP TABLE public.%I', old_partition);
+ END LOOP;
+END
+$function$;
+REVOKE ALL ON FUNCTION fleet_tool_call_prune() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fleet_tool_call_prune() TO fleet_app;
+
 CREATE OR REPLACE FUNCTION public.fleet_usage_counts(u jsonb)
  RETURNS TABLE(input_tokens bigint, output_tokens bigint, cache_read_tokens bigint, cache_write_tokens bigint, reasoning_tokens bigint)
  LANGUAGE sql
@@ -1627,10 +1684,9 @@ BEGIN
  END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN
-  SELECT count(*)::bigint INTO total_n
-  FROM execution_spend
-  WHERE started_at >= win_from
-    AND started_at < win_to;
+  SELECT (SELECT count(*) FROM execution_spend WHERE started_at >= win_from AND started_at < win_to)
+       + (SELECT count(*) FROM tool_call_receipt WHERE started_at >= win_from AND started_at < win_to)
+  INTO total_n;
  EXCEPTION WHEN OTHERS THEN
   PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
   RAISE;

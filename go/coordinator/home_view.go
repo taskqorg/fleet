@@ -202,7 +202,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if len(runs) > 0 {
 		runIDs := make([]string, len(runs))
 		for i, e := range runs {
-			runIDs[i] = e.ID
+			runIDs[i] = deref(e.ID)
 		}
 		ownedIDs, err := q.db().HomeBotOwnedExecutions(q.ctx(), runIDs)
 		if err != nil {
@@ -221,7 +221,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	}
 	blockerCutoff := now.Add(-24 * time.Hour).UnixMilli()
 	for _, e := range runs {
-		if botOwnedExec[e.ID] || supersededExec[e.ID] {
+		if botOwnedExec[deref(e.ID)] || supersededExec[deref(e.ID)] {
 			continue
 		}
 		prob := deref(e.Problem)
@@ -237,7 +237,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 		if at > 0 && at < blockerCutoff {
 			continue
 		}
-		if e.State == db.ExecutionStateFailed && at >= since.UnixMilli() {
+		if e.State != nil && *e.State == db.ExecutionStateFailed && at >= since.UnixMilli() {
 			out.Counts.FailedSince++
 		}
 		add("run:"+c.Cause+":"+deref(e.HostID), contract.HomeBlocker{Kind: contract.HomeBlockerKindRun, Cause: c.Cause, Text: c.Text, HostId: e.HostID, At: at})
