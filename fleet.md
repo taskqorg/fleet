@@ -105,9 +105,9 @@ Task acceptance selects primary task work. A worker that a director starts for t
 
 The task director or Fleet owner can start a stored pipeline as primary work through `pipeline_run_create` with the task and its project. A rerun of that primary pipeline retains the task. Work admission checks the task's state, blocking questions, dependencies and pending work.
 
-An exact task-linked delivery can supply a result independently when its required delivery stage, live check and artifacts are verified and there is no contradictory report or pending work. [Fleet release evidence](docs/designs/fleet-host-updates.md#delivery-evidence) defines how native and UI releases qualify. Human acceptance policy applies to both result sources.
+An exact task-linked delivery supplies a result once the [required stage](docs/designs/fleet-host-updates.md#delivery-evidence), live check and artifacts are verified, with no contradictory report or pending work. Human acceptance policy applies to both result sources.
 
-When project policy enables automatic delivery acceptance, worker reports for known PR deliveries wait for delivery reconciliation. `fleet:delivery` completes the eligible current result directly, without opening an acceptance question or sending a PilotQ card. Fleet repository delivery requires a merge through the CI-protected queue and verified landing on the required targets. Explicit human acceptance and project or task opt-outs retain a human offer. Failed post-install verification enters delivery recovery, where the duty bot escalates decisions that require a person.
+With automatic delivery acceptance enabled, known PR results wait for delivery. `fleet:delivery` completes the eligible current result without a question or PilotQ card. Failed post-install checks go to delivery recovery.
 
 For an ordinary agent result, an explicit acceptance request can also offer a confirmed successful execution whose work report was not filed, unless incomplete work was reported.
 
