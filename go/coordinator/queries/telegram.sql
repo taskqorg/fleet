@@ -5,8 +5,9 @@
 SELECT coalesce(max(update_id) + 1, 0)::bigint FROM telegram_update;
 
 -- name: TelegramUpdateAdd :execrows
-INSERT INTO telegram_update(id, update_id, payload, chat_id, message_id, from_id)
-VALUES (@id, @update_id, @payload, sqlc.narg(chat_id), sqlc.narg(message_id), sqlc.narg(from_id))
+INSERT INTO telegram_update(id, update_id, payload, chat_id, message_id, from_id, menu_bot_id, menu_evidence_before)
+VALUES (@id, @update_id, @payload, sqlc.narg(chat_id), sqlc.narg(message_id), sqlc.narg(from_id),
+        sqlc.narg(menu_bot_id), sqlc.narg(menu_evidence_before))
 ON CONFLICT DO NOTHING;
 
 -- name: TelegramUpdateDue :many
@@ -585,3 +586,10 @@ WHERE telegram_menu_missing.rejected_at < EXCLUDED.rejected_at;
 -- name: TelegramMenuMissingClear :execrows
 DELETE FROM telegram_menu_missing WHERE bot_id = @bot_id AND chat_id = @chat_id
   AND rejected_at < @before_at;
+
+-- name: TelegramMenuMissingRecover :execrows
+DELETE FROM telegram_menu_missing m WHERE m.bot_id = $1 AND EXISTS (
+  SELECT 1 FROM telegram_update u
+  WHERE u.menu_bot_id = m.bot_id AND u.chat_id = m.chat_id
+    AND u.menu_evidence_before > m.rejected_at AND u.received_at > m.rejected_at
+);

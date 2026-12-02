@@ -543,6 +543,22 @@ func (q *Queries) TelegramMenuMissingRecord(ctx context.Context, arg TelegramMen
 	return err
 }
 
+const telegramMenuMissingRecover = `-- name: TelegramMenuMissingRecover :execrows
+DELETE FROM telegram_menu_missing m WHERE m.bot_id = $1 AND EXISTS (
+  SELECT 1 FROM telegram_update u
+  WHERE u.menu_bot_id = m.bot_id AND u.chat_id = m.chat_id
+    AND u.menu_evidence_before > m.rejected_at AND u.received_at > m.rejected_at
+)
+`
+
+func (q *Queries) TelegramMenuMissingRecover(ctx context.Context, botID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, telegramMenuMissingRecover, botID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
 WHERE state = 'open' AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
@@ -2053,18 +2069,21 @@ func (q *Queries) TelegramUnknownSenders(ctx context.Context) ([]TelegramUnknown
 }
 
 const telegramUpdateAdd = `-- name: TelegramUpdateAdd :execrows
-INSERT INTO telegram_update(id, update_id, payload, chat_id, message_id, from_id)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO telegram_update(id, update_id, payload, chat_id, message_id, from_id, menu_bot_id, menu_evidence_before)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8)
 ON CONFLICT DO NOTHING
 `
 
 type TelegramUpdateAddParams struct {
-	ID        string
-	UpdateID  int64
-	Payload   []byte
-	ChatID    *int64
-	MessageID *int64
-	FromID    *int64
+	ID                 string
+	UpdateID           int64
+	Payload            []byte
+	ChatID             *int64
+	MessageID          *int64
+	FromID             *int64
+	MenuBotID          *int64
+	MenuEvidenceBefore *time.Time
 }
 
 func (q *Queries) TelegramUpdateAdd(ctx context.Context, arg TelegramUpdateAddParams) (int64, error) {
@@ -2075,6 +2094,8 @@ func (q *Queries) TelegramUpdateAdd(ctx context.Context, arg TelegramUpdateAddPa
 		arg.ChatID,
 		arg.MessageID,
 		arg.FromID,
+		arg.MenuBotID,
+		arg.MenuEvidenceBefore,
 	)
 	if err != nil {
 		return 0, err
@@ -2083,7 +2104,7 @@ func (q *Queries) TelegramUpdateAdd(ctx context.Context, arg TelegramUpdateAddPa
 }
 
 const telegramUpdateByMessage = `-- name: TelegramUpdateByMessage :one
-SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error FROM telegram_update WHERE chat_id = $1 AND message_id = $2 AND work_id IS NOT NULL
+SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before FROM telegram_update WHERE chat_id = $1 AND message_id = $2 AND work_id IS NOT NULL
 ORDER BY update_id DESC LIMIT 1
 `
 
@@ -2109,6 +2130,8 @@ func (q *Queries) TelegramUpdateByMessage(ctx context.Context, arg TelegramUpdat
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.LastError,
+		&i.MenuBotID,
+		&i.MenuEvidenceBefore,
 	)
 	return i, err
 }
@@ -2164,7 +2187,7 @@ func (q *Queries) TelegramUpdateDue(ctx context.Context, arg TelegramUpdateDuePa
 }
 
 const telegramUpdateGet = `-- name: TelegramUpdateGet :one
-SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error FROM telegram_update WHERE id = $1
+SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before FROM telegram_update WHERE id = $1
 `
 
 func (q *Queries) TelegramUpdateGet(ctx context.Context, id string) (TelegramUpdate, error) {
@@ -2183,6 +2206,8 @@ func (q *Queries) TelegramUpdateGet(ctx context.Context, id string) (TelegramUpd
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.LastError,
+		&i.MenuBotID,
+		&i.MenuEvidenceBefore,
 	)
 	return i, err
 }

@@ -1791,7 +1791,9 @@ CREATE TABLE telegram_update (
   "work_id" text,
   "attempts" integer NOT NULL,
   "next_attempt_at" timestamp with time zone NOT NULL,
-  "last_error" text
+  "last_error" text,
+  "menu_bot_id" bigint,
+  "menu_evidence_before" timestamp with time zone
 );
 CREATE TABLE telegram_work (
   "id" text NOT NULL,

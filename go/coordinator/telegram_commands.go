@@ -256,6 +256,20 @@ func telegramMenuStale(resetRetry bool) {
 	telegramHealth.Unlock()
 }
 
+// Recover from committed activity independently of the update journal transaction.
+func telegramMenuRecover(ctx context.Context, a *App, botID int64) error {
+	if botID == 0 {
+		return nil
+	}
+	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+		cleared, err := q.db().TelegramMenuMissingRecover(q.ctx(), botID)
+		if err == nil && cleared > 0 {
+			afterCommit(q, func() { telegramMenuStale(false) })
+		}
+		return err
+	})
+}
+
 // tgMenuCommands: the menu of a chat kind in a language.
 func tgMenuCommands(kind, lang string) []map[string]string {
 	commands := []map[string]string{}

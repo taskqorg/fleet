@@ -301,11 +301,16 @@ func TestTelegramMenuUnavailableChats(t *testing.T) {
 	botID := int64(987)
 	calls := map[int64]int{}
 	var refuseChat int64
+	var refuseIdentity bool
+	var refreshDuringRefusal bool
 	var menuReplyKey string
 	unavailable := map[int64]bool{42: true, -100: true, -200: true}
 	telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
 		switch tool {
 		case "get_me":
+			if refuseIdentity {
+				return contract.CallLine{Outcome: contract.CallOutcomeError}
+			}
 			return contract.CallLine{Outcome: contract.CallOutcomeOk, KeyFingerprint: ptr(replyKey), Output: jsonBytes(map[string]any{
 				"ok": true, "result": tgUser{ID: botID, Username: "fixture_bot"},
 			})}
@@ -314,6 +319,9 @@ func TestTelegramMenuUnavailableChats(t *testing.T) {
 			calls[chatID]++
 			key := or(menuReplyKey, replyKey)
 			if refuseChat != 0 && chatID == refuseChat {
+				if refreshDuringRefusal {
+					telegramMenuStale(false)
+				}
 				code := "http-400"
 				return contract.CallLine{CallId: "fixture-menu", KeyFingerprint: &key, Status: 400, Outcome: contract.CallOutcomeError,
 					ErrorCode: &code, Output: json.RawMessage(`{"ok":false,"description":"Bad Request: BOT_COMMAND_INVALID"}`)}
@@ -372,9 +380,18 @@ func TestTelegramMenuUnavailableChats(t *testing.T) {
 	record(1, -100, time.Now().Add(-time.Hour).Unix(), "supergroup")
 	checkPoll("old activity leaves targets skipped", true, defaultsAndValid)
 
+	renameEvidence := func(from, to string) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+			t.Fatal(err)
+		}
+	}
 	delete(unavailable, -100)
+	renameEvidence("telegram_menu_missing", "fixture_unavailable_menu")
 	record(2, -100, time.Now().Unix(), "supergroup")
+	checkPoll("recovery failure leaves menu work pending", false, map[int64]int{})
 	e.telegramPass(t, "telegram-intake")
+	renameEvidence("fixture_unavailable_menu", "telegram_menu_missing")
 	if u := e.telegramUpdate(t, "tg:2"); u.Outcome != "command" {
 		t.Fatalf("fresh message intake = %s, want command", u.Outcome)
 	}
@@ -411,7 +428,8 @@ func TestTelegramMenuUnavailableChats(t *testing.T) {
 
 	// A real refusal still waits ten minutes if another chat returns meanwhile.
 	refuseChat = -300
-	checkPoll("real refusal", true, map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -300: 2})
+	refreshDuringRefusal = true
+	checkPoll("real refusal with concurrent refresh", true, map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -300: 2})
 	telegramHealth.Lock()
 	retryAt := telegramHealth.menuRetryAt
 	telegramHealth.Unlock()
@@ -419,7 +437,7 @@ func TestTelegramMenuUnavailableChats(t *testing.T) {
 		t.Fatalf("real refusal retry in %s, want ten minutes", remaining)
 	}
 	record(4, -200, time.Now().Unix(), "group")
-	refuseChat = 0
+	refuseChat, refreshDuringRefusal = 0, false
 	checkPoll("activity keeps the refusal retry", false, map[int64]int{})
 	checkPoll("one renewed rejection for returning group", true,
 		map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -200: 1, -300: 2})
@@ -441,6 +459,17 @@ func TestTelegramMenuUnavailableChats(t *testing.T) {
 	// During adoption the gateway may still answer with the previous key.
 	// The old bot's confirmed skip must be ineligible with the new binding.
 	activeKey = "invented-next-key"
+	refuseIdentity = true
+	attemptedIntake := false
+	obs.SetSink(func(span *obs.Span) {
+		attemptedIntake = attemptedIntake || span.Name == "telegram.poll.offset-read"
+	})
+	checkPoll("failed identity refresh still enters intake preparation", false, map[int64]int{})
+	obs.SetSink(nil)
+	if !attemptedIntake {
+		t.Error("cached bot identity refresh failure stopped polling")
+	}
+	refuseIdentity = false
 	replacement := map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -200: 1, -300: 2, -201: 2, -202: 2}
 	checkPoll("unconfirmed gateway binding", false, replacement)
 	replyKey = activeKey

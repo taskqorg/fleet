@@ -280,33 +280,44 @@ func telegramPoll(ctx context.Context, a *App) error {
 	bot := tgMenuBot{id: telegramHealth.botID, key: telegramHealth.botKey}
 	bindingChanged := telegramHealth.menuKeySet != binding.KeySet
 	telegramHealth.Unlock()
+	identityOK := true
 	if bot.id == 0 || bindingChanged || (binding.Fingerprint != "" && bot.key != "" && bot.key != binding.Fingerprint) {
 		line := telegramCall(ctx, a, "get_me", struct{}{})
 		r, err := tgParse(line)
 		if err != nil {
-			telegramNote(err.Error())
-			return nil // a refused token shows on System › Access and in telegram_status; the next pass tries again
+			if bot.id == 0 {
+				telegramNote(err.Error())
+				return nil
+			}
+			// A failed refresh leaves menu identity uncertain. Keep polling
+			// and retry the identity check on the next pass.
+			identityOK = false
+		} else {
+			var me tgUser
+			_ = json.Unmarshal(r.Result, &me)
+			telegramHealth.Lock()
+			bot = tgMenuBot{id: me.ID, key: deref(line.KeyFingerprint)}
+			telegramHealth.botID, telegramHealth.botKey = bot.id, bot.key
+			telegramHealth.botUsername, telegramHealth.readsGroups = me.Username, me.ReadsGroups
+			telegramHealth.menuSet = false
+			telegramHealth.menuKeySet = binding.KeySet
+			telegramHealth.Unlock()
 		}
-		var me tgUser
-		_ = json.Unmarshal(r.Result, &me)
-		telegramHealth.Lock()
-		bot = tgMenuBot{id: me.ID, key: deref(line.KeyFingerprint)}
-		telegramHealth.botID, telegramHealth.botKey = bot.id, bot.key
-		telegramHealth.botUsername, telegramHealth.readsGroups = me.Username, me.ReadsGroups
-		telegramHealth.menuSet = false
-		telegramHealth.menuKeySet = binding.KeySet
-		telegramHealth.Unlock()
 	}
 	// A rotating snapshot, multiple active keys, or an older gateway can leave
 	// the bot for subsequent calls uncertain. Use ordinary menu eligibility.
 	menuBot := bot
-	if binding.Fingerprint == "" || binding.Fingerprint != bot.key {
+	if !identityOK || binding.Fingerprint == "" || binding.Fingerprint != bot.key {
 		menuBot = tgMenuBot{}
+	}
+	if err := telegramMenuRecover(ctx, a, menuBot.id); err != nil {
+		slog.Warn("telegram: could not recover command menu availability")
+		identityOK = false
 	}
 	telegramHealth.Lock()
 	menu, retryAt, revision := telegramHealth.menuSet, telegramHealth.menuRetryAt, telegramHealth.menuRevision
 	telegramHealth.Unlock()
-	if !menu && !time.Now().Before(retryAt) {
+	if identityOK && !menu && !time.Now().Before(retryAt) {
 		// The menu follows the registry of this build; a refusal is logged and tried again later, never stopping intake.
 		err := telegramMenu(ctx, a, menuBot)
 		if err != nil {
@@ -320,8 +331,11 @@ func telegramPoll(ctx context.Context, a *App) error {
 				retryAt = due
 			}
 		}
+		if err != nil || telegramHealth.menuRevision == revision {
+			telegramHealth.menuRetryAt = retryAt
+		}
 		if telegramHealth.menuRevision == revision {
-			telegramHealth.menuSet, telegramHealth.menuRetryAt = err == nil, retryAt
+			telegramHealth.menuSet = err == nil
 		}
 		telegramHealth.Unlock()
 	}
@@ -358,7 +372,7 @@ func telegramPoll(ctx context.Context, a *App) error {
 		// The replying gateway switched since getMe or has begun proving its key.
 		// Read the identity again before the next menu pass.
 		telegramHealth.Lock()
-		telegramHealth.botID = 0
+		telegramHealth.menuKeySet = ""
 		telegramHealth.Unlock()
 	}
 	var raws []json.RawMessage
@@ -398,6 +412,12 @@ func telegramRecordUpdates(ctx context.Context, a *App, botID int64, receivedAt 
 				if m.From != nil {
 					p.FromID = &m.From.ID
 				}
+				if date := max(m.Date, m.EditDate); botID != 0 && m.Chat.ID != 0 && date > 0 {
+					// Telegram timestamps are precise to one second. Retain
+					// evidence through the end of the reported second.
+					before := time.Unix(date, 0).Add(time.Second)
+					p.MenuBotID, p.MenuEvidenceBefore = &botID, &before
+				}
 			} else if u.CallbackQuery != nil {
 				p.FromID = &u.CallbackQuery.From.ID
 			}
@@ -410,24 +430,6 @@ func telegramRecordUpdates(ctx context.Context, a *App, botID int64, receivedAt 
 			}
 			if telegramPrivateCallback(u.CallbackQuery) {
 				taps = append(taps, tap{p.ID, u.CallbackQuery})
-			}
-			if m == nil || botID == 0 || m.Chat.ID == 0 {
-				continue
-			}
-			date := max(m.Date, m.EditDate)
-			if date <= 0 {
-				continue
-			}
-			// Telegram dates only have second precision. Activity in the same
-			// second as a rejection is enough evidence to try again.
-			cleared, err := q.db().TelegramMenuMissingClear(q.ctx(), db.TelegramMenuMissingClearParams{
-				BotID: botID, ChatID: m.Chat.ID, BeforeAt: time.Unix(date, 0).Add(time.Second),
-			})
-			if err != nil {
-				return err
-			}
-			if cleared > 0 {
-				afterCommit(q, func() { telegramMenuStale(false) })
 			}
 		}
 		return kitNotify(q, "telegram-intake")

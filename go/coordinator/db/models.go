@@ -2298,18 +2298,20 @@ type TelegramTurn struct {
 }
 
 type TelegramUpdate struct {
-	ID            string
-	UpdateID      int64
-	ReceivedAt    time.Time
-	Payload       []byte
-	ChatID        *int64
-	MessageID     *int64
-	FromID        *int64
-	Outcome       string
-	WorkID        *string
-	Attempts      int32
-	NextAttemptAt time.Time
-	LastError     *string
+	ID                 string
+	UpdateID           int64
+	ReceivedAt         time.Time
+	Payload            []byte
+	ChatID             *int64
+	MessageID          *int64
+	FromID             *int64
+	Outcome            string
+	WorkID             *string
+	Attempts           int32
+	NextAttemptAt      time.Time
+	LastError          *string
+	MenuBotID          *int64
+	MenuEvidenceBefore *time.Time
 }
 
 type TelegramWork struct {
