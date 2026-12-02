@@ -249,7 +249,7 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		var frames map[string][]telegramDecisionFrame
 		if open {
 			var err error
-			frames, err = telegramDecisionFrames(q, row, data, lang)
+			frames, err = telegramDecisionFallbackFrames(q, row, data, lang)
 			if err != nil {
 				return "", tgMarkup{}, err
 			}
@@ -326,12 +326,19 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		main = telegramCardSubstance(main)
 	}
 	lines := []string{ref, main}
-	if kind == "acceptance" || kind == "choice" && details == "" {
+	if kind == "acceptance" {
 		lines[1] = telegramCardSection(lang, "decisionHeadingSummary", main)
+	} else if kind == "choice" && details == "" {
+		lines[1] = telegramCardSummary(lang, main)
 	}
 
 	if details != "" {
-		lines = append(lines, telegramCardSection(lang, "decisionHeadingSummary", telegramCardExcerpt(telegramCardText(details, lang), 600)))
+		detail := telegramCardExcerpt(telegramCardText(details, lang), 600)
+		section := telegramCardSection(lang, "decisionHeadingSummary", detail)
+		if kind == "choice" {
+			section = telegramCardSummary(lang, detail)
+		}
+		lines = append(lines, section)
 	}
 	rec := decisionRecommendation(data)
 	if rec == nil && data.DeliveryAuthority != nil {
@@ -349,7 +356,7 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		var frames map[string][]telegramDecisionFrame
 		if open {
 			var err error
-			frames, err = telegramDecisionFrames(q, row, data, lang)
+			frames, err = telegramDecisionFallbackFrames(q, row, data, lang)
 			if err != nil {
 				return "", tgMarkup{}, err
 			}
@@ -384,7 +391,7 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 					line += " — " + telegramCardText(effect, lang)
 				}
 			}
-			line = strings.Join(appendDecisionArtifactLinks([]string{line}, frames[choice]), "\n")
+			line = strings.Join(appendDecisionArtifactLinks([]string{line}, frames[choice], lang), "\n")
 			options = append(options, line)
 		}
 		lines = append(lines, telegramCardSection(lang, "decisionHeadingOptions", strings.Join(options, "\n\n")))
@@ -499,7 +506,11 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 	if lang == "ru" && presentation == nil {
 		summary = say(lang, "decisionSource", summary)
 	}
-	lines := []string{telegramCardSection(lang, "decisionHeadingSummary", summary)}
+	summarySection := telegramCardSection(lang, "decisionHeadingSummary", summary)
+	if private {
+		summarySection = telegramCardSummary(lang, summary)
+	}
+	lines := []string{summarySection}
 	if card.Unsealed != nil && *card.Unsealed {
 		lines = append(lines, say(lang, "decisionUnsealed", ""))
 	}
@@ -531,7 +542,7 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 		}
 		optionLines := []string{line}
 		if private {
-			optionLines = appendDecisionArtifactLinks(optionLines, frames[option.Value])
+			optionLines = appendDecisionArtifactLinks(optionLines, frames[option.Value], lang)
 		} else if open {
 			optionLines = appendTelegramRoomArtifactLinks(optionLines, option.ImageArtifactIds, say(lang, "decisionImage", ""))
 			drafts := slices.DeleteFunc(slices.Clone(option.DraftArtifactIds), func(id string) bool { return slices.Contains(option.ImageArtifactIds, id) })
@@ -912,6 +923,7 @@ func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now 
 
 func init() {
 	for key, words := range map[string][2]string{
+		"decisionPhotosInReplies":     {"See the photos in the replies to the decision card.", "Кадры в ответах к карточке решения."},
 		"decisionBatch":               {"Fleet decision cards", "Карточки решений Fleet"},
 		"decisionReminder":            {"Still waiting for your decision · %s", "Вашего решения всё ещё ждут · %s"},
 		"decisionClosed":              {"Decision closed in Fleet.", "Решение закрыто в Fleet."},

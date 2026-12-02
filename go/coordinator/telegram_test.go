@@ -536,6 +536,9 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		for _, label := range []string{"Desktop dark", "Desktop light", "Mobile dark", "Mobile light"} {
 			id := newID()
 			name := option + " " + label
+			if option == "header" && label == "Mobile light" {
+				name = "warning-settings-mobile-light"
+			}
 			exec(`INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,state)
 				VALUES ($1,'hello-world','prod',$2,9,'image/png',$3,'stored')`, id, strings.Repeat("c", 64), name)
 			ids = append(ids, id)
@@ -618,7 +621,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		}
 		candidate = body
 		for id, name := range frameNames {
-			if !strings.Contains(body, name+"](https://fleet.example.test/results/"+id+")") {
+			if !strings.Contains(body, telegramDecisionFrameName(name, "ru")+"](https://fleet.example.test/results/"+id+")") {
 				t.Fatalf("frame %s lost its exact named fallback", name)
 			}
 		}
@@ -657,10 +660,26 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		if !strings.Contains(markup.text, markup.gap+markup.heading) {
 			t.Fatalf("option heading lost separation: %s", markup.text)
 		}
+		// Simulate a preview extractor that discards line breaks and formatting.
+		_, after, ok := strings.Cut(markup.text, "Суть")
+		flat := strings.NewReplacer("</b>", "", "**", "", "\n", "").Replace(after)
+		if !ok || !strings.HasPrefix(strings.TrimLeft(flat, " "), "\u00a0Где") {
+			t.Fatalf("summary words join in the flattened preview: %q", flat)
+		}
 	}
-	refused := "header Mobile light"
+	refused, unconfirmed := "warning-settings-mobile-light", "sidebar Mobile dark"
 	originalUpload := telegramUploadPhoto
 	t.Cleanup(func() { telegramUploadPhoto = originalUpload })
+	originalCall := telegramCall
+	t.Cleanup(func() { telegramCall = originalCall })
+	var edited tgArgs
+	telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
+		if tool != "edit_message_text" || edited.MessageID != nil {
+			t.Fatalf("unexpected Telegram call: %s", tool)
+		}
+		edited = args.(tgArgs)
+		return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":{"message_id":901}}`)}
+	}
 	up := map[string]bool{}
 	telegramUploadPhoto = func(_ context.Context, _ *App, o db.TelegramOutbox, a db.Artifact) contract.CallLine {
 		if o.ChatID != chat || o.ReplyTo == nil || *o.ReplyTo != 901 || !strings.HasSuffix(o.Text, frameNames[a.ID]) || up[a.ID] {
@@ -670,21 +689,47 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		if a.Name == refused {
 			return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}
 		}
+		if a.Name == unconfirmed {
+			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":{"message_id":950}}`)}
+		}
 		return contract.CallLine{Outcome: contract.CallOutcomeOk,
 			Output: json.RawMessage(fmt.Sprintf(`{"ok":true,"result":{"message_id":%d,"photo":[{}]}}`, 901+len(up)))}
 	}
-	for range len(frameNames) + 1 {
+	for range len(frameNames) + 2 {
 		e.telegramPass(t, "telegram-send")
 	}
-	var sent, failed int
+	var sent, failed, unknown int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE state='sent' AND telegram_message_id IS NOT NULL),
-		count(*) FILTER (WHERE state='failed') FROM telegram_outbox WHERE kind='photo'`).Scan(&sent, &failed); err != nil {
+		count(*) FILTER (WHERE state='failed'), count(*) FILTER (WHERE state='unknown')
+		FROM telegram_outbox WHERE kind='photo'`).Scan(&sent, &failed, &unknown); err != nil {
 		t.Fatal(err)
 	}
-	if sent != 9 || failed != 1 || len(up) != 10 {
-		t.Fatalf("photo delivery: %d attempted, %d accepted, %d fallback", len(up), sent, failed)
+	if sent != 8 || failed != 1 || unknown != 1 || len(up) != 10 {
+		t.Fatalf("photo delivery: %d attempted, %d accepted, %d refused, %d unconfirmed", len(up), sent, failed, unknown)
 	}
-
+	if edited.MessageID == nil || *edited.MessageID != 901 || edited.RichMessage == nil {
+		t.Fatalf("missing in-place fallback edit: %+v", edited)
+	}
+	for id, name := range frameNames {
+		hasLink := strings.Contains(edited.RichMessage.Markdown, "/results/"+id)
+		if hasLink != (name == refused || name == unconfirmed) {
+			t.Fatalf("frame %q kept fallback=%t", name, hasLink)
+		}
+	}
+	if !strings.Contains(edited.RichMessage.Markdown, "Телефон, светлая тема · warning settings") ||
+		!strings.Contains(edited.RichMessage.Markdown, unconfirmed) ||
+		!strings.Contains(edited.RichMessage.Markdown, "Верх страницы — Показать предупреждение над списком.") {
+		t.Fatalf("edit lost the fallback label or localized effect: %+v", edited)
+	}
+	var keys tgMarkup
+	if err := json.Unmarshal(edited.ReplyMarkup, &keys); err != nil || len(keys.InlineKeyboard) != 2 || len(keys.InlineKeyboard[0]) != 3 {
+		t.Fatalf("edit lost the shared action row: %s, %v", edited.ReplyMarkup, err)
+	}
+	for i, suffix := range []string{"1", "0", "2"} {
+		if keys.InlineKeyboard[0][i]["callback_data"] != "qp:"+result.Id+":"+suffix {
+			t.Fatalf("edit changed answer values: %+v", keys.InlineKeyboard)
+		}
+	}
 }
 
 func TestTelegramLegacyOpenCardRepair(t *testing.T) {

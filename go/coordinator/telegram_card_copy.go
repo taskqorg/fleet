@@ -97,6 +97,14 @@ func telegramCardSection(lang, key, body string) string {
 	return "**" + say(lang, key, "") + "**\n" + body
 }
 
+func telegramCardSummary(lang, body string) string {
+	if lang == "ru" && strings.TrimSpace(body) != "" {
+		// Telegram's previews can omit the line break. Keep a visible word boundary.
+		body = "\u00a0" + body
+	}
+	return telegramCardSection(lang, "decisionHeadingSummary", body)
+}
+
 func telegramCardParagraphs(lines []string) string {
 	return strings.Join(slices.DeleteFunc(lines, func(line string) bool { return strings.TrimSpace(line) == "" }), "\n\n")
 }

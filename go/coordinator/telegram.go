@@ -1393,7 +1393,8 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	if strings.HasPrefix(o.ID, "qclear:qp:") || strings.HasPrefix(o.ID, "qr:") || strings.HasPrefix(o.ID, "qb:") && len(o.Payload) == 0 {
 		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 	}
-	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qrepair:") {
+	mediaEdit := strings.HasPrefix(o.ID, "qmedia:")
+	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qrepair:") || mediaEdit {
 		_, ref, _ := strings.Cut(o.ID, ":")
 		id, _, _ := strings.Cut(ref, ":")
 		allowed, err := telegramPrivateSendAllowed(q, o, id, now)
@@ -1402,6 +1403,15 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		}
 		if !allowed {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+		if mediaEdit && o.Text == "" {
+			prepared, err := telegramDecisionMediaEdit(q, &o, id)
+			if err != nil {
+				return err
+			}
+			if !prepared {
+				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+			}
 		}
 	}
 	tool, args := "send_message", tgArgs{ChatID: o.ChatID}
@@ -1475,7 +1485,7 @@ func tgRichFormatted(o db.TelegramOutbox, now time.Time) *tgRichMessage {
 	}
 	md := tgRich(o.Text, now)
 	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qlog:") ||
-		strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qrepair:") {
+		strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qrepair:") || strings.HasPrefix(o.ID, "qmedia:") {
 		// Telegram's paragraph rendering collapses adjacent blocks. A hard break around a nonbreaking space
 		// retains the requested empty line without changing the stored HTML and plain fallback source.
 		md = strings.ReplaceAll(md, "\n\n**", "  \n\u00a0  \n**")
@@ -1534,7 +1544,13 @@ type tgMarkup struct {
 func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine) error {
 	r, err := tgParse(line)
 	settle := func(state string, id *int64, cause *string) error {
-		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause})
+		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause})
+		if err != nil || o.Kind != "photo" {
+			return err
+		}
+		_, ref, _ := strings.Cut(o.ID, ":")
+		questionID, _, _ := strings.Cut(ref, ":")
+		return telegramDecisionPhotoSettled(q, o, questionID)
 	}
 	if err == nil {
 		var sent struct {

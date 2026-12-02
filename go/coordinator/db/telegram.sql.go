@@ -203,6 +203,66 @@ func (q *Queries) TelegramDecisionAskRecommendation(ctx context.Context, arg Tel
 	return result.RowsAffected(), nil
 }
 
+const telegramDecisionMediaEditPrepare = `-- name: TelegramDecisionMediaEditPrepare :exec
+UPDATE telegram_outbox SET text = $1, payload = $2 WHERE id = $3 AND state='pending'
+`
+
+type TelegramDecisionMediaEditPrepareParams struct {
+	Text    string
+	Payload []byte
+	ID      string
+}
+
+func (q *Queries) TelegramDecisionMediaEditPrepare(ctx context.Context, arg TelegramDecisionMediaEditPrepareParams) error {
+	_, err := q.db.Exec(ctx, telegramDecisionMediaEditPrepare, arg.Text, arg.Payload, arg.ID)
+	return err
+}
+
+const telegramDecisionPhotoDeliveries = `-- name: TelegramDecisionPhotoDeliveries :many
+SELECT state, telegram_message_id, text, payload
+FROM telegram_outbox
+WHERE starts_with(id, 'qphoto:' || $1::text || ':')
+  AND kind='photo' AND chat_id=$2 AND reply_to=$3
+`
+
+type TelegramDecisionPhotoDeliveriesParams struct {
+	QuestionID string
+	ChatID     int64
+	ReplyTo    *int64
+}
+
+type TelegramDecisionPhotoDeliveriesRow struct {
+	State             string
+	TelegramMessageID *int64
+	Text              string
+	Payload           []byte
+}
+
+func (q *Queries) TelegramDecisionPhotoDeliveries(ctx context.Context, arg TelegramDecisionPhotoDeliveriesParams) ([]TelegramDecisionPhotoDeliveriesRow, error) {
+	rows, err := q.db.Query(ctx, telegramDecisionPhotoDeliveries, arg.QuestionID, arg.ChatID, arg.ReplyTo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramDecisionPhotoDeliveriesRow
+	for rows.Next() {
+		var i TelegramDecisionPhotoDeliveriesRow
+		if err := rows.Scan(
+			&i.State,
+			&i.TelegramMessageID,
+			&i.Text,
+			&i.Payload,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const telegramDecisionSaveRecommendation = `-- name: TelegramDecisionSaveRecommendation :execrows
 UPDATE question SET data=data || $1::jsonb
 WHERE question.id = $2 AND (question.state='open' OR $3::boolean AND question.state='answered')
