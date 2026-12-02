@@ -5,13 +5,14 @@ import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from
 import type { JSX } from '@solidjs/web';
 import { Button, Icon, Skeleton } from './controls/primitives.tsx';
 import { actions } from './registry.ts';
+import { createListEnd } from './list-end.ts';
 
 /** One page of rows and the cursor of the page after it (null: the last page). */
 export type Page<R, C> = { rows: R[]; next: C | null };
 
 /** What a list end needs: whether a page is loading, the last error, whether the list is complete, and the two actions. */
 export type Pager = {
-  /** Rows shown so far: a change re-checks the end, so a page that leaves the end in view asks for the next. */
+  /** Rows loaded so far. A change re-checks whether the list end can load another page. */
   readonly size: number;
   readonly loading: boolean;
   readonly error: string | null;
@@ -39,11 +40,24 @@ export function createPages<R, C>(o: {
   const [next, setNext] = createSignal<C | null | undefined>(undefined, { ownedWrite: true });
   const [loading, setLoading] = createSignal(false, { ownedWrite: true });
   const [error, setError] = createSignal<string | null>(null, { ownedWrite: true });
+  const loadedCursors = new Set<C>();
   let flight: AbortController | null = null;
   const stop = () => { flight?.abort(); flight = null; };
   onCleanup(stop);
-  createEffect(() => o.reset?.(), () => { stop(); setKept([]); setNext(undefined); setLoading(false); setError(null); });
-  const dedupe = (rows: R[]) => { const seen = new Set<string>(); return rows.filter(r => { const k = o.key(r); if (seen.has(k)) return false; seen.add(k); return true; }); };
+  createEffect(() => o.reset?.(), () => {
+    stop();
+    loadedCursors.clear();
+    setKept([]);
+    setNext(undefined);
+    setLoading(false);
+    setError(null);
+  });
+  const dedupe = (rows: R[], seen = new Set<string>()) => rows.filter(row => {
+    const key = o.key(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   // A reread first page wins by key; a row it no longer holds stays from the pages read before (it may only have moved
   // down when new rows arrived), so nothing the person saw jumps away while they scroll.
   const rows = createMemo(() => {
@@ -65,8 +79,13 @@ export function createPages<R, C>(o: {
       page => {
         if (flight !== ctl) return;
         flight = null;
-        setKept(k => dedupe([...untrack(rows), ...k, ...page.rows]));
-        setNext(() => page.next);
+        const seen = new Set<string>();
+        const previous = dedupe([...untrack(rows), ...untrack(kept)], seen);
+        const added = dedupe(page.rows, seen);
+        loadedCursors.add(c);
+        const stalled = added.length === 0 || (page.next !== null && loadedCursors.has(page.next));
+        setKept([...previous, ...added]);
+        setNext(() => stalled ? null : page.next);
         setLoading(false);
       },
       (e: unknown) => {
@@ -118,26 +137,28 @@ function scrollRoot(el: Element): Element | null {
 
 /**
  * The end of an infinite list: an invisible sentinel that asks for the next page when it comes within a few rows of
- * view, the quiet loading row while a page is in flight, one danger row with Retry when it failed, and nothing at all
- * once the list is complete. Place it right after the last row.
+ * view, with a quiet manual action if the end stays visible after two automatic requests. Place it right after the
+ * last row.
  */
 export function ListEnd(p: { pages: Pager; what?: string; rows?: number }) {
   const [el, setEl] = createSignal<HTMLDivElement | undefined>(undefined, { ownedWrite: true });
-  const [near, setNear] = createSignal(false, { ownedWrite: true });
+  const end = createListEnd(() => p.pages);
   createEffect(el, node => {
     if (!node || typeof IntersectionObserver === 'undefined') return;
     // Five rows ahead of the end, so the next page is usually there before the person reaches it.
-    const io = new IntersectionObserver(es => setNear(es.some(e => e.isIntersecting)), { root: scrollRoot(node), rootMargin: '0px 0px 200px 0px' });
+    const io = new IntersectionObserver(entries => {
+      for (const entry of entries) end.intersect(entry.isIntersecting);
+    }, { root: scrollRoot(node), rootMargin: '0px 0px 200px 0px' });
     io.observe(node);
     return () => io.disconnect();
-  });
-  // One trigger per arrival: a page that leaves the end in view asks for the next as soon as it lands.
-  createEffect(() => [near(), p.pages.size, p.pages.loading, p.pages.error, p.pages.done] as const, ([n, , loading, error, done]) => {
-    if (n && !loading && !error && !done) p.pages.more();
   });
   return (
     <div class="list-end" data-ui="list-end">
       <div ref={setEl} class="list-sentinel" aria-hidden="true" />
+      <Show when={end.showMore()}>
+        <Button kind="quiet" label="Load more" name={p.what ? `Load more: ${p.what.toLowerCase()}` : undefined}
+          busy={p.pages.loading} onClick={end.loadMore} />
+      </Show>
       <Show when={p.pages.loading}><Skeleton rows={p.rows ?? 3} /></Show>
       <Show when={p.pages.error} keyed>{e => (
         <div class="list-error" role="alert">

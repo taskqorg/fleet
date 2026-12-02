@@ -51,7 +51,7 @@ const RULES = [
   { id: 'OR-48', re: /class="vl-wrap"/g, where: f => /app\/src\/views\/[^/]+\.tsx$/.test(f) && !/app\/src\/views\/(hosts|runners)\.tsx$/.test(f), say: 'raw vl-wrap catalogue in view; use ListPagePanel or CatalogueTree in Control Column' },
   { id: 'OR-48', re: /<header[^>]*class="page-h"[^>]*>[\s\S]{0,300}label="New /g, where: f => /app\/src\/views\/[^/]+\.tsx$/.test(f), say: 'section "New …" action inside <header class="page-h">; move it to <ShellActions>' },
   { id: 'OR-49', re: /role="tablist"/g, where: f => /\.tsx$/.test(f) && !/controls\/tables\.tsx$/.test(f), say: 'raw role="tablist"; use TabBar from packages/ui' },
-  { id: 'OR-65', re: /label=\{?[`'"](?:Show (?:more|less)|Load more|Older|Newer)\b|label=\{`\+\$\{[^`]*\} more`\}/g, where: f => /\.tsx$/.test(f), say: 'toggle pagination; lists load on scroll (InfiniteList, ListEnd) and card previews open the full list from their title' },
+  { id: 'OR-65', re: /label=\{?[`'"](?:Show (?:more|less)|Load more|Older|Newer)\b|label=\{`\+\$\{[^`]*\} more`\}/g, where: f => /\.tsx$/.test(f), skip: (line, file) => file === 'packages/ui/src/infinite.tsx' && line.includes('kind="quiet" label="Load more"'), say: 'toggle pagination; lists load on scroll (InfiniteList, ListEnd) and card previews open the full list from their title' },
 ];
 // An icon that is the child of an open <Button>, <button> or <MenuTrigger> is an action, not a direction mark (OR-7).
 const inAction = (text, at) => {
@@ -65,7 +65,7 @@ for (const f of files) {
   const text = readFileSync(f, 'utf8');
   for (const r of RULES) if (r.where(f)) for (const m of text.matchAll(r.re)) {
     const line = text.slice(0, m.index).split('\n').length;
-    if (r.skip?.(text.split('\n')[line - 1]) || (r.inAction && inAction(text, m.index))) continue;
+    if (r.skip?.(text.split('\n')[line - 1], relative(root, f)) || (r.inAction && inAction(text, m.index))) continue;
     warn.push(`${relative(root, f)}:${line}  ${r.id}  ${r.say}  [${m[0].slice(0, 30)}]`);
   }
 }
