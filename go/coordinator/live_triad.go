@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -52,7 +53,7 @@ func liveLeadPoints(rows []db.LiveLeadTasksRow) []contract.LiveLeadPoint {
 }
 
 func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLeadPoint {
-	var queued, agent, human, delivery, elapsed, cycle []float64
+	var samples []contract.LiveLeadStats
 	var first, classified float64
 	for _, row := range rows {
 		if row.Attempt == "first" {
@@ -64,35 +65,33 @@ func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLead
 		if !row.TimingKnown {
 			continue
 		}
-		queued = append(queued, max(0, row.TotalMs-row.AgentMs-row.HumanMs-row.DeliveryMs))
-		agent = append(agent, row.AgentMs)
-		human = append(human, row.HumanMs)
-		delivery = append(delivery, row.DeliveryMs)
-		elapsed = append(elapsed, row.TotalMs)
-		cycle = append(cycle, row.TotalMs-row.HumanMs)
+		samples = append(samples, contract.LiveLeadStats{
+			QueuedMs: max(0, row.TotalMs-row.AgentMs-row.HumanMs-row.DeliveryMs),
+			AgentMs:  row.AgentMs, HumanMs: row.HumanMs, DeliveryMs: row.DeliveryMs, P50Ms: row.TotalMs,
+		})
 	}
-	out := contract.LiveLeadPoint{From: hour.UTC().Format(time.RFC3339), FirstPass: liveRatio(first, classified)}
-	if len(elapsed) == 0 {
+	out := contract.LiveLeadPoint{
+		From: hour.UTC().Format(time.RFC3339), FirstPass: liveRatio(first, classified), SampleCount: ptr(int64(len(samples))),
+	}
+	if len(samples) == 0 {
 		return out
 	}
 
-	for _, series := range [][]float64{queued, agent, human, delivery, elapsed, cycle} {
-		slices.Sort(series)
+	lead := liveLeadStats(slices.Clone(samples))
+	for i := range samples {
+		samples[i].P50Ms -= samples[i].HumanMs
+		samples[i].HumanMs = 0
 	}
-	lead := contract.LiveLeadStats{
-		QueuedMs: liveQuantile(queued, .5), AgentMs: liveQuantile(agent, .5),
-		HumanMs: liveQuantile(human, .5), DeliveryMs: liveQuantile(delivery, .5),
-		P50Ms: liveQuantile(elapsed, .5), P90Ms: liveQuantile(elapsed, .9),
-	}
-	system := lead
-	system.HumanMs = 0
-	system.P50Ms, system.P90Ms = liveQuantile(cycle, .5), liveQuantile(cycle, .9)
+	system := liveLeadStats(samples)
 	out.Lead, out.Cycle = &lead, &system
 	return out
 }
 
-func liveQuantile(sorted []float64, p float64) float64 {
-	return sorted[int(math.Ceil(p*float64(len(sorted))))-1]
+func liveLeadStats(samples []contract.LiveLeadStats) contract.LiveLeadStats {
+	slices.SortStableFunc(samples, func(a, b contract.LiveLeadStats) int { return cmp.Compare(a.P50Ms, b.P50Ms) })
+	stats := samples[(len(samples)-1)/2]
+	stats.P90Ms = samples[int(math.Ceil(.9*float64(len(samples))))-1].P50Ms
+	return stats
 }
 
 type liveReleaseCoverage struct {
@@ -121,26 +120,9 @@ func readLiveReleaseCoverage(q *Request) (liveReleaseCoverage, error) {
 	return out, err
 }
 
-func (c liveReleaseCoverage) during(hour time.Time) (*int64, string) {
+// during returns the confirmed count and, when the exact count is unknown, its coverage gap.
+func (c liveReleaseCoverage) during(hour time.Time) (int64, string) {
 	end := hour.Add(time.Hour)
-	if c.historyFrom.IsZero() || hour.Before(c.historyFrom) || end.After(c.historyThrough) {
-		return nil, "Release history unavailable for this hour"
-	}
-	observed := false
-	for _, sighting := range c.site {
-		if sighting.CoveredFrom == nil {
-			if sighting.FirstSeen.Before(end) && sighting.LastSeen.After(hour) {
-				return nil, "Site observation gap"
-			}
-			continue
-		}
-		if !sighting.CoveredFrom.After(hour) && !sighting.LastSeen.Before(end) {
-			observed = true
-		}
-	}
-	if !observed {
-		return nil, "Site observation incomplete"
-	}
 	tags := map[string]bool{}
 	latestBefore := ""
 	for _, release := range c.releases {
@@ -154,13 +136,32 @@ func (c liveReleaseCoverage) during(hour time.Time) (*int64, string) {
 			tags[release.Tag] = true
 		}
 	}
+	confirmed := int64(len(tags))
+	if c.historyFrom.IsZero() || hour.Before(c.historyFrom) || end.After(c.historyThrough) {
+		return confirmed, "Release history unavailable for this hour"
+	}
+	observed := false
+	for _, sighting := range c.site {
+		if sighting.CoveredFrom == nil {
+			if sighting.FirstSeen.Before(end) && sighting.LastSeen.After(hour) {
+				return confirmed, "Site observation gap"
+			}
+			continue
+		}
+		if !sighting.CoveredFrom.After(hour) && !sighting.LastSeen.Before(end) {
+			observed = true
+		}
+	}
+	if !observed {
+		return confirmed, "Site observation incomplete"
+	}
 	for _, release := range c.releases {
 		if (release.UiOnSite == nil || isTrue(release.TimingUnknown)) && release.Published >= latestBefore &&
 			release.Published < end.Format(time.RFC3339) {
-			return nil, "Release site timing unavailable"
+			return confirmed, "Release site timing unavailable"
 		}
 	}
-	return ptr(int64(len(tags))), ""
+	return confirmed, ""
 }
 
 func liveWastePoints(from, to time.Time, spend []db.LiveWasteSpendRow, releases liveReleaseCoverage) []contract.LiveWastePoint {
@@ -172,20 +173,26 @@ func liveWastePoints(from, to time.Time, spend []db.LiveWasteSpendRow, releases 
 	out := []contract.LiveWastePoint{}
 	for hour := from.UTC(); hour.Before(to); hour = hour.Add(time.Hour) {
 		n, reason := releases.during(hour)
-		p := contract.LiveWastePoint{From: hour.Format(time.RFC3339), Releases: n, ReleaseCoverageReason: reason}
+		p := contract.LiveWastePoint{From: hour.Format(time.RFC3339), ReleaseCoverageReason: reason}
 		groups := map[string]*float64{}
 		for _, row := range byHour[hour] {
 			if row.ExternalSpend {
-				p.Releases, p.ReleaseCoverageReason = nil, "Release coverage missing for some spend"
+				p.ReleaseCoverageReason = "Release coverage missing for some spend"
 			}
+			groups[row.Category] = nil
 			if row.KnownRuns > 0 || row.IncompleteRuns == 0 {
 				groups[row.Category] = ptr(row.Usd)
 			}
 			p.IncompleteRuns += row.IncompleteRuns
 		}
+		if p.ReleaseCoverageReason == "" {
+			p.Releases = ptr(n)
+		} else if n > 0 {
+			p.ConfirmedReleases = ptr(n)
+		}
 		known := func(category string) *float64 {
-			value := groups[category]
-			if value == nil && p.IncompleteRuns == 0 {
+			value, present := groups[category]
+			if !present {
 				return ptr(0.0)
 			}
 			return value

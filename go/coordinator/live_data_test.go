@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // opInto: POST /api/ops/<op> as headers say, decoded into out; any status but 200 fails the test.
@@ -52,6 +53,8 @@ func TestLiveTriad(t *testing.T) {
 		       VALUES($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4)`, task+"-run", task+"-session", at(-5), at(15))
 		write(`INSERT INTO question(id,kind,project_id,task_id,state,text,asked_at,answered_at,addressed_to)
 		       VALUES($1,'operator_decision','fleet',$2,'answered','Fixture wait',$3,$4,$5)`, task+"-wait", task, at(1), at(9), testOwnerEmail)
+		write(`INSERT INTO question(id,kind,project_id,task_id,state,text,asked_at,answered_at,addressed_to)
+		       VALUES($1,'operator_decision','fleet',$2,'answered','Overlapping wait',$3,$4,$5)`, task+"-overlap", task, at(4), at(8), testOwnerEmail)
 		write(`INSERT INTO delivery_pr(id,number,payload,project_id) VALUES($1,$2,$3,'fleet')`, task+"-pr", number,
 			map[string]any{"url": task, "mergeSha": strings.Repeat("b", 40), "headSha": strings.Repeat("c", 40), "opened": stamp(12), "merged": stamp(33),
 				"queueRuns": number, "prCiDone": stamp(21), "prCiRetried": false, "mqCiDone": stamp(30)})
@@ -126,17 +129,18 @@ func TestLiveTriad(t *testing.T) {
 	}
 	lead := got.Lead[0]
 	min := float64(time.Minute.Milliseconds())
-	wantLead := contract.LiveLeadStats{QueuedMs: 5 * min, AgentMs: 12 * min, HumanMs: 8 * min,
+	wantLead := contract.LiveLeadStats{QueuedMs: 5 * min, AgentMs: 13 * min, HumanMs: 8 * min,
 		DeliveryMs: 24 * min, P50Ms: 50 * min, P90Ms: 50 * min}
 	wantCycle := wantLead
 	wantCycle.HumanMs, wantCycle.P50Ms, wantCycle.P90Ms = 0, 42*min, 42*min
-	if lead.From != stamp(0) || lead.Lead == nil || *lead.Lead != wantLead || lead.Cycle == nil || *lead.Cycle != wantCycle || lead.FirstPass == nil || *lead.FirstPass != .5 {
+	if lead.From != stamp(0) || valueOr(lead.SampleCount) != 2 || lead.Lead == nil || *lead.Lead != wantLead || lead.Cycle == nil || *lead.Cycle != wantCycle || lead.FirstPass == nil || *lead.FirstPass != .5 {
 		t.Fatalf("lead partitions and first-pass rate: %+v", lead)
 	}
 	released, burn, unknown := got.Waste[0], got.Waste[1], got.Waste[2]
 	if released.Releases == nil || *released.Releases != 1 || released.DeliveredUsd != nil ||
 		burn.Releases == nil || *burn.Releases != 0 || burn.FailedUsd == nil || *burn.FailedUsd != 6.2 ||
-		burn.IncompleteRuns == 0 || unknown.Releases != nil || unknown.ReleaseCoverageReason == "" || unknown.IncompleteRuns != 2 {
+		burn.IncompleteRuns == 0 || unknown.Releases != nil || unknown.ReleaseCoverageReason == "" || unknown.IncompleteRuns != 2 ||
+		unknown.FailedUsd == nil || *unknown.FailedUsd != 0 || unknown.InProgressUsd != nil {
 		t.Fatalf("release and spend coverage: %+v", got.Waste)
 	}
 	// The same completed attempt can arrive again with its corrected start.
@@ -170,7 +174,8 @@ func TestLiveTriad(t *testing.T) {
 	e.opInto(t, "analytics_live_indices", map[string]any{
 		"triad": true, "projectId": "fleet", "window": map[string]string{"from": stamp(0), "to": stamp(180)},
 	}, e.ownerHeaders(), &partial)
-	if partial.Lead[0].Lead == nil || partial.Lead[0].Lead.DeliveryMs != 25*min ||
+	if valueOr(partial.Lead[0].SampleCount) != 1 || partial.Lead[0].Lead == nil || partial.Lead[0].Lead.DeliveryMs != 25*min ||
+		partial.Waste[0].Releases != nil || valueOr(partial.Waste[0].ConfirmedReleases) != 1 ||
 		partial.Waste[1].Releases != nil || partial.Waste[1].ReleaseCoverageReason != "Release site timing unavailable" {
 		t.Fatalf("partial timing: lead=%+v spend=%+v", partial.Lead, partial.Waste)
 	}
@@ -189,4 +194,19 @@ func TestLiveTriad(t *testing.T) {
 		t.Fatalf("scope coverage: %+v", partial.Waste[1])
 	}
 
+}
+
+func TestLiveLeadStagesFollowMedianTask(t *testing.T) {
+	hour := time.Unix(0, 0)
+	got := liveLeadPoint(hour, []db.LiveLeadTasksRow{
+		{TimingKnown: true, TotalMs: 60, AgentMs: 50, HumanMs: 5},
+		{TimingKnown: true, TotalMs: 90, AgentMs: 5, HumanMs: 80},
+		{TimingKnown: true, TotalMs: 120, AgentMs: 10, DeliveryMs: 100},
+		{Attempt: "first"},
+	})
+	lead := contract.LiveLeadStats{QueuedMs: 5, AgentMs: 5, HumanMs: 80, P50Ms: 90, P90Ms: 120}
+	cycle := contract.LiveLeadStats{QueuedMs: 5, AgentMs: 50, P50Ms: 55, P90Ms: 120}
+	if valueOr(got.SampleCount) != 3 || valueOr(got.FirstPass) != 1 || valueOr(got.Lead) != lead || valueOr(got.Cycle) != cycle {
+		t.Fatalf("sample count %d, lead %+v, cycle %+v, first pass %v", valueOr(got.SampleCount), got.Lead, got.Cycle, got.FirstPass)
+	}
 }

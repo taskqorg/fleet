@@ -288,7 +288,7 @@ SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog
           ELSE 'unknown'
         END)::text AS attempt
 FROM partitioned i
-ORDER BY 1;
+ORDER BY 1, i.id;
 
 -- name: LiveWasteSpend :many
 WITH relevant AS MATERIALIZED (

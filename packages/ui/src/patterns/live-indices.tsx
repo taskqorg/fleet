@@ -34,6 +34,15 @@ const stageNames = ['Queued', 'Agent work', 'Human wait', 'Delivery'];
 const spendKeys = ['deliveredUsd', 'inProgressUsd', 'failedUsd', 'unattributedUsd'] as const;
 const spendNames = ['Delivered in releases', 'In progress', 'Failed / retries', 'Unattributed spend'];
 const ms = (value?: number) => value == null ? '–' : duration(value / 1000).text;
+const leadCap = 24 * HOUR;
+const leadScaleOffset = 5 * 60_000;
+const leadTicks = [
+  { value: 15 * 60_000, label: '15m' }, { value: HOUR, label: '1h' },
+  { value: 4 * HOUR, label: '4h' }, { value: leadCap, label: '1d' },
+];
+const stackTop = .10, stackBottom = .92;
+const leadY = (value: number) => stackBottom - (stackBottom - stackTop) *
+  Math.log1p(Math.min(value, leadCap) / leadScaleOffset) / Math.log1p(leadCap / leadScaleOffset);
 
 type StackPoint = { values: (number | null)[]; tail?: number; burn?: boolean };
 type Mode = 'flow' | 'reasons' | 'lead' | 'cost';
@@ -41,7 +50,9 @@ const sum = (values: (number | null | undefined)[]) => values.reduce<number>((to
 const knownSpend = (point?: Waste) => {
   if (!point) return null;
   const values = spendKeys.map(key => point[key]);
-  return values.some(value => value != null) ? sum(values) : null;
+  const total = sum(values);
+  if (point.incompleteRuns && total === 0) return null;
+  return values.some(value => value != null) ? total : null;
 };
 const burn = (point?: Waste) => point?.releases === 0 && (knownSpend(point) ?? 0) > 0;
 /** One canvas layer. `max` is the top of the value axis; `days` are the hour indexes where a local day starts. */
@@ -99,13 +110,15 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
       return;
     }
     const stackPlot = mode === 'lead' || mode === 'cost';
-    const top = stackPlot ? h * .10 : 2;
-    const bottom = stackPlot ? h * .92 : h - 2;
-    const yAt = (v: number) => bottom - (bottom - top) * Math.min(v, max) / max;
+    const top = stackPlot ? h * stackTop : 2;
+    const bottom = stackPlot ? h * stackBottom : h - 2;
+    const yAt = mode === 'lead' ? (v: number) => h * leadY(v)
+      : (v: number) => bottom - (bottom - top) * Math.min(v, max) / max;
     dayLines();
     ctx.strokeStyle = token('--line');
     ctx.lineWidth = 1;
-    [0, max / 2, max].forEach(v => {
+    const guides = mode === 'lead' ? leadTicks.map(tick => tick.value) : [max / 2, max];
+    [0, ...guides].forEach(v => {
       const y = yAt(v);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     });
@@ -237,7 +250,6 @@ export function LiveIndices(p: {
     const value = waste().get(h);
     return value ? [[h, {values: spendKeys.map(key => value[key]), burn: burn(value)}]] as const : [];
   })));
-  const leadMax = createMemo(() => capOf([...leadStack().values()].map(x => x.tail), {floor: 30 * 60_000, fence: Infinity, unit: 60_000}));
   const costMax = createMemo(() => capOf([...costStack().values()].map(x => sum(x.values)), {fence: Infinity}));
   const stallHours = () => {
     let n = 0;
@@ -270,6 +282,10 @@ export function LiveIndices(p: {
   const flowSummary = () => share(f()?.share);
   const leadTitle = () => withoutHuman() ? 'Cycle Time' : 'Lead Time';
   const leadSummary = () => ms(l()?.p50Ms);
+  const leadSamples = () => {
+    const count = lead().get(at())?.sampleCount ?? (p.data?.lead && !l() ? 0 : undefined);
+    return count == null ? '' : `${count} ${count === 1 ? 'task' : 'tasks'}`;
+  };
   const spendSummary = () => usd(knownSpend(w()));
   const chartName = {flow: 'Flow', lead: 'Lead Time', cost: 'Cost & Waste'};
   const plotArea = (kind: ChartKind, children: JSX.Element) =>
@@ -278,7 +294,8 @@ export function LiveIndices(p: {
       aria-label={p.wall ? undefined : `Inspect an hour, ${chartName[kind]}`}
       aria-valuemin={p.wall ? undefined : 0} aria-valuemax={p.wall ? undefined : hours().length - 1}
       aria-valuenow={p.wall ? undefined : index()}
-      aria-valuetext={p.wall ? undefined : `${formatHour()}, flow ${flowSummary()}, ${leadTitle()} ${leadSummary()}, spend ${spendSummary()}`}
+      aria-valuetext={p.wall ? undefined : [formatHour(), `flow ${flowSummary()}`,
+        `${leadTitle()} ${leadSummary()}`, leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
       onPointerDown={p.wall ? undefined : e => { if (e.pointerType !== 'mouse') pick(atPointer(e)); }}
       onPointerMove={p.wall ? undefined : e => {
         if (e.pointerType === 'mouse') setHover(atPointer(e));
@@ -361,12 +378,19 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>{leadTitle()}</h2><p>{withoutHuman() ? 'Task created to on site · Human wait excluded' : 'Task created to release on site'}</p></div>
-          <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span></div>
+          <div><h2>{leadTitle()}</h2><p>{withoutHuman() ? 'Task created to on site · Human wait excluded' : 'Task created to release on site'} · Log scale</p></div>
+          <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
+            <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
+          </div>
         </header>
         <div class="li-body">
           <div class="li-chart">{plotArea('lead',
-            <div class="li-stack"><Plot mode="lead" hours={hours()} stack={leadStack()} max={leadMax()} days={days()} /></div>)}</div>
+            <div class="li-stack">
+              <Plot mode="lead" hours={hours()} stack={leadStack()} max={leadCap} days={days()} />
+              <div class="li-y-axis" aria-hidden="true"><For each={leadTicks}>{tick =>
+                <span style={{top: leadY(tick.value) * 100 + '%'}}>{tick.label}</span>
+              }</For></div>
+            </div>)}</div>
           <dl class="li-side">
             <For each={stageKeys}>{(key, i) => row(
               () => key === 'humanMs' && !p.wall
@@ -393,7 +417,10 @@ export function LiveIndices(p: {
             <Show when={hours().some(hour => waste().get(hour)?.unattributedUsd != null)}>
               {row(() => spendNames[3], () => usd(w()?.unattributedUsd), 'unattributedUsd')}
             </Show>
-            {row(() => 'Releases on site', () => w()?.releases ?? '–', undefined, true)}
+            {row(() => 'Releases on site', () => {
+              const point = w();
+              return point?.releases ?? (point?.confirmedReleases ? `≥${point.confirmedReleases}` : '–');
+            }, undefined, true)}
             <div class="li-burn" data-burn={burn(w()) ? '' : undefined}>
               <dt><Icon name="triangle-alert" /> 0 releases (burn without output)</dt>
               <dd>{burn(w()) ? spendSummary() : '–'}</dd>
