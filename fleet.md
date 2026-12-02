@@ -214,10 +214,10 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
   Provider attempts and failed-job IDs stay in the journal. Readback follows the immutable run if the PR moves or closes and checks the required jobs in the replacement attempt.
   Read `ci_recovery` without contacting the provider. On a second red result or unconfirmed outcome, Fleet submits the evidence to the worker's session when the task still allows work.
   Merge-group runs use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
-- **CI and delivery blockers.** Workers report persistent publishing access, diagnostic or provider blockers
-  through `publishing_report_blocker`. Fleet binds the report to the calling execution and routes one open
-  Problem per delivery target and cause to the configured Problems duty. Recovery readback that stays
-  unconfirmed goes to the duty as well. Known code and test failures return to the worker.
+- **CI and delivery blockers.** Workers report persistent access, diagnostic or provider blockers through
+  [`publishing_report_blocker`](contracts/ops-publishing.schema.json) from their active task-bound write worktree.
+  Fleet routes one open Problem per delivery target and cause, and unconfirmed recovery readback, to the
+  configured Problems duty. Known code and test failures return to the worker.
   Only the Problem's duty bot may request an owner decision, with the affected delivery, evidence, authority
   needed, options, consequences and recommendation. The same question appears in the task, bot conversation,
   Needs you and authorized private Telegram. A confirmed head or run change, closure, resolution or relevant
