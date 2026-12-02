@@ -153,12 +153,14 @@ func (c cleanupLedger) record(trigger string) {
 }
 
 // removeDir removes a directory tree and adds it to the ledger.
-func (c *cleanupLedger) removeDir(d string) {
+func (c *cleanupLedger) removeDir(d string) error {
 	size := treeSize(d)
-	if err := removeTree(d); err == nil {
-		c.dirs++
-		c.bytes += size
+	if err := removeTree(d); err != nil {
+		return err
 	}
+	c.dirs++
+	c.bytes += size
+	return nil
 }
 
 // removeTree: os.RemoveAll, and once more after making every folder writable: a Go module cache (GOMODCACHE) is
@@ -177,16 +179,27 @@ func removeTree(d string) error {
 }
 
 func treeSize(d string) int64 {
+	size, _ := measureTree(d)
+	return size
+}
+
+func measureTree(d string) (int64, bool) {
 	var n int64
+	complete := true
 	_ = filepath.WalkDir(d, func(_ string, e fs.DirEntry, err error) error {
-		if err == nil && !e.IsDir() {
-			if i, err := e.Info(); err == nil {
+		if err != nil {
+			complete = false
+		} else if !e.IsDir() {
+			i, err := e.Info()
+			if err != nil {
+				complete = false
+			} else {
 				n += i.Size()
 			}
 		}
 		return nil
 	})
-	return n
+	return n, complete
 }
 
 // cleanupRun: after a run's owned tree is killed, its marked processes that escaped it (double fork, setsid) are
@@ -250,11 +263,12 @@ func (e *executor) startSweep() {
 	errtrack.Go("cleanup.sweep", func() {
 		for {
 			now := time.Now()
-			c := sweepSessions(roots, e.sessionBusy, age, now)
+			diagnostic := e.newInventoryDiagnostic()
+			c := sweepSessions(roots, e.sessionCleanupBlock, age, now, diagnostic)
 			if tmp {
 				c.add(sweepTmp("/tmp", age, now))
 			}
-			c.add(e.inventoryPass(roots, tmp))
+			c.add(e.inventoryPass(roots, tmp, diagnostic))
 			c.record("sweep")
 			time.Sleep(time.Hour)
 		}
@@ -291,7 +305,7 @@ func (e *executor) sessionCleanupBlock(session string) contract.InventoryOutcome
 // workspaces/*: teardown on delivery or archive removes those, keeping work it must keep), no launch of its session is
 // journaled, and nothing in it changed for age. What remains is rebuilt by the next turn: per-run logs already sent,
 // inputs fetched per run, caches.
-func sweepSessions(roots []string, busy func(string) bool, age time.Duration, now time.Time) cleanupLedger {
+func sweepSessions(roots []string, block func(string) contract.InventoryOutcome, age time.Duration, now time.Time, diagnostic *inventoryDiagnostic) cleanupLedger {
 	var c cleanupLedger
 	for _, root := range roots {
 		entries, err := os.ReadDir(root)
@@ -305,22 +319,40 @@ func sweepSessions(roots []string, busy func(string) bool, age time.Duration, no
 				continue
 			}
 			if w, _ := filepath.Glob(filepath.Join(p, "worktree*")); len(w) > 0 {
+				diagnostic.swept(p, contract.InventorySweepOutcomeWorktreeLike)
 				continue
 			}
 			if w, _ := filepath.Glob(filepath.Join(p, "workspaces", "*", "worktree*")); len(w) > 0 {
+				diagnostic.swept(p, contract.InventorySweepOutcomeWorktreeLike)
 				continue
 			}
-			if newest, keep := recent(p, st, 2); keep || now.Sub(newest) < age {
+			newest, keep := recent(p, st, 2)
+			if keep {
+				diagnostic.swept(p, contract.InventorySweepOutcomeProtected)
+				continue
+			}
+			if now.Sub(newest) < age {
+				diagnostic.swept(p, contract.InventorySweepOutcomeRecent)
 				continue
 			}
 			// The journal is asked last, and the directory is first renamed away: a command accepted after that check
 			// prepares into a fresh directory instead of one being removed.
-			if busy(en.Name()) {
+			if reason := block(en.Name()); reason != "" {
+				outcome := contract.InventorySweepOutcomeBusy
+				if reason == contract.InventoryOutcomeJournalReadError {
+					outcome = contract.InventorySweepOutcomeJournalReadError
+				}
+				diagnostic.swept(p, outcome)
 				continue
 			}
 			gone := filepath.Join(root, ".sweep-"+en.Name())
-			if os.Rename(p, gone) == nil {
-				c.removeDir(gone)
+			switch {
+			case os.Rename(p, gone) != nil:
+				diagnostic.swept(p, contract.InventorySweepOutcomeRenameFailed)
+			case c.removeDir(gone) != nil:
+				diagnostic.swept(p, contract.InventorySweepOutcomeRemoveFailed)
+			default:
+				diagnostic.swept(p, contract.InventorySweepOutcomeRemoved)
 			}
 		}
 	}

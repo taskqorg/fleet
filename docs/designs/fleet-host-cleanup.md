@@ -143,7 +143,15 @@ The hourly pass of section 9 also lists every session directory that still holds
 *   **teardown:** the session is settled and one of the section 10 triggers holds; the coordinator queues the teardown command as on delivery, and the host gets it on its next poll.
 *   **unknown:** no session row, or a tombstoned one. The executor tears the worktree down itself through the same path (teardown script, `keepWhen`); what `keepWhen` keeps stays, with its reason in the ledger.
 
-No per-worktree round trip, no new poll field. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
+There is no per-worktree round trip. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
+
+#### Windows diagnostic comparison
+
+The Windows executor, including WSL reporting `win32`, records diagnostic metadata from its ordinary session-directory sweep and census. The census records each measured session directory's logical bytes, effective or legacy root class, and recognized-worktree state. A keyed host-local pseudonym identifies the same directory across passes and across sweep and census observations. The key stays on the executor. The projection carries no real paths, session identifiers or file content.
+
+Sweep receipts record the observed decision or operation result, including guard keeps, rename failures, removal failures and successful removal. A receipt survives the directory's absence from the subsequent census. Unknown-worktree reconciliation records its actual outcomes against the same directory pseudonym. A queued coordinator teardown is a verdict, and its completion remains in the existing command receipt. Absence from a census establishes only absence from that observation.
+
+An eligible snapshot has readable census coverage and a confirmed ordinary inventory. The executor holds the pending sample in memory and forwards it on the ordinary host poll until acknowledged or superseded. A restart can lose an unacknowledged sample. The coordinator accepts a snapshot only for the authenticated Windows host's current inventory and atomically retains the two latest distinct eligible snapshots in the host observation. Replays leave the pair intact, and failed, incomplete or legacy reports leave retained snapshots available. The next eligible arrival replaces older metadata. Existing scoped diagnostic reads can compare the pair. No new scan, cleanup decision, initiation, or access grant is needed.
 
 ### 12. Disk readings
 

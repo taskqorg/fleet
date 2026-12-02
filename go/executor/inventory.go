@@ -48,23 +48,36 @@ func worktreesIn(p string) []string {
 
 // takeInventory walks the sessions roots once: the directories that hold a worktree (measured each) and the disk use
 // of the others.
-func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
+func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventoryEntry, contract.HostDisk) {
 	var entries []inventoryEntry
 	var worktreeBytes, otherBytes float64
 	var worktreeCount, otherCount int64
 	for i, root := range roots {
 		list, err := os.ReadDir(root)
 		if err != nil {
+			if diagnostic != nil && (i == 0 || !os.IsNotExist(err)) {
+				diagnostic.incomplete = true
+			}
 			continue
 		}
 		for _, en := range list {
-			p := filepath.Join(root, en.Name())
-			st, err := os.Lstat(p)
-			if err != nil || !st.IsDir() || strings.HasPrefix(en.Name(), ".") {
+			if strings.HasPrefix(en.Name(), ".") {
 				continue
 			}
-			size := treeSize(p)
+			p := filepath.Join(root, en.Name())
+			st, err := os.Lstat(p)
+			if err != nil {
+				if diagnostic != nil {
+					diagnostic.incomplete = true
+				}
+				continue
+			}
+			if !st.IsDir() {
+				continue
+			}
+			size, complete := measureTree(p)
 			ws := worktreesIn(p)
+			diagnostic.measured(p, i > 0, size, len(ws) > 0, complete)
 			if len(ws) == 0 {
 				otherBytes += float64(size)
 				otherCount++
@@ -155,9 +168,9 @@ func snake(s string) string {
 }
 
 // inventoryPass: one hourly inventory; answers the ledger of the worktrees torn down here.
-func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
+func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inventoryDiagnostic) cleanupLedger {
 	startedAt := nowMs()
-	entries, disk := takeInventory(roots)
+	entries, disk := takeInventory(roots, diagnostic)
 	measureData(&disk, e.root, tmpOwned)
 	diskSpan(disk)
 	if e.url == "" {
@@ -171,7 +184,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
 	ctx, cancel := context.WithTimeout(e.baseCtx(), time.Minute)
 	defer cancel()
 	a := sendWithClient(ctx, httpClient(time.Minute), e.url, e.token, contract.RouteInventory.Path, contract.RouteInventory.Path, req)
-	report, c := e.reconcileInventory(startedAt, entries, a)
+	report, c := e.reconcileInventory(startedAt, entries, a, diagnostic)
 	e.lastInventory.Store(report)
 	return c
 }
@@ -179,7 +192,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
 // Only Fleet session IDs are reported. An arbitrary legacy directory name can contain private text.
 var inventorySessionID = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
-func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry, a answer) (*contract.DiagnosisInventory, cleanupLedger) {
+func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry, a answer, diagnostic *inventoryDiagnostic) (*contract.DiagnosisInventory, cleanupLedger) {
 	report := &contract.DiagnosisInventory{
 		StartedAt: startedAt, Response: contract.InventoryResponseResponseFailed, Candidates: []contract.InventoryCandidate{},
 	}
@@ -196,7 +209,8 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 		return report, c
 	}
 	// A malformed but decodable reply is still handled by the existing unknown-ID and journal checks.
-	if reply.Validate() == nil {
+	valid := reply.Validate() == nil
+	if valid {
 		report.Response = contract.InventoryResponseReceived
 		report.InventoryAt = reply.InventoryAt
 	}
@@ -228,7 +242,11 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 				c.add(removed)
 			}
 			report.Candidates = append(report.Candidates, candidate)
+			diagnostic.reconciled(filepath.Join(en.root, en.id), candidate.Layout, candidate.Outcome)
 		}
+	}
+	if valid && reply.RetainDiagnostic != nil && *reply.RetainDiagnostic && reply.InventoryAt != nil {
+		e.retainInventoryDiagnostic(diagnostic, *reply.InventoryAt)
 	}
 	return report, c
 }

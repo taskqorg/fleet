@@ -1877,10 +1877,11 @@ func (v *HostEvents) Validate() error {
 }
 
 type HostInventoryReply struct {
-	InventoryAt *int64   `json:"inventoryAt,omitempty"`
-	Keep        int64    `json:"keep"`
-	Teardown    []string `json:"teardown"`
-	Unknown     []string `json:"unknown"`
+	InventoryAt      *int64   `json:"inventoryAt,omitempty"`
+	Keep             int64    `json:"keep"`
+	RetainDiagnostic *bool    `json:"retainDiagnostic,omitempty"`
+	Teardown         []string `json:"teardown"`
+	Unknown          []string `json:"unknown"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2028,6 +2029,63 @@ func (v *InventoryCandidate) Validate() error {
 	return nil
 }
 
+type InventoryDiagnostic struct {
+	Directories []InventoryDirectory        `json:"directories"`
+	InventoryAt int64                       `json:"inventoryAt"`
+	Reconciled  []InventoryReconcileReceipt `json:"reconciled"`
+	Sweep       []InventorySweepReceipt     `json:"sweep"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryDiagnostic) Validate() error {
+	if v.Directories == nil {
+		return Missing("directories")
+	}
+	for i := range v.Directories {
+		if err := Check(&v.Directories[i], "directories"); err != nil {
+			return err
+		}
+	}
+	if v.Reconciled == nil {
+		return Missing("reconciled")
+	}
+	for i := range v.Reconciled {
+		if err := Check(&v.Reconciled[i], "reconciled"); err != nil {
+			return err
+		}
+	}
+	if v.Sweep == nil {
+		return Missing("sweep")
+	}
+	for i := range v.Sweep {
+		if err := Check(&v.Sweep[i], "sweep"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*InventoryDiagnostic) Closed() bool { return true }
+
+type InventoryDirectory struct {
+	Bytes    int64         `json:"bytes"`
+	Key      string        `json:"key"`
+	Root     InventoryRoot `json:"root"`
+	Worktree bool          `json:"worktree"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryDirectory) Validate() error {
+	if err := Check(&v.Root, "root"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*InventoryDirectory) Closed() bool { return true }
+
 type InventoryLayout string
 
 const (
@@ -2079,6 +2137,26 @@ func (v InventoryOutcome) Valid() bool {
 	return false
 }
 
+type InventoryReconcileReceipt struct {
+	Key     string           `json:"key"`
+	Layout  InventoryLayout  `json:"layout"`
+	Outcome InventoryOutcome `json:"outcome"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryReconcileReceipt) Validate() error {
+	if err := Check(&v.Layout, "layout"); err != nil {
+		return err
+	}
+	if err := Check(&v.Outcome, "outcome"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*InventoryReconcileReceipt) Closed() bool { return true }
+
 type InventoryResponse string
 
 const (
@@ -2119,6 +2197,48 @@ func (v InventoryRoot) Valid() bool {
 	}
 	return false
 }
+
+type InventorySweepOutcome string
+
+const (
+	InventorySweepOutcomeWorktreeLike     InventorySweepOutcome = "worktree-like"
+	InventorySweepOutcomeProtected        InventorySweepOutcome = "protected"
+	InventorySweepOutcomeRecent           InventorySweepOutcome = "recent"
+	InventorySweepOutcomeBusy             InventorySweepOutcome = "busy"
+	InventorySweepOutcomeJournalReadError InventorySweepOutcome = "journal-read-error"
+	InventorySweepOutcomeRenameFailed     InventorySweepOutcome = "rename-failed"
+	InventorySweepOutcomeRemoveFailed     InventorySweepOutcome = "remove-failed"
+	InventorySweepOutcomeRemoved          InventorySweepOutcome = "removed"
+)
+
+// InventorySweepOutcomeValues lists every InventorySweepOutcome in schema order.
+var InventorySweepOutcomeValues = []InventorySweepOutcome{InventorySweepOutcomeWorktreeLike, InventorySweepOutcomeProtected, InventorySweepOutcomeRecent, InventorySweepOutcomeBusy, InventorySweepOutcomeJournalReadError, InventorySweepOutcomeRenameFailed, InventorySweepOutcomeRemoveFailed, InventorySweepOutcomeRemoved}
+
+// Valid: v is one of the schema's values.
+func (v InventorySweepOutcome) Valid() bool {
+	for _, x := range InventorySweepOutcomeValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type InventorySweepReceipt struct {
+	Key     string                `json:"key"`
+	Outcome InventorySweepOutcome `json:"outcome"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventorySweepReceipt) Validate() error {
+	if err := Check(&v.Outcome, "outcome"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*InventorySweepReceipt) Closed() bool { return true }
 
 // Item: A completed native item (codex), agentMessage renamed agent_message.
 type Item struct {
@@ -2371,10 +2491,11 @@ func (v Platform) Valid() bool {
 }
 
 type PollReply struct {
-	AutoUpdate *string   `json:"autoUpdate,omitempty"`
-	Commands   []Command `json:"commands"`
-	Diagnose   *bool     `json:"diagnose,omitempty"`
-	Target     *string   `json:"target,omitempty"`
+	AutoUpdate             *string   `json:"autoUpdate,omitempty"`
+	Commands               []Command `json:"commands"`
+	Diagnose               *bool     `json:"diagnose,omitempty"`
+	InventoryDiagnosticAck *int64    `json:"inventoryDiagnosticAck,omitempty"`
+	Target                 *string   `json:"target,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2401,6 +2522,7 @@ type PollRequest struct {
 	GitConnections         []string                   `json:"gitConnections"`
 	HarnessVersions        []HarnessVersion           `json:"harnessVersions,omitempty"`
 	HostId                 string                     `json:"hostId"`
+	InventoryDiagnostic    json.RawMessage            `json:"inventoryDiagnostic,omitempty"`
 	Load                   *HostLoad                  `json:"load,omitempty"`
 	Platform               Platform                   `json:"platform"`
 	Problems               []EdgeProblem              `json:"problems"`

@@ -289,7 +289,7 @@ func TestPersonalScriptCleansPreparationAndCollectionFailures(t *testing.T) {
 	if err := e.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	sweepSessions([]string{e.sessions}, e.sessionBusy, 24*time.Hour, time.Now().Add(48*time.Hour))
+	sweepSessions([]string{e.sessions}, e.sessionCleanupBlock, 24*time.Hour, time.Now().Add(48*time.Hour), nil)
 	if _, err := os.Lstat(filepath.Join(collectDir, "output")); err != nil || !exists(filepath.Join(collectDir, "input")) {
 		t.Fatalf("staging was removed after failed collection: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestPersonalScriptResolvedProcessCleanupKeepsStaging(t *testing.T) {
 	if got := lastReceipt(e, cid); got != "unknown" || count(e.db, "launches") != 0 || exists(runTmp) || exists(runFile) {
 		t.Fatalf("process cleanup: receipt=%q launches=%d tmp=%t run-file=%t", got, count(e.db, "launches"), exists(runTmp), exists(runFile))
 	}
-	sweepSessions([]string{e.sessions}, e.sessionBusy, 24*time.Hour, time.Now().Add(48*time.Hour))
+	sweepSessions([]string{e.sessions}, e.sessionCleanupBlock, 24*time.Hour, time.Now().Add(48*time.Hour), nil)
 	if !exists(staging) {
 		t.Fatal("resolved process cleanup lost unconfirmed staging")
 	}
