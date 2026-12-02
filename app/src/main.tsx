@@ -416,6 +416,9 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     if (!opener && !label && (returning?.url === url || !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route))) return;
     const raf = requestAnimationFrame(() => {
       if (!active() || props.frame.url.peek() !== url) return;
+      // More removed the original opener. The history snapshot reopens its menu and owns the return focus.
+      const restore = props.frame.returning.peek();
+      if (restore?.url === url && restore.snapshot.menu) return;
       const fallback = label && [...document.querySelectorAll<HTMLElement>('.shell-h button[aria-label]')]
         .find(el => el.getAttribute('aria-label') === label);
       const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane;
