@@ -35,13 +35,16 @@ WITH hours AS (
     SELECT v.task_id, v.state, v.at,
            lead(v.at) OVER (PARTITION BY v.task_id ORDER BY v.at, v.change_feed, v.seq) AS until
     FROM state_events v
-), task_runs AS (
-    SELECT t.id AS task_id, e.started_at, e.ended_at, e.state, e.observation, e.updated_at, e.wait_reason, e.seq
+), window_runs AS MATERIALIZED (
+    -- Resolve run ownership once. Under RLS the task join can otherwise rescan the execution window for each task.
+    SELECT coalesce(s.task_id, e.task_id) AS task_id,
+           e.started_at, e.ended_at, e.state, e.observation, e.updated_at, e.wait_reason, e.seq
     FROM execution e LEFT JOIN session s ON s.id=e.session_id
-    JOIN tasks t ON t.id = coalesce(s.task_id, e.task_id)
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND (e.ended_at > $1::pg_catalog.timestamptz OR e.ended_at IS NULL)
       AND (e.started_at < $2::pg_catalog.timestamptz OR e.state = 'preparing')
+), task_runs AS (
+    SELECT r.task_id, r.started_at, r.ended_at, r.state, r.observation, r.updated_at, r.wait_reason, r.seq FROM window_runs r JOIN tasks t ON t.id = r.task_id
 ), runs AS (
     SELECT task_id, range_agg(tstzrange(started_at, ended_at, '[)')) AS during
     FROM task_runs

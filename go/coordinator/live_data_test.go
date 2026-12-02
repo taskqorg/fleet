@@ -24,6 +24,51 @@ func (e *testCoordEnv) opInto(t *testing.T, op string, body any, headers map[str
 	}
 }
 
+func TestLiveFlowResolvesRunsUnderRLS(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	from := time.Now().UTC().Truncate(time.Hour).Add(-4 * time.Hour)
+	hour := func(offset int) time.Time { return from.Add(time.Duration(offset) * time.Hour) }
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,created_at,state_at) VALUES
+		('flow-session-task','desiign','Visible session task',$1,$1),
+		('flow-direct-task','desiign','Direct task',$2,$2),
+		('flow-hidden-task','fleet','Hidden session task',$1,$1)`, hour(-1), hour(1))
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES
+		('flow-visible','desiign','flow-session-task','member@trial.test'),
+		('flow-hidden','fleet','flow-hidden-task',$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,session_id,started_at,ended_at) VALUES
+		('flow-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-visible',$1,$2),
+		('flow-direct-run','agent_run','succeeded','desiign','flow-direct-task',NULL,$2,$3),
+		('flow-hidden-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-hidden',$3,$4)`,
+		hour(0), hour(1), hour(2), hour(3))
+
+	args := map[string]any{
+		"projectId": "desiign",
+		"window":    map[string]string{"from": hour(0).Format(time.RFC3339), "to": hour(3).Format(time.RFC3339)},
+	}
+	for _, tc := range []struct {
+		person   string
+		lastMove int64
+	}{
+		{person: testOwnerEmail, lastMove: 0},
+		{person: "member@trial.test", lastMove: 1},
+	} {
+		headers := e.ownerHeaders()
+		headers["X-Fleet-Person"] = tc.person
+		var got contract.AnalyticsLiveIndicesReply
+		e.opInto(t, "analytics_live_indices", args, headers, &got)
+		wantMoving, wantEligible := []int64{1, 1, tc.lastMove}, []int64{1, 2, 2}
+		if len(got.Flow) != len(wantMoving) {
+			t.Fatalf("%s: got %d flow hours", tc.person, len(got.Flow))
+		}
+		for i, point := range got.Flow {
+			if point.Moving != wantMoving[i] || point.Eligible != wantEligible[i] {
+				t.Fatalf("%s hour %d: moving/eligible = %d/%d, want %d/%d",
+					tc.person, i, point.Moving, point.Eligible, wantMoving[i], wantEligible[i])
+			}
+		}
+	}
+}
+
 // The chart read partitions overlapping intervals once, counts a shared release once,
 // and preserves unknowns when a run or site observation crosses the evidence boundary.
 func TestLiveTriad(t *testing.T) {
