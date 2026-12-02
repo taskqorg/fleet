@@ -10,6 +10,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { online, writeOnce, sendingId, prepareSending, submissionKey, authorizedDraftScope, createDraftPersistence, unknownOutcome, AccessChanged, OpError, useAlive, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
+import { workFault } from '../work-return.tsx';
 import { prefs } from '../prefs.ts';
 import { useAttachments } from '../uploads.ts';
 
@@ -27,7 +28,7 @@ function factsOf(p: Preset, inProject: boolean): string[] {
 /** A start fact as a chip in the composer's bottom row, where a conversation shows its profile and permissions. */
 const chipOf = (f: StartFact): ComposerChip => ({ key: f.key, icon: f.icon, harness: f.harness, label: f.text, tip: f.tip, onClick: f.onClick });
 
-export function NewConversation(props: { initialProject: string | null; initialRole?: string | null; onClose: () => void; onStarted: (sessionId: string) => void }) {
+export function NewConversation(props: { initialProject: string | null; initialRole?: string | null; initialPreset?: string | null; noDefault?: boolean; talk?: boolean; onClose: () => void; onStarted: (sessionId: string) => void }) {
   const alive = useAlive();
   const projects = useOp('project_list', {});
   // Recent: the projects of the latest conversations, newest first (sessions_list, latest activity first).
@@ -45,16 +46,6 @@ export function NewConversation(props: { initialProject: string | null; initialR
   // Files belong to the project they upload into: another project starts without them.
   const files = useAttachments(() => ({ projectId: project() }));
   // The flipped access and branch belong to one preset: any change of the effective preset resets them.
-  const chosenId = createMemo(() => {
-    const xs = presets.data?.presets ?? [];
-    const pk = picked()[key()];
-    return xs.find(p => p.id === pk && !p.unavailable)?.id ?? xs.find(p => !p.unavailable)?.id;
-  });
-  createEffect(
-    () => [key(), chosenId()] as const,
-    () => { setOverride({}); setError(''); },
-    { defer: true },
-  );
 
   // Order (OR-34): focused projects, then recent ones, then the rest by name; ignored projects are left out unless named.
   const all = createMemo<PickProject[]>(() => (projects.data?.projects ?? []).map(p => ({ id: String(p.id), name: String(p.name ?? p.id) })));
@@ -67,7 +58,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
   });
 
   // Without ?in= the page starts on the first focused or recent project, once the projects are known.
-  const [touched, setTouched] = createSignal(untrack(() => props.initialProject !== null), { ownedWrite: true });
+  const [touched, setTouched] = createSignal(untrack(() => props.initialProject !== null || !!props.noDefault), { ownedWrite: true });
   // Files added meanwhile belong to the shown project: then the page stays on it.
   createEffect(
     () => [touched(), projects.data, recent.data, files.items.length] as const,
@@ -83,9 +74,26 @@ export function NewConversation(props: { initialProject: string | null; initialR
   const list = () => presets.data?.presets ?? [];
   // The picked preset while it can start; else the first one for the asked role (?role=pm), else the first that can start.
   const chosen = createMemo(() => {
-    const xs = list(), pk = picked()[key()], role = props.initialRole;
-    return xs.find(p => p.id === pk && !p.unavailable) ?? xs.find(p => !p.unavailable && !!role && p.role === role) ?? xs.find(p => !p.unavailable);
+    const xs = list(), role = props.initialRole;
+    const requested = picked()[key()] ?? props.initialPreset;
+    if (requested) return xs.find(p => p.id === requested);
+    if (role) {
+      const matches = xs.filter(p => p.role === role || (role === 'pm' && p.id === 'discuss' && p.profileId === 'pm'));
+      return matches.find(p => !p.unavailable) ?? matches[0];
+    }
+    return xs.find(p => !p.unavailable);
   });
+  createEffect(() => [key(), chosen()?.id] as const, () => { setOverride({}); setError(''); }, { defer: true });
+  const talkPM = () => !!props.talk && !props.initialPreset && (chosen()?.role === 'pm' || chosen()?.profileId === 'pm')
+    && (props.initialRole === 'pm' || chosen()?.id === 'discuss' || chosen()?.id === 'pm');
+  const pm = useOp('sessions_list', () => {
+    const p = project();
+    return p && talkPM() ? { filter: { pmProject: p }, group: 'none', sort: '-activity', limit: 1 } : null;
+  });
+  const destination = () => pm.data?.sessions[0];
+  const checkingPM = () => !!project() && talkPM() && (!pm.data || !!pm.error);
+  const presetFault = () => workFault('Presets', presets.status);
+  const projectFault = () => workFault('Projects', projects.status);
   const reviewer = createMemo(() => chosen()?.reviewerPicker
     ? reviewerOptions.find(option => option.id === reviewerId()) ?? reviewerOptions[0]
     : undefined);
@@ -121,10 +129,19 @@ export function NewConversation(props: { initialProject: string | null; initialR
   // One draft text for the page, so switching project or preset keeps it; a submission's identity stays per project and
   // preset (api.ts), so a retry never sends an earlier target's body.
   const page = { kind: 'project' as const, id: 'new', roleId: 'new' };
-  const reason = () => (!online.value ? 'offline' : !chosen() ? (presets.error ? 'Presets did not load' : presets.data ? 'No preset can start here' : 'Loading presets') : undefined);
+  const reason = () => {
+    if (!online.value) return 'offline';
+    if (projects.error) return projectFault().text;
+    if (checkingPM()) return pm.error ? 'Project manager unavailable' : 'Checking the project manager';
+    if (presets.error) return presetFault().text;
+    if (chosen()?.unavailable) return 'The selected preset is unavailable';
+    if (!chosen()) return presets.data ? 'Choose an available preset' : 'Loading presets';
+  };
   // The settings a start would use now (read after an await, so a change during the upload wait is seen).
-  const settings = () => untrack(() => JSON.stringify({ project: project(), chosen: chosen()?.id, reviewer: reviewer()?.id, access: access(), branch: branch() }));
+  const settings = () => untrack(() => JSON.stringify({ project: project(), chosen: chosen()?.id, reviewer: reviewer()?.id, access: access(), branch: branch(), destination: destination()?.id }));
   const send = async (text: string) => {
+    if (untrack(reason)) throw Error(untrack(reason));
+    const target = untrack(destination);
     const p = untrack(project), ch = untrack(chosen), acc = untrack(access), br = untrack(branch), k = untrack(key), rv = untrack(reviewer)?.id;
     const scope = authorizedDraftScope({ kind: 'project' as const, id: k, roleId: ch?.id ?? '' }), shown = settings();
     // Files still uploading finish first; a failed one fails the start and stays on its chip.
@@ -134,6 +151,16 @@ export function NewConversation(props: { initialProject: string | null; initialR
     // are not started with the old ones. A file removed meanwhile just drops out, as in a conversation.
     if (settings() !== shown) {
       const e = Error('The settings or files changed while the files uploaded; check them and send again.'); setError(e.message); throw e;
+    }
+    if (target) {
+      const scope = authorizedDraftScope({ kind: 'session', id: target.id });
+      const body = { sessionId: target.id, text, ...(attachments.length ? { attachments } : {}) };
+      const request = await prepareSending(scope, 'message_send', body);
+      await writeOnce('message_send', request, () => setError('Confirming send…'), { signal: alive });
+      sendingId(scope, null, submissionKey(body));
+      files.clear(attachments);
+      props.onStarted(target.code ?? target.id);
+      return;
     }
     const body = { ...(p ? { projectId: p, branch: br } : {}), preset: ch!.id, access: acc, text, ...(rv ? { reviewer: rv } : {}), ...(attachments.length ? { attachments } : {}) };
     const sendKey = submissionKey(body);
@@ -164,16 +191,19 @@ export function NewConversation(props: { initialProject: string | null; initialR
           <h2 class="detail-title">New conversation</h2>
         </header>
         <DetailSection title="Project">
-          <Show when={projects.data} fallback={<Skeleton rows={1} />}>
+          <Show when={projects.data && !projects.error} fallback={projects.error
+            ? <ErrorBanner text={projectFault().text} onRetry={projectFault().retry ? projects.reload : undefined} />
+            : <Skeleton rows={1} />}>
             <ProjectPick projects={ordered()} value={project()} onChange={p => { setTouched(true); setProject(p); }} />
           </Show>
         </DetailSection>
         <DetailSection title="What are we doing">
           <Show
             when={!presets.error}
-            fallback={<ErrorBanner text={`Presets did not load: ${presets.error}`} />}
+            fallback={<ErrorBanner text={presetFault().text} onRetry={presetFault().retry ? presets.reload : undefined} />}
           >
             <Show when={presets.data} fallback={<Skeleton rows={2} />}>
+              <Show when={props.initialPreset && !chosen()}><ErrorBanner text="The requested preset is unavailable. Choose another preset." /></Show>
               <PresetPicker presets={options()} value={chosen()?.id ?? null} onChange={id => setPicked(p => ({ ...p, [key()]: id }))} />
             </Show>
           </Show>
@@ -183,6 +213,8 @@ export function NewConversation(props: { initialProject: string | null; initialR
             <PresetPicker label="Reviewer" presets={reviewerOptions} value={reviewerId()} onChange={setReviewerId} />
           </DetailSection>
         </Show>
+        <Show when={checkingPM() && pm.error}><ErrorBanner text="Project manager unavailable." onRetry={pm.reload} /></Show>
+        <Show when={destination()}><p class="muted">Continue the project manager conversation</p></Show>
         <Show when={error()}>{err => <ErrorBanner text={err()} />}</Show>
         <Composer
           draftPersistence={draftPersistence()}

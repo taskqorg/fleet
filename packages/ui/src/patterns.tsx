@@ -308,6 +308,18 @@ export function ShellActions(p: { children: JSX.Element }) {
   return <Show when={slot()} keyed>{el => <Portal mount={el}>{p.children}</Portal>}</Show>;
 }
 
+/** Route panes share the shell geometry. A waiting source retains its layout and scroll positions. */
+export function WorkRoute(p: { active: boolean; children: JSX.Element; ref?: (el: HTMLElement) => void }) {
+  const status = useContext(StatusSlot), actions = useContext(ActionsSlot), panels = useContext(SidePanels);
+  return <div class="shell-main work-route" inert={!p.active} tabindex={-1} ref={p.ref}>
+    <ActionsSlot value={() => p.active ? actions() : null}>
+      <StatusSlot value={() => p.active ? status() : null}>
+        <SidePanels value={panels && { ...panels, slot: () => p.active ? panels.slot() : null }}>{p.children}</SidePanels>
+      </StatusSlot>
+    </ActionsSlot>
+  </div>;
+}
+
 export function AppShell(p: {
   nav: NavItem[]; current: string; onGo: (id: string) => void; waiting: number; children: JSX.Element;
   /** Spotlight providers after the built-in sections one (OR-32): codes, tasks, projects, hosts in the app. */ search?: SpotlightProvider[];
@@ -315,6 +327,7 @@ export function AppShell(p: {
   /** The project focus chip (OR-34), on the right of the shell header (OR-43). */ focus?: JSX.Element;
   /** The section title in the shell header; default: the current section's label. */ title?: string;
   /** The person's pinned sections (person settings); without them the shell keeps its own demo pins. */ pins?: string[]; onPins?: (ids: string[]) => void;
+  onTalk?: () => void;
   /** The signed-in person, shown at the bottom of the navigation with a Logout menu, and the installed version. */ user?: { name: string; onLogout: () => void; version?: VersionInfo };
   /** Column and side-panel widths in px by key (`nav`, `control`, `session-context`) and which side panels are open by key
    *  (`nav` is the navigation, open when expanded): person settings (OR-41, OR-42, side-panel.md). onWidth(key, 0) resets.
@@ -377,6 +390,7 @@ export function AppShell(p: {
   const openRow = (e: MouseEvent) => {
     const t = e.target as HTMLElement, link = t.closest?.('.vl-row, .kv li')?.querySelector<HTMLElement>('.row-link');
     if (!link || t.closest('a,button,input,textarea,select,label') || !(getSelection()?.isCollapsed ?? true)) return;
+    link.focus({ preventScroll: true });
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey }));
   };
 
@@ -429,6 +443,7 @@ export function AppShell(p: {
             <span class="shell-status" ref={el => setSlot(el)} />
             <span class="grow" />
             {p.focus}
+            <Show when={p.onTalk}><Button label="Talk / New" icon="messages-square" iconOnly onClick={() => p.onTalk?.()} /></Show>
             <button
               type="button"
               class="btn quiet icon-only shell-search"

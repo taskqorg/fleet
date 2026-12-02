@@ -786,6 +786,7 @@ type rowFilter struct {
 	Rooms        []string
 	Origins      []string
 	Listed       *bool
+	PMProject    string
 }
 
 // rowFilterOf reads a filter as sent (a null projectId item is work outside projects, which a typed list of strings
@@ -819,8 +820,11 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 		case "projectId":
 			var l []json.RawMessage
 			ok = jsonKind(v) == '[' && json.Unmarshal(v, &l) == nil && len(l) > 0
-		case "search":
+		case "search", "pmProject":
 			ok = jsonKind(v) == '"'
+			if ok && k == "pmProject" {
+				ok = json.Unmarshal(v, &f.PMProject) == nil && idOK(f.PMProject)
+			}
 		case "archived", "listed":
 			ok = jsonKind(v) == 't' || jsonKind(v) == 'f'
 		case "botId", "subject", "room", "origin":
@@ -1204,7 +1208,7 @@ var sqlSessionBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.task_id, d
 
 // sqlSessionCountBase: the sessions as sqlSessionBase gives them to sessionWhere without a search (id, code, project,
 // archive, actor and state): a counter repeated on execution changes skips the message and activity scans.
-var sqlSessionCountBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id,` + sessionModelCols + `, d.archived_at, d.actor, coalesce(ss.state,'idle') AS state
+var sqlSessionCountBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id, d.payload->'agentConfig'->>'id' AS profile_id,` + sessionModelCols + `, d.archived_at, d.actor, coalesce(ss.state,'idle') AS state
  FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id)`
 
 // sqlSessionDoneBase: sqlSessionCountBase with the latest activity, for Home's counts of sessions done since a time
@@ -1347,6 +1351,10 @@ func sessionWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 		c[2] = "x.pipeline_run_id IS NOT NULL"
 	}
 	c = f.projectConds(p, "x.project_id", "x.project_ids", c)
+	if f.PMProject != "" {
+		*p = append(*p, f.PMProject)
+		c = append(c, fmt.Sprintf("x.project_id=$%d AND x.profile_id='pm' AND x.bot_id IS NULL", len(*p)))
+	}
 	for _, m := range []struct {
 		expr string
 		vals []string

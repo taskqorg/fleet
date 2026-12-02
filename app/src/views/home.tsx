@@ -394,6 +394,7 @@ function HomePage() {
             const y = x();
             if (y.taskId) go(`/tasks/${encodeURIComponent(y.taskId)}`);
             else if (y.sessionId) go(sessionPath({ id: y.sessionId }));
+            else go('/questions/' + encodeURIComponent(y.code ?? y.id));
           }}
         />
       );

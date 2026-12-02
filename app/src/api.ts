@@ -48,9 +48,11 @@ async function send<R>(body: unknown, signal: AbortSignal | undefined, fence: ()
   try { r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
   catch (e) { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
   fence(); online.value = true;
-  if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) { signedOut.value = true; throw new OpError('signed out', r.status); }
+  if (r.type === 'opaqueredirect' || r.status === 401) { signedOut.value = true; throw new OpError('signed out', r.status); }
   const data = await r.json().catch(() => { fence(); if (signal?.aborted) throw new OpError('aborted', 0); if (r.ok) throw new OpError('incomplete reply', r.status); return {}; });
-  fence(); if (!r.ok) throw new OpError(data?.message || r.statusText, r.status);
+  fence();
+  if (r.status === 403 && data?.statusCode !== 403) { signedOut.value = true; throw new OpError('signed out', r.status); }
+  if (!r.ok) throw new OpError(data?.message || r.statusText, r.status);
   return data as R;
 }
 

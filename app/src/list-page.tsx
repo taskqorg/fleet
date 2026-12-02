@@ -369,6 +369,7 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
   before?: (r: R) => JSX.Element;
   facts: (r: R) => JSX.Element;
   focused?: string;
+  onOpen?: (row: R) => void;
   /** Rows under a row, spanning its width ; the list then measures its rows. */
   after?: (r: R) => JSX.Element;
   /** A class on the panel, for a page's own row layout (Conversations: the phone row). */
@@ -377,8 +378,10 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
   dynamic?: boolean;
 }) {
   const g = p.page;
+  const isFocused = (r: R) => p.focused !== undefined && (r.id === p.focused || g.focusOf(r) === p.focused);
+  const open = (r: R) => { p.onOpen?.(r); g.set(g.opening(r)); };
   const rowMenu = (r: R): MenuItems => [
-    { label: 'Open', icon: actions.open, onClick: () => g.set(g.opening(r)) },
+    { label: 'Open', icon: actions.open, onClick: () => open(r) },
     { label: g.pins.has(r.id) ? 'Unpin' : 'Pin', icon: g.pins.has(r.id) ? 'pin-off' : 'pin', onClick: () => g.pins.toggle(r.id) },
     { label: g.sel.includes(r.id) ? 'Deselect' : 'Select', icon: 'square', onClick: () => g.select(r) },
     { label: 'Copy code', icon: actions.copy, onClick: () => copyText(r.code ?? r.id) },
@@ -410,9 +413,12 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
       {!g.displayed.length && (g.list.shownKey === null || g.list.pending || (!g.isLocal && g.pins.ids.length > 0 && g.pinnedDoc.data === null && !g.pinnedDoc.error)) ? <Skeleton rows={8} />
         : !g.displayed.length ? (g.list.error || g.pinnedDoc.error ? null : p.empty)
         : <VirtualList keepRowFocus items={g.items} getKey={i => i.kind === 'group' ? 'g:' + i.key : i.r.id} rowHeight={catalogueRow()} dynamic={p.dynamic} follow="top" label={p.listLabel} onEnd={g.list.more} endKey={g.endKey}
-          columns={`${g.selecting ? '1.25rem ' : ''}1.25rem minmax(0,1fr) auto`} rowClass={i => i.kind === 'group' ? 'grp' : `${p.focused !== undefined && (i.r.id === p.focused || g.focusOf(i.r) === p.focused) ? 'sel' : ''}${g.sel.includes(i.r.id) ? ' checked' : ''}${i.pinned ? ' pin-row' : ''}`}
+          columns={`${g.selecting ? '1.25rem ' : ''}1.25rem minmax(0,1fr) auto`} rowClass={i => i.kind === 'group' ? 'grp' : `${isFocused(i.r) ? 'sel' : ''}${g.sel.includes(i.r.id) ? ' checked' : ''}${i.pinned ? ' pin-row' : ''}`}
           onRowMenu={(i, at) => { if (i.kind === 'row') g.setMenu({ r: i.r, at }); }}
-          rowProps={i => (i.kind === 'row' && i.pinned && !g.selecting ? g.reorder.item(i.r.id) : undefined)}
+          rowProps={i => i.kind === 'row' ? {
+            ...(i.pinned && !g.selecting ? g.reorder.item(i.r.id) : undefined),
+            ...(p.onOpen ? { 'aria-selected': isFocused(i.r) ? 'true' : 'false' } : undefined),
+          } : undefined}
           render={i => i.kind === 'group'
             ? <GroupHeader icon={i.icon ?? p.groupIcon(g.rowsGroup, i.key)} tone={i.icon ? undefined : p.groupTone?.(g.rowsGroup, i.key)} label={i.label} count={i.count} open={!g.closed.has(i.key)} onToggle={() => g.toggleGroup(i.key)} />
             : <>
@@ -424,7 +430,7 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
               }} /></span></Show>
               <span class="lead">{p.state(i.r)}</span>
               <span class="tt">{p.before?.(i.r)}<a class="title row-link" href={targetUrl(g.href(g.opening(i.r)))} aria-keyshortcuts="P X"
-                onClick={e => { e.preventDefault(); if (g.selecting || e.shiftKey) g.select(i.r); else g.set(g.opening(i.r)); }}
+                onClick={e => { e.preventDefault(); if (g.selecting || e.shiftKey) g.select(i.r); else open(i.r); }}
                 onKeyDown={e => {
                   if (e.altKey || e.ctrlKey || e.metaKey) return;
                   if (e.key === 'p') { e.preventDefault(); g.pins.toggle(i.r.id); }

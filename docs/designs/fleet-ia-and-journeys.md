@@ -8,13 +8,14 @@ This specification establishes the closed top-level navigation map, column contr
 
 ## 1. Closed Information Architecture
 
-Fleet is used by talking to sessions ([owner principles](../design-system/owner-rules.md#principles-card)). The rail has eight sections; the owner also sees System › People. Home, Live and History are full-width pages; the other five are catalogue sections with `CatalogueTree` or `ListPagePanel` in the control column (`OR-24`, `OR-46`, `OR-48`). The shell header keeps the focus chip and Spotlight (`OR-32`, `OR-34`, `OR-43`).
+Fleet is used by talking to sessions ([owner principles](../design-system/owner-rules.md#principles-card)). The rail includes ordinary Questions; the owner also sees System › People. Home, Live and History are full-width pages; the other sections are catalogue sections with `CatalogueTree` or `ListPagePanel` in the control column (`OR-24`, `OR-46`, `OR-48`). The shell header keeps the focus chip and Spotlight (`OR-32`, `OR-34`, `OR-43`).
 
 | Section | Core question answered | Control column | Work area (idle) | Work area (open item) |
 |---|---|---|---|---|
 | **Home** | Who works for me, and what do they need from me? | none (full width) | Session cards: Waiting for you, Failed, Working, Queued; asleep bots with Wake; a composer that picks who to talk to; one pulse line (`OR-50`) | The session's conversation (`OR-51`) |
 | **Live** | What runs where right now, and what is broken? | none (full width) | Hosts with worker slots and 24 h run strips, projects in flight, delivery, CI, recent events; red only for trouble (`OR-56`); readable on a wall screen | Host, task or pull request detail |
 | **Conversations** | Every session, past and present | Session list with saved views and query search | Summary by project and state | The session's conversation (`OR-51`) |
+| **Questions** | What decisions need my attention? | Scoped open questions | Queue scope | The named decision and its receipt |
 | **Projects** | What are our products, their rules, methods and outputs? | Project list | Cross-project summary | Project with facets: Sessions · Tasks · Delivery · Results · Rules & methods |
 | **Lab** | Which model, harness or pipeline is best for each use case right now? | `CatalogueTree` of Use cases and Runs | Leaderboard and the run launcher | Use-case card or experiment detail |
 | **Library** | What methods, pipelines, agents, bots and skills are available and recommended? | `CatalogueTree`: Methods, Pipelines, Agents, Bots, Skills, Changes | Library summary and pending sync | Definition editor (`OR-45`) |
@@ -24,7 +25,7 @@ Tasks, results and delivery are reached from the session that does the work or f
 
 Drawn on the design board: [ia.bl](../design-system/board/ia.bl).
 
-Built: the rail of eight sections, the phone bottom bar, every section and the redirects below (`app/src/routes.ts`). No earlier screen keeps a route of its own: each is a facet, a root or a saved view of its section. Inside the app the views still speak the earlier paths, which the coordinator's view links share (`contracts/vocabulary.json` views), so the router translates each address both ways. The [product map](../design-system/product-map.md) lists every current route and capability with its target section, built state and prod state.
+Built: the workspace rail, the phone bottom bar, every section and the redirects below (`app/src/routes.ts`). No earlier screen keeps a route of its own: each is a facet, a root or a saved view of its section. Inside the app the views still speak the earlier paths, which the coordinator's view links share (`contracts/vocabulary.json` views), so the router translates each address both ways. The [product map](../design-system/product-map.md) lists every current route and capability with its target section, built state and prod state.
 
 ### Route consolidation map
 

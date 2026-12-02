@@ -94,7 +94,7 @@ Agents get the model first, through the existing operations:
 - `session_fork` forks at an execution;
 - `sessions_list` filters by bot, subject, project, room, origin and `listed`.
 
-Built: `session_start {subject, projects}` (a subject titles the conversation; a second open conversation of the same profile and role about it is a 409 that names the first), `session_update {sessionId, projectIds}` with the rights of `session_rename`, and the `sessions_list` filters `botId`, `subject`, `room`, `origin`, `listed` (false: the hidden conversations instead) and `projectId`, which also matches the project set. Rows carry `origin` and `listed`. Not built: the people with access in `session_update` (no per-conversation access exists yet to reuse).
+Built: `session_start {subject, projects}` (a subject titles the conversation; a second open conversation of the same profile and role about it is a 409 that names the first), `session_update {sessionId, projectIds}` with the rights of `session_rename`, and the `sessions_list` filters `botId`, `subject`, `room`, `origin`, `listed` (false: the hidden conversations instead) and `projectId`, which also matches the project set. `pmProject` selects non-bot PM conversations whose checkout project matches, for the Talk / New destination. Rows carry `origin` and `listed`. Not built: the people with access in `session_update` (no per-conversation access exists yet to reuse).
 
 ### Migration to the conversation model
 

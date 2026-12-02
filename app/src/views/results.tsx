@@ -14,6 +14,7 @@ import { closedGroups, flipGroup } from '../lists.ts';
 import { useOp } from '../store.ts';
 import { useUrlView } from '../url.ts';
 import { useListPage, ListPagePanel, type LocalList, type ListPage, type ListItem, type Frame } from '../list-page.tsx';
+import { useTalkContext } from '../router.ts';
 import { useItemId } from '../codes.ts';
 import type { View } from '../../../packages/view-url/view-url.ts';
 
@@ -474,6 +475,7 @@ function ResultsIdle(props: { rows: ArtifactRow[]; counts?: Record<string, numbe
 
 function Result(props: { id: string; onClose: () => void; onFilter: (field: string, value: string) => void }) {
   const artOp = useOp('artifact_get', () => ({ artifactId: props.id }));
+  useTalkContext(() => artOp.data ? { project: artOp.data.projectId } : undefined);
   const [tab, setTab] = createSignal('');
   return (
     <Show when={!(artOp.error && !artOp.data)} fallback={<article class="detail" data-ui="detail" tabindex={-1}><ErrorBanner text={`Result did not load: ${artOp.error}`} /></article>}>

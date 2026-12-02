@@ -131,6 +131,17 @@ func TestSessionListConversationFields(t *testing.T) {
 	if code, _ := e.callJSON(t, "POST", "/api/ops/task_page", doc{"filter": doc{"botId": []string{"b"}}}, e.ownerHeaders()); code != 400 {
 		t.Errorf("tasks take a session filter field: %d, want 400", code)
 	}
+	// Talk/New must distinguish a PM whose checkout belongs to the project from a PM who added
+	// the project to another conversation's focus. Otherwise a message can reach another workspace.
+	exec(`INSERT INTO session (id, project_id, payload, created_at) VALUES
+		('cf-local-pm', 'desiign', '{"agentConfig":{"id":"pm"}}', clock_timestamp()),
+		('cf-other-pm', 'hello-world', '{"agentConfig":{"id":"pm"},"focus":{"projectIds":["desiign"]}}', clock_timestamp())`)
+	if got, want := list(doc{"pmProject": "desiign"}), (map[string]string{"cf-local-pm": "person/true"}); !maps.Equal(got, want) {
+		t.Errorf("PM destination: %v, want %v", got, want)
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/sessions_list", doc{"filter": doc{"pmProject": ""}}, e.ownerHeaders()); code != 400 {
+		t.Errorf("an empty PM project answers %d, want 400", code)
+	}
 }
 
 // Requirement: session_update changes a conversation's project set by the rights of session_rename: its director or

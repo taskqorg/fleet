@@ -452,6 +452,7 @@ type ListFilter struct {
 	ExcludeProjectId []string        `json:"excludeProjectId,omitempty"`
 	Listed           *bool           `json:"listed,omitempty"`
 	Origin           []SessionOrigin `json:"origin,omitempty"`
+	PmProject        *string         `json:"pmProject,omitempty"`
 	ProjectId        []string        `json:"projectId,omitempty"`
 	Room             []string        `json:"room,omitempty"`
 	Search           *string         `json:"search,omitempty"`

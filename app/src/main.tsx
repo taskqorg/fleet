@@ -1,13 +1,13 @@
 // Fleet operator app entry (docs/designs/fleet-operator-app.md): shell, routes, identity check, feed start, service worker.
 // errors.ts first: error tracking starts before the other modules run.
 import { captureRender, configureErrors } from './errors.ts';
-import { createEffect, createMemo, createSignal, Errored, lazy, Loading, Match, onSettled, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, Errored, For, lazy, Loading, Match, onSettled, Show, Switch } from 'solid-js';
 import { render, type JSX } from '@solidjs/web';
 import { createAgent, registerTools } from '@ui-sdk/core/agent';
-import { AppShell, EntityCards, Empty, Button, ListDetail, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
-import { useLocation, useSearch, syncLocation } from './router.ts';
+import { AppShell, EntityCards, Empty, Button, ListDetail, WorkRoute, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
+import { useLocation, useSearch, syncLocation, routeFrames, RouteFrameContext, type RouteFrame } from './router.ts';
 import { botConversationOrigin, botConversationRoute } from './bot-conversation-route.ts';
-import { projectCodesPending, setProjectCodes } from './routes.ts';
+import { projectCodesPending, projectSegment, setProjectCodes, targetUrl } from './routes.ts';
 import type { InfraSection } from './views/hosts.tsx';
 import { keepScroll, notifyServerUIHash, probeSiteRelease, setBeforeReload, startVersionChecks, versionInfo, tabVersion } from './version.ts';
 import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalidateAccess, registerAccessValidator, AccessChanged } from './access.ts';
@@ -17,6 +17,7 @@ import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, s
 import { useOp, touchedBy, setIdentity, startStore } from './store.ts';
 import { useNavCounts } from './nav-counts.ts';
 import { useRailPinned } from './rail-pinned.ts';
+import { restorePane } from './route-return.ts';
 import { entityCards } from './entity-cards.ts';
 import { startFeed, stopFeed, subscribe, setResyncHandler, setUIHashHandler, rebaseFeed, offerBootCursor } from './feed.ts';
 import { adopt, flushPersist, forget, mirrored } from './persist.ts';
@@ -33,6 +34,9 @@ const Projects = lazy(() => import('./views/projects.tsx'), { export: 'Projects'
 const Home = lazy(() => import('./views/home.tsx'), { export: 'Home' });
 const Conversations = lazy(() => import('./views/conversations.tsx'), { export: 'Conversations' });
 const BotConversation = lazy(() => import('./views/session.tsx'), { export: 'BotConversation' });
+const StandaloneConversation = lazy(() => import('./views/standalone-conversation.tsx'), { export: 'StandaloneConversation' });
+const StartConversation = lazy(() => import('./views/standalone-conversation.tsx'), { export: 'StartConversation' });
+const Questions = lazy(() => import('./views/questions.tsx'), { export: 'Questions' });
 const Infrastructure = lazy(() => import('./views/hosts.tsx'), { export: 'Hosts' });
 // Back from Access's sign-in (Sign in again opens ?signin so the service worker goes to the network): drop the marker.
 if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('signin')) {
@@ -109,7 +113,8 @@ const SCREENS = [
   { id: 'live', focus: false, view: () => <Live wall={isWall(useSearch()())} /> },
   { id: 'history', focus: false, view: () => <History /> },
   { id: 'overview', focus: true, view: (p: { id?: string }) => <Home id={p.id} /> },
-  { id: 'conversations', focus: true, view: (p: { id?: string }) => <Conversations id={p.id} /> },
+  { id: 'conversations', focus: false, view: () => <Conversations /> },
+  { id: 'questions', focus: true, view: (p: { id?: string }) => <Questions id={p.id} /> },
   { id: 'lab', focus: true, view: (p: { id?: string }) => <LabWorkspace id={p.id} /> },
   { id: 'personal-lab', focus: true, view: (p: { id?: string }) => <PersonalLab id={p.id} /> },
 ] as const satisfies readonly { id: string; focus: boolean; view: (p: { id?: string }) => JSX.Element }[];
@@ -132,7 +137,7 @@ const ws = (id: string) => workspaces.find(x => x.id === id)!;
 const itemPath = (id: string, x: string) => `/${id}/` + encodeURIComponent(x);
 const KINDS: Record<Hit['kind'], { label: string; icon: IconName; family?: Family; list?: ViewName; path: (h: Hit) => string }> = {
   task: { label: ws('tasks').label, icon: ws('tasks').icon, family: 'task', list: 'tasks', path: h => itemPath('tasks', h.id) },
-  question: { label: 'Questions', icon: 'circle-question-mark', family: 'question', path: h => h.taskId ? itemPath('tasks', h.taskId) : h.sessionId ? itemPath('conversations', h.sessionId) : '/overview' },
+  question: { label: 'Questions', icon: 'circle-question-mark', family: 'question', path: h => itemPath('questions', h.code ?? h.id) },
   conversation: { label: ws('conversations').label, icon: ws('conversations').icon, family: 'session', list: 'conversations', path: h => itemPath('conversations', h.id) },
   result: { label: ws('results').label, icon: ws('results').icon, family: 'artifact', list: 'results', path: h => itemPath('results', h.id) },
   project: { label: ws('projects').label, icon: ws('projects').icon, path: h => itemPath('projects', h.id) },
@@ -357,7 +362,26 @@ function App() {
   // their reads wait for the gate, and another person's copy is cleared before it opens.
   const showPrivate = createMemo(() => isOpen() || (access.value.state === 'validating' && mirrored()));
   const railPinned = useRailPinned(isOpen, go);
+  const talk = () => {
+    if (loc() === '/conversations/new') {
+      document.querySelector<HTMLElement>('.work-route:not([inert]) [data-ui=composer] textarea:not(:disabled)')?.focus();
+      return;
+    }
+    const path = targetUrl(location.pathname + location.search).split('?')[0];
+    const project = /^\/projects\/([^/]+)(?:\/(?:tasks|setup|results|delivery|history|pipelines)(?:\/|$)|$)/.exec(path)?.[1];
+    const context = routeFrames().at(-1)?.talk;
+    const sourceProject = project && !['tasks', 'results', 'delivery'].includes(project) ? decodeSegment(project) : undefined;
+    const bot = /^\/library\/bots\/([^/]+)/.exec(path)?.[1] ?? botConversationRoute(loc())?.bot;
+    const from = new URLSearchParams(query()), params = new URLSearchParams({ talk: '1' });
+    for (const [key, value] of [
+      ['in', from.get('in') ?? sourceProject ?? (context?.project ? projectSegment(context.project) : context?.project === null ? '-' : undefined)],
+      ['bot', from.get('bot') ?? (bot ? decodeSegment(bot) : context?.bot)],
+      ['preset', from.get('preset') ?? context?.preset], ['role', from.get('role')],
+    ] as const) if (value) params.set(key, value);
+    go('/conversations/new' + (params.size ? '?' + params : ''));
+  };
   return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={loc() + '?' + query()} nav={nav()} current={activeNav()} title={shellTitle()} waiting={0} onGo={openSection} pins={pins()} onPins={savePins} search={isOpen() && !viewer() ? search : []} ready={shown()} wall={wall()} pinnedZone={isOpen() ? railPinned : undefined}
+    onTalk={isOpen() && !viewer() && !wall() ? talk : undefined}
     searchIdle={<FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} />}
     focus={isOpen() && !viewer() ? <Focus go={go} /> : undefined}
     widths={geometry().widths} onWidth={setWidth} panels={geometry().panels} onPanel={setPanel}
@@ -367,7 +391,9 @@ function App() {
     {signedOut.value && <div class="problem failure" role="alert"><b>Session expired</b><span class="facts">Sign in again to continue; stored data was cleared.</span><span class="acts"><Button label="Sign in again" kind="primary" onClick={() => location.assign(location.pathname + '?signin=' + Date.now())} /></span></div>}
     {showPrivate() ? (
       <RenderBoundary at={access.value.generation + ':' + loc() + '?' + query()}>
-        <Show when={access.value.generation} keyed>{_gen => <PrivateRoutes go={go} />}</Show>
+        <Show when={access.value.generation} keyed>{_gen =>
+          <div class="work-routes"><For each={routeFrames()}>{frame => <PrivateWorkRoute frame={frame} />}</For></div>
+        }</Show>
       </RenderBoundary>
     ) : current() === 'overview' ? <Empty text="Validating access…" /> : <ListDetail list={<Empty text="Validating access…" />} detail={<Empty text="Waiting for authorized data." />} detailKey="access" />}
   </AppShell></EntityCards>;
@@ -375,8 +401,45 @@ function App() {
 
 const decodeSegment = (s: string): string => { try { return decodeURIComponent(s); } catch { return s; } };
 
-function PrivateRoutes(props: { go: (to: string) => void }) {
-  const [loc] = useLocation();
+function PrivateWorkRoute(props: { frame: RouteFrame }) {
+  const active = () => routeFrames().at(-1) === props.frame;
+  let pane: HTMLElement | undefined;
+  createEffect(active, on => {
+    if (!on) return;
+    const opener = props.frame.opener;
+    const label = props.frame.openerLabel;
+    delete props.frame.opener;
+    delete props.frame.openerLabel;
+    const url = props.frame.url.peek();
+    const returning = props.frame.returning.peek();
+    const route = url.split('?')[0];
+    if (!opener && !label && (returning?.url === url || !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route))) return;
+    const raf = requestAnimationFrame(() => {
+      if (!active() || props.frame.url.peek() !== url) return;
+      const fallback = label && [...document.querySelectorAll<HTMLElement>('.shell-h button[aria-label]')]
+        .find(el => el.getAttribute('aria-label') === label);
+      const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane;
+      focus?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  });
+  createEffect(() => [active(), props.frame.url.value, props.frame.returning.value] as const, ([on, url, returning]) => {
+    if (!on || returning?.url !== url) return;
+    let stopRestore: (() => void) | undefined;
+    const raf = requestAnimationFrame(() => {
+      if (!pane || !active() || props.frame.url.peek() !== url || props.frame.returning.peek() !== returning) return;
+      if (document.activeElement === document.body) pane.focus({ preventScroll: true });
+      stopRestore = restorePane(pane, returning.snapshot);
+    });
+    return () => { cancelAnimationFrame(raf); stopRestore?.(); };
+  });
+  return <RouteFrameContext value={{ frame: props.frame, active }}>
+    <WorkRoute active={active()} ref={el => { pane = el; }}><PrivateRoutes /></WorkRoute>
+  </RouteFrameContext>;
+}
+
+function PrivateRoutes() {
+  const [loc, go] = useLocation();
   const search = useSearch();
   // The address bar names a project by its code (routes.ts): once the codes are known, the current address takes them.
   // A screen whose address names a project waits for them, so no read asks for a code as if it were an id.
@@ -386,7 +449,7 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
     setProjectIdentities((ps ?? []).map(p => ({ code: typeof p.code === 'string' ? p.code : '', color: typeof p.color === 'string' && p.color ? p.color : typeof p.autoColor === 'string' ? p.autoColor : null, pattern: typeof p.pattern === 'string' ? p.pattern : null })));
     if (setProjectCodes((ps ?? []).map(p => ({ id: String(p.id), code: typeof p.code === 'string' ? p.code : null })))) syncLocation();
   });
-  const codesPending = createMemo(() => (loc(), search(), projectCodesPending(location.pathname)));
+  const codesPending = createMemo(() => projectCodesPending(targetUrl(loc() + '?' + search())));
   // Library speaks its target routes (routes.ts): /library, /library/<root>, /library/<root>/<id>.
   const libMatch = createMemo(() => /^\/library(?:\/(agents|pipelines|methods|bots|skills|changes)(?:\/([^/]+))?)?\/?$/.exec(loc()));
   // System (pages/system.md): every root and item renders in one view, so the tree stays mounted between them.
@@ -407,8 +470,9 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
   const suspendedLibrary = createMemo<ReturnType<typeof botConversationOrigin>>(previous => {
     search();
     const path = loc();
-    return path === '/conversations' || path.startsWith('/conversations/') ? botConversationOrigin() ?? previous ?? null : null;
+    return botConversationRoute(path) ? botConversationOrigin() ?? previous ?? null : null;
   });
+  const conversation = createMemo(() => /^\/(conversations|overview)\/([^/]+)\/?$/.exec(loc()));
   const infraSection = createMemo(() => infraRoute()?.section ?? null);
   const infraId = createMemo(() => infraRoute()?.id);
   // Projects (pages/projects.md): the catalogue and its facets render in one view.
@@ -430,12 +494,16 @@ function PrivateRoutes(props: { go: (to: string) => void }) {
         <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
           suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />
       </Show>
-      <Switch fallback={<Empty text="This page does not exist." action={<Button label="Home" icon="house" onClick={() => props.go('/home')} />} />}>
+      <Switch fallback={<Empty text="This page does not exist." action={<Button label="Home" icon="house" onClick={() => go('/home')} />} />}>
         <Match when={codesPending()}>
           <Empty text="Loading…" />
         </Match>
         <Match when={libSection()}>{null}</Match>
         <Match when={botConversation()} keyed>{route => <BotConversation {...route} />}</Match>
+        <Match when={conversation()?.[1] === 'conversations' && conversation()?.[2] === 'new'}><StartConversation /></Match>
+        <Match when={conversation()} keyed>{m =>
+          <StandaloneConversation id={decodeSegment(m[2])} home={m[1] === 'overview'} />
+        }</Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}
         </Match>

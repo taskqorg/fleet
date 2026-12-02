@@ -3,7 +3,7 @@
 // tool calls folded into one line each (OR-52), questions as cards answered in place (OR-53), no metrics header, model
 // badge or cost (OR-54); the context panel is a side panel (side-panel.md): a column on the right, a sheet on a phone.
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
-import { currentUrl, useLocation } from '../router.ts';
+import { currentUrl, useLocation, useTalkContext } from '../router.ts';
 import { openStandaloneFromBotConversation, returnToBot } from '../bot-conversation-route.ts';
 import {
   Avatar, ProjectChip, StateDot, QuestionCard, OpenQuestion, Thread, ContextPanel, SidePanel, Composer, TimerChip, CommandPreview,
@@ -14,6 +14,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { op, online, writeOnce, prepareSending, submissionKey, sendingId, authorizedDraftScope, createDraftPersistence, unknownOutcome, AccessChanged, OpError, useAlive, type Ops } from '../api.ts';
 import { useAnswers } from '../answers.ts';
+import { workFault } from '../work-return.tsx';
 import { access } from '../access.ts';
 import { useAttachments } from '../uploads.ts';
 import { useOp, useView } from '../store.ts';
@@ -40,7 +41,7 @@ const ACTIVE: string[] = statesOf('session', ['working', 'waiting']);
 
 export type SessionFrame = 'home' | 'conversations' | 'bot';
 
-type SessionProps = { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void; sourceBot?: string };
+type SessionProps = { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void; sourceBot?: string; message?: string };
 
 export function BotConversation(props: { session: string; bot: string }) {
   return <SessionView id={props.session} frame="bot" sourceBot={props.bot} />;
@@ -69,21 +70,22 @@ const focusBotFrame = (el: HTMLElement) => requestAnimationFrame(() => {
 export function SessionView(props: SessionProps) {
   const code = () => (isSessionCode(props.id) ? props.id : null);
   const resolved = useOp('entity_resolve', () => (code() ? { code: code()! } : null));
+  const resolveFault = () => workFault('Conversation', resolved.error ? resolved.status : 404);
   const sessionId = createMemo(() => (code() ? (resolved.data?.type === 'C' ? resolved.data.id : undefined) : props.id));
   return (
     <Switch fallback={<article class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
       <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label="Return to bot in Library" />}</Show><Skeleton rows={6} /></div>
     </article>}>
-      <Match when={code() && resolved.error}>
+      <Match when={code() && (resolved.error || (resolved.data && !sessionId()))}>
         <article class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
           <div class="sv-main">
             <Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label="Return to bot in Library" />}</Show>
-            <ErrorBanner text={`${props.id} not found: ${resolved.error}`} onRetry={resolved.reload} />
+            <ErrorBanner text={resolveFault().text} onRetry={resolveFault().retry ? resolved.reload : undefined} />
           </div>
         </article>
       </Match>
       <Match when={sessionId()} keyed>
-        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} />}
+        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} message={props.message} />}
       </Match>
     </Switch>
   );
@@ -109,14 +111,17 @@ function Session(props: SessionProps) {
   const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), { quiet: 1000 });
   const [verifiedTarget, setVerifiedTarget] = createSignal<string | null>(null, { ownedWrite: true });
   createEffect(() => [sDoc.data, sDoc.restored, props.id] as const, ([s, restored, id]) => { if (s && !restored) setVerifiedTarget(id); });
-  const s = () => sDoc.data?.head;
+  const s = () => sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;
+  useTalkContext(() => s() ? { project: s()?.projectId, bot: s()?.botId } : undefined);
+  const readFault = () => workFault('Conversation', sDoc.status);
   const view = () => sDoc.data;
   // The project's name for the head chip: project_list is one read every page shares.
   const projects = useOp('project_list', () => (s() ? {} : null));
   const project = createMemo(() => projects.data?.projects.find(p => rec(p).id === s()?.projectId));
 
   // Thread: a session that got a task shows the task's thread; Thread quiet folds its blocks (tool-fold.ts).
-  const thread = useThread(() => ({ session: props.id }));
+  const openThread = createMemo(() => !!s());
+  const thread = useThread(() => openThread() ? { session: props.id } : null, () => props.message);
   const key = createMemo<ThreadKey>(() => thread.win?.key ?? { session: props.id });
   const answers = useAnswers();
   const execStates = createMemo(() => new Map((view()?.executions.rows ?? []).map(e => [e.id, e.state])));
@@ -202,6 +207,13 @@ function Session(props: SessionProps) {
   const [hit, setHit] = createSignal(0);
   const [marked, setMarked] = createSignal<string | null>(null);
   const [jumpTo, setJumpTo] = createSignal<string | null>(null, { ownedWrite: true });
+  let foundTarget: string | undefined;
+  createEffect(() => [props.message, thread.win] as const, ([target, win]) => {
+    if (!target || foundTarget === target || !win?.blocks.some(b => b.key === target)) return;
+    foundTarget = target;
+    setMarked(target);
+    setJumpTo(target);
+  }, { defer: true });
   // The hit is scrolled to once the replaced window is on screen; a hit inside a folded line marks that line (Thread quiet).
   createEffect(() => [thread.win, jumpTo()] as const, ([win, jt]) => {
     if (jt && win?.blocks.some(b => b.key === jt)) { handle.current?.scrollToKey(jt, 'center'); setJumpTo(null); }
@@ -397,13 +409,15 @@ function Session(props: SessionProps) {
 
   const now = () => Date.now();
 
+  let page: HTMLElement | undefined;
   onSettled(() => {
     const on = (e: KeyboardEvent) => {
+      if (!page || page.closest('[inert]')) return;
       const t = e.target as HTMLElement;
       // Escape in an open panel closes it; the sheet closes itself (PanelSheet).
       if (e.key === 'Escape' && untrack(panel) && !t?.closest?.('dialog')) { setPanel(null); return; }
       // Only inside the session (or with nothing focused); code, not key, so other keyboard layouts work too.
-      if (!(e.metaKey || e.ctrlKey) || t?.closest?.('input,textarea,[contenteditable]') || !(t?.closest?.('.session-view') || t === document.body)) return;
+      if (!(e.metaKey || e.ctrlKey) || t?.closest?.('input,textarea,[contenteditable]') || !(page.contains(t) || t === document.body)) return;
       const cur = untrack(sel);
       if (e.code === 'KeyA') { e.preventDefault(); getSelection()?.removeAllRanges(); setSel(all()); }
       // A native selection inside one row is the browser's own copy.
@@ -416,8 +430,9 @@ function Session(props: SessionProps) {
   return (
     <Switch
       fallback={
-        <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.frame} tabindex={-1} aria-label={title()}>
+        <article ref={el => { page = el; if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.frame} tabindex={-1} aria-label={title()}>
           <div class="sv-main">
+            <Show when={props.message && thread.targetMissing}><ErrorBanner text="Message not found in this conversation." /></Show>
             <header class="sv-head">
               <Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
               <Avatar {...avatar()} state={avatarState()} tip={bot()?.name} />
@@ -525,7 +540,7 @@ function Session(props: SessionProps) {
 
             <div class="sv-status" role="status">
               <Show when={failure()} keyed fallback={
-                <Show when={view() ? null : sDoc.error} fallback={<Show when={thread.error}>{err => <ErrorBanner text={`Transcript did not load: ${err()}`} onRetry={thread.newest} />}</Show>}>
+                <Show when={view() ? null : sDoc.error} fallback={<Show when={thread.error}>{err => <ErrorBanner text={`Transcript did not load: ${err()}`} onRetry={thread.retry} />}</Show>}>
                   {err => <ErrorBanner text={`Session target did not load: ${err()}`} onRetry={() => sDoc.reload()} />}
                 </Show>
               }>
@@ -594,7 +609,7 @@ function Session(props: SessionProps) {
       <Match when={sDoc.error && !s()}>
         <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
           <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
-            <ErrorBanner text={`Session did not load: ${sDoc.error}`} onRetry={sDoc.reload} />
+            <ErrorBanner text={readFault().text} onRetry={readFault().retry ? sDoc.reload : undefined} />
           </div>
         </article>
       </Match>

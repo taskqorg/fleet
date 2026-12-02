@@ -135,7 +135,7 @@ func sortKey(g string, sk float64, id string) []contract.SortKeyPart {
 
 // sessionFilter: a sessions list's filter as sent (rowFilterOf).
 func sessionFilter(raw json.RawMessage) (rowFilter, error) {
-	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "archived", "botId", "subject", "room", "origin", "listed")
+	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "archived", "botId", "subject", "room", "origin", "listed", "pmProject")
 }
 
 // sessionListRows: the session rows of an assembled list statement.

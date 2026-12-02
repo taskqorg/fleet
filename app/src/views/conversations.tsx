@@ -1,7 +1,7 @@
 // Conversations (docs/design-system/pages/conversations.md): sessions list and one conversation with its live transcript.
 // Actions use the same operations agents use: session_start (conversation-new.tsx), message_send, execution_stop, session_fork.
 import { For, Match, Show, Switch, createMemo, createSignal, onSettled, untrack } from 'solid-js';
-import { currentUrl, useLocation, useSearch } from '../router.ts';
+import { currentUrl, useLocation, useSearch, useWorkSelection } from '../router.ts';
 import {
   EntityCode, ListDetail, Fact, AgeChip, ProblemRow,
   StateBadge, StateCounters, Button, DetailSection,
@@ -12,8 +12,6 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { op, online, type Ops } from '../api.ts';
 import { useAnswers } from '../answers.ts';
-import { NewConversation } from './conversation-new.tsx';
-import { SessionView } from './session.tsx';
 import { useOp } from '../store.ts';
 import type { SessionRow as ContractSessionRow } from '../../../contracts/generated/ops.ts';
 import { DEFAULT_SESSION_GROUP, DEFAULT_SESSION_SORT, SESSION_ORIGINS, type SessionOrigin } from '../../../packages/view-url/view-url.ts';
@@ -34,14 +32,15 @@ const ORIGIN_LABEL: Record<SessionOrigin, string> = { person: 'Person', telegram
 /** A subject's kind as the row shows it (host, task, pr, ...); the head names it in full. */
 const subjectKind = (s: string | null | undefined) => (s ? s.slice(0, Math.max(0, s.indexOf(':'))) || s : '');
 
-export function Conversations(props: { id?: string }) {
+export function Conversations() {
+  const [focused, focusRow] = useWorkSelection();
   // Pinned conversations stay whatever the filter, search or grouping (OR-12): read by id with no filter but the archived
   // list the view shows, so an archived pin never shows among active conversations or the other way round. Active and
   // archived conversations are two lists: a switch by any path (the toggle, a saved view, Back) ends selection mode and a
   // pending confirmation; the toggle and a saved view also drop the checked rows. The rows a bulk action finished leave
   // the selection (list-page.tsx).
   const page = useListPage<SessionRow>({
-    view: 'conversations', entity: 'conversation', kind: 'sessions', defaultGroup: DEFAULT_SESSION_GROUP, defaultSort: DEFAULT_SESSION_SORT, system: SYSTEM_VIEWS.conversations,
+    view: 'conversations', entity: 'conversation', kind: 'sessions', focusOf: r => r.code ?? r.id, defaultGroup: DEFAULT_SESSION_GROUP, defaultSort: DEFAULT_SESSION_SORT, system: SYSTEM_VIEWS.conversations,
     // The list names a group by its label; the waiting group's label is "waiting" (sessions_list), no project's name.
     groupLabel: (g, label) => (g === 'project' && label === 'waiting' ? 'Waiting for you' : groupLabel(g, label)),
     pinRead: v => ({ filter: { archived: !!v.archived } }),
@@ -50,7 +49,7 @@ export function Conversations(props: { id?: string }) {
     listId: v => `${!!v.archived}:${!!v.steps}`,
   });
   const { set } = page;
-  const search = useSearch();
+  const search = useSearch(), [, go] = useLocation();
   const archived = () => !!page.view.archived;
   const canArchive = (s: SessionRow) => s.state === 'idle' || TERMINAL.includes(s.state);
   // Archive and Unarchive are one operation per conversation. session_archive is refused while an execution is active;
@@ -81,36 +80,27 @@ export function Conversations(props: { id?: string }) {
       starts: peerFence(rows.filter(r => r.state === 'failed').map(r => r.failedStarts ?? 0)),
     };
   });
-  // New conversation (fleet-conversations.md "Start a conversation") is its own URL in the work area, /conversations/new,
-  // with the list view kept; ?in=<project> preselects a project. The old ?new=<project> link opens it once.
-  const isNew = () => props.id === 'new';
-  const initial = createMemo(() => new URLSearchParams(search()));
-  // On the new page already, + goes to its composer (the draft and the choices stay).
-  // The field when it takes input, else the page itself (presets loading, offline): never a dead click.
-  const create = () => {
-    if (!untrack(isNew)) return set({ focus: 'new', extra: { ...untrack(() => page.view.extra), in: undefined, role: undefined } });
-    const detail = document.querySelector<HTMLElement>('[data-ui=detail][aria-label="New conversation"]'), field = detail?.querySelector<HTMLTextAreaElement>('[data-ui=composer] textarea');
-    (field && !field.disabled ? field : detail)?.focus();
-  };
+  const create = () => go('/conversations/new');
   onSettled(() => {
-    const p = untrack(initial).get('new');
-    if (p !== null && !untrack(isNew)) set({ focus: 'new', extra: { ...untrack(() => page.view.extra), new: undefined, in: p || undefined } });
+    const p = new URLSearchParams(untrack(search)).get('new');
+    if (p !== null) go('/conversations/new' + (p ? '?in=' + encodeURIComponent(p) : ''), { replace: true });
   });
   const pane = (
     <>
       <ShellStatus><OfflineMarker state={page.list.state} now={now()} /></ShellStatus>
-      <ShellActions><Button label="New conversation" icon="plus" iconOnly kind="primary" pressed={isNew()} disabledReason={online.value ? undefined : 'offline'} onClick={create} /></ShellActions>
+      <ShellActions><Button label="New conversation" icon="plus" iconOnly kind="primary" disabledReason={online.value ? undefined : 'offline'} onClick={create} /></ShellActions>
       <ListPagePanel
         page={page}
         cls="conv-list"
         dynamic
-        lead={<>{startedBy}{!props.id && !isNew() && !steps() ? <div class="narrow-lead"><WaitingCards page={page} archived={archived()} /></div> : undefined}</>}
+        lead={<>{startedBy}{!steps() ? <div class="narrow-lead"><WaitingCards page={page} archived={archived()} /></div> : undefined}</>}
         noun="Conversations"
+        focused={focused()}
+        onOpen={row => focusRow(row.id)}
         placeholder="Search conversations"
         family="session"
         groups={GROUPS}
         sorts={SORTS}
-        focused={isNew() ? undefined : props.id}
         tools={<>
           <Button label={facets() ? `Steps ${facets()!.hidden.toLocaleString('en')}` : 'Steps'} kind="quiet" pressed={steps()} tip="Pipeline and Lab agent steps: they open from their run too" onClick={toggleSteps} />
           <Button label="Archived" icon="archive" iconOnly kind="quiet" pressed={archived()} onClick={toggleArchived} />
@@ -154,22 +144,7 @@ export function Conversations(props: { id?: string }) {
   return (
     <ListDetail
       list={pane}
-      detail={
-        isNew() ? (
-          <NewConversation
-            initialProject={initial().get('in')}
-            initialRole={initial().get('role')}
-            onClose={() => set({ focus: undefined, extra: { ...page.view.extra, in: undefined, role: undefined } })}
-            onStarted={sessionId => set({ focus: sessionId, extra: { ...page.view.extra, in: undefined, role: undefined } })}
-          />
-        ) : props.id ? (
-          <Show when={props.id} keyed>
-            {id => <SessionView id={id} frame="conversations" onClose={() => set({ focus: undefined })} />}
-          </Show>
-        ) : undefined
-      }
       idle={<ConversationsIdle page={page} filtered={page.filtered} archived={archived()} />}
-      detailKey={props.id}
     />
   );
 }

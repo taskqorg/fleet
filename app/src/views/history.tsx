@@ -60,6 +60,9 @@ export function historyText(e: Entry): string {
 /** Where a row opens: the object it belongs to, most specific first. Inside an object's own history (a task's tab) a
  *  row opens what it adds there, the conversation, rather than the object already open. */
 export function historyPath(e: Entry, inside?: 'task'): string | null {
+  if (e.kind === 'question' && e.subject.startsWith('question:') && e.section !== 'system') {
+    return '/questions/' + encodeURIComponent(e.subject.slice('question:'.length));
+  }
   if (e.taskId && inside !== 'task') return `/tasks/${encodeURIComponent(e.taskId)}`;
   if (e.experimentId) return `/lab/${encodeURIComponent(e.experimentId)}`;
   if (e.sessionId) return `/conversations/${encodeURIComponent(e.sessionId)}`;

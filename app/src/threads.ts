@@ -62,14 +62,16 @@ export const touches = (c: Change, sessionIds: Set<string>, taskId?: string) => 
 
 const PAGE = 100;
 /** One thread's window: newest on open, older and newer pages, jump around a key, and live blocks from the feed. */
-export function useThread(keyInput: MaybeAccessor<ThreadKey | null>) {
+export function useThread(keyInput: MaybeAccessor<ThreadKey | null>, target?: () => string | undefined) {
   const [win, setWin] = createSignal<Win | null>(null, { ownedWrite: true });
+  const [targetMissing, setTargetMissing] = createSignal(false, { ownedWrite: true });
   const [error, setError] = createSignal<string | null>(null, { ownedWrite: true });
   let currentWin: Win | null = null;
   let busy = false;
   let gen = 0;
   let again: 'before' | 'after' | null = null;
   let currentKey: ThreadKey | null = null;
+  let windowAnchor: string | undefined;
   // The sessions of the thread (a task thread spans several): listed with every page, and joined live when an execution of the
   // task starts in another session.
   let follow = { sessions: new Set<string>(), task: undefined as string | undefined };
@@ -121,7 +123,17 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>) {
     gen++;
     feedRead = Promise.resolve();
   };
-  const newest = () => { nextWindow(); return load({}, p => commitWin(fromPage(p))); };
+  const open = (around?: string) => {
+    windowAnchor = around;
+    nextWindow();
+    if (!around) return load({}, p => commitWin(fromPage(p)));
+    return load({ around }, p => {
+      setTargetMissing(!p.entries.some(b => b.key === around));
+      commitWin(fromPage(p));
+    });
+  };
+  const newest = () => open();
+  const retry = () => open(windowAnchor);
   const id = createMemo(() => {
     const k = readValue(keyInput);
     return k ? JSON.stringify(k) : null;
@@ -129,19 +141,20 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>) {
   createEffect(
     () => {
       const k = readValue(keyInput);
-      return [id(), k] as const;
+      return [id(), k, target?.()] as const;
     },
-    ([, k]) => {
+    ([, k, around]) => {
       currentKey = k;
       commitWin(null);
       setError(null);
+      setTargetMissing(false);
       follow = {
         sessions: new Set(k && 'session' in k ? [k.session] : []),
         task: k && 'task' in k ? k.task : undefined,
       };
       if (!k) { nextWindow(); return; }
-      void newest();
-      return subscribe({ resync: newest, changes: cs => { if (currentWin) fetchBlocks(cs, gen).catch(() => {}); } });
+      void open(around);
+      return subscribe({ resync: retry, changes: cs => { if (currentWin) fetchBlocks(cs, gen).catch(() => {}); } });
     },
   );
   const page = async (dir: 'before' | 'after') => {
@@ -156,11 +169,14 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>) {
   return {
     get win() { return win(); },
     get error() { return error(); },
+    get targetMissing() { return targetMissing(); },
     older: () => page('before'),
     newer: () => page('after'),
     newest,
+    retry,
     /** Replace the window with entries around a key (a search hit). */
     jump: (k: string, onWindow: () => void) => {
+      windowAnchor = k;
       nextWindow();
       return load({ around: k }, p => {
         onWindow();
