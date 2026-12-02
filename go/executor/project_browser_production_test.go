@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"fleet/contract"
@@ -18,6 +19,50 @@ const (
 	damBrowserOrigin = "https://dam.invalid"
 	damBrowserToken  = `invented-dam-"token\fixture`
 )
+
+// Host readiness reports a failed lookup and recovers on the next probe when
+// the coordinator returns a credential that verifies the site-agents identity.
+func TestProjectBrowserProductionRetrievalRecovery(t *testing.T) {
+	dir := t.TempDir()
+	usePrivateBrowserTestNode(t, dir)
+	module := filepath.Join(dir, "fixture.cjs")
+	noErr(t, os.WriteFile(module, []byte(browserProductionFixture), 0o700))
+	t.Setenv("FLEET_BROWSER_BINDINGS", "")
+	t.Setenv("FLEET_PLAYWRIGHT_MODULE", module)
+	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
+
+	var requests atomic.Int32
+	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request contract.BrowserAccessRequest
+		if r.Method != http.MethodPost || r.URL.Path != contract.RouteBrowserAccess.Path ||
+			r.Header.Get("Authorization") != "Bearer invented-host-token" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.ProjectId != contract.ProductionBrowserProject {
+			t.Error("unexpected browser credential request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if requests.Add(1) == 1 {
+			w.Header().Set("Location", "/access-login?state=invented-private-detail")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(enc(contract.BrowserAccessReply{
+			ClientId: "invented-fleet-id", ClientSecret: "invented-fleet-secret",
+		})))
+	}))
+	defer coordinator.Close()
+
+	host := &executor{url: coordinator.URL, token: "invented-host-token"}
+	if ready, detail := host.probeProductionBrowser(); ready || detail != "Production browser credential could not be retrieved" {
+		t.Fatalf("redirect readiness = %t, %q", ready, detail)
+	}
+	if ready, detail := host.probeProductionBrowser(); !ready || detail != "" {
+		t.Fatalf("recovered readiness = %t, %q", ready, detail)
+	}
+	if requests.Load() != 2 {
+		t.Fatal("expected one credential request per probe")
+	}
+}
 
 func damBrowserGrant(credential string) M {
 	return M{
@@ -109,13 +154,7 @@ func TestProjectBrowserProductionGrant(t *testing.T) {
 func TestProjectBrowserProductionAdapter(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("TMPDIR", d)
-	// CI's shared tool cache can be group-writable. Provide the private launcher
-	// that production preparation requires while using the installed test Node.
-	node, err := exec.LookPath("node")
-	noErr(t, err)
-	quotedNode := "'" + strings.ReplaceAll(node, "'", "'\\''") + "'"
-	noErr(t, os.WriteFile(filepath.Join(d, "node"), []byte("#!/bin/sh\nexec "+quotedNode+" \"$@\"\n"), 0o700))
-	t.Setenv("PATH", d+string(os.PathListSeparator)+os.Getenv("PATH"))
+	usePrivateBrowserTestNode(t, d)
 	binding := filepath.Join(d, "browser-bindings.json")
 	credential := filepath.Join(d, "authority.env")
 	module := filepath.Join(d, "fixture.cjs")
@@ -273,6 +312,17 @@ func TestProjectBrowserProductionAdapter(t *testing.T) {
 	if len(matches) > 0 {
 		t.Fatal("browser profile survived a closed or failed operation")
 	}
+}
+
+// CI's shared tool cache can be group-writable. The probe requires a private
+// launcher, which delegates to the installed Node in these fixtures.
+func usePrivateBrowserTestNode(t *testing.T, dir string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	noErr(t, err)
+	quotedNode := "'" + strings.ReplaceAll(node, "'", "'\\''") + "'"
+	noErr(t, os.WriteFile(filepath.Join(dir, "node"), []byte("#!/bin/sh\nexec "+quotedNode+" \"$@\"\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // Managed probes run in a separate world on the exact granted origin. Provider
