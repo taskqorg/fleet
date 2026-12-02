@@ -201,6 +201,7 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share `project-publishi
 
 - **Stages.** Push and open or reuse a draft, verify exact-SHA review, mark ready, request or cancel merge, release and observe host landing.
 - **Access.** Managed runs use local Git for source, granted connections for forge facts and scoped publishing tools for delivery. Report missing grants or operations. Publishing requires host capability, a repo/profile grant and the active execution branch. Credentials stay in host mediators.
+  For the publication identity and forge, prefer verified connections and skip failures.
 - **Branch status.** Both adapters report provider, host, repo, request kind and branch. Confirmed absence returns `state: "UNPUBLISHED"` and `published: false`. Existing requests retain status and compare exact heads. On absence, echo supplied `expectedHeadSha` with `headMatchesExpected: false`. Provider, authorization and malformed-response failures return errors.
   GitHub includes closed and merged PRs. An empty all-state list for the repository owner and head branch confirms absence. GitLab reads open MRs by source branch, then all states if empty.
 - **Fleet identity.** The repository-only `taskqorg-fleet-publisher` App on PDS18 publishes `github.com/taskqorg/fleet`. Status and readiness identify App and repo. Publishing requires readiness.

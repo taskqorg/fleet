@@ -202,3 +202,59 @@ func TestFleetAppPublishingPlacement(t *testing.T) {
 		t.Fatal("Fleet App authority affected a different repository")
 	}
 }
+
+// A draft must skip a failed connection even when a host still advertises its repository capability.
+func TestSelectPublishingMediator(t *testing.T) {
+	legacy := contract.RepoRef{Provider: "gitlab", Host: "gitlab.ufobe.com", Slug: "gradus/dam"}
+	app := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+	gitlabCap := contract.PublishingHostCapability(legacy.Provider, legacy.Host, legacy.Slug)
+	windows := publishingHostView{id: "windows", caps: []string{gitlabCap}, forgeLogins: &[]contract.ForgeLogin{
+		{Provider: legacy.Provider, Host: legacy.Host, Ok: false},
+	}}
+	healthy := publishingHostView{id: "healthy", caps: []string{gitlabCap}, forgeLogins: &[]contract.ForgeLogin{
+		{Provider: legacy.Provider, Host: legacy.Host, Ok: true},
+	}}
+	unobserved := publishingHostView{id: "unobserved", caps: []string{gitlabCap}, forgeLogins: &[]contract.ForgeLogin{
+		{Provider: legacy.Provider, Host: "gitlab.com", Ok: false},
+	}}
+	appCaps := []string{projectpublisher.Capability, projectpublisher.SourceCapability}
+	appFailed := publishingHostView{id: projectpublisher.Executor, caps: appCaps, forgeLogins: &[]contract.ForgeLogin{
+		{Provider: app.Provider, Host: app.Host, Ok: true},
+		{Provider: projectpublisher.Mode, Host: app.Host, Ok: false},
+	}}
+	appHealthy := publishingHostView{id: projectpublisher.Executor, caps: appCaps, forgeLogins: &[]contract.ForgeLogin{
+		{Provider: app.Provider, Host: app.Host, Ok: false},
+		{Provider: projectpublisher.Mode, Host: app.Host, Ok: true},
+	}}
+	remote := publishingHostView{id: "remote", caps: appHealthy.caps, forgeLogins: appHealthy.forgeLogins}
+
+	for _, tt := range []struct {
+		name     string
+		ref      contract.RepoRef
+		hosts    []publishingHostView
+		excluded string
+		want     string
+	}{
+		{name: "healthy fallback", ref: legacy, hosts: []publishingHostView{windows, healthy}, want: healthy.id},
+		{name: "failed connection alone", ref: legacy, hosts: []publishingHostView{windows}},
+		{name: "failed connection on pinned host", ref: legacy, hosts: []publishingHostView{windows, healthy}, excluded: healthy.id},
+		{name: "another forge failure", ref: legacy, hosts: []publishingHostView{windows, unobserved}, want: unobserved.id},
+		{name: "verified preferred", ref: legacy, hosts: []publishingHostView{unobserved, healthy}, want: healthy.id},
+		{name: "failed App with healthy legacy login", ref: app, hosts: []publishingHostView{appFailed, remote}},
+		{name: "healthy App with failed legacy login", ref: app, hosts: []publishingHostView{remote, appHealthy}, want: appHealthy.id},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := selectPublishingMediator(tt.hosts, tt.ref, func(h publishingHostView) bool { return h.id != tt.excluded }); got != tt.want {
+				t.Errorf("mediator = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	for _, tt := range []struct {
+		host publishingHostView
+		want bool
+	}{{appFailed, false}, {appHealthy, true}, {remote, false}} {
+		if got := publishingAppHostReady(nil, []publishingHostView{tt.host}); got != tt.want {
+			t.Errorf("App relay host %q ready = %t, want %t", tt.host.id, got, tt.want)
+		}
+	}
+}
