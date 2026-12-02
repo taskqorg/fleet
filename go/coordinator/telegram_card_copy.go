@@ -91,20 +91,39 @@ func telegramCardExcerpt(text string, limit int) string {
 	return "…"
 }
 
-func telegramCardSection(lang, key, body string) string {
-	if strings.TrimSpace(body) == "" {
-		return ""
-	}
-	return "**" + say(lang, key, "") + "**\n" + body
+var (
+	telegramCardHeading = regexp.MustCompile(`(?im)^[ \t*#]*(?:Суть|Варианты|Последствия|Рекомендация|Summary|Options|Consequences|Recommendation)[ \t*:]*$`)
+	telegramOptionRef   = regexp.MustCompile(`(?i)(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{7,}|(?:[a-z][a-z0-9+.-]*://|/(?:results|artifacts)/)[^\s<>]+)`)
+	telegramCardEmoji   = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]`)
+)
+
+func telegramCardContext(text string) string {
+	return strings.TrimSpace(telegramCardHeading.ReplaceAllString(telegramCardEmoji.ReplaceAllString(text, ""), ""))
 }
 
-func telegramCardSummary(lang, body string) string {
-	section := telegramCardSection(lang, "decisionHeadingSummary", strings.TrimLeftFunc(body, unicode.IsSpace))
-	if lang == "ru" {
-		// Telegram previews can omit the line break. Keep the word boundary on the heading line.
-		section = strings.Replace(section, "\n", "\u00a0\n", 1)
+func telegramCardOptionText(text string) string {
+	// Consume embedded JSON as a unit. Its values must not reach any text sink.
+	var clean strings.Builder
+	for {
+		i := strings.IndexAny(text, "{[")
+		if i < 0 {
+			clean.WriteString(text)
+			break
+		}
+		clean.WriteString(text[:i])
+		decoder := json.NewDecoder(strings.NewReader(text[i:]))
+		var raw json.RawMessage
+		if decoder.Decode(&raw) == nil {
+			text = text[i+int(decoder.InputOffset()):]
+			clean.WriteByte(' ')
+		} else {
+			clean.WriteByte(text[i])
+			text = text[i+1:]
+		}
 	}
-	return section
+	text = mdLink.ReplaceAllString(clean.String(), "$1")
+	text = telegramOptionRef.ReplaceAllString(text, "")
+	return strings.Join(strings.Fields(tgPlain(telegramCardContext(text))), " ")
 }
 
 func telegramCardParagraphs(lines []string) string {
@@ -184,7 +203,7 @@ func telegramAnswerCopy(kind, answer, lang string) string {
 	return telegramCardExcerpt(telegramCardText(answer, lang), 300)
 }
 
-func telegramAnswerHistory(q *Request, kind, answer, actor string, at *time.Time, lang, zone string) string {
+func telegramAnswerHistory(q *Request, kind, answer, actor string, at *time.Time, lang, zone string) *telegramCardAnswer {
 	who := say(lang, "decisionUnknownActor", "")
 	switch {
 	case actor == "fleet", actor == deliveryActor:
@@ -208,9 +227,24 @@ func telegramAnswerHistory(q *Request, kind, answer, actor string, at *time.Time
 	if at != nil {
 		when = telegramCardTime(*at, lang, zone)
 	}
-	return "✓ " + say(lang, "decisionAnswered", strings.Join([]string{
-		telegramAnswerCopy(kind, answer, lang), who, when,
-	}, " · "))
+	return &telegramCardAnswer{Value: answer, Copy: telegramAnswerCopy(kind, answer, lang), Actor: who, When: when}
+}
+
+func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestionsEndedRow, email string) error {
+	if x.State != "answered" {
+		spec.Withdrawn = true
+		return nil
+	}
+	zone := ""
+	if email != "" {
+		settings, err := personSettings(q, email)
+		if err != nil {
+			return err
+		}
+		zone = settings.Timezone
+	}
+	spec.Answer = telegramAnswerHistory(q, x.Kind, x.Answer, x.AnsweredBy, x.AnsweredAt, spec.Language, zone)
+	return nil
 }
 
 func telegramAcceptanceOutcome(text string) string {

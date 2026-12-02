@@ -1,0 +1,54 @@
+## open
+Q-FLT-1092 · T-FLT-407
+
+Сверены квитанции доставки на трёх хостах.
+
+1. ★ Задача завершится приёмкой предложенного результата. Сверка подтверждена.
+
+2. Задача останется без принятого результата.
+
+[
+  [
+    {
+      "callback_data": "qp:fixture-acceptance:0",
+      "text": "1 · Принять"
+    },
+    {
+      "callback_data": "qp:fixture-acceptance:1",
+      "text": "2 · Отклонить"
+    }
+  ],
+  [
+    {
+      "text": "Результат ↗",
+      "url": "https://fleet.example.test/results/fixture-acceptance-result"
+    },
+    {
+      "text": "Открыть в Fleet ↗",
+      "url": "https://fleet.example.test/live"
+    }
+  ]
+]
+## answered
+Q-FLT-1092 · T-FLT-407
+
+Сверены квитанции доставки на трёх хостах.
+
+1. ★ Задача завершится приёмкой предложенного результата. Сверка подтверждена.
+
+2. Задача останется без принятого результата.
+
+✓ Выбрано: 1 · Принять · Пользователь Fleet, 2 декабря 2026, 12:00
+
+[
+  [
+    {
+      "text": "Результат ↗",
+      "url": "https://fleet.example.test/results/fixture-acceptance-result"
+    },
+    {
+      "text": "Открыть в Fleet ↗",
+      "url": "https://fleet.example.test/live"
+    }
+  ]
+]

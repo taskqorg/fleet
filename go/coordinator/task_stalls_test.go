@@ -156,7 +156,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	checkDelivery()
 	var pending, text, markup string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,text,payload FROM telegram_outbox WHERE id=$1 AND chat_id=$2`, outboxID, chat).Scan(&pending, &text, &markup); err != nil ||
-		pending != "pending" || !strings.Contains(text, card) || strings.Contains(text, "SHA-256") ||
+		pending != "pending" || !strings.HasPrefix(text, questionCode+" · "+code+"\n") ||
+		!strings.Contains(text, strings.TrimPrefix(card, code+" ")) || strings.Contains(text, "SHA-256") ||
 		!strings.Contains(markup, retry) || !strings.Contains(markup, diagnose) || !strings.Contains(markup, cancel) ||
 		!strings.Contains(markup, "qp:"+*owner.QuestionID+":") {
 		t.Fatalf("failed stall card did not retry with actionable copy: %q %q %q (%v)", pending, text, markup, err)

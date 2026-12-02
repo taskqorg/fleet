@@ -1,0 +1,21 @@
+# PilotQ Telegram cards
+
+PilotQ uses one presentation contract for acceptance, choice and design selection, operator decisions and stalled work, and outside-project or action approvals. It applies to the private inbox, room cards, and their in-place edits. Routing, delivery, evidence and answer authority follow the [Telegram channel specification](../designs/fleet-telegram.md#private-decision-inbox).
+
+## Message
+
+- Put the question code and task code on the first line, separated by ` · `. Use the stalled task code when supplied, then the project context or `Fleet` when there is no task code. Use a human-readable fallback for older questions without a code.
+- Follow the header with concise context. Omit boilerplate section headings such as `Суть`, `Варианты`, `Последствия` and a standalone `Рекомендация:`. Include a material consequence of waiting when known.
+- Use one-based numbers in stored option order. Each option line begins with `1.`, `2.`, and so on, followed by a concise consequence. Mark a recommended option inline with `★` and include the reason when available. Localized copy and later recommendations preserve the order. For legacy options without a supplied effect, give the action's known effect or point to Fleet for details.
+- Keep symbols sparse and meaningful. Use `⚠` for intervention or an action requiring authorization, `★` for a recommendation and `✓` for an answer.
+- Keep raw UUIDs, commit SHAs, serialized JSON and technical artifact URLs out of visible option copy, including labels, consequences, recommendation reasons and preview captions. Access-checked preview targets are links with readable captions.
+
+## Buttons and previews
+
+- Each option's button uses the same number and the form `1 · <label>`. Taps use the stored answer value. Stack long labels one per row and share a row for short options that fit. Put `Результат ↗` and `Открыть в Fleet ↗` together on the bottom row when both are available.
+- Approved preview images reply below the private card. Prefix each photo caption and corresponding fallback link with its option number followed by ` · `. Keep unavailable frames linked by name and keep technical draft files behind the question link.
+- A Fleet-only action retains its action link. A free-text question keeps its reply instruction.
+
+## Answered and withdrawn cards
+
+Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice buttons. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. Use the recorded display name or role and the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.

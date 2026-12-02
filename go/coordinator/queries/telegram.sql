@@ -402,7 +402,7 @@ CROSS JOIN LATERAL (VALUES (CASE WHEN o.id LIKE 'qp:%' AND prior_history.state='
           OR position('Можете выполнить запрошенное действие в Fleet?' in prior_history.text)>0)
       OR q.answered_by='fleet:delivery' AND (position('Author unavailable' in prior_history.text)>0
           OR position('Автор неизвестен' in prior_history.text)>0)
-      OR prior_history.text ~ '✓ (Answered|Ответ): [[:space:]]*(\{|\[)'
+      OR prior_history.text ~ '✓ (Answered|Ответ|Selected|Выбрано): [[:space:]]*(\{|\[)'
     )
   THEN 'qlog:' || substr(o.id, 4) || ':context' ||
     CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
@@ -410,10 +410,10 @@ CROSS JOIN LATERAL (VALUES (CASE WHEN o.id LIKE 'qp:%' AND prior_history.state='
     AND tp.language='ru' AND q.data ?& ARRAY['inboxPresentation','inboxRecommendation']
     AND q.data->'inboxRecommendation'->>'option' IN ('accepted','rejected')
     AND prior_history.state='sent' AND prior_history.telegram_message_id=o.telegram_message_id
-    AND position('**Рекомендация:' in prior_history.text)=0
+    AND position('**Рекомендация:' in prior_history.text)=0 AND position('★' in prior_history.text)=0
   THEN 'qlog:' || substr(o.id, 4) || ':recommendation:ru'
   ELSE history.id END)) edit(id)
-WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
+WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR o.id LIKE 'qn:%')
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
   AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context' OR NOT EXISTS (
@@ -448,7 +448,13 @@ SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHER
   AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1;
 
 -- name: TelegramQuestionGet :one
-SELECT id, kind::text AS kind, state::text AS state, text, options, data, session_id, project_id FROM question WHERE id = $1;
+SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.text, q.options, q.data, q.session_id, q.project_id,
+  q.code, q.task_id, t.code AS task_code, coalesce(t.expected_outcome, '')::text AS task_outcome,
+  coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project_context
+FROM question q
+LEFT JOIN task t ON t.id=q.task_id AND t.tombstoned_at IS NULL
+LEFT JOIN session s ON s.id=q.session_id AND s.tombstoned_at IS NULL
+WHERE q.id = $1;
 
 -- name: TelegramTaskByRef :one
 -- A task by its code (FLT-12) or id, for /status and the milestone pass.
