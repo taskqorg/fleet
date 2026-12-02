@@ -189,9 +189,9 @@
   @container (inline-size < 480px) { .row-facts .row-now { display: none; } }
   /* A conversation's subject kind (host, task, pr): a quiet mark; the head names the subject in full. */
   .row-facts .row-subject { font-family: var(--font-mono); font-size: var(--font-size-xs); color: var(--fg-faint); }
-  .row-spend { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-1); inline-size: 16ch; white-space: nowrap; color: inherit; text-decoration: none; }
+  .row-facts .row-spend { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-2); inline-size: max-content; min-inline-size: max(16ch, var(--size-hit-phone)); white-space: nowrap; color: inherit; text-decoration: none; }
   .row-spend:hover, .row-spend:focus-visible { color: var(--accent); text-decoration: underline; }
-  .row-spend > .spend-primary { display: inline-flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .row-spend > .spend-primary { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; }
 
   /* Split-list catalogue rows */
   .split-list .vl { flex: 1; height: auto; }
@@ -610,7 +610,7 @@
     /* In a list row the whole row is the target (OR-26, AppShell openRow), so its title link needs no height of its own:
        a 44 px title would reserve an empty line under a one-line title in a two-line phone row. */
     .vl-row .row-link { min-height: 0; }
-    .row-spend { min-height: var(--size-hit-phone); min-width: var(--size-hit-phone); }
+    .row-spend { min-height: var(--size-hit-phone); }
     .vl-row.static, .vl-head { height: auto; min-height: var(--size-row-phone); }
     .stat > a, .waiting, .nav-count.waiting { display: inline-flex; align-items: center; min-height: var(--size-hit-phone); }
     .search { min-height: var(--size-hit-phone); }
