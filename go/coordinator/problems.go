@@ -618,9 +618,6 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if p.State != "open" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is closed")
 	}
-	if p.StallStage != nil && p.QuestionID != nil {
-		return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
-	}
 	if p.QuestionID != nil {
 		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
 			return contract.ProblemEscalateReply{}, err
@@ -648,22 +645,22 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		options = jsonBytes(r.Options)
 	}
 	by := actor(q, "fleet")
-	data := struct {
-		ProblemID       string `json:"problemId"`
-		Problem         string `json:"problem"`
-		Escalation      string `json:"escalation"`
-		StallEscalation bool   `json:"stallEscalation,omitempty"`
-		StallTaskCode   string `json:"stallTaskCode,omitempty"`
-	}{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
+	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
 	if p.StallStage != nil {
-		var evidence workStallEvidence
-		if err := lenientDecode(p.Data, &evidence); err != nil {
+		e, t, stall, seen, err := stallDecisionContext(q, p, "")
+		if err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
-		data.StallEscalation, data.StallTaskCode = true, evidence.TaskCode
-		text = p.Text + "\n\n" + text
+		if seen || p.QuestionID != nil {
+			return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+		}
+
+		stall.Escalation, stall.Problem = data.Escalation, data.Problem
+		data = stall
+		text = workStallCardText(e, t, "en") + "\n\n" + text
 	}
+
 	qid, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
 		ProjectID: deref(p.ProjectID), SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: data.StallEscalation})
 	if err != nil {

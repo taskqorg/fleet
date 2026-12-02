@@ -20,14 +20,48 @@ const (
 )
 
 type workStallEvidence struct {
-	TaskID       string `json:"taskId,omitempty"`
-	TaskCode     string `json:"taskCode,omitempty"`
-	ExecutionID  string `json:"executionId,omitempty"`
-	QuestionID   string `json:"sourceQuestionId,omitempty"`
-	RecoveryKind string `json:"-"`
-	OwnerOnly    bool   `json:"ownerOnly,omitempty"`
-	Kind         string `json:"stallKind"`
-	Reason       string `json:"reason"`
+	TaskID       string        `json:"taskId,omitempty"`
+	TaskCode     string        `json:"taskCode,omitempty"`
+	ExecutionID  string        `json:"executionId,omitempty"`
+	QuestionID   string        `json:"sourceQuestionId,omitempty"`
+	RecoveryKind string        `json:"-"`
+	OwnerOnly    bool          `json:"ownerOnly,omitempty"`
+	Kind         string        `json:"stallKind"`
+	Reason       string        `json:"reason"`
+	Blocker      string        `json:"blocker,omitempty"`
+	Key          *workStallKey `json:"stallKey,omitempty"`
+}
+
+// The key records the source of the stall, independent of the Problem row,
+// its duty pass and the prose used to describe the stall.
+type workStallKey struct {
+	TaskID, ExecutionID, QuestionID, Kind, Blocker, State, WaitReason string
+	IdleSince                                                         int64
+	SystemIncident                                                    string
+	SystemEpisode                                                     int32
+}
+
+type workStallDecision struct {
+	ProblemID       string        `json:"problemId"`
+	Problem         string        `json:"problem,omitempty"`
+	Escalation      string        `json:"escalation"`
+	StallEscalation bool          `json:"stallEscalation,omitempty"`
+	HumanOnly       bool          `json:"humanOnly,omitempty"`
+	TaskCode        string        `json:"stallTaskCode,omitempty"`
+	Key             *workStallKey `json:"stallKey,omitempty"`
+	Actions         []string      `json:"stallActions,omitempty"`
+}
+
+func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {
+	k := workStallKey{TaskID: e.TaskID, ExecutionID: e.ExecutionID, QuestionID: e.QuestionID,
+		Kind: e.Kind, Blocker: e.Blocker, State: string(t.State), WaitReason: deref(t.WaitReason)}
+	if e.Kind == "question" {
+		k.ExecutionID, k.Blocker = "", ""
+	}
+	if e.Kind == "idle" {
+		k.IdleSince = since.UnixMicro()
+	}
+	return k
 }
 
 func init() {
@@ -90,12 +124,19 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	if evidence.OwnerOnly {
 		stage, bot = "owner", nil
 	}
-	text := title + " · " + evidence.Reason + ". Recommendation: inspect the blocker and resume the task when the prerequisite is ready."
-	switch evidence.Kind {
-	case "system":
-		text = evidence.Reason + ". Recommendation: ask HAL0 to check execution capacity and unblock eligible work."
-	case "question":
-		text = title + " · " + evidence.Reason + ". Recommendation: open the task and answer the waiting question."
+	if evidence.TaskID != "" {
+		t, err := taskLoad(q, evidence.TaskID)
+		if err != nil {
+			return err
+		}
+		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+			return nil
+		}
+		evidence.Key = new(evidence.stallKey(t, since))
+	}
+	text := evidence.Reason
+	if title != "" {
+		text = title + " · " + text
 	}
 	p := Problem{Cause: cause, Text: text, ProjectID: project, Data: evidence, Owner: deref(bot), Unowned: bot == nil}
 	var open db.Problem
@@ -105,22 +146,34 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		open, err = q.db().TaskWorkStallProblem(q.ctx(), evidence.TaskID)
 	}
 	if err == nil && open.StallStage != nil {
-		if open.QuestionID != nil {
-			return nil
-		}
-		data, err := problemData(source, p)
-		if err != nil {
+		var old workStallEvidence
+		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
-		if open.Text != text || !open.StallSince.Equal(since) {
-			if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
+		if old.Key != nil && evidence.Key != nil && *old.Key != *evidence.Key ||
+			old.Key == nil && (old.Kind != evidence.Kind || old.QuestionID != evidence.QuestionID || old.ExecutionID != evidence.ExecutionID) {
+			if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
 				return err
 			}
+		} else {
+			data, err := problemData(source, p)
+			if err != nil {
+				return err
+			}
+			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) {
+				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
+					return err
+				}
+				open.Data, open.StallSince = data, &since
+			}
+			if open.QuestionID != nil {
+				return repairLegacyStallCard(q, open)
+			}
+			if stage == "owner" && *open.StallStage != "owner" {
+				return workStallStage(q, open.ID, project, nil, "owner", since, now)
+			}
+			return nil
 		}
-		if stage == "owner" && *open.StallStage != "owner" {
-			return workStallStage(q, open.ID, project, nil, "owner", since, now, text, evidence.TaskCode)
-		}
-		return nil
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -134,7 +187,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: legacy.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 			return err
 		}
-		return workStallStage(q, legacy.ID, project, bot, stage, since, now, text, evidence.TaskCode)
+		return workStallStage(q, legacy.ID, project, bot, stage, since, now)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -143,10 +196,10 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	if err != nil {
 		return err
 	}
-	return workStallStage(q, id, project, bot, stage, since, now, text, evidence.TaskCode)
+	return workStallStage(q, id, project, bot, stage, since, now)
 }
 
-func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time, text, taskCode string) error {
+func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
 	var deadline *time.Time
 	if stage != "owner" {
 		deadline = new(now.Add(workStallPassWindow))
@@ -166,26 +219,43 @@ func workStallStage(q *Request, id, project string, bot *string, stage string, s
 		}
 		return nil
 	}
-	owner := ownerEmail(q)
-	if owner == "" {
-		return errors.New("work stall: Fleet owner is unavailable")
-	}
-	data := jsonBytes(struct {
-		ProblemID       string `json:"problemId"`
-		Escalation      string `json:"escalation"`
-		StallEscalation bool   `json:"stallEscalation"`
-		TaskCode        string `json:"stallTaskCode,omitempty"`
-	}{id, "only-you", true, taskCode})
-	qid, err := askQuestionAs(q, questionAsk{
-		Kind: "operator_decision", ProjectID: project, Text: text, Data: data, AskedBy: ptr("fleet"), DirectToOwner: true,
-	})
+	p, err := q.db().ProblemGet(q.ctx(), id)
 	if err != nil {
 		return err
 	}
-	if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: qid}); err != nil {
+	_, err = askWorkStallDecision(q, p, "")
+	return err
+}
+
+func sameStallKey(a, b *workStallKey) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+func repairLegacyStallCard(q *Request, p db.Problem) error {
+	if p.QuestionID == nil {
+		return nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || row.State != db.QuestionStateOpen {
 		return err
 	}
-	_, err = linkProblemEscalation(q, id, qid)
+	var d workStallDecision
+	if err := lenientDecode(row.Data, &d); err != nil {
+		return err
+	}
+	if !d.StallEscalation || d.Key != nil || deref(row.AskedBy) != "fleet" {
+		return nil
+	}
+	if err := questionsWithdraw(q, []string{row.ID}); err != nil {
+		return err
+	}
+	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true}); err != nil {
+		return err
+	}
+	_, err = askWorkStallDecision(q, p, row.ID)
 	return err
 }
 
@@ -196,7 +266,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	var open []db.OpenWorkStallsRow
 	var system bool
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		signals, err = q.db().TaskStallSignals(q.ctx(), tsOf(&now))
+		signals, err = q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now)})
 		if err != nil {
 			return err
 		}
@@ -219,13 +289,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 		}
 		active[s.TaskID] = true
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
-			title := firstString(deref(s.Code), "Task") + " " + s.Title
-			reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
-			return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, workStallEvidence{
-				TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
-				QuestionID: s.QuestionID, OwnerOnly: s.QuestionID != "" && firstString(s.QuestionHolder, ownerEmail(q)) == ownerEmail(q),
-				RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason,
-			})
+			return recordTaskStallSignal(q, s.TaskID, now)
 		}))
 	}
 	if system {
@@ -241,6 +305,21 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	return failed
 }
 
+func recordTaskStallSignal(q *Request, taskID string, now time.Time) error {
+	current, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: &taskID})
+	if err != nil || len(current) == 0 {
+		return err
+	}
+	s := current[0]
+	title := firstString(deref(s.Code), "Task") + " " + s.Title
+	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
+	return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, workStallEvidence{
+		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
+		QuestionID: s.QuestionID, OwnerOnly: s.QuestionID != "" && firstString(s.QuestionHolder, ownerEmail(q)) == ownerEmail(q),
+		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
+	})
+}
+
 func recordSystemWorkStall(q *Request, now time.Time, open []db.OpenWorkStallsRow) error {
 	for _, s := range open {
 		if s.Cause == systemWorkStallCause {
@@ -254,14 +333,14 @@ func recordSystemWorkStall(q *Request, now time.Time, open []db.OpenWorkStallsRo
 
 func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, signal, system bool) error {
 	p, err := q.db().ProblemGet(q.ctx(), previous.ID)
-	if err != nil || p.State != "open" || p.StallStage == nil || deref(p.StallStage) != deref(previous.StallStage) {
+	if err != nil || p.State != "open" || p.StallStage == nil || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
 		return err
 	}
 	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
 		return problemsCloseIDs(q, []string{p.ID}, "cleared")
 	}
 	if previous.StallKind == "idle" && !signal {
-		idleBefore := now.Add(-max(time.Millisecond, envMs("FLEET_TASK_LIVENESS_IDLE_MS", 2*60*60*1000)))
+		idleBefore := now.Add(-taskIdleInterval())
 		ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{
 			IdleBefore: tsOf(&idleBefore), TaskID: &previous.TaskID, IncludeOpenStall: true,
 		})
@@ -271,8 +350,30 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if len(ids) == 0 {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
+		var e workStallEvidence
+		if err := lenientDecode(p.Data, &e); err != nil {
+			return err
+		}
+		t, err := taskLoad(q, previous.TaskID)
+		if err != nil {
+			return err
+		}
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if e.ExecutionID != latest.ID || !p.StallSince.Equal(idleStallSince(t, latest, taskIdleInterval())) ||
+			e.Key != nil && *e.Key != e.stallKey(t, *p.StallSince) {
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
 	}
-	if p.QuestionID != nil || *p.StallStage == "owner" {
+	if p.QuestionID != nil {
+		return repairLegacyStallCard(q, p)
+	}
+	if *p.StallStage == "owner" {
+		if previous.StallKind == "system" && p.WakeReason != nil {
+			return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, "owner-recheck")
+		}
 		return nil
 	}
 	passEnded := previous.PassObservation == "confirmed" &&
@@ -283,16 +384,12 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			if err != nil {
 				return err
 			}
-			if err := workStallStage(q, p.ID, deref(p.ProjectID), bot, "system", *p.StallSince, now, p.Text, ""); err != nil {
+			if err := workStallStage(q, p.ID, deref(p.ProjectID), bot, "system", *p.StallSince, now); err != nil {
 				return err
 			}
 			return admitWorkStallPass(q, bot, p.ID, p.Reopened, "system")
 		}
-		var evidence workStallEvidence
-		if err := lenientDecode(p.Data, &evidence); err != nil {
-			return err
-		}
-		return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now, p.Text, evidence.TaskCode)
+		return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
 	}
 	if p.StallPassID != nil {
 		return nil

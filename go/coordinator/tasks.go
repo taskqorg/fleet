@@ -816,26 +816,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if (cause == "run_failed" || cause == "worker_incomplete") && latest.Kind == db.ExecutionKindAgentRun &&
 		latest.Observation == db.ObservationConfirmed {
-		execution, err := executionMaybe(q, t.LatestID)
-		if err != nil {
-			return false, err
-		}
-		now := time.Now()
-		since := now
-		if latest.EndedAt != nil {
-			since = *latest.EndedAt
-		}
-		if execution != nil && execution.Report != nil && execution.Report.At > 0 {
-			since = time.UnixMilli(execution.Report.At)
-		}
-		if execution != nil && execution.Report != nil && deref(execution.Report.Summary) != "" {
-			reason = cutRunes(strings.Join(strings.Fields(*execution.Report.Summary), " "), 240)
-		} else if latest.State == db.ExecutionStateFailed && latest.StartedAt == nil {
-			reason = "The worker failed to start"
-		}
-		return true, recordWorkStall(q, now, since, deref(task.ProjectID), firstString(deref(task.Code), task.Title),
-			workStallEvidence{TaskID: task.ID, TaskCode: deref(task.Code), ExecutionID: t.LatestID,
-				RecoveryKind: cause, Kind: "blocked", Reason: reason})
+		return true, recordTaskStallSignal(q, task.ID, time.Now())
 	}
 	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
 }
@@ -1138,6 +1119,14 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	var stall workStallDecision
+	if err := lenientDecode(cur.Data, &stall); err != nil {
+		return nil, err
+	}
+	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
+	if stall.StallEscalation && (q.agent != "" || q.person == nil || !q.person.Owner) {
+		return nil, fail(403, "Only the Fleet owner can answer a stall escalation")
+	}
 	delivery, authority := deliveryAuthorityOf(cur.Data)
 	if authority && (q.agent != "" || q.person == nil || !q.person.Owner) {
 		return nil, fail(403, "Only the Fleet owner can answer a delivery authority decision")
@@ -1159,7 +1148,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 				return nil, fail(403, "This result requires human acceptance")
 			}
 		}
-		if !authority && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+		if !authority && !autoStall && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 			if err := continueQuestionAsker(q, cur); err != nil {
 				return nil, err
 			}
@@ -1168,6 +1157,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if cur.State != db.QuestionStateOpen {
 		return nil, fail(409, "Question withdrawn")
+	}
+	if autoStall {
+		if err := kitLock(q, DISPATCH); err != nil {
+			return nil, err
+		}
 	}
 	if authority {
 		if err := checkDeliveryAuthorityAnswer(q, id, delivery); err != nil {
@@ -1258,6 +1252,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 		return nil, fail(409, "Question withdrawn")
 	}
+	if autoStall {
+		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
+			return nil, err
+		}
+	}
 	if err := runAnswerAfter(q, id); err != nil {
 		return nil, err
 	}
@@ -1265,7 +1264,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err := continueDeliveryAuthority(q, cur, delivery, answer); err != nil {
 			return nil, err
 		}
-	} else if cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision {
+	} else if !autoStall && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 		if err := continueQuestionAsker(q, cur); err != nil {
 			return nil, err
 		}

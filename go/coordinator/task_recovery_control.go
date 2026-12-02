@@ -195,7 +195,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return nil
 }
 
-func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*string, error) {
+func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock bool) (*agentSession, error) {
 	switch kind {
 	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
 	default:
@@ -218,12 +218,20 @@ func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionR
 	if e != nil {
 		e.DirectedBy = deref(latest.DirectedBy)
 	}
-	s, err := taskContinuationSession(q, t, e)
+	s, err := checkTaskContinuationSession(q, t, e, lock)
 	if err != nil {
 		return nil, err
 	}
 	if s.PendingTransition != nil {
 		return nil, fail(409, "A session transition is pending")
+	}
+	return s, nil
+}
+
+func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*string, error) {
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, true)
+	if err != nil {
+		return nil, err
 	}
 	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

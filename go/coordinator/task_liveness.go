@@ -152,7 +152,7 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 }
 
 func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
-	cutoff := now.Add(-max(time.Millisecond, envMs("FLEET_TASK_LIVENESS_IDLE_MS", 2*60*60*1000)))
+	cutoff := now.Add(-taskIdleInterval())
 	args := db.TaskLivenessDueParams{IdleBefore: tsOf(&cutoff)}
 	var ids []string
 	var stages map[string]contract.DeliveryStage
@@ -206,17 +206,25 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			last := t.UpdatedAt
-			if latest.EndedAt != nil && latest.EndedAt.After(last) {
-				last = *latest.EndedAt
-			}
-			since := last.Add(now.Sub(cutoff))
+			since := idleStallSince(t, latest, now.Sub(cutoff))
 			return recordWorkStall(q, now, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
 				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID, Kind: "idle", Reason: reason,
 			})
 		}))
 	}
 	return failed
+}
+
+func taskIdleInterval() time.Duration {
+	return max(time.Millisecond, envMs("FLEET_TASK_LIVENESS_IDLE_MS", 2*60*60*1000))
+}
+
+func idleStallSince(t db.Task, latest db.TaskAcceptanceExecutionRow, idle time.Duration) time.Time {
+	last := t.UpdatedAt
+	if latest.EndedAt != nil && latest.EndedAt.After(last) {
+		last = *latest.EndedAt
+	}
+	return last.Add(idle)
 }
 
 func deliveryInFlight(stage contract.DeliveryStage) bool {

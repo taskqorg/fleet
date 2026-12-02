@@ -168,6 +168,7 @@ WITH signals AS (
     coalesce(e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
     coalesce(q.holder,'')::text AS question_holder,
     coalesce(e.recovery_kind,'')::text AS recovery_kind,
+    coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
          WHEN e.id IS NOT NULL THEN 'blocked'
          ELSE '' END::text AS stall_kind,
@@ -181,6 +182,9 @@ WITH signals AS (
         CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
              WHEN ex.state='failed' THEN 'The last worker execution failed'
              ELSE 'The worker reported that the task is incomplete' END) AS summary,
+      CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'start'
+           WHEN ex.state='failed' THEN 'failed'
+           ELSE 'incomplete' END::text AS blocker,
       CASE WHEN ex.data->'report'->>'outcome'='failed' THEN 'worker_incomplete' ELSE 'run_failed' END::text AS recovery_kind,
       CASE WHEN jsonb_typeof(ex.data->'report'->'at')='number'
         THEN to_timestamp((ex.data->'report'->>'at')::double precision / 1000)
@@ -202,9 +206,15 @@ WITH signals AS (
   ) q ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
+    AND ($2::text IS NULL OR t.id=$2::text)
 )
-SELECT task_id, project_id, code, title, execution_id, question_id, question_holder, recovery_kind, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
+SELECT task_id, project_id, code, title, execution_id, question_id, question_holder, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
+
+type TaskStallSignalsParams struct {
+	NowAt  pgtype.Timestamptz
+	TaskID *string
+}
 
 type TaskStallSignalsRow struct {
 	TaskID         string
@@ -215,13 +225,14 @@ type TaskStallSignalsRow struct {
 	QuestionID     string
 	QuestionHolder string
 	RecoveryKind   string
+	Blocker        string
 	StallKind      string
 	Reason         string
 	Since          pgtype.Timestamptz
 }
 
-func (q *Queries) TaskStallSignals(ctx context.Context, nowAt pgtype.Timestamptz) ([]TaskStallSignalsRow, error) {
-	rows, err := q.db.Query(ctx, taskStallSignals, nowAt)
+func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsParams) ([]TaskStallSignalsRow, error) {
+	rows, err := q.db.Query(ctx, taskStallSignals, arg.NowAt, arg.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +249,7 @@ func (q *Queries) TaskStallSignals(ctx context.Context, nowAt pgtype.Timestamptz
 			&i.QuestionID,
 			&i.QuestionHolder,
 			&i.RecoveryKind,
+			&i.Blocker,
 			&i.StallKind,
 			&i.Reason,
 			&i.Since,
@@ -293,6 +305,42 @@ func (q *Queries) TaskWorkStallProblem(ctx context.Context, dollar_1 string) (Pr
 		&i.StallPassID,
 	)
 	return i, err
+}
+
+const workStallDecisionSeen = `-- name: WorkStallDecisionSeen :one
+SELECT EXISTS (
+  SELECT 1 FROM question q
+  WHERE q.data ? 'stallEscalation' AND q.id <> $1::text
+  AND (q.data->'stallKey' = $2::jsonb OR (
+    NOT (q.data ? 'stallKey') AND q.state <> 'open'
+    AND (q.data->>'problemId' = $3::text
+      OR ($4::text <> '' AND q.data->>'stallTaskCode' = $4::text))
+    AND q.asked_at >= $5::timestamptz
+  ))
+)::boolean
+`
+
+type WorkStallDecisionSeenParams struct {
+	ExcludeID string
+	StallKey  []byte
+	ProblemID string
+	TaskCode  string
+	Since     pgtype.Timestamptz
+}
+
+// Old cards had no source key. Their task code or linked Problem and creation
+// time are the evidence available for matching them to the current stall.
+func (q *Queries) WorkStallDecisionSeen(ctx context.Context, arg WorkStallDecisionSeenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, workStallDecisionSeen,
+		arg.ExcludeID,
+		arg.StallKey,
+		arg.ProblemID,
+		arg.TaskCode,
+		arg.Since,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const workStallPass = `-- name: WorkStallPass :many

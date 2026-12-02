@@ -144,7 +144,7 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
+		if data.Escalation != "work-stall" && kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
 			tp.Language != "ru" && data.RecommendationBot == "" && data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
 			deferred, err := askDecisionRecommendation(q, row, tp.Language, false)
 			if err != nil {
@@ -304,7 +304,7 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		if kind != "authority" {
 			details = ""
 		}
-	} else if kind == "choice" && lang == "ru" {
+	} else if kind == "choice" && lang == "ru" && data.Escalation != "work-stall" {
 		question = say(lang, "decisionSource", question)
 	}
 
@@ -367,7 +367,10 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 				options = append(options, fmt.Sprintf("%d. %s", i+1, telegramCardText(choice, lang)))
 				continue
 			}
-			effect := telegramDecisionEffect(choice, kind, lang)
+			effect := ""
+			if data.Escalation != "work-stall" {
+				effect = telegramDecisionEffect(choice, kind, lang)
+			}
 			if a := data.DeliveryAuthority; a != nil {
 				for _, option := range a.Choices {
 					if option.Label == choice {
