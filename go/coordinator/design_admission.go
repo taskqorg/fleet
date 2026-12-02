@@ -19,7 +19,7 @@ type designBuildWait struct{ reason string }
 func (w *designBuildWait) Error() string { return w.reason }
 
 const minorUIImpact = "minor-ui"
-const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before.png, ui-after.png and ui-regression.md in this execution. Capture the same route and state on base and candidate, run the regression tests on the candidate, and record the revisions, screenshots, commands and passing results in the report."
+const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before-<head>.png, ui-after-<head>.png and ui-regression-<head>.md in this execution for the full candidate commit SHA. Capture the same route and state on base and candidate, run the regression tests on the candidate, and record the revisions, screenshots, commands and passing results in the report."
 
 func designImpactOf(requirements json.RawMessage) string {
 	var r struct {
@@ -145,7 +145,28 @@ func taskVisualStage(q *Request, t db.Task) (*contract.TaskVisualStage, error) {
 		return nil, err
 	}
 	if latest.State == db.ExecutionStateSucceeded && latest.Observation == db.ObservationConfirmed && latest.Outcome != "failed" {
-		_, err := visualResultEvidence(q, t, latest)
+		_, err := visualResultEvidence(q, t, latest, "")
+		if err == nil {
+			return ptr(contract.TaskVisualStageDeliver), nil
+		}
+		var conflict *HTTPError
+		if !errors.As(err, &conflict) || conflict.Code != 409 {
+			return nil, err
+		}
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ptr(contract.TaskVisualStageImplement), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil {
+		return nil, err
+	}
+	if pr.Delivered {
+		_, err := visualDeliveredResult(q, t, pr, false)
 		if err == nil {
 			return ptr(contract.TaskVisualStageDeliver), nil
 		}
@@ -157,12 +178,12 @@ func taskVisualStage(q *Request, t db.Task) (*contract.TaskVisualStage, error) {
 	return ptr(contract.TaskVisualStageImplement), nil
 }
 
-func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow) ([]string, error) {
+func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, head string) ([]string, error) {
 	if run.Kind != db.ExecutionKindAgentRun || designStageExecution(run) {
 		return nil, fail(409, "The visual task awaits a successful implementation execution")
 	}
 	if minorUITask(t) {
-		return minorUIEvidence(q, t, run.ID)
+		return minorUIEvidence(q, t, run.ID, head)
 	}
 	choice, err := designSelection(q, t)
 	if err != nil {
@@ -184,27 +205,49 @@ func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionR
 	return nil, nil
 }
 
-func minorUIEvidence(q *Request, t db.Task, executionID string) ([]string, error) {
+func minorUIEvidence(q *Request, t db.Task, executionID, head string) ([]string, error) {
 	artifacts, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &executionID, StoredOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for _, required := range []struct{ name, mime string }{
-		{"ui-before.png", "image/png"},
-		{"ui-after.png", "image/png"},
-		{"ui-regression.md", "text/markdown"},
-	} {
-		// Original artifacts arrive oldest first. Each required name supplies one item.
-		i := slices.IndexFunc(artifacts, func(a db.Artifact) bool {
-			media, _, _ := strings.Cut(a.MediaType, ";")
-			return a.Name == required.name && media == required.mime && a.Size > 0 &&
-				a.TombstonedAt == nil && (a.TaskID == nil || *a.TaskID == t.ID) && deref(a.ProjectID) == deref(t.ProjectID)
-		})
-		if i < 0 {
-			return nil, fail(409, "Minor UI fast-track requires stored "+required.name+" for this execution")
+	files := map[string]string{}
+	for _, a := range artifacts {
+		if a.Size <= 0 || a.TombstonedAt != nil || a.TaskID != nil && *a.TaskID != t.ID ||
+			deref(a.ProjectID) != deref(t.ProjectID) {
+			continue
 		}
-		ids = append(ids, firstString(deref(artifacts[i].LegacyID), artifacts[i].ID))
+		media, _, _ := strings.Cut(a.MediaType, ";")
+		files[a.Name+" "+media] = firstString(deref(a.LegacyID), a.ID)
+	}
+	if head != "" {
+		return minorUIArtifactSet(files, head)
+	}
+	// Before a delivery is linked, use the newest complete candidate set.
+	for i := len(artifacts) - 1; i >= 0; i-- {
+		name, ok := strings.CutPrefix(artifacts[i].Name, "ui-regression-")
+		candidate, markdown := strings.CutSuffix(name, ".md")
+		if ok && markdown && validCommitSHA(candidate) {
+			if ids, err := minorUIArtifactSet(files, candidate); err == nil {
+				return ids, nil
+			}
+		}
+	}
+	return nil, fail(409, "Minor UI fast-track requires stored before and after screenshots and a regression report for one candidate head")
+}
+
+func minorUIArtifactSet(files map[string]string, head string) ([]string, error) {
+	var ids []string
+	for _, required := range []struct{ prefix, suffix, mime string }{
+		{"ui-before-", ".png", "image/png"},
+		{"ui-after-", ".png", "image/png"},
+		{"ui-regression-", ".md", "text/markdown"},
+	} {
+		name := required.prefix + head + required.suffix
+		id := files[name+" "+required.mime]
+		if id == "" {
+			return nil, fail(409, "Minor UI fast-track requires stored "+name+" for this execution")
+		}
+		ids = append(ids, id)
 	}
 	return ids, nil
 }
@@ -352,11 +395,14 @@ func attachDesignSources(q *Request, task string, e *dispatchExecution, host, co
 }
 
 // A replacement or withdrawal invalidates a writer's former selection before a new publishing command is issued.
-func checkDesignPublication(q *Request, task, id, repo string, requireFastTrackEvidence bool) error {
+func checkDesignPublication(q *Request, task, id, repo, action, head string) error {
 	t, row, err := activeDesignOffer(q, task)
 	if err == nil && row.ID == "" {
-		if requireFastTrackEvidence && minorUITask(t) {
-			_, err = minorUIEvidence(q, t, id)
+		if minorUITask(t) && (action == "mark_ready" || action == "request_merge") {
+			if !forgeSHAPattern.MatchString(head) {
+				return fail(409, "Minor UI fast-track requires the exact candidate head")
+			}
+			_, err = minorUIEvidence(q, t, id, head)
 		}
 		return err
 	}

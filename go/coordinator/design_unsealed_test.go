@@ -177,7 +177,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		t.Fatalf("wrong read of the selection, or the record moved the task from %s to %s: %+v", task.State, now.State, read)
 	}
 	publish := func(id string) error {
-		return as(owner, "", func(q *Request) error { return checkDesignPublication(q, task.Id, id, repo, false) })
+		return as(owner, "", func(q *Request) error { return checkDesignPublication(q, task.Id, id, repo, "publish_draft", "") })
 	}
 	if err := publish(first); err != nil {
 		t.Fatalf("the admitted writer cannot publish: %v", err)

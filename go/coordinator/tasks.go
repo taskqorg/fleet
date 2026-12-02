@@ -952,56 +952,61 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 			}
 		}
 		return result, nil
-	} else {
+	}
+	if err != nil {
+		return result, err
+	}
+	return acceptanceExecutionResult(q, task, e, requireReport, "")
+}
+
+func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string) (taskAcceptanceResult, error) {
+	var result taskAcceptanceResult
+	if e.Outcome == "failed" {
+		return result, fail(409, "The worker reported that the task is incomplete")
+	}
+	if e.State != db.ExecutionStateSucceeded || e.Observation != db.ObservationConfirmed {
+		return result, fail(409, "Latest work has no confirmed successful result")
+	}
+	if designStageExecution(e) {
+		return result, fail(409, "Design-stage work awaits implementation")
+	}
+	if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
+		return result, fail(409, "The agent process finished without a successful work report")
+	}
+	if needsDesignSelection(task) || minorUITask(task) {
+		var err error
+		result.required, err = visualResultEvidence(q, task, e, head)
 		if err != nil {
 			return result, err
-		}
-		if e.Outcome == "failed" {
-			return result, fail(409, "The worker reported that the task is incomplete")
-		}
-		if e.State != db.ExecutionStateSucceeded || e.Observation != db.ObservationConfirmed {
-			return result, fail(409, "Latest work has no confirmed successful result")
-		}
-		if designStageExecution(e) {
-			return result, fail(409, "Design-stage work awaits implementation")
-		}
-		if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
-			return result, fail(409, "The agent process finished without a successful work report")
-		}
-		if visual {
-			result.required, err = visualResultEvidence(q, task, e)
-			if err != nil {
-				return result, err
-			}
-		}
-		var canonical []Artifact
-		if e.Kind == db.ExecutionKindPipelineRun {
-			row, err := q.db().TaskPipelineResultArtifact(q.ctx(), e.ID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return result, fail(409, "The pipeline has no verified final result artifact")
-			}
-			if err != nil {
-				return result, err
-			}
-			canonical = append(canonical, artifactOf(row.Artifact))
-			result.artifacts = append(result.artifacts, firstString(deref(row.Artifact.LegacyID), row.Artifact.ID))
-		}
-		requirements, err := artifactRequirement(withTx(q), q.app, e.ID, nil, canonical...)
-		if err != nil {
-			return result, err
-		}
-		if len(requirements.Missing)+len(requirements.Failed)+len(requirements.Pending) > 0 {
-			return result, fail(409, "Required artifacts are unavailable for this execution")
-		}
-		result.id = e.ID
-		result.required = append(result.required, requirements.storedRequired...)
-		for _, id := range result.artifacts {
-			if !slices.Contains(result.required, id) {
-				result.required = append(result.required, id)
-			}
 		}
 	}
-	originals, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &taskID, ExecutionID: &result.id})
+	var canonical []Artifact
+	if e.Kind == db.ExecutionKindPipelineRun {
+		row, err := q.db().TaskPipelineResultArtifact(q.ctx(), e.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return result, fail(409, "The pipeline has no verified final result artifact")
+		}
+		if err != nil {
+			return result, err
+		}
+		canonical = append(canonical, artifactOf(row.Artifact))
+		result.artifacts = append(result.artifacts, firstString(deref(row.Artifact.LegacyID), row.Artifact.ID))
+	}
+	requirements, err := artifactRequirement(withTx(q), q.app, e.ID, nil, canonical...)
+	if err != nil {
+		return result, err
+	}
+	if len(requirements.Missing)+len(requirements.Failed)+len(requirements.Pending) > 0 {
+		return result, fail(409, "Required artifacts are unavailable for this execution")
+	}
+	result.id = e.ID
+	result.required = append(result.required, requirements.storedRequired...)
+	for _, id := range result.artifacts {
+		if !slices.Contains(result.required, id) {
+			result.required = append(result.required, id)
+		}
+	}
+	originals, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &task.ID, ExecutionID: &result.id})
 	result.artifacts = append(result.artifacts, originals...)
 	if err == nil && !result.matches(result.artifacts) {
 		return taskAcceptanceResult{}, fail(409, "Required artifacts are unavailable for this execution")

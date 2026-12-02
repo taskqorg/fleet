@@ -272,10 +272,14 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if err := claim(newID()); err == nil {
 		t.Fatal("two simultaneous writers")
 	}
-	if err := write(func(q *Request) error { return checkDesignPublication(q, task.Id, builder, r.Repository, false) }); err != nil {
+	if err := write(func(q *Request) error {
+		return checkDesignPublication(q, task.Id, builder, r.Repository, "publish_draft", "")
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := write(func(q *Request) error { return checkDesignPublication(q, task.Id, eid, r.Repository, false) }); err == nil {
+	if err := write(func(q *Request) error {
+		return checkDesignPublication(q, task.Id, eid, r.Repository, "publish_draft", "")
+	}); err == nil {
 		t.Fatal("designer published")
 	}
 	// The new App route must allow the selected writer in the normal task-linked flow.
@@ -349,15 +353,48 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	}
 	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", builder)
 	checkStage(contract.TaskVisualStageDeliver)
+	published := deliveryMergedPR{Repo: githubPublicRepo, Number: prNumber, Branch: branch, HeadSHA: head}
+	deliveredRun := func(pr deliveryMergedPR) (string, error) {
+		var selected taskAcceptanceResult
+		err := write(func(q *Request) error {
+			t, err := taskLoad(q, task.Id)
+			if err != nil {
+				return err
+			}
+			selected, err = visualDeliveredResult(q, t, pr, false)
+			return err
+		})
+		return selected.id, err
+	}
 	resumed := newID()
 	addBuilder(resumed)
 	start(resumed)
+	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", resumed)
+	if got, err := deliveredRun(published); err != nil || got != builder {
+		t.Fatalf("writer turnover lost the exact result within the active selection: %s, %v", got, err)
+	}
 	exec("UPDATE artifact SET state='failed' WHERE id=$1", c.Frames[0].ArtifactId)
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_review_get", doc{"taskId": task.Id}, e.ownerHeaders()); code != 409 {
 		t.Fatalf("missing evidence %d", code)
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_verifier_evidence", exact, e.ownerHeaders()); code != 409 {
 		t.Fatalf("unavailable originals were still attested: %d", code)
+	}
+	exec("UPDATE artifact SET state='stored' WHERE id=$1", c.Frames[0].ArtifactId)
+	r.RequestId, r.Replaces = "third", &id
+	if err := submit(); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": offer.QuestionId, "answer": "A"}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("replacement choice %d %v", code, body)
+	}
+	replacement := newID()
+	addBuilder(replacement)
+	start(replacement)
+	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", replacement)
+	var conflict *HTTPError
+	if got, err := deliveredRun(published); !errors.As(err, &conflict) || conflict.Code != 409 {
+		t.Fatalf("old head was accepted under the replacement selection: %s, %v", got, err)
 	}
 }
 
@@ -388,11 +425,11 @@ func TestMinorUIFastTrack(t *testing.T) {
 	}
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "minor-ui-project", "id": "fleet", "content": doc{
-		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}},
+		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}, "repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented minor UI fixture."}},
 	}}, e.ownerHeaders(), &project)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui"}}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui", "liveCheck": "Verify the corrected label", "requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
 	id, sid, designer := newID(), newID(), newID()
 	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", sid, task.Id, testOwnerEmail)
 	addRun := func(id string, data doc) {
@@ -421,9 +458,10 @@ func TestMinorUIFastTrack(t *testing.T) {
 		_, _, err := claimDesignInputs(q, task.Id, id, newID(), fleetDesignRepository)
 		return err
 	}), 0)
-	checkPublishing := func(action string) error {
+	head := strings.Repeat("a", 40)
+	checkPublishing := func(action, candidate string) error {
 		return write(func(q *Request) error {
-			return checkPublishingDesign(q, "fleet", agentExecution{ID: id, SessionID: sid}, action, contract.RepoRef{Host: "github.com", Slug: "taskqorg/fleet"})
+			return checkPublishingDesign(q, "fleet", agentExecution{ID: id, SessionID: sid}, action, candidate, contract.RepoRef{Host: "github.com", Slug: "taskqorg/fleet"})
 		})
 	}
 	retain := func(run, name, mime string) string {
@@ -432,27 +470,70 @@ func TestMinorUIFastTrack(t *testing.T) {
 			artifact, sha256hex([]byte(artifact)), mime, name, task.Id, run)
 		return artifact
 	}
-	retain(designer, "ui-after.png", "image/png")
-	retain(id, "ui-before.png", "image/png")
-	retain(id, "ui-after.png", "text/plain")
-	retain(id, "ui-regression.md", "text/markdown; charset=utf-8")
+	retain(designer, "ui-after-"+head+".png", "image/png")
+	retain(id, "ui-before-"+head+".png", "image/png")
+	retain(id, "ui-after-"+head+".png", "text/plain")
+	retain(id, "ui-regression-"+head+".md", "text/markdown; charset=utf-8")
 	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
 	if task.VisualStage == nil || *task.VisualStage != contract.TaskVisualStageImplement {
 		t.Fatalf("incomplete fast-track advanced to %v", task.VisualStage)
 	}
 	assertStatus(write(checkResult), 409)
-	assertStatus(checkPublishing("mark_ready"), 409)
-	assertStatus(checkPublishing("request_merge"), 409)
-	after := retain(id, "ui-after.png", "image/png")
+	assertStatus(checkPublishing("mark_ready", head), 409)
+	assertStatus(checkPublishing("request_merge", head), 409)
+	after := retain(id, "ui-after-"+head+".png", "image/png")
 	assertStatus(write(checkResult), 0)
-	assertStatus(checkPublishing("mark_ready"), 0)
-	assertStatus(checkPublishing("request_merge"), 0)
+	assertStatus(checkPublishing("mark_ready", head), 0)
+	assertStatus(checkPublishing("request_merge", head), 0)
+	assertStatus(checkPublishing("request_merge", strings.Repeat("b", 40)), 409)
+	assertStatus(checkPublishing("mark_ready", ""), 409)
 	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
 	if task.VisualStage == nil || *task.VisualStage != contract.TaskVisualStageDeliver {
 		t.Fatalf("complete fast-track stayed at %v", task.VisualStage)
 	}
 	exec("UPDATE artifact SET state='failed' WHERE id=$1", after)
 	assertStatus(write(checkResult), 409)
+	exec("UPDATE artifact SET state='stored' WHERE id=$1", after)
+	exec("UPDATE task SET state='in_progress' WHERE id=$1", task.Id)
+	landed := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	pr := deliveryMergedPR{Repo: githubPublicRepo, Number: 182, URL: "https://github.com/taskqorg/fleet/pull/182",
+		Branch: "fleet/" + sid, HeadSHA: head, MergeSHA: strings.Repeat("b", 40), MergedAt: landed, DeliveredAt: landed,
+		Delivered: true, Stage: "installed", Release: "v1.261202.1", ReleaseCovered: true,
+		ReleaseTarget: strings.Repeat("b", 40), InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261202.1"}}}
+	assertStatus(write(func(q *Request) error {
+		if err := audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{"sourceExecutionId": id,
+			"commandId": "invented-publish", "baseBranch": "main", "provider": "github", "host": "github.com",
+			"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": head}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		t, err := taskLoad(q, task.Id)
+		if err != nil {
+			return err
+		}
+		return retainTaskDelivery(q, t, pr)
+	}), 0)
+	assertStatus(write(func(q *Request) error {
+		_, err := reconcileTaskDelivery(q, task.Id, pr)
+		return err
+	}), 409)
+	verify := newID()
+	addRun(verify, doc{"report": doc{"outcome": "succeeded", "liveCheck": deliveryCheckKey(task.Id, "Verify the corrected label", pr)}})
+	assertStatus(write(func(q *Request) error {
+		_, err := reconcileTaskDelivery(q, task.Id, pr)
+		return err
+	}), 0)
+	var offers contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"taskId": task.Id, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &offers)
+	if len(offers.Questions) != 1 || deref(offers.Questions[0].ExecutionId) != id ||
+		!slices.Contains(jsonStrings(offers.Questions[0].ArtifactIds), after) {
+		t.Fatalf("offer lost the implementation evidence after the live check: %+v", offers)
+	}
+	var answer contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": offers.Questions[0].Id, "answer": "accepted"}, e.ownerHeaders(), &answer)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.State != contract.TaskStateCompleted {
+		t.Fatalf("verified fast-track result was not accepted: %s", task.State)
+	}
 }
 
 // The dispatcher gives the Fleet design stage a writable draft and no forge publication path.

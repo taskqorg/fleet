@@ -128,6 +128,7 @@ SELECT id FROM question WHERE task_id= @task_id AND execution_id= @execution_id 
 -- A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
  WHERE x.task_id= @task_id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ AND (sqlc.narg(execution_id)::text IS NULL OR x.id = sqlc.narg(execution_id))
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
  AND NOT (x.state='cancelled' AND (

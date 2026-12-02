@@ -492,12 +492,58 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		if !verified {
 			return taskAcceptanceResult{}, fail(409, "Task is waiting for the required live check")
 		}
+		if needsDesignSelection(t) || minorUITask(t) {
+			return visualDeliveredResult(q, t, pr, pending)
+		}
 	}
 	if delivery != nil && !deliverySuppliesResult(t, *delivery) {
 		requireReport = true
 		delivery = nil
 	}
 	return acceptanceResult(q, taskID, earlier, pending, requireReport && delivery == nil)
+}
+
+// Select the execution that published the exact delivered head. A later
+// verification turn can confirm landing but cannot replace the implementation.
+func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending bool) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	if pending {
+		return none, fail(409, "Task work or a queued continuation is still pending")
+	}
+	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
+		return none, fail(409, "The visual delivery has no exact Fleet repository head")
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	if designStageExecution(latest) || idleExecutionNeedsDecision(latest) {
+		return none, fail(409, "The latest turn cannot supply implementation or delivery evidence")
+	}
+	sources, err := q.db().DesignVerifierPublishingSources(q.ctx(), db.DesignVerifierPublishingSourcesParams{
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA, PublishedOnly: true,
+	})
+	if err != nil {
+		return none, err
+	}
+	for _, source := range sources {
+		if source.Task != t.ID {
+			continue
+		}
+		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &source.Execution})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return none, err
+		}
+		result, err := acceptanceExecutionResult(q, t, run, !deliverySuppliesResult(t, pr), pr.HeadSHA)
+		var conflict *HTTPError
+		if err == nil || !errors.As(err, &conflict) || conflict.Code != 409 {
+			return result, err
+		}
+	}
+	return none, fail(409, "No eligible implementation published the exact delivered head")
 }
 
 func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
@@ -511,6 +557,10 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 		switch key {
 		case "requireHumanAcceptance", "requiresHumanAcceptance", "manualAcceptance", "autoAccept", "acceptance", "prNumber",
 			"pullRequest", "prUrl", "branch", "liveCheck", "artifacts":
+		case "visualImpact":
+			if !needsDesignSelection(t) && !minorUITask(t) {
+				return false
+			}
 		default:
 			return false
 		}
@@ -828,7 +878,9 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 			return false, err
 		}
 		var selected taskAcceptanceResult
-		if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
+		if needsDesignSelection(t) || minorUITask(t) {
+			selected, err = eligibleTaskResult(q, t.ID, data.EarlierResult, pending, false, &pr)
+		} else if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
 			selected, err = eligibleOfferedTaskResult(q, t.ID, data, pending, deliveryActor)
 		} else {
 			selected, err = acceptanceResult(q, t.ID, data.EarlierResult, pending, false)
@@ -924,6 +976,9 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 // report for a verified delivery. Keep the earlier result tied to its execution.
 func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending bool) (taskAcceptanceResult, bool, error) {
 	result, resultErr := eligibleTaskResult(q, t.ID, false, pending, false, &pr)
+	if needsDesignSelection(t) || minorUITask(t) {
+		return result, false, resultErr
+	}
 	var conflict *HTTPError
 	if !errors.As(resultErr, &conflict) || conflict.Code != 409 {
 		return result, false, resultErr

@@ -44,23 +44,26 @@ func (q *Queries) DesignVerifierLatest(ctx context.Context) ([]DesignVerifierLat
 }
 
 const designVerifierPublishingSources = `-- name: DesignVerifierPublishingSources :many
-SELECT DISTINCT e.id AS execution, COALESCE(e.task_id, s.task_id, '')::text AS task
+SELECT e.id AS execution, COALESCE(e.task_id, s.task_id, '')::text AS task
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId'
 LEFT JOIN session s ON s.id = e.session_id AND s.project_id = 'fleet' AND s.tombstoned_at IS NULL
 WHERE a.project_id = 'fleet' AND a.target = 'publishing:taskqorg/fleet'
-  AND a.field IN ('publish_draft', 'status', 'mark_ready', 'request_merge')
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge')
+  AND (NOT $1::boolean OR a.field IN ('publish_draft', 'republish_draft'))
   AND a.value->>'commandId' <> '' AND COALESCE(a.value->>'error', '') = ''
   AND a.value->>'provider' = 'github' AND a.value->>'host' = 'github.com'
   AND a.value->>'kind' = 'pull_request' AND a.value->>'state' = 'OPEN' AND a.value->>'baseBranch' = 'main'
-  AND a.value->>'number' = $1::text AND a.value->>'branch' = $2::text AND a.value->>'headSha' = $3::text
+  AND a.value->>'number' = $2::text AND a.value->>'branch' = $3::text AND a.value->>'headSha' = $4::text
   AND e.project_id = 'fleet' AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+GROUP BY e.id, s.task_id ORDER BY max(a.seq) DESC
 `
 
 type DesignVerifierPublishingSourcesParams struct {
-	Number string
-	Branch string
-	Head   string
+	PublishedOnly bool
+	Number        string
+	Branch        string
+	Head          string
 }
 
 type DesignVerifierPublishingSourcesRow struct {
@@ -70,7 +73,12 @@ type DesignVerifierPublishingSourcesRow struct {
 
 // Managed executor observations, fenced to the upstream PR's exact original SHA and branch.
 func (q *Queries) DesignVerifierPublishingSources(ctx context.Context, arg DesignVerifierPublishingSourcesParams) ([]DesignVerifierPublishingSourcesRow, error) {
-	rows, err := q.db.Query(ctx, designVerifierPublishingSources, arg.Number, arg.Branch, arg.Head)
+	rows, err := q.db.Query(ctx, designVerifierPublishingSources,
+		arg.PublishedOnly,
+		arg.Number,
+		arg.Branch,
+		arg.Head,
+	)
 	if err != nil {
 		return nil, err
 	}
