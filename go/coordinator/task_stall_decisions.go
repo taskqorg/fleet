@@ -14,7 +14,7 @@ import (
 func stallDecisionContext(q *Request, p db.Problem, exclude string) (workStallEvidence, db.Task, workStallDecision, bool, error) {
 	var e workStallEvidence
 	var t db.Task
-	d := workStallDecision{ProblemID: p.ID, StallEscalation: true}
+	d := workStallDecision{ProblemID: p.ID, StallEscalation: true, HumanOnly: true}
 	if err := lenientDecode(p.Data, &e); err != nil {
 		return e, t, d, false, err
 	}
