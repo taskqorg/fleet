@@ -259,16 +259,16 @@ export function KeyDetail(props: {
         </DetailSection>
         <DetailSection title="Limits">
           <Show when={diffLimits().length > 0} fallback={<KvRow icon="circle-check" label="Matches gateway defaults" meta="No size caps · 1m stall · 2m answer" />}>
-            <For each={diffLimits()}>{f => (
-              <SettingField label={f.label} value={f.value} help={f.help} now={now} status={{ kind: 'applied', at: updatedAt() }}
-                onSave={v => saveLimit(sel(), f.key, v)} />
+            <For each={diffLimits()} keyed={f => f.key}>{f => (
+              <SettingField label={f().label} value={f().value} help={f().help} now={now} status={{ kind: 'applied', at: updatedAt() }}
+                onSave={v => saveLimit(sel(), f().key, v)} />
             )}</For>
           </Show>
           <Show when={inheritedLimits().length > 0}>
             <Disclosure summary={`Inherited defaults (${inheritedLimits().length})`} summaryClass="muted">
-              <For each={inheritedLimits()}>{f => (
-                <SettingField label={f.label} value={f.value} help={f.help} now={now} status={{ kind: 'applied', at: updatedAt() }}
-                  onSave={v => saveLimit(sel(), f.key, v)} />
+              <For each={inheritedLimits()} keyed={f => f.key}>{f => (
+                <SettingField label={f().label} value={f().value} help={f().help} now={now} status={{ kind: 'applied', at: updatedAt() }}
+                  onSave={v => saveLimit(sel(), f().key, v)} />
               )}</For>
             </Disclosure>
           </Show>
