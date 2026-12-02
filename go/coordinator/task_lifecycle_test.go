@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,90 @@ func lifecycleTask(t *testing.T, e *testCoordEnv, taskID, sid, run, state string
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at)
 		VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,$5,now()-interval '2400.530 seconds',
 		CASE WHEN $2::execution_state='succeeded' THEN now() ELSE NULL END)`, run, state, taskID, sid, testOwnerEmail)
+}
+
+func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const machine = "fixture-agent@trial.test"
+	const client = "invented-agent-client-id"
+	if err := os.WriteFile(e.app.peopleFile, jsonBytes([]doc{
+		{"email": testOwnerEmail, "roles": []string{"operator", "architect"}, "owner": true},
+		{"email": machine, "accessCommonName": client, "roles": []string{"operator"}, "grants": []doc{{"kind": "*"}}},
+	}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	machineHeaders := e.ownerHeaders()
+	machineHeaders["X-Fleet-Person"] = client
+	const refusal = "This question requires a person. Answer in your own Fleet session or use the Telegram button."
+	for _, tc := range []struct{ ingress, kind, answer string }{
+		{"question_answer", "operator_decision", "Use the existing target"},
+		{"questions_answer", "operator_decision", "Use the existing target"},
+		{"reply", "agent_question", "Use the existing target"},
+		{"questions_answer", "acceptance", "rejected"},
+	} {
+		t.Run(tc.ingress+"/"+tc.kind, func(t *testing.T) {
+			taskID, sid, run, qid := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			if tc.kind == "acceptance" {
+				lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='question' WHERE id=$1", taskID)
+			}
+			ask := func(id string, humanOnly bool) {
+				t.Helper()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := askQuestionAs(q, questionAsk{ID: id, Kind: tc.kind, Text: "Fixture question", TaskID: taskID,
+						SessionID: &sid, ExecutionID: &run, AskedBy: ptr("execution:" + run), Data: jsonBytes(doc{"humanOnly": humanOnly})})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observed := func() string {
+				t.Helper()
+				var snapshot, state string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT task.state, jsonb_build_array(to_jsonb(question), to_jsonb(task),
+					(SELECT jsonb_agg(audit_log ORDER BY seq) FROM audit_log WHERE target IN ('task:' || $2, 'question:' || $1)),
+					(SELECT jsonb_agg(task_wake ORDER BY id) FROM task_wake WHERE id IN ('task:' || $2, 'reply:' || $1)))::text
+					FROM question, task WHERE question.id=$1 AND task.id=$2`, qid, taskID).Scan(&state, &snapshot)
+				if err != nil || state != "waiting" {
+					t.Fatalf("waiting fixture state = %q, %v", state, err)
+				}
+				return snapshot
+			}
+			checkAnswer := func(id, by string) {
+				t.Helper()
+				var got, who string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answer, answered_by FROM question WHERE id=$1 AND state='answered'`, id).Scan(&got, &who)
+				if err != nil || got != tc.answer || who != by {
+					t.Fatalf("answer = %q by %q, want %q by %q, %v", got, who, tc.answer, by, err)
+				}
+			}
+			ask(qid, true)
+			before := observed()
+			args := doc{"questionId": qid, "answer": tc.answer}
+			path := "/api/ops/" + tc.ingress
+			if code, got := e.callJSON(t, "POST", path, args, machineHeaders); code != 403 || got["message"] != refusal {
+				t.Fatalf("machine answer = %d %v", code, got)
+			}
+			delegated := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+			delegated.agent = "execution:" + run
+			_, err := e.app.runOp(delegated, tc.ingress, jsonBytes(args), nil)
+			if he, ok := errors.AsType[*HTTPError](err); !ok || he.Code != 403 || he.Msg != refusal {
+				t.Fatalf("agent with owner authority answered: %v", err)
+			}
+			if observed() != before {
+				t.Fatal("refusal changed the question, its waiting task, audit history or wakes")
+			}
+			e.opInto(t, tc.ingress, args, e.ownerHeaders(), &map[string]any{})
+			checkAnswer(qid, testOwnerEmail)
+			if code, got := e.callJSON(t, "POST", path, args, machineHeaders); code != 403 || got["message"] != refusal {
+				t.Fatalf("machine replay = %d %v", code, got)
+			}
+			ordinary := newID()
+			ask(ordinary, false)
+			e.opInto(t, tc.ingress, doc{"questionId": ordinary, "answer": tc.answer}, machineHeaders, &map[string]any{})
+			checkAnswer(ordinary, machine)
+		})
+	}
 }
 
 func TestTaskQuestionWakeReplay(t *testing.T) {

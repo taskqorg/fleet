@@ -1114,6 +1114,18 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if err != nil {
 		return nil, err
 	}
+	var data questionData
+	var decodeErr error
+	if len(cur.Data) > 0 {
+		decodeErr = json.Unmarshal(cur.Data, &data)
+	}
+	if data.HumanOnly {
+		// The roster retains the Access service-token marker outside the database grant projection.
+		p := q.peopleSnapshot().person(by)
+		if q.agent != "" || q.caller != nil || q.person == nil || by != q.person.Email || p == nil || p.machine() {
+			return nil, fail(403, "This question requires a person. Answer in your own Fleet session or use the Telegram button.")
+		}
+	}
 	if err := productChoiceMayAnswer(q, cur, answer); err != nil {
 		return nil, err
 	}
@@ -1165,16 +1177,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if err := approvalMayAnswer(q, id); err != nil { // every answer path: an approval card is its approvers' (approvals.go)
 		return nil, err
 	}
-	var data questionData
-	var decodeErr error
-	if len(cur.Data) > 0 {
-		decodeErr = json.Unmarshal(cur.Data, &data)
-	}
 	if cur.Kind == db.QuestionKindAcceptance && answer != "accepted" && answer != "rejected" {
 		return nil, fail(400, "Acceptance answer is accepted or rejected")
-	}
-	if cur.Kind == db.QuestionKindAcceptance && data.HumanOnly && (q.agent != "" || q.person == nil || by == deliveryActor) {
-		return nil, fail(403, "This result requires a human decision")
 	}
 	if cur.Kind == db.QuestionKindAcceptance && answer == "accepted" {
 		if decodeErr != nil {
