@@ -4,17 +4,22 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
-
-	"golang.org/x/net/html"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
+const baselineFixture = `{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read"}`
+const workflowFixture = `{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read","workflows":"write"}`
 const privateFixture = `<html><body><main><style>.footer { display: none; }</style><div class="container-sm"><div class="Box"><div></div><h3 class="f2 text-normal lh-condensed mb-2">` + Slug + `</h3><p class="tmp-mb-3 lh-condensed"><svg class="octicon-lock" aria-hidden="true"></svg>` + Slug + ` is a private GitHub App.</p><div><div><a href="https://docs.github.com/apps/building-integrations/setting-up-and-registering-github-apps/">Learn more about GitHub Apps</a></div></div></div></div></main></body></html>`
 
 func TestPrivateVisibilityBeforeToken(t *testing.T) {
@@ -66,10 +71,10 @@ func TestPrivateVisibilityBeforeToken(t *testing.T) {
 					}
 					return reply(tc.status, tc.landing), nil
 				case "api.github.com GET " + repoPath + "/installation":
-					return reply(200, `{"id":456,"app_id":123,"app_slug":"`+Slug+`","repository_selection":"selected","permissions":{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read"}}`), nil
+					return reply(200, `{"id":456,"app_id":123,"app_slug":"`+Slug+`","repository_selection":"selected","permissions":`+baselineFixture+`}`), nil
 				case "api.github.com POST /app/installations/456/access_tokens":
 					mints++
-					return reply(200, fmt.Sprintf(`{"token":"t","expires_at":%q,"permissions":{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read"}}`, time.Now().UTC().Add(45*time.Minute).Format(time.RFC3339))), nil
+					return reply(200, fmt.Sprintf(`{"token":"t","expires_at":%q,"permissions":%s}`, time.Now().UTC().Add(45*time.Minute).Format(time.RFC3339), baselineFixture)), nil
 				case "api.github.com GET /installation/repositories":
 					return reply(200, fmt.Sprintf(`{"total_count":1,"repositories":[{"id":%d,"full_name":%q}]}`, RepoID, Repo)), nil
 				case "api.github.com DELETE /installation/token":
@@ -95,9 +100,40 @@ func TestBindingAndScopeStayFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"wrong app", "wrong slug", "wrong installation", "all repositories", "wrong permissions", "extra repository", "wrong repo id"} {
-		t.Run(scenario, func(t *testing.T) {
+	tests := []struct {
+		name, binding, inventory, operational string
+		mints                                 int
+		allow                                 bool
+	}{
+		{name: "baseline", binding: baselineFixture, mints: 2, allow: true},
+		{name: "workflow write", binding: workflowFixture, mints: 2, allow: true},
+		{name: "wrong app", binding: workflowFixture},
+		{name: "wrong slug", binding: workflowFixture},
+		{name: "wrong installation", binding: workflowFixture},
+		{name: "suspended installation", binding: workflowFixture},
+		{name: "all repositories", binding: workflowFixture},
+		{name: "missing baseline permissions", binding: `{"contents":"write","workflows":"write"}`},
+		{name: "wrong baseline level", binding: strings.Replace(workflowFixture, `"checks":"read"`, `"checks":"write"`, 1)},
+		{name: "wrong workflows level", binding: strings.Replace(workflowFixture, `"workflows":"write"`, `"workflows":"read"`, 1)},
+		{name: "extra permission", binding: strings.TrimSuffix(workflowFixture, "}") + `,"actions":"write"}`},
+		{name: "inventory adds workflows", binding: workflowFixture, inventory: workflowFixture, mints: 1},
+		{name: "inventory drops baseline permissions", binding: workflowFixture, inventory: `{}`, mints: 1},
+		{name: "operational token drops workflows", binding: workflowFixture, operational: baselineFixture, mints: 2},
+		{name: "operational token adds workflows", binding: baselineFixture, operational: workflowFixture, mints: 2},
+		{name: "extra repository", binding: workflowFixture, mints: 1},
+		{name: "wrong repo id", binding: workflowFixture, mints: 1},
+		{name: "wrong repo name", binding: workflowFixture, mints: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			mintCount := 0
+			var baseline, expected map[string]string
+			if err := json.Unmarshal([]byte(baselineFixture), &baseline); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.binding), &expected); err != nil {
+				t.Fatal(err)
+			}
 			reply := func(status int, body string) *http.Response {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
 			}
@@ -106,10 +142,10 @@ func TestBindingAndScopeStayFailClosed(t *testing.T) {
 				case "GET /app":
 					id := 123
 					slug := Slug
-					if scenario == "wrong app" {
+					if tc.name == "wrong app" {
 						id = 124
 					}
-					if scenario == "wrong slug" {
+					if tc.name == "wrong slug" {
 						slug = "other"
 					}
 					return reply(200, fmt.Sprintf(`{"id":%d,"slug":%q,"owner":{"login":"taskqorg"}}`, id, slug)), nil
@@ -120,29 +156,53 @@ func TestBindingAndScopeStayFailClosed(t *testing.T) {
 				case "GET " + repoPath + "/installation":
 					id := 456
 					selection := "selected"
-					perms := `{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read"}`
-					if scenario == "wrong installation" {
+					suspended := "null"
+					if tc.name == "wrong installation" {
 						id = 457
 					}
-					if scenario == "all repositories" {
+					if tc.name == "all repositories" {
 						selection = "all"
 					}
-					if scenario == "wrong permissions" {
-						perms = `{"contents":"write"}`
+					if tc.name == "suspended installation" {
+						suspended = `"2026-01-01T00:00:00Z"`
 					}
-					return reply(200, fmt.Sprintf(`{"id":%d,"app_id":123,"app_slug":%q,"repository_selection":%q,"permissions":%s}`, id, Slug, selection, perms)), nil
+					return reply(200, fmt.Sprintf(`{"id":%d,"app_id":123,"app_slug":%q,"repository_selection":%q,"permissions":%s,"suspended_at":%s}`, id, Slug, selection, tc.binding, suspended)), nil
 				case "POST /app/installations/456/access_tokens":
 					mintCount++
-					return reply(200, fmt.Sprintf(`{"token":"t","expires_at":%q,"permissions":{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read"}}`, time.Now().UTC().Add(45*time.Minute).Format(time.RFC3339))), nil
+					var input struct {
+						RepositoryIDs []int64           `json:"repository_ids"`
+						Permissions   map[string]string `json:"permissions"`
+					}
+					var repoIDs []int64
+					want := baseline
+					defaultResponse := baselineFixture
+					response := tc.inventory
+					if mintCount == 2 {
+						repoIDs = []int64{RepoID}
+						want = expected
+						defaultResponse = tc.binding
+						response = tc.operational
+					}
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil ||
+						!maps.Equal(input.Permissions, want) || !slices.Equal(input.RepositoryIDs, repoIDs) {
+						t.Fatalf("token %d not requested with exact scope: %+v, %v", mintCount, input, err)
+					}
+					if response == "" {
+						response = defaultResponse
+					}
+					return reply(200, fmt.Sprintf(`{"token":"t","expires_at":%q,"permissions":%s}`, time.Now().UTC().Add(45*time.Minute).Format(time.RFC3339), response)), nil
 				case "GET /installation/repositories":
-					count, id := 1, RepoID
-					if scenario == "extra repository" {
+					count, id, name := 1, RepoID, Repo
+					if tc.name == "extra repository" {
 						count = 2
 					}
-					if scenario == "wrong repo id" {
+					if tc.name == "wrong repo id" {
 						id++
 					}
-					return reply(200, fmt.Sprintf(`{"total_count":%d,"repositories":[{"id":%d,"full_name":%q}]}`, count, id, Repo)), nil
+					if tc.name == "wrong repo name" {
+						name = "taskqorg/other"
+					}
+					return reply(200, fmt.Sprintf(`{"total_count":%d,"repositories":[{"id":%d,"full_name":%q}]}`, count, id, name)), nil
 				case "DELETE /installation/token":
 					return reply(204, ``), nil
 				default:
@@ -150,11 +210,12 @@ func TestBindingAndScopeStayFailClosed(t *testing.T) {
 					return nil, nil
 				}
 			}}
-			if _, err := i.acquire(context.Background(), time.Now()); err == nil {
-				t.Fatal("ambiguous or overbroad identity was accepted")
+			token, err := i.acquire(context.Background(), time.Now())
+			if (err == nil) != tc.allow || (tc.allow && !maps.Equal(token.permissions, expected)) {
+				t.Fatalf("allow=%t, verified permissions=%v, err=%v", tc.allow, token.permissions, err)
 			}
-			if mintCount > 1 {
-				t.Fatal("operational token minted despite invalid binding/scope")
+			if mintCount != tc.mints {
+				t.Fatalf("minted %d tokens, want %d", mintCount, tc.mints)
 			}
 		})
 	}

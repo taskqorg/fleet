@@ -44,9 +44,11 @@ After landing, read the affected host's `problems` in `hosts_list` or `host_diag
 ## Fleet publishing identity
 
 The Fleet repository uses the private `taskqorg-fleet-publisher` GitHub App.
-The installation is `186749078` for App `5963672`. GitHub must report exactly
-`taskqorg/fleet` (`1450484391`) with Contents, Pull requests and Commit statuses
-write and Checks and Metadata read. The design approval verifier has its own
+The installation is `186749078` for App `5963672`. GitHub must report
+`taskqorg/fleet` (`1450484391`) as the sole selected repository. The baseline
+grant is Contents, Pull requests and Commit statuses write plus Checks and
+Metadata read. The [Fleet identity contract](../../fleet.md#project-publishing)
+governs the Workflows write addition. The design approval verifier has its own
 App and credential. Existing CI diagnostics and CI rerun use their separate grant.
 
 To qualify an isolation change on a host, use throwaway socket paths and
@@ -131,8 +133,57 @@ For operator-approved rollback to the self-binding publisher:
 If readiness fails, use the reported reason to check the unit, App binding
 and provider permissions. An installation failure blocks Fleet repository
 publication. Restoring a prior legacy deployment requires a separate owner
-decision. GitHub's installation token lasts up
-to one hour, and the publisher reacquires it after ten minutes or upon the
-next call after provider authentication rejection. GitHub rejects workflow-file
-writes with the approved permissions. Such a change requires its own
-authorized delivery path.
+decision. GitHub's installation token lasts up to one hour. The publisher
+reacquires it after ten minutes or on the next call after provider
+authentication rejection. A service restart forces fresh verification.
+
+### Publisher workflow write activation
+
+1. Keep the existing App registration and installation grant while the
+   compatible runtime goes through exact-head review, PR CI, merge queue and
+   signed release. Retain the previous verified signed release for rollback.
+   Record its revision and the installed publisher executable before rollout.
+2. Let PDS18 install the compatible executor release and reconcile the
+   publisher service. Verify its running executable and release revision via
+   the service's `MainPID` and `/proc/<MainPID>/exe`. From an authorized
+   execution, read `project-publishing/capabilities` and branch-scoped
+   `status`. Require fresh `appReadiness` with the fixed App, installation,
+   repository and actor, the baseline permission map and successful scoped
+   status. This verifies ordinary publishing access under the current grant.
+3. Drain publishing and settle in-flight requests. The App owner or manager
+   can now add only repository **Workflows: Read and write** to the private
+   App's registration. The installation account owner approves that change
+   for the existing installation and confirms the sole selected repository.
+   GitHub keeps the baseline installation permissions until approval.
+   [GitHub App registration and approval](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration#changing-the-permissions-of-a-github-app).
+4. Restart only `fleet-project-publisher.service` with its activation socket
+   still active. Repeat the executable and scoped status checks. Require
+   `ready: true`, `verifiedAt` after approval and `permissions` equal to the
+   baseline map plus `workflows: "write"`. Readiness reports that set only
+   after verifying the full repository inventory and both token responses.
+   Stop on an unexpected scope, unavailable or stale readiness, or a failed
+   scoped status. Retain nonsecret activation evidence before resuming
+   publication. Workflow edits use the same authorized branch and App actor,
+   exact-head review, CI and merge queue.
+
+#### Rollback of workflow write
+
+1. Drain publishing and settle in-flight requests. Keep the compatible
+   runtime in place during permission withdrawal. The App owner or manager
+   removes Workflows from the registration. GitHub applies permission removal
+   immediately. Confirm the installation still selects only Fleet.
+2. Restart only the publisher service to clear its token and tickets. Require
+   fresh readiness with the exact baseline map and successful scoped status
+   before selecting a runtime that only understands the baseline grant.
+3. Hold PDS18 executor updates. Confirm that
+   `/opt/fleet-agent/releases/previous` selects the recorded signed release
+   before using the [host rollback procedure](../README.md#manual-rollback).
+   If the link points elsewhere, select the retained exact signed release
+   through operator recovery. Verify that `current` selects the recorded
+   revision. Reconcile or restart the socket-activated publisher with that
+   executable. Verify the service's
+   executable, fresh App readiness and successful scoped status before
+   resuming publishing. The previous runtime's fresh readiness verifies the
+   baseline grant even if its response predates the `permissions` field.
+   Keep the executor hold until the operator selects the next intended
+   release. Retain the grant, release and status observations together.
