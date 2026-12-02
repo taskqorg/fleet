@@ -118,6 +118,8 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 	message := fmt.Sprintf("%s on %s. The Fleet data volume has %.3g GB available.", title, current.HostID, current.Free/1e9)
 	if r.HoursToFull != nil && current.Free > 0 {
 		message += fmt.Sprintf(" Estimated time to full is %.2g hours at %.3g GB/h.", *r.HoursToFull, *r.BurnBytesPerHour/1e9)
+	} else if r.BurnBytesPerHour == nil && current.Free > 0 {
+		message += " Forecast unavailable."
 	}
 	if baseline.At != 0 {
 		f.Baseline = ptr(baseline.Free)
