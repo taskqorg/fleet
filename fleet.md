@@ -204,10 +204,10 @@ Neither pause nor cancellation rolls back completed external effects. Rollback r
 GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `publishing_*`.
 
 - **Stages.** Push, open or reuse draft, verify exact-SHA review, mark ready, request or cancel merge, release, observe host landing.
-- **Access.** Managed runs use local Git for source, granted connections for forge facts and scoped publishing tools for delivery. Report missing grants or operations. Require host capability, repo/profile grant and active execution branch. Host mediators hold credentials.
-  Prefer verified connections for identity and forge. Skip failed connections.
-- **Branch status.** Both adapters report provider, host, repo, request kind and branch. Existing requests retain status and compare exact heads. Confirmed absence returns `state: "UNPUBLISHED"`, `published: false` and, if supplied, `expectedHeadSha` with `headMatchesExpected: false`. Return provider, authorization and malformed-response errors.
-  GitHub checks all states, including closed and merged PRs, for the repo owner and head branch. GitLab checks open MRs by source branch, then all states if empty. An empty all-state list confirms absence.
+- **Access.** Managed runs use Git for source, granted forge reads and scoped publishing tools. Report missing grants or operations. Require host capability, repo/profile grant and an active execution branch. Host mediators hold credentials.
+  Prefer verified identity and forge connections. Skip failed connections.
+- **Branch status.** Report provider, host, repo, request kind, branch and status. Compare exact heads. For confirmed absence return `state: "UNPUBLISHED"`, `published: false` and, when supplied, `expectedHeadSha` with `headMatchesExpected: false`. Return provider, authorization and malformed-response errors.
+  GitHub checks all PR states for repo owner and head branch. GitLab checks open MRs by source branch, then all states if empty. An empty all-state list confirms absence.
 - **Fleet identity.** PDS18 requires a ready private `taskqorg-fleet-publisher` App for `taskqorg/fleet` alone. The [operator procedure](deploy/infrastructure/README.md#fleet-publishing-identity) pins the IDs and baseline grant.
   Accept exactly baseline or baseline plus Workflows write. Check both token scopes for exact equality. Only the repo token can add Workflows write. Readiness reports verified scope and identity.
   The coordinator scopes operations. The publisher requires systemd socket activation, renews tokens and checks Linux peer UID per request. Design and CI recovery use separate grants. [Remote publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing).
@@ -220,9 +220,9 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
   `ci_recovery` reads the ledger locally. Send a second red or unconfirmed result to eligible worker sessions. Merge groups use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
 - **PR CI wake.** Wake the owning worker once per open, ready Fleet PR head on required CI failure or no CI run over ten minutes after readiness.
   Link the failed check or PR checks. Use the recovery budget.
-- **CI and delivery blockers.** Workers use [`publishing_report_blocker`](contracts/ops-publishing.schema.json) for persistent access, diagnostic or provider blockers from an active task-bound write worktree. One open Problem per delivery target and cause, and unconfirmed recovery readback, go to Problems duty. Known code and test failures go to the worker.
-  Only the duty bot may ask the owner, with delivery, evidence, needed authority, options, consequences and recommendation. The question appears in the task, bot conversation, Needs you and authorized private Telegram.
-  A confirmed head or run change, closure, resolution or relevant grant change withdraws it. One answer goes to the ordinary bot queue under current authority. An answer grants no credentials, CI run or policy bypass.
+- **CI and delivery blockers.** Use [`publishing_report_blocker`](contracts/ops-publishing.schema.json) from an active task-bound write worktree for persistent access, diagnostic or provider blockers. Problems duty handles one open Problem per target and cause, including unconfirmed recovery readback. Code and test failures go to the worker.
+  Only the duty bot may ask the owner. Include delivery, evidence, needed authority, options, consequences and recommendation. Show the question in the task, bot conversation, Needs you and authorized private Telegram.
+  Confirmed head or run changes, closure, resolution or relevant grant changes withdraw it. Admit one answer to the ordinary bot queue under current authority. Answers grant no credentials, CI run or policy bypass.
 - **Fencing.** Mutations carry `requestId`, retain `sourceExecutionId`, fence moved heads with `expectedHeadSha` and enforce review, CI and merge policy without admin bypass.
 - **Provider polling.** Three identical consecutive HTTP 400, 403 or 404 failures open one Problem per target for Delivery repository polls, shared Runners workflow lists and Telegram command menus.
   Persist cooldowns across restarts. For continued refusals, retry on the first eligible poll after 1, 5, 15 and then 60 minutes.
