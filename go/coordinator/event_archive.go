@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 const (
@@ -148,17 +150,42 @@ func init() {
 	})
 }
 
+type payloadStorageTime time.Duration
+
+func (t *payloadStorageTime) start() func() {
+	start := time.Now()
+	return func() { *t += payloadStorageTime(time.Since(start)) }
+}
+
+func (t payloadStorageTime) set(span *obs.Span, name string) {
+	if t > 0 {
+		span.Set("fleet.payload_storage."+name+"_us", strconv.FormatInt(time.Duration(t).Microseconds(), 10))
+	}
+}
+
+type payloadStorageTimingKey struct{}
+type payloadStorageTiming struct {
+	write, contentPut, text, event, lookup, put, verify payloadStorageTime
+}
+
 func payloadStoragePass(ctx context.Context, a *App) error {
 	var cmds []db.Command
 	var events []db.Event
-	err := a.store.Read(ctx, nil, func(q *Request) error {
+	var commandQuery payloadStorageTime
+	var eventQueries [2]payloadStorageTime
+	readCtx, pending := obs.Start(ctx, "payload-storage.pending", obs.KindCheck)
+	err := a.store.Read(readCtx, nil, func(q *Request) error {
 		var err error
+		done := commandQuery.start()
 		cmds, err = q.db().PayloadCommandsPending(q.ctx(), 64)
+		done()
 		if err != nil {
 			return err
 		}
-		for _, textOnly := range []bool{true, false} {
+		for i, textOnly := range []bool{true, false} {
+			done := eventQueries[i].start()
 			rows, err := q.db().PayloadEventsPending(q.ctx(), db.PayloadEventsPendingParams{TextOnly: textOnly, BatchSize: 64})
+			done()
 			if err != nil {
 				return err
 			}
@@ -166,12 +193,42 @@ func payloadStoragePass(ctx context.Context, a *App) error {
 		}
 		return nil
 	})
+	commandQuery.set(pending, "command_query")
+	eventQueries[0].set(pending, "text_event_query")
+	eventQueries[1].set(pending, "other_event_query")
+	if err == nil {
+		pending.Set("fleet.payload_storage.commands", strconv.Itoa(len(cmds)))
+		pending.Set("fleet.payload_storage.events", strconv.Itoa(len(events)))
+	}
+	pending.End(err)
 	if err != nil {
 		return err
 	}
+	if len(cmds) == 0 && len(events) == 0 {
+		return nil
+	}
+	processCtx, process := obs.Start(ctx, "payload-storage.process", obs.KindCheck)
+	var timing payloadStorageTiming
+	processCtx = context.WithValue(processCtx, payloadStorageTimingKey{}, &timing)
+	err = processStoredPayloads(processCtx, a, cmds, events, &timing)
+	// Store writes include text compaction and in-transaction Garage verification.
+	// The content insert inside text compaction belongs to the Store write time.
+	(timing.write - timing.text + timing.contentPut - timing.verify).set(process, "transaction")
+	(timing.text - timing.contentPut + timing.event).set(process, "compaction")
+	timing.lookup.set(process, "store_lookup")
+	timing.put.set(process, "archive_put")
+	timing.verify.set(process, "archive_verify")
+	process.End(err)
+	return err
+}
+
+func processStoredPayloads(ctx context.Context, a *App, cmds []db.Command, events []db.Event, timing *payloadStorageTiming) error {
 	for _, c := range cmds {
+		done := timing.write.start()
 		err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+			done := timing.text.start()
 			payload, refs, err := compactTextPayload(q, c.Kind, true, c.ProjectID, c.ExecutionID, c.Payload)
+			done()
 			if err != nil {
 				return err
 			}
@@ -179,6 +236,7 @@ func payloadStoragePass(ctx context.Context, a *App) error {
 				ID: c.ID, ProjectID: c.ProjectID, SessionID: c.SessionID, Original: c.Payload, Payload: payload, Refs: refs,
 			})
 		})
+		done()
 		if err != nil {
 			return err
 		}
@@ -194,7 +252,9 @@ func payloadStoragePass(ctx context.Context, a *App) error {
 				continue
 			}
 			var stores []StoreRow
+			done := timing.lookup.start()
 			stores, archiveErr = storeList(ctx, a)
+			done()
 			if archiveErr == nil {
 				archiveErr = errors.New("coordinator Garage store is unavailable")
 				for _, s := range stores {
@@ -216,14 +276,15 @@ func payloadStoragePass(ctx context.Context, a *App) error {
 		if needsArchive {
 			dest = destination
 		}
-		if err := compactStoredEvent(ctx, a, e, dest); err != nil {
+		if err := compactStoredEvent(ctx, a, e, dest, timing); err != nil {
 			return fmt.Errorf("compact %s payload: %w", kind, err)
 		}
 	}
 	return archiveErr
 }
 
-func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventArchive) error {
+func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventArchive, timing *payloadStorageTiming) error {
+	prepared := timing.event.start()
 	kind := deref(e.Type)
 	p := db.PayloadEventCompactParams{
 		ID: e.ID, ProjectID: e.ProjectID, SessionID: e.SessionID,
@@ -231,10 +292,15 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 	}
 	if archive != nil {
 		digest := payloadSHA(e.Payload)
+		prepared()
 		// The source row remains committed until the upload can be read back.
-		if err := archive.put(ctx, digest, e.Payload); err != nil {
+		put := timing.put.start()
+		err := archive.put(ctx, digest, e.Payload)
+		put()
+		if err != nil {
 			return err
 		}
+		prepared = timing.event.start()
 		p.ArchiveStore, p.ArchiveSha256 = &archive.store.ID, &digest
 		p.Payload = eventArchiveSummary(kind, e.Payload)
 	}
@@ -242,10 +308,14 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 	if e.ExecutionID != nil {
 		lock = []string{"execution:" + *e.ExecutionID}
 	}
+	prepared()
+	defer timing.write.start()()
 	return a.store.Write(ctx, nil, lock, func(q *Request) error {
 		if compactEventKind(kind) {
 			var err error
+			done := timing.text.start()
 			p.Payload, p.Refs, err = compactTextPayload(q, kind, false, e.ProjectID, e.ExecutionID, e.Payload)
+			done()
 			if err != nil {
 				return err
 			}
@@ -258,7 +328,10 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 			if err := objectLock(q.ctx(), q.tx, archive.store.ID, eventArchiveKey(*p.ArchiveSha256)); err != nil {
 				return err
 			}
-			if _, err := archive.read(q.ctx(), *p.ArchiveSha256); err != nil {
+			done := timing.verify.start()
+			_, err := archive.read(q.ctx(), *p.ArchiveSha256)
+			done()
+			if err != nil {
 				return err
 			}
 		}

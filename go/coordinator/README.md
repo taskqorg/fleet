@@ -18,6 +18,8 @@ In `pass.telegram-watch`, `telegram.watch.readiness` includes the gateway config
 
 The payload storage pass compacts historical commands and events in batches. Terminal commands and preparation or thread events resolve project-scoped content references on full-record reads. A verified local Garage copy precedes replacement of raw event data with its SQL read projection. Thread pagination and search read that projection directly. Full event reads verify the archived object's SHA-256. Older quota and usage telemetry feed hourly history while the quota proofs and token totals retain their existing meanings.
 
+Under `pass.payload-storage`, `payload-storage.pending` covers the candidate read transaction, with separate client elapsed times for command, text-event and other-event selection, including row decoding. Batches with candidates also record `payload-storage.process`, with elapsed totals for Store writes, local compaction and archive preparation, store lookup, Garage upload, and Garage read-back with digest and JSON verification. Store write time includes admission, row SQL, settlement and retries, excluding time measured as local compaction or Garage verification. Store lookup covers the PostgreSQL store list read. Timings under `fleet.payload_storage.*` use microseconds and are present only for stages reached. These check spans carry fixed names and aggregate values only.
+
 Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet-standard.md); rules checked by [design_rules_test.go](design_rules_test.go) ([DESIGN_RULES.md](DESIGN_RULES.md)).
 
 ## Interface
