@@ -1121,7 +1121,7 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 	var rep contract.ExecutionStatusReply
 	eid := r.ExecutionId
 	if eid == "" {
-		return rep, fail(400, "Expected executionId")
+		return rep, fail(400, "Expected executionId. Use the execution ID of the run or host job.")
 	}
 	e, err := getExecution(q, eid)
 	if err != nil {

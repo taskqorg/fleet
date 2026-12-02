@@ -51,8 +51,9 @@ JSON Schema contracts shared by the coordinator, the app, the executor and the g
   `auth`: who may call it, `person`, `project:<path>` (a grant of the project id at that request path; not visible is 404),
   `holder:<kind>` (the holder of the named object, or the owner), `architect`, `owner` or `system`; `agent`: how a host agent
   calls it, `no`, `tool`, or `bound:<binder>` when the coordinator binds its arguments to the calling `session`, `project` or
-  `focus`; `description`: the tool description every MCP server publishes). The generator refuses an entry without them;
-  each name `<name>` has `$defs` `<Name>Request` and `<Name>Reply`, and a failed call answers `OpError`. `planned` lists operations specified contract first and not built yet
+  `focus`; `description`: the tool description every MCP server publishes). The generator refuses an entry without them.
+  A bound operation can name a local `$defs` entry in `agentRequest` for discovery before agent arguments are bound.
+  Each name `<name>` has `$defs` `<Name>Request` and `<Name>Reply`, and a failed call answers `OpError`. `planned` lists operations specified contract first and not built yet
   (their `$defs` exist; building one moves its name to `operations`). TypeScript gets
   `Ops` (name to request and reply, used by `op()` in `app/src/api.ts`; `generated/ops.ts` re-exports every domain file and joins their `Ops<Domain>`); Go gets `contract.Operations`, filled by the `init` of each domain's generated file, which
   `go/coordinator/ops_contract_test.go` compares with the registry. A handler registered with `op("<name>", handler)` (`go/coordinator/registry.go`)

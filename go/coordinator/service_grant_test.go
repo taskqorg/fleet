@@ -273,6 +273,21 @@ func TestServiceGrantApprovalScope(t *testing.T) {
 	if grant.Enrollment != "awaiting_operator_enrollment" || grant.ServiceTokenId != nil {
 		t.Fatalf("approval changed provider state: %+v", grant)
 	}
+	for _, tc := range []struct {
+		args doc
+		code int
+		hint string
+	}{
+		{doc{"projectId": "desiign", "name": "wrong-name"}, 400, "fleet-machine-"},
+		{doc{"projectId": "desiign", "name": "fleet-machine-missing"}, 404, "service_grant_ask reply"},
+		{doc{"projectId": "desiign", "name": grant.Name, "requestId": "missing-renewal"}, 404, "omit it to read the latest attempt"},
+	} {
+		code, body := e.callJSON(t, "POST", "/api/ops/service_grant_status", tc.args, member)
+		message, _ := body["message"].(string)
+		if code != tc.code || !strings.Contains(message, tc.hint) {
+			t.Errorf("status lookup %v: HTTP %d %v", tc.args, code, body)
+		}
+	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/service_grant_status", lookup, as("outsider@trial.test")); code != 404 {
 		t.Fatalf("ungranted project could read a grant: %d", code)
 	}

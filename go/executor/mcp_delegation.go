@@ -237,7 +237,7 @@ func mcpTools(ctx any) M {
 			entry["description"] = contract.Operations[t.Name].Description
 		}
 		if _, ok := entry["inputSchema"]; !ok {
-			entry["inputSchema"] = contract.Operations[t.Name].InputSchema
+			entry["inputSchema"] = contract.Operations[t.Name].AgentSchema()
 		}
 		out, names = append(out, entry), append(names, t.Name)
 	}
@@ -248,7 +248,7 @@ func mcpTools(ctx any) M {
 		if n := o.Name; !slices.Contains(names, n) {
 			schema := o.InputSchema.V
 			if schema == nil {
-				if generated := contract.Operations[n].InputSchema; len(generated) > 0 {
+				if generated := contract.Operations[n].AgentSchema(); len(generated) > 0 {
 					schema = generated
 				}
 			}

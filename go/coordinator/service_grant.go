@@ -53,11 +53,11 @@ func serviceGrantHumanOwner(q *Request) error {
 
 func serviceGrantRead(q *Request, project, name string) (db.ServiceGrant, error) {
 	if !serviceGrantScopeValid(project, name) {
-		return db.ServiceGrant{}, fail(400, "Expected a supported service grant name and one project")
+		return db.ServiceGrant{}, fail(400, "Expected the grant’s approval project and a fleet-machine- name with 1 to 48 lowercase letters, digits or hyphens after the prefix, starting with a letter or digit. Use fleet-design-verifier only in project fleet.")
 	}
 	g, err := q.db().ServiceGrantGet(q.ctx(), db.ServiceGrantGetParams{Name: name, ProjectID: project})
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = fail(404, "Unknown service grant")
+		err = fail(404, "Unknown service grant in this project. Verify the exact name and approval project in the service_grant_ask reply or ask the Fleet owner to check System › Access.")
 	}
 	return g, err
 }
@@ -88,7 +88,7 @@ func serviceGrantView(q *Request, g db.ServiceGrant, requestID *string) (contrac
 	} else {
 		a, err = q.db().ServiceGrantGetRenewal(q.ctx(), db.ServiceGrantGetRenewalParams{GrantName: g.Name, RequestID: *requestID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return out, fail(404, "Unknown service grant renewal request")
+			return out, fail(404, "Unknown service grant renewal request. Use the exact renewal requestId or omit it to read the latest attempt.")
 		}
 	}
 	if err != nil {

@@ -819,17 +819,7 @@
     }
   },
   {
-    "name": "execution_status",
-    "description": "State of your execution, or with sessionId the latest execution of a session you started",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        }
-      },
-      "required": []
-    }
+    "name": "execution_status"
   },
   {
     "name": "agent_tool_result",
@@ -855,7 +845,6 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Read a Cloudflare machine service grant anchored to this project, including its role, scope, confirmed expiry and renewal result. Supply name and optionally the renewal requestId.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
