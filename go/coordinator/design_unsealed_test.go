@@ -302,7 +302,7 @@ func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
 			t.Fatalf("wake %s = %q, want %q", id, deref(disposition), want)
 		}
 	}
+	checkWake("reply:"+questionID, "ordinary message admitted")
 	checkWake("task:"+task.Id, "awaiting implementation")
 	checkAwaitingImplementation()
-	checkWake("reply:"+questionID, "ordinary message admitted")
 }
