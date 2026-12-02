@@ -230,33 +230,33 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
 
 Follow the [runtime boundary](docs/runtime-integration.md) and [harness contract](docs/designs/fleet-harness-contract.md). Preserve images, history, session controls and other supported harness capabilities.
 
-An agent configuration combines a harness, model and settings, instructions, skills, tools and environment requirements. Fleet prepares the harness configuration explicitly; personal host instructions, memory, tools, hooks and settings are not inherited.
+Agent configuration specifies the harness, model, settings, instructions, skills, tools and environment requirements. Fleet configures the harness explicitly and isolates it from personal host instructions, memory, tools, hooks and settings.
 
-Roles use instructions and tools to give agents their purpose. Projects can adapt or add roles. Standard roles include PM, worker and [reviewer](docs/designs/fleet-conversations.md#fleet-review-placement).
+Project roles define agent purpose through instructions and tools. Projects can adapt or add roles. Standard roles include PM, worker and [reviewer](docs/designs/fleet-conversations.md#fleet-review-placement).
 
 An execution binds a configuration version and role to inputs, an environment, permissions, a session and a task when applicable.
 
-Resolve defaults from the selected agent and role, project settings, then explicit task choices. Follow [configuration rules](docs/configuration.md) for requirements, authority, observations and effective settings. Task choices override defaults, not mandatory project requirements; conflicting requirements need resolution.
+Resolve defaults from agent and role, project settings, then explicit task choices. Apply task choices to defaults within mandatory project requirements. Resolve conflicts under the [configuration rules](docs/configuration.md) for authority, requirements, observations and effective settings.
 
-Before launch, check environment compatibility and granted permissions. Resolve instructions, skills and configuration at execution start under the [source rules](#knowledge-and-rules); later repository edits affect only new executions. A run may pin one revision for all its steps; by default each step resolves current versions.
+Check environment compatibility and grants before launch. Under the [source rules](#knowledge-and-rules), resolve instructions, skills and configuration at start. Later repository edits affect new executions only. A run can pin one revision for all steps. Otherwise each step resolves current versions.
 
-A conversation is one line of work: one subject, one clean agent context and one native session in a harness, with messages, actions and interaction history. It may exist without a task. Bots, PM views, Telegram rooms, tasks and projects group conversations and hold none of their own ([conversation model](docs/designs/fleet-conversations.md#conversation-model)). Storage and operations call it a session.
+A conversation has one subject, one clean agent context and one native harness session, with messages, actions and history. A task is optional. Bots, PM views, Telegram rooms, tasks and projects group conversations. Context belongs to the conversation alone. Storage and operations call it a session. See the [conversation model](docs/designs/fleet-conversations.md#conversation-model).
 
-An execution may start or continue a session according to harness capabilities. Task, execution and session lifecycles remain distinct. [Continuation and handoff](docs/execution-continuity.md#continuation-and-handoff) preserve work when accounts, agents or environments change.
+Executions start or continue sessions as the harness permits. Tasks, executions and sessions have separate lifecycles. [Handoffs](docs/execution-continuity.md#continuation-and-handoff) preserve work across account, agent or environment changes.
 
-A host move starts fresh with the retained handoff. Validate native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. A pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](docs/execution-continuity.md#codex-recovery) preserves queued work.
+Host moves start fresh with a retained handoff. Validate native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. A pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](docs/execution-continuity.md#codex-recovery) preserves queued work.
 
-PM conversations automatically start a fresh native session between turns when a configured turn or input-token threshold is reached. Fleet keeps the conversation, workspace, queue and retained history. The new native session receives a compact handoff scoped to its execution project. [PM rollover](docs/execution-continuity.md#pm-rollover) defines the thresholds and recovery.
+[PM rollover](docs/execution-continuity.md#pm-rollover) automatically starts a fresh native session between turns at a configurable turn or input-token threshold. A compact project-scoped handoff carries context forward. The conversation, workspace, queue and history stay in place.
 
-Conversations exposes a [manual fresh-session boundary](docs/execution-continuity.md#fresh-session-example) with a retained routing decision, handoff packet and execution lineage.
+Conversations offers a [manual fresh session](docs/execution-continuity.md#fresh-session-example) with retained routing, a handoff and execution lineage.
 
 Execution states are preparing, running, waiting, succeeded, failed and cancelled. Available controls depend on the harness or tool.
 
-After a native protocol turn ends, the executor drains its output and closes its owned processes before reporting the execution outcome. If a rejected host event and a completed turn leave an execution active past the shutdown grace, Fleet requests cleanup from the owning host without cancelling queued turns. Host receipts and reconciliation determine the execution outcome.
+After a native turn ends, the executor drains output and closes owned processes before reporting. When a rejected host event leaves a completed turn active past shutdown grace, Fleet requests cleanup on the owning host and keeps queued turns. Host receipts and reconciliation settle the outcome.
 
-Conversation status is the state of its latest visible agent run by execution sequence. A conversation with no visible agent run is idle. Detail, list rows, membership, status filters, group and navigation counts, entity cards and search use this rule under their existing visibility scope. Tool calls remain in conversation history and resource accounting and do not determine conversation status.
+Conversation status follows the latest visible agent run by sequence, or idle with none. Detail, lists, membership, filters, group and navigation counts, cards and search apply their visibility scope. Tool calls count in history and resource accounting only.
 
-Host-agent reads of queued messages and context handoffs default to the calling session. An explicit target must be that session or one it created. A bot may also target its own bot sessions and sessions attached to tasks it created or manages. A visible session outside that scope returns `403 Session belongs to another agent`. A missing or hidden target returns `404`.
+Host agents read queued messages and handoffs in their current session by default. They can target that session or sessions it created. Bots can also target their own bot sessions and sessions of tasks they created or manage. Visible out-of-scope sessions return `403 Session belongs to another agent`. Missing or hidden targets return `404`.
 
 **Universal Code Mode** ([design](docs/designs/fleet-code-mode.md)): every supported harness (`codex`, `claude`, `antigravity`, `acp`) runs JavaScript tool orchestration through one `code`/`poll` MCP runtime over granted Fleet tools, connections and host functions within execution authority, keeping intermediate results out of model context.
 
