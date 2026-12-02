@@ -402,7 +402,7 @@
   @container live (max-width: 480px) {
     .li-card { padding: var(--space-3); }
     .li .err-banner .btn { min-height: var(--size-hit-phone); }
-    .li-window .btn, .li-latest, .li-side .li-wait-toggle { min-block-size: 34px; }
+    .li-window .btn, .li-latest, .li-side .li-wait-toggle { min-block-size: var(--size-hit-phone); }
     .li-line { height: 66px; }
     .li-stack { height: 76px; }
     .li-plot[data-plot="flow"] .li-band { height: 32px; }

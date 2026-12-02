@@ -195,6 +195,9 @@ CREATE OR REPLACE TRIGGER task_state_at BEFORE UPDATE OF state, pause_reason, wa
 CREATE OR REPLACE TRIGGER task_touch BEFORE UPDATE ON task FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE OR REPLACE TRIGGER task_zcode BEFORE INSERT OR UPDATE OF project_id, code ON task FOR EACH ROW EXECUTE FUNCTION fleet_entity_code();
 
+-- task_delivery_result
+CREATE OR REPLACE TRIGGER task_site_release_retain AFTER INSERT OR UPDATE OF proof ON task_delivery_result FOR EACH ROW EXECUTE FUNCTION task_site_release_retain();
+
 -- task_dependency
 CREATE OR REPLACE TRIGGER task_dependency_change AFTER INSERT OR DELETE OR UPDATE ON task_dependency FOR EACH ROW EXECUTE FUNCTION fleet_change();
 

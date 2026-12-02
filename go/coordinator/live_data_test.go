@@ -52,7 +52,7 @@ func TestLiveTriad(t *testing.T) {
 		write(`INSERT INTO question(id,kind,project_id,task_id,state,text,asked_at,answered_at,addressed_to)
 		       VALUES($1,'operator_decision','fleet',$2,'answered','Fixture wait',$3,$4,$5)`, task+"-wait", task, at(1), at(9), testOwnerEmail)
 		write(`INSERT INTO delivery_pr(id,number,payload,project_id) VALUES($1,$2,$3,'fleet')`, task+"-pr", number,
-			map[string]any{"url": task, "mergeSha": "fixture-merge", "headSha": "fixture-head", "opened": stamp(12),
+			map[string]any{"url": task, "mergeSha": strings.Repeat("b", 40), "headSha": strings.Repeat("c", 40), "opened": stamp(12),
 				"queueRuns": number, "prCiDone": stamp(21), "prCiRetried": false, "mqCiDone": stamp(30)})
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			row, err := taskLoad(q, task)
@@ -60,7 +60,7 @@ func TestLiveTriad(t *testing.T) {
 				return err
 			}
 			return retainTaskDelivery(q, row, deliveryMergedPR{
-				Repo: githubPublicRepo, Number: number, URL: task, MergeSHA: "fixture-merge", HeadSHA: "fixture-head",
+				Repo: githubPublicRepo, Number: number, URL: task, MergeSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("c", 40),
 				Release: "fixture-release", ReleaseTarget: strings.Repeat("a", 40), ReleaseCovered: true, Delivered: true,
 				InstalledOn: []taskDeliveryHostProof{{Target: "coordinator"}},
 			})
@@ -68,7 +68,20 @@ func TestLiveTriad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`UPDATE task_delivery_result SET proof='{"url":"different PR","delivered":false}' WHERE task_id='triad-first'`)
+	// The current proof can change through the legacy writer after rollback. The
+	// database trigger captures that write as well, with the first association retained.
+	write(`UPDATE task_delivery_result SET proof=$1 WHERE task_id='triad-first'`, map[string]any{
+		"repo": githubPublicRepo, "number": 3, "url": "later PR", "mergeSha": strings.Repeat("d", 40),
+		"headSha": strings.Repeat("e", 40), "release": "later-release", "releaseTarget": strings.Repeat("f", 40),
+		"releaseCovered": true, "delivered": true,
+	})
+	var retained int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_site_release WHERE task_id='triad-first'`).Scan(&retained); err != nil || retained != 2 {
+		t.Fatalf("legacy writer retained %d release correlations: %v", retained, err)
+	}
+	write(`INSERT INTO delivery_run(id,run_id,payload,project_id) VALUES('late-rerun',1,$1,'fleet')`,
+		map[string]any{"pr": 1, "attempt": 2, "created": stamp(20), "started": stamp(41)})
+
 	write(`INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at)
 	       VALUES('triad-late-failure','agent_run','failed','confirmed','fleet','triad-first',$1,$2)`, at(39), at(45))
 	write(`INSERT INTO execution(id,kind,state,observation,project_id,started_at,ended_at)
@@ -115,6 +128,14 @@ func TestLiveTriad(t *testing.T) {
 		partial.Waste[1].Releases != nil || partial.Waste[1].ReleaseCoverageReason != "Release site timing unavailable" {
 		t.Fatalf("partial timing: lead=%+v spend=%+v", partial.Lead, partial.Waste)
 	}
+	write(`UPDATE execution SET started_at=NULL,ended_at=$1 WHERE id='triad-first-run'`, at(15))
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "projectId": "fleet", "window": map[string]string{"from": stamp(0), "to": stamp(180)},
+	}, e.ownerHeaders(), &partial)
+	if p := partial.Lead[0]; p.Lead == nil || p.Lead.DeliveryMs != 25*min || p.FirstPass == nil || *p.FirstPass != .5 {
+		t.Fatalf("missing start excluded from timing but not known classification: %+v", p)
+	}
+
 	e.opInto(t, "analytics_live_indices", map[string]any{
 		"triad": true, "window": map[string]string{"from": stamp(0), "to": stamp(180)},
 	}, e.ownerHeaders(), &partial)

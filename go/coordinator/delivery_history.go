@@ -942,6 +942,9 @@ func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, rele
 			if p.Enqueued == nil {
 				p.Enqueued = ptr(r.Created)
 			}
+			if r.Attempt > 1 && (r.Started == nil || *r.Started > p.Merged) {
+				continue // The final attempt may be a rerun after the merge, with no retained outcome for the earlier attempt.
+			}
 			switch r.Conclusion {
 			case "success":
 				lastGreen = r.Completed

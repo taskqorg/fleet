@@ -109,14 +109,6 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	if err != nil {
 		return err
 	}
-	if landing.Delivered && landing.ReleaseCovered && strings.EqualFold(landing.Repo, githubPublicRepo) && t.ProjectID != nil {
-		if err := q.db().TaskSiteReleasePut(q.ctx(), db.TaskSiteReleasePutParams{
-			TaskID: t.ID, ProjectID: *t.ProjectID, PrNumber: landing.Number, PrUrl: landing.URL,
-			MergeSha: landing.MergeSHA, HeadSha: landing.HeadSHA, ReleaseTag: landing.Release, ReleaseTarget: landing.ReleaseTarget,
-		}); err != nil {
-			return err
-		}
-	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
 		if !landing.Delivered {
 			landing = pr

@@ -14,9 +14,9 @@ INSERT INTO task_site_release(task_id, project_id, pr_number, pr_url, merge_sha,
 SELECT task_id, project_id, (proof->>'number')::bigint, proof->>'url', proof->>'mergeSha',
        proof->>'headSha', proof->>'release', proof->>'releaseTarget'
 FROM task_delivery_result
-WHERE project_id IS NOT NULL AND proof->>'repo' = 'taskqorg/fleet'
+WHERE project_id IS NOT NULL AND lower(proof->>'repo') = 'taskqorg/fleet'
   AND proof->>'delivered' = 'true' AND proof->>'releaseCovered' = 'true'
   AND pg_input_is_valid(proof->>'number', 'bigint')
-  AND length(proof->>'mergeSha') = 40 AND length(proof->>'headSha') = 40
-  AND length(proof->>'releaseTarget') = 40
+  AND proof->>'mergeSha' ~ '^[[:xdigit:]]{40}$' AND proof->>'headSha' ~ '^[[:xdigit:]]{40}$'
+  AND proof->>'releaseTarget' ~ '^[[:xdigit:]]{40}$'
   AND proof->>'url' <> '' AND proof->>'release' <> '';

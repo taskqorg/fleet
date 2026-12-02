@@ -361,7 +361,8 @@ WITH candidates AS (
                bool_or(e.observation = 'confirmed' AND e.state = 'succeeded' AND e.ended_at <= c.landed) AS success,
                bool_or(e.observation IS DISTINCT FROM 'confirmed' OR e.ended_at IS NULL) AS unconfirmed,
                bool_or(e.started_at IS NOT NULL AND (e.observation IS DISTINCT FROM 'confirmed'
-                   OR e.ended_at IS NULL OR e.ended_at < e.started_at)) AS missing_time
+                   OR e.ended_at IS NULL OR e.ended_at < e.started_at)
+                   OR e.started_at IS NULL AND (e.state IN ('succeeded','running') OR e.last_seen_at IS NOT NULL)) AS missing_time
         FROM execution e LEFT JOIN session s ON s.id = e.session_id
         WHERE (e.task_id = c.id OR s.task_id = c.id) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
           AND coalesce(e.started_at, e.ended_at, e.updated_at) < c.landed
@@ -386,12 +387,15 @@ SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog
             OR (i.payload->>'queueRemovals')::int > 0
             OR EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
                        AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL
-                       AND (r.payload->>'created')::pg_catalog.timestamptz <= i.landed)
+                       AND (r.payload->>'started')::pg_catalog.timestamptz <= i.landed)
             OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.number = i.number AND r.repo = 'taskqorg/fleet'
-                       AND r.head_sha = i.head_sha AND r.dispatched AND r.created_at <= i.landed AND r.tombstoned_at IS NULL)
+                       AND r.head_sha = i.head_sha AND r.dispatched AND r.updated_at <= i.landed AND r.tombstoned_at IS NULL)
           THEN 'retry'
           WHEN i.confirmed_attempt AND i.last_error IS NULL AND i.payload->>'headSha' = i.head_sha AND i.payload ? 'prCiDone'
             AND i.payload->>'prCiRetried' = 'false' AND i.payload ? 'mqCiDone' AND (i.payload->>'queueRuns')::int = 1
+            AND NOT EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
+                AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL
+                AND r.payload->>'started' IS NULL AND (r.payload->>'created')::pg_catalog.timestamptz <= i.landed)
           THEN 'first'
           ELSE 'unknown'
         END)::text AS attempt
@@ -539,34 +543,4 @@ func (q *Queries) LiveWasteSpend(ctx context.Context, arg LiveWasteSpendParams) 
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskSiteReleasePut = `-- name: TaskSiteReleasePut :exec
-INSERT INTO task_site_release(task_id, project_id, pr_number, pr_url, merge_sha, head_sha, release_tag, release_target)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING
-`
-
-type TaskSiteReleasePutParams struct {
-	TaskID        string
-	ProjectID     string
-	PrNumber      int64
-	PrUrl         string
-	MergeSha      string
-	HeadSha       string
-	ReleaseTag    string
-	ReleaseTarget string
-}
-
-func (q *Queries) TaskSiteReleasePut(ctx context.Context, arg TaskSiteReleasePutParams) error {
-	_, err := q.db.Exec(ctx, taskSiteReleasePut,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.PrNumber,
-		arg.PrUrl,
-		arg.MergeSha,
-		arg.HeadSha,
-		arg.ReleaseTag,
-		arg.ReleaseTarget,
-	)
-	return err
 }
