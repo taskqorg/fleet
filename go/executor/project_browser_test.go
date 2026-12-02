@@ -80,6 +80,7 @@ module.exports={chromium:{}};
 }
 
 // Requirement: project browser close tolerates lingering Chromium sub-process files (ENOTEMPTY retry) and removes profileDir.
+// Startup must also wait for both parts of Chromium's DevTools endpoint before connecting.
 // Risk: synchronous unretried fs.rmSync fails readiness checks with ENOTEMPTY while browser helper processes are still exiting.
 func TestProjectBrowserCloseRetry(t *testing.T) {
 	d := t.TempDir()
@@ -87,7 +88,8 @@ func TestProjectBrowserCloseRetry(t *testing.T) {
 	marker := filepath.Join(d, "removed-dir.txt")
 	if err := os.WriteFile(module, []byte(`
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),events=require('node:events');
-const {marker,failRm,production}=JSON.parse(process.argv[1]);
+const {marker,failRm,production,partialEndpoint}=JSON.parse(process.argv[1]);
+const socketPath='/devtools/browser/11111111-2222-4333-8444-555555555555';
 let socket, pending;
 let spawnedDir='';
 const origRm=fs.promises.rm.bind(fs.promises);
@@ -135,10 +137,16 @@ require('node:child_process').spawn=(_exe,args)=>{
   spawnedDir=args.find(x=>x.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
   fs.mkdirSync(path.join(spawnedDir,'Default','Cache'),{recursive:true});
   fs.writeFileSync(path.join(spawnedDir,'Default','Cache','lock'),'lingering');
-  fs.writeFileSync(path.join(spawnedDir,'DevToolsActivePort'),'1\n/devtools/browser/fixture');
+  const endpoint=path.join(spawnedDir,'DevToolsActivePort');
+  if(partialEndpoint){
+    fs.writeFileSync(endpoint,'9222\n'+socketPath.slice(0,-1));
+    setImmediate(()=>fs.appendFileSync(endpoint,socketPath.slice(-1)));
+  } else {
+    fs.writeFileSync(endpoint,'9222\n'+socketPath);
+  }
   const child=new events.EventEmitter();
   child.exitCode=null;
-  child.kill=()=>{child.exitCode=0;queueMicrotask(()=>{child.emit('exit',0);socket.close();});return true;};
+  child.kill=()=>{child.exitCode=0;queueMicrotask(()=>{child.emit('exit',0);socket?.close();});return true;};
   return child;
 };
 const pause=params=>new Promise(resolve=>{
@@ -157,13 +165,16 @@ const page={setContent:async()=>{},title:async()=>'Fleet readiness',evaluate:asy
   }
 };
 const context={pages:()=>[page],routeWebSocket:async()=>{},close:async()=>{}};
-module.exports={chromium:{connectOverCDP:async()=>({contexts:()=>[context]})}};
+module.exports={chromium:{connectOverCDP:async()=>{
+  assert.equal(fs.readFileSync(path.join(spawnedDir,'DevToolsActivePort'),'utf8'),'9222\n'+socketPath);
+  return {contexts:()=>[context]};
+}}};
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	t.Run("retries-and-cleans-profile-dir", func(t *testing.T) {
-		cfg := M{"module": module, "executable": module, "previewOrigins": []any{"http://127.0.0.1:4173"}, "timeoutMs": 5000, "marker": marker, "failRm": false}
+	t.Run("waits-for-complete-endpoint-and-retries-cleanup", func(t *testing.T) {
+		cfg := M{"module": module, "executable": module, "previewOrigins": []any{"http://127.0.0.1:4173"}, "timeoutMs": 5000, "marker": marker, "partialEndpoint": true}
 		c := browserCommand(cfg, d, true)
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("browser readiness check failed: %v: %s", err, out)
