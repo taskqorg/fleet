@@ -45,10 +45,11 @@ After landing, read the affected host's `problems` in `hosts_list` or `host_diag
 
 The Fleet repository uses the private `taskqorg-fleet-publisher` GitHub App.
 The installation is `186749078` for App `5963672`. GitHub must report
-`taskqorg/fleet` (`1450484391`) as the sole selected repository. See the
-[Fleet identity contract](../../fleet.md#project-publishing) for the two exact permission
-sets. The design approval verifier has its own App and credential. Existing CI
-diagnostics and CI rerun use their separate grant.
+`taskqorg/fleet` (`1450484391`) as the sole selected repository. The baseline
+grant is Contents, Pull requests and Commit statuses write plus Checks and
+Metadata read. The [Fleet identity contract](../../fleet.md#project-publishing)
+governs the Workflows write addition. The design approval verifier has its own
+App and credential. Existing CI diagnostics and CI rerun use their separate grant.
 
 To qualify an isolation change on a host, use throwaway socket paths and
 temporary units without credentials. Compare a service self-binding under
@@ -174,10 +175,13 @@ authentication rejection. A service restart forces fresh verification.
 2. Restart only the publisher service to clear its token and tickets. Require
    fresh readiness with the exact baseline map and successful scoped status
    before selecting a runtime that only understands the baseline grant.
-3. Hold PDS18 executor updates while restoring the retained previous signed
-   executor release through the [host rollback procedure](../README.md#manual-rollback).
-   Verify that `current` selects the recorded revision. Reconcile or restart
-   the socket-activated publisher with that executable. Verify the service's
+3. Hold PDS18 executor updates. Confirm that
+   `/opt/fleet-agent/releases/previous` selects the recorded signed release
+   before using the [host rollback procedure](../README.md#manual-rollback).
+   If the link points elsewhere, select the retained exact signed release
+   through operator recovery. Verify that `current` selects the recorded
+   revision. Reconcile or restart the socket-activated publisher with that
+   executable. Verify the service's
    executable, fresh App readiness and successful scoped status before
    resuming publishing. The previous runtime's fresh readiness verifies the
    baseline grant even if its response predates the `permissions` field.
