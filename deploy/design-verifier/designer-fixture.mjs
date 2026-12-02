@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { setupLandmarks } from '../../scripts/app-originals-fixture.ts';
+import { liveFixture, systemAccessFixture, setupLandmarks } from '../../scripts/app-originals-fixture.ts';
 import { checkSetupReplyShapes } from './designer-setup-replies.mjs';
 import { imageScenarioOK, resolveImages, validateImages } from './worker/image-journey.mjs';
 
@@ -19,10 +19,29 @@ const grantUUID = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-
 const filesGrantId = new RegExp('^grant:' + grantUUID + '$');
 const setupRoute = new RegExp('^/projects/([A-Z][A-Z0-9]{1,4})/setup(?:\\?grant=(grant%3A' + grantUUID + '))?$');
 const grantStates = new Set(['asked', 'provisioning', 'ready', 'failed', 'declined', 'withdrawn', 'revoking', 'revoked']);
+const liveAccessCases = new Map([...liveFixture.cases, ...systemAccessFixture.cases].map(item => [item.scenario.target, item]));
 
 function appRoute(path, prefix) {
   return typeof path === 'string' && path.startsWith(prefix) && path.length <= 240 &&
     !/[\\#\x00-\x20]/.test(path) && new URL(path, 'http://fleet.invalid').href === 'http://fleet.invalid' + path;
+}
+
+function checkLiveAccess({ scopeKey, scenario }, reference) {
+  const { start, target, landmark, responses } = scenario;
+  if (start !== target || scopeKey !== reference.scopeKey || landmark !== reference.scenario.landmark ||
+      Object.hasOwn(scenario, 'proof'))
+    throw new Error('Live, Wall and Access must use their canonical route, scope and landmark');
+
+  const allowed = new Set(reference.scenario.responses.map(row => row.op));
+  for (const [index, row] of responses.entries()) {
+    if (!allowed.has(row.op) || !object(row.reply) ||
+        responses.slice(0, index).some(prior => prior.op === row.op && isDeepStrictEqual(prior.request, row.request)))
+      throw new Error('Live, Wall or Access fixture contains an invalid or duplicate read');
+  }
+  const required = target === '/system/access' ? ['access_status', 'access_grants', 'local_agents'] :
+    target === '/live?wall' ? ['hosts_list'] : ['hosts_list', 'analytics_live_indices'];
+  if (['boot', ...required].some(op => !responses.some(row => row.op === op && row.required && exactKeys(row.request, ''))))
+    throw new Error('Live, Wall or Access fixture is missing a required read');
 }
 
 function checkSetupReplies(boot, context, projectsView, view, apps, project) {
@@ -173,7 +192,9 @@ export function checkFixture(fixture) {
           Buffer.byteLength(JSON.stringify(f.request)) <= 64 * 1024))
       throw new Error('Invalid normal app case or operation replies');
     if (scenario.flow === 'open') {
-      setup.push(checkSetup(item));
+      const reference = liveAccessCases.get(scenario.target);
+      if (reference) checkLiveAccess(item, reference);
+      else setup.push(checkSetup(item));
       continue;
     }
     const task = scenario.flow === 'task-details';
@@ -184,7 +205,7 @@ export function checkFixture(fixture) {
         scenario.start !== scenario.target ||
         !scenario.responses.some(r => r.required && r.op === (task ? 'task_get' : 'session_view')) ||
         !scenario.responses.some(r => r.required && r.op === 'boot'))
-      throw new Error('The case must prove a Conversation or Task Details read at its normal route');
+      throw new Error('The case must prove a supported read at its normal route');
     if (!task) {
       const match = /^\/conversations\/([A-Za-z0-9_-]+)$/.exec(scenario.target);
       if (!match) throw new Error('Conversation route must name a single conversation');

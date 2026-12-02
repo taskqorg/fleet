@@ -474,9 +474,9 @@ Go rules:
 
 ## PDS18 renderer qualification
 
-**Proposed.** The signed PDS18 updater may stage the fixed renderer qualification components and run one synthetic probe for an exact protected approval record. The record binds project `fleet`, host `pds18-native`, the signed Linux release and the approved launch manifest.
+Signed normal-app capture and Linux replay staging support [Live, Wall and Access](deploy/design-verifier/README.md#capture-app-originals-in-a-designer-execution).
 
-The updater retains the previous signed payload and uses the existing protected renderer rotation for broker and golden activation. Qualification reports the dedicated guest worker's checks and confirmed teardown as a point-in-time observation. It grants no capture or release authority. See the [renderer procedure](deploy/design-verifier/README.md#fleet-qualification-target).
+**Proposed.** The signed PDS18 updater stages fixed renderer inputs and may run one synthetic probe per [exact protected approval](deploy/design-verifier/README.md#fleet-qualification-target). Activation uses the existing broker and golden rotation and retains the previous signed payload. The receipt reports guest checks and confirmed teardown at probe time. It grants no capture or release authority.
 
 ## PDS18 database backup
 

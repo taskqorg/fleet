@@ -139,6 +139,10 @@ Use `designer.mjs fixture setup` to emit the version 1 synthetic Project Setup f
 
 The allowlisted Setup replies must follow the operation contracts. Supply the boot identity's settings in `boot.settings` or in a `person_settings_get` reply. A grant probe and its steps can be omitted. Supplied steps are an array of strings.
 
+Use `designer.mjs fixture live` for `/live` and `/live?wall`, or `designer.mjs fixture access` for `/system/access`. The fixed scopes are `pages/live/app-shell:default`, `pages/live/app-shell:wall` and `pages/system/access:default`. Keep the literal URL, `open` flow and fixed landmark from the emitted fixture. All three cases require `boot`. Live and Wall require `hosts_list`, and regular Live requires `analytics_live_indices`. Access requires `access_status`, `access_grants` and `local_agents`. Use synthetic replies at the operation boundary.
+
+Rotate the signed guest and its exact broker and coordinator bindings through the protected procedure below. The originating Linux executor also needs the release that carries the updated replay validator. Read back the installed identities, then exercise `design_capture` through verified stage and artifact return from an authorized designer execution on one of the new routes. An owner offer still follows the normal sealing workflow.
+
 ### Host job contract
 
 The current Fleet Design execution calls `design_capture` with a stable `requestId`:
