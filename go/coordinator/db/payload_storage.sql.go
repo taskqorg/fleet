@@ -153,7 +153,7 @@ func (q *Queries) PayloadEventCompact(ctx context.Context, arg PayloadEventCompa
 const payloadEventsPending = `-- name: PayloadEventsPending :many
 SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE NOT delta AND frame_digest IS NULL
  AND type IN ('item.completed', 'limit_reading', 'usage.observation', 'thread.started', 'preparation')
- AND (type IN ('thread.started', 'preparation')) = $1::boolean
+ AND (type IN ('thread.started', 'preparation')) = (SELECT $1::boolean)
  AND (type NOT IN ('limit_reading', 'usage.observation') OR updated_at < now() - interval '72 hours')
  ORDER BY seq LIMIT $2
 `
@@ -163,6 +163,7 @@ type PayloadEventsPendingParams struct {
 	BatchSize int32
 }
 
+// Keep the selector as an index equality in custom plans, including for false.
 func (q *Queries) PayloadEventsPending(ctx context.Context, arg PayloadEventsPendingParams) ([]Event, error) {
 	rows, err := q.db.Query(ctx, payloadEventsPending, arg.TextOnly, arg.BatchSize)
 	if err != nil {
