@@ -217,7 +217,18 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 
 	write(func(q *Request) error {
 		scope := contract.PublishingHostRecord{Number: 42, Branch: branch, CommandId: ptr("invented-veto-command")}
+		workerCancellation := scope
+		workerCancellation.CommandId, workerCancellation.ExecutionId = &cmd, &source
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "cancel_merge_request", nil, workerCancellation, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := checkAppPublishingVeto(q, &projectpublisher.Operation{Branch: branch, Number: 42}); err != nil {
+			t.Fatalf("worker cancellation blocked reviewed rebase recovery: %v", err)
+		}
 		if err := audit(q, "publishing:"+projectpublisher.Repo, "merge_veto", nil, scope, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "cancel_merge_request", nil, workerCancellation, auditExtra{ProjectID: ptr("fleet")}); err != nil {
 			return err
 		}
 		if err := audit(q, "publishing:"+projectpublisher.Repo, "request_merge", nil, scope, auditExtra{ProjectID: ptr("fleet")}); err != nil {
@@ -251,7 +262,18 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		if err := checkAppPublishingVeto(q, &op); err == nil {
 			t.Fatal("a later completed legacy cancellation failed to restore the hold")
 		}
-		scope.Number, scope.Branch, scope.CommandId = 43, "fleet/invented-without-original-receipt", ptr("invented-numbered-veto")
+		vetoCommand := newID()
+		if err := insertPublishingCommand(q, host, vetoCommand, contract.PublishingCommandPayload{
+			Action: "cancel_merge_request", ProjectId: "fleet", Repo: projectpublisher.Repo, Host: projectpublisher.Host,
+			Provider: "github", BaseBranch: "main", Number: ptr(int64(43)),
+		}); err != nil {
+			return err
+		}
+		veto, err := commandGet(q, vetoCommand)
+		if err != nil {
+			return err
+		}
+		scope.Number, scope.Branch, scope.CommandId, scope.ExecutionId = 43, "fleet/invented-without-original-receipt", &vetoCommand, &veto.ExecutionID
 		if err := audit(q, "publishing:"+projectpublisher.Repo, "cancel_merge_request", nil, scope, auditExtra{ProjectID: ptr("fleet")}); err != nil {
 			return err
 		}

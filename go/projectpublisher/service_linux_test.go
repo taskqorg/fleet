@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +28,45 @@ func TestPublishingAppAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	const branch = "fleet/invented-session"
-	head := strings.Repeat("a", 40)
+	worktree, remote := t.TempDir(), t.TempDir()
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := git(context.Background(), dir, nil, "", append([]string{"-c", "protocol.file.allow=always"}, args...)...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(worktree, "fixture"), []byte(value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(worktree, "add", "fixture")
+		runGit(worktree, "commit", "-m", value)
+	}
+	runGit(remote, "init", "--bare", "--template=", "--object-format=sha1")
+	runGit(worktree, "init", "--initial-branch=main", "--template=", "--object-format=sha1")
+	runGit(worktree, "config", "user.name", "Invented")
+	runGit(worktree, "config", "user.email", "invented@example.test")
+	commit("base")
+	runGit(worktree, "switch", "-c", branch)
+	commit("worker")
+	head := runGit(worktree, "rev-parse", "HEAD")
+	ref := "refs/heads/" + branch
+	runGit(worktree, "push", remote, "HEAD:"+ref)
+	runGit(worktree, "switch", "main")
+	commit("upstream")
+	runGit(worktree, "switch", branch)
+	if _, err := git(context.Background(), worktree, nil, "", "rebase", "main"); err == nil {
+		t.Fatal("fixture must conflict during the rebase")
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "fixture"), []byte("upstream and worker\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(worktree, "add", "fixture")
+	runGit(worktree, "-c", "core.editor=true", "rebase", "--continue")
+	rebased := runGit(worktree, "rev-parse", "HEAD")
 	const other = "other-fleet-test-peer"
 	started, proceed := make(chan struct{}), make(chan struct{})
 	firstProbe := true
@@ -246,11 +286,16 @@ func TestPublishingAppAPI(t *testing.T) {
 		!strings.Contains(w.Body.String(), `"existing":true`) || draftWrites != 1 {
 		t.Fatalf("draft readback failed or duplicated publication: %s (writes %d)", w.Body, draftWrites)
 	}
-	recovery := Operation{Action: RepublishDraft, Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Lease: head}
+	op.Action = "mark_ready"
+	if w := serve(1, "/operation", op); !ready || !strings.Contains(w.Body.String(), `"isDraft":false`) {
+		t.Fatalf("ready state unconfirmed: %s", w.Body)
+	}
+	recovery := Operation{Action: RepublishDraft, Branch: branch, Number: 42, Base: "main", Head: rebased, Lease: head}
 	var pushCalls int
 	gitPush := func() error {
 		pushCalls++
-		head = recovery.Head
+		runGit(worktree, "push", "--force-with-lease="+ref+":"+recovery.Lease, remote, recovery.Head+":"+ref)
+		head = runGit(remote, "rev-parse", ref)
 		return nil
 	}
 	stale := recovery
@@ -267,7 +312,10 @@ func TestPublishingAppAPI(t *testing.T) {
 	if _, err := repo.republish(context.Background(), recovery, gitPush); err == nil || !strings.Contains(err.Error(), "active merge request") || pushCalls != 0 {
 		t.Fatalf("queued PR reached Git: %v, calls=%d", err, pushCalls)
 	}
-	queued = false
+	op.Action = "cancel_merge_request"
+	if w := serve(1, "/operation", op); queued || !strings.Contains(w.Body.String(), `"cancelled":true`) {
+		t.Fatalf("worker could not cancel merge before recovery: %s", w.Body)
+	}
 	if _, err := repo.republish(context.Background(), recovery, func() error { return pushUnconfirmed }); !strings.Contains(fmt.Sprint(err), "read status before retrying") || head != recovery.Lease {
 		t.Fatalf("a Git lease race was reported as published: %v, head=%s", err, head)
 	}
@@ -275,19 +323,13 @@ func TestPublishingAppAPI(t *testing.T) {
 	if err != nil || result["headSha"] != recovery.Head || result["number"] != int64(42) || result["existing"] != true || pushCalls != 1 {
 		t.Fatalf("existing PR failed to republish: %v, %v, calls=%d", result, err, pushCalls)
 	}
-	head = recovery.Lease
-
-	op.Action, op.Head, op.Description, op.TargetURL = "record_code_review", strings.Repeat("b", 40), "medium, 0 findings fixed", "https://example.test/review"
+	op.Action, op.Head, op.Description, op.TargetURL = "record_code_review", recovery.Lease, "medium, 0 findings fixed", "https://example.test/review"
 	if w := serve(1, "/operation", op); statusWrites != 0 || !strings.Contains(w.Body.String(), "reviewed head") {
 		t.Fatal("mismatched head permitted status write")
 	}
 	op.Head = head
 	if w := serve(1, "/operation", op); statusWrites != 1 || !strings.Contains(w.Body.String(), `"readbackVerified":true`) {
 		t.Fatalf("review status not read back: %s", w.Body)
-	}
-	op.Action = "mark_ready"
-	if w := serve(1, "/operation", op); !ready || !strings.Contains(w.Body.String(), `"isDraft":false`) {
-		t.Fatalf("ready state unconfirmed: %s", w.Body)
 	}
 	op.Action, op.MergeMethod = "request_merge", "squash"
 	if w := serve(1, "/operation", op); !queued || !strings.Contains(w.Body.String(), `"autoMergeEnabled":true`) {

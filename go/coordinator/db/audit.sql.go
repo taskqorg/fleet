@@ -80,7 +80,11 @@ WITH history AS (
  ) receipt ON true
  WHERE h.field IN ('merge_veto', 'merge_resume')
     OR (h.field = 'merge_veto_legacy' AND receipt.value IS NOT NULL)
-    OR (h.field = 'cancel_merge_request' AND NOT EXISTS (
+    OR (h.field = 'cancel_merge_request' AND EXISTS (
+      SELECT FROM command c
+      WHERE c.id = h.value->>'commandId' AND c.execution_id = h.value->>'executionId'
+        AND c.kind = 'publishing' AND c.payload->'payload'->>'action' = 'cancel_merge_request'
+    ) AND NOT EXISTS (
       SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy')
         AND i.value->>'commandId' = h.value->>'commandId'
     ))
@@ -99,7 +103,8 @@ type AuditFleetRepublishVetoParams struct {
 	Branch string
 }
 
-// Apply intent order, with completion required for a cancellation issued on an old mediator.
+// Apply intent order. A receipt without intent can represent a legacy veto only
+// when it came from a coordinator cancellation command, not a worker turn.
 func (q *Queries) AuditFleetRepublishVeto(ctx context.Context, arg AuditFleetRepublishVetoParams) (bool, error) {
 	row := q.db.QueryRow(ctx, auditFleetRepublishVeto, arg.Number, arg.Branch)
 	var vetoed bool
