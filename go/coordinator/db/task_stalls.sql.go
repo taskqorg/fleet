@@ -388,6 +388,61 @@ func (q *Queries) WorkStallPass(ctx context.Context, arg WorkStallPassParams) ([
 	return items, nil
 }
 
+const workStallRecoveryRows = `-- name: WorkStallRecoveryRows :many
+SELECT q.id AS decision_id, t.code AS task_code, t.title, q.options, q.data
+FROM problem p
+JOIN task t ON t.id=p.data->>'taskId'
+JOIN question q ON q.id=p.question_id AND q.project_id IS NOT DISTINCT FROM t.project_id
+WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
+  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.code IS NOT NULL
+  AND q.state='open' AND q.kind='operator_decision' AND q.addressed_to=$1::text
+  AND q.data->>'problemId'=p.id AND q.data->'stallKey'=p.data->'stallKey'
+  AND (cardinality($2::text[])=0 OR coalesce(t.project_id,'-')=ANY($2::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY($3::text[]))
+ORDER BY p.stall_since,t.id
+`
+
+type WorkStallRecoveryRowsParams struct {
+	AddressedPerson string
+	Include         []string
+	Exclude         []string
+}
+
+type WorkStallRecoveryRowsRow struct {
+	DecisionID string
+	TaskCode   *string
+	Title      string
+	Options    []byte
+	Data       []byte
+}
+
+// Join the addressed answer to its recorded task and current Problem episode.
+func (q *Queries) WorkStallRecoveryRows(ctx context.Context, arg WorkStallRecoveryRowsParams) ([]WorkStallRecoveryRowsRow, error) {
+	rows, err := q.db.Query(ctx, workStallRecoveryRows, arg.AddressedPerson, arg.Include, arg.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkStallRecoveryRowsRow
+	for rows.Next() {
+		var i WorkStallRecoveryRowsRow
+		if err := rows.Scan(
+			&i.DecisionID,
+			&i.TaskCode,
+			&i.Title,
+			&i.Options,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workStallRefresh = `-- name: WorkStallRefresh :exec
 UPDATE problem SET stall_since= $1::timestamptz, text= $2, data= $3::jsonb
 WHERE id= $4 AND state='open'

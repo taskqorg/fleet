@@ -1,6 +1,6 @@
 # Fleet
 
-A system for performing work through agents across projects. This specification defines the target architecture, not implementation status.
+Fleet coordinates work through agents across projects. This specification defines the target architecture.
 
 ## Principles
 
@@ -23,27 +23,27 @@ Fleet exists to run, evaluate and compare harnesses, models and coordination met
 
 ## Operator interface
 
-Deliver the operator and architect interfaces on the web first, across all projects. Later desktop applications for Windows, macOS and Linux reuse the web UI and shared operations. Follow the [delivery order](docs/designs/fleet-stack.md#delivery-order-and-change-cycles).
+Deliver web interfaces for operators and architects first, across all projects. Windows, macOS and Linux apps later reuse the UI and operations. Follow the [delivery order](docs/designs/fleet-stack.md#delivery-order-and-change-cycles).
 
-The navigation has seven sections (Home, Live, Conversations, Projects, Lab, Library, System); Bots are in Library for every signed-in person, and the owner also sees System › People. See [information architecture](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) for the full section map.
+The seven [navigation sections](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) are Home, Live, Conversations, Projects, Lab, Library and System. Every signed-in person sees Library › Bots. The owner also sees System › People.
 
-Chromium can install each built workspace with its Fleet name and shared Fleet icon and launch its start URL standalone. Scope `/` keeps navigation between built workspaces in the installed window. The current workspace advertises its manifest on direct entry, in-app navigation, Back and Forward.
+Chromium can install each built workspace with its Fleet name and shared icon and open its start URL standalone. Scope `/` keeps built workspace navigation in the installed window. Advertise the current workspace's manifest on direct entry, in-app navigation, Back and Forward.
 
 Manifest requests use the current Cloudflare Access credentials. Installing grants no access and caches no authenticated API data.
 
-Use an ordinary product manager (PM) conversation as the main way to discuss and assign work. Choose an agent with role-specific instructions, tools and project access. Conversations can span related projects. They differ from permanent project channels and have no separate request object.
+Discuss and assign work primarily in ordinary product manager (PM) conversations. Choose an agent with role-specific instructions, tools and project access. These conversations can span related projects and are distinct from permanent project channels. They have no separate request object.
 
 [Session frames](docs/design-system/pages/session.md#frames) define Library bot entry and return.
 
 - Projects and tasks: create and configure projects, describe work and set priorities.
 - Execution: balance work and track progress.
 - Spend: show cumulative spend on each Tasks and Projects list row, linking to its detail breakdown; a conversation shows its spend under Details only (OR-54).
-- Decisions: answer questions that only a person can answer. Anomalies show passively with the bot that owns each; the person reacts by talking to that bot.
+- Decisions: answer questions only a person can answer. Anomalies appear passively with their owning bot. Talk to that bot to act.
 - Results: inspect what was done, where to find it, what was checked and what remains; accept work under project rules.
 
-List spend reads one batch per page from current stored execution valuations, preserving visible attribution, separate currencies and bases, and unknown or partial coverage, and updates quietly in place while retaining the operator's list and last confirmed values.
+List spend reads one batch per page from current stored execution valuations. Keep attribution, separate currencies and bases, and unknown or partial coverage visible. Update quietly in place, retaining the list and last confirmed values.
 
-Server-backed lists show progress when first opened or when an operator changes or retries the query. Live updates keep the current list interactive and apply confirmed changes in place. If the server cannot confirm the current list, show its freshness or failure and a recovery path. [List view behaviour](docs/design-system/patterns/list-view.md#loading-and-live-updates) and [read policy](docs/designs/fleet-data-foundation.md#live-read-policy) define the presentation and data paths.
+Server-backed lists show progress on first open, query changes and retries. Keep the list interactive while applying confirmed updates in place. When confirmation fails, show freshness or failure and a recovery path. See [list view behaviour](docs/design-system/patterns/list-view.md#loading-and-live-updates) and [read policy](docs/designs/fleet-data-foundation.md#live-read-policy).
 
 ## Architect interface
 
@@ -58,13 +58,13 @@ A web interface for a separate architect role. Configure and qualify the agents 
 
 The [architect workflow](docs/designs/fleet-operator-app.md#architect-workflow) connects configuration, experiments, assessment and scoped recommendations.
 
-Retain assessments as knowledge. Changing a recommendation is a separate architect action; comments and conclusions do not change it automatically.
+Retain assessments as knowledge. Recommendations change only through a separate architect action.
 
 ## Shared core
 
 ### Work management
 
-A project groups the goal, context, rules and work for a product or area. Follow the [project context](docs/configuration.md#project-context) baseline for files, materials and reusable methods.
+A project groups a product or area's goal, context, rules and work. Follow the [project context](docs/configuration.md#project-context) baseline for files, materials and reusable methods.
 
 Configure these areas as needed, using shared defaults:
 
@@ -95,55 +95,55 @@ Own work from task creation to an accepted result:
 
 The queue advances automatically when dependencies, a suitable executor and environment, granted access and resource limits permit. Human decisions or project rules may require a pause.
 
-A task can have creation, review and rework executions. Later executions preserve earlier results and checks. Only task-bound agent runs (`agent_run`) count as attempts.
+Creation, review and rework preserve earlier results and checks. Only task-bound `agent_run` executions count as attempts.
 
-Tasks run without an open PM session and survive its window closing. Agent completion alone cannot establish task acceptance.
+Tasks run independently of the PM session or window. Agent completion alone cannot establish acceptance.
 
-Project and task rules govern acceptance. Operators can inspect and intervene. Auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results without a PR requirement complete without a card.
+Project and task rules govern acceptance. Operators can inspect and intervene. Auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results with no PR requirement complete without a card.
 
-Acceptance selects primary work. A director starts a primary worker outside the task. A confirmed successful primary pipeline supplies its verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result.
+Acceptance selects primary work. Directors start primary workers outside the task. Confirmed successful primary pipelines supply their verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result.
 
-The task director or Fleet owner starts a stored primary pipeline via `pipeline_run_create` with task and project. Reruns retain the task. Admission checks task state, blocking questions, dependencies and pending work.
+The task director or Fleet owner starts stored primary pipelines via `pipeline_run_create` with task and project. Reruns retain the task. Check task state, blocking questions, dependencies and pending work at admission.
 
-An exact task-linked delivery supplies a result once the [required stage](docs/designs/fleet-host-updates.md#delivery-evidence), live check and artifacts are verified, with no contradictory report or pending work. Human acceptance policy applies to both result sources.
+Exact task-linked delivery supplies a result after verification of the [required stage](docs/designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, absent a contradictory report or pending work. Both result sources follow human acceptance policy.
 
-With automatic delivery acceptance enabled, known PR results wait for delivery. `fleet:delivery` completes the eligible current result without a question or PilotQ card. Failed post-install checks go to delivery recovery.
+With automatic delivery acceptance on, known PR results wait for delivery. `fleet:delivery` completes eligible current results without a question or PilotQ card. Failed post-install checks go to delivery recovery.
 
-An explicit offer of an ordinary agent result may select a confirmed successful execution without a work report. A report of incomplete work blocks the offer.
+An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
 
-Offers name retained artifacts and require the execution's mandatory artifacts to be stored. Active or queued continuation supersedes a pending offer. After work ends, an operator can select an eligible earlier result. Operators can supply an external result for a task without a Fleet execution.
+Offers name retained artifacts and require all mandatory artifacts stored. Active or queued continuation supersedes pending offers. Operators can select eligible earlier results after work ends or supply external results for tasks without a Fleet execution.
 
-An open offer for an explicitly selected earlier result survives delivery reconciliation while its execution, artifacts and required delivery evidence stay eligible. Require an explicit answer.
+Offers for explicitly selected earlier results survive reconciliation while execution, artifacts and required delivery evidence stay eligible. They need an explicit answer.
 
-If a later confirmed successful agent turn has no work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. The offer names the earlier execution and requires an explicit answer.
+If a later confirmed successful agent turn lacks a work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. Name the earlier execution and require an explicit answer.
 
-Send acceptance offers to people, including for bot-managed tasks. Show the result summary, available checks, task, selected artifacts and observed PR and release. Missing evidence stays unknown.
+Offer acceptance to people, including for bot-managed tasks. Show the task, result summary, available checks, selected artifacts and observed PR and release. Missing evidence stays unknown.
 
-An operator may reject an open offer after its result loses eligibility. Reject only the offered result.
+Operators may reject an open offer after its result loses eligibility. Reject only that result.
 
 Before continuing a task session, [reconcile](docs/designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 
-Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
+Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
 
-Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Escalate confirmed gaps to the owner with the project and missing connection or tool. Cross-project diagnosis requires its own read grant.
+Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Tell the owner the project and missing connection or tool for confirmed gaps. Cross-project diagnosis needs its own read grant.
 
-Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Keep it current and record it when withdrawing a legacy card.
+Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card.
 
 [Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results for human acceptance, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
-An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Global Problem work codes apply in the bot's project. System fallback grants no session access on its own.
+An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Apply global Problem work codes in the bot's project. System fallback alone grants no session access.
 
 Home, Needs you and [Telegram](docs/contracts/telegram-cards.md) share acceptance eligibility, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
 
-If a confirmed native account/session binding failure blocks a later turn after verified installation of the task's exact PR, Fleet audits and withdraws its generated fail-only card. One technical Problem tracks remaining work without automatic replay.
+After verified installation of the task's exact PR, a confirmed native account/session binding failure that blocks a later turn triggers audit and withdrawal of its generated fail-only card. Track remaining work in one technical Problem without automatic replay.
 
 Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
 
-Task details flag a missing completion report on the latest confirmed successful task-bound agent run. Continuation, an explicit offer or valid completion evidence clears it.
+Task details flag missing completion reports for the latest confirmed successful task-bound agent run. Continuation, an explicit offer or valid completion evidence clears the flag.
 
-Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with the facts. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
+Commit PostgreSQL wakes with question settlements, dependency changes, confirmed turn closures and delivery observations. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
-Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation actions.
+Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
 
 Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.
 
@@ -151,13 +151,13 @@ Reconciliation audits and withdraws open ancillary execution offers even during 
 
 The Connect YouTrack project preset binds a granted YouTrack project, or an explicit set of its immutable issue IDs, to one project PM bot.
 
-Setup verifies the connection identity, project and selector, and maps an authorized YouTrack reviewer ID to a Fleet person with project access. Overlapping bindings are refused. An operator can pause the integration at its Fleet trigger and explicitly retire the superseded polling trigger.
+Setup verifies connection identity, project and selector, maps an authorized YouTrack reviewer ID to a Fleet person with project access, and refuses overlapping bindings. Operators can pause the Fleet trigger and explicitly retire the superseded polling trigger.
 
 A binding authenticates minimal webhook hints independently. Fleet checks the provider's current project, issue state and activity actor through the granted connection.
 
 A verified assignment to the connection identity by the reviewer, or an actionable reviewer comment, wakes the bot in the correlated task conversation.
 
-The owner's agents act in YouTrack as the connection identity. With the binding's agent handoff setting on (the default), that identity's own assignment of an issue to itself also starts the issue's task, once. It never wakes an existing task, because the bound bot writes as the same identity.
+The owner's agents act in YouTrack as the connection identity. With agent handoff on (the default), that identity's self-assignment starts the issue's task once. It never wakes an existing task because the bound bot writes as the same identity.
 
 Quiet checks, superseded assignments, resolved issues, and the connection's own echoes do not start a model turn. An overlapping, durable reconciliation cursor uses the same admission path for missed activity.
 

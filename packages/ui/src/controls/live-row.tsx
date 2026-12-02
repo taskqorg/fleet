@@ -22,9 +22,10 @@ export type LiveRowProps = (
   facts?: JSX.Element;
   stale?: boolean;
   /** Opens the item. Omit in wall mode. */
-  onOpen?: () => void;
+  onOpen?: (opener: HTMLButtonElement) => void;
   /** Stable return target in the same Live list. */
   returnKey?: string;
+  stallReturnKey?: string;
 };
 
 /** A row's kind is fixed for its life: key rows by item and kind. */
@@ -55,7 +56,7 @@ export function LiveRow(p: LiveRowProps) {
   return (
     <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
-        <button type="button" class="lr-in" data-live-return={p.returnKey} onClick={() => p.onOpen?.()}>{body()}</button>
+        <button type="button" class="lr-in" data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>
     </li>
   );

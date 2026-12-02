@@ -3,6 +3,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
+import { closeStallTask } from '../stall-recovery.tsx';
 import {
   ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
@@ -150,7 +151,7 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   return (
     <Layout
       list={listPane}
-      detail={props.id ? <Show when={taskId()} keyed fallback={<Skeleton rows={6} />}>{id => <TaskDetail id={id} onClose={() => set({ focus: undefined })} />}</Show> : undefined}
+      detail={props.id ? <Show when={taskId()} keyed fallback={<Skeleton rows={6} />}>{id => <TaskDetail id={id} onClose={() => { if (!closeStallTask(props.id)) set({ focus: undefined }); }} />}</Show> : undefined}
       idle={<TasksSummary page={page} filtered={page.filtered} focused={focused()} />}
       detailKey={props.id}
     />

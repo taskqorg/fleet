@@ -146,6 +146,9 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 		return out, err
 	}
 	out.Questions = append(out.Questions, qs...)
+	if out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
+		return out, err
+	}
 	if out.Problems, err = homeProblems(q); err != nil {
 		return out, err
 	}

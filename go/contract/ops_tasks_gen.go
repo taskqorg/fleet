@@ -3619,6 +3619,36 @@ func (v *TelegramDecisionPresentation) Validate() error {
 	return nil
 }
 
+type WorkStallChoice struct {
+	Action string `json:"action"`
+	Answer string `json:"answer"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkStallChoice) Validate() error {
+	return nil
+}
+
+type WorkStallRecovery struct {
+	Choices    []WorkStallChoice `json:"choices"`
+	DecisionId string            `json:"decisionId"`
+	TaskCode   string            `json:"taskCode"`
+	Title      string            `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkStallRecovery) Validate() error {
+	if v.Choices == nil {
+		return Missing("choices")
+	}
+	for i := range v.Choices {
+		if err := Check(&v.Choices[i], "choices"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type WorkStallRow struct {
 	Code   *string `json:"code,omitempty"`
 	Kind   string  `json:"kind"`
@@ -3634,11 +3664,17 @@ func (v *WorkStallRow) Validate() error {
 }
 
 type WorkStallsViewReply struct {
-	Stalls []WorkStallRow `json:"stalls"`
+	Recovery []WorkStallRecovery `json:"recovery,omitempty"`
+	Stalls   []WorkStallRow      `json:"stalls"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *WorkStallsViewReply) Validate() error {
+	for i := range v.Recovery {
+		if err := Check(&v.Recovery[i], "recovery"); err != nil {
+			return err
+		}
+	}
 	if v.Stalls == nil {
 		return Missing("stalls")
 	}
@@ -3702,7 +3738,7 @@ func init() {
 		"task_request_acceptance": {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Request an acceptance offer. Use an existing open acceptance question if it still offers the intended eligible result. Check that the task allows acceptance and has no pending work, queued continuation or unresolved blocker. The current primary execution must have confirmed success and no report of incomplete work. A primary pipeline also needs its verified final result artifact. A task without a Fleet execution can offer an external result. Verify any required delivery and live-check evidence for the result. Omit artifactIds to use the result's stored originals, or pass only IDs from those originals and include all required ones. All required originals must already be stored. Project human acceptance policy applies.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_take":               {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Take a task (taskId) onto your own subscription", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_update":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. Declare visualImpact before the first writer. minor-ui is for qualifying local focus, spacing, copy or label fixes with regression tests and before/after screenshots. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot switch to minor-ui or nonvisual. A minor-ui task cannot switch to nonvisual.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"enum\":[\"visual\",\"unknown\",\"minor-ui\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"work_stalls_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Current recorded task stalls in the viewer’s project focus, with a reason and onset for each task.", View: true, Changes: []string{"task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
+		"work_stalls_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Current recorded task stalls in the viewer’s project focus, with a reason and onset for each task and actionable owner recovery decisions.", View: true, Changes: []string{"task", "problem", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)
 	}

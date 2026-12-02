@@ -92,6 +92,10 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 		})
 	}
+	if err != nil {
+		return out, err
+	}
+	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	return out, err
 }
 

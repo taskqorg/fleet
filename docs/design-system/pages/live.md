@@ -38,7 +38,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
 5. **Side column.**
    * Projects now: running, queued and done counts per project, with a sparkline.
    * In work: open tasks (working, then waiting, then queued, longest in work first) with their work facts: agent turns, the agent and the time in work, last; the latest attempt and the time in its state on hover. A task stuck in retries shows here between attempts. An idle task awaiting its result stays in Tasks and leaves In work unless delivery is in flight.
-   * Stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores the row focus and scroll on return. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state.
+   * Stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores focus and scroll on return. If the task leaves the preview, focus the In work link when available and preserve scroll as far as the link stays visible. An operator's new interaction cancels pending restoration. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state. Normal Live uses the same [task recovery pattern](../patterns/stall-recovery.md) as Home for decisions actionable by the addressed owner. The [bulk recovery scene](../../../packages/ui/book/scenes/pages/live/bulk-recovery/scene.json) shows mixed outcomes and a passive stall.
    * Delivery: pull requests moving through checks, merge, release and install, each with its time since opened (time in the stage on hover) and its stage chip.
    * CI runners: jobs running and minutes today; self-hosted runner state.
    * Just now: the newest work entries of [History](history.md) in the focus (`history_view` section work, 5 rows; a host's upkeep jobs, settings and Lab stay on their own pages), each with its state, what happened, the actor and the age; repeats come folded with `×N` (OR-58). The heading opens History.
@@ -106,7 +106,7 @@ Each line says why in words: who set it, when, until, what it moved. A subscript
 | Strips | `executions_runners` (the newest runs, per host, with time strips) |
 | Figures | `execution_totals` (via `executions_runners`: runs, tokens and list-price spend today and this month), `task_page` (tasks done today and their lead time) |
 | Projects now | `task_page` grouped by project with state counts; done today from the completed tasks |
-| Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason and onset |
+| Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason, onset and typed recovery choices for current addressed decisions |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
 | CI | `executions_ci` |
 | Events | the runs of `executions_runners` (started, finished, failed), grouped by task, else session, and state; named by `taskTitle`, else `sessionTitle` |

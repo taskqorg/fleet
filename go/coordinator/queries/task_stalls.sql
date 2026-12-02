@@ -133,3 +133,17 @@ SELECT EXISTS (
     AND q.asked_at >= @since::timestamptz
   ))
 )::boolean;
+
+-- name: WorkStallRecoveryRows :many
+-- Join the addressed answer to its recorded task and current Problem episode.
+SELECT q.id AS decision_id, t.code AS task_code, t.title, q.options, q.data
+FROM problem p
+JOIN task t ON t.id=p.data->>'taskId'
+JOIN question q ON q.id=p.question_id AND q.project_id IS NOT DISTINCT FROM t.project_id
+WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
+  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.code IS NOT NULL
+  AND q.state='open' AND q.kind='operator_decision' AND q.addressed_to=sqlc.arg(addressed_person)::text
+  AND q.data->>'problemId'=p.id AND q.data->'stallKey'=p.data->'stallKey'
+  AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
+ORDER BY p.stall_since,t.id;

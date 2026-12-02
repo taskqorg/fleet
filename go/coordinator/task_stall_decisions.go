@@ -7,10 +7,49 @@ import (
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// Project the addressed card's typed options. The answer transaction still checks the live stall and its authority.
+func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkStallRecovery, error) {
+	if q.person == nil || !q.person.Owner || q.person.machine() || q.agent != "" || q.caller != nil {
+		return nil, nil
+	}
+	rows, err := q.db().WorkStallRecoveryRows(q.ctx(), db.WorkStallRecoveryRowsParams{
+		AddressedPerson: q.person.Email, Include: append([]string{}, include...), Exclude: append([]string{}, exclude...),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []contract.WorkStallRecovery
+	for _, row := range rows {
+		var d workStallDecision
+		if err := lenientDecode(row.Data, &d); err != nil {
+			return nil, err
+		}
+		options := tgChoices(row.Options)
+		if !d.HumanOnly || !d.StallEscalation || d.Escalation != "work-stall" ||
+			d.Key == nil || len(d.Actions) != len(options) {
+			continue
+		}
+		item := contract.WorkStallRecovery{DecisionId: row.DecisionID, TaskCode: deref(row.TaskCode), Title: row.Title}
+		for i, action := range d.Actions {
+			switch action {
+			case "retry", "diagnose", "cancel":
+				item.Choices = append(item.Choices, contract.WorkStallChoice{
+					Action: action, Answer: options[i],
+				})
+			}
+		}
+		if len(item.Choices) > 0 {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
 
 func stallDecisionContext(q *Request, p db.Problem, exclude string) (workStallEvidence, db.Task, workStallDecision, bool, error) {
 	var e workStallEvidence

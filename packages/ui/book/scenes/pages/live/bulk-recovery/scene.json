@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/live.md",
+  "route": "/live",
+  "states": {
+    "default": "/live/bulk-recovery",
+    "passive": "/live/bulk-recovery-passive"
+  },
+  "landmark": "[data-bulk-recovery-preview]"
+}

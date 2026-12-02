@@ -545,6 +545,7 @@ export function WorkFacts(p: WorkFactsProps) {
  */
 export function SelectBar(p: {
   count: number; total: number; onAll: () => void; onNone: () => void; actions: MenuItem[]; onExit: () => void;
+  labelledActions?: boolean; locked?: boolean;
 }) {
   onSettled(() => {
     const esc = (e: KeyboardEvent) => {
@@ -565,6 +566,7 @@ export function SelectBar(p: {
         ref={el => { checkEl = el; }}
         type="checkbox"
         class="row-check"
+        disabled={p.locked}
         checked={all()}
         aria-label={all() ? 'Select none' : 'Select all'}
         data-tip={all() ? 'Select none' : 'Select all'}
@@ -578,7 +580,7 @@ export function SelectBar(p: {
           <Button
             label={a.label}
             icon={a.icon}
-            iconOnly
+            iconOnly={!p.labelledActions}
             kind={a.danger ? 'danger' : 'quiet'}
             disabledReason={p.count === 0 ? 'Select rows first' : a.disabledReason}
             onClick={a.onClick}
@@ -596,12 +598,13 @@ export function SelectToggle(p: { on: boolean; onClick: () => void }) {
 
 /* ---------- Row check: one checked row of a list, kept in the view URL as sel (fleet-view-urls-and-list-path.md §1) ---------- */
 
-export function RowCheck(p: { checked: boolean; label: string; onToggle: () => void }) {
+export function RowCheck(p: { checked: boolean; label: string; disabled?: boolean; onToggle: () => void }) {
   return (
     <input
       type="checkbox"
       class="row-check"
       data-ui="row-check"
+      disabled={p.disabled}
       checked={p.checked}
       aria-label={p.label}
       onClick={e => e.stopPropagation()}

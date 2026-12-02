@@ -716,3 +716,7 @@ The owner selected Option A in [T-FLT-144](https://fleet.ufobe.com/projects/FLT/
 ## 2026-11-30: Open a bot conversation from Library
 
 **Unsealed owner selection Q-FLT-941** for [T-FLT-180](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-180). The owner chose option A, a full-width conversation with a return link. Option B kept the Library tree alongside the conversation. The production note says to label the return arrow and show the source in the title and menu. See [Session frames](pages/session.md#frames).
+
+## 2026-12-02: Bulk recovery on Home and Live
+
+**Unsealed owner selection Q-FLT-1085** for [T-FLT-400](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-400), recorded from the Q-FLT-1083 draft card. The owner chose inline bulk retry, diagnosis and confirmed cancellation for eligible addressed task decisions. The [task recovery pattern](patterns/stall-recovery.md) keeps the existing authority, individual actions and unrelated pending items.
