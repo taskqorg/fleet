@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -625,19 +626,6 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				t.Fatalf("frame %s lost its exact named fallback", name)
 			}
 		}
-		// Telegram has accepted the actionable message. Its optional photos use the same delivery queue.
-		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qp:" + result.Id, Kind: "text", ChatID: chat,
-			Text: body, Payload: jsonBytes(keys)}); err != nil {
-			return err
-		}
-		o, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+result.Id)
-		if err != nil {
-			return err
-		}
-		if err := telegramSent(q, time.Now(), o, contract.CallLine{Outcome: contract.CallOutcomeOk,
-			Output: json.RawMessage(`{"ok":true,"result":{"message_id":901}}`)}); err != nil {
-			return err
-		}
 
 		card := data.productChoiceCard("ru")
 		card.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
@@ -667,67 +655,158 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			t.Fatalf("summary words join in the flattened preview: %q", flat)
 		}
 	}
-	refused, unconfirmed := "warning-settings-mobile-light", "sidebar Mobile dark"
-	originalUpload := telegramUploadPhoto
-	t.Cleanup(func() { telegramUploadPhoto = originalUpload })
-	originalCall := telegramCall
-	t.Cleanup(func() { telegramCall = originalCall })
-	var edited tgArgs
-	telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
-		if tool != "edit_message_text" || edited.MessageID != nil {
-			t.Fatalf("unexpected Telegram call: %s", tool)
+	originalUpload, originalCall := telegramUploadDecisionMedia, telegramCall
+	t.Cleanup(func() { telegramUploadDecisionMedia, telegramCall = originalUpload, originalCall })
+	for _, tc := range []struct {
+		name, mediaState string
+		count            int
+	}{{"ten", "sent", 10}, {"three", "sent", 3}, {"refused", "failed", 3}, {"interrupted", "unknown", 3},
+		{"text-interrupted", "sent", 3}, {"format-refused", "sent", 3}, {"quiet", "sent", 3}, {"partial", "sent", 3}} {
+		id := result.Id
+		if tc.count == 3 {
+			ask["requestId"] = "structured-" + tc.name
+			for option, n := range map[string]int{"sidebar": 2, "header": 1} {
+				details := choice["optionDetails"].(doc)[option].(doc)
+				details["imageArtifactIds"] = details["imageArtifactIds"].([]string)[:n]
+			}
+			var small contract.QuestionAskReply
+			e.opInto(t, "question_ask", ask, e.ownerHeaders(), &small)
+			id = small.Id
 		}
-		edited = args.(tgArgs)
-		return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":{"message_id":901}}`)}
-	}
-	up := map[string]bool{}
-	telegramUploadPhoto = func(_ context.Context, _ *App, o db.TelegramOutbox, a db.Artifact) contract.CallLine {
-		if o.ChatID != chat || o.ReplyTo == nil || *o.ReplyTo != 901 || !strings.HasSuffix(o.Text, frameNames[a.ID]) || up[a.ID] {
-			t.Fatalf("incorrect or duplicate photo %s", o.Text)
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			row, data, _, err := telegramPrivateDecision(q, id, false)
+			if err != nil {
+				return err
+			}
+			for range 2 {
+				if err := telegramPrivateDecisionCard(q, "qp:"+id, row, data, "choice", chat, "ru", nil); err != nil {
+					return err
+				}
+			}
+			if tc.name == "interrupted" {
+				_, err := q.db().TelegramOutboxFence(q.ctx(), "qalbum:"+id)
+				return err
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		up[a.ID] = true
-		if a.Name == refused {
-			return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}
+		sends := []string{}
+		telegramUploadDecisionMedia = func(_ context.Context, _ *App, target int64, frames []telegramMediaUploadFrame) telegramMediaResult {
+			sends = append(sends, "media")
+			if target != chat || len(frames) != tc.count {
+				t.Fatalf("wrong media target or photo count for %s: %d", tc.name, len(frames))
+			}
+			var photos []doc
+			seenLight := false
+			for i, f := range frames {
+				if !strings.HasSuffix(f.caption, telegramDecisionFrameName(frameNames[f.artifact.ID], "ru")) {
+					t.Fatalf("wrong caption: %s", f.caption)
+				}
+				if !f.source.Dark {
+					seenLight = true
+				} else if seenLight {
+					t.Fatalf("dark frame follows a light or unclassified frame: %s", f.caption)
+				}
+				caption := f.caption
+				if tc.name == "partial" && f.artifact.ID == first {
+					caption = ""
+				}
+				photos = append(photos, doc{"message_id": 800 + i, "media_group_id": "invented-album",
+					"chat": doc{"id": chat, "type": "private"}, "photo": []doc{{}}, "caption": caption})
+			}
+			if tc.mediaState == "failed" {
+				return telegramMediaResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}, frames: frames}
+			}
+			return telegramMediaResult{line: contract.CallLine{Outcome: contract.CallOutcomeOk,
+				Output: jsonBytes(doc{"ok": true, "result": photos})}, frames: frames}
 		}
-		if a.Name == unconfirmed {
-			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":{"message_id":950}}`)}
+		telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
+			sends = append(sends, tool)
+			wire := args.(tgArgs)
+			if wire.ChatID != chat || !strings.Contains(string(wire.ReplyMarkup), "qp:"+id+":0") ||
+				!strings.Contains(string(wire.ReplyMarkup), "/home?question="+id) {
+				t.Fatalf("wrong original text card for %s", tc.name)
+			}
+			wantLink := tc.mediaState != "sent" || tc.name == "partial"
+			if tool == "send_rich_message" {
+				if wire.RichMessage == nil || strings.Contains(wire.RichMessage.Markdown, "/results/"+first) != wantLink ||
+					(tc.name == "partial" && strings.Contains(wire.RichMessage.Markdown, "/results/"+second)) {
+					t.Fatalf("incorrect exact fallback links for %s", tc.name)
+				}
+				if tc.name == "format-refused" {
+					return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}
+				}
+			} else if tool != "send_message" || wire.ParseMode != "HTML" || strings.Contains(deref(wire.Text), "/results/"+first) != wantLink {
+				t.Fatalf("the refused formatting did not fall back on the original card")
+			}
+			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":{"message_id":901}}`)}
 		}
-		return contract.CallLine{Outcome: contract.CallOutcomeOk,
-			Output: json.RawMessage(fmt.Sprintf(`{"ok":true,"result":{"message_id":%d,"photo":[{}]}}`, 901+len(up)))}
-	}
-	for range len(frameNames) + 2 {
-		e.telegramPass(t, "telegram-send")
-	}
-	var sent, failed, unknown int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE state='sent' AND telegram_message_id IS NOT NULL),
-		count(*) FILTER (WHERE state='failed'), count(*) FILTER (WHERE state='unknown')
-		FROM telegram_outbox WHERE kind='photo'`).Scan(&sent, &failed, &unknown); err != nil {
-		t.Fatal(err)
-	}
-	if sent != 8 || failed != 1 || unknown != 1 || len(up) != 10 {
-		t.Fatalf("photo delivery: %d attempted, %d accepted, %d refused, %d unconfirmed", len(up), sent, failed, unknown)
-	}
-	if edited.MessageID == nil || *edited.MessageID != 901 || edited.RichMessage == nil {
-		t.Fatalf("missing in-place fallback edit: %+v", edited)
-	}
-	for id, name := range frameNames {
-		hasLink := strings.Contains(edited.RichMessage.Markdown, "/results/"+id)
-		if hasLink != (name == refused || name == unconfirmed) {
-			t.Fatalf("frame %q kept fallback=%t", name, hasLink)
+		if tc.name == "quiet" {
+			now := time.Now().UTC()
+			var prefs contract.PersonSettings
+			e.opInto(t, "person_settings_set", doc{"telegramNotify": doc{"quietHours": doc{
+				"start": now.Add(-time.Hour).Format("15:04"), "end": now.Add(time.Hour).Format("15:04"), "timezone": "UTC",
+			}}}, e.ownerHeaders(), &prefs)
+			e.telegramPass(t, "telegram-send")
+			var rows int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id IN ('qalbum:'||$1,'qp:'||$1)`, id).Scan(&rows); err != nil || rows != 0 {
+				t.Fatal("quiet hours removed only one half of the decision")
+			}
+			clock := kitOf(e.app).now
+			kitOf(e.app).now = func() time.Time { return now.Add(2 * time.Hour) }
+			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+				row, data, _, err := telegramPrivateDecision(q, id, false)
+				if err != nil {
+					return err
+				}
+				return telegramPrivateDecisionCard(q, "qp:"+id, row, data, "choice", chat, "ru", nil)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { kitOf(e.app).now = clock }()
 		}
-	}
-	if !strings.Contains(edited.RichMessage.Markdown, "Телефон, светлая тема · warning settings") ||
-		!strings.Contains(edited.RichMessage.Markdown, unconfirmed) ||
-		!strings.Contains(edited.RichMessage.Markdown, "Верх страницы — Показать предупреждение над списком.") {
-		t.Fatalf("edit lost the fallback label or localized effect: %+v", edited)
-	}
-	var keys tgMarkup
-	if err := json.Unmarshal(edited.ReplyMarkup, &keys); err != nil || len(keys.InlineKeyboard) != 2 || len(keys.InlineKeyboard[0]) != 3 {
-		t.Fatalf("edit lost the shared action row: %s, %v", edited.ReplyMarkup, err)
-	}
-	for i, suffix := range []string{"1", "0", "2"} {
-		if keys.InlineKeyboard[0][i]["callback_data"] != "qp:"+result.Id+":"+suffix {
-			t.Fatalf("edit changed answer values: %+v", keys.InlineKeyboard)
+		if tc.name == "text-interrupted" {
+			e.telegramPass(t, "telegram-send")
+			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+				_, err := q.db().TelegramOutboxFence(q.ctx(), "qp:"+id)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 4 {
+			e.telegramPass(t, "telegram-send")
+		}
+		wantSends := []string{"media", "send_rich_message"}
+		switch tc.name {
+		case "interrupted":
+			wantSends = wantSends[1:]
+		case "text-interrupted":
+			wantSends = wantSends[:1]
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='qp:'||$1`, id).Scan(&state); err != nil || state != "unknown" {
+				t.Fatal("the unconfirmed original was not recorded as unknown")
+			}
+		case "format-refused":
+			wantSends = append(wantSends, "send_message")
+		}
+		if !slices.Equal(sends, wantSends) {
+			t.Fatalf("%s: wrong order or duplicate dispatch: %v", tc.name, sends)
+		}
+		var state string
+		var acknowledged, labelled int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, COALESCE(jsonb_array_length(payload->'accepted'->'messageIds'),0),
+			COALESCE(jsonb_array_length(payload->'accepted'->'captions'),0)
+			FROM telegram_outbox WHERE id='qalbum:'||$1`, id).Scan(&state, &acknowledged, &labelled); err != nil {
+			t.Fatal(err)
+		}
+		wantAcknowledged := 0
+		if tc.mediaState == "sent" {
+			wantAcknowledged = tc.count
+		}
+		if state != tc.mediaState || acknowledged != wantAcknowledged || labelled != wantAcknowledged {
+			t.Fatalf("%s: media state %q has %d accepted IDs", tc.name, state, acknowledged)
 		}
 	}
 }
@@ -1026,5 +1105,123 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTelegramOutsideProjectDecisions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const ownerChat, memberChat int64 = 918009, 918010 // invented
+	const member = "member@trial.test"
+	for _, target := range []struct {
+		email string
+		chat  int64
+	}{{testOwnerEmail, ownerChat}, {member, memberChat}} {
+		lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'en')`, target.email, target.chat)
+		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(target.chat, 0), target.chat)
+	}
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES
+		('machine-conversation','hello-world','site-agents'), ('unscoped-conversation',NULL,'site-agents'),
+		('room-conversation',NULL,$1), ('person-conversation',NULL,$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by)
+		VALUES ('bound',$1,'room-conversation','Bound conversation',$2)`, telegramRoomID(ownerChat, 0), testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,session_id,addressed_to,asked_by,data,options)
+		 VALUES ('inherited','operator_decision','Choose a product option','machine-conversation',NULL,'fleet','{"escalation":"product"}','["A","B"]'),
+		        ('unscoped','operator_decision','Decide rollout scope','unscoped-conversation',NULL,'fleet','{"escalation":"product"}','["A","B"]'),
+		        ('director','operator_decision','Decide with the director','person-conversation',NULL,'fleet','{}','["A","B"]'),
+		        ('unclassified','operator_decision','Review an unclassified status','unscoped-conversation',NULL,'fleet','{}','["A","B"]'),
+		        ('addressed','operator_decision','Choose a product option',NULL,$1,'fleet','{}','["A","B"]'),
+		        ('protected','operator_decision','Private project context','machine-conversation',$1,'fleet','{}','["A","B"]'),
+		        ('recovery','operator_decision','Retry a failed technical step','unscoped-conversation',NULL,'fleet','{"idle":true,"taskRecovery":"run_failed"}','["Retry"]'),
+		        ('bot','operator_decision','Choose a product option','unscoped-conversation','bot:fixture','fleet','{"escalation":"product"}','["A","B"]'),
+		        ('room','operator_decision','Decision in a bound room','room-conversation',$2,'fleet','{"escalation":"product"}','["A","B"]')`, member, testOwnerEmail)
+	setOwner := func(settings doc) {
+		var result contract.PersonSettings
+		e.opInto(t, "person_settings_set", doc{"telegramNotify": settings}, e.ownerHeaders(), &result)
+	}
+	read := func(expected map[string]int64) {
+		t.Helper()
+		err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			for range 2 {
+				if err := telegramPrivateDecisions(q, time.Now()); err != nil {
+					return err
+				}
+			}
+			for _, id := range []string{"inherited", "unscoped", "director", "unclassified", "addressed", "protected", "recovery", "bot", "room"} {
+				card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
+				chat := expected[id]
+				if chat == 0 && errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+				if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), "qp:"+id+":0") {
+					t.Fatalf("%s: want eligible=%t and private, got chat=%d, error=%v", id, chat != 0, card.ChatID, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	setOwner(doc{"choice": "off"})
+	read(map[string]int64{"addressed": memberChat})
+	setOwner(doc{"choice": "instant", "projects": []string{"-"}})
+	read(map[string]int64{"addressed": memberChat, "unscoped": ownerChat, "director": ownerChat})
+	setOwner(doc{"projects": []string{}})
+	read(map[string]int64{"addressed": memberChat, "unscoped": ownerChat, "director": ownerChat, "inherited": ownerChat})
+
+	lifecycleSQL(t, e, `UPDATE question SET asked_at=now()-interval '10 minutes' WHERE id='room'`)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := telegramCheckDecisionDelivery(q, time.Now()); err != nil {
+			return err
+		}
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qp:room:resend"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal("overdue room question was retried in the private chat")
+		}
+		// A room can be bound between queueing a private card and sending it.
+		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qp:room", ChatID: ownerChat, Kind: "text", Text: "Stale private card"}); err != nil {
+			return err
+		}
+		claim := &kitClaim{Key: "qp:room"}
+		if err := telegramSendStep(q, time.Now(), claim); err != nil {
+			return err
+		}
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), claim.Key); !errors.Is(err, pgx.ErrNoRows) || claim.Call != nil {
+			t.Fatal("private dispatch did not defer to the room route")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	memberHeaders := e.ownerHeaders()
+	memberHeaders["X-Fleet-Person"] = member
+	var linked contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"questionId": "addressed"}, memberHeaders, &linked)
+	if len(linked.Questions) != 1 || linked.Questions[0].Id != "addressed" {
+		t.Fatal("the scoped exact link did not resolve the addressed question")
+	}
+	e.opInto(t, "questions_list", doc{"questionId": "inherited"}, memberHeaders, &linked)
+	if len(linked.Questions) != 0 {
+		t.Fatal("an unrelated member could read the projectless decision")
+	}
+	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',telegram_message_id=990,sent_at=now() WHERE id='qp:addressed'`)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		_, err := q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{ID: "tg:990", UpdateID: 990, Payload: jsonBytes(tgUpdate{
+			CallbackQuery: &tgCallback{ID: "invented-projectless-tap", From: tgUser{ID: memberChat}, Data: "qp:addressed:1",
+				Message: &tgMessage{MessageID: 990, Chat: tgChat{ID: memberChat, Type: "private"}}},
+		})})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.telegramPass(t, "telegram-intake")
+	var answer, actor string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answer, answered_by FROM question WHERE id='addressed' AND state='answered'`).
+		Scan(&answer, &actor); err != nil || answer != "B" || actor != member {
+		update := e.telegramUpdate(t, "tg:990")
+
+		var notice string
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM telegram_outbox WHERE id LIKE '%fail:tg:990%'`).Scan(&notice)
+		t.Fatalf("projectless choice was not saved by the linked recipient: %v, outcome=%s, notice=%s", err, update.Outcome, notice)
 	}
 }

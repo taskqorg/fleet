@@ -2296,7 +2296,10 @@ func init() {
 		if r.Limit != nil && *r.Limit <= 0 {
 			return contract.QuestionsListReply{}, fail(400, "Expected positive integer limit")
 		}
-		qs, err := questionRows(q, db.TaskQuestionsParams{TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
+		if r.QuestionId != nil && !idOK(*r.QuestionId) {
+			return contract.QuestionsListReply{}, fail(400, "Expected questionId")
+		}
+		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
 			PeopleOnly: r.ForPeople != nil && *r.ForPeople}, r.ProjectIds, r.ExcludeProjectIds)
 		return contract.QuestionsListReply{Questions: qs}, err
 	})

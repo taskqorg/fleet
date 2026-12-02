@@ -1811,7 +1811,7 @@ func TestGateway401InsufficientScopePreservesKey(t *testing.T) {
 				"blocked":  []string{},
 			},
 		},
-		"tokens":          []map[string]any{{"sha256": sha(testToken), "executionId": "ex-1", "projectId": "dam", "connections": []string{"gradus-gitlab"}}},
+		"tokens":           []map[string]any{{"sha256": sha(testToken), "executionId": "ex-1", "projectId": "dam", "connections": []string{"gradus-gitlab"}}},
 		"usageTokenSha256": sha("usage-token"),
 	})
 
@@ -1840,7 +1840,7 @@ func TestTelegramPhotoUpload(t *testing.T) {
 	const key = "invented-telegram-key"
 	const unprivileged = "invented-plain-run"
 	data := []byte("invented frame bytes")
-	providerCalls := make(chan string, 2)
+	providerCalls := make(chan string, 4)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Error(err)
@@ -1848,6 +1848,41 @@ func TestTelegramPhotoUpload(t *testing.T) {
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
+		if strings.HasSuffix(r.URL.Path, "/sendMediaGroup") {
+			var items []struct{ Type, Media, Caption string }
+			if err := json.Unmarshal([]byte(r.FormValue("media")), &items); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			if r.URL.Path != "/bot"+key+"/sendMediaGroup" || r.FormValue("chat_id") != "42" ||
+				r.FormValue("protect_content") != "true" || r.FormValue("disable_notification") != "true" || r.FormValue("reply_parameters") != "" {
+				t.Error("album target or protection differs")
+			}
+			for i, it := range items {
+				part := fmt.Sprintf("photo%d", i)
+				files := r.MultipartForm.File[part]
+				if len(files) != 1 || files[0].Header.Get("Content-Type") != "image/png" ||
+					it.Type != "photo" || it.Media != "attach://"+part || it.Caption != fmt.Sprintf("A · Frame %d", i+1) {
+					t.Errorf("wrong media item %d: %+v", i, it)
+					continue
+				}
+				f, err := files[0].Open()
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				got, err := io.ReadAll(f)
+				f.Close()
+				if err != nil || string(got) != fmt.Sprintf("invented frame %d", i+1) {
+					t.Errorf("wrong media bytes for item %d", i)
+				}
+			}
+			providerCalls <- fmt.Sprint(len(items))
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true,"result":[]}`)
+			return
+		}
 		f, _, err := r.FormFile("photo")
 		if err != nil {
 			t.Error(err)
@@ -1878,7 +1913,11 @@ func TestTelegramPhotoUpload(t *testing.T) {
 	}
 	snap := testSnapshot(provider.URL, nil, []string{testToken, unprivileged}, "all")
 	snap["providers"] = map[string]any{"telegram": map[string]any{"baseUrl": provider.URL, "keyPath": "/bot",
-		"tools": map[string]any{"send_photo": map[string]any{"method": "POST", "path": "/sendPhoto", "file": "upload", "unit": "calls"}}}}
+		"tools": map[string]any{
+			"send_photo": map[string]any{"method": "POST", "path": "/sendPhoto", "file": "upload", "unit": "calls"},
+			"send_media_group": map[string]any{"method": "POST", "path": "/sendMediaGroup", "file": "upload", "unit": "calls",
+				"coordinatorRequires": "send_photo", "serviceActor": "coordinator"},
+		}}}
 	snap["connections"] = map[string]any{"telegram": map[string]any{"provider": "telegram", "tools": []string{"send_photo"},
 		"intake": "all", "keys": []map[string]any{{"id": fp(key), "state": "active"}}}}
 	tokens := snap["tokens"].([]map[string]any)
@@ -1901,6 +1940,25 @@ func TestTelegramPhotoUpload(t *testing.T) {
 		expect(t, caption, "A · Desktop dark", "caption")
 	default:
 		t.Fatal("no Telegram photo request")
+	}
+	for _, count := range []int{3, 10} {
+		photos := make([]contract.TelegramMediaPhoto, 0, count)
+		for i := 1; i <= count; i++ {
+			photos = append(photos, contract.TelegramMediaPhoto{Caption: fmt.Sprintf("A · Frame %d", i), MediaType: "image/png", Data: fmt.Appendf(nil, "invented frame %d", i)})
+		}
+		album := func(token string, chat int64) contract.CallLine {
+			return contract.GatewayTelegramMediaGroup(context.Background(),
+				contract.GatewayTarget{URL: "http://" + gw.address, Token: token}, chat, photos)
+		}
+		expect(t, album(unprivileged, 42).Outcome, contract.CallOutcomeError, "unprivileged album")
+		expect(t, album(testToken, -42).Outcome, contract.CallOutcomeError, "room album refused")
+		expect(t, album(testToken, 42).Outcome, contract.CallOutcomeOk, "authorized album")
+		select {
+		case got := <-providerCalls:
+			expect(t, got, fmt.Sprint(count), "one provider album with all frames")
+		default:
+			t.Fatal("no Telegram album request")
+		}
 	}
 	expect(t, len(providerCalls), 0, "unauthorized provider requests")
 }

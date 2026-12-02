@@ -593,15 +593,17 @@ func (g *gateway) resolve(q *request) {
 		}
 	}
 	q.t, q.offered = q.p.Tools[q.tool]
-	if q.t.CoordinatorRequires != nil {
+	if isTelegramMediaGroup(q) {
+		q.offered = q.offered && known && contains(c.Tools, "send_photo")
+	} else if q.t.CoordinatorRequires != nil {
 		q.offered = q.offered && known && q.run != nil && q.run.SystemActor != nil && q.t.ServiceActor != nil &&
 			*q.run.SystemActor == *q.t.ServiceActor && q.run.ProjectId != "" && q.run.DirectedBy == "" &&
 			contains(c.Tools, *q.t.CoordinatorRequires)
 	} else {
 		q.offered = q.offered && known && contains(c.Tools, q.tool)
 	}
-	if q.tool == "send_photo" && c.Provider == "telegram" {
-		q.offered = q.offered && isTelegramPhoto(q) && q.run != nil && q.run.SystemActor != nil &&
+	if (q.tool == "send_photo" || q.tool == "send_media_group") && c.Provider == "telegram" {
+		q.offered = q.offered && (isTelegramPhoto(q) || isTelegramMediaGroup(q)) && q.run != nil && q.run.SystemActor != nil &&
 			*q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
 	}
 }
@@ -961,6 +963,7 @@ type uploadMetadata struct {
 	pathArgs             map[string]json.RawMessage
 	name, mediaType, sha string
 	photo                *telegramPhotoFields
+	mediaChat            int64
 }
 
 type telegramPhotoFields struct {
@@ -986,13 +989,20 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 	delete(args, "name")
 	delete(args, "mediaType")
 	var photo *telegramPhotoFields
+	var mediaChat int64
+	if isTelegramMediaGroup(q) {
+		if json.Unmarshal(args["chat_id"], &mediaChat) != nil || mediaChat <= 0 {
+			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat is required")
+		}
+		delete(args, "chat_id")
+	}
 	if isTelegramPhoto(q) {
 		photo = &telegramPhotoFields{}
 		if json.Unmarshal(args["chat_id"], &photo.chat) != nil || photo.chat <= 0 ||
-			json.Unmarshal(args["message_id"], &photo.message) != nil || photo.message <= 0 ||
+			(args["message_id"] != nil && (json.Unmarshal(args["message_id"], &photo.message) != nil || photo.message <= 0)) ||
 			json.Unmarshal(args["caption"], &photo.caption) != nil || utf8.RuneCountInString(photo.caption) > 1024 ||
 			strings.ContainsFunc(photo.caption, unicode.IsControl) {
-			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat, decision message and plain photo caption are required")
+			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat and plain photo caption are required")
 		}
 		delete(args, "chat_id")
 		delete(args, "message_id")
@@ -1014,7 +1024,7 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		return uploadMetadata{}, refusal(400, "error", "bad-file-name", "the file name must be 1 to 255 bytes of UTF-8 without control characters, \", \\ or /")
 	}
 
-	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo}, nil
+	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, mediaChat: mediaChat}, nil
 }
 
 func (g *gateway) uploadSecrets(q *request) [][]byte {
@@ -1045,7 +1055,7 @@ func (g *gateway) admitUpload(q *request, meta uploadMetadata, size int64) (stri
 	}
 	args := maps.Clone(meta.pathArgs)
 	path, ok := fillPath(q.t, args)
-	if !ok || len(args) > 0 || (meta.photo != nil) != isTelegramPhoto(q) {
+	if !ok || len(args) > 0 || (meta.photo != nil) != isTelegramPhoto(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
 		return "", refusal(400, "error", "bad-request", "the tool changed while the file arrived")
 	}
 	return path, nil
@@ -1102,27 +1112,11 @@ func (g *gateway) postUpload(w http.ResponseWriter, r *http.Request, q *request,
 		again = current
 	}
 	_, _, stall, answerWait := limits(again.c)
-	// One file part with the caller's name; the name rules keep it inside the quotes (RFC 7578 allows UTF-8).
-	boundary := randomHex(16)
-	field, head := "file", ""
-	if photo := meta.photo; photo != nil {
-		field = "photo"
-		for _, part := range [][2]string{
-			{"chat_id", strconv.FormatInt(photo.chat, 10)}, {"caption", photo.caption},
-			{"reply_parameters", fmt.Sprintf(`{"message_id":%d}`, photo.message)},
-			{"protect_content", "true"}, {"disable_notification", "true"},
-		} {
-			head += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + part[0] + "\"\r\n\r\n" + part[1] + "\r\n"
-		}
+	upload, a := providerUploadBody(meta, file, transfer.Bytes, g.uploadSecrets(&again))
+	if a == nil {
+		upload.stall, upload.answer = stall, answerWait
+		a = g.call(r.Context(), q.connection, again.c, again.p, again.t, path, upload)
 	}
-	head += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + meta.name + "\"\r\nContent-Type: " + meta.mediaType + "\r\n\r\n"
-	tail := "\r\n--" + boundary + "--\r\n"
-	a = g.call(r.Context(), q.connection, again.c, again.p, again.t, path, body{
-		open: func() io.Reader {
-			return io.MultiReader(strings.NewReader(head), io.NewSectionReader(file, 0, transfer.Bytes), strings.NewReader(tail))
-		},
-		length: int64(len(head)) + transfer.Bytes + int64(len(tail)), contentType: "multipart/form-data; boundary=" + boundary,
-		stall: stall, answer: answerWait})
 	g.finish(w, &again, a, transfer)
 	return false
 }

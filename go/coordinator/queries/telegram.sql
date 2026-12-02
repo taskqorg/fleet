@@ -155,7 +155,7 @@ ON CONFLICT DO NOTHING;
 -- The oldest pending item of each chat when it is due: one chat's messages leave one at a time, in order.
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, (kind = 'photo'), created_at, id
+  ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qalbum:')), created_at, id
 ) o WHERE o.next_attempt_at <= sqlc.arg(now)::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT sqlc.arg(lim);
 
 -- name: TelegramOutboxGet :one
@@ -167,12 +167,37 @@ FROM telegram_outbox
 WHERE starts_with(id, 'qphoto:' || sqlc.arg(question_id)::text || ':')
   AND kind='photo' AND chat_id=sqlc.arg(chat_id) AND reply_to=sqlc.arg(reply_to);
 
--- name: TelegramDecisionMediaEditPrepare :exec
+-- name: TelegramDecisionMediaPrepare :exec
 UPDATE telegram_outbox SET text = @text, payload = @payload WHERE id = @id AND state='pending';
 
 -- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = @state, telegram_message_id = sqlc.narg(telegram_message_id), sent_at = clock_timestamp(),
   error = sqlc.narg(error)
+WHERE id = @id AND state = 'pending';
+
+-- name: TelegramOutboxFence :execrows
+-- Fence a non-idempotent provider call before leaving the transaction.
+UPDATE telegram_outbox SET error = 'send-in-flight:' || coalesce(error, '')
+WHERE id = $1 AND state = 'pending' AND NOT starts_with(coalesce(error, ''), 'send-in-flight:');
+
+-- name: TelegramOutboxRestoreFormat :exec
+UPDATE telegram_outbox SET error = sqlc.narg(format_error)
+WHERE id = @id AND state = 'pending';
+
+-- name: TelegramOutboxRetryConfirmed :exec
+UPDATE telegram_outbox SET attempts = attempts + 1, next_attempt_at = @next_attempt_at, last_error = 'telegram_send_failed'
+WHERE id = @id AND state = 'pending';
+
+-- name: TelegramPrivateMediaPairDrop :exec
+DELETE FROM telegram_outbox
+WHERE chat_id = @chat_id AND state = 'pending'
+  AND id IN ('qalbum:' || @question_id::text, 'qp:' || @question_id::text, 'qp:' || @question_id::text || ':resend')
+  AND NOT starts_with(coalesce(error, ''), 'send-in-flight:');
+
+-- name: TelegramMediaAccepted :exec
+UPDATE telegram_outbox SET state = 'sent', telegram_message_id = @message_id,
+  payload = payload || jsonb_build_object('accepted', @accepted::jsonb),
+  sent_at = clock_timestamp(), error = NULL
 WHERE id = @id AND state = 'pending';
 
 -- name: TelegramOutboxBySent :one
@@ -239,6 +264,9 @@ LIMIT 50;
 SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
+  (q.project_id IS NULL)::boolean AS outside_project, q.addressed_to,
+  EXISTS (SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL) AS room_bound,
+  coalesce(t.directed_by, '')::text AS task_director, coalesce(s.directed_by, '')::text AS session_director,
   coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
   coalesce(push.state, '')::text AS pushed, coalesce(push.id, '')::text AS card_id, push.sent_at,
@@ -285,6 +313,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
         OR q.data->>'escalation' IN ('only-you','product','authority')
         OR (q.kind IN ('agent_question','operator_decision') AND nullif(q.addressed_to, '') IS NOT NULL)
+        OR (q.kind='operator_decision' AND q.project_id IS NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR (sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent' AND push.telegram_message_id IS NOT NULL
             AND q.kind IN ('agent_question','operator_decision')))

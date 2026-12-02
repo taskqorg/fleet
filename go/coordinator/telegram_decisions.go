@@ -52,22 +52,51 @@ func telegramOnlyAct(kind string, data telegramDecisionData) bool {
 }
 
 func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData) *Person {
-	p := q.peopleSnapshot().person(firstString(row.Holder, ownerEmail(q)))
+	people := q.peopleSnapshot()
+	p := people.person(firstString(row.Holder, ownerEmail(q)))
+	if row.OutsideProject && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
+		p = nil
+		for _, director := range []string{row.TaskDirector, row.SessionDirector} {
+			if candidate := people.person(director); candidate != nil && !candidate.machine() {
+				p = candidate
+				break
+			}
+		}
+		if p == nil && (row.Kind != "operator_decision" || data.ProductChoice != nil || data.DesignOffer != nil ||
+			telegramOnlyAct(row.Kind, data) || data.Escalation == "product" || data.Escalation == "authority") {
+			p = people.person(ownerEmail(q))
+		}
+	}
 	if row.Holder == "" && data.Approval != nil {
 		people := approvers(q, row.Project, data.Approval.Action)
 		if len(people) > 0 {
 			p = people[0]
 		}
 	}
-	if p == nil || p.machine() || !mayAccessProjectID(p, row.Project) {
+	if !telegramDecisionAccess(p, row) {
 		return nil
 	}
-	if data.Approval != nil && !slices.ContainsFunc(approvers(q, row.Project, data.Approval.Action), func(a *Person) bool {
+	if data.Approval != nil && (!mayAccessProjectID(p, row.Project) || !slices.ContainsFunc(approvers(q, row.Project, data.Approval.Action), func(a *Person) bool {
 		return a.Email == p.Email
-	}) {
+	})) {
 		return nil
 	}
 	return p
+}
+
+func telegramPrivateRoute(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) bool {
+	return !row.RoomBound || data.DeliveryAuthority != nil || data.StallEscalation
+}
+
+func telegramDecisionAccess(p *Person, row db.TelegramPrivateDecisionsRow) bool {
+	if p == nil || p.machine() {
+		return false
+	}
+	if scope := databaseScopeOf(p); row.OutsideProject && scope != nil && scope.ProjectIDs != "*" &&
+		!slices.Contains(strings.Split(scope.ProjectIDs, ","), "") && deref(row.AddressedTo) != p.Email {
+		return false // The question row itself is outside the person's project grant.
+	}
+	return mayAccessProjectID(p, row.Project) || row.Project == "" && deref(row.AddressedTo) == p.Email
 }
 
 func telegramCheckLinkedPerson(q *Request, email string, chat int64) error {
@@ -228,6 +257,9 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 func telegramPrivateDecisionCard(q *Request, id string, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind string, chat int64, lang string, waiting []string) error {
 	body, keys, err := telegramDecisionContent(q, row, data, kind, lang, waiting, true)
 	if err != nil {
+		return err
+	}
+	if err := telegramQueueDecisionMedia(q, row, data, chat, lang); err != nil {
 		return err
 	}
 	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: body,
@@ -684,6 +716,9 @@ func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecis
 		return telegramFleetLink("/system/spend", "")
 	case row.Kind == "secret" || data.Access != nil && data.Approval == nil:
 		return telegramFleetLink("/system/access", "")
+	case data.ProductChoice != nil || data.DesignOffer != nil ||
+		row.OutsideProject && row.Kind == "operator_decision" && data.Approval == nil && data.DeliveryAuthority == nil:
+		return telegramFleetLink("/home?question=", row.ID)
 	case row.TaskID != nil:
 		return telegramFleetLink("/tasks/", *row.TaskID)
 	case row.SessionID != nil:
@@ -738,7 +773,7 @@ func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ s
 	if err != nil {
 		return "", empty, err
 	}
-	if person == nil || person.machine() || !mayAccessProjectID(person, row.Project) {
+	if !telegramDecisionAccess(person, row) {
 		return say(lang, "decisionClosed", ""), empty, nil
 	}
 	body, keys, err := telegramDecisionBody(q, row, data, telegramDecisionKind(row, data), lang, nil, false)
@@ -896,12 +931,15 @@ func telegramDecisionWaiting(row db.TelegramPrivateDecisionsRow, person *Person)
 }
 
 func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now time.Time) (bool, error) {
-	row, data, p, err := telegramPrivateDecision(q, id, o.Kind == "photo")
+	row, data, p, err := telegramPrivateDecision(q, id, o.Kind == "photo" && !strings.HasPrefix(o.ID, "qalbum:"))
 	if err != nil || p == nil {
 		return false, err
 	}
+	if (o.Kind == "text" || strings.HasPrefix(o.ID, "qalbum:")) && !telegramPrivateRoute(row, data) {
+		return false, nil
+	}
 	p, err = resolveAccessTx(q.ctx(), q.tx, p.Email)
-	if err != nil || p == nil || !mayAccessProjectID(p, row.Project) || p.machine() {
+	if err != nil || !telegramDecisionAccess(p, row) {
 		return false, err
 	}
 	tp, err := q.db().TelegramPersonGet(q.ctx(), p.Email)

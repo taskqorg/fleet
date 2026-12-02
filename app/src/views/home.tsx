@@ -7,7 +7,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, lazy,
 import type { JSX } from '@solidjs/web';
 import {
   PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
-  OfflineMarker, ErrorBanner, Button, ShellStatus, actor, life, statesOf, states, dayStart, causeOf,
+  OfflineMarker, ErrorBanner, Button, ShellStatus, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
   timeOf, WorkFacts, peerFence, Fact,
 } from '../../../packages/ui/src/index.ts';
@@ -86,10 +86,41 @@ const sessionPath = (s: { id: string; code?: string | null }) => `/home/${encode
 const newRequestId = () => crypto.randomUUID();
 
 export function Home(props: { id?: string }) {
+  const search = useSearch();
+  const question = createMemo(() => new URLSearchParams(search()).get('question'));
   return (
-    <Show when={props.id} keyed fallback={<HomePage />}>
-      {id => <HomeSession code={id} />}
-    </Show>
+    <Switch fallback={<HomePage />}>
+      <Match when={props.id} keyed>{id => <HomeSession code={id} />}</Match>
+      <Match when={question()} keyed>{id => <LinkedQuestion id={id} />}</Match>
+    </Switch>
+  );
+}
+
+/** The exact decision linked from a private Telegram card, using the same question and answer controls as Home. */
+function LinkedQuestion(p: { id: string }) {
+  const read = useOp('questions_list', () => ({ questionId: p.id }));
+  const answers = useAnswers();
+  const question = () => read.data?.questions[0];
+  let page: HTMLElement | undefined;
+  onSettled(() => { page?.focus(); });
+  return (
+    <article ref={el => { page = el; }} class="detail home" data-ui="home" tabindex={-1} aria-label="Question">
+      <Switch fallback={<SessionCardSkeleton />}>
+        <Match when={read.error}><ErrorBanner text="Could not load the question." onRetry={read.reload} /></Match>
+        <Match when={read.data && !question()}><ErrorBanner text="Question unavailable." /></Match>
+        <Match when={question()}>{q => (
+          <Switch>
+            <Match when={q().state === 'open'}><OpenQuestion q={q()} answers={answers} showImages /></Match>
+            <Match when={q().state === 'answered'}>
+              <p>{linkCodes(q().choiceCard?.decision ?? q().text, 0)}</p>
+              <QuestionCard code={q().code} questionId={q().id} question={q().text} choices={[]}
+                answered={{ answer: q().answer ?? '', at: ms(q().answeredAt) }} />
+            </Match>
+            <Match when={q().state === 'withdrawn'}><ErrorBanner text="Question withdrawn." /></Match>
+          </Switch>
+        )}</Match>
+      </Switch>
+    </article>
   );
 }
 

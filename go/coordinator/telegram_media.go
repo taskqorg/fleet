@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,14 +20,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const telegramPhotoLimit = 10_000_000 // Bot API sendPhoto limit
-
 type telegramDecisionFrame struct {
 	ID, Label string
+	Dark      bool
 }
 
 func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (map[string][]telegramDecisionFrame, error) {
 	frames := map[string][]telegramDecisionFrame{}
+	sealed := map[string]contract.DesignReviewFrame{}
+	if data.DesignOffer != nil {
+		for _, option := range data.DesignOffer.Request.Options {
+			for _, offerCase := range option.Cases {
+				for _, frame := range offerCase.Frames {
+					sealed[frame.ArtifactId] = frame
+				}
+			}
+		}
+	}
 	for _, option := range tgChoices(row.Options) {
 		labelOption := decisionCardCopy(option)
 		ids := data.decisionDrafts(option)
@@ -34,6 +45,7 @@ func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data
 		}
 		for i, id := range unique(ids) {
 			label := fmt.Sprintf("%s · %s %d", labelOption, say(lang, "decisionFrame", ""), i+1)
+			var dark bool
 			a, err := q.db().ArtByID(q.ctx(), id)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
@@ -44,6 +56,9 @@ func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data
 				continue
 			default:
 				name := strings.TrimSuffix(a.Name, path.Ext(a.Name))
+				dark = slices.Contains(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+					return r == '-' || r == '_' || r == ' ' || r == '.'
+				}), "dark")
 				if row.TaskCode != nil {
 					name = strings.TrimPrefix(name, *row.TaskCode+"-"+option+"-")
 				}
@@ -51,7 +66,13 @@ func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data
 					label = labelOption + " · " + name
 				}
 			}
-			frames[option] = append(frames[option], telegramDecisionFrame{ID: id, Label: label})
+			if frame, ok := sealed[id]; ok {
+				dark = frame.Theme == "dark"
+				if errors.Is(err, pgx.ErrNoRows) {
+					label = labelOption + " · " + frame.Viewport + " " + frame.Theme
+				}
+			}
+			frames[option] = append(frames[option], telegramDecisionFrame{ID: id, Label: label, Dark: dark})
 		}
 	}
 	return frames, nil
@@ -95,12 +116,55 @@ func telegramDecisionFrameLink(frame telegramDecisionFrame, lang string) string 
 	if link == "" {
 		return ""
 	}
-	label := frame.Label
-	if option, name, ok := strings.Cut(label, " · "); ok && lang != "" {
-		label = option + " · " + telegramDecisionFrameName(name, lang)
-	}
-	label = strings.NewReplacer("[", "(", "]", ")", "`", "", "*", "", "\\", "").Replace(label)
+	label := strings.NewReplacer("[", "(", "]", ")", "`", "", "*", "", "\\", "").Replace(telegramFrameCaption(frame, lang))
 	return "[" + label + "](" + link + ")"
+}
+
+func telegramFrameCaption(frame telegramDecisionFrame, lang string) string {
+	if option, name, ok := strings.Cut(frame.Label, " · "); ok && lang != "" {
+		return option + " · " + telegramDecisionFrameName(name, lang)
+	}
+	return frame.Label
+}
+
+func telegramAlbumDeliveredLinks(q *Request, questionID string, chatID int64) (map[string]bool, error) {
+	delivered := map[string]bool{}
+	o, err := q.db().TelegramOutboxGet(q.ctx(), "qalbum:"+questionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return delivered, nil
+	}
+	if err != nil || o.State != "sent" || o.ChatID != chatID || o.TelegramMessageID == nil {
+		return delivered, err
+	}
+	var payload telegramDecisionMediaPayload
+	if err := json.Unmarshal(o.Payload, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Accepted != nil {
+		for _, frame := range payload.Accepted.Frames {
+			for _, lang := range []string{"", "en", "ru"} {
+				delivered[telegramDecisionFrameLink(frame, lang)] = true
+			}
+		}
+	}
+	delete(delivered, "")
+	return delivered, nil
+}
+
+func telegramPrepareAlbumCard(q *Request, o *db.TelegramOutbox, questionID string) error {
+	delivered, err := telegramAlbumDeliveredLinks(q, questionID, o.ChatID)
+	if err != nil || len(delivered) == 0 {
+		return err
+	}
+	lines := strings.Split(o.Text, "\n")
+	kept := slices.DeleteFunc(lines, func(line string) bool { return delivered[line] })
+	if len(kept) == len(lines) {
+		return nil
+	}
+	o.Text = strings.Join(kept, "\n")
+	return q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{
+		ID: o.ID, Text: o.Text, Payload: o.Payload,
+	})
 }
 
 func telegramDecisionDeliveredLinks(q *Request, questionID string, chatID, messageID int64) (map[string]bool, bool, error) {
@@ -110,7 +174,11 @@ func telegramDecisionDeliveredLinks(q *Request, questionID string, chatID, messa
 	if err != nil {
 		return nil, false, err
 	}
-	delivered, complete := map[string]bool{}, true
+	delivered, err := telegramAlbumDeliveredLinks(q, questionID, chatID)
+	if err != nil {
+		return nil, false, err
+	}
+	complete := true
 	for _, photo := range photos {
 		if photo.State == "pending" {
 			complete = false
@@ -221,40 +289,269 @@ func telegramDecisionMediaEdit(q *Request, edit *db.TelegramOutbox, questionID s
 			}
 			edit.Text = say(person.Language, "decisionPhotosInReplies", "")
 		}
-		return true, q.db().TelegramDecisionMediaEditPrepare(q.ctx(), db.TelegramDecisionMediaEditPrepareParams{
+		return true, q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{
 			ID: edit.ID, Text: edit.Text, Payload: edit.Payload,
 		})
 	}
 	return false, nil
 }
 
-func telegramQueueDecisionPhotos(q *Request, card db.TelegramOutbox, questionID string, messageID int64) error {
-	row, data, _, err := telegramPrivateDecision(q, questionID, true)
-	if err != nil || data.ProductChoice == nil && data.DesignOffer == nil {
-		return err
+func telegramMediaCardFallback(text string, payload []byte) (string, []byte) {
+	var keys tgMarkup
+	if json.Unmarshal(payload, &keys) != nil {
+		return text, payload
 	}
-	tp, err := q.db().TelegramPersonByUser(q.ctx(), card.ChatID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	origin := telegramFleetLink("/results/", "")
+	if origin == "" {
+		return text, payload
 	}
-	if err != nil {
-		return err
-	}
-	frames, err := telegramDecisionFrames(q, row, data, tp.Language)
-	if err != nil {
-		return err
-	}
-	for i, option := range tgChoices(row.Options) {
-		for j, frame := range frames[option] {
-			if err := telegramOutbox(q, db.TelegramOutboxAddParams{
-				ID: fmt.Sprintf("qphoto:%s:%d:%d", questionID, i, j), ChatID: card.ChatID,
-				Kind: "photo", ReplyTo: &messageID, Text: frame.Label, Payload: jsonBytes(frame.ID),
-			}); err != nil {
-				return err
-			}
+	lines := strings.Split(text, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		link := mdLink.FindStringSubmatch(line)
+		if len(link) == 3 && link[0] == line && strings.HasPrefix(link[2], origin) {
+			keys.InlineKeyboard = append(keys.InlineKeyboard, []map[string]string{{"text": link[1], "url": link[2]}})
+		} else {
+			kept = append(kept, line)
 		}
 	}
+	return strings.Join(kept, "\n"), jsonBytes(keys)
+}
+
+func telegramQueueDecisionMedia(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, chat int64, lang string) error {
+	if data.ProductChoice == nil && data.DesignOffer == nil {
+		return nil
+	}
+	byOption, err := telegramDecisionFrames(q, row, data, lang)
+	if err != nil {
+		return err
+	}
+	var frames []telegramDecisionFrame
+	for _, option := range tgChoices(row.Options) {
+		frames = append(frames, byOption[option]...)
+	}
+	if len(frames) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(frames, func(a, b telegramDecisionFrame) int {
+		switch {
+		case a.Dark == b.Dark:
+			return 0
+		case a.Dark:
+			return -1
+		default:
+			return 1
+		}
+	})
+	return telegramOutbox(q, db.TelegramOutboxAddParams{
+		ID: "qalbum:" + row.ID, ChatID: chat, Kind: "photo",
+		Payload: jsonBytes(telegramDecisionMediaPayload{Frames: frames}),
+	})
+}
+
+type telegramDecisionMediaPayload struct {
+	Frames   []telegramDecisionFrame `json:"frames"`
+	Accepted *telegramAcceptedMedia  `json:"accepted,omitempty"`
+}
+
+type telegramMediaUploadFrame struct {
+	artifact db.Artifact
+	source   telegramDecisionFrame
+	caption  string
+}
+
+type telegramMediaResult struct {
+	line   contract.CallLine
+	frames []telegramMediaUploadFrame
+}
+
+func telegramSendDecisionMedia(q *Request, now time.Time, c *kitClaim, o db.TelegramOutbox) error {
+	if result, ok := c.Result.(telegramMediaResult); ok {
+		return telegramSettleDecisionMedia(q, now, o, result)
+	}
+	settle := func(state, reason string) error {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, Error: &reason})
+	}
+	if strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+		return settle("unknown", "decision media reply unavailable after interruption")
+	}
+	id := strings.TrimPrefix(o.ID, "qalbum:")
+	allowed, err := telegramPrivateSendAllowed(q, o, id, now)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		// A question can become due again after quiet hours. Drop an unattempted item so it can be queued with its card.
+		return q.db().TelegramPrivateMediaPairDrop(q.ctx(), db.TelegramPrivateMediaPairDropParams{
+			ChatID: o.ChatID, QuestionID: id,
+		})
+	}
+	row, data, _, err := telegramPrivateDecision(q, id, false)
+	if err != nil {
+		return err
+	}
+	var payload telegramDecisionMediaPayload
+	if json.Unmarshal(o.Payload, &payload) != nil {
+		return settle("failed", "invalid decision media")
+	}
+	person, err := q.db().TelegramPersonByUser(q.ctx(), o.ChatID)
+	if err != nil {
+		return err
+	}
+	var frames []telegramMediaUploadFrame
+	for _, frame := range payload.Frames {
+		if !telegramOfferedFrame(row, data, frame.ID) {
+			continue
+		}
+		a, err := q.db().ArtByID(q.ctx(), frame.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if telegramPhotoArtifact(row.Project, a) {
+			frames = append(frames, telegramMediaUploadFrame{a, frame, clip(telegramFrameCaption(frame, person.Language), 300)})
+		}
+	}
+	if len(frames) == 0 {
+		return settle("failed", "no available decision photos")
+	}
+	changed, err := q.db().TelegramOutboxFence(q.ctx(), o.ID)
+	if err != nil || changed == 0 {
+		return err
+	}
+	app := q.app
+	c.Call = func(ctx context.Context) any { return telegramUploadDecisionMedia(ctx, app, o.ChatID, frames) }
 	return nil
+}
+
+func telegramOfferedFrame(row db.TelegramPrivateDecisionsRow, data telegramDecisionData, id string) bool {
+	for _, option := range tgChoices(row.Options) {
+		if slices.Contains(data.decisionDrafts(option), id) ||
+			data.ProductChoice != nil && slices.Contains(data.ProductChoice.OptionDetails[option].ImageArtifactIds, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func telegramPhotoArtifact(project string, a db.Artifact) bool {
+	return project != "" && deref(a.ProjectID) == project && a.State == "stored" && a.Size > 0 &&
+		a.Size <= contract.TelegramPhotoBytes && (a.MediaType == "image/png" || a.MediaType == "image/jpeg")
+}
+
+var telegramReadDecisionPhoto = artifactBytes
+
+var telegramUploadDecisionMedia = func(ctx context.Context, app *App, chat int64, frames []telegramMediaUploadFrame) telegramMediaResult {
+	var photos []contract.TelegramMediaPhoto
+	var offered []telegramMediaUploadFrame
+	var only db.Artifact
+	for _, frame := range frames {
+		data, err := telegramReadDecisionPhoto(ctx, app, frame.artifact.ID, contract.TelegramPhotoBytes)
+		if err != nil || int64(len(data)) != frame.artifact.Size {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != frame.artifact.ContentHash {
+			continue
+		}
+		photos = append(photos, contract.TelegramMediaPhoto{
+			Caption: frame.caption, MediaType: frame.artifact.MediaType, Data: data,
+		})
+		offered = append(offered, frame)
+		only = frame.artifact
+		if len(photos) == contract.TelegramMediaGroupPhotos {
+			break // Telegram allows one album of at most ten photos. Other frames keep their named links.
+		}
+	}
+	if len(photos) == 0 {
+		return telegramMediaResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("decision-frame-read")}}
+	}
+	token, release, err := readTokenFor(ctx, app, telegramConn, "")
+	if err != nil {
+		return telegramMediaResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("no-token")}}
+	}
+	defer release()
+	target := gatewayTarget(token, false)
+	var line contract.CallLine
+	if len(photos) == 1 {
+		photo := photos[0]
+		line = contract.GatewayTelegramPhoto(ctx, target, chat, 0, photo.Caption, contract.Upload{
+			File: bytes.NewReader(photo.Data), Size: int64(len(photo.Data)), Name: contract.SafeName(only.Name),
+			MediaType: photo.MediaType, Sha256: only.ContentHash,
+		})
+	} else {
+		line = contract.GatewayTelegramMediaGroup(ctx, target, chat, photos)
+	}
+	grantRefused(telegramConn, "send_photo", line)
+	return telegramMediaResult{line: telegramUnwrapUpload(line), frames: offered}
+}
+
+func telegramSettleDecisionMedia(q *Request, now time.Time, o db.TelegramOutbox, result telegramMediaResult) error {
+	r, err := tgParse(result.line)
+	if err == nil {
+		if accepted := telegramMediaAcknowledgment(r.Result, len(result.frames), o.ChatID); len(accepted.MessageIDs) != 0 {
+			for i, frame := range result.frames {
+				if frame.caption != "" && accepted.Captions[i] == frame.caption {
+					accepted.Frames = append(accepted.Frames, frame.source)
+				}
+			}
+			return q.db().TelegramMediaAccepted(q.ctx(), db.TelegramMediaAcceptedParams{
+				ID: o.ID, MessageID: &accepted.MessageIDs[0], Accepted: jsonBytes(accepted),
+			})
+		}
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: "unknown",
+			Error: ptr("incomplete decision media acknowledgment")})
+	}
+	if deref(result.line.ErrorCode) == "http-429" && r.Parameters.RetryAfter > 0 {
+		if err := q.db().TelegramOutboxRestoreFormat(q.ctx(), db.TelegramOutboxRestoreFormatParams{ID: o.ID}); err != nil {
+			return err
+		}
+		return kitSchedule(q, "telegram-send", o.ID, now.Add(time.Duration(r.Parameters.RetryAfter)*time.Second))
+	}
+	state := "failed"
+	if result.line.Outcome == contract.CallOutcomeUnknown {
+		state = "unknown"
+	}
+	return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, Error: ptr(err.Error())})
+}
+
+type telegramAcceptedMedia struct {
+	MessageIDs []int64                 `json:"messageIds"`
+	Captions   []string                `json:"captions"`
+	GroupID    string                  `json:"groupId,omitempty"`
+	Frames     []telegramDecisionFrame `json:"frames,omitempty"`
+}
+
+func telegramMediaAcknowledgment(raw json.RawMessage, count int, chat int64) telegramAcceptedMedia {
+	type message struct {
+		MessageID int64             `json:"message_id"`
+		Group     string            `json:"media_group_id"`
+		Caption   string            `json:"caption"`
+		Photo     []json.RawMessage `json:"photo"`
+		Chat      tgChat            `json:"chat"`
+	}
+	var messages []message
+	if count == 1 {
+		var single message
+		if json.Unmarshal(raw, &single) != nil {
+			return telegramAcceptedMedia{}
+		}
+		messages = []message{single}
+	} else if json.Unmarshal(raw, &messages) != nil || len(messages) != count || count < 2 || messages[0].Group == "" {
+		return telegramAcceptedMedia{}
+	}
+	accepted := telegramAcceptedMedia{GroupID: messages[0].Group}
+	for _, m := range messages {
+		if m.MessageID <= 0 || m.Chat.ID != chat || m.Chat.Type != "private" || len(m.Photo) == 0 ||
+			m.Group != accepted.GroupID || slices.Contains(accepted.MessageIDs, m.MessageID) {
+			return telegramAcceptedMedia{}
+		}
+		accepted.MessageIDs = append(accepted.MessageIDs, m.MessageID)
+		accepted.Captions = append(accepted.Captions, m.Caption)
+	}
+	return accepted
 }
 
 func telegramDecisionPhoto(q *Request, now time.Time, c *kitClaim, o db.TelegramOutbox) error {
@@ -288,8 +585,7 @@ func telegramDecisionPhoto(q *Request, now time.Time, c *kitClaim, o db.Telegram
 	if err != nil {
 		return err
 	}
-	if row.Project == "" || deref(a.ProjectID) != row.Project || a.State != "stored" || a.Size <= 0 || a.Size > telegramPhotoLimit ||
-		a.MediaType != "image/png" && a.MediaType != "image/jpeg" {
+	if !telegramPhotoArtifact(row.Project, a) {
 		return fallback("decision frame unavailable as a photo")
 	}
 	app := q.app
@@ -298,7 +594,7 @@ func telegramDecisionPhoto(q *Request, now time.Time, c *kitClaim, o db.Telegram
 }
 
 var telegramUploadPhoto = func(ctx context.Context, app *App, o db.TelegramOutbox, a db.Artifact) contract.CallLine {
-	data, err := artifactBytes(ctx, app, a.ID, telegramPhotoLimit)
+	data, err := artifactBytes(ctx, app, a.ID, contract.TelegramPhotoBytes)
 	if err != nil {
 		return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("decision-frame-read")}
 	}
@@ -311,6 +607,10 @@ var telegramUploadPhoto = func(ctx context.Context, app *App, o db.TelegramOutbo
 		contract.Upload{File: bytes.NewReader(data), Size: int64(len(data)), Name: contract.SafeName(a.Name),
 			MediaType: a.MediaType, Sha256: a.ContentHash})
 	grantRefused(telegramConn, "send_photo", line)
+	return telegramUnwrapUpload(line)
+}
+
+func telegramUnwrapUpload(line contract.CallLine) contract.CallLine {
 	if line.Outcome == contract.CallOutcomeOk {
 		var result struct {
 			Reply json.RawMessage `json:"reply"`
