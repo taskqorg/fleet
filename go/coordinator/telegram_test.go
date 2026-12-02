@@ -615,6 +615,17 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 	const chat int64 = 918008 // invented
 	exec(`INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
 	exec(`INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
+	var technical []string
+	for _, name := range []string{"pilotq.tar", "pilotq-recipe", "pilotq-observations", "pilotq-evidence", "pilotq-fixture", "pilotq-retention"} {
+		id := newID()
+		exec(`INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,state)
+			VALUES ($1,'hello-world','prod',$2,9,'application/octet-stream',$3,'stored')`, id, strings.Repeat("d", 64), name)
+		technical = append(technical, id)
+	}
+	draftOnly := newID()
+	exec(`INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,state)
+		VALUES ($1,'hello-world','prod',$2,9,'image/png','pilotq-evidence-desktop-dark','stored')`, draftOnly, strings.Repeat("e", 64))
+	technical = append(technical, draftOnly)
 	var candidate string
 	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 		if _, err := q.db().TelegramDecisionAskRecommendation(q.ctx(), db.TelegramDecisionAskRecommendationParams{
@@ -639,6 +650,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		data.ProductChoice.UnsealedArtifacts = map[string][]string{"sidebar": append(slices.Clone(technical), first, first)}
 		body, keys, err := telegramDecisionContent(q, row, data, "choice", "ru", nil, true)
 		if err != nil {
 			return err
@@ -666,6 +678,14 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		if strings.Contains(body, "Show the warning") || strings.Contains(body, say("ru", "effectChoice", "")) {
 			t.Fatalf("localized copy leaked the source or a placeholder: %s", body)
 		}
+		for _, id := range technical {
+			if strings.Contains(body, "/results/"+id) {
+				t.Fatalf("technical draft artifact %s leaked into the private card", id)
+			}
+		}
+		if strings.Count(body, "/results/"+first+")") != 1 {
+			t.Fatal("the preview declared as an image and a draft artifact needs exactly one fallback link")
+		}
 		candidate = body
 		for id, name := range frameNames {
 			if !strings.Contains(body, telegramDecisionFrameName(name, "ru")+"](https://fleet.example.test/results/"+id+")") {
@@ -676,6 +696,11 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		card := data.productChoiceCard("ru")
 		card.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
 		reworkBody, rework := telegramStructuredChoice(card, copy, tgChoices(row.Options), "ru", "q:", true, nil, "")
+		for _, id := range technical {
+			if strings.Contains(reworkBody, "/results/"+id) {
+				t.Fatalf("technical draft artifact %s leaked into the room card", id)
+			}
+		}
 		if len(rework) != 3 || len(rework[0]) != 1 || rework[0][0]["callback_data"] != "q:2" ||
 			strings.Index(reworkBody, "• Вернуть на доработку") > strings.Index(reworkBody, "• Верх страницы") {
 			t.Fatalf("recommended rework lost its order or stable value: %s, %v", reworkBody, rework)
@@ -703,20 +728,30 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 	}
 	originalUpload, originalCall := telegramUploadDecisionMedia, telegramCall
 	t.Cleanup(func() { telegramUploadDecisionMedia, telegramCall = originalUpload, originalCall })
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name, mediaState string
 		count            int
 	}{{"ten", "sent", 10}, {"three", "sent", 3}, {"refused", "failed", 3}, {"interrupted", "unknown", 3},
-		{"text-interrupted", "sent", 3}, {"format-refused", "sent", 3}, {"quiet", "sent", 3}, {"partial", "sent", 3}, {"long-fallback", "failed", 3}} {
+		{"text-interrupted", "failed", 3}, {"format-refused", "sent", 3}, {"quiet", "sent", 3}, {"partial", "sent", 3},
+		{"long-fallback", "failed", 3}, {"legacy-album", "sent", 3}, {"single", "sent", 1}} {
+		cardMessage := int64(1000 + i)
 		id := result.Id
-		if tc.count == 3 {
+		if tc.count != 10 {
 			ask["requestId"] = "structured-" + tc.name
 			for option, n := range map[string]int{"sidebar": 2, "header": 1} {
 				details := choice["optionDetails"].(doc)[option].(doc)
 				details["imageArtifactIds"] = details["imageArtifactIds"].([]string)[:n]
 			}
 			var small contract.QuestionAskReply
-			e.opInto(t, "question_ask", ask, e.ownerHeaders(), &small)
+			if tc.count == 1 {
+				sidebar := choice["optionDetails"].(doc)["sidebar"].(doc)
+				left, right := sidebar["imageArtifactIds"], header["imageArtifactIds"]
+				sidebar["imageArtifactIds"], header["imageArtifactIds"] = []string{first}, []string{}
+				e.opInto(t, "question_ask", ask, e.ownerHeaders(), &small)
+				sidebar["imageArtifactIds"], header["imageArtifactIds"] = left, right
+			} else {
+				e.opInto(t, "question_ask", ask, e.ownerHeaders(), &small)
+			}
 			id = small.Id
 		}
 		var waiting []string
@@ -735,19 +770,30 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 					return err
 				}
 			}
-			if tc.name == "interrupted" {
+			switch tc.name {
+			case "interrupted":
 				_, err := q.db().TelegramOutboxFence(q.ctx(), "qalbum:"+id)
+				return err
+			case "text-interrupted":
+				_, err := q.db().TelegramOutboxFence(q.ctx(), "qp:"+id)
 				return err
 			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if tc.name == "legacy-album" {
+			frame := telegramDecisionFrame{ID: draftOnly, Label: "pilotq-evidence-desktop-dark"}
+			exec(`UPDATE telegram_outbox SET created_at=created_at-interval '1 minute',
+				payload=jsonb_set(payload-'cardId', '{frames}', payload->'frames' || $2::jsonb)
+				WHERE id='qalbum:'||$1`, id, jsonBytes([]telegramDecisionFrame{frame}))
+			exec(`UPDATE telegram_outbox SET text=text || E'\n' || $2 WHERE id='qp:'||$1`, id, telegramDecisionFrameLink(frame, "ru"))
+		}
 		sends := []string{}
-		telegramUploadDecisionMedia = func(_ context.Context, _ *App, target int64, frames []telegramMediaUploadFrame) telegramMediaResult {
+		telegramUploadDecisionMedia = func(_ context.Context, _ *App, target, replyTo int64, frames []telegramMediaUploadFrame) telegramMediaResult {
 			sends = append(sends, "media")
-			if target != chat || len(frames) != tc.count {
-				t.Fatalf("wrong media target or photo count for %s: %d", tc.name, len(frames))
+			if target != chat || replyTo != cardMessage || len(frames) != tc.count {
+				t.Fatalf("wrong chat, reply target or photo count for %s: %d, %d, %d", tc.name, target, replyTo, len(frames))
 			}
 			var photos []doc
 			seenLight := false
@@ -770,8 +816,13 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			if tc.mediaState == "failed" {
 				return telegramMediaResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}, frames: frames}
 			}
+			var result any = photos
+			if len(photos) == 1 {
+				delete(photos[0], "media_group_id")
+				result = photos[0]
+			}
 			return telegramMediaResult{line: contract.CallLine{Outcome: contract.CallOutcomeOk,
-				Output: jsonBytes(doc{"ok": true, "result": photos})}, frames: frames}
+				Output: jsonBytes(doc{"ok": true, "result": result})}, frames: frames}
 		}
 		telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
 			sends = append(sends, tool)
@@ -780,11 +831,17 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				!strings.Contains(string(wire.ReplyMarkup), "/home?question="+id) {
 				t.Fatalf("wrong original text card for %s", tc.name)
 			}
-			wantLink := tc.mediaState != "sent" || tc.name == "partial"
-			if tool == "send_rich_message" {
-				if wire.RichMessage == nil || strings.Contains(wire.RichMessage.Markdown, "/results/"+first) != wantLink ||
-					(tc.name == "partial" && strings.Contains(wire.RichMessage.Markdown, "/results/"+second)) {
-					t.Fatalf("incorrect exact fallback links for %s", tc.name)
+			if tool == "edit_message_text" {
+				firstRemains := tc.name == "partial"
+				if deref64(wire.MessageID) != cardMessage || wire.RichMessage == nil ||
+					strings.Contains(wire.RichMessage.Markdown, "/results/"+first) != firstRemains ||
+					strings.Contains(wire.RichMessage.Markdown, "/results/"+second) {
+					t.Fatalf("media edit changed the reply target or kept the wrong frame links for %s", tc.name)
+				}
+			} else if tool == "send_rich_message" {
+				if wire.RichMessage == nil || !strings.Contains(wire.RichMessage.Markdown, "/results/"+first) ||
+					strings.Contains(wire.RichMessage.Markdown, "/results/"+draftOnly) {
+					t.Fatalf("wrong fallback links before media for %s", tc.name)
 				}
 				if tc.name == "format-refused" || tc.name == "long-fallback" {
 					return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}
@@ -801,11 +858,11 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 					if length > telegramChunk || !frame || !effect {
 						t.Fatalf("oversized fallback: %d visible characters, named link=%t, option wording=%t", length, frame, effect)
 					}
-				} else if strings.Contains(deref(wire.Text), "/results/"+first) != wantLink {
+				} else if !strings.Contains(deref(wire.Text), "/results/"+first) {
 					t.Fatal("HTML fallback did not keep the correct frame links")
 				}
 			}
-			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":{"message_id":901}}`)}
+			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: jsonBytes(doc{"ok": true, "result": doc{"message_id": cardMessage}})}
 		}
 		if tc.name == "quiet" {
 			now := time.Now().UTC()
@@ -831,44 +888,42 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			}
 			defer func() { kitOf(e.app).now = clock }()
 		}
-		if tc.name == "text-interrupted" {
-			e.telegramPass(t, "telegram-send")
-			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-				_, err := q.db().TelegramOutboxFence(q.ctx(), "qp:"+id)
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
 		for range 4 {
 			e.telegramPass(t, "telegram-send")
 		}
-		wantSends := []string{"media", "send_rich_message"}
+		wantSends := []string{"send_rich_message", "media"}
 		switch tc.name {
 		case "interrupted":
-			wantSends = wantSends[1:]
-		case "text-interrupted":
 			wantSends = wantSends[:1]
+		case "text-interrupted":
+			wantSends = nil
 			var state string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='qp:'||$1`, id).Scan(&state); err != nil || state != "unknown" {
 				t.Fatal("the unconfirmed original was not recorded as unknown")
 			}
 		case "format-refused", "long-fallback":
-			wantSends = append(wantSends, "send_message")
+			wantSends = []string{"send_rich_message", "send_message", "media"}
+		}
+		if tc.mediaState == "sent" {
+			wantSends = append(wantSends, "edit_message_text")
 		}
 		if !slices.Equal(sends, wantSends) {
 			t.Fatalf("%s: wrong order or duplicate dispatch: %v", tc.name, sends)
 		}
 		var state string
 		var acknowledged, labelled int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, COALESCE(jsonb_array_length(payload->'accepted'->'messageIds'),0),
+		var replyTo *int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, reply_to, COALESCE(jsonb_array_length(payload->'accepted'->'messageIds'),0),
 			COALESCE(jsonb_array_length(payload->'accepted'->'captions'),0)
-			FROM telegram_outbox WHERE id='qalbum:'||$1`, id).Scan(&state, &acknowledged, &labelled); err != nil {
+			FROM telegram_outbox WHERE id='qalbum:'||$1`, id).Scan(&state, &replyTo, &acknowledged, &labelled); err != nil {
 			t.Fatal(err)
 		}
 		wantAcknowledged := 0
 		if tc.mediaState == "sent" {
 			wantAcknowledged = tc.count
+			if deref64(replyTo) != cardMessage {
+				t.Fatalf("%s: album did not retain its reply target", tc.name)
+			}
 		}
 		if state != tc.mediaState || acknowledged != wantAcknowledged || labelled != wantAcknowledged {
 			t.Fatalf("%s: media state %q has %d accepted IDs", tc.name, state, acknowledged)
@@ -883,7 +938,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				edit := db.TelegramOutboxAddParams{ID: "qrepair:" + id, ChatID: chat, Kind: "edit", EditMessageID: ptr(int64(901)),
+				edit := db.TelegramOutboxAddParams{ID: "qrepair:" + id, ChatID: chat, Kind: "edit", EditMessageID: ptr(cardMessage),
 					Text: body, Payload: jsonBytes(keys)}
 				if err := telegramOutbox(q, edit); err != nil {
 					return err
@@ -899,7 +954,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if len([]rune(tgPlain(retry.Text))) > telegramChunk || deref64(retry.EditMessageID) != 901 ||
+				if len([]rune(tgPlain(retry.Text))) > telegramChunk || deref64(retry.EditMessageID) != cardMessage ||
 					!strings.Contains(retry.Text, "Show the warning above the inventory.") ||
 					!strings.Contains(string(retry.Payload), "/results/"+first) || !strings.Contains(string(retry.Payload), "qp:"+id+":0") {
 					t.Fatal("oversized repair lost the same message, option wording, fallback or action")

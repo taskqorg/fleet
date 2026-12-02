@@ -433,20 +433,26 @@ func (q *Queries) TelegramLinkTake(ctx context.Context, code string) (string, er
 }
 
 const telegramMediaAccepted = `-- name: TelegramMediaAccepted :exec
-UPDATE telegram_outbox SET state = 'sent', telegram_message_id = $1,
-  payload = payload || jsonb_build_object('accepted', $2::jsonb),
+UPDATE telegram_outbox SET state = 'sent', telegram_message_id = $1, reply_to = $2,
+  payload = payload || jsonb_build_object('accepted', $3::jsonb),
   sent_at = clock_timestamp(), error = NULL
-WHERE id = $3 AND state = 'pending'
+WHERE id = $4 AND state = 'pending'
 `
 
 type TelegramMediaAcceptedParams struct {
 	MessageID *int64
+	ReplyTo   *int64
 	Accepted  []byte
 	ID        string
 }
 
 func (q *Queries) TelegramMediaAccepted(ctx context.Context, arg TelegramMediaAcceptedParams) error {
-	_, err := q.db.Exec(ctx, telegramMediaAccepted, arg.MessageID, arg.Accepted, arg.ID)
+	_, err := q.db.Exec(ctx, telegramMediaAccepted,
+		arg.MessageID,
+		arg.ReplyTo,
+		arg.Accepted,
+		arg.ID,
+	)
 	return err
 }
 
@@ -647,7 +653,7 @@ func (q *Queries) TelegramOutboxBySent(ctx context.Context, arg TelegramOutboxBy
 const telegramOutboxDue = `-- name: TelegramOutboxDue :many
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qalbum:')), created_at, id
+  ORDER BY chat_id, (kind = 'photo' AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
 ) o WHERE o.next_attempt_at <= $1::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT $2
 `
 
@@ -662,6 +668,7 @@ type TelegramOutboxDueRow struct {
 }
 
 // The oldest pending item of each chat when it is due: one chat's messages leave one at a time, in order.
+// Legacy photos and albums may predate their card. Process them after the pending text.
 func (q *Queries) TelegramOutboxDue(ctx context.Context, arg TelegramOutboxDueParams) ([]TelegramOutboxDueRow, error) {
 	rows, err := q.db.Query(ctx, telegramOutboxDue, arg.Now, arg.Lim)
 	if err != nil {

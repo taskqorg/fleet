@@ -369,7 +369,8 @@ func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang st
 	if kind == "secret" {
 		body = "🔑 " + telegramKeyRequestCopy(qr.Options, lang) + "\n" + say(lang, "keyInFleet", "")
 	}
-	if card := data.productChoiceCard(lang); card != nil {
+	card := data.productChoiceCard(lang)
+	if card != nil {
 		body, rows = telegramStructuredChoice(card, data.presentation(lang), tgChoices(qr.Options), lang, "q:"+questionID+":", true, nil, "")
 	} else if !telegramOnlyAct(kind, data) {
 		row := []map[string]string{}
@@ -387,7 +388,11 @@ func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang st
 		}
 		body += "\n" + say(lang, "replyToAnswer", "")
 	}
-	if link := conversationLink(sessionID); link != "" && sessionID != "" {
+	if card != nil {
+		if link := telegramFleetLink("/home?question=", questionID); link != "" {
+			rows = append(rows, []map[string]string{{"text": say(lang, "decisionOpen", ""), "url": link}})
+		}
+	} else if link := conversationLink(sessionID); link != "" && sessionID != "" {
 		rows = append(rows, []map[string]string{{"text": say(lang, "open", ""), "url": link}})
 	}
 	p := db.TelegramOutboxAddParams{ID: id, ChatID: chat, ThreadID: thread, Kind: "text", Text: body, ReplyTo: replyTo}

@@ -25,7 +25,7 @@ type TelegramMediaPhoto struct {
 
 // GatewayTelegramMediaGroup stages the manifest followed by the photo bytes through the file upload path.
 // The gateway validates the manifest before building the native Telegram multipart request.
-func GatewayTelegramMediaGroup(ctx context.Context, target GatewayTarget, chatID int64, photos []TelegramMediaPhoto) CallLine {
+func GatewayTelegramMediaGroup(ctx context.Context, target GatewayTarget, chatID, messageID int64, photos []TelegramMediaPhoto) CallLine {
 	frames := make([]TelegramMediaFrame, 0, len(photos))
 	for _, photo := range photos {
 		frames = append(frames, TelegramMediaFrame{Caption: photo.Caption, MediaType: photo.MediaType, Bytes: int64(len(photo.Data))})
@@ -39,7 +39,7 @@ func GatewayTelegramMediaGroup(ctx context.Context, target GatewayTarget, chatID
 	}
 	data := bundle.Bytes()
 	sum := sha256.Sum256(data)
-	return GatewayUpload(ctx, target, "telegram", "send_media_group", map[string]any{"chat_id": chatID},
+	return GatewayUpload(ctx, target, "telegram", "send_media_group", map[string]any{"chat_id": chatID, "message_id": messageID},
 		Upload{File: bytes.NewReader(data), Size: int64(len(data)), Name: "decision-media",
 			MediaType: "application/octet-stream", Sha256: hex.EncodeToString(sum[:])})
 }
