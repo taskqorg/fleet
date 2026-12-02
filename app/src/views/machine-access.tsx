@@ -42,6 +42,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
   let opener: HTMLElement | undefined;
   let heading: HTMLHeadingElement | undefined;
   let section: HTMLHeadingElement | undefined;
+  let restoreFocusToSection = false;
   let requestId = '';
   let credential: Ops['service_grant_take']['reply'] | undefined;
   let disposed = false;
@@ -50,6 +51,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
   function open(next: Flow, event: MouseEvent, previous?: Grant) {
     if (actionLocked()) return;
     opener = event.currentTarget as HTMLElement;
+    restoreFocusToSection = previous !== undefined || next.kind === 'restore' || next.kind === 'revoke' || next.kind === 'take';
     requestId = crypto.randomUUID();
     setName(previous?.name ?? '');
     setRole(previous?.role === 'operator' ? 'operator' : 'viewer');
@@ -62,12 +64,13 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
   }
 
   function close(message = '') {
+    const target = message && restoreFocusToSection ? section : opener;
     credential = undefined;
     setPendingCopy(false);
     setFlow(null);
     setProblem('');
     setNotice(message);
-    onSettled(() => (opener?.isConnected ? opener : section)?.focus({ preventScroll: true }));
+    onSettled(() => (target?.isConnected ? target : section)?.focus({ preventScroll: true }));
   }
 
   async function act(run: () => Promise<string>) {
