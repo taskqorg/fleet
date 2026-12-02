@@ -357,12 +357,12 @@ export function ProjectEditor(props: {
             <KvRow label="Colour" value={<IdentityPicker code={props.code ?? ''} auto={props.autoColor}
               color={str(bundle().settings.color)} pattern={str(bundle().settings.pattern)}
               onColor={c => unsetting('color', c)} onPattern={x => unsetting('pattern', x)} />} />
-            <For each={bundle().contextFiles}>
+            <For each={bundle().contextFiles} keyed={file => file.path}>
               {(f, i) => (
-                <Disclosure summary={f.path} summaryClass="muted">
+                <Disclosure summary={f().path} summaryClass="muted">
                   <CodeEditor
-                    label={`Project context ${f.path}`}
-                    value={f.text}
+                    label={`Project context ${f().path}`}
+                    value={f().text}
                     onChange={text => setBundle(b => ({ ...b, contextFiles: b.contextFiles.map((old, n) => (i() === n ? { ...old, text } : old)) }))}
                   />
                 </Disclosure>
