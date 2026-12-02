@@ -341,6 +341,13 @@ CREATE POLICY visible ON lab_trial FOR SELECT TO public USING ((EXISTS ( SELECT 
    FROM execution e
   WHERE (e.id = lab_trial.execution_id))));
 
+-- limit_reading_hour
+ALTER TABLE limit_reading_hour ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON limit_reading_hour;
+CREATE POLICY project_scope ON limit_reading_hour FOR ALL TO public USING ((EXISTS ( SELECT 1
+   FROM event e
+  WHERE (e.id = limit_reading_hour.event_id))));
+
 -- limit_reading_latest
 ALTER TABLE limit_reading_latest ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS directed_session ON limit_reading_latest;
@@ -365,6 +372,15 @@ DROP POLICY IF EXISTS live ON message;
 CREATE POLICY live ON message AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND ((project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))))));
 DROP POLICY IF EXISTS project_scope ON message;
 CREATE POLICY project_scope ON message FOR ALL TO public USING (fleet_visible(project_id));
+
+-- payload_content
+ALTER TABLE payload_content ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON payload_content;
+CREATE POLICY project_scope ON payload_content FOR ALL TO public USING (
+CASE
+    WHEN ("left"(scope, 2) = 'p:'::text) THEN fleet_visible(substr(scope, 3))
+    ELSE (fleet_visible(NULL::text) OR fleet_own_projectless_session(NULLIF(substr(scope, 3), ''::text)))
+END);
 
 -- person
 ALTER TABLE person ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
@@ -761,6 +777,13 @@ DROP POLICY IF EXISTS live ON upload;
 CREATE POLICY live ON upload AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND ((project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))))));
 DROP POLICY IF EXISTS project_scope ON upload;
 CREATE POLICY project_scope ON upload FOR ALL TO public USING (fleet_visible(project_id));
+
+-- usage_observation_hour
+ALTER TABLE usage_observation_hour ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON usage_observation_hour;
+CREATE POLICY project_scope ON usage_observation_hour FOR ALL TO public USING ((EXISTS ( SELECT 1
+   FROM execution e
+  WHERE (e.id = usage_observation_hour.execution_id))));
 
 -- wake_outbox
 ALTER TABLE wake_outbox ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;

@@ -599,7 +599,10 @@ func (a *App) delegationReconcile(q *Request) error {
 			if err != nil {
 				return err
 			}
-			evs := eventRecordsOf(es)
+			evs, err := eventRecordsOf(q, es)
+			if err != nil {
+				return err
+			}
 			arts, err := executionArtifacts(q, child.ID)
 			if err != nil {
 				return err

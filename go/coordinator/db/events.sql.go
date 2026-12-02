@@ -10,7 +10,7 @@ import (
 )
 
 const eventByID = `-- name: EventByID :one
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event WHERE id=$1
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE id=$1
 `
 
 func (q *Queries) EventByID(ctx context.Context, id string) (Event, error) {
@@ -29,12 +29,16 @@ func (q *Queries) EventByID(ctx context.Context, id string) (Event, error) {
 		&i.Seq,
 		&i.UpdatedAt,
 		&i.TombstonedAt,
+		&i.PayloadRefs,
+		&i.ArchiveStore,
+		&i.ArchiveSha256,
+		&i.FrameDigest,
 	)
 	return i, err
 }
 
 const eventsAllOfExecution = `-- name: EventsAllOfExecution :many
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event WHERE execution_id=$1 ORDER BY seq
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE execution_id=$1 ORDER BY seq
 `
 
 // An execution's events and deltas in write order.
@@ -60,6 +64,10 @@ func (q *Queries) EventsAllOfExecution(ctx context.Context, executionID *string)
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -72,7 +80,7 @@ func (q *Queries) EventsAllOfExecution(ctx context.Context, executionID *string)
 }
 
 const eventsAtSeq = `-- name: EventsAtSeq :many
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event WHERE execution_id= $1 AND event_seq= $2 ORDER BY seq
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE execution_id= $1 AND event_seq= $2 ORDER BY seq
 `
 
 type EventsAtSeqParams struct {
@@ -103,6 +111,10 @@ func (q *Queries) EventsAtSeq(ctx context.Context, arg EventsAtSeqParams) ([]Eve
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -116,7 +128,7 @@ func (q *Queries) EventsAtSeq(ctx context.Context, arg EventsAtSeqParams) ([]Eve
 
 const eventsByIdentity = `-- name: EventsByIdentity :many
 
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event WHERE execution_id= $1 AND (event_seq = ANY ($2::bigint[]) OR id = ANY ($3::text[]))
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE execution_id= $1 AND (event_seq = ANY ($2::bigint[]) OR id = ANY ($3::text[]))
 `
 
 type EventsByIdentityParams struct {
@@ -151,6 +163,10 @@ func (q *Queries) EventsByIdentity(ctx context.Context, arg EventsByIdentityPara
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -207,7 +223,7 @@ func (q *Queries) EventsClosedByIdentity(ctx context.Context, arg EventsClosedBy
 }
 
 const eventsClosedDeltas = `-- name: EventsClosedDeltas :many
-SELECT d.id, d.delta, d.execution_id, d.session_id, d.project_id, d.event_seq, d.type, d.at, d.payload, d.seq, d.updated_at, d.tombstoned_at FROM event d WHERE d.delta AND d.execution_id= $1 AND EXISTS (
+SELECT d.id, d.delta, d.execution_id, d.session_id, d.project_id, d.event_seq, d.type, d.at, d.payload, d.seq, d.updated_at, d.tombstoned_at, d.payload_refs, d.archive_store, d.archive_sha256, d.frame_digest FROM event d WHERE d.delta AND d.execution_id= $1 AND EXISTS (
  SELECT 1 FROM event c WHERE NOT c.delta AND c.execution_id= $1
   AND c.payload->'data'->'fleetNormalized'->'closes' ? (d.payload->'data'->'fleetNormalized'->>'deltaOf'))
 `
@@ -235,6 +251,10 @@ func (q *Queries) EventsClosedDeltas(ctx context.Context, executionID *string) (
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -325,9 +345,9 @@ func (q *Queries) EventsExecutionProblem(ctx context.Context, arg EventsExecutio
 }
 
 const eventsInsert = `-- name: EventsInsert :exec
-INSERT INTO event(id, delta, execution_id, session_id, project_id, event_seq, type, at, payload)
+INSERT INTO event(id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, payload_refs, frame_digest)
 SELECT r->>'id', (r->>'delta')::boolean, r->>'executionId', r->>'sessionId', r->>'projectId', (r->>'seq')::bigint, r->>'type',
- to_timestamp((r->>'at')::float8/1000), r->'payload'
+ to_timestamp((r->>'at')::float8/1000), r->'payload', nullif(r->'payloadRefs', 'null'::jsonb), r->>'frameDigest'
 FROM jsonb_array_elements($1::jsonb) r
 ON CONFLICT (id) DO NOTHING
 `
@@ -340,7 +360,7 @@ func (q *Queries) EventsInsert(ctx context.Context, rows []byte) error {
 }
 
 const eventsNonDeltaOfExecution = `-- name: EventsNonDeltaOfExecution :many
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event WHERE NOT delta AND execution_id = $1::text ORDER BY seq
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE NOT delta AND execution_id = $1::text ORDER BY seq
 `
 
 func (q *Queries) EventsNonDeltaOfExecution(ctx context.Context, executionID string) ([]Event, error) {
@@ -365,6 +385,10 @@ func (q *Queries) EventsNonDeltaOfExecution(ctx context.Context, executionID str
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -377,7 +401,7 @@ func (q *Queries) EventsNonDeltaOfExecution(ctx context.Context, executionID str
 }
 
 const eventsOfExecution = `-- name: EventsOfExecution :many
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event WHERE NOT delta AND execution_id=$1 AND type IS DISTINCT FROM 'execution.ended' ORDER BY event_seq, seq
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE NOT delta AND execution_id=$1 AND type IS DISTINCT FROM 'execution.ended' ORDER BY event_seq, seq
 `
 
 // An execution's events (not deltas) in sequence order, without its ended marker (GET /api/executions/{id}/events).
@@ -403,6 +427,10 @@ func (q *Queries) EventsOfExecution(ctx context.Context, executionID *string) ([
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -415,7 +443,7 @@ func (q *Queries) EventsOfExecution(ctx context.Context, executionID *string) ([
 }
 
 const eventsOfExecutionByType = `-- name: EventsOfExecutionByType :many
-SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at FROM event
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event
 WHERE execution_id = $1::text
  AND ($2::text IS NULL OR type = $2)
 ORDER BY seq
@@ -448,6 +476,10 @@ func (q *Queries) EventsOfExecutionByType(ctx context.Context, arg EventsOfExecu
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
 		); err != nil {
 			return nil, err
 		}

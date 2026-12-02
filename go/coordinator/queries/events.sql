@@ -28,9 +28,9 @@ DELETE FROM event WHERE delta AND id = ANY (@ids::text[]);
 -- name: EventsInsert :exec
 -- A host's new events in one statement; an event already stored stays as it is. @rows: a JSON array of eventColumns
 -- (event_batch.go), at in epoch milliseconds.
-INSERT INTO event(id, delta, execution_id, session_id, project_id, event_seq, type, at, payload)
+INSERT INTO event(id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, payload_refs, frame_digest)
 SELECT r->>'id', (r->>'delta')::boolean, r->>'executionId', r->>'sessionId', r->>'projectId', (r->>'seq')::bigint, r->>'type',
- to_timestamp((r->>'at')::float8/1000), r->'payload'
+ to_timestamp((r->>'at')::float8/1000), r->'payload', nullif(r->'payloadRefs', 'null'::jsonb), r->>'frameDigest'
 FROM jsonb_array_elements(@rows::jsonb) r
 ON CONFLICT (id) DO NOTHING;
 

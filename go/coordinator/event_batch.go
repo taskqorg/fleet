@@ -36,12 +36,18 @@ func eventRecordOf(e db.Event) eventRecord {
 	return r
 }
 
-func eventRecordsOf(es []db.Event) []eventRecord {
+func eventRecordsOf(q *Request, es []db.Event) ([]eventRecord, error) {
+	reader := eventPayloadReader{q: q}
 	out := make([]eventRecord, 0, len(es))
 	for _, e := range es {
+		var err error
+		e.Payload, err = reader.read(e)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, eventRecordOf(e))
 	}
-	return out
+	return out, nil
 }
 
 // Project ownership is coordinator metadata, outside the host's transport identity.
@@ -119,6 +125,8 @@ type eventColumns struct {
 	Type        *string         `json:"type"`
 	At          *float64        `json:"at"`
 	Payload     json.RawMessage `json:"payload"`
+	PayloadRefs json.RawMessage `json:"payloadRefs,omitempty"`
+	FrameDigest string          `json:"frameDigest,omitempty"`
 }
 
 func eventColumnsOf(r eventRecord) eventColumns {
@@ -178,9 +186,16 @@ func eventBatchSnapshot(q *Request, executionID string, evs []eventRecord) (map[
 		return nil, nil, nil, err
 	}
 	byID, bySeq := map[string]eventRecord{}, map[int64]eventRecord{}
+	hashes := map[string]string{}
 	for _, e := range existing {
-		r := eventFrameOf(e)
-		byID[e.ID] = r
+		var r eventRecord
+		if e.FrameDigest != nil {
+			hashes[e.ID] = *e.FrameDigest
+			r = eventRecord{"id": jsonBytes(e.ID), "type": jsonBytes(e.Type)}
+		} else {
+			r = eventFrameOf(e)
+			byID[e.ID] = r
+		}
 		var seq int64
 		if e.EventSeq != nil {
 			seq = *e.EventSeq
@@ -191,7 +206,6 @@ func eventBatchSnapshot(q *Request, executionID string, evs []eventRecord) (map[
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	hashes := map[string]string{}
 	for _, v := range compact {
 		hashes[v.ID] = v.Digest
 		bySeq[v.EventSeq] = eventRecord{"id": jsonBytes(v.ID), "type": jsonBytes(v.EventType)}
@@ -237,6 +251,14 @@ func putEventBatch(q *Request, prepared []preparedEvent, projectID *string) erro
 		}
 		seen[row.ID] = true
 		row.ProjectID = projectID
+		if !row.Delta && compactEventKind(deref(row.Type)) {
+			var err error
+			row.Payload, row.PayloadRefs, err = compactTextPayload(q, deref(row.Type), false, projectID, row.ExecutionID, row.Payload)
+			if err != nil {
+				return err
+			}
+			row.FrameDigest = frameHash(p.value.value())
+		}
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 {

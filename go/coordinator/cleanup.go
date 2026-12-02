@@ -830,6 +830,7 @@ type purgeObject struct {
 	ProjectID *string `json:"projectId,omitempty"`
 	Scope     string  `json:"scope,omitempty"`
 	Hash      *string `json:"hash,omitempty"`
+	EventSHA  *string `json:"eventSha256,omitempty"`
 }
 
 // addPurgeTask: a store object or a span deletion still to do after the rows went.
@@ -841,6 +842,10 @@ func addPurgeTask(q *Request, t purgeTask) error {
 // spans of its executions become purge tasks.
 func purgeCascade(q *Request, c *cascade) error {
 	objects, err := q.db().CleanupCascadeObjects(q.ctx(), nonNilStrs(c.sets["artifact"]))
+	if err != nil {
+		return err
+	}
+	archives, err := purgeEventArchives(q, c)
 	if err != nil {
 		return err
 	}
@@ -856,6 +861,9 @@ func purgeCascade(q *Request, c *cascade) error {
 	}
 	// An object is content-addressed (project/scope/hash) and may be shared: runPurgeTasks decides under the write lock.
 	keys, seen := map[string][]purgeObject{}, map[string]bool{}
+	for _, o := range archives {
+		keys[o.Store] = append(keys[o.Store], purgeObject{Key: eventArchiveKey(o.Digest), EventSHA: ptr(o.Digest)})
+	}
 	for _, o := range objects {
 		store := o.StoreID
 		if k := deref(o.StagingKey); k != "" {
@@ -875,11 +883,17 @@ func purgeCascade(q *Request, c *cascade) error {
 		}
 	}
 	if len(c.sets["execution"]) > 0 {
+		if err := q.db().PayloadPurgedExecutions(q.ctx(), c.sets["execution"]); err != nil {
+			return err
+		}
 		if err := addPurgeTask(q, purgeTask{purgeTaskPayload: purgeTaskPayload{ExecutionIDs: c.sets["execution"]}}); err != nil {
 			return err
 		}
 	}
 	if c.kind == "project" {
+		if err := q.db().PayloadPurgedProject(q.ctx(), c.id); err != nil {
+			return err
+		}
 		return q.db().CleanupProjectPurged(q.ctx(), c.id)
 	}
 	return nil
@@ -1210,6 +1224,13 @@ func runPurgeTasks(ctx context.Context, a *App, deadline time.Time) (int64, erro
 					}
 					if err := objectLock(ctx, q.tx, store, o.Key); err != nil {
 						return err
+					}
+					if o.EventSHA != nil {
+						if used, err := q.db().PayloadEventArchiveUsed(q.ctx(), db.PayloadEventArchiveUsedParams{
+							StoreID: store, Digest: *o.EventSHA,
+						}); err != nil || used {
+							return err
+						}
 					}
 					if o.Hash != nil {
 						if used, err := q.db().CleanupObjectUsed(q.ctx(), db.CleanupObjectUsedParams{StoreID: store, ProjectID: o.ProjectID, Scope: o.Scope,

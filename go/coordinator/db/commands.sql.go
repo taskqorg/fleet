@@ -11,7 +11,7 @@ import (
 
 const commandByID = `-- name: CommandByID :one
 
-SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at FROM command WHERE id=$1
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE id=$1
 `
 
 // Host commands (commands.go, docs/designs/fleet-standard.md S5): commandTransition alone moves a command's status.
@@ -33,6 +33,7 @@ func (q *Queries) CommandByID(ctx context.Context, id string) (Command, error) {
 		&i.Seq,
 		&i.UpdatedAt,
 		&i.TombstonedAt,
+		&i.PayloadRefs,
 	)
 	return i, err
 }
@@ -74,11 +75,11 @@ func (q *Queries) CommandStatusOf(ctx context.Context, id string) (CommandStatus
 }
 
 const commandUpsert = `-- name: CommandUpsert :exec
-INSERT INTO command(id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO command(id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, payload_refs)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
 ON CONFLICT (id) DO UPDATE SET execution_id=excluded.execution_id, session_id=excluded.session_id, host_id=excluded.host_id,
  project_id=excluded.project_id, kind=excluded.kind, handed_out=excluded.handed_out, traceparent=excluded.traceparent,
- payload=excluded.payload, updated_at=now()
+ payload=excluded.payload, payload_refs=excluded.payload_refs, updated_at=now()
 `
 
 type CommandUpsertParams struct {
@@ -93,6 +94,7 @@ type CommandUpsertParams struct {
 	HandedOut   *bool
 	Traceparent *string
 	Payload     []byte
+	PayloadRefs []byte
 }
 
 // A new command starts with its status; a put of an existing one changes everything but its status and stop detail.
@@ -109,12 +111,13 @@ func (q *Queries) CommandUpsert(ctx context.Context, arg CommandUpsertParams) er
 		arg.HandedOut,
 		arg.Traceparent,
 		arg.Payload,
+		arg.PayloadRefs,
 	)
 	return err
 }
 
 const commands = `-- name: Commands :many
-SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at FROM command
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command
 WHERE ($1::text IS NULL OR execution_id = $1)
  AND ($2::text IS NULL OR session_id = $2)
  AND ($3::text IS NULL OR kind = $3)
@@ -158,6 +161,7 @@ func (q *Queries) Commands(ctx context.Context, arg CommandsParams) ([]Command, 
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.PayloadRefs,
 		); err != nil {
 			return nil, err
 		}

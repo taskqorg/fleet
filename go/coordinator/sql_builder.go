@@ -1438,7 +1438,7 @@ func sqlSessionModel(id string) (string, []any) {
 
 // sqlSessionOrigins: the filtered conversations by origin, the origin filter left out (the Started by chips), and the
 // hidden ones of the same filter, the origin and listed filters left out (the Steps toggle): rows (origin, n), the hidden count as
-// origin ''. One statement over the count base.
+// origin ”. One statement over the count base.
 func sqlSessionOrigins(f rowFilter) (string, []any, error) {
 	g := f
 	g.Origins = nil
@@ -1624,4 +1624,18 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 	}
 	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, kind, verb, outcome, section, subject, title, actor, project_id, task_id,
 	 session_id, host_id, bot_id, experiment_id, group_key, detail FROM activity` + where(c) + " ORDER BY seq DESC LIMIT " + arg(limit), p
+}
+
+type purgedEventArchive struct {
+	Store  string `db:"store"`
+	Digest string `db:"digest"`
+}
+
+func purgeEventArchives(q *Request, c *cascade) ([]purgedEventArchive, error) {
+	a := &args{c: c}
+	where := c.goesWith("event", a)
+	if where == "false" {
+		return nil, nil
+	}
+	return typedRows[purgedEventArchive](q, `SELECT DISTINCT archive_store AS store, archive_sha256 AS digest FROM event WHERE archive_store IS NOT NULL AND archive_sha256 IS NOT NULL AND (`+where+`)`, a.vals)
 }

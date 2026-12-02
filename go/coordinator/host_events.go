@@ -70,7 +70,10 @@ func executionEventRecords(q *Request, id string) ([]eventRecord, error) {
 		return nil, err
 	}
 	es, err := q.db().EventsOfExecution(q.ctx(), &id)
-	return eventRecordsOf(es), err
+	if err != nil {
+		return nil, err
+	}
+	return eventRecordsOf(q, es)
 }
 
 // executionEventsOf: executionEventRecords as one JSON list in openJSON's form (lab_loop.go's transcripts).
@@ -113,7 +116,7 @@ func eventsWhere(q *Request, executionID string, typ *string) ([]eventRecord, er
 	if err != nil {
 		return nil, err
 	}
-	return eventRecordsOf(es), nil
+	return eventRecordsOf(q, es)
 }
 
 func eventKind(v eventRecord) string {

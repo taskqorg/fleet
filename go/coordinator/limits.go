@@ -42,13 +42,14 @@ type limitObs struct {
 	source   string
 }
 
-// limitHistory: every limit_reading since `since`, per subscription and period, oldest first.
+// limitHistory keeps recent readings and the latest older reading per subscription, period and UTC hour.
 func limitHistory(ctx context.Context, a *App, since int64, links quotaLinks) (map[string]map[string][]limitObs, error) {
 	rs, err := connDB(ctx, a).LimitReadingsSince(ctx, time.UnixMilli(since))
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]map[string][]limitObs{}
+	rawSince := time.Now().Add(-72 * time.Hour).UnixMilli()
 	add := func(account string, reading json.RawMessage, at int64) {
 		var v limitReading
 		if json.Unmarshal(reading, &v) != nil {
@@ -72,7 +73,12 @@ func limitHistory(ctx context.Context, a *App, since int64, links quotaLinks) (m
 		if out[account] == nil {
 			out[account] = map[string][]limitObs{}
 		}
-		out[account][period] = append(out[account][period], o)
+		history := out[account][period]
+		if n := len(history); n > 0 && at < rawSince && history[n-1].at/hourMs == at/hourMs {
+			history[n-1] = o
+			return
+		}
+		out[account][period] = append(history, o)
 	}
 	for _, r := range rs {
 		if links.members[r.AccountID] == "" {

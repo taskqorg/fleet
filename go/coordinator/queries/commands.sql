@@ -13,11 +13,11 @@ ORDER BY seq;
 
 -- name: CommandUpsert :exec
 -- A new command starts with its status; a put of an existing one changes everything but its status and stop detail.
-INSERT INTO command(id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload)
-VALUES (@id, @execution_id, @session_id, @host_id, @project_id, @kind, @status, @stop_detail, @handed_out, @traceparent, @payload)
+INSERT INTO command(id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, payload_refs)
+VALUES (@id, @execution_id, @session_id, @host_id, @project_id, @kind, @status, @stop_detail, @handed_out, @traceparent, @payload, sqlc.narg(payload_refs)::jsonb)
 ON CONFLICT (id) DO UPDATE SET execution_id=excluded.execution_id, session_id=excluded.session_id, host_id=excluded.host_id,
  project_id=excluded.project_id, kind=excluded.kind, handed_out=excluded.handed_out, traceparent=excluded.traceparent,
- payload=excluded.payload, updated_at=now();
+ payload=excluded.payload, payload_refs=excluded.payload_refs, updated_at=now();
 
 -- name: CommandStatusOf :one
 SELECT status FROM command WHERE id=$1 FOR UPDATE;
