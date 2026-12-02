@@ -264,7 +264,7 @@ func problemsSync(q *Request, source string, current []Problem) error {
 }
 
 // A held cause has no current observation. Preserve its state and break the sequence of clean passes.
-func problemsSyncExcept(q *Request, source string, current []Problem, hold func(string) (bool, *string)) error {
+func problemsSyncExcept(q *Request, source string, current []Problem, hold func(string) *Problem) error {
 	now := map[string]Problem{}
 	for _, p := range current {
 		now[p.Cause] = p
@@ -281,17 +281,26 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 			if p.RefreshText {
 				text = &p.Text
 			}
-			if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: h.ID, Text: text}); err != nil {
+			var data []byte
+			if p.Rule == diskCapacityRule {
+				data, err = problemData(source, p)
+				if err != nil {
+					return err
+				}
+			}
+			if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: h.ID, Text: text, Data: data}); err != nil {
 				return err
 			}
 			continue
 		}
 		if hold != nil {
-			if preserve, text := hold(h.Cause); preserve {
-				if h.Misses > 0 || text != nil {
-					if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Text: text}); err != nil {
-						return err
-					}
+			if p := hold(h.Cause); p != nil {
+				data, err := problemData(source, *p)
+				if err != nil {
+					return err
+				}
+				if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Text: &p.Text, Data: data}); err != nil {
+					return err
 				}
 				continue
 			}

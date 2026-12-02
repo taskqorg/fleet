@@ -125,7 +125,7 @@ func rulesPass(ctx context.Context, a *App) error {
 		if f.Text != nil {
 			txt = *f.Text
 		}
-		data := ruleProblemData{Exemplars: f.Exemplars, Value: f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
+		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
@@ -133,7 +133,7 @@ func rulesPass(ctx context.Context, a *App) error {
 		ps = append(ps, p)
 	}
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSyncExcept(q, "rules", ps, func(cause string) (bool, *string) {
+		return problemsSyncExcept(q, "rules", ps, func(cause string) *Problem {
 			return holdDiskCapacityProblem(cause, active, diskReadings)
 		})
 	}); err != nil {
@@ -148,7 +148,7 @@ func rulesPass(ctx context.Context, a *App) error {
 // ruleProblemData: the data of a rule finding's problem (Problem.Data, problems.go, is still a map).
 type ruleProblemData struct {
 	Exemplars   []string                     `json:"exemplars"`
-	Value       float64                      `json:"value"`
+	Value       *float64                     `json:"value,omitempty"`
 	HostID      *string                      `json:"hostId,omitempty"`
 	StoreID     *string                      `json:"storeId,omitempty"`
 	ExecutionID *string                      `json:"executionId,omitempty"`
