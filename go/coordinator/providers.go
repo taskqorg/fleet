@@ -1161,8 +1161,12 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "Read whether the exact head contains an exact base commit.",
-    "inputSchema": {"type": "object", "required": ["owner", "repo", "base", "head"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "base": {"type": "string"}, "head": {"type": "string"}}},
+    "description": "Read whether the exact head contains the exact base commit. Both base and head require a full 40-character lowercase hexadecimal commit SHA. Copy the full SHA from an authorized Fleet release manifest, delivery record, or repository commit record. If you have a release tag, branch, or abbreviated SHA, resolve it to the full commit SHA using an authorized record first. The Fleet gateway rejects malformed path fields with HTTP 400 before contacting GitHub. An upstream GitHub 404 means GitHub could not find the repository or commits under the current access.",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "base", "head"], "properties": {
+     "owner": {"type": "string"}, "repo": {"type": "string"},
+     "base": {"type": "string", "pattern": "^[a-f0-9]{40}$", "description": "Full 40-character lowercase hexadecimal SHA of the base commit."},
+     "head": {"type": "string", "pattern": "^[a-f0-9]{40}$", "description": "Full 40-character lowercase hexadecimal SHA of the head commit."}
+    }},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "base": "^[a-f0-9]{40}$", "head": "^[a-f0-9]{40}$"}
    },
    "pulls_open": {
