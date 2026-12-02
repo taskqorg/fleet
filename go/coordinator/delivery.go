@@ -469,6 +469,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 			pinsViewPass(pinsCtx, a, g.open, g.closed)
 			pins.End(pinsErr)
 		}
+		if keyedRepo[key] && strings.EqualFold(name, githubPublicRepo) && slices.Contains(t.projects, "fleet") {
+			deliveryCIWorkerPass(pollCtx, a, g.open, now)
+		}
 		its, l, merged := deliveryStagesWithMerged(t.projects[0], name, g, rollout, now)
 		if strings.EqualFold(name, githubPublicRepo) {
 			if err := qualifyFleetTaskDeliveries(repoCtx, a, t.projects, merged, rollout); err != nil {

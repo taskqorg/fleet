@@ -211,13 +211,15 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
 - **Fleet identity.** PDS18 requires a ready private `taskqorg-fleet-publisher` App for `taskqorg/fleet` alone. The [operator procedure](deploy/infrastructure/README.md#fleet-publishing-identity) pins the IDs and baseline grant.
   Accept exactly baseline or baseline plus Workflows write. Check both token scopes for exact equality. Only the repo token can add Workflows write. Readiness reports verified scope and identity.
   The coordinator scopes operations. The publisher requires systemd socket activation, renews tokens and checks Linux peer UID per request. Design and CI recovery use separate grants. [Remote publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing).
-- **Failed-job logs.** Both MCP servers expose read-only `ci_logs` by provider job ID and exact live SHA of the granted execution branch. Verify the failed job's repo, branch and SHA. The ID pins the attempt. Include the workflow attempt number if supplied.
-  For GitLab MR head refs, verify the same-project MR's source branch and SHA and the job pipeline's membership and ref.
-  Return failed step or stage metadata, error windows and tail within 16 KiB of JSON. Flag omissions, unavailable sources and partial scans. Mark where a partial scan ends. Redact credentials spanning or cut by reads before selecting windows. Expose only classified provider errors.
+- **Failed-job logs.** Both MCP servers expose read-only `ci_logs` by provider job ID and exact live SHA on the granted execution branch. Verify repo, branch and SHA. The job ID pins the attempt. Include its workflow attempt number when supplied.
+  For GitLab MR head refs, verify the same-project MR's source branch and SHA, and pipeline membership and ref.
+  Return failed step or stage metadata, error windows and tail within 16 KiB of JSON. Flag omissions and unavailable sources. Mark partial scan endpoints. Redact credentials spanning or cut by reads before selecting windows. Expose classified provider errors only.
 - **PR-head CI recovery.** Owner-granted `integration.ciRerun` pins one repo, the non-deployment workflow blob, required jobs and worker profiles. Fleet pilots GitHub `ci.yml` jobs `go` and `app`.
-  With transient-failure evidence, the worker sends `rerun_failed` with PR, exact head, run, observed attempt and reason. The coordinator journals it, rechecks active task, execution, actor and policy, then grants one eligible host a dispatch claim per repo, PR and head. Keep the source execution active through the claim.
-  After an ambiguous POST, only read back. Recheck a confirmed rate limit when due. Journal attempts and failed job IDs. Readback follows the immutable run after PR movement or closure and checks required jobs in the replacement attempt.
-  `ci_recovery` reads the ledger without provider calls. Send a second red or unconfirmed result to the worker's session while the task allows work. Merge groups use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
+  For transient failures use `rerun_failed` with PR, exact head, run, observed attempt and reason. Fleet journals and rechecks active task, execution, actor and policy before granting one host a claim per repo, PR and head. Keep the source execution active through claim.
+  Read back ambiguous POSTs. Recheck confirmed rate limits when due. Journal attempts and failed jobs. Readback follows the immutable run after PR movement or closure and checks required jobs in the replacement attempt.
+  `ci_recovery` reads the ledger locally. Send a second red or unconfirmed result to eligible worker sessions. Merge groups use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
+- **PR CI wake.** Wake the owning worker once per open, ready Fleet PR head on required CI failure or no CI run over ten minutes after readiness.
+  Link the failed check or PR checks. Use the recovery budget.
 - **CI and delivery blockers.** Workers use [`publishing_report_blocker`](contracts/ops-publishing.schema.json) for persistent access, diagnostic or provider blockers from an active task-bound write worktree. One open Problem per delivery target and cause, and unconfirmed recovery readback, go to Problems duty. Known code and test failures go to the worker.
   Only the duty bot may ask the owner, with delivery, evidence, needed authority, options, consequences and recommendation. The question appears in the task, bot conversation, Needs you and authorized private Telegram.
   A confirmed head or run change, closure, resolution or relevant grant change withdraws it. One answer goes to the ordinary bot queue under current authority. An answer grants no credentials, CI run or policy bypass.
@@ -498,7 +500,7 @@ Signed normal-app capture and Linux replay staging support [Live, Wall and Acces
 
 PRs reach `main` through the GitHub merge queue only. Workers run `/code-review` before opening, enable auto-merge after `code-review` status, and rebase on `main` without merging or stacking. Worker cancellation permits reviewed rebase recovery. An orchestrator veto holds delivery until operator resume ([delivery pipeline](docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)).
 
-**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified workflow, issuer and host evidence.
+**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and queue tree. Unresolved impact stays pending. Cutover requires qualified workflow, issuer and host evidence.
 
 Fleet tasks declare visual impact before the first production writer. See [visual task stages and fast-track evidence](docs/design-system/README.md#task-stages).
 

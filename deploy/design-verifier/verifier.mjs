@@ -1,4 +1,4 @@
-import { ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
+import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
 import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
@@ -48,7 +48,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     const blocked = err instanceof DesignBlocked || err instanceof ProtectedDesignRejection;
     conclusion = blocked ? 'failure' : null;
     evidenceState = err instanceof DesignAbsent ? 'absent' : blocked ? 'blocked' : 'unknown';
-    const reason = err instanceof VerificationWait || blocked ? err.message :
+    const reason = err instanceof VerificationWait || err instanceof ProtectedImpactUnverified || blocked ? err.message :
       'Protected verification could not confirm provider or local evidence';
     evidence = { ...event, classification: blocked ? 'visual-or-unknown' : 'pending', reason: publicReason(reason) };
   }
@@ -71,9 +71,8 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
         if (!runner) {
-          if (fleet && event.kind === 'pull_request') await select();
           if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
-          throw new DesignBlocked('Protected normal-route verification is unconfigured for this change');
+          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
         }
         const measured = await runner.impact(event, paths, git, visual);
         policy = measured.policy;

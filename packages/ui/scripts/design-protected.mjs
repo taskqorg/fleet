@@ -8,6 +8,7 @@ import { verifyRetainedDesignEvidence } from './design-evidence.mjs';
 const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 export class ProtectedDesignRejection extends Error {}
+export class ProtectedImpactUnverified extends Error {}
 const reject = message => { throw new ProtectedDesignRejection('Protected design verification: ' + message); };
 
 export function candidateChanges(repositoryDir, { kind, base, head }) {
@@ -78,11 +79,10 @@ export async function verifyProtectedDesignCandidate(event, adapter) {
     const measured = await adapter.measureImpact(event, impact.unknown);
     requireFence(measured, event);
     for (const path of impact.unknown) {
-      if (!Object.hasOwn(measured.paths ?? {}, path)) reject('visual impact is unverified for ' + path);
-      const cases = measured.paths[path];
+      const cases = Object.hasOwn(measured.paths ?? {}, path) ? measured.paths[path] : undefined;
       // An empty array is a positive nonvisual finding by the protected reviewer.
       if (!Array.isArray(cases) || cases.some(key => typeof key !== 'string' || !key.trim()))
-        reject('visual impact is unverified for ' + path);
+        throw new ProtectedImpactUnverified('Protected design verification: visual impact is unverified for ' + path);
       for (const key of cases) scope.add(key);
     }
   }

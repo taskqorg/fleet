@@ -270,7 +270,22 @@ test('the verifier gives each original head its own receipt and fences the cumul
   queueMemberLimit = 2;
   groupTrusted = false;
   assert.equal((await evaluate(group, deps)).conclusion, null);
-  assert.equal((await evaluate(unknown, deps)).conclusion, 'failure');
+  const unconfigured = await evaluate(unknown, { ...deps, fleet: { evidence: async () => {
+    assert.fail('Unknown impact must not request owner evidence');
+  } } });
+  assert.equal(unconfigured.conclusion, null);
+  assert.equal(unconfigured.evidenceState, 'unknown');
+  assert.match(unconfigured.reason, /impact review is unconfigured/);
+  const unmapped = await evaluate(unknown, { ...deps, runner: {
+    impact: event => ({ ...event, paths: {} }),
+  } });
+  assert.equal(unmapped.conclusion, null);
+  assert.match(unmapped.reason, /visual impact is unverified/);
+  const nonvisual = await evaluate(unknown, { ...deps, runner: {
+    impact: (event, paths) => ({ ...event, paths: Object.fromEntries(paths.map(path => [path, []])) }),
+  } });
+  assert.equal(nonvisual.conclusion, 'success');
+  assert.equal(nonvisual.classification, 'nonvisual');
   const stopped = new AbortController(); stopped.abort();
   let stoppedWrites = 0;
   await assert.rejects(evaluate(unknown, { ...deps, signal: stopped.signal,
