@@ -16,6 +16,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -146,9 +147,13 @@ func TestTelegramMenuPublication(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, rejection, wantError string }{
-		{"unavailable member", "Bad Request: USER_ID_INVALID", ""},
-		{"unexpected rejection", "Bad Request: BOT_COMMAND_INVALID", "BOT_COMMAND_INVALID"},
+	for _, tc := range []struct {
+		name, rejection, wantReason, wantError string
+		wantStreak                             int
+	}{
+		{"unavailable member", "Bad Request: USER_ID_INVALID", "user-id-invalid", "", 0},
+		{"invalid command", "Bad Request: BOT_COMMAND_INVALID", "command-invalid", "telegram: command menu rejected (HTTP 400, command-invalid)", 1},
+		{"unknown rejection", "Bad Request: BOT_COMMAND_INVALID (invented private payload)", "unknown", "telegram: command menu rejected (HTTP 400, unknown)", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := telegramCall
@@ -201,9 +206,43 @@ func TestTelegramMenuPublication(t *testing.T) {
 			`, targetID); err != nil {
 				t.Fatal(err)
 			}
-			err := telegramMenu(e.ctx, e.app)
-			if (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
+			ctx, poll := obs.Start(e.ctx, "pass.telegram-poll", obs.KindPass)
+			var rejected []*obs.Span
+			obs.SetSink(func(s *obs.Span) {
+				if s.TraceID == poll.TraceID && s.Name == "telegram.poll.menu-rejection" {
+					rejected = append(rejected, s)
+				}
+			})
+			t.Cleanup(func() { obs.SetSink(nil) })
+			err := telegramMenu(ctx, e.app)
+			if (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || err.Error() != tc.wantError)) {
 				t.Errorf("menu error = %v, want %q", err, tc.wantError)
+			}
+			wantRejections := map[string]map[string]string{
+				"private-chat-not-found": {"fleet.telegram_menu.scope": "chat", "http.status_code": "400"},
+				"group-upgraded":         {"fleet.telegram_menu.scope": "chat_member", "http.status_code": "400"},
+				"bot-kicked":             {"fleet.telegram_menu.scope": "chat_member", "http.status_code": "403"},
+				tc.wantReason:            {"fleet.telegram_menu.scope": "chat_member", "http.status_code": "400"},
+			}
+			for _, s := range rejected {
+				reason := s.Attrs["fleet.telegram_menu.reason"]
+				want, ok := wantRejections[reason]
+				if ok {
+					want["fleet.telegram_menu.reason"] = reason
+				}
+				if !ok || !maps.Equal(s.Attrs, want) || s.ParentSpanID != poll.SpanID || s.Kind != obs.KindCheck {
+					t.Errorf("unexpected rejection span %s %v", s.Kind, s.Attrs)
+				}
+				delete(wantRejections, reason)
+			}
+			if len(wantRejections) != 0 {
+				t.Errorf("missing rejection spans: %v", wantRejections)
+			}
+			// The same member is used in each case. Only unexpected rejections advance the streak.
+			member := telegramMenuTarget(tgScope{Type: "chat_member", ChatID: -100, UserID: 42}, "").cause()
+			var streak int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT streak FROM provider_poll_backoff WHERE id=$1), 0)`, member).Scan(&streak); err != nil || streak != tc.wantStreak {
+				t.Errorf("member rejection streak = %d, want %d, query error %v", streak, tc.wantStreak, err)
 			}
 			var pending int
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM provider_poll_backoff WHERE id=$1`, targetID).Scan(&pending); err != nil || pending != 0 {

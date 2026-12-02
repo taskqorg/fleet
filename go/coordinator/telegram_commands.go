@@ -17,6 +17,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // tgCommand: one command of the channel.
@@ -327,49 +328,106 @@ func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgSco
 	args := tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code}
 	target := telegramMenuTarget(scope, code)
 	return providerPoll(ctx, a, target, func() (bool, providerPollReply, error) {
+		startedAt := time.Now()
 		line := telegramCall(ctx, a, target.endpoint, args)
 		reply, err := tgParse(line)
 		observation := providerGatewayReply(line)
-		if !reply.OK {
-			observation.skipReason = telegramMenuSkip(scope.Type, observation.status, reply.Description)
-			if observation.skipReason != "" {
-				return observation.skipReason == "missing-chat", observation, nil
-			}
+		if err == nil {
+			return false, observation, nil
 		}
-		return false, observation, err
+		if observation.status < 400 || observation.status >= 600 {
+			return false, observation, errors.New("telegram: command menu call failed")
+		}
+		reason := "unknown"
+		if !reply.OK {
+			reason = telegramMenuReason(observation.status, reply.Description)
+			observation.skipReason = telegramMenuSkip(scope.Type, reason)
+		}
+		telegramMenuRejection(ctx, startedAt, scope.Type, observation.status, reason)
+		if observation.skipReason != "" {
+			return observation.skipReason == "missing-chat", observation, nil
+		}
+		return false, observation, fmt.Errorf("telegram: command menu rejected (HTTP %d, %s)", observation.status, reason)
 	})
 }
 
-func telegramMenuSkip(scope string, status int16, description string) string {
-	if scope != "chat" && scope != "chat_member" {
-		return ""
-	}
+// Match exact Telegram replies and emit fixed values. The reply description can contain private data.
+func telegramMenuReason(status int16, description string) string {
 	switch status {
 	case 400:
 		switch description {
-		case "Bad Request: chat not found", "Bad Request: private chat not found",
-			"Bad Request: group chat was upgraded to a supergroup chat", "Bad Request: PEER_ID_INVALID":
-			return "missing-chat"
-		case "Bad Request: member not found", "Bad Request: user not found", "Bad Request: USER_ID_INVALID":
-			if scope == "chat_member" {
-				return "missing-member"
-			}
+		case "Bad Request: chat not found":
+			return "chat-not-found"
+		case "Bad Request: private chat not found":
+			return "private-chat-not-found"
+		case "Bad Request: group chat was upgraded to a supergroup chat":
+			return "group-upgraded"
+		case "Bad Request: PEER_ID_INVALID":
+			return "peer-id-invalid"
+		case "Bad Request: member not found":
+			return "member-not-found"
+		case "Bad Request: user not found":
+			return "user-not-found"
+		case "Bad Request: USER_ID_INVALID":
+			return "user-id-invalid"
+		case "Bad Request: BOT_COMMAND_INVALID":
+			return "command-invalid"
+		case "Bad Request: BOT_COMMAND_DESCRIPTION_INVALID":
+			return "command-description-invalid"
+		case "Bad Request: LANG_CODE_INVALID":
+			return "language-code-invalid"
+		case "Bad Request: USER_BOT_REQUIRED":
+			return "bot-required"
 		}
 	case 403:
 		switch description {
-		case "Forbidden: the group chat was deleted", "Forbidden: bot was kicked from the group chat",
-			"Forbidden: bot was kicked from the supergroup chat", "Forbidden: bot is not a member of the group chat",
+		case "Forbidden: the group chat was deleted":
+			return "group-deleted"
+		case "Forbidden: bot was kicked from the group chat", "Forbidden: bot was kicked from the supergroup chat":
+			return "bot-kicked"
+		case "Forbidden: bot is not a member of the group chat",
 			"Forbidden: bot is not a member of the supergroup chat":
-			if scope == "chat_member" {
-				return "missing-chat"
-			}
+			return "bot-not-member"
 		case "Forbidden: user is deactivated":
-			if scope == "chat" {
-				return "missing-chat"
-			}
+			return "user-deactivated"
+		}
+	}
+	return "unknown"
+}
+
+func telegramMenuSkip(scope, reason string) string {
+	switch reason {
+	case "chat-not-found", "private-chat-not-found", "group-upgraded", "peer-id-invalid":
+		if scope == "chat" || scope == "chat_member" {
+			return "missing-chat"
+		}
+	case "member-not-found", "user-not-found", "user-id-invalid":
+		if scope == "chat_member" {
+			return "missing-member"
+		}
+	case "group-deleted", "bot-kicked", "bot-not-member":
+		if scope == "chat_member" {
+			return "missing-chat"
+		}
+	case "user-deactivated":
+		if scope == "chat" {
+			return "missing-chat"
 		}
 	}
 	return ""
+}
+
+func telegramMenuRejection(ctx context.Context, at time.Time, scope string, status int16, reason string) {
+	switch scope {
+	case "chat", "chat_member", "all_private_chats", "all_group_chats":
+	default:
+		scope = "unknown"
+	}
+	_, span := obs.StartAt(ctx, "telegram.poll.menu-rejection", obs.KindCheck, at)
+	span.Set("http.status_code", fmt.Sprint(status))
+	span.Set("fleet.telegram_menu.scope", scope)
+	span.Set("fleet.telegram_menu.reason", reason)
+	span.End(nil)
 }
 
 // tgScope: a BotCommandScope.

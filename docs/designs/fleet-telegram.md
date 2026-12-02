@@ -79,6 +79,8 @@ Everything here is read from Fleet state; no worker turn runs.
 - **Overlap** (same pass): when another Fleet conversation, on any host, runs on one of a work item's tasks, the room hears once, with [Join it] (the work item moves to that conversation: later messages go there) and [Work separately]. A tap counts from a linked person who may see the room's project.
 - **Milestones** (same pass): a work item's room hears once when its pull request opens, fails its checks or merges, and when its task completes or fails (`ms:<work>:<event>`); the status message follows. Fleet knows delivery as pull request stages; a project's own DEV or LIVE deploys reach the chat as the worker's answers.
 
+Each provider HTTP rejection while publishing command menus, including a benign skip, adds a `telegram.poll.menu-rejection` check span to the existing poll trace. Use `telemetry_trace` to read the startup poll under the existing system telemetry grant. The span carries HTTP status, the allowlisted scope type and a reason category matched against exact provider descriptions. Unmatched responses use `unknown`. Menu failure logs and these spans omit the provider body, Telegram IDs, credentials, command content and per-person labels.
+
 ### Private decision inbox
 
 The [PilotQ card contract](../contracts/telegram-cards.md) governs presentation in the inbox and rooms.
