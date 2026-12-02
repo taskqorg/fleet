@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -292,62 +291,48 @@ func browserProbe(config M, home string, authority *browserAuthority) error {
 	return nil
 }
 
-func (e *executor) browserAccess(ctx context.Context, projectID string) (contract.BrowserAccessReply, int, string) {
-	access, status, reason := requestBrowserAccess(ctx, e.url, e.token, contract.BrowserAccessRequest{ProjectId: projectID})
+func (e *executor) browserAccess(ctx context.Context, projectID string) (contract.BrowserAccessReply, int) {
+	access, status := requestBrowserAccess(ctx, e.url, e.token, contract.BrowserAccessRequest{ProjectId: projectID})
 	if status != http.StatusOK {
-		return access, status, reason
+		return access, status
 	}
 	if access.Production == nil && access.ClientId == "" && access.ClientSecret == "" {
-		return access, http.StatusNoContent, ""
+		return access, http.StatusNoContent
 	}
 	if _, err := browserAccessOrigin(projectID, access); err != nil {
-		return contract.BrowserAccessReply{}, 0, "coordinator returned an invalid browser credential reply"
+		return contract.BrowserAccessReply{}, 0
 	}
-	return access, http.StatusOK, ""
+	return access, http.StatusOK
 }
 
-// requestBrowserAccess returns only fixed failure reasons and the HTTP status. The
-// response, redirect location and transport error can contain private data.
-func requestBrowserAccess(ctx context.Context, coordinator, token string, request contract.BrowserAccessRequest) (contract.BrowserAccessReply, int, string) {
+func requestBrowserAccess(ctx context.Context, coordinator, token string, request contract.BrowserAccessRequest) (contract.BrowserAccessReply, int) {
 	var access contract.BrowserAccessReply
 	base, err := url.Parse(coordinator)
 	if err != nil || (base.Scheme != "https" && !(base.Scheme == "http" && (base.Hostname() == "127.0.0.1" || base.Hostname() == "::1" || base.Hostname() == "localhost"))) {
-		return access, 0, "coordinator URL is invalid for browser access"
+		return access, 0
 	}
 	resp, err := postJSONCtx(ctx, outboxClient, coordinator+contract.RouteBrowserAccess.Path, token, request)
 	if err != nil {
-		return access, 0, "coordinator request failed before receiving a response"
+		return access, 0
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusServiceUnavailable && request.ProjectId == contract.ProductionBrowserProject && !siteManaged(request.Managed) {
-			var problem struct {
-				Message string `json:"message"`
-			}
-			if json.NewDecoder(io.LimitReader(resp.Body, contract.BrowserAccessBytes)).Decode(&problem) == nil &&
-				problem.Message == contract.ProductionBrowserCredentialInvalid {
-				return access, resp.StatusCode, contract.ProductionBrowserCredentialInvalid
-			}
-		}
-		return access, resp.StatusCode, fmt.Sprintf("browser access route returned HTTP %d", resp.StatusCode)
+		return access, resp.StatusCode
 	}
 	if request.ProjectId == "" && siteManaged(request.Managed) {
 		if err := json.NewDecoder(resp.Body).Decode(&access); err != nil {
-			return contract.BrowserAccessReply{}, 0, "coordinator returned an invalid browser access plan"
+			return contract.BrowserAccessReply{}, 0
 		}
 		if access.Production != nil || access.ClientId != "" || access.ClientSecret != "" {
-			return contract.BrowserAccessReply{}, 0, "coordinator returned an invalid browser access plan"
+			return contract.BrowserAccessReply{}, 0
 		}
-		return access, http.StatusOK, ""
+		return access, http.StatusOK
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, contract.BrowserAccessBytes+1))
-	if err != nil {
-		return contract.BrowserAccessReply{}, 0, "coordinator response could not be read"
+	if err != nil || len(raw) > contract.BrowserAccessBytes || json.Unmarshal(raw, &access) != nil {
+		return contract.BrowserAccessReply{}, 0
 	}
-	if len(raw) > contract.BrowserAccessBytes || json.Unmarshal(raw, &access) != nil {
-		return contract.BrowserAccessReply{}, 0, "coordinator returned an invalid browser credential reply"
-	}
-	return access, http.StatusOK, ""
+	return access, http.StatusOK
 }
 
 func browserAccessOrigin(projectID string, access contract.BrowserAccessReply) (string, error) {
@@ -416,7 +401,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 	access, local, productionErr := localBrowserAccess(projectID)
 	if !local {
 		var status int
-		access, status, _ = e.browserAccess(e.baseCtx(), projectID)
+		access, status = e.browserAccess(e.baseCtx(), projectID)
 		if status != http.StatusOK && status != http.StatusNoContent && status != http.StatusNotFound {
 			productionErr = errors.New("browser-production-authority-unavailable")
 		}
@@ -479,16 +464,15 @@ func (e *executor) productionBrowserStatus() (*bool, []contract.EdgeProblem) {
 }
 
 func (e *executor) probeProductionBrowser() (bool, string) {
-	access, status, reason := e.browserAccess(e.baseCtx(), contract.ProductionBrowserProject)
+	access, status := e.browserAccess(e.baseCtx(), contract.ProductionBrowserProject)
 	switch status {
 	case http.StatusNoContent:
 		return false, "" // the host has no production browser grant
+	case http.StatusServiceUnavailable:
+		return false, "Coordinator production browser credential is missing or invalid"
 	case http.StatusOK:
 	default:
-		if reason == contract.ProductionBrowserCredentialInvalid {
-			return false, reason
-		}
-		return false, "Production browser credential could not be retrieved (" + reason + ")"
+		return false, "Production browser credential could not be retrieved"
 	}
 	authority, err := newBrowserAuthority(M{"projectId": contract.ProductionBrowserProject}, access)
 	if err != nil {

@@ -105,7 +105,7 @@ func readGenericBrowserAccess(root, projectID string) (contract.BrowserAccessRep
 
 func readProductionBrowserAccess(root string) (contract.BrowserAccessReply, error) {
 	var access contract.BrowserAccessReply
-	unready := errors.New(contract.ProductionBrowserCredentialInvalid)
+	unready := errors.New("Coordinator production browser credential is missing or invalid")
 	if !filepath.IsAbs(root) {
 		return access, unready
 	}

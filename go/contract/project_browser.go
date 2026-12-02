@@ -21,8 +21,6 @@ const (
 	SiteAccessEvidenceAge    = SiteAccessRefresh + time.Minute
 )
 
-const ProductionBrowserCredentialInvalid = "Coordinator production browser credential is missing or invalid"
-
 // BrowserBindingProduction is the file configuration. Header values are env
 // names here and are resolved only by the trusted process that owns the file.
 type BrowserBindingProduction struct {

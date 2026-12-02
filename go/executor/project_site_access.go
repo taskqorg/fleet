@@ -34,7 +34,7 @@ type siteBrowserFence struct {
 }
 
 func (f *siteBrowserFence) current() bool {
-	reply, status, _ := requestBrowserAccess(context.Background(), f.Coordinator, f.Token, f.Request)
+	reply, status := requestBrowserAccess(context.Background(), f.Coordinator, f.Token, f.Request)
 	return status == http.StatusOK && siteManaged(reply.Managed) &&
 		reply.Generation != nil && *reply.Generation == str0(f.Request.Generation)
 }
@@ -64,7 +64,7 @@ func (e *executor) recordSiteProbe(project, execution string, reply contract.Bro
 
 func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: ref.ProjectId, TargetId: &ref.TargetId}
-	reply, status, _ := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)
+	reply, status := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)
 	if status != http.StatusOK || reply.Production == nil || reply.TargetId == nil || *reply.TargetId != ref.TargetId {
 		return
 	}
@@ -114,7 +114,7 @@ func (e *executor) projectSiteStatus(active []string) []contract.BrowserTargetOb
 				health.mu.Unlock()
 			}()
 			if refresh {
-				plan, status, _ := requestBrowserAccess(e.baseCtx(), e.url, e.token, contract.BrowserAccessRequest{Managed: new(true)})
+				plan, status := requestBrowserAccess(e.baseCtx(), e.url, e.token, contract.BrowserAccessRequest{Managed: new(true)})
 				if status == http.StatusOK && siteManaged(plan.Managed) {
 					requested = append(requested, plan.Targets...)
 				}
@@ -169,7 +169,7 @@ func (e *executor) recheckProjectSites(payload any, project *contract.AgentSiteA
 func (e *executor) prepareExecutionBrowser(payload any, execution, home string, declared bool) (M, *browserAuthority, error) {
 	project := browserProject(payload)
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: project, ExecutionId: &execution}
-	reply, status, _ := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)
+	reply, status := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)
 	if !declared && status == http.StatusOK && reply.Managed != nil && !*reply.Managed {
 		// The coordinator confirmed that this project still uses the legacy binding.
 		return e.prepareBrowser(payload, home)
