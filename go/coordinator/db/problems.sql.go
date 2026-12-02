@@ -456,16 +456,24 @@ func (q *Queries) ProblemIsOpen(ctx context.Context, cause string) (bool, error)
 }
 
 const problemMissed = `-- name: ProblemMissed :exec
-UPDATE problem SET misses = $1 WHERE id = $2
+UPDATE problem SET misses = $1, text = coalesce($2, text), data = coalesce($3::jsonb, data)
+WHERE id = $4 AND (misses <> $1 OR text <> $2::text OR data <> $3::jsonb)
 `
 
 type ProblemMissedParams struct {
 	Misses int32
+	Text   *string
+	Data   []byte
 	ID     string
 }
 
 func (q *Queries) ProblemMissed(ctx context.Context, arg ProblemMissedParams) error {
-	_, err := q.db.Exec(ctx, problemMissed, arg.Misses, arg.ID)
+	_, err := q.db.Exec(ctx, problemMissed,
+		arg.Misses,
+		arg.Text,
+		arg.Data,
+		arg.ID,
+	)
 	return err
 }
 
@@ -543,17 +551,19 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 }
 
 const problemPresent = `-- name: ProblemPresent :exec
-UPDATE problem SET misses = 0, seen_at = now(), text = coalesce($1, text) WHERE id = $2
+UPDATE problem SET misses = 0, seen_at = now(), text = coalesce($1, text),
+ data = coalesce($2::jsonb, data) WHERE id = $3
 `
 
 type ProblemPresentParams struct {
 	Text *string
+	Data []byte
 	ID   string
 }
 
 // A sync source still sees the cause: its miss count clears; text refreshed when given.
 func (q *Queries) ProblemPresent(ctx context.Context, arg ProblemPresentParams) error {
-	_, err := q.db.Exec(ctx, problemPresent, arg.Text, arg.ID)
+	_, err := q.db.Exec(ctx, problemPresent, arg.Text, arg.Data, arg.ID)
 	return err
 }
 

@@ -27,10 +27,12 @@ WHERE id = @id;
 
 -- name: ProblemPresent :exec
 -- A sync source still sees the cause: its miss count clears; text refreshed when given.
-UPDATE problem SET misses = 0, seen_at = now(), text = coalesce(sqlc.narg(text), text) WHERE id = @id;
+UPDATE problem SET misses = 0, seen_at = now(), text = coalesce(sqlc.narg(text), text),
+ data = coalesce(sqlc.narg(data)::jsonb, data) WHERE id = @id;
 
 -- name: ProblemMissed :exec
-UPDATE problem SET misses = @misses WHERE id = @id;
+UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
+WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <> sqlc.narg(data)::jsonb);
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text
