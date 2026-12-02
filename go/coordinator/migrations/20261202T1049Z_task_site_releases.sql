@@ -10,6 +10,8 @@ CREATE TABLE task_site_release (
     PRIMARY KEY (task_id, pr_number, merge_sha, release_tag, release_target)
 );
 
+LOCK TABLE task_delivery_result IN SHARE ROW EXCLUSIVE MODE;
+
 INSERT INTO task_site_release(task_id, project_id, pr_number, pr_url, merge_sha, head_sha, release_tag, release_target)
 SELECT task_id, project_id, (proof->>'number')::bigint, proof->>'url', proof->>'mergeSha',
        proof->>'headSha', proof->>'release', proof->>'releaseTarget'

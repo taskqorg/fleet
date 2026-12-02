@@ -476,11 +476,26 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 	}
 	retryNext := keep // st.RetryRuns stays whole until the loop ends, so a flush keeps the runs still to retry
+	mergeAt := map[int64]string{}
+	for _, p := range prs {
+		mergeAt[p.Number] = p.Merged
+	}
+	for _, p := range pulls {
+		if p.MergedAt != nil {
+			mergeAt[p.Number] = *p.MergedAt
+		}
+	}
 	var todo []dhRun
 	queued := map[int64]bool{} // a run on two pages (the list moved between reads) is read once
 	for _, r := range runs {
 		if o, ok := have[r.ID]; r.Status != "completed" || ok && o.Attempt == r.Attempt || tries[r.ID] >= dhRetries || queued[r.ID] {
 			continue
+		}
+		if previous, ok := have[r.ID]; ok && previous.Pr != nil {
+			merged := mergeAt[*previous.Pr]
+			if merged != "" && previous.Completed != nil && *previous.Completed <= merged && r.StartedAt > merged {
+				continue // Keep the attempt that was observed before merge.
+			}
 		}
 		queued[r.ID] = true
 		todo = append(todo, r)

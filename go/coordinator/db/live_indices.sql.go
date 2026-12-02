@@ -318,6 +318,7 @@ WITH candidates AS (
     SELECT DISTINCT ON (t.id) t.id, t.created_at,
            (r.payload->>'uiOnSite')::pg_catalog.timestamptz AS landed,
            (p.payload->>'opened')::pg_catalog.timestamptz AS opened,
+           (p.payload->>'merged')::pg_catalog.timestamptz AS merged,
            p.number, p.payload, p.last_error, sr.head_sha
     FROM task_site_release sr JOIN task t ON t.id = sr.task_id
     JOIN delivery_pr p ON p.number = sr.pr_number AND p.payload->>'url' = sr.pr_url
@@ -330,7 +331,7 @@ WITH candidates AS (
       AND (r.payload->>'uiOnSite')::pg_catalog.timestamptz < $2::pg_catalog.timestamptz
     ORDER BY t.id, landed, sr.release_tag, sr.pr_number
 ), task_intervals AS (
-    SELECT c.id, c.created_at, c.landed, c.opened, c.number, c.payload, c.last_error, c.head_sha,
+    SELECT c.id, c.created_at, c.landed, c.opened, c.merged, c.number, c.payload, c.last_error, c.head_sha,
            tstzrange(c.created_at, c.landed, '[)') AS lifetime,
            tstzmultirange(tstzrange(greatest(c.created_at, least(c.opened, c.landed)), c.landed, '[)')) AS delivery,
            coalesce(w.during, '{}'::tstzmultirange) AS human,
@@ -369,7 +370,7 @@ WITH candidates AS (
     ) a ON true
     WHERE c.landed >= $3::pg_catalog.timestamptz
 ), partitioned AS (
-    SELECT i.id, i.created_at, i.landed, i.opened, i.number, i.payload, i.last_error, i.head_sha, i.lifetime, i.delivery, i.human, i.agent, i.rework, i.confirmed_attempt, i.timing_known, i.human * tstzmultirange(i.lifetime) AS wait_part,
+    SELECT i.id, i.created_at, i.landed, i.opened, i.merged, i.number, i.payload, i.last_error, i.head_sha, i.lifetime, i.delivery, i.human, i.agent, i.rework, i.confirmed_attempt, i.timing_known, i.human * tstzmultirange(i.lifetime) AS wait_part,
            (i.agent - i.human) * tstzmultirange(i.lifetime) AS agent_part,
            i.delivery - (i.human + i.agent) AS delivery_part
     FROM task_intervals i
@@ -387,7 +388,7 @@ SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog
             OR (i.payload->>'queueRemovals')::int > 0
             OR EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
                        AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL
-                       AND (r.payload->>'started')::pg_catalog.timestamptz <= i.landed)
+                       AND (r.payload->>'started')::pg_catalog.timestamptz <= i.merged)
             OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.number = i.number AND r.repo = 'taskqorg/fleet'
                        AND r.head_sha = i.head_sha AND r.dispatched AND r.updated_at <= i.landed AND r.tombstoned_at IS NULL)
           THEN 'retry'
@@ -395,7 +396,7 @@ SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog
             AND i.payload->>'prCiRetried' = 'false' AND i.payload ? 'mqCiDone' AND (i.payload->>'queueRuns')::int = 1
             AND NOT EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
                 AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL
-                AND r.payload->>'started' IS NULL AND (r.payload->>'created')::pg_catalog.timestamptz <= i.landed)
+                AND r.payload->>'started' IS NULL AND (r.payload->>'created')::pg_catalog.timestamptz <= i.merged)
           THEN 'first'
           ELSE 'unknown'
         END)::text AS attempt
@@ -458,10 +459,13 @@ WITH relevant AS MATERIALIZED (
     LEFT JOIN session s ON s.id=e.session_id
     LEFT JOIN execution_spend sp ON sp.execution_id=e.id
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-      AND e.started_at < $1::pg_catalog.timestamptz
-      AND (e.ended_at > $2::pg_catalog.timestamptz
-           OR e.started_at >= $2::pg_catalog.timestamptz
-           OR (e.ended_at IS NULL AND (e.state = 'running' OR e.observation <> 'confirmed')))
+      AND ((e.started_at < $1::pg_catalog.timestamptz
+            AND (e.ended_at > $2::pg_catalog.timestamptz
+              OR e.started_at >= $2::pg_catalog.timestamptz
+              OR (e.ended_at IS NULL AND (e.state = 'running' OR e.observation <> 'confirmed'))))
+           OR (e.started_at IS NULL AND e.ended_at > $2::pg_catalog.timestamptz
+              AND e.ended_at <= $1::pg_catalog.timestamptz
+              AND (e.state = 'succeeded' OR e.last_seen_at IS NOT NULL OR sp.cost_value > 0)))
       AND ($3::text IS NULL OR e.project_id = $3::text)
 ), rated AS (
     SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.priced, CASE
@@ -487,10 +491,10 @@ WITH relevant AS MATERIALIZED (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
            (r.priced IS NOT TRUE OR r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
-              OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
+              OR r.started_at IS NULL OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
     FROM rated r
     CROSS JOIN LATERAL generate_series(
-        greatest($2::pg_catalog.timestamptz, date_bin('1 hour', r.started_at, 'epoch'::pg_catalog.timestamptz)),
+        greatest($2::pg_catalog.timestamptz, date_bin('1 hour', coalesce(r.started_at, r.ended_at - interval '1 microsecond'), 'epoch'::pg_catalog.timestamptz)),
         least($1::pg_catalog.timestamptz - interval '1 hour',
               date_bin('1 hour', greatest(r.started_at, coalesce(r.ended_at, $1::pg_catalog.timestamptz)
                           - interval '1 microsecond'), 'epoch'::pg_catalog.timestamptz)),

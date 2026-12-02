@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestLiveTriad(t *testing.T) {
 		write(`INSERT INTO question(id,kind,project_id,task_id,state,text,asked_at,answered_at,addressed_to)
 		       VALUES($1,'operator_decision','fleet',$2,'answered','Fixture wait',$3,$4,$5)`, task+"-wait", task, at(1), at(9), testOwnerEmail)
 		write(`INSERT INTO delivery_pr(id,number,payload,project_id) VALUES($1,$2,$3,'fleet')`, task+"-pr", number,
-			map[string]any{"url": task, "mergeSha": strings.Repeat("b", 40), "headSha": strings.Repeat("c", 40), "opened": stamp(12),
+			map[string]any{"url": task, "mergeSha": strings.Repeat("b", 40), "headSha": strings.Repeat("c", 40), "opened": stamp(12), "merged": stamp(33),
 				"queueRuns": number, "prCiDone": stamp(21), "prCiRetried": false, "mqCiDone": stamp(30)})
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			row, err := taskLoad(q, task)
@@ -68,6 +69,23 @@ func TestLiveTriad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A disposable database models stopping immediately after the migration
+	// commits, before the normal schema-file pass on startup.
+	write(`DROP TRIGGER task_site_release_retain ON task_delivery_result; DROP TABLE task_site_release;`)
+	write(`DELETE FROM schema_migration WHERE id=$1`, taskSiteReleaseMigration)
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerURL := fmt.Sprintf("postgresql://fleet@/%s?host=%s&port=%d", e.dbName, e.sockDir, e.pgPort)
+	for _, candidate := range ms {
+		if candidate.id == taskSiteReleaseMigration {
+			if err := applyMigrations(e.ctx, ownerURL, []migration{candidate}); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
 	// The current proof can change through the legacy writer after rollback. The
 	// database trigger captures that write as well, with the first association retained.
 	write(`UPDATE task_delivery_result SET proof=$1 WHERE task_id='triad-first'`, map[string]any{
@@ -80,7 +98,7 @@ func TestLiveTriad(t *testing.T) {
 		t.Fatalf("legacy writer retained %d release correlations: %v", retained, err)
 	}
 	write(`INSERT INTO delivery_run(id,run_id,payload,project_id) VALUES('late-rerun',1,$1,'fleet')`,
-		map[string]any{"pr": 1, "attempt": 2, "created": stamp(20), "started": stamp(41)})
+		map[string]any{"pr": 1, "attempt": 2, "created": stamp(20), "started": stamp(36)})
 
 	write(`INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at)
 	       VALUES('triad-late-failure','agent_run','failed','confirmed','fleet','triad-first',$1,$2)`, at(39), at(45))
@@ -90,6 +108,9 @@ func TestLiveTriad(t *testing.T) {
 	       WHERE execution_id='triad-spend'`)
 	write(`INSERT INTO execution(id,kind,state,observation,project_id,started_at)
 	       VALUES('triad-accruing','agent_run','running','confirmed','fleet',$1)`, at(119))
+
+	write(`INSERT INTO execution(id,kind,state,observation,project_id,ended_at)
+	       VALUES('triad-missing-start','agent_run','succeeded','confirmed','fleet',$1)`, at(141))
 
 	var got contract.AnalyticsLiveIndicesReply
 	e.opInto(t, "analytics_live_indices", map[string]any{
@@ -110,7 +131,7 @@ func TestLiveTriad(t *testing.T) {
 	released, burn, unknown := got.Waste[0], got.Waste[1], got.Waste[2]
 	if released.Releases == nil || *released.Releases != 1 || released.DeliveredUsd != nil ||
 		burn.Releases == nil || *burn.Releases != 0 || burn.FailedUsd == nil || *burn.FailedUsd != 6.2 ||
-		burn.IncompleteRuns == 0 || unknown.Releases != nil || unknown.ReleaseCoverageReason == "" {
+		burn.IncompleteRuns == 0 || unknown.Releases != nil || unknown.ReleaseCoverageReason == "" || unknown.IncompleteRuns != 2 {
 		t.Fatalf("release and spend coverage: %+v", got.Waste)
 	}
 	// An absent run endpoint removes only that task from timing. The other task still supplies the hour.
