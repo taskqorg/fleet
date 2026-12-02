@@ -77,10 +77,13 @@ func GatewayUpload(ctx context.Context, t GatewayTarget, connection, tool string
 	return line
 }
 
-// GatewayTelegramPhoto uploads a protected photo as a reply to a private decision message.
+// GatewayTelegramPhoto uploads a protected photo to a private chat. A message ID binds a legacy reply.
 func GatewayTelegramPhoto(ctx context.Context, t GatewayTarget, chatID, messageID int64, caption string, u Upload) CallLine {
-	return GatewayUpload(ctx, t, "telegram", "send_photo",
-		map[string]any{"chat_id": chatID, "message_id": messageID, "caption": caption}, u)
+	args := map[string]any{"chat_id": chatID, "caption": caption}
+	if messageID != 0 {
+		args["message_id"] = messageID
+	}
+	return GatewayUpload(ctx, t, "telegram", "send_photo", args, u)
 }
 
 // Download names where a downloaded file goes: <Root>/<Folder...>/<Prefix>-<name>, name from the gateway's X-Fleet-File

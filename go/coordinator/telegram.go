@@ -1376,6 +1376,8 @@ func telegramSendDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 	return out, err
 }
 
+const telegramSendInFlight = "send-in-flight:"
+
 func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	o, err := q.db().TelegramOutboxGet(q.ctx(), c.Key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && o.State != "pending" {
@@ -1384,11 +1386,20 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(o.ID, "qalbum:") {
+		return telegramSendDecisionMedia(q, now, c, o)
+	}
 	if line, ok := c.Result.(contract.CallLine); ok {
 		return telegramSent(q, now, o, line)
 	}
 	if o.Kind == "photo" {
 		return telegramDecisionPhoto(q, now, c, o)
+	}
+	fence := o.Kind == "text" && telegramPrivateCardID(o.ID)
+	if fence && strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "unknown", Error: ptr("decision card reply unavailable after interruption"),
+		})
 	}
 	if strings.HasPrefix(o.ID, "qclear:qp:") || strings.HasPrefix(o.ID, "qr:") || strings.HasPrefix(o.ID, "qb:") && len(o.Payload) == 0 {
 		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
@@ -1403,6 +1414,11 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		}
 		if !allowed {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+		if fence {
+			if err := telegramPrepareAlbumCard(q, &o, id); err != nil {
+				return err
+			}
 		}
 		if mediaEdit && o.Text == "" {
 			prepared, err := telegramDecisionMediaEdit(q, &o, id)
@@ -1460,6 +1476,12 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		}
 		_ = json.Unmarshal(o.Payload, &cb)
 		tool, args = "answer_callback_query", tgArgs{CallbackQueryID: cb.ID}
+	}
+	if fence {
+		changed, err := q.db().TelegramOutboxFence(q.ctx(), o.ID)
+		if err != nil || changed == 0 {
+			return err
+		}
 	}
 	a := q.app
 	c.Call = func(ctx context.Context) any {
@@ -1556,10 +1578,24 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		var sent struct {
 			MessageID int64             `json:"message_id"`
 			Photo     []json.RawMessage `json:"photo"`
+			Caption   string            `json:"caption"`
 		}
 		_ = json.Unmarshal(r.Result, &sent)
 		if o.Kind == "photo" && (sent.MessageID == 0 || len(sent.Photo) == 0) {
 			return settle("unknown", nil, ptr("no photo acknowledgment"))
+		}
+		if o.Kind == "photo" {
+			if sent.Caption == "" || sent.Caption != clip(o.Text, 300) {
+				return settle("sent", &sent.MessageID, ptr("photo caption not acknowledged"))
+			}
+			if err := q.db().TelegramPhotoRecordCaption(q.ctx(), db.TelegramPhotoRecordCaptionParams{
+				ID: o.ID, Caption: sent.Caption,
+			}); err != nil {
+				return err
+			}
+		}
+		if strings.HasPrefix(deref(o.Error), telegramSendInFlight) && sent.MessageID == 0 {
+			return settle("unknown", nil, ptr("no decision card acknowledgment"))
 		}
 		var id *int64
 		if sent.MessageID != 0 {
@@ -1567,19 +1603,22 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		} else if o.Kind == "edit" {
 			id = o.EditMessageID
 		}
-		if err := settle("sent", id, nil); err != nil {
-			return err
-		}
-		if id != nil && o.Kind == "text" && strings.HasPrefix(o.ID, "qp:") {
-			parts := strings.Split(o.ID, ":")
-			if len(parts) == 2 || len(parts) == 3 && parts[2] == "resend" {
-				return telegramQueueDecisionPhotos(q, o, parts[1], *id)
-			}
-		}
-		return nil
+		return settle("sent", id, nil)
 	}
 	code := deref(line.ErrorCode)
 	cause := err.Error()
+	previous, fenced := strings.CutPrefix(deref(o.Error), telegramSendInFlight)
+	if fenced {
+		if line.Outcome == contract.CallOutcomeUnknown {
+			return settle("unknown", nil, &cause)
+		}
+		o.Error = strPtr(previous)
+		if err := q.db().TelegramOutboxRestoreFormat(q.ctx(), db.TelegramOutboxRestoreFormatParams{
+			ID: o.ID, FormatError: o.Error,
+		}); err != nil {
+			return err
+		}
+	}
 	switch {
 	case code == "http-429" && r.Parameters.RetryAfter > 0:
 		return kitSchedule(q, "telegram-send", o.ID, now.Add(time.Duration(r.Parameters.RetryAfter)*time.Second))
@@ -1608,6 +1647,9 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		// A chat's items leave one at a time: an item that keeps failing before Telegram would hold every later one.
 		// After this many tries it fails with its cause (telegram_status.delivery shows it) and the chat moves on.
 		return settle("failed", nil, &cause)
+	case fenced:
+		claim := kitClaim{Key: o.ID, Attempts: int(o.Attempts), Guard: []any{o.Attempts}}
+		return kitOf(q.app).recordFailure(q, kitQueueNamed("telegram-send"), now, &claim, err)
 	}
 	return err
 }
@@ -1634,6 +1676,24 @@ func telegramRichRefused(q *Request, o db.TelegramOutbox) error {
 		parts = chunks(o.Text, telegramChunk)
 	}
 	payload := o.Payload
+	compactEdit := o.Kind == "edit" && len([]rune(tgPlain(o.Text))) > telegramChunk &&
+		(strings.HasPrefix(o.ID, "qrepair:") || strings.HasPrefix(o.ID, "qcopy:") ||
+			strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qmedia:"))
+	compactCard := false
+	if len(parts) > 1 && telegramPrivateCardID(o.ID) {
+		_, ref, _ := strings.Cut(o.ID, ":")
+		id, _, _ := strings.Cut(ref, ":")
+		_, err := q.db().TelegramOutboxGet(q.ctx(), "qalbum:"+id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		compactCard = err == nil
+	}
+	if compactEdit || compactCard {
+		// Keep one actionable original or edit. Frame links can use the keyboard in every text format.
+		body, buttons := telegramMediaCardFallback(o.Text, o.Payload)
+		parts, payload = []string{body}, buttons
+	}
 	if len(parts) > 1 {
 		payload = nil
 	}

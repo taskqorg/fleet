@@ -512,14 +512,20 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 				if err := telegramCheckLinkedPerson(pq, p.Email, at.chat); err != nil {
 					return err
 				}
-				decision, data, holder, err := telegramPrivateDecision(pq, questionID, false)
+				kind, err := unscoped(pq, func() (string, error) {
+					// Resolve inherited project context before restoring the person's scope for the answer.
+					decision, data, holder, err := telegramPrivateDecision(pq, questionID, false)
+					if err != nil {
+						return "", err
+					}
+					if holder == nil || holder.Email != pq.person.Email || !telegramDecisionAccess(pq.person, decision) {
+						return "", fail(403, "This decision waits for its Fleet addressee")
+					}
+					return telegramDecisionKind(decision, data), nil
+				})
 				if err != nil {
 					return err
 				}
-				if holder == nil || pq.person == nil || holder.Email != pq.person.Email {
-					return fail(403, "This decision waits for its Fleet addressee")
-				}
-				kind := telegramDecisionKind(decision, data)
 				if kind == "act" {
 					return fail(403, "Open Fleet to complete this request")
 				}

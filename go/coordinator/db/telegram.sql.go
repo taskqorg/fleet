@@ -203,18 +203,18 @@ func (q *Queries) TelegramDecisionAskRecommendation(ctx context.Context, arg Tel
 	return result.RowsAffected(), nil
 }
 
-const telegramDecisionMediaEditPrepare = `-- name: TelegramDecisionMediaEditPrepare :exec
+const telegramDecisionMediaPrepare = `-- name: TelegramDecisionMediaPrepare :exec
 UPDATE telegram_outbox SET text = $1, payload = $2 WHERE id = $3 AND state='pending'
 `
 
-type TelegramDecisionMediaEditPrepareParams struct {
+type TelegramDecisionMediaPrepareParams struct {
 	Text    string
 	Payload []byte
 	ID      string
 }
 
-func (q *Queries) TelegramDecisionMediaEditPrepare(ctx context.Context, arg TelegramDecisionMediaEditPrepareParams) error {
-	_, err := q.db.Exec(ctx, telegramDecisionMediaEditPrepare, arg.Text, arg.Payload, arg.ID)
+func (q *Queries) TelegramDecisionMediaPrepare(ctx context.Context, arg TelegramDecisionMediaPrepareParams) error {
+	_, err := q.db.Exec(ctx, telegramDecisionMediaPrepare, arg.Text, arg.Payload, arg.ID)
 	return err
 }
 
@@ -432,6 +432,24 @@ func (q *Queries) TelegramLinkTake(ctx context.Context, code string) (string, er
 	return email, err
 }
 
+const telegramMediaAccepted = `-- name: TelegramMediaAccepted :exec
+UPDATE telegram_outbox SET state = 'sent', telegram_message_id = $1,
+  payload = payload || jsonb_build_object('accepted', $2::jsonb),
+  sent_at = clock_timestamp(), error = NULL
+WHERE id = $3 AND state = 'pending'
+`
+
+type TelegramMediaAcceptedParams struct {
+	MessageID *int64
+	Accepted  []byte
+	ID        string
+}
+
+func (q *Queries) TelegramMediaAccepted(ctx context.Context, arg TelegramMediaAcceptedParams) error {
+	_, err := q.db.Exec(ctx, telegramMediaAccepted, arg.MessageID, arg.Accepted, arg.ID)
+	return err
+}
+
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
 WHERE state = 'open' AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
@@ -629,7 +647,7 @@ func (q *Queries) TelegramOutboxBySent(ctx context.Context, arg TelegramOutboxBy
 const telegramOutboxDue = `-- name: TelegramOutboxDue :many
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, (kind = 'photo'), created_at, id
+  ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qalbum:')), created_at, id
 ) o WHERE o.next_attempt_at <= $1::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT $2
 `
 
@@ -662,6 +680,20 @@ func (q *Queries) TelegramOutboxDue(ctx context.Context, arg TelegramOutboxDuePa
 		return nil, err
 	}
 	return items, nil
+}
+
+const telegramOutboxFence = `-- name: TelegramOutboxFence :execrows
+UPDATE telegram_outbox SET error = 'send-in-flight:' || coalesce(error, '')
+WHERE id = $1 AND state = 'pending' AND NOT starts_with(coalesce(error, ''), 'send-in-flight:')
+`
+
+// Fence a non-idempotent provider call before leaving the transaction.
+func (q *Queries) TelegramOutboxFence(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, telegramOutboxFence, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const telegramOutboxGet = `-- name: TelegramOutboxGet :one
@@ -729,6 +761,21 @@ func (q *Queries) TelegramOutboxPending(ctx context.Context) (int64, error) {
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const telegramOutboxRestoreFormat = `-- name: TelegramOutboxRestoreFormat :exec
+UPDATE telegram_outbox SET error = $1
+WHERE id = $2 AND state = 'pending'
+`
+
+type TelegramOutboxRestoreFormatParams struct {
+	FormatError *string
+	ID          string
+}
+
+func (q *Queries) TelegramOutboxRestoreFormat(ctx context.Context, arg TelegramOutboxRestoreFormatParams) error {
+	_, err := q.db.Exec(ctx, telegramOutboxRestoreFormat, arg.FormatError, arg.ID)
+	return err
 }
 
 const telegramOutboxSettle = `-- name: TelegramOutboxSettle :exec
@@ -938,6 +985,21 @@ func (q *Queries) TelegramPersonUnlinkUser(ctx context.Context, arg TelegramPers
 	return err
 }
 
+const telegramPhotoRecordCaption = `-- name: TelegramPhotoRecordCaption :exec
+UPDATE telegram_outbox SET payload = jsonb_build_object('artifactId', payload #>> '{}', 'caption', $1::text)
+WHERE id = $2 AND state='pending' AND jsonb_typeof(payload)='string'
+`
+
+type TelegramPhotoRecordCaptionParams struct {
+	Caption string
+	ID      string
+}
+
+func (q *Queries) TelegramPhotoRecordCaption(ctx context.Context, arg TelegramPhotoRecordCaptionParams) error {
+	_, err := q.db.Exec(ctx, telegramPhotoRecordCaption, arg.Caption, arg.ID)
+	return err
+}
+
 const telegramPrivateCardDrop = `-- name: TelegramPrivateCardDrop :exec
 DELETE FROM telegram_outbox WHERE id=$1 AND state='pending'
 `
@@ -951,6 +1013,9 @@ const telegramPrivateDecisions = `-- name: TelegramPrivateDecisions :many
 SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
+  (q.project_id IS NULL)::boolean AS outside_project, q.addressed_to,
+  EXISTS (SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL) AS room_bound,
+  coalesce(t.directed_by, '')::text AS task_director, coalesce(s.directed_by, '')::text AS session_director,
   coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
   coalesce(push.state, '')::text AS pushed, coalesce(push.id, '')::text AS card_id, push.sent_at,
@@ -997,6 +1062,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
         OR q.data->>'escalation' IN ('only-you','product','authority')
         OR (q.kind IN ('agent_question','operator_decision') AND nullif(q.addressed_to, '') IS NOT NULL)
+        OR (q.kind='operator_decision' AND q.project_id IS NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR ($4::text IS NOT NULL AND push.state='sent' AND push.telegram_message_id IS NOT NULL
             AND q.kind IN ('agent_question','operator_decision')))
@@ -1036,6 +1102,11 @@ type TelegramPrivateDecisionsRow struct {
 	TaskTitle        string
 	TaskOutcome      string
 	Project          string
+	OutsideProject   bool
+	AddressedTo      *string
+	RoomBound        bool
+	TaskDirector     string
+	SessionDirector  string
 	Holder           string
 	Pushed           string
 	CardID           string
@@ -1078,6 +1149,11 @@ func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPriv
 			&i.TaskTitle,
 			&i.TaskOutcome,
 			&i.Project,
+			&i.OutsideProject,
+			&i.AddressedTo,
+			&i.RoomBound,
+			&i.TaskDirector,
+			&i.SessionDirector,
 			&i.Holder,
 			&i.Pushed,
 			&i.CardID,
@@ -1098,6 +1174,23 @@ func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPriv
 		return nil, err
 	}
 	return items, nil
+}
+
+const telegramPrivateMediaPairDrop = `-- name: TelegramPrivateMediaPairDrop :exec
+DELETE FROM telegram_outbox
+WHERE chat_id = $1 AND state = 'pending'
+  AND id IN ('qalbum:' || $2::text, 'qp:' || $2::text, 'qp:' || $2::text || ':resend')
+  AND NOT starts_with(coalesce(error, ''), 'send-in-flight:')
+`
+
+type TelegramPrivateMediaPairDropParams struct {
+	ChatID     int64
+	QuestionID string
+}
+
+func (q *Queries) TelegramPrivateMediaPairDrop(ctx context.Context, arg TelegramPrivateMediaPairDropParams) error {
+	_, err := q.db.Exec(ctx, telegramPrivateMediaPairDrop, arg.ChatID, arg.QuestionID)
+	return err
 }
 
 const telegramQuestionGet = `-- name: TelegramQuestionGet :one
