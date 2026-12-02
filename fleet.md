@@ -249,7 +249,7 @@ Execution states are preparing, running, waiting, succeeded, failed and cancelle
 
 After a native protocol turn ends, the executor drains its output and closes its owned processes before reporting the execution outcome. If a rejected host event and a completed turn leave an execution active past the shutdown grace, Fleet requests cleanup from the owning host without cancelling queued turns. Host receipts and reconciliation determine the execution outcome.
 
-Before activating a native update, Fleet fences new coordinator placements and executor work admissions. It gives active turns and in-flight callbacks a bounded grace period, then replaces the services using existing restart recovery. See [self-update](docs/designs/fleet-self-update.md#33-restarts).
+Native updates [fence new work and drain active turns and callbacks](docs/designs/fleet-self-update.md#33-restarts) within a bounded grace.
 
 Conversation status is the state of its latest visible agent run by execution sequence. A conversation with no visible agent run is idle. Detail, list rows, membership, status filters, group and navigation counts, entity cards and search use this rule under their existing visibility scope. Tool calls remain in conversation history and resource accounting and do not determine conversation status.
 
