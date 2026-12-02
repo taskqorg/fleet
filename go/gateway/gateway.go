@@ -235,7 +235,7 @@ type usageReportRow struct {
 	Unknown    string   `json:"unknown,omitempty"`
 }
 
-// usageReport is the provider's own per-key usage for every key with a value (reconcile, §2); unknown is reported, never guessed.
+// usageReport probes provider usage for active and disabled keys with a value (reconcile, §2).
 func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 	s := g.snapshot.Load()
 	rows := []usageReportRow{}
@@ -246,7 +246,7 @@ func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 		}
 		for _, k := range c.Keys {
 			value, ok := g.value(k.Id)
-			if k.State == "retired" || !ok {
+			if k.State == "draining" || k.State == "retired" || !ok {
 				continue
 			}
 			row := usageReportRow{Connection: name, Key: k.Id}

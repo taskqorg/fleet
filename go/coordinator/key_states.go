@@ -1,5 +1,6 @@
 // Connection key state (docs/designs/fleet-standard.md S5, docs/designs/fleet-connections.md): a key is active,
-// disabled (the provider refused it, or a holder turned it off) or retired (its value is gone; terminal).
+// draining (kept for reactivation, excluded from new calls), disabled (the provider refused it),
+// or retired (its value is gone; terminal).
 // connectionKeyTransition is the only writer of connection_key.state: connKeyPut (connections.go) creates it active
 // and moves it here to the state it names.
 package main
@@ -15,7 +16,8 @@ import (
 )
 
 var connectionKeyTransitions = map[string][]string{
-	"active":   {"disabled", "retired"},
+	"active":   {"draining", "disabled", "retired"},
+	"draining": {"active", "disabled", "retired"}, // An in-flight provider refusal can still disable the key.
 	"disabled": {"active", "retired"},
 	"retired":  nil,
 }
