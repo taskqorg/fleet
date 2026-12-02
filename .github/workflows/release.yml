@@ -1,26 +1,27 @@
-# Release (docs/designs/fleet-delivery-pipeline.md#4-automatic-release, docs/designs/fleet-self-update.md section 1): every
-# green main batch publishes one tarball per target, SHA256SUMS signed with the release key (Ed25519, checked by
+# Release train (docs/designs/fleet-delivery-pipeline.md#4-automatic-release): each qualified native batch
+# publishes one tarball per target, SHA256SUMS signed with the release key (Ed25519, checked by
 # fleet-update), latest.json and GitHub build provenance. The version 1.<UTC yymmdd>.<M> comes from the commit
 # (deploy/release-version.sh); nobody tags. The build, Linux selftests and migration check run here, after the merge
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
 # Every host's fleet-update installs it by itself. Least privilege: each job gets only what it writes.
 name: release
 on:
-  push:
-    branches: [main]
-  # A chosen commit on main (the rollback drill, or the first release after a pause); empty means the head of main.
+  schedule:
+    - cron: '7,27,47 * * * *'
+  # Urgent release, including while paused. Empty means the head of main.
   workflow_dispatch:
     inputs:
       sha:
         description: Commit on main to release (empty for the head of main)
         required: false
-# One run at a time; a newer pending run replaces the older pending one, so merges during a run form the next batch.
+# Serialize allocation and publication without replacing a queued manual dispatch.
 concurrency:
   group: release
-  cancel-in-progress: false
+  queue: max
 permissions: {}
 jobs:
   gate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -41,7 +42,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PAUSE: ${{ github.event_name == 'push' && vars.FLEET_RELEASE_PAUSE || '' }}
+      PAUSE: ${{ github.event_name == 'schedule' && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -49,28 +50,46 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: check
-        name: Pause, commit, version
+        name: Select and classify release candidate
         run: |
           set -o pipefail
-          [ -z "$PAUSE" ] || { echo "paused (FLEET_RELEASE_PAUSE)" | tee -a "$GITHUB_STEP_SUMMARY"; echo release=false >> "$GITHUB_OUTPUT"; exit 0; }
+          skip() {
+            echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo release=false >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          [ -z "$PAUSE" ] || skip "paused (FLEET_RELEASE_PAUSE)"
           git fetch --force --tags origin main
-          sha=$(git rev-parse "${INPUT_SHA:-origin/main}^{commit}")
+          sha=$(git rev-parse --verify --end-of-options "${INPUT_SHA:-origin/main}^{commit}")
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
-          latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
-          if [ -n "$latest" ] && git merge-base --is-ancestor "$sha" "$latest^{commit}"; then
-            echo "$sha is already in $latest" | tee -a "$GITHUB_STEP_SUMMARY"; echo release=false >> "$GITHUB_OUTPUT"; exit 0
+          if ! latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest-release.err"); then
+            grep -q '(HTTP 404)' "$RUNNER_TEMP/latest-release.err" || {
+              cat "$RUNNER_TEMP/latest-release.err" >&2
+              exit 1
+            }
+            latest=
           fi
           ui=false
           if [ -n "$latest" ]; then
-            paths=$(git diff --name-only "$latest^{commit}" "$sha")
-            if [ -n "$paths" ] && ! printf '%s\n' "$paths" | grep -Ev '^(app/src/|packages/ui/src/|packages/ui/icons.json$)'; then ui=true; fi
-          fi
-          if [ "$ui" = true ]; then
-            for tag in $(git tag -l "ui-${latest#v}-v*"); do
-              if [ "$(git rev-parse "$tag^{commit}")" = "$sha" ]; then
-                echo "already published UI $sha as $tag"; echo release=false >> "$GITHUB_OUTPUT"; exit 0
+            baseline=$(git rev-parse --verify "$latest^{commit}")
+            if git merge-base --is-ancestor "$sha" "$baseline"; then
+              skip "$sha is already in $latest"
+            fi
+            kind=$(bash .github/release-kind.sh "$baseline" "$sha")
+            if [ "$kind" != native ]; then
+              tags=$(git tag --list --sort=-version:refname "ui-${latest#v}-v1.*")
+              ui_tag=${tags%%$'\n'*}
+              if [ -n "$ui_tag" ]; then
+                ui_baseline=$(git rev-parse --verify "$ui_tag^{commit}")
+                if git merge-base --is-ancestor "$sha" "$ui_baseline"; then
+                  skip "$sha is already in $ui_tag"
+                fi
+                kind=$(bash .github/release-kind.sh "$ui_baseline" "$sha")
               fi
-            done
+              [ "$kind" != none ] || skip "No runtime changes to release from $sha"
+              # A UI baseline that isn't backed by the same runtime tree needs a native release.
+              [ "$kind" != ui ] || ui=true
+            fi
           fi
           echo "ui=$ui" >> "$GITHUB_OUTPUT"
           # Host pacing class of the batch (docs/designs/fleet-host-updates.md section 7): immediate or normal.
@@ -95,9 +114,6 @@ jobs:
           eval "$window"
           { echo release=true; echo "sha=$sha"; echo "version=$version"; echo "previous=${latest#v}"; echo "recent=$recent"; echo "digests=$digests"; } >> "$GITHUB_OUTPUT"
           echo "release $version from $sha, checked with: ${recent:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - name: Wait for exact-candidate qualification
         id: qualify
         if: steps.check.outputs.release == 'true'
@@ -219,12 +235,11 @@ jobs:
           if-no-files-found: error
   # GitHub refuses the workflow token (it cannot hold the workflows permission) a new tag on a commit whose
   # .github/workflows differ from the head of main: HTTP 403 "Resource not accessible by integration" (run 43237511138,
-  # 2026-11-12: main had moved on to a merge that changed workflows). That head contains this commit and its push started
-  # the next release run, which publishes a release containing it; this run then publishes nothing and ends green.
-  # Push runs only: a dispatched older commit (rollback drill) is meant to be released as it is.
+  # 2026-11-12: main had moved on to a merge that changed workflows). The next train considers that newer head.
+  # Scheduled runs only: a dispatched commit keeps its chosen source.
   supersede:
     needs: [gate, build]
-    if: always() && github.event_name == 'push' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
+    if: always() && github.event_name == 'schedule' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
