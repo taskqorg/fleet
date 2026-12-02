@@ -222,6 +222,37 @@ func serviceGrantRevoke(q *Request, r *contract.ServiceGrantRevokeRequest) (cont
 	return serviceGrantView(q, g, nil)
 }
 
+func serviceGrantRestore(q *Request, g db.ServiceGrant, previousQuestionID, requestID string) (contract.ServiceGrantStatusReply, error) {
+	var none contract.ServiceGrantStatusReply
+	if !serviceGrantUUID.MatchString(previousQuestionID) || !serviceGrantReceipt.MatchString(requestID) {
+		return none, fail(400, "Restore needs the previous enrollment question and a stable request ID")
+	}
+	if g.ProjectIds == nil {
+		return none, fail(409, "Only a managed machine grant can be restored")
+	}
+	if g.RequestID == requestID && deref(g.QuestionID) != previousQuestionID && g.ApprovedAt != nil {
+		return serviceGrantView(q, g, nil)
+	}
+	if deref(g.QuestionID) != previousQuestionID || g.CleanedAt == nil || g.RevokedAt == nil || g.RequestID == requestID {
+		return none, fail(409, "Restore needs the matching revoked machine after Cloudflare cleanup")
+	}
+	asked, err := serviceGrantAsk(q, &contract.ServiceGrantAskRequest{
+		ProjectId: g.ProjectID, Name: g.Name, RequestId: requestID, Role: &g.Role,
+		ProjectIds: g.ProjectIds, AllProjects: &g.AllProjects, Reason: "The Fleet owner approved restoration in System › Access.",
+	})
+	if err != nil {
+		return none, err
+	}
+	if _, err := answerQuestion(q, deref(asked.QuestionId), "Approve enrollment", q.person.Email, nil); err != nil {
+		return none, err
+	}
+	fresh, err := q.db().ServiceGrantLock(q.ctx(), g.Name)
+	if err != nil {
+		return none, err
+	}
+	return serviceGrantView(q, fresh, nil)
+}
+
 func serviceGrantAdmits(g db.ServiceGrant, now time.Time) bool {
 	return g.ProjectIds != nil && g.ApprovedAt != nil && g.AdoptedAt != nil && g.RevokedAt == nil &&
 		g.ExpiresAt != nil && g.ExpiresAt.After(now) && g.ProviderCheck != nil && *g.ProviderCheck == "" &&

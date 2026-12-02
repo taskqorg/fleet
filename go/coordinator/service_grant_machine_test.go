@@ -181,6 +181,7 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 		}}, owner, 200)
 	}
 
+	pm := expect("session_start", doc{"projectId": "desiign", "role": "pm", "profileId": "pm", "requestId": "machine-fixture-pm"}, owner, 200)
 	first := ask("managed-1", "operator", nil)
 	if first.Enrollment != "awaiting_approval" || !isTrue(first.AllProjects) || first.Role != "operator" {
 		t.Fatal("the approval lost its role or scope")
@@ -194,6 +195,16 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	expect("service_grant_take", doc{"name": name}, owner, 409)
 	expect("questions_answer", doc{"questionId": first.QuestionId, "answer": "Approve enrollment"}, as("agents@trial.test"), 403)
 	approve(first)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,session_id,state,text,options,asked_at)
+        SELECT $1,kind,project_id,session_id,'withdrawn','Withdrawn enrollment',options,asked_at+interval '1 second'
+        FROM question WHERE id=$2`, newID(), deref(first.QuestionId))
+	var pmView contract.SessionViewReply
+	e.opInto(t, "session_view", doc{"sessionId": pm["sessionId"]}, owner, &pmView)
+	if !slices.ContainsFunc(pmView.Questions, func(q contract.SessionViewQuestion) bool {
+		return q.Id == deref(first.QuestionId) && q.MachineAnswer != nil && q.MachineAnswer.Answer == "Approve enrollment"
+	}) {
+		t.Fatal("a withdrawn request hid the most recent machine enrollment outcome")
+	}
 	apply()
 	admitted := status()
 	if admitted.Enrollment != "adopted" || admitted.ProviderReadiness != "verified" || admitted.BindingReadiness != "verified" ||
@@ -339,11 +350,9 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	}
 	expect("questions_answer", doc{"questionId": questions["product"], "answer": "Choose"}, machine, 403)
 
-	for _, op := range []string{"design_select", "design_unsealed_select", "people_set", "people_update", "person_setting_put",
-		"project_update", "trigger_run", "trigger_save", "connections_create", "connections_key_add", "service_grant_revoke"} {
-		if _, registered := operations[op]; registered {
-			expect(op, doc{}, machine, 403)
-		}
+	for _, op := range []string{"design_unsealed_select", "people_set", "people_update", "person_settings_set",
+		"project_update", "trigger_run", "trigger_save", "connections_create", "service_grant_revoke"} {
+		expect(op, doc{}, machine, 403)
 	}
 	expect("task_create", doc{"title": "Projectless task"}, machine, 400)
 
@@ -406,6 +415,30 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	}
 	mu.Unlock()
 
+	expect("service_grant_revoke", doc{"name": name}, owner, 200)
+	apply()
+	restore := doc{"projectId": "desiign", "name": name, "action": "restore", "requestId": "restore-viewer",
+		"previousQuestionId": deref(newGrant.QuestionId)}
+	expect("service_grant_maintain", restore, as("agents@trial.test"), 403)
+	staleRestore := doc{"projectId": "desiign", "name": name, "action": "restore", "requestId": "restore-stale",
+		"previousQuestionId": deref(first.QuestionId)}
+	expect("service_grant_maintain", staleRestore, owner, 409)
+	restored := expect("service_grant_maintain", restore, owner, 200)
+	if restored["enrollment"] != "provisioning" || restored["role"] != "viewer" || restored["allProjects"] != false ||
+		restored["questionId"] == deref(newGrant.QuestionId) {
+		t.Fatal("the owner's single restore did not approve a fresh grant for the original scope")
+	}
+	if repeat := expect("service_grant_maintain", restore, owner, 200); repeat["questionId"] != restored["questionId"] {
+		t.Fatal("retry created a second restoration approval")
+	}
+	apply()
+	restoredGrant := status()
+	if restoredGrant.Enrollment != "adopted" || deref(restoredGrant.ClientId) == deref(newGrant.ClientId) {
+		t.Fatal("restoration did not verify a fresh provider binding")
+	}
+	expect("me", doc{}, viewer, 403)
+	expect("task_list", doc{"projectId": "desiign"}, as(deref(restoredGrant.ClientId)), 200)
+	expect("task_list", doc{"projectId": "machine-future-one"}, as(deref(restoredGrant.ClientId)), 404)
 	expect("service_grant_revoke", doc{"name": name}, owner, 200)
 	apply()
 	// A coordinator stop after reserving the job, before reaching its dispatch fence, can be cleaned.

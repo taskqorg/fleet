@@ -53,6 +53,7 @@ SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::tex
 FROM question x WHERE x.session_id = ANY (@session_ids::text[]) AND (
  x.state = 'open' OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (
    SELECT y.id FROM question y WHERE y.session_id = x.session_id AND y.options ? 'machineEnrollment'
+     AND y.state IN ('open','answered')
    ORDER BY y.asked_at DESC, y.id DESC LIMIT 1
  )))
 ORDER BY x.asked_at;

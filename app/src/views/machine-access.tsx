@@ -8,7 +8,7 @@ import { useOp } from '../store.ts';
 
 type Grant = NonNullable<Ops['access_status']['reply']['machineGrants']>[number];
 type Role = 'viewer' | 'operator';
-type Flow = { kind: 'enroll' } | { kind: 'renew' | 'revoke' | 'take'; grant: Grant };
+type Flow = { kind: 'enroll' } | { kind: 'renew' | 'revoke' | 'restore' | 'take'; grant: Grant };
 
 const allScope = 'All projects, including Fleet and future projects';
 const roleLabel = (role: string) => role === 'operator' ? 'Operator' : 'Viewer';
@@ -107,6 +107,11 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
         await op('service_grant_revoke', { name: f.grant.name });
         return 'Fleet access revoked. Cloudflare cleanup pending.';
       }
+      if (f.kind === 'restore') {
+        await op('service_grant_maintain', { projectId: f.grant.projectId, name: f.grant.name, action: 'restore',
+          previousQuestionId: f.grant.questionId, requestId });
+        return 'Restoration approved. Cloudflare enrollment pending.';
+      }
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable. The credential remains in Fleet.');
       const value = credential ?? await op('service_grant_take', { name: f.grant.name });
       if (disposed) return '';
@@ -132,9 +137,13 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
     <Show when={g.allProjects !== undefined && ['adopted', 'provisioning', 'provisioning_failed'].includes(g.enrollment)}>
       <Button label="Revoke" name={`Revoke ${g.name}`} kind="quiet" disabledReason={actionLocked()} onClick={e => open({ kind: 'revoke', grant: g }, e)} />
     </Show>
-    <Show when={g.allProjects !== undefined && ['revoked', 'declined'].includes(g.enrollment)}>
-      <Button label={g.enrollment === 'revoked' ? 'Restore' : 'Request again'} name={`Enroll ${g.name} again`}
-        kind="quiet" disabledReason={actionLocked()} onClick={e => open({ kind: 'enroll' }, e, g)} />
+    <Show when={g.allProjects !== undefined && g.enrollment === 'revoked' && g.questionId}>
+      <Button label="Restore" name={`Restore ${g.name}`} kind="quiet" disabledReason={actionLocked()}
+        onClick={e => open({ kind: 'restore', grant: g }, e)} />
+    </Show>
+    <Show when={g.allProjects !== undefined && g.enrollment === 'declined'}>
+      <Button label="Request again" name={`Enroll ${g.name} again`} kind="quiet"
+        disabledReason={actionLocked()} onClick={e => open({ kind: 'enroll' }, e, g)} />
     </Show>
     <Show when={status[g.enrollment]}><span class="muted">{status[g.enrollment]}</span></Show>
   </div>;
@@ -169,13 +178,16 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
     </Show>
     <Show when={(() => { const f = flow(); return f && f.kind !== 'enroll' ? f : undefined; })()} keyed>{f =>
       <section>
-        <h3 ref={heading} tabindex={-1}>{f.kind === 'renew' ? `Renew ${f.grant.name}?` : f.kind === 'revoke' ? 'Revoke machine access' : 'Take machine credentials'}</h3>
+        <h3 ref={heading} tabindex={-1}>{f.kind === 'renew' ? `Renew ${f.grant.name}?` : f.kind === 'revoke' ?
+          'Revoke machine access' : f.kind === 'restore' ? 'Restore machine access' : 'Take machine credentials'}</h3>
         <Show when={f.kind === 'revoke'} fallback={<>
           <p>{f.grant.name} · {roleLabel(f.grant.role)} · {scope(f.grant)}</p>
-          <p>{f.kind === 'renew' ? 'Fleet confirms the new expiry with Cloudflare.' :
+          <p>{f.kind === 'renew' ? 'Fleet confirms the new expiry with Cloudflare.' : f.kind === 'restore' ?
+            'Approve the same role and scope for a new one-year credential. The old credential stays revoked.' :
             'Fleet releases these credentials once. Copy them only when the designated machine secret store is ready.'}</p>
           <div class="qcard-choices">
-            <Button label={f.kind === 'renew' ? 'Renew for one year' : 'Take and copy credentials'} kind="primary" busy={busy()} onClick={() => confirm(f)} />
+            <Button label={f.kind === 'renew' ? 'Renew for one year' : f.kind === 'restore' ? 'Approve restoration' : 'Take and copy credentials'}
+              kind="primary" busy={busy()} onClick={() => confirm(f)} />
             <Button label="Cancel" kind="quiet" disabledReason={actionLocked()} onClick={() => close()} />
           </div>
         </>}>

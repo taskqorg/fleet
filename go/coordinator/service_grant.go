@@ -404,6 +404,9 @@ func serviceGrantMaintain(q *Request, r *contract.ServiceGrantMaintainRequest) (
 	if err != nil {
 		return out, err
 	}
+	if r.Action == "restore" {
+		return serviceGrantRestore(q, g, deref(r.PreviousQuestionId), deref(r.RequestId))
+	}
 	if g.RevokedAt != nil {
 		return out, fail(409, "The machine grant is revoked")
 	}
