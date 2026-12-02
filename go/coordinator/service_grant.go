@@ -146,6 +146,7 @@ func serviceGrantViewOf(g db.ServiceGrant, now time.Time) contract.ServiceGrantS
 	}
 	if g.ProjectIds != nil {
 		out.ProjectIds, out.AllProjects = g.ProjectIds, &g.AllProjects
+		out.EnrollmentReference = nil // The reserved provider policy name is private to reconciliation.
 		out.CredentialsAvailable = ptr(g.CredentialsTakenAt == nil && serviceGrantAdmits(g, now))
 		if g.ProvisionError != nil {
 			out.ReconcileError = g.ProvisionError
@@ -248,17 +249,17 @@ func serviceGrantAsk(q *Request, r *contract.ServiceGrantAskRequest) (contract.S
 			Approval  approvalScope `json:"approval"`
 			HumanOnly bool          `json:"humanOnly,omitempty"`
 		}{scope, ids != nil})}
-	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
+	if ids != nil {
+		ask.SessionID, err = machineGrantConversation(q, r.ProjectId)
+		if err != nil {
+			return out, err
+		}
+	} else if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
 		sid, err := q.db().ConnExecutionSession(q.ctx(), eid)
 		if err != nil {
 			return out, err
 		}
 		ask.ExecutionID, ask.SessionID = &eid, sid
-	} else if ids != nil {
-		ask.SessionID, err = machineGrantConversation(q, r.ProjectId)
-		if err != nil {
-			return out, err
-		}
 	}
 	qid, err := askQuestionAs(q, ask)
 	if err != nil {

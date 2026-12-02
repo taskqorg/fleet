@@ -1649,6 +1649,29 @@ func (q *Queries) TaskRowRecord(ctx context.Context, id string) ([]byte, error) 
 	return column_1, err
 }
 
+const taskSessionsSetDirector = `-- name: TaskSessionsSetDirector :exec
+UPDATE session SET directed_by=$1, updated_at=now()
+WHERE task_id=$2 AND project_id=$3
+  AND directed_by IS NOT DISTINCT FROM $4 AND tombstoned_at IS NULL
+`
+
+type TaskSessionsSetDirectorParams struct {
+	DirectedBy       *string
+	TaskID           *string
+	ProjectID        *string
+	PreviousDirector *string
+}
+
+func (q *Queries) TaskSessionsSetDirector(ctx context.Context, arg TaskSessionsSetDirectorParams) error {
+	_, err := q.db.Exec(ctx, taskSessionsSetDirector,
+		arg.DirectedBy,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.PreviousDirector,
+	)
+	return err
+}
+
 const taskSetDirector = `-- name: TaskSetDirector :exec
 UPDATE task SET directed_by= $1,taken_from=$2,updated_at=now() WHERE id= $3
 `

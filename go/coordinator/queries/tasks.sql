@@ -59,6 +59,11 @@ UPDATE task SET directed_by= @directed_by,taken_from=sqlc.narg(taken_from),updat
 -- name: TaskExecutionsSetDirector :exec
 UPDATE execution SET directed_by= @directed_by WHERE task_id= @task_id AND state IN ('preparing','running','waiting');
 
+-- name: TaskSessionsSetDirector :exec
+UPDATE session SET directed_by=sqlc.arg(directed_by), updated_at=now()
+WHERE task_id=sqlc.arg(task_id) AND project_id=sqlc.arg(project_id)
+  AND directed_by IS NOT DISTINCT FROM sqlc.narg(previous_director) AND tombstoned_at IS NULL;
+
 -- name: TaskExecutionLink :one
 -- The task, project and session of an execution.
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1;

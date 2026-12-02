@@ -18,7 +18,8 @@ const machineGrantProviderTag = "fleet_machine_enrollment"
 type machineGrantWork struct {
 	account, application, token, policy, client, problem string
 	observation                                          serviceGrantObservation
-	cleaned                                              bool
+	next, submitted                                      string
+	refused, cleaned, credentialsRemoved, cleanupOnly    bool
 }
 
 func readMachineGrantToken(file string) (cfServiceToken, error) {
@@ -31,39 +32,68 @@ func readMachineGrantToken(file string) (cfServiceToken, error) {
 	return token, err
 }
 
-func machineGrantWorkCall(ctx context.Context, g db.ServiceGrant) machineGrantWork {
+func machineGrantWorkCall(ctx context.Context, g db.ServiceGrant, create string) machineGrantWork {
 	out := machineGrantWork{account: deref(g.AccountID), application: deref(g.ApplicationID),
-		token: deref(g.TokenID), policy: deref(g.PolicyID), client: deref(g.ClientID)}
+		token: deref(g.TokenID), policy: deref(g.PolicyID), client: deref(g.ClientID), submitted: create}
+	file, err := serviceGrantSecretFile(g)
+	if err != nil {
+		out.problem, out.refused = err.Error(), create != ""
+		return out
+	}
+	if g.CredentialsRemovedAt == nil && (g.RevokedAt != nil || g.CredentialsTakenAt != nil) && create == "" {
+		out.cleanupOnly = g.RevokedAt == nil
+		if err := removeMachineCredentials(file); err != nil {
+			out.problem = "Fleet could not remove the pending machine credential from its protected store"
+			return out
+		}
+		out.credentialsRemoved = true
+		if out.cleanupOnly {
+			return out
+		}
+	}
 	cf, err := cloudflareAccountFromEnv()
 	if err != nil || cf == nil || (out.account != "" && out.account != cf.account) {
-		out.problem = "Fleet's protected Cloudflare account authority is unavailable or changed"
+		out.problem, out.refused = "Fleet's protected Cloudflare account authority is unavailable or changed", create != ""
 		return out
 	}
 	out.account = cf.account
-	file, err := serviceGrantSecretFile(g)
-	if err != nil {
-		out.problem = err.Error()
-		return out
-	}
-	if g.RevokedAt != nil {
-		out.problem = machineGrantClean(ctx, cf, g, file, &out)
+	switch {
+	case g.RevokedAt != nil:
+		out.problem = machineGrantClean(ctx, cf, g, &out)
 		out.cleaned = out.problem == ""
-		return out
+	case create == "token":
+		machineGrantCreateToken(ctx, cf, g, file, &out)
+	case create == "policy":
+		machineGrantCreatePolicy(ctx, cf, g, &out)
+	default:
+		out.problem = machineGrantProvision(ctx, cf, g, file, &out)
 	}
-	out.problem = machineGrantProvision(ctx, cf, g, file, &out)
 	return out
+}
+
+func removeMachineCredentials(file string) error {
+	for _, path := range []string{file, file + ".tmp"} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func machineGrantProvision(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, file string, out *machineGrantWork) string {
 	if problem := machineGrantApplication(ctx, cf, out); problem != "" {
 		return problem
 	}
-	if problem := machineGrantToken(ctx, cf, g, file, out); problem != "" {
+	if problem := machineGrantToken(ctx, cf, g, file, out); problem != "" || out.next != "" {
 		return problem
 	}
-	if problem := machineGrantPolicy(ctx, cf, g.Name, out, true); problem != "" {
+	if problem := machineGrantPolicy(ctx, cf, g, out, true); problem != "" || out.next != "" {
 		return problem
 	}
+	return machineGrantObserve(ctx, cf, g, out)
+}
+
+func machineGrantObserve(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, out *machineGrantWork) string {
 	g.AccountID, g.ApplicationID, g.TokenID, g.PolicyID, g.ClientID =
 		&out.account, &out.application, &out.token, &out.policy, &out.client
 	out.observation = serviceGrantObserveProvider(ctx, cf, g)
@@ -92,10 +122,9 @@ func machineGrantApplication(ctx context.Context, cf *cloudflareAccountAPI, out 
 }
 
 func machineGrantToken(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, file string, out *machineGrantWork) string {
-	name := g.Name
 	token, err := readMachineGrantToken(file)
 	if err == nil {
-		if token.Name != name || !serviceGrantUUID.MatchString(token.ID) || !serviceGrantClientID.MatchString(token.ClientID) ||
+		if token.Name != g.Name || !serviceGrantUUID.MatchString(token.ID) || !serviceGrantClientID.MatchString(token.ClientID) ||
 			token.ClientSecret == "" || (out.token != "" && out.token != token.ID) || (out.client != "" && out.client != token.ClientID) {
 			return "Fleet's pending machine credential does not match the grant"
 		}
@@ -105,102 +134,168 @@ func machineGrantToken(ctx context.Context, cf *cloudflareAccountAPI, g db.Servi
 	if !errors.Is(err, os.ErrNotExist) || out.token != "" {
 		return "Fleet cannot recover the pending machine credential. Revoke and re-enroll the grant."
 	}
-	tokens, err := serviceGrantList[serviceGrantToken](ctx, cf, "/service_tokens", cfPermServiceTokens, url.Values{"name": {name}})
-	if err != nil {
-		return serviceGrantCFProblem(err, "named tokens")
+	tokenRow, problem := machineGrantFindToken(ctx, cf, g)
+	if problem != "" {
+		return problem
 	}
-	for _, existing := range tokens {
-		if existing.Name == name {
-			if existing.Tags[machineGrantProviderTag] == deref(g.QuestionID) && serviceGrantUUID.MatchString(existing.ID) {
-				out.token, out.client = existing.ID, existing.ClientID
-				return "Fleet cannot recover the pending machine credential. Revoke and re-enroll the grant."
-			}
-			return "Cloudflare already has a token of this name but Fleet has no ownership receipt"
-		}
+	if tokenRow.ID != "" {
+		out.token, out.client = tokenRow.ID, tokenRow.ClientID
+		return "Fleet cannot recover the pending machine credential. Revoke and re-enroll the grant."
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return "Fleet could not prepare the protected machine credential store"
+	if g.TokenCreateDispatchedAt != nil {
+		return "Cloudflare token creation is unconfirmed. Fleet is waiting for the exact token to appear."
 	}
-	if err := cf.call(ctx, http.MethodPost, "/service_tokens", cfTokenCreate{Name: name, Duration: "8760h", Tags: map[string]string{machineGrantProviderTag: deref(g.QuestionID)}}, cfPermServiceTokens, &token); err != nil {
-		return serviceGrantCFProblem(err, "service token creation")
-	}
-	if token.Name != name || !serviceGrantUUID.MatchString(token.ID) || !serviceGrantClientID.MatchString(token.ClientID) || token.ClientSecret == "" {
-		return "Cloudflare did not confirm the new machine credential"
-	}
-	out.token, out.client = token.ID, token.ClientID
-	if err := writeFileAtomic(file, jsonBytes(token)); err != nil {
-		return "Fleet could not save the pending machine credential"
-	}
+	out.next = "token"
 	return ""
 }
 
-func machineGrantPolicy(ctx context.Context, cf *cloudflareAccountAPI, name string, out *machineGrantWork, create bool) string {
+func machineGrantFindToken(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant) (serviceGrantToken, string) {
+	var matched serviceGrantToken
+	tokens, err := serviceGrantList[serviceGrantToken](ctx, cf, "/service_tokens", cfPermServiceTokens, url.Values{"name": {g.Name}})
+	if err != nil {
+		return matched, serviceGrantCFProblem(err, "named tokens")
+	}
+	for _, token := range tokens {
+		if token.Name != g.Name {
+			continue
+		}
+		if matched.ID != "" || !machineGrantOwnsToken(g, token) || !serviceGrantUUID.MatchString(token.ID) {
+			return serviceGrantToken{}, "Cloudflare already has a token of this name without an exact Fleet ownership receipt"
+		}
+		matched = token
+	}
+	return matched, ""
+}
+
+func machineGrantOwnsToken(g db.ServiceGrant, token serviceGrantToken) bool {
+	return g.TokenCreateDispatchedAt != nil && deref(g.QuestionID) != "" &&
+		token.Tags[machineGrantProviderTag] == deref(g.QuestionID)
+}
+
+func machineGrantCreateToken(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, file string, out *machineGrantWork) {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		out.problem, out.refused = "Fleet could not prepare the protected machine credential store", true
+		return
+	}
+	var token cfServiceToken
+	body := cfTokenCreate{Name: g.Name, Duration: "8760h", Tags: map[string]string{machineGrantProviderTag: deref(g.QuestionID)}}
+	if err := cf.call(ctx, http.MethodPost, "/service_tokens", body, cfPermServiceTokens, &token); err != nil {
+		out.problem, out.refused = serviceGrantCFProblem(err, "service token creation"), machineGrantCreateRefused(err)
+		return
+	}
+	if token.Name != g.Name || !serviceGrantUUID.MatchString(token.ID) || !serviceGrantClientID.MatchString(token.ClientID) || token.ClientSecret == "" {
+		out.problem = "Cloudflare did not confirm the new machine credential"
+		return
+	}
+	out.token, out.client = token.ID, token.ClientID
+	if err := writeFileAtomic(file, jsonBytes(token)); err != nil {
+		out.problem = "Fleet could not save the pending machine credential"
+	}
+}
+
+func machineGrantCreateRefused(err error) bool {
+	var denied *cfDenied
+	var reply *cfHTTPError
+	return errors.As(err, &denied) || (errors.As(err, &reply) &&
+		(reply.Status == 400 || reply.Status == 404 || reply.Status == 422 || reply.Status == 429))
+}
+
+func machineGrantPolicyName(g db.ServiceGrant) string {
+	if g.PolicyCreateDispatchedAt == nil || !serviceGrantUUID.MatchString(deref(g.EnrollmentReference)) {
+		return ""
+	}
+	return "fleet-machine-policy-" + *g.EnrollmentReference
+}
+
+func machineGrantPolicy(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, out *machineGrantWork, create bool) string {
+	if out.policy == "" && g.PolicyCreateDispatchedAt == nil {
+		if create {
+			out.next = "policy"
+		}
+		return ""
+	}
 	path := "/apps/" + out.application + "/policies"
 	policies, err := serviceGrantList[serviceGrantPolicy](ctx, cf, path, cfPermApps, nil)
 	if err != nil {
 		return serviceGrantCFProblem(err, "application policies")
 	}
-	top := 0
+	wantName := machineGrantPolicyName(g)
 	match := ""
 	for _, candidate := range policies {
-		top = max(top, candidate.Precedence)
-		if candidate.Name != name && candidate.ID != out.policy {
+		if (wantName == "" || candidate.Name != wantName) && candidate.ID != out.policy {
 			continue
 		}
-		expect := db.ServiceGrant{PolicyID: &candidate.ID, TokenID: &out.token, AccountID: &out.account}
+		expect := g
+		expect.PolicyID, expect.TokenID, expect.AccountID = &candidate.ID, &out.token, &out.account
 		if match != "" || !serviceGrantUUID.MatchString(candidate.ID) || !serviceGrantExactPolicy(candidate, expect) ||
 			(out.policy != "" && candidate.ID != out.policy) {
 			return "A Cloudflare policy conflicts with the exact machine binding"
 		}
 		match = candidate.ID
 	}
-	if match != "" || !create {
+	if match != "" {
 		out.policy = match
 		return ""
 	}
-	if out.policy != "" {
+	if out.policy == "" {
+		return "Cloudflare policy creation is unconfirmed. Fleet is waiting for the exact policy to appear."
+	}
+	if create {
 		return "The pinned Cloudflare policy is missing"
+	}
+	// The known policy may already have been removed by an earlier cleanup attempt. Delete and verify the exact ID.
+	return ""
+}
+
+func machineGrantCreatePolicy(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, out *machineGrantWork) {
+	path := "/apps/" + out.application + "/policies"
+	policies, err := serviceGrantList[serviceGrantPolicy](ctx, cf, path, cfPermApps, nil)
+	if err != nil {
+		out.problem, out.refused = serviceGrantCFProblem(err, "application policies"), true
+		return
+	}
+	name := machineGrantPolicyName(g)
+	top := 0
+	for _, p := range policies {
+		if p.Name == name {
+			out.problem = "Cloudflare already returned the reserved policy. Fleet will verify it by readback."
+			return
+		}
+		top = max(top, p.Precedence)
 	}
 	body := cfPolicyCreate{Name: name, Decision: "non_identity", Precedence: top + 1,
 		Include: []cfInclude{{ServiceToken: cfTokenRef{TokenID: out.token}}}}
 	var policy serviceGrantPolicy
 	if err := cf.call(ctx, http.MethodPost, path, body, cfPermApps, &policy); err != nil {
-		return serviceGrantCFProblem(err, "Service Auth policy creation")
+		out.problem, out.refused = serviceGrantCFProblem(err, "Service Auth policy creation"), machineGrantCreateRefused(err)
+		return
 	}
 	if !serviceGrantUUID.MatchString(policy.ID) {
-		return "Cloudflare did not confirm the new Service Auth policy"
+		out.problem = "Cloudflare did not confirm the new Service Auth policy"
+		return
 	}
 	out.policy = policy.ID
-	return ""
+	out.problem = machineGrantObserve(ctx, cf, g, out)
 }
 
-func machineGrantClean(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, file string, out *machineGrantWork) string {
+func machineGrantClean(ctx context.Context, cf *cloudflareAccountAPI, g db.ServiceGrant, out *machineGrantWork) string {
 	if out.token == "" {
-		if tok, err := readMachineGrantToken(file); err == nil && tok.Name == g.Name && serviceGrantUUID.MatchString(tok.ID) {
-			out.token = tok.ID
-		} else {
-			tokens, err := serviceGrantList[serviceGrantToken](ctx, cf, "/service_tokens", cfPermServiceTokens, url.Values{"name": {g.Name}})
-			if err != nil {
-				return serviceGrantCFProblem(err, "named tokens")
-			}
-			for _, token := range tokens {
-				if token.Name != g.Name {
-					continue
-				}
-				if out.token != "" || token.Tags[machineGrantProviderTag] != deref(g.QuestionID) || !serviceGrantUUID.MatchString(token.ID) {
-					return "Cloudflare cleanup cannot identify the owner of the named token"
-				}
-				out.token = token.ID
-			}
-			if out.token == "" {
-				return ""
-			}
+		token, problem := machineGrantFindToken(ctx, cf, g)
+		if problem != "" {
+			return problem
 		}
+		if token.ID == "" {
+			if g.TokenCreateDispatchedAt != nil {
+				return "Cloudflare token creation is unconfirmed. Fleet cannot yet confirm cleanup."
+			}
+			return ""
+		}
+		out.token, out.client = token.ID, token.ClientID
 	}
 	if problem := machineGrantApplication(ctx, cf, out); problem != "" {
 		return problem
 	}
-	if problem := machineGrantPolicy(ctx, cf, g.Name, out, false); problem != "" {
+	if problem := machineGrantPolicy(ctx, cf, g, out, false); problem != "" {
 		return problem
 	}
 	if out.policy != "" {
@@ -235,37 +330,81 @@ func cloudflareNotFound(err error) bool {
 	return errors.As(err, &httpErr) && httpErr.Status == http.StatusNotFound
 }
 
-func machineGrantRecord(q *Request, g db.ServiceGrant, result machineGrantWork, now time.Time) error {
+func machineGrantRecord(q *Request, g db.ServiceGrant, result machineGrantWork, now time.Time, c *kitClaim) error {
 	d := q.db()
+	if result.credentialsRemoved {
+		if err := d.ServiceGrantCredentialsRemoved(q.ctx(), g.Name); err != nil {
+			return err
+		}
+	}
 	if err := d.ServiceGrantProvisioned(q.ctx(), db.ServiceGrantProvisionedParams{Name: g.Name,
 		AccountID: optStr(result.account), ApplicationID: optStr(result.application), TokenID: optStr(result.token),
 		PolicyID: optStr(result.policy), ClientID: optStr(result.client), ProvisionError: optStr(result.problem)}); err != nil {
 		return err
 	}
-	// A revoke can commit while a provider call is running. Keep the receipt for cleanup without admitting the machine.
-	if g.RevokedAt != nil {
-		if result.cleaned {
-			if err := d.ServiceGrantCleaned(q.ctx(), g.Name); err != nil {
-				return err
-			}
-			if file, err := serviceGrantSecretFile(g); err == nil {
-				afterCommit(q, func() { _ = os.Remove(file) })
-			}
-		}
-	} else if result.problem == "" {
-		g.ClientID = &result.client
-		if err := machineGrantRegister(q, g, result.observation, now); err != nil {
+	if result.refused {
+		if err := d.ServiceGrantCreateRefused(q.ctx(), db.ServiceGrantCreateRefusedParams{Name: g.Name, Kind: result.submitted}); err != nil {
 			return err
 		}
 	}
 	if err := d.ServiceGrantChange(q.ctx(), g.Name); err != nil {
 		return err
 	}
-	next := now.Add(serviceGrantInterval)
-	if g.RevokedAt != nil && !result.cleaned && result.problem == "" {
-		next = now
+	if g.RevokedAt != nil {
+		// A revoke can commit while a provider call runs. Retain the dispatch and any receipt for cleanup.
+		if result.cleaned {
+			if err := d.ServiceGrantCleaned(q.ctx(), g.Name); err != nil {
+				return err
+			}
+		} else if result.submitted != "" || result.next != "" || result.cleanupOnly {
+			return serviceGrantFinishCheck(q, g.Name, now)
+		}
+	} else if result.problem == "" {
+		switch {
+		case result.cleanupOnly:
+			return serviceGrantFinishCheck(q, g.Name, now)
+		case result.next != "":
+			var reference *string
+			if result.next == "policy" {
+				reference = ptr(newID())
+			}
+			if err := d.ServiceGrantDispatchCreate(q.ctx(), db.ServiceGrantDispatchCreateParams{
+				Name: g.Name, Kind: result.next, Reference: reference,
+			}); err != nil {
+				return err
+			}
+			g, err := d.ServiceGrantLock(q.ctx(), g.Name)
+			if err != nil {
+				return err
+			}
+			return machineGrantCall(q, g, now, c, result.next)
+		case result.submitted == "token":
+			g, err := d.ServiceGrantLock(q.ctx(), g.Name)
+			if err != nil {
+				return err
+			}
+			return machineGrantCall(q, g, now, c, "")
+		default:
+			g.ClientID = &result.client
+			if err := machineGrantRegister(q, g, result.observation, now); err != nil {
+				return err
+			}
+		}
 	}
-	return serviceGrantFinishCheck(q, g.Name, next)
+	return serviceGrantFinishCheck(q, g.Name, now.Add(serviceGrantInterval))
+}
+
+func machineGrantCall(q *Request, g db.ServiceGrant, now time.Time, c *kitClaim, create string) error {
+	if err := kitSchedule(q, serviceGrantQueue, g.Name, now.Add(serviceGrantLease)); err != nil {
+		return err
+	}
+	c.Call = func(parent context.Context) any {
+		ctx, cancel := context.WithDeadline(parent, now.Add(serviceGrantLease/2))
+		defer cancel()
+		result := machineGrantWorkCall(ctx, g, create)
+		return serviceGrantWorkResult{sequence: g.CheckSequence, machine: &result}
+	}
+	return nil
 }
 
 func machineGrantRegister(q *Request, g db.ServiceGrant, obs serviceGrantObservation, now time.Time) error {

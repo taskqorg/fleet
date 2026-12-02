@@ -146,7 +146,12 @@ func serviceGrantTake(q *Request, r *contract.ServiceGrantTakeRequest) (contract
 	if err := q.db().ServiceGrantChange(q.ctx(), g.Name); err != nil {
 		return out, err
 	}
-	afterCommit(q, func() { _ = os.Remove(file) })
+	if g.CheckStartedAt == nil || !g.NextAttemptAt.After(time.Now()) {
+		if err := serviceGrantQueueNow(q, g.Name); err != nil {
+			return out, err
+		}
+	}
+	afterCommit(q, func() { _ = removeMachineCredentials(file) })
 	return contract.ServiceGrantTakeReply{ClientId: token.ClientID, ClientSecret: token.ClientSecret}, nil
 }
 

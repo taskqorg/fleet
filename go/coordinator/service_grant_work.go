@@ -49,17 +49,9 @@ func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
 			return err
 		}
 		g.CheckSequence++
-		if g.ProjectIds != nil && (g.AdoptedAt == nil || g.RevokedAt != nil) {
-			if err := kitSchedule(q, serviceGrantQueue, g.Name, now.Add(serviceGrantLease)); err != nil {
-				return err
-			}
-			c.Call = func(parent context.Context) any {
-				ctx, cancel := context.WithDeadline(parent, now.Add(serviceGrantLease/2))
-				defer cancel()
-				result := machineGrantWorkCall(ctx, g)
-				return serviceGrantWorkResult{sequence: g.CheckSequence, machine: &result}
-			}
-			return nil
+		if g.ProjectIds != nil && (g.AdoptedAt == nil || g.RevokedAt != nil ||
+			(g.CredentialsTakenAt != nil && g.CredentialsRemovedAt == nil)) {
+			return machineGrantCall(q, g, now, c, "")
 		}
 		return serviceGrantObserveCall(q, g, now, c)
 	}
@@ -70,7 +62,7 @@ func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
 	}
 	c.Guard = []any{result.sequence}
 	if result.machine != nil {
-		return machineGrantRecord(q, g, *result.machine, now)
+		return machineGrantRecord(q, g, *result.machine, now, c)
 	}
 	if g.RevokedAt != nil {
 		return serviceGrantFinishCheck(q, g.Name, now)

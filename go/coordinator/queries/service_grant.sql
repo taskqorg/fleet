@@ -79,7 +79,8 @@ ON CONFLICT(name) DO UPDATE SET project_id=EXCLUDED.project_id, request_id=EXCLU
  account_id=NULL, application_id=NULL, token_id=NULL, policy_id=NULL, client_id=NULL,
  credentials_taken_at=NULL, revoked_at=NULL, cleaned_at=NULL, expires_at=NULL, provider_last_seen_at=NULL,
  adopted_at=NULL, paused=false, checked_at=NULL, check_started_at=NULL, provider_check=NULL, binding_check=NULL,
- provision_error=NULL
+ provision_error=NULL, enrollment_reference=NULL, token_create_dispatched_at=NULL,
+ policy_create_dispatched_at=NULL, credentials_removed_at=NULL
 WHERE service_grant.project_ids IS NOT NULL AND (service_grant.cleaned_at IS NOT NULL OR service_grant.declined_at IS NOT NULL);
 
 -- name: ServiceGrantDecision :one
@@ -125,6 +126,22 @@ UPDATE run_token SET revoked_at=coalesce(revoked_at,now()), director_access_revo
 WHERE directed_by=$1 AND director_access_revoked_at IS NULL;
 
 -- name: ServiceGrantPMConversation :one
-SELECT id FROM session WHERE project_id=$1 AND archived_at IS NULL AND tombstoned_at IS NULL
+SELECT id FROM session WHERE project_id=$1 AND task_id IS NULL AND archived_at IS NULL AND tombstoned_at IS NULL
   AND (payload->>'role'='pm' OR payload->'agentConfig'->>'id'=sqlc.arg(profile)::text)
 ORDER BY created_at DESC LIMIT 1;
+
+
+-- name: ServiceGrantDispatchCreate :exec
+UPDATE service_grant SET token_create_dispatched_at=CASE WHEN sqlc.arg(kind)::text='token' THEN now() ELSE token_create_dispatched_at END,
+ policy_create_dispatched_at=CASE WHEN sqlc.arg(kind)::text='policy' THEN now() ELSE policy_create_dispatched_at END,
+ enrollment_reference=coalesce(sqlc.narg(reference)::text,enrollment_reference)
+WHERE name=sqlc.arg(name);
+
+-- name: ServiceGrantCreateRefused :exec
+UPDATE service_grant SET token_create_dispatched_at=CASE WHEN sqlc.arg(kind)::text='token' THEN NULL ELSE token_create_dispatched_at END,
+ policy_create_dispatched_at=CASE WHEN sqlc.arg(kind)::text='policy' THEN NULL ELSE policy_create_dispatched_at END,
+ enrollment_reference=CASE WHEN sqlc.arg(kind)::text='policy' THEN NULL ELSE enrollment_reference END
+WHERE name=sqlc.arg(name);
+
+-- name: ServiceGrantCredentialsRemoved :exec
+UPDATE service_grant SET credentials_removed_at=now(), provision_error=NULL WHERE name=$1;

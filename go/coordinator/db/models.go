@@ -1896,38 +1896,41 @@ type Score struct {
 }
 
 type ServiceGrant struct {
-	Name                string
-	ProjectID           string
-	RequestID           string
-	QuestionID          *string
-	AskedBy             string
-	ApprovedAt          *time.Time
-	DeclinedAt          *time.Time
-	AccountID           *string
-	EnrollmentReference *string
-	ApplicationID       *string
-	PolicyID            *string
-	TokenID             *string
-	ClientID            *string
-	AdoptedAt           *time.Time
-	Paused              bool
-	CheckedAt           *time.Time
-	ProviderCheck       *string
-	BindingCheck        *string
-	ExpiresAt           *time.Time
-	ProviderLastSeenAt  *time.Time
-	CheckSequence       int64
-	CheckStartedAt      *time.Time
-	Attempts            int32
-	NextAttemptAt       time.Time
-	LastError           *string
-	Role                string
-	ProjectIds          []string
-	AllProjects         bool
-	CredentialsTakenAt  *time.Time
-	RevokedAt           *time.Time
-	CleanedAt           *time.Time
-	ProvisionError      *string
+	Name                     string
+	ProjectID                string
+	RequestID                string
+	QuestionID               *string
+	AskedBy                  string
+	ApprovedAt               *time.Time
+	DeclinedAt               *time.Time
+	AccountID                *string
+	EnrollmentReference      *string
+	ApplicationID            *string
+	PolicyID                 *string
+	TokenID                  *string
+	ClientID                 *string
+	AdoptedAt                *time.Time
+	Paused                   bool
+	CheckedAt                *time.Time
+	ProviderCheck            *string
+	BindingCheck             *string
+	ExpiresAt                *time.Time
+	ProviderLastSeenAt       *time.Time
+	CheckSequence            int64
+	CheckStartedAt           *time.Time
+	Attempts                 int32
+	NextAttemptAt            time.Time
+	LastError                *string
+	Role                     string
+	ProjectIds               []string
+	AllProjects              bool
+	CredentialsTakenAt       *time.Time
+	RevokedAt                *time.Time
+	CleanedAt                *time.Time
+	ProvisionError           *string
+	TokenCreateDispatchedAt  *time.Time
+	PolicyCreateDispatchedAt *time.Time
+	CredentialsRemovedAt     *time.Time
 }
 
 type ServiceGrantRenewal struct {

@@ -140,6 +140,32 @@ func (q *Queries) ServiceGrantCleaned(ctx context.Context, name string) error {
 	return err
 }
 
+const serviceGrantCreateRefused = `-- name: ServiceGrantCreateRefused :exec
+UPDATE service_grant SET token_create_dispatched_at=CASE WHEN $1::text='token' THEN NULL ELSE token_create_dispatched_at END,
+ policy_create_dispatched_at=CASE WHEN $1::text='policy' THEN NULL ELSE policy_create_dispatched_at END,
+ enrollment_reference=CASE WHEN $1::text='policy' THEN NULL ELSE enrollment_reference END
+WHERE name=$2
+`
+
+type ServiceGrantCreateRefusedParams struct {
+	Kind string
+	Name string
+}
+
+func (q *Queries) ServiceGrantCreateRefused(ctx context.Context, arg ServiceGrantCreateRefusedParams) error {
+	_, err := q.db.Exec(ctx, serviceGrantCreateRefused, arg.Kind, arg.Name)
+	return err
+}
+
+const serviceGrantCredentialsRemoved = `-- name: ServiceGrantCredentialsRemoved :exec
+UPDATE service_grant SET credentials_removed_at=now(), provision_error=NULL WHERE name=$1
+`
+
+func (q *Queries) ServiceGrantCredentialsRemoved(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, serviceGrantCredentialsRemoved, name)
+	return err
+}
+
 const serviceGrantDecide = `-- name: ServiceGrantDecide :exec
 UPDATE service_grant SET approved_at=CASE WHEN $2::boolean THEN now() END,
  declined_at=CASE WHEN NOT $2::boolean THEN now() END
@@ -165,6 +191,24 @@ func (q *Queries) ServiceGrantDecision(ctx context.Context, questionID *string) 
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const serviceGrantDispatchCreate = `-- name: ServiceGrantDispatchCreate :exec
+UPDATE service_grant SET token_create_dispatched_at=CASE WHEN $1::text='token' THEN now() ELSE token_create_dispatched_at END,
+ policy_create_dispatched_at=CASE WHEN $1::text='policy' THEN now() ELSE policy_create_dispatched_at END,
+ enrollment_reference=coalesce($2::text,enrollment_reference)
+WHERE name=$3
+`
+
+type ServiceGrantDispatchCreateParams struct {
+	Kind      string
+	Reference *string
+	Name      string
+}
+
+func (q *Queries) ServiceGrantDispatchCreate(ctx context.Context, arg ServiceGrantDispatchCreateParams) error {
+	_, err := q.db.Exec(ctx, serviceGrantDispatchCreate, arg.Kind, arg.Reference, arg.Name)
+	return err
 }
 
 const serviceGrantDispatchRenewal = `-- name: ServiceGrantDispatchRenewal :exec
@@ -297,7 +341,7 @@ func (q *Queries) ServiceGrantFinishRenewal(ctx context.Context, arg ServiceGran
 }
 
 const serviceGrantGet = `-- name: ServiceGrantGet :one
-SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant WHERE name=$1 AND project_id=$2
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error, token_create_dispatched_at, policy_create_dispatched_at, credentials_removed_at FROM service_grant WHERE name=$1 AND project_id=$2
 `
 
 type ServiceGrantGetParams struct {
@@ -341,6 +385,9 @@ func (q *Queries) ServiceGrantGet(ctx context.Context, arg ServiceGrantGetParams
 		&i.RevokedAt,
 		&i.CleanedAt,
 		&i.ProvisionError,
+		&i.TokenCreateDispatchedAt,
+		&i.PolicyCreateDispatchedAt,
+		&i.CredentialsRemovedAt,
 	)
 	return i, err
 }
@@ -400,7 +447,7 @@ func (q *Queries) ServiceGrantLatestRenewal(ctx context.Context, grantName strin
 }
 
 const serviceGrantList = `-- name: ServiceGrantList :many
-SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant ORDER BY name
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error, token_create_dispatched_at, policy_create_dispatched_at, credentials_removed_at FROM service_grant ORDER BY name
 `
 
 func (q *Queries) ServiceGrantList(ctx context.Context) ([]ServiceGrant, error) {
@@ -445,6 +492,9 @@ func (q *Queries) ServiceGrantList(ctx context.Context) ([]ServiceGrant, error) 
 			&i.RevokedAt,
 			&i.CleanedAt,
 			&i.ProvisionError,
+			&i.TokenCreateDispatchedAt,
+			&i.PolicyCreateDispatchedAt,
+			&i.CredentialsRemovedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -457,7 +507,7 @@ func (q *Queries) ServiceGrantList(ctx context.Context) ([]ServiceGrant, error) 
 }
 
 const serviceGrantLock = `-- name: ServiceGrantLock :one
-SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant WHERE name=$1 FOR UPDATE
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error, token_create_dispatched_at, policy_create_dispatched_at, credentials_removed_at FROM service_grant WHERE name=$1 FOR UPDATE
 `
 
 func (q *Queries) ServiceGrantLock(ctx context.Context, name string) (ServiceGrant, error) {
@@ -496,6 +546,9 @@ func (q *Queries) ServiceGrantLock(ctx context.Context, name string) (ServiceGra
 		&i.RevokedAt,
 		&i.CleanedAt,
 		&i.ProvisionError,
+		&i.TokenCreateDispatchedAt,
+		&i.PolicyCreateDispatchedAt,
+		&i.CredentialsRemovedAt,
 	)
 	return i, err
 }
@@ -509,7 +562,8 @@ ON CONFLICT(name) DO UPDATE SET project_id=EXCLUDED.project_id, request_id=EXCLU
  account_id=NULL, application_id=NULL, token_id=NULL, policy_id=NULL, client_id=NULL,
  credentials_taken_at=NULL, revoked_at=NULL, cleaned_at=NULL, expires_at=NULL, provider_last_seen_at=NULL,
  adopted_at=NULL, paused=false, checked_at=NULL, check_started_at=NULL, provider_check=NULL, binding_check=NULL,
- provision_error=NULL
+ provision_error=NULL, enrollment_reference=NULL, token_create_dispatched_at=NULL,
+ policy_create_dispatched_at=NULL, credentials_removed_at=NULL
 WHERE service_grant.project_ids IS NOT NULL AND (service_grant.cleaned_at IS NOT NULL OR service_grant.declined_at IS NOT NULL)
 `
 
@@ -577,7 +631,7 @@ func (q *Queries) ServiceGrantManagedNames(ctx context.Context) ([]string, error
 }
 
 const serviceGrantManagedPerson = `-- name: ServiceGrantManagedPerson :one
-SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant WHERE name=$1 AND project_ids IS NOT NULL
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error, token_create_dispatched_at, policy_create_dispatched_at, credentials_removed_at FROM service_grant WHERE name=$1 AND project_ids IS NOT NULL
 `
 
 func (q *Queries) ServiceGrantManagedPerson(ctx context.Context, name string) (ServiceGrant, error) {
@@ -616,6 +670,9 @@ func (q *Queries) ServiceGrantManagedPerson(ctx context.Context, name string) (S
 		&i.RevokedAt,
 		&i.CleanedAt,
 		&i.ProvisionError,
+		&i.TokenCreateDispatchedAt,
+		&i.PolicyCreateDispatchedAt,
+		&i.CredentialsRemovedAt,
 	)
 	return i, err
 }
@@ -655,7 +712,7 @@ func (q *Queries) ServiceGrantObserve(ctx context.Context, arg ServiceGrantObser
 }
 
 const serviceGrantPMConversation = `-- name: ServiceGrantPMConversation :one
-SELECT id FROM session WHERE project_id=$1 AND archived_at IS NULL AND tombstoned_at IS NULL
+SELECT id FROM session WHERE project_id=$1 AND task_id IS NULL AND archived_at IS NULL AND tombstoned_at IS NULL
   AND (payload->>'role'='pm' OR payload->'agentConfig'->>'id'=$2::text)
 ORDER BY created_at DESC LIMIT 1
 `

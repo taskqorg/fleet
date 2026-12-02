@@ -27,7 +27,9 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	)
 	app := doc{"id": appID, "domain": serviceGrantDomain, "type": "self_hosted", "aud": contract.FleetAccessAudience}
 	var token, policy doc
-	var creates, refreshes int
+	var creates, policyCreates, refreshes int
+	var uncertain string
+	var hideToken, hidePolicy bool
 	var mu sync.Mutex
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -44,25 +46,34 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 		case "GET /apps/" + appID:
 			result = app
 		case "GET /apps/" + appID + "/policies":
-			result = []doc{}
-			if policy != nil {
-				result = []doc{policy}
+			list := []doc{{"id": "10000000-0000-4000-8000-000000000015", "name": "invented-unrelated-tag-policy",
+				"decision": "non_identity", "include": []doc{{"service_token_tag": doc{"key": "environment", "value": "unrelated"}}}}}
+			if policy != nil && !hidePolicy {
+				list = append(list, policy)
 			}
+			result = list
 		case "POST /apps/" + appID + "/policies":
 			var spec cfPolicyCreate
 			if policy != nil || json.NewDecoder(r.Body).Decode(&spec) != nil || spec.Decision != "non_identity" ||
-				len(spec.Include) != 1 || spec.Include[0].ServiceToken.TokenID != token["id"] {
+				len(spec.Include) != 1 || spec.Include[0].ServiceToken.TokenID != token["id"] ||
+				!serviceGrantUUID.MatchString(strings.TrimPrefix(spec.Name, "fleet-machine-policy-")) {
 				w.WriteHeader(409)
 				return
 			}
+			policyCreates++
 			policy = doc{"id": fmt.Sprintf("20000000-0000-4000-8000-%012d", creates), "name": spec.Name,
 				"decision": spec.Decision, "include": spec.Include, "precedence": spec.Precedence}
+			if uncertain == "policy" {
+				hidePolicy = true
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			result = policy
 		case fmt.Sprintf("DELETE /apps/%s/policies/%v", appID, policy["id"]):
 			policy = nil
 		case "GET /service_tokens":
 			result = []doc{}
-			if token != nil {
+			if token != nil && !hideToken {
 				result = []doc{token}
 			}
 		case "POST /service_tokens":
@@ -76,6 +87,11 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 			token = doc{"id": fmt.Sprintf("30000000-0000-4000-8000-%012d", creates), "name": name,
 				"client_id": fmt.Sprintf("%032x.access", creates), "duration": spec.Duration,
 				"expires_at": time.Now().Add(15 * 24 * time.Hour).UTC(), "client_secret_version": 1, "tags": spec.Tags}
+			if uncertain == "token" {
+				hideToken = true
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			made := doc{"client_secret": secret}
 			for k, v := range token {
 				made[k] = v
@@ -205,6 +221,7 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 		t.Fatal("the pending invented credential was not transferred")
 	}
 	expect("service_grant_take", doc{"name": name}, owner, 409)
+	apply()
 	if _, err := os.Stat(filepath.Join(root, "machine-access", deref(first.QuestionId))); !os.IsNotExist(err) {
 		t.Fatal("the coordinator retained the transferred credential")
 	}
@@ -232,6 +249,16 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 			t.Fatal("task CRUD started an execution or lost its update")
 		}
 	}
+	// A take moves the existing conversation and preserves its history. The machine cannot message it beforehand.
+	var inherited contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "machine-future-one", "title": "Invented takeover", "held": false}, owner, &inherited)
+	inheritedStart := expect("session_start", doc{"projectId": "machine-future-one", "taskId": inherited.Id,
+		"role": "worker", "requestId": "machine-takeover-base"}, owner, 200)
+	inheritedMessage := doc{"sessionId": inheritedStart["sessionId"], "text": "Continue the invented task.", "requestId": "machine-takeover-turn"}
+	expect("message_send", inheritedMessage, machine, 403)
+	expect("task_take", doc{"taskId": inherited.Id}, machine, 200)
+	expect("message_send", inheritedMessage, machine, 200)
+
 	project := "machine-future-one"
 	var work contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": project, "title": "Invented finished work", "held": false}, machine, &work)
@@ -337,9 +364,44 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	}
 	expect("me", doc{}, viewer, 200)
 	mu.Lock()
-	defer mu.Unlock()
-	if creates != 2 || refreshes != 1 {
-		t.Fatalf("provider got %d creates and %d refreshes", creates, refreshes)
+	if creates != 2 || policyCreates != 2 || refreshes != 1 {
+		t.Errorf("provider got %d token creates, %d policy creates and %d refreshes", creates, policyCreates, refreshes)
+	}
+	mu.Unlock()
+
+	expect("service_grant_revoke", doc{"name": name}, owner, 200)
+	apply()
+	for _, stage := range []string{"token", "policy"} {
+		mu.Lock()
+		uncertain = stage
+		mu.Unlock()
+		approve(ask("uncertain-"+stage, "operator", nil))
+		apply()
+		mu.Lock()
+		tokenCalls, policyCalls := creates, policyCreates
+		mu.Unlock()
+		lifecycleSQL(t, e, "UPDATE service_grant SET next_attempt_at=now() WHERE name=$1", name)
+		apply()
+		if problem := deref(status().ReconcileError); !strings.Contains(problem, stage+" creation is unconfirmed") {
+			t.Fatalf("missing unknown-%s result: %s", stage, problem)
+		}
+		expect("service_grant_revoke", doc{"name": name}, owner, 200)
+		apply()
+		if status().Enrollment != "revoking" {
+			t.Fatal("Fleet concluded cleanup before the unknown create became visible")
+		}
+		mu.Lock()
+		if creates != tokenCalls || policyCreates != policyCalls {
+			t.Error("Fleet replayed an uncertain create")
+		}
+		hideToken, hidePolicy, uncertain = false, false, ""
+		mu.Unlock()
+
+		lifecycleSQL(t, e, "UPDATE service_grant SET next_attempt_at=now() WHERE name=$1", name)
+		apply()
+		if status().Enrollment != "revoked" {
+			t.Fatal("Fleet could not find and clean its late provider object")
+		}
 	}
 }
 

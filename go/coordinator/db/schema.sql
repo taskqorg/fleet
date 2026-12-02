@@ -1434,7 +1434,10 @@ CREATE TABLE service_grant (
   "credentials_taken_at" timestamp with time zone,
   "revoked_at" timestamp with time zone,
   "cleaned_at" timestamp with time zone,
-  "provision_error" text
+  "provision_error" text,
+  "token_create_dispatched_at" timestamp with time zone,
+  "policy_create_dispatched_at" timestamp with time zone,
+  "credentials_removed_at" timestamp with time zone
 );
 CREATE TABLE service_grant_renewal (
   "grant_name" text NOT NULL,

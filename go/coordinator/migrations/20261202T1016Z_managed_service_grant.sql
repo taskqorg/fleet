@@ -6,6 +6,9 @@ ALTER TABLE service_grant
  ADD COLUMN revoked_at timestamptz,
  ADD COLUMN cleaned_at timestamptz,
  ADD COLUMN provision_error text,
+ ADD COLUMN token_create_dispatched_at timestamptz,
+ ADD COLUMN policy_create_dispatched_at timestamptz,
+ ADD COLUMN credentials_removed_at timestamptz,
  ADD CHECK (project_ids IS NULL OR (all_projects AND cardinality(project_ids) = 0)
    OR (NOT all_projects AND cardinality(project_ids) > 0));
 

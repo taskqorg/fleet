@@ -37,6 +37,8 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
   const [notice, setNotice] = createSignal('');
   const [problem, setProblem] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+  const [pendingCopy, setPendingCopy] = createSignal(false);
+  const actionLocked = () => busy() ? 'Request in progress' : pendingCopy() ? 'Copy the pending credentials first' : undefined;
   let opener: HTMLElement | undefined;
   let heading: HTMLHeadingElement | undefined;
   let section: HTMLHeadingElement | undefined;
@@ -46,6 +48,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
   onCleanup(() => { disposed = true; credential = undefined; });
 
   function open(next: Flow, event: MouseEvent, previous?: Grant) {
+    if (actionLocked()) return;
     opener = event.currentTarget as HTMLElement;
     requestId = crypto.randomUUID();
     setName(previous?.name ?? '');
@@ -60,6 +63,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
 
   function close(message = '') {
     credential = undefined;
+    setPendingCopy(false);
     setFlow(null);
     setProblem('');
     setNotice(message);
@@ -107,6 +111,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
       const value = credential ?? await op('service_grant_take', { name: f.grant.name });
       if (disposed) return '';
       credential = value;
+      setPendingCopy(true);
       // Keep a failed clipboard transfer retryable in this view, without a second disclosure or persistent storage.
       try {
         await navigator.clipboard.writeText(JSON.stringify({ clientId: value.clientId, clientSecret: value.clientSecret }));
@@ -119,17 +124,17 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
 
   const rowActions = (g: Grant) => <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: 'var(--space-1)' }}>
     <Show when={g.enrollment === 'adopted'}>
-      <Button label="Renew" name={`Renew ${g.name}`} kind="quiet" disabledReason={g.providerReadiness === 'expired' ? 'Credential expired' : g.paused ? 'Renewal paused' : undefined} onClick={e => open({ kind: 'renew', grant: g }, e)} />
+      <Button label="Renew" name={`Renew ${g.name}`} kind="quiet" disabledReason={actionLocked() ?? (g.providerReadiness === 'expired' ? 'Credential expired' : g.paused ? 'Renewal paused' : undefined)} onClick={e => open({ kind: 'renew', grant: g }, e)} />
     </Show>
     <Show when={g.credentialsAvailable}>
-      <Button label="Take credentials" name={`Take credentials for ${g.name}`} kind="quiet" onClick={e => open({ kind: 'take', grant: g }, e)} />
+      <Button label="Take credentials" name={`Take credentials for ${g.name}`} kind="quiet" disabledReason={actionLocked()} onClick={e => open({ kind: 'take', grant: g }, e)} />
     </Show>
     <Show when={g.allProjects !== undefined && ['adopted', 'provisioning', 'provisioning_failed'].includes(g.enrollment)}>
-      <Button label="Revoke" name={`Revoke ${g.name}`} kind="quiet" onClick={e => open({ kind: 'revoke', grant: g }, e)} />
+      <Button label="Revoke" name={`Revoke ${g.name}`} kind="quiet" disabledReason={actionLocked()} onClick={e => open({ kind: 'revoke', grant: g }, e)} />
     </Show>
     <Show when={g.allProjects !== undefined && ['revoked', 'declined'].includes(g.enrollment)}>
       <Button label={g.enrollment === 'revoked' ? 'Restore' : 'Request again'} name={`Enroll ${g.name} again`}
-        kind="quiet" onClick={e => open({ kind: 'enroll' }, e, g)} />
+        kind="quiet" disabledReason={actionLocked()} onClick={e => open({ kind: 'enroll' }, e, g)} />
     </Show>
     <Show when={status[g.enrollment]}><span class="muted">{status[g.enrollment]}</span></Show>
   </div>;
@@ -158,7 +163,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
         <div class="qcard-choices">
           <Button label="Request approval" kind="primary" busy={busy()} onClick={enroll}
             disabledReason={!validName() ? 'Enter a fleet-machine- name' : !all() && !selected().length ? 'Select projects' : undefined} />
-          <Button label="Cancel" kind="quiet" disabledReason={busy() ? 'Request in progress' : undefined} onClick={() => close()} />
+          <Button label="Cancel" kind="quiet" disabledReason={actionLocked()} onClick={() => close()} />
         </div>
       </InlineForm>
     </Show>
@@ -171,7 +176,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
             'Fleet releases these credentials once. Copy them only when the designated machine secret store is ready.'}</p>
           <div class="qcard-choices">
             <Button label={f.kind === 'renew' ? 'Renew for one year' : 'Take and copy credentials'} kind="primary" busy={busy()} onClick={() => confirm(f)} />
-            <Button label="Cancel" kind="quiet" disabledReason={busy() ? 'Request in progress' : undefined} onClick={() => close()} />
+            <Button label="Cancel" kind="quiet" disabledReason={actionLocked()} onClick={() => close()} />
           </div>
         </>}>
           <QuestionCard question={`Revoke access for ${f.grant.name}?`} tone="danger"
@@ -183,7 +188,7 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
         </Show>
       </section>}
     </Show>
-    <DetailSection title="Machine grants" action={<Button label="Enroll machine" icon="plus" kind="primary" onClick={e => open({ kind: 'enroll' }, e)} />}>
+    <DetailSection title="Machine grants" action={<Button label="Enroll machine" icon="plus" kind="primary" disabledReason={actionLocked()} onClick={e => open({ kind: 'enroll' }, e)} />}>
       <Show when={p.grants.length}>
         <DataTable label="Machine grants" cls="machine-grants" head={<tr><th scope="col">Machine</th><th scope="col">Role</th>
           <th scope="col">Project scope</th><th scope="col">Actions</th><th scope="col">Expires</th><th scope="col">Last use</th></tr>}>

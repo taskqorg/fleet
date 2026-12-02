@@ -1370,6 +1370,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if taskID, err = taskFor(q, deref(r.TaskId), pid, true); err != nil {
 			return none, err
 		}
+		if err := machineTaskDirector(q, taskID); err != nil {
+			return none, err
+		}
 		if held, err := q.db().AgentTaskHeld(q.ctx(), taskID); err != nil {
 			return none, err
 		} else if held && q.agent != "" { // Held waits for the person (fleet-pm-agent.md §4)

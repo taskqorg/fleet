@@ -64,6 +64,20 @@ func machineTaskConversation(q *Request, s agentSession) error {
 	if s.TaskID == "" || s.DirectedBy != q.person.Email {
 		return fail(403, "A machine operator directs only its own task conversations")
 	}
+	return machineTaskDirector(q, s.TaskID)
+}
+
+func machineTaskDirector(q *Request, id string) error {
+	if q.person == nil || q.person.MachineProjects == nil {
+		return nil
+	}
+	task, err := taskLoad(q, id)
+	if err != nil {
+		return err
+	}
+	if deref(task.DirectedBy) != q.person.Email {
+		return fail(403, "A machine operator must take direction of the task first")
+	}
 	return nil
 }
 
