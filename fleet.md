@@ -494,7 +494,7 @@ At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unk
 
 `design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 
-A standalone unsealed card may offer one draft with retained desktop and mobile previews. The Fleet owner accepts it or requests changes in Web or Telegram. Acceptance records its artifacts for writer admission. Cards use action labels and working evidence links.
+A standalone unsealed card may offer one draft with retained desktop and mobile previews. The Fleet owner accepts it or requests changes in Web or Telegram. Acceptance records its artifacts for writer admission. A successful designer run leaves the task for implementation. Cards use action labels and working evidence links.
 
 The designer's isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
 

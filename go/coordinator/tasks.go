@@ -558,7 +558,7 @@ func taskResultWait(q *Request, id string) (string, error) {
 		return "", nil
 	}
 	if err != nil || latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun || latest.State != db.ExecutionStateSucceeded ||
-		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" {
+		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" || designStageExecution(latest) {
 		return "", err
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
@@ -653,6 +653,10 @@ func addressToManagingBot(q *Request, a questionAsk) error {
 		}
 	}
 	return q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + bot, ID: a.ID})
+}
+
+func designStageExecution(run db.TaskAcceptanceExecutionRow) bool {
+	return run.Kind == db.ExecutionKindAgentRun && fleetDesigner(deref(run.ProjectID), deref(run.ProfileID))
 }
 
 func idleExecutionNeedsDecision(latest db.TaskAcceptanceExecutionRow) bool {
@@ -765,7 +769,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if bindingFailure {
 		return false, reportDeliveredBindingFailure(q, task, latest, proof)
 	}
-	if !needsDecision && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed) {
+	if !needsDecision && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || designStageExecution(latest)) {
 		return false, nil
 	}
 	if !needsDecision && (state == "in_progress" || state == "waiting") {
@@ -936,6 +940,9 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		}
 		if e.State != db.ExecutionStateSucceeded || e.Observation != db.ObservationConfirmed {
 			return result, fail(409, "Latest work has no confirmed successful result")
+		}
+		if designStageExecution(e) {
+			return result, fail(409, "Design-stage work awaits implementation")
 		}
 		if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
 			return result, fail(409, "The agent process finished without a successful work report")

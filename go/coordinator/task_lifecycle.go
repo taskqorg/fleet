@@ -453,6 +453,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		wakeDispatchAfter(q)
 		return "existing task lifecycle", time.Time{}, nil
 	}
+	if designStageExecution(latest) {
+		wakeDispatchAfter(q)
+		return "awaiting implementation", time.Time{}, nil
+	}
 	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil || len(open) > 0 {
 		return "acceptance pending", time.Time{}, err
