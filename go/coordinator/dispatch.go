@@ -277,22 +277,28 @@ type candidateSubscription struct {
 }
 
 type candidate struct {
-	Reviewer      string `json:"reviewer,omitempty"`
-	reviewProfile json.RawMessage
-	Harness       string  `json:"harness,omitempty"`
-	Model         string  `json:"model,omitempty"`
-	Effort        *string `json:"effort,omitempty"`
-	modelProfile  json.RawMessage
-	modelClassRef *contract.DefinitionRef
-	Subscription  *candidateSubscription `json:"subscription"`
-	Host          string                 `json:"host"`
-	Skipped       string                 `json:"skipped,omitempty"`
-	Cause         string                 `json:"cause,omitempty"`
-	Warnings      []string               `json:"warnings"`
-	Stop          bool                   `json:"stop,omitempty"`
-	binding       *resolvedAccount
-	limitAccount  *dispatchAccountRec
-	probeSince    time.Time
+	Reviewer         string `json:"reviewer,omitempty"`
+	reviewProfile    json.RawMessage
+	Harness          string  `json:"harness,omitempty"`
+	Model            string  `json:"model,omitempty"`
+	Effort           *string `json:"effort,omitempty"`
+	modelProfile     json.RawMessage
+	modelClassRef    *contract.DefinitionRef
+	Subscription     *candidateSubscription `json:"subscription"`
+	Host             string                 `json:"host"`
+	Skipped          string                 `json:"skipped,omitempty"`
+	Cause            string                 `json:"cause,omitempty"`
+	Warnings         []string               `json:"warnings"`
+	Stop             bool                   `json:"stop,omitempty"`
+	binding          *resolvedAccount
+	limitAccount     *dispatchAccountRec
+	probeSince       time.Time
+	RunningAgents    *int64 `json:"runningAgents,omitempty"`
+	EffectiveSlots   *int64 `json:"effectiveSlots,omitempty"`
+	subscriptionRank subscriptionRank
+	move             *placementMove
+	HoldsHome        bool `json:"holdsHome,omitempty"`
+	isHome           bool
 }
 
 type dispatchContext struct {
@@ -304,6 +310,8 @@ type dispatchContext struct {
 	conns         map[string][]string             // git connection names each host reported; absent: unknown
 	loads         map[string]*hostLoadObservation // latest reported load/CPU/memory per host
 	running       map[string]int64                // active executions (preparing/running) per host, updated in-pass
+	runningAgents map[string]int64
+	updating      map[string]string // pending executor release by host
 	accounts      []dispatchAccountRec
 	readings      map[string][]Reading
 	localReadings map[string][]Reading
@@ -342,11 +350,13 @@ type dispatchHost struct {
 
 // hostSeen: the fields dispatch reads of a host observation.
 type hostSeen struct {
-	Capabilities   []string             `json:"capabilities"`
-	GitConnections *[]string            `json:"gitConnections"`
-	ProjectRoots   *[]string            `json:"projectRoots"`
-	Load           *hostLoadObservation `json:"load"`
-	Version        *string              `json:"version"`
+	Capabilities   []string              `json:"capabilities"`
+	GitConnections *[]string             `json:"gitConnections"`
+	ProjectRoots   *[]string             `json:"projectRoots"`
+	Load           *hostLoadObservation  `json:"load"`
+	Version        *string               `json:"version"`
+	Drain          *contract.DrainReport `json:"drain"`
+	Update         mergedUpdate          `json:"update"`
 }
 
 // dispatchAccountRec: a subscription (managed_account) decoded once for dispatch.
@@ -380,7 +390,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, settings: map[string]contract.PersonSettings{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
@@ -401,6 +411,15 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
+		upd := &o.Update.UpdateResult
+		if len(o.Update.Parts) > 0 {
+			upd = o.Update.Parts["executor"]
+		}
+		if o.Drain != nil && o.Drain.Fenced && olderVersion(deref(o.Version), o.Drain.Target) {
+			k.updating[r.ID] = o.Drain.Target
+		} else if upd != nil && upd.State == contract.UpdateStatePending && olderVersion(deref(o.Version), upd.Version) {
+			k.updating[r.ID] = upd.Version
+		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)
 		}
@@ -425,6 +444,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	}
 	for _, r := range runningRows {
 		k.running[r.HostID] = int64(r.N)
+		k.runningAgents[r.HostID] = int64(r.AgentRuns)
 	}
 	advance("dispatch.context.accounts")
 	accountRows, err := q.db().AccountRows(q.ctx())
@@ -634,20 +654,22 @@ func subOf(a *dispatchAccountRec) *candidateSubscription {
 
 // dispatchSpec: an execution's dispatch record (enqueue): where and how it starts.
 type dispatchSpec struct {
-	Reviewer         string          `json:"reviewer,omitempty"`
-	ProjectID        *string         `json:"projectId,omitempty"`
-	Harness          string          `json:"harness,omitempty"`
-	Host             *string         `json:"host,omitempty"`
-	Last             *string         `json:"last,omitempty"`
-	LastAccount      *string         `json:"lastAccount,omitempty"` // the subscription of the latest started run (park: its account comes first)
-	NativeStale      bool            `json:"nativeStale,omitempty"`
-	Account          *string         `json:"account,omitempty"`
-	Access           *string         `json:"access,omitempty"`
-	Branch           *bool           `json:"branch,omitempty"`
-	WorkspaceKey     *string         `json:"workspaceKey,omitempty"`
-	WorkingDirectory *string         `json:"workingDirectory,omitempty"`
-	Input            *string         `json:"input,omitempty"`
-	Payload          json.RawMessage `json:"payload,omitempty"`
+	Reviewer         string                 `json:"reviewer,omitempty"`
+	ProjectID        *string                `json:"projectId,omitempty"`
+	Harness          string                 `json:"harness,omitempty"`
+	Host             *string                `json:"host,omitempty"`
+	Last             *string                `json:"last,omitempty"`
+	LastAccount      *string                `json:"lastAccount,omitempty"`
+	LastBinding      *string                `json:"lastBinding,omitempty"`
+	Homes            map[string]harnessHome `json:"homes,omitempty"`
+	NativeStale      bool                   `json:"nativeStale,omitempty"`
+	Account          *string                `json:"account,omitempty"`
+	Access           *string                `json:"access,omitempty"`
+	Branch           *bool                  `json:"branch,omitempty"`
+	WorkspaceKey     *string                `json:"workspaceKey,omitempty"`
+	WorkingDirectory *string                `json:"workingDirectory,omitempty"`
+	Input            *string                `json:"input,omitempty"`
+	Payload          json.RawMessage        `json:"payload,omitempty"`
 	rest             recordRest
 }
 
@@ -695,6 +717,8 @@ type dispatchAgentProfile struct {
 
 // dispatchExecution: the execution record fields dispatch reads and writes; other fields stay in rest.
 type dispatchExecution struct {
+	CreatedAt             int64                `json:"createdAt,omitempty"`
+	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	ID                    string               `json:"id"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
@@ -754,12 +778,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	dir := deref(e.DirectedBy)
 	projectID := x.ProjectID
 	harness := x.Harness
+	x.selectHarness(harness)
 	effort, _ := jsonText(e.Effort)
 	order := []string{}
 	if deref(x.Host) != "" {
 		order = []string{*x.Host}
 	} else {
-		for _, id := range append([]string{deref(x.Last), a.hostID}, k.hostIDs...) {
+		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
 			if _, ok := k.hosts[id]; ok && !inList(order, id) {
 				order = append(order, id)
 			}
@@ -813,12 +838,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	out := []*candidate{}
 	var subs []*dispatchAccountRec
+	var requested *dispatchAccountRec
+	ranks := map[*dispatchAccountRec]subscriptionRank{}
 	// ranked: the director's usable subscriptions of this harness; when none is bound to a host, that host's wait names
 	// where they are bound (live 2026-11-26: a read-only review pinned to pds18-native waited on "no claude subscription
 	// of site-agents" while claude-owner is bound to windows only).
 	var ranked []*dispatchAccountRec
 	if acc := deref(x.Account); acc != "" {
 		s := find(k.accounts, named(acc))
+		requested = s
 		if s != nil && accountHarness(*s) != harness {
 			host := a.hostID
 			if len(order) > 0 {
@@ -872,15 +900,22 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		useDef := def != nil && mine(def)
 		if useDef {
 			subs = append(subs, def)
+			ranks[def] = subscriptionRank{tier: 0}
 		}
 		for _, s := range ranked {
 			if def == nil || s.ID != def.ID {
 				subs = append(subs, s)
+				ranks[s] = subscriptionRank{tier: 1, preference: weight(s)}
 			}
 		}
 		if !useDef {
 			subs = append(subs, nil)
+			ranks[nil] = subscriptionRank{tier: 2}
 		}
+	}
+	unmanagedHome := deref(x.Last) != "" && x.LastAccount == nil && !slices.Contains(subs, nil) && deref(x.Account) == ""
+	if unmanagedHome {
+		subs = append(subs, nil)
 	}
 	dp := x.payload()
 	appReady := deref(projectID) == "fleet" && k.hosts[projectpublisher.Executor].ID != "" &&
@@ -890,6 +925,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	limitNow, limitInterval := nowMs(), limitRefreshInterval()
 	for _, s := range subs {
 		for _, id := range order {
+			if s == nil && unmanagedHome && id != deref(x.Last) {
+				continue
+			}
 			hv, ok := k.hosts[id]
 			if s != nil {
 				bound := false
@@ -903,6 +941,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: id, Warnings: []string{}}
+			c.subscriptionRank = ranks[s]
+			c.subscriptionRank.spare = k.spare(id)
 			out = append(out, c)
 			skip := func(reason, cause string) { c.Skipped, c.Cause = reason, cause }
 			if !ok {
@@ -1065,17 +1105,24 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			now := nowMs()
-			if !k.hostOnline(a, id, now) {
+			slots := hostConcurrencyLimit(hv, k.loads[id], limitNow)
+			if slots > 0 {
+				c.RunningAgents, c.EffectiveSlots = ptr(k.runningAgents[id]), &slots
+			}
+			if !k.hostOnline(a, id, limitNow) {
 				skip(id+" is offline", "host:"+id+":offline")
 				continue
 			}
-			if reason := hostOverloadReason(id, k.loads[id], now); reason != "" {
+			if version := k.updating[id]; version != "" {
+				skip(id+" is updating to "+version, "host:"+id+":updating")
+				continue
+			}
+			if reason := hostOverloadReason(id, k.loads[id], limitNow); reason != "" {
 				skip(reason, "host:"+id+":overloaded")
 				continue
 			}
-			if limit := hostConcurrencyLimit(hv, k.loads[id], now); limit > 0 && k.running[id] >= limit {
-				skip(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], limit), "host:"+id+":concurrency")
+			if slots > 0 && k.running[id] >= slots {
+				skip(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
 				continue
 			}
 			if harness == "antigravity" || harness == "acp" {
@@ -1091,6 +1138,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		if ps.Order == contract.DispatchOrderSoonestReset {
 			soonestReset(out, k.readings, k.quotaAliases)
+			for _, c := range out {
+				c.subscriptionRank.resetAt = candidateResetAt(c, k.readings, k.quotaAliases)
+			}
 			subs := map[string]bool{}
 			for _, c := range out {
 				if c.Skipped == "" && c.Subscription != nil {
@@ -1104,16 +1154,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	// A continuation stays where its native session and worktree live: candidates on its last host come first, whatever
-	// the subscription order, so one skipped subscription does not move it to another host (C-FLT-592 moved 45 times in
-	// 14 h). It moves only when no candidate there is usable. A spare host takes work only when no other host can: its
-	// candidates go after every other one, a continuation's included.
-	// Park covers the account too: on its host a continuation takes its last subscription first, whatever the
-	// subscription order, and changes account only when that one cannot serve (C-FLT-592's 45 handoffs were all
-	// account rotations).
-	last, lastAccount := deref(x.Last), deref(x.LastAccount)
-	rank := func(c *candidate) int { return parkRank(c, last, lastAccount, k.spare(c.Host)) }
-	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	sort.SliceStable(out, func(i, j int) bool { return !k.spare(out[i].Host) && k.spare(out[j].Host) })
+	if deref(x.Host) == "" {
+		rankHostLoad(out)
+	}
 	live := []*candidate{}
 	for _, c := range out {
 		if c.Subscription != nil && c.Skipped == "" {
@@ -1149,7 +1193,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	return out, nil
+	return a.placeContinuation(out, k, x, requested, e, limitNow), nil
 }
 
 // jsText: an optional string as a JavaScript template literal prints it ("null" when absent).
@@ -1179,7 +1223,8 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 			Harness      string                 `json:"harness,omitempty"`
 			Model        string                 `json:"model,omitempty"`
 			Effort       *string                `json:"effort,omitempty"`
-		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort})
+			Move         *placementMove         `json:"move,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move})
 	}
 	return q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
 }
@@ -1346,6 +1391,18 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
+		if d := e.Dispatch; d != nil && d.Last != nil && d.Homes == nil {
+			session, err := sessionByID(q, e.SessionID)
+			if err != nil {
+				return err
+			}
+			runs, err := q.db().ExecutionTurnsOfSession(q.ctx(), session.ID)
+			if err != nil {
+				return err
+			}
+			d.Homes = conversationHomes(&session, runs)
+			d.selectHarness(d.Harness)
+		}
 		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
 			return err
@@ -1354,7 +1411,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		var best *candidate
+		var held *candidate
 		for _, c := range cs {
+			if c.HoldsHome {
+				held = c
+				break
+			}
 			if c.Skipped == "" {
 				best = c
 				break
@@ -1389,7 +1451,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if claimed == nil {
 				return nil
 			}
-			claimed.WaitReason, claimed.WaitDetail = nil, nil
+			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince = nil, nil, nil
+			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
 			// A refused start ends this execution only: returning would fail the whole pass, and every later pass,
@@ -1448,7 +1511,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 			host := best.Host
-			afterCommit(q, func() { k.running[host]++ }) // a retried or rolled-back attempt takes no slot
+			afterCommit(q, func() { // a retried or rolled-back attempt takes no slot
+				k.running[host]++
+				k.runningAgents[host]++
+			})
 			if err := recordDecision(q, claimed, firstString(polling, best.Host), cs, best); err != nil {
 				return err
 			}
@@ -1461,6 +1527,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		var first *candidate
 		if len(cs) > 0 {
 			first = cs[0]
+			if held != nil {
+				first = held
+				for _, c := range cs {
+					if c.Stop {
+						first = c
+						break
+					}
+				}
+			}
 			if first.Skipped != "" {
 				reason = first.Skipped
 			}
@@ -1544,6 +1619,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if deref(cur.WaitDetail) != reason {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
+			cur.Dispatch = e.Dispatch
+			if held != nil && cause == "host:"+held.Host+":updating" {
+				if cur.HomeUpdateWaitSince == nil {
+					cur.HomeUpdateWaitSince = ptr(nowMs())
+				}
+			} else {
+				cur.HomeUpdateWaitSince = nil
+			}
 			delete(cur.rest, "waitReason")
 			delete(cur.rest, "waitDetail")
 			if err := executionPut(q, cur); err != nil {
@@ -1624,7 +1707,7 @@ func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64)
 }
 
 func isBackpressureCause(cause string) bool {
-	return strings.HasSuffix(cause, ":overloaded") || strings.HasSuffix(cause, ":concurrency")
+	return strings.HasSuffix(cause, ":overloaded") || strings.HasSuffix(cause, ":concurrency") || strings.HasSuffix(cause, ":updating")
 }
 
 // publishes: the run may publish to the project's forge (push its branch, open a pull or merge request). It depends
@@ -1662,7 +1745,7 @@ func withoutForge(project map[string]json.RawMessage) {
 // passingCause: a skip that clears without anyone changing a setting: the host comes back, finishes its update or
 // load, a subscription limit resets, a budget or a paused host or subscription is resumed.
 func passingCause(cause string) bool {
-	for _, s := range []string{":offline", ":overloaded", ":concurrency", ":paused", ":limit", ":reached"} {
+	for _, s := range []string{":offline", ":updating", ":overloaded", ":concurrency", ":paused", ":limit", ":reached"} {
 		if strings.HasSuffix(cause, s) {
 			return true
 		}
@@ -2109,12 +2192,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// A bot conversation's account change is decided above (checkBotDispatchCompatibility), with its own handoff.
 	bot := e.BotContext != nil || deref(liveSession.BotID) != ""
 	p.BotConversation = ptr(bot)
-	if p.NativeSessionId != nil && binding != nil && !d.NativeStale && !bot {
+	if p.NativeSessionId != nil && !d.NativeStale && !bot {
 		under, err := nativeAccount(q, &liveSession, d.LastAccount)
 		if err != nil {
 			return none, err
 		}
-		accountChange = accountMoved(under, binding)
+		accountChange = accountMoved(under, binding) ||
+			d.Homes != nil && d.Last != nil && !sameText(d.LastBinding, p.Account) ||
+			under != "" && binding == nil && p.Account == nil
 	}
 	// A teardown removed the worktree since the run that last reported the native session. The host sweeps a session
 	// directory without a worktree a day later, and with it the account binding marker, so it would refuse this resume
@@ -2280,20 +2365,4 @@ func nullRaw(v json.RawMessage) json.RawMessage {
 		return json.RawMessage("null")
 	}
 	return v
-}
-
-// parkRank: a candidate's place for a continuation. The last host comes first and a spare host last; within each, the
-// last subscription comes first.
-func parkRank(c *candidate, lastHost, lastAccount string, spare bool) int {
-	r := 2
-	switch {
-	case spare:
-		r = 4
-	case lastHost != "" && c.Host == lastHost:
-		r = 0
-	}
-	if lastAccount == "" || c.Subscription == nil || c.Subscription.ID != lastAccount {
-		r++
-	}
-	return r
 }

@@ -42,12 +42,14 @@ ORDER BY seq;
 -- record there cost 63 MB of JSON per call on a bot session of 529 runs (2026-11-30, promote.enqueue 8.9 s).
 -- A field of another JSON type than its reader expects reads as absent, as the record's lenient readers take it.
 -- jsonb_to_record opens each run's data once: one -> per field decompressed it once per field (1.6 s against 0.2 s).
-SELECT e.id, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
+SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
   (CASE WHEN jsonb_typeof(x.dispatch->'projectId') = 'string' THEN x.dispatch->>'projectId' ELSE '' END)::text AS dispatch_project_id,
   (CASE WHEN jsonb_typeof(x."agentConfig"->'harness') = 'string' THEN x."agentConfig"->>'harness' ELSE '' END)::text AS harness,
-  (coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,
+  (CASE WHEN jsonb_typeof(x.dispatch->'harness') = 'string' THEN x.dispatch->>'harness' ELSE coalesce(e.harness, '') END)::text AS dispatch_harness,
+  (e.started_at IS NOT NULL OR coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,
   (CASE WHEN jsonb_typeof(x.actor) = 'string' THEN x.actor#>>'{}' ELSE '' END)::text AS actor,
-  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'accountId') = 'string' THEN x."effectiveAccount"->>'accountId' ELSE '' END)::text AS effective_account_id
+  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'accountId') = 'string' THEN x."effectiveAccount"->>'accountId' ELSE coalesce(e.account_id, '') END)::text AS effective_account_id,
+  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'binding') = 'string' THEN x."effectiveAccount"->>'binding' ELSE '' END)::text AS effective_binding
 FROM execution e
 LEFT JOIN LATERAL jsonb_to_record(e.data) AS x(dispatch jsonb, "agentConfig" jsonb, "startedAt" jsonb, actor jsonb, "effectiveAccount" jsonb) ON true
 WHERE e.kind IN ('agent_run','host_job') AND e.session_id = @session_id::text

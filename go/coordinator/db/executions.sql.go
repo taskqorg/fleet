@@ -388,12 +388,14 @@ func (q *Queries) ExecutionTaskOf(ctx context.Context, id string) (*string, erro
 }
 
 const executionTurnsOfSession = `-- name: ExecutionTurnsOfSession :many
-SELECT e.id, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
+SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
   (CASE WHEN jsonb_typeof(x.dispatch->'projectId') = 'string' THEN x.dispatch->>'projectId' ELSE '' END)::text AS dispatch_project_id,
   (CASE WHEN jsonb_typeof(x."agentConfig"->'harness') = 'string' THEN x."agentConfig"->>'harness' ELSE '' END)::text AS harness,
-  (coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,
+  (CASE WHEN jsonb_typeof(x.dispatch->'harness') = 'string' THEN x.dispatch->>'harness' ELSE coalesce(e.harness, '') END)::text AS dispatch_harness,
+  (e.started_at IS NOT NULL OR coalesce(jsonb_typeof(x."startedAt"), 'null') <> 'null')::boolean AS started,
   (CASE WHEN jsonb_typeof(x.actor) = 'string' THEN x.actor#>>'{}' ELSE '' END)::text AS actor,
-  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'accountId') = 'string' THEN x."effectiveAccount"->>'accountId' ELSE '' END)::text AS effective_account_id
+  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'accountId') = 'string' THEN x."effectiveAccount"->>'accountId' ELSE coalesce(e.account_id, '') END)::text AS effective_account_id,
+  (CASE WHEN jsonb_typeof(x."effectiveAccount"->'binding') = 'string' THEN x."effectiveAccount"->>'binding' ELSE '' END)::text AS effective_binding
 FROM execution e
 LEFT JOIN LATERAL jsonb_to_record(e.data) AS x(dispatch jsonb, "agentConfig" jsonb, "startedAt" jsonb, actor jsonb, "effectiveAccount" jsonb) ON true
 WHERE e.kind IN ('agent_run','host_job') AND e.session_id = $1::text
@@ -402,15 +404,18 @@ ORDER BY e.seq
 
 type ExecutionTurnsOfSessionRow struct {
 	ID                 string
+	Kind               string
 	State              string
 	Observation        Observation
 	ProjectID          string
 	HostID             string
 	DispatchProjectID  string
 	Harness            string
+	DispatchHarness    string
 	Started            bool
 	Actor              string
 	EffectiveAccountID string
+	EffectiveBinding   string
 }
 
 // The session's runs and host jobs in order, with only what a handoff's turn list and the next turn's routing read
@@ -429,15 +434,18 @@ func (q *Queries) ExecutionTurnsOfSession(ctx context.Context, sessionID string)
 		var i ExecutionTurnsOfSessionRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
 			&i.State,
 			&i.Observation,
 			&i.ProjectID,
 			&i.HostID,
 			&i.DispatchProjectID,
 			&i.Harness,
+			&i.DispatchHarness,
 			&i.Started,
 			&i.Actor,
 			&i.EffectiveAccountID,
+			&i.EffectiveBinding,
 		); err != nil {
 			return nil, err
 		}

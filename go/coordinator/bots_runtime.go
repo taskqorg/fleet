@@ -385,7 +385,13 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	if jsonGiven(e.ProjectSnapshot) {
 		_ = lenientDecode(e.ProjectSnapshot, &snap)
 	}
-	last, err := q.db().BotLastSessionDispatch(q.ctx(), db.BotLastSessionDispatchParams{SessionID: &liveSession.ID, ID: e.ID})
+	var homeHarness string
+	if d.Homes != nil && d.Last != nil {
+		homeHarness = d.Harness
+	}
+	last, err := q.db().BotLastSessionDispatch(q.ctx(), db.BotLastSessionDispatchParams{
+		SessionID: &liveSession.ID, ID: e.ID, HomeHarness: homeHarness,
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

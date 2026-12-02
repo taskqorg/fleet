@@ -158,7 +158,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 			continue
 		}
 		trial, spec := *e, *e.Dispatch
-		spec.Harness = harness
+		spec.selectHarness(harness)
 		trial.Dispatch, trial.Model = &spec, model.Model
 		ranked, err := a.rankFixedCandidates(q, &trial, k)
 		if err != nil {
@@ -173,12 +173,13 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		out = append(out, ranked...)
 	}
-	// Spare hosts retain their existing last-resort semantics across the entire class.
+	// Spare hosts are last for new starts and forced moves. A home retains its model's position.
+	spare := func(c *candidate) bool { return !c.isHome && k.spare(c.Host) }
 	slices.SortStableFunc(out, func(a, b *candidate) int {
 		switch {
-		case k.spare(a.Host) == k.spare(b.Host):
+		case spare(a) == spare(b):
 			return 0
-		case k.spare(a.Host):
+		case spare(a):
 			return 1
 		default:
 			return -1
@@ -200,7 +201,7 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 		return fail(409, "Session model binding changed before placement")
 	}
 	spec := *e.Dispatch
-	spec.Harness = c.Harness
+	spec.selectHarness(c.Harness)
 	e.Dispatch, e.Model, e.Effort = &spec, c.Model, jsonBytes(c.Effort)
 	var refs []contract.DefinitionRef
 	if err := json.Unmarshal(e.rest["definitions"], &refs); err != nil {

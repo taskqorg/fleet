@@ -1092,15 +1092,16 @@ func (q *Queries) DispRulePreview(ctx context.Context, arg DispRulePreviewParams
 }
 
 const dispRunningByHost = `-- name: DispRunningByHost :many
-SELECT host_id::text AS host_id, count(*)::int AS n FROM execution
+SELECT host_id::text AS host_id, count(*)::int AS n, count(*) FILTER (WHERE kind = 'agent_run')::int AS agent_runs FROM execution
 WHERE host_id IS NOT NULL AND kind IN ('agent_run','host_job') AND state IN ('preparing','running')
  AND (kind <> 'host_job' OR state = 'running')
 GROUP BY 1
 `
 
 type DispRunningByHostRow struct {
-	HostID string
-	N      int32
+	HostID    string
+	N         int32
+	AgentRuns int32
 }
 
 // A host job counts once it runs: a script step handed to its host and queued in the executor takes no slot
@@ -1114,7 +1115,7 @@ func (q *Queries) DispRunningByHost(ctx context.Context) ([]DispRunningByHostRow
 	var items []DispRunningByHostRow
 	for rows.Next() {
 		var i DispRunningByHostRow
-		if err := rows.Scan(&i.HostID, &i.N); err != nil {
+		if err := rows.Scan(&i.HostID, &i.N, &i.AgentRuns); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
