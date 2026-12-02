@@ -43,6 +43,10 @@ Git comes from `ppa:git-core/ppa`, as on the hosted image (Ubuntu's 2.43 lacks `
 
 logind keeps users' IPC: `RemoveIPC=no` in `/etc/systemd/logind.conf.d/50-fleet-keep-ipc.conf`, written by cloud-init. With the default, a runner service, which is no login session, loses its shared memory when the last SSH session of its user ends, and a job's PostgreSQL fails. It is host-wide rather than linger per user because the guest exists only for the pool. On an existing guest, write the same drop-in and run `systemctl restart systemd-logind`. The release `build` job fails first thing when the readback is not `b false`.
 
+## Guest disk space
+
+The guest disk is a qcow2 overlay that grows as the guest writes. The drive has `discard=unmap,detect-zeroes=unmap`, so blocks the guest frees go back to the host when the guest trims them; the guest's weekly `fstrim.timer` does that. Without it the image only grows: on 2026-12-02 it held 152 GiB on the host for 56 GiB used in the guest, and one `fstrim -av` after enabling discard brought it to 55 GiB. To reclaim at once, run `sudo fstrim -av` in the guest.
+
 ## Guest state the release job keeps
 
 `~/fleet-releases/v/<version>` under each slot's user holds the last 5 releases' `fleet-coordinator`, `config/` and `release.json` for the migration check ([delivery pipeline, section 5](../../../docs/designs/fleet-delivery-pipeline.md#5-compatibility-across-skipped-versions)). The release job fills and prunes it; deleting it is safe, the next run downloads again.
