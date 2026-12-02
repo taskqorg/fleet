@@ -72,8 +72,10 @@ type Span struct {
 	OpenFiles        *uint32           `json:"open_files"`
 	Attrs            map[string]string `json:"attrs"`
 
-	begin time.Time
-	ended bool
+	begin           time.Time
+	ended           bool
+	writerEnqueueUs int64
+	writerDequeueUs int64
 }
 
 // TimeFormat is the span start as ClickHouse DateTime64(6) text.

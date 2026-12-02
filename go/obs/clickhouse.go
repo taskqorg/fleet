@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -171,6 +172,19 @@ type WriterLoss struct {
 
 func (l WriterLoss) Dropped() int64 { return l.QueueDropped + l.InsertDropped + l.discarded }
 
+const PayloadStoragePass = "pass.payload-storage"
+
+// PayloadStorageWrite timestamps a coordinator payload-storage root in the local writer.
+type PayloadStorageWrite struct {
+	TraceID          string
+	CompletedUs      int64
+	EnqueueUs        int64
+	DequeueUs        int64
+	DispatchUs       int64
+	ReturnUs         int64
+	InsertErrorClass string
+}
+
 // Writer feeds finished spans to ClickHouse from one goroutine: a full channel or a failed insert drops and counts,
 // a request never waits. After Fails failed flushes in a row OnDown runs once; the next good flush runs OnUp with the
 // count dropped meanwhile and writes one telemetry.recovered check span.
@@ -188,6 +202,10 @@ type Writer struct {
 	downDrop    int64
 	failed      int
 	down        bool
+
+	payloadWritesMu sync.Mutex
+	payloadWrites   [64]PayloadStorageWrite
+	payloadWriteSeq uint64
 }
 
 // Dropped is the count of spans dropped since start.
@@ -201,6 +219,18 @@ func (w *Writer) Loss() WriterLoss {
 	}
 	snapshot.discarded = w.discarded.Load()
 	return snapshot
+}
+
+// PayloadStorageWrites copies the bounded insert history, oldest first.
+func (w *Writer) PayloadStorageWrites() []PayloadStorageWrite {
+	w.payloadWritesMu.Lock()
+	defer w.payloadWritesMu.Unlock()
+	n := min(w.payloadWriteSeq, uint64(len(w.payloadWrites)))
+	out := make([]PayloadStorageWrite, 0, n)
+	for i := w.payloadWriteSeq - n; i < w.payloadWriteSeq; i++ {
+		out = append(out, w.payloadWrites[i%uint64(len(w.payloadWrites))])
+	}
+	return out
 }
 
 // Wait blocks until the writer stopped after its ctx ended (its last flush done), at most d.
@@ -219,11 +249,21 @@ func (w *Writer) Discard(n int) { w.discarded.Add(int64(n)) }
 
 // Add queues a span; never blocks.
 func (w *Writer) Add(s *Span) {
+	if s.Name == PayloadStoragePass && s.Kind == KindPass && s.Service == "coordinator" && s.ParentSpanID == "" {
+		s.writerEnqueueUs = time.Now().UnixMicro()
+	}
 	select {
 	case w.ch <- s:
 	default:
 		w.recordLoss(1, "")
 	}
+}
+
+func markWriterDequeue(s *Span) *Span {
+	if s.writerEnqueueUs != 0 {
+		s.writerDequeueUs = time.Now().UnixMicro()
+	}
+	return s
 }
 
 // Publish the count and event metadata together without making producers wait for the writer or any I/O.
@@ -277,14 +317,14 @@ func (w *Writer) Run(ctx context.Context) {
 			case <-ctx.Done():
 				// Shutdown: the batch and whatever is queued get one last flush.
 				for len(w.ch) > 0 && len(batch) < 10*w.Rows {
-					batch = append(batch, <-w.ch)
+					batch = append(batch, markWriterDequeue(<-w.ch))
 				}
 				if len(batch) > 0 {
 					w.flush(context.WithoutCancel(ctx), batch)
 				}
 				return
 			case s := <-w.ch:
-				if batch = append(batch, s); len(batch) >= w.Rows {
+				if batch = append(batch, markWriterDequeue(s)); len(batch) >= w.Rows {
 					w.flush(ctx, batch)
 					batch = nil
 				}
@@ -300,14 +340,26 @@ func (w *Writer) Run(ctx context.Context) {
 
 func (w *Writer) flush(ctx context.Context, batch []*Span) {
 	var b bytes.Buffer
+	var payloadRoots []*Span
 	for _, s := range batch {
 		js, _ := json.Marshal(s)
 		b.Write(js)
 		b.WriteByte('\n')
+		if s.writerEnqueueUs != 0 {
+			payloadRoots = append(payloadRoots, s)
+		}
 	}
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := w.CH.Insert(c, "span", b.Bytes(), ""); err != nil {
+	var dispatchUs int64
+	if len(payloadRoots) > 0 {
+		dispatchUs = time.Now().UnixMicro()
+	}
+	err := w.CH.Insert(c, "span", b.Bytes(), "")
+	if len(payloadRoots) > 0 {
+		w.recordPayloadStorageWrites(payloadRoots, dispatchUs, time.Now().UnixMicro(), err)
+	}
+	if err != nil {
 		if w.failed == 0 {
 			w.downDrop = w.Dropped()
 		}
@@ -331,5 +383,22 @@ func (w *Writer) flush(ctx context.Context, batch []*Span) {
 		if w.OnUp != nil {
 			w.notes <- func() { w.OnUp(lost) }
 		}
+	}
+}
+
+func (w *Writer) recordPayloadStorageWrites(roots []*Span, dispatchUs, returnUs int64, err error) {
+	var errorClass string
+	if err != nil {
+		errorClass = insertErrorClass(err)
+	}
+	w.payloadWritesMu.Lock()
+	defer w.payloadWritesMu.Unlock()
+	for _, s := range roots {
+		w.payloadWrites[w.payloadWriteSeq%uint64(len(w.payloadWrites))] = PayloadStorageWrite{
+			TraceID: s.TraceID, CompletedUs: s.begin.Add(time.Duration(s.DurationNs)).UnixMicro(),
+			EnqueueUs: s.writerEnqueueUs, DequeueUs: s.writerDequeueUs,
+			DispatchUs: dispatchUs, ReturnUs: returnUs, InsertErrorClass: errorClass,
+		}
+		w.payloadWriteSeq++
 	}
 }
