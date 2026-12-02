@@ -1599,6 +1599,16 @@ CREATE TABLE task_recovery (
   "execution_id" text,
   "progress" text[] NOT NULL
 );
+CREATE TABLE task_site_release (
+  "task_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "pr_number" bigint NOT NULL,
+  "pr_url" text NOT NULL,
+  "merge_sha" text NOT NULL,
+  "head_sha" text NOT NULL,
+  "release_tag" text NOT NULL,
+  "release_target" text NOT NULL
+);
 -- view
 CREATE TABLE task_view (
   "task_id" text,

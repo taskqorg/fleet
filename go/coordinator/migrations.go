@@ -175,10 +175,44 @@ func applyMigrations(ctx context.Context, url string, ms []migration) error {
 			if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
 				return err
 			}
+			if m.id == taskSiteReleaseMigration {
+				if err := installTaskSiteReleaseSchema(ctx, tx); err != nil {
+					return err
+				}
+			}
 			return q.MigrationRecord(ctx, m.id)
 		})
 		if err != nil {
 			return errors.New("migration " + m.id + ": " + err.Error())
+		}
+	}
+	return nil
+}
+
+const taskSiteReleaseMigration = "20261202T1049Z_task_site_releases"
+
+// Install the canonical definitions before recording the migration, so an old
+// coordinator can resume proof writes even if the upgrade stops immediately.
+func installTaskSiteReleaseSchema(ctx context.Context, tx pgx.Tx) error {
+	for _, part := range []struct{ file, start, end string }{
+		{"functions.sql", "CREATE OR REPLACE FUNCTION public.task_site_release_retain()", "$function$;"},
+		{"triggers.sql", "CREATE OR REPLACE TRIGGER task_site_release_retain ", ";\n"},
+		{"policies.sql", "-- task_site_release\n", "\n\n"},
+	} {
+		raw, err := schemaFS.ReadFile("schema/" + part.file)
+		if err != nil {
+			return err
+		}
+		_, rest, found := strings.Cut(string(raw), part.start)
+		if !found {
+			return errors.New("task site release definition missing from " + part.file)
+		}
+		block, _, found := strings.Cut(rest, part.end)
+		if !found {
+			return errors.New("unterminated task site release definition in " + part.file)
+		}
+		if _, err := tx.Exec(ctx, part.start+block+part.end, pgx.QueryExecModeSimpleProtocol); err != nil {
+			return err
 		}
 	}
 	return nil

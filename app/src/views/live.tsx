@@ -8,7 +8,7 @@ import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
   Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
-  type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps,
+  type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
@@ -79,8 +79,11 @@ const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasin
 
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
 type Problem = { host: string | null; cause: string; text: string; n: number; since: number; latest: number };
-type LiveReturn = { hour?: number; scroll: number; focus?: string; rowTop?: number };
-const LIVE_FOCUS = ['.li-plot[data-plot="flow"]', '.li-plot[data-plot="cost"]', '.li-latest', '.li h2', '.live-bar button'];
+type LiveReturn = LiveIndicesSelection & { scroll: number; focus?: string; rowTop?: number };
+const LIVE_FOCUS = [
+  '.li-plot[data-plot="flow"]', '.li-plot[data-plot="lead"]', '.li-plot[data-plot="cost"]',
+  '.li-window-day', '.li-window-week', '.li-wait-toggle', '.li-latest', '.li h2', '.live-bar button',
+];
 
 export function Live(props: { wall: boolean }) {
   const [, go] = useLocation();
@@ -101,7 +104,7 @@ export function Live(props: { wall: boolean }) {
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds());
   const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
-  const indices = useView('analytics_live_indices', () => props.wall ? null : {});
+  const indices = useView('analytics_live_indices', {triad: true});
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
@@ -113,22 +116,19 @@ export function Live(props: { wall: boolean }) {
   let refreshedHour: number | undefined;
   const refreshHour = () => {
     const hour = hourBoundary(Date.now() + offset()), end = indices.data?.to;
-    if (props.wall || document.hidden || refreshedHour === hour || !end || Date.parse(end) >= hour) return;
+    if (document.hidden || refreshedHour === hour || !end || Date.parse(end) >= hour) return;
     refreshedHour = hour;
     indices.reload();
   };
   createEffect(() => [clockHour(), indices.data?.to] as const, refreshHour);
-  createEffect(() => props.wall, wall => {
-    if (wall) return;
-    document.addEventListener('visibilitychange', refreshHour);
-    return () => document.removeEventListener('visibilitychange', refreshHour);
-  });
+  document.addEventListener('visibilitychange', refreshHour);
+  onCleanup(() => document.removeEventListener('visibilitychange', refreshHour));
 
   let view!: HTMLDivElement;
   const nav = window.navigation;
   const entry = nav?.currentEntry;
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
-  let pickedHour = returning?.hour;
+  let chartSelection: LiveIndicesSelection | undefined = returning;
   let focusKey = returning?.focus;
   let restoring = !!returning;
   let releaseRow: (() => void) | undefined;
@@ -156,7 +156,7 @@ export function Live(props: { wall: boolean }) {
         ? opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top
         : undefined;
       nav.updateCurrentEntry({ state: { ...entry.getState(), live: {
-        hour: pickedHour, scroll: scroller?.scrollTop ?? 0, focus: focusKey, rowTop,
+        ...chartSelection, scroll: scroller?.scrollTop ?? 0, focus: focusKey, rowTop,
       } satisfies LiveReturn } });
     };
     nav.addEventListener('navigate', remember);
@@ -458,14 +458,11 @@ export function Live(props: { wall: boolean }) {
       </header>
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
       <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
-      <Show when={props.wall}>{figuresBlock()}</Show>
       <div class="live-cols">
         <div class="live-main">
-          <Show when={!props.wall}>
-            <LiveIndices data={indices.data} error={Boolean(indices.error)} retry={indices.reload}
-              initialHour={pickedHour} onPick={hour => { pickedHour = hour; }} />
-            {figuresBlock()}
-          </Show>
+          <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} retry={indices.reload}
+            wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }} />
+          {figuresBlock()}
           <section class="live-hosts" aria-label="Hosts">
             <h2 class="live-h">Hosts · worker slots · 24h runs <span class="mono">{bands().length || ''}</span></h2>
             <Show when={hostsOp.data} fallback={<><HostBand name="Loading" state="loading" /><HostBand name="Loading" state="loading" /></>}>

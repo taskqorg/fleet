@@ -496,6 +496,7 @@ type DeliveryPr struct {
 	Number               int64                   `json:"number"`
 	Opened               string                  `json:"opened"`
 	PrCiDone             *string                 `json:"prCiDone,omitempty"`
+	PrCiRetried          *bool                   `json:"prCiRetried,omitempty"`
 	QueueRemovals        int64                   `json:"queueRemovals"`
 	QueueRuns            int64                   `json:"queueRuns"`
 	Release              *string                 `json:"release,omitempty"`
@@ -626,17 +627,18 @@ func (v *DeliveryRelease) Validate() error {
 
 // DeliveryRun: One merge_group run of the ci workflow; skipped jobs are left out.
 type DeliveryRun struct {
-	Attempt    int64         `json:"attempt"`
-	Completed  *string       `json:"completed,omitempty"`
-	Conclusion string        `json:"conclusion"`
-	Created    string        `json:"created"`
-	Id         int64         `json:"id"`
-	Jobs       []DeliveryJob `json:"jobs"`
-	Pr         *int64        `json:"pr,omitempty"`
-	Sha        string        `json:"sha"`
-	Started    *string       `json:"started,omitempty"`
-	Url        string        `json:"url"`
-	WallMs     *int64        `json:"wallMs,omitempty"`
+	Attempt          int64         `json:"attempt"`
+	Completed        *string       `json:"completed,omitempty"`
+	Conclusion       string        `json:"conclusion"`
+	Created          string        `json:"created"`
+	Id               int64         `json:"id"`
+	Jobs             []DeliveryJob `json:"jobs"`
+	Pr               *int64        `json:"pr,omitempty"`
+	Sha              string        `json:"sha"`
+	Started          *string       `json:"started,omitempty"`
+	UnplacedAttempts []int64       `json:"unplacedAttempts,omitempty"`
+	Url              string        `json:"url"`
+	WallMs           *int64        `json:"wallMs,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

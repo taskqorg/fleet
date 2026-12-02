@@ -271,7 +271,7 @@ A screen that shows [Live](../design-system/pages/live.md) on a wall (a TV) read
 
 - **Person.** A `people.json` entry with roles `["viewer"]` and no other role, project grants only (`{"kind": "project", "id": "*"}` for every project, or named projects), `owner` false. A full-access or personal Lab grant, or `viewer` next to another role, is refused like any malformed entry. Its credential is a Cloudflare Access service token of its own with `accessCommonName`, as [agent access](#agent-access-to-the-web-app) describes; the token is the owner's to issue.
 - **Rights.** [`authorize`](../../go/coordinator/main.go) lets a viewer make GET requests (pages, the change stream, downloads) and the read operations (`read: true` in the contracts) and answers 403 `A viewer may only read` to everything else before it runs, long reads such as `telemetry_summary` included. Reads keep their own gates: an architect read is 403 for a viewer. Scope follows the grants (`project:*` is scope `*`, as for an architect).
-- **What the wall reads.** `hosts_list` (bands, `load` gauges, `runs` in slot order), `executions_list`, `executions_runners`, `delivery_status`, `executions_ci`, `spend_summary`, `task_page`, `changes_since` and the stream.
+- **What the wall reads.** `analytics_live_indices` (hourly charts), `hosts_list` (bands, `load` gauges, `runs` in slot order), `executions_list`, `executions_runners`, `delivery_status`, `executions_ci`, `spend_summary`, `task_page`, `changes_since` and the stream.
 
 ## Slices
 

@@ -108,11 +108,13 @@ func (v *AnalyticsFilter) Validate() error {
 }
 
 type AnalyticsLiveIndicesReply struct {
-	Cost  []LiveCostPoint `json:"cost"`
-	Flow  []LiveFlowPoint `json:"flow"`
-	From  string          `json:"from"`
-	Notes []string        `json:"notes"`
-	To    string          `json:"to"`
+	Cost  []LiveCostPoint  `json:"cost"`
+	Flow  []LiveFlowPoint  `json:"flow"`
+	From  string           `json:"from"`
+	Lead  []LiveLeadPoint  `json:"lead,omitempty"`
+	Notes []string         `json:"notes"`
+	To    string           `json:"to"`
+	Waste []LiveWastePoint `json:"waste,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -133,14 +135,25 @@ func (v *AnalyticsLiveIndicesReply) Validate() error {
 			return err
 		}
 	}
+	for i := range v.Lead {
+		if err := Check(&v.Lead[i], "lead"); err != nil {
+			return err
+		}
+	}
 	if v.Notes == nil {
 		return Missing("notes")
+	}
+	for i := range v.Waste {
+		if err := Check(&v.Waste[i], "waste"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 type AnalyticsLiveIndicesRequest struct {
 	ProjectId *string          `json:"projectId,omitempty"`
+	Triad     *bool            `json:"triad,omitempty"`
 	Window    *AnalyticsWindow `json:"window,omitempty"`
 }
 
@@ -535,6 +548,58 @@ type LiveFlowReason struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LiveFlowReason) Validate() error {
+	return nil
+}
+
+type LiveLeadPoint struct {
+	Cycle     *LiveLeadStats `json:"cycle,omitempty"`
+	FirstPass *float64       `json:"firstPass"`
+	From      string         `json:"from"`
+	Lead      *LiveLeadStats `json:"lead,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveLeadPoint) Validate() error {
+	if v.Cycle != nil {
+		if err := Check(v.Cycle, "cycle"); err != nil {
+			return err
+		}
+	}
+	if v.Lead != nil {
+		if err := Check(v.Lead, "lead"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type LiveLeadStats struct {
+	AgentMs    float64 `json:"agentMs"`
+	DeliveryMs float64 `json:"deliveryMs"`
+	HumanMs    float64 `json:"humanMs"`
+	P50Ms      float64 `json:"p50Ms"`
+	P90Ms      float64 `json:"p90Ms"`
+	QueuedMs   float64 `json:"queuedMs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveLeadStats) Validate() error {
+	return nil
+}
+
+type LiveWastePoint struct {
+	DeliveredUsd          *float64 `json:"deliveredUsd"`
+	FailedUsd             *float64 `json:"failedUsd"`
+	From                  string   `json:"from"`
+	InProgressUsd         *float64 `json:"inProgressUsd"`
+	IncompleteRuns        int64    `json:"incompleteRuns"`
+	ReleaseCoverageReason string   `json:"releaseCoverageReason"`
+	Releases              *int64   `json:"releases"`
+	UnattributedUsd       *float64 `json:"unattributedUsd"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveWastePoint) Validate() error {
 	return nil
 }
 
@@ -1132,7 +1197,7 @@ func (v *WorkReportWaste) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"analytics_live_indices": {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index.", View: true, Changes: []string{"execution", "task", "question", "session", "problem", "trigger"}, InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"description\":\"Optional project filter within the caller's existing scope.\",\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"analytics_live_indices": {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index.", View: true, Changes: []string{"execution", "task", "question", "session", "problem", "trigger", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"description\":\"Optional project filter within the caller's existing scope.\",\"type\":\"string\"},\"triad\":{\"description\":\"Include hourly release lead time and spend attribution.\",\"type\":\"boolean\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"analytics_query":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
 		"analytics_work_report":  {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded.", Changes: []string{"execution", "task", "question", "session", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"hours\":{\"$comment\":\"The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window.\",\"minimum\":1,\"type\":\"integer\"},\"thresholds\":{\"$comment\":\"Every threshold is a parameter; the reply returns the values it used.\",\"additionalProperties\":false,\"properties\":{\"cacheReadPerTurn\":{\"$comment\":\"A run with more cache-read tokens per turn than this is context-heavy; default 400000.\",\"minimum\":0,\"type\":\"integer\"},\"repeatedFailures\":{\"$comment\":\"A failed-launch reason seen more often than this is flagged repeated; default 5.\",\"minimum\":1,\"type\":\"integer\"},\"reviewProfile\":{\"$comment\":\"A profile is a review profile when a part of its id (between - or _) starts with this text; default review.\",\"type\":\"string\"},\"reviewSessionsPerTask\":{\"$comment\":\"A task with at least this many review sessions in the window is counted; default 2.\",\"minimum\":1,\"type\":\"integer\"},\"sessionsPerTask\":{\"$comment\":\"A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2.\",\"minimum\":2,\"type\":\"integer\"},\"smallRunOutputTokens\":{\"$comment\":\"A bot run with fewer output tokens than this is a small run (polling); default 300.\",\"minimum\":0,\"type\":\"integer\"},\"stuckHours\":{\"$comment\":\"An agent run not started for longer than this is stuck; default 2.\",\"minimum\":0,\"type\":\"number\"}},\"required\":[],\"type\":\"object\"},\"to\":{\"$comment\":\"The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now.\"},\"top\":{\"$comment\":\"Rows in the top lists (sessions, context weight, duplicate work); default 10.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"list_spend":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Cumulative visible spend for a batch of task, conversation or project list rows", Changes: []string{"execution", "task", "session", "definition", "api-connection"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"tasks\",\"sessions\",\"projects\"],\"type\":\"string\"},\"rowIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"kind\",\"rowIds\"],\"type\":\"object\"}")},

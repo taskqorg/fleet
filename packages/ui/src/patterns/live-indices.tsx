@@ -2,12 +2,17 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import type { JSX } from '@solidjs/web';
 import type { Ops } from '../../../../contracts/generated/ops.ts';
 import { Button, ErrorBanner, Icon } from '../controls/primitives.tsx';
-import { liveChartLabels, money, percent } from '../format.ts';
+import { duration, liveChartLabels, money, percent } from '../format.ts';
+import { capOf } from '../charts.tsx';
 
 export type LiveIndicesData = Ops['analytics_live_indices']['reply'];
 type Reply = LiveIndicesData;
 type Flow = Reply['flow'][number];
-type Cost = Reply['cost'][number];
+type Lead = NonNullable<Reply['lead']>[number];
+type Waste = NonNullable<Reply['waste']>[number];
+type WindowHours = 24 | 168;
+type ChartKind = 'flow' | 'lead' | 'cost';
+export type LiveIndicesSelection = { hour?: number; window?: WindowHours; excludeHuman?: boolean };
 const HOUR = 3_600_000;
 // Waiting groups in stack order, bottom to top, above the moving tasks: the machine acts next, then a person, then
 // nobody (stuck), then work that is parked. Tones follow the state mapping (controls/state-badge.md, wait reasons).
@@ -18,38 +23,32 @@ const reasonNames: Record<string, string> = {
 };
 const share = (n: number | null | undefined) => n == null ? 'Unavailable' : percent(n, 1).text;
 const usd = (n: number | null | undefined) => n == null ? 'Unavailable' : money(n).text;
-const decimal = (n: number | null | undefined) => n == null ? 'Unavailable' : n.toLocaleString('en', {maximumFractionDigits: 1});
 const stalled = (point: Flow | undefined) => Boolean(point?.eligible) && point!.moving === 0;
 const lowFlow = (point: Flow | undefined) => point?.share != null && point.share <= 0.05;
 const reasonKey = (reason: string) => reason === 'held' ? 'paused' : Object.hasOwn(reasonNames, reason) ? reason : 'unknown';
 const sumReasons = (p: Flow | undefined, key: string) => p?.reasons.reduce((n, r) =>
   n + (reasonKey(r.reason) === key ? r.tasks : 0), 0) ?? 0;
 const preparingWait = (reason: string) => reason === 'auth' ? 'authentication' : reason === 'placement' ? 'host placement' : reason;
-const costState = (p: Cost | undefined) => !p ? 'missing' : p.index != null ? (p.indexPartial ? 'partial' : 'priced') :
-  p.completedTasks + p.servedBotRequests === 0 ? 'no-results' :
-  p.costPerResultUsd != null ? 'baseline' : p.unpricedRuns ? 'unpriced' : 'missing';
+const stageKeys = ['queuedMs', 'agentMs', 'humanMs', 'deliveryMs'] as const;
+const stageNames = ['Queued', 'Agent work', 'Human wait', 'Delivery'];
+const spendKeys = ['deliveredUsd', 'inProgressUsd', 'failedUsd', 'unattributedUsd'] as const;
+const spendNames = ['Delivered in releases', 'In progress', 'Failed / retries', 'Unattributed spend'];
+const ms = (value?: number) => value == null ? '–' : duration(value / 1000).text;
 
-function costReason(p: Cost | undefined) {
-  if (!p) return 'No cost data for this hour.';
-  const state = costState(p);
-  if (state === 'partial') {
-    if (p.baselineDaysKnown === 7 && !p.unpricedRuns) return 'Partial · Some baseline runs lack prices.';
-    return `Partial · ${p.baselineDaysKnown} of 7 baseline days${p.unpricedRuns ? ` · ${p.unpricedRuns} runs lack prices` : ''}`;
-  }
-  if (state === 'unpriced') return `${p.unpricedRuns} ${p.unpricedRuns === 1 ? 'run lacks' : 'runs lack'} complete pricing.`;
-  if (state === 'baseline' && p.baselineMeanUsd === 0) return 'The known baseline cost per result is zero.';
-  if (state === 'baseline') return p.baselineDaysKnown === 7 ? 'The baseline mean is unavailable or zero.' :
-    `${p.baselineDaysKnown} of 7 baseline days can be priced with a result.`;
-  if (state === 'no-results') return 'No completed results in this 24-hour window.';
-  return state === 'missing' ? 'Cost per result is unavailable for this hour.' : '';
-}
-
-type Mode = 'flow' | 'reasons' | 'cost' | 'coverage';
+type StackPoint = { values: (number | null)[]; tail?: number; burn?: boolean };
+type Mode = 'flow' | 'reasons' | 'lead' | 'cost';
+const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
+const knownSpend = (point?: Waste) => {
+  if (!point) return null;
+  const values = spendKeys.map(key => point[key]);
+  return values.some(value => value != null) ? sum(values) : null;
+};
+const burn = (point?: Waste) => point?.releases === 0 && (knownSpend(point) ?? 0) > 0;
 /** One canvas layer. `max` is the top of the value axis; `days` are the hour indexes where a local day starts. */
-function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: Map<number, Cost>; max: number; days: number[] }) {
+function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?: Map<number, StackPoint>; max: number; days: number[] }) {
   let canvas!: HTMLCanvasElement;
-  const paint = (data: [number[], Map<number, Flow>, Map<number, Cost>, number, Mode, number[]]) => {
-    const [hours, flow, cost, max, mode, days] = data;
+  const paint = (data: [number[], Map<number, Flow> | undefined, Map<number, StackPoint> | undefined, number, Mode, number[]]) => {
+    const [hours, flow, stack, max, mode, days] = data;
     const w = canvas.clientWidth, h = canvas.clientHeight, dpr = window.devicePixelRatio;
     if (!w || !h || !hours.length) return;
     canvas.width = Math.round(w * dpr);
@@ -74,20 +73,11 @@ function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: M
       ctx.fillStyle = token('--line');
       days.forEach(i => { if (i) ctx.fillRect(Math.round(i * cell), 0, 1, h); });
     };
-    if (mode === 'coverage') {
-      hours.forEach((at, i) => {
-        const x = Math.round(i * cell), width = Math.round((i + 1) * cell) - x;
-        ctx.fillStyle = token('--li-' + costState(cost.get(at + HOUR)));
-        ctx.fillRect(x, 0, width, h);
-      });
-      probe.remove();
-      return;
-    }
     if (mode === 'reasons') {
       // Absolute task counts on one scale for the whole window, so a growing backlog is a growing bar.
       dayLines();
       hours.forEach((at, i) => {
-        const point = flow.get(at);
+        const point = flow?.get(at);
         if (!point?.eligible || !max) return;
         const x = Math.round(i * cell), width = Math.max(1, Math.round((i + 1) * cell) - x);
         let y = h;
@@ -108,39 +98,57 @@ function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: M
       probe.remove();
       return;
     }
-    const yAt = (v: number) => 2 + (h - 4) * (1 - v / max);
+    const stackPlot = mode === 'lead' || mode === 'cost';
+    const top = stackPlot ? h * .10 : 2;
+    const bottom = stackPlot ? h * .92 : h - 2;
+    const yAt = (v: number) => bottom - (bottom - top) * Math.min(v, max) / max;
     dayLines();
     ctx.strokeStyle = token('--line');
     ctx.lineWidth = 1;
-    const ticks = mode === 'cost' ? [0, max] : [0, max / 2, max];
-    ticks.forEach(v => {
+    [0, max / 2, max].forEach(v => {
       const y = yAt(v);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     });
-    if (mode === 'cost') {
-      ctx.strokeStyle = token('--fg-muted');
-      ctx.setLineDash([3, 4]);
-      ctx.beginPath(); ctx.moveTo(0, yAt(100)); ctx.lineTo(w, yAt(100)); ctx.stroke();
-      ctx.setLineDash([]);
+    if (stackPlot) {
+      const keys = mode === 'lead' ? stageKeys : spendKeys;
+      const width = Math.max(1, cell * .76);
+      hours.forEach((at, i) => {
+        const point = stack?.get(at);
+        if (!point) return;
+        const center = (i + .5) * cell, x = center - width / 2;
+        let total = 0;
+        point.values.forEach((value, k) => {
+          const bottom = yAt(total);
+          total += value ?? 0;
+          ctx.fillStyle = token('--li-' + keys[k]);
+          ctx.fillRect(x, yAt(total), width, bottom - yAt(total));
+        });
+        if (total > max || (point.tail ?? 0) > max) {
+          ctx.fillStyle = token('--fg-muted');
+          ctx.fillRect(center - 2, 0, 4, 2);
+        }
+        if (point.burn) {
+          ctx.fillStyle = token('--attention-fg');
+          ctx.beginPath(); ctx.moveTo(center, h - 7); ctx.lineTo(center - 2.5, h - 1);
+          ctx.lineTo(center + 2.5, h - 1); ctx.fill();
+        }
+      });
     } else {
-      // A stalled hour: tasks were open and none moved.
       ctx.fillStyle = token('--danger-fg');
       hours.forEach((at, i) => {
-        if (!stalled(flow.get(at))) return;
+        if (!stalled(flow?.get(at))) return;
         const x = Math.round(i * cell);
         ctx.fillRect(x, h - 4, Math.max(1, Math.round((i + 1) * cell) - x), 4);
       });
     }
-    ctx.strokeStyle = token('--running-fg');
+    ctx.strokeStyle = token(mode === 'flow' ? '--running-fg' : '--fg-muted');
     ctx.fillStyle = ctx.strokeStyle;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = mode === 'flow' ? 1.6 : 1.25;
     let last: [number, number] | null = null;
     hours.forEach((at, i) => {
-      const value = mode === 'flow' ? flow.get(at)?.share : cost.get(at + HOUR)?.index;
+      const value = mode === 'flow' ? flow?.get(at)?.share : stack?.get(at)?.tail;
       if (value == null) { last = null; return; }
-      const over = value > max;
-      const x = (i + .5) * cell, y = yAt(over ? max : value);
-      if (over) ctx.fillRect(x - 1, 0, 2, 4);
+      const x = (i + .5) * cell, y = yAt(value);
       if (last) {
         ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(x, y); ctx.stroke();
       } else {
@@ -150,7 +158,7 @@ function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: M
     });
     probe.remove();
   };
-  createEffect(() => [p.hours, p.flow, p.cost, p.max, p.mode, p.days] as Parameters<typeof paint>[0], data => {
+  createEffect(() => [p.hours, p.flow, p.stack, p.max, p.mode, p.days] as Parameters<typeof paint>[0], data => {
     const draw = () => paint(data);
     const resize = new ResizeObserver(draw);
     const theme = new MutationObserver(draw);
@@ -164,20 +172,22 @@ function Plot(p: { mode: Mode; hours: number[]; flow: Map<number, Flow>; cost: M
   return <canvas ref={canvas} aria-hidden="true" />;
 }
 
-const keyLabel = {
-  unpriced: 'Run pricing missing', baseline: 'Baseline unavailable', priced: 'Indexed', partial: 'Partial coverage',
-  'no-results': 'No results', missing: 'Data unavailable',
-};
-
 export function LiveIndices(p: {
-  data?: Reply | null; error?: boolean; retry?: () => void; timezone?: string;
-  initialHour?: number; onPick?: (hour: number | undefined) => void;
+  data?: Reply | null; error?: boolean; stale?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
+  initial?: LiveIndicesSelection; onSelection?: (selection: LiveIndicesSelection) => void;
 }) {
   const [hover, setHover] = createSignal<number>();
-  const [picked, setPicked] = createSignal<number | undefined>(p.initialHour);
-  const pick = (hour?: number) => { setPicked(hour); p.onPick?.(hour); };
+  const [selection, setSelection] = createSignal<LiveIndicesSelection>({ ...p.initial, window: p.initial?.window ?? 24 });
+  const size = () => p.wall ? 24 : selection().window ?? 24;
+  const withoutHuman = () => !p.wall && Boolean(selection().excludeHuman);
+  const select = (next: LiveIndicesSelection) => {
+    setSelection(next);
+    p.onSelection?.(next);
+  };
+  const pick = (hour?: number) => select({ ...selection(), hour });
   let restoreAfterRetry = false;
   let flowHeading: HTMLHeadingElement | undefined;
+  let flowPlot: HTMLDivElement | undefined;
   const retry = () => { restoreAfterRetry = true; p.retry?.(); };
   createEffect(() => Boolean(p.data) && !p.error, ready => {
     if (!ready || !restoreAfterRetry) return;
@@ -192,27 +202,43 @@ export function LiveIndices(p: {
   const hours = createMemo(() => {
     const data = p.data;
     if (!data) return [];
-    const start = Date.parse(data.from);
-    return Array.from({ length: (Date.parse(data.to) - start) / HOUR }, (_, i) => start + i * HOUR);
+    const end = Date.parse(data.to);
+    const start = Math.max(Date.parse(data.from), end - size() * HOUR);
+    return Array.from({length: (end - start) / HOUR}, (_, i) => start + i * HOUR);
   });
-  const flow = createMemo(() => new Map(p.data?.flow.map(x => [Date.parse(x.from), x])));
-  const cost = createMemo(() => new Map(p.data?.cost.map(x => [Date.parse(x.to), x])));
-  const pickedIndex = () => hours().indexOf(picked() ?? NaN);
-  const index = () => hover() ?? (pickedIndex() >= 0 ? pickedIndex() : hours().length - 1);
+  const flow = createMemo(() => new Map<number, Flow>(p.data?.flow.map(x => [Date.parse(x.from), x])));
+  const lead = createMemo(() => new Map<number, Lead>(p.data?.lead?.map(x => [Date.parse(x.from), x])));
+  const waste = createMemo(() => new Map<number, Waste>(p.data?.waste?.map(x => [Date.parse(x.from), x])));
+  const leadStats = (point?: Lead) => withoutHuman() ? point?.cycle : point?.lead;
+  const pickedIndex = () => p.wall ? -1 : hours().indexOf(selection().hour ?? NaN);
+  const index = () => {
+    const preview = p.wall ? -1 : hours().indexOf(hover() ?? NaN);
+    const kept = pickedIndex();
+    return preview >= 0 ? preview : kept >= 0 ? kept : hours().length - 1;
+  };
   const at = () => hours()[index()];
   const f = () => flow().get(at());
-  const c = () => cost().get(at() + HOUR);
+  const l = () => leadStats(lead().get(at()));
+  const w = () => waste().get(at());
   const preparing = () => f()?.reasons.flatMap(r => r.reason === 'preparing' && r.waitReason
     ? [`${r.tasks} ${preparingWait(r.waitReason)}`] : []).join(', ');
-  const reasons = createMemo(() => reasonKeys.filter(key => [...flow().values()].some(pt => sumReasons(pt, key))));
-  const states = createMemo(() => [...new Set(hours().map(at => costState(cost().get(at + HOUR))))]);
-  // Each axis follows the data, so the line uses the plot's height and one outlier hour does not flatten the week.
-  const flowMax = createMemo(() => Math.min(1, Math.max(.2, Math.ceil(Math.max(0, ...[...flow().values()].map(x => x.share ?? 0)) * 10) / 10)));
-  const openMax = createMemo(() => Math.max(0, ...[...flow().values()].map(x => x.eligible)));
-  const costValues = createMemo(() => [...cost().values()].flatMap(p => p.index == null ? [] : [p.index]).sort((x, y) => x - y));
-  const costMax = createMemo(() => Math.ceil(Math.max(150, costValues()[Math.ceil(costValues().length * .95) - 1] ?? 0) / 50) * 50);
-  const costHasIndex = () => states().includes('priced') || states().includes('partial');
-  /** Hours in a row without movement, ending at the inspected hour. */
+  const visibleFlow = createMemo(() => hours().flatMap(h => {
+    const point = flow().get(h);
+    return point ? [point] : [];
+  }));
+  const reasons = createMemo(() => reasonKeys.filter(key => visibleFlow().some(pt => sumReasons(pt, key))));
+  const flowMax = createMemo(() => Math.min(1, Math.max(.2, Math.ceil(Math.max(0, ...visibleFlow().map(x => x.share ?? 0)) * 10) / 10)));
+  const openMax = createMemo(() => Math.max(0, ...visibleFlow().map(x => x.eligible)));
+  const leadStack = createMemo(() => new Map(hours().flatMap(h => {
+    const value = leadStats(lead().get(h));
+    return value ? [[h, {values: stageKeys.map(key => value[key]), tail: value.p90Ms}]] as const : [];
+  })));
+  const costStack = createMemo(() => new Map(hours().flatMap(h => {
+    const value = waste().get(h);
+    return value ? [[h, {values: spendKeys.map(key => value[key]), burn: burn(value)}]] as const : [];
+  })));
+  const leadMax = createMemo(() => capOf([...leadStack().values()].map(x => x.tail), {floor: 30 * 60_000, fence: Infinity, unit: 60_000}));
+  const costMax = createMemo(() => capOf([...costStack().values()].map(x => sum(x.values)), {fence: Infinity}));
   const stallHours = () => {
     let n = 0;
     for (let i = index(); i >= 0 && stalled(flow().get(hours()[i])); i--) n++;
@@ -221,76 +247,107 @@ export function LiveIndices(p: {
   const formatHour = () => `${day(at())} · ${time(at())}–${time(at() + HOUR)}`;
   const atPointer = (e: MouseEvent & {currentTarget: HTMLElement}) => {
     const {left, width} = e.currentTarget.getBoundingClientRect();
-    return Math.max(0, Math.min(hours().length - 1, Math.floor((e.clientX - left) / width * hours().length)));
+    const offset = Math.floor((e.clientX - left) / width * hours().length);
+    return hours()[Math.max(0, Math.min(hours().length - 1, offset))];
   };
-  // One label per local day, at the hour where the day starts.
   const days = createMemo(() => hours().flatMap((h, i) => i && day(h) !== day(hours()[i - 1]) ? [i] : []));
-  const dates = () => <div class="li-dates" aria-hidden="true">
-    <For each={days().filter(i => i / hours().length < .93)}>{i => <span style={{ left: (i / hours().length * 100) + '%' }}>{day(hours()[i])}</span>}</For>
-  </div>;
   const reset = () => { setHover(undefined); pick(); };
-  const step = (by: number) => pick(hours()[Math.max(0, Math.min(hours().length - 1, index() + by))]);
-  const keys: Record<string, () => void> = {
-    ArrowLeft: () => step(-1), ArrowRight: () => step(1), PageDown: () => step(-24), PageUp: () => step(24),
-    Home: () => pick(hours()[0]), End: reset,
+  const changeWindow = (value: WindowHours) => {
+    setHover(undefined);
+    const current = selection(), end = Date.parse(p.data?.to ?? '');
+    const start = Math.max(Date.parse(p.data?.from ?? ''), end - value * HOUR);
+    const hour = current.hour;
+    select({ ...current, window: value, hour: hour != null && hour >= start && hour < end ? hour : undefined });
   };
-  const costSummary = () => c()?.index == null ? 'Index unavailable' : decimal(c()?.index) + (c()?.indexPartial ? ' · Partial' : '');
+  const step = (by: number) => {
+    const kept = pickedIndex(), latest = hours().length - 1;
+    pick(hours()[Math.max(0, Math.min(latest, (kept < 0 ? latest : kept) + by))]);
+  };
+  const keys: Record<string, () => void> = {
+    ArrowLeft: () => step(-1), ArrowDown: () => step(-1), ArrowRight: () => step(1), ArrowUp: () => step(1),
+    PageDown: () => step(-24), PageUp: () => step(24), Home: () => pick(hours()[0]), End: reset, Escape: reset,
+  };
   const flowSummary = () => share(f()?.share);
-  // The plot is the hour control: pointer, touch and keyboard pick the hour that both charts and both side lists show.
-  const plotArea = (selector: 'flow' | 'cost', children: JSX.Element) =>
-    <div class="li-plot" data-plot={selector} tabindex="0" role="slider" aria-label={`Inspect an hour, ${selector === 'flow' ? 'flow' : 'cost per result'}`}
-      aria-valuemin="0" aria-valuemax={hours().length - 1} aria-valuenow={index()}
-      aria-valuetext={`${formatHour()}, flow ${flowSummary()}, cost ${costSummary()}`}
-      onPointerMove={e => { if (e.pointerType === 'mouse') setHover(atPointer(e)); else if (e.buttons) pick(hours()[atPointer(e)]); }}
-      onPointerLeave={() => setHover(undefined)} onClick={e => { pick(hours()[atPointer(e)]); setHover(undefined); }}
-      onKeyDown={e => { const act = keys[e.key]; if (act) { e.preventDefault(); setHover(undefined); act(); } }}>
+  const leadTitle = () => withoutHuman() ? 'Cycle Time' : 'Lead Time';
+  const leadSummary = () => ms(l()?.p50Ms);
+  const spendSummary = () => usd(knownSpend(w()));
+  const chartName = {flow: 'Flow', lead: 'Lead Time', cost: 'Cost & Waste'};
+  const plotArea = (kind: ChartKind, children: JSX.Element) =>
+    <div class="li-plot" ref={element => { if (kind === 'flow') flowPlot = element; }} data-plot={kind}
+      tabindex={p.wall ? undefined : 0} role={p.wall ? undefined : 'slider'}
+      aria-label={p.wall ? undefined : `Inspect an hour, ${chartName[kind]}`}
+      aria-valuemin={p.wall ? undefined : 0} aria-valuemax={p.wall ? undefined : hours().length - 1}
+      aria-valuenow={p.wall ? undefined : index()}
+      aria-valuetext={p.wall ? undefined : `${formatHour()}, flow ${flowSummary()}, ${leadTitle()} ${leadSummary()}, spend ${spendSummary()}`}
+      onPointerDown={p.wall ? undefined : e => { if (e.pointerType !== 'mouse') pick(atPointer(e)); }}
+      onPointerMove={p.wall ? undefined : e => {
+        if (e.pointerType === 'mouse') setHover(atPointer(e));
+        else if (e.buttons) pick(atPointer(e));
+      }}
+      onPointerLeave={p.wall ? undefined : () => setHover(undefined)}
+      onClick={p.wall ? undefined : e => { pick(atPointer(e)); setHover(undefined); }}
+      onKeyDown={p.wall ? undefined : e => {
+        const act = keys[e.key];
+        if (!act) return;
+        e.preventDefault();
+        setHover(undefined);
+        act();
+      }}>
       {children}
-      <i class="li-cursor" aria-hidden="true" style={{ left: ((index() + .5) / hours().length * 100) + '%' }} />
+      <i class="li-cursor" aria-hidden="true" style={{left: ((index() + .5) / hours().length * 100) + '%'}} />
     </div>;
-  const stat = (value: () => string, cost?: boolean) => <div class="li-stat" data-cost-status={cost ? '' : undefined}>
-    <span class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
-      <Button kind="quiet" label="Latest" cls="li-latest" tip="Return to the latest hour" onClick={reset} /><time>{formatHour()}</time>
-    </span>
-    <strong>{value()}</strong>
-  </div>;
-  const costNote = () => costReason(c()) || `${pricedHours()} of ${hours().length} hours indexed`;
-  const pricedHours = () => p.data?.cost.filter(x => x.index !== null).length ?? 0;
-  const baselineHours = () => p.data?.cost.filter(x => costState(x) === 'baseline').length ?? 0;
-  // Values are accessors: a row inside <For> is built once and must still follow the inspected hour.
-  // The set of rows is fixed for the window, so inspecting an hour changes numbers and never moves the layout.
-  const row = (label: () => string, value: () => JSX.Element, reason?: string | number, total?: boolean, tip?: () => string | undefined) =>
+  const row = (label: () => JSX.Element, value: () => JSX.Element, reason?: string, total?: boolean, tip?: () => string | undefined) =>
     <div data-reason={reason} data-total={total ? '' : undefined} data-zero={value() === 0 || value() === '–' ? '' : undefined}
       data-alert={reason === 'stall' && value() !== '–' ? '' : undefined} title={tip?.()}>
-      <dt><i aria-hidden="true" />{label()}</dt><dd>{value()}</dd></div>;
-  const anyFlow = (has: (x: Flow) => unknown) => createMemo(() => [...flow().values()].some(x => Boolean(has(x))));
-  const anyCost = (has: (x: Cost) => unknown) => createMemo(() => [...cost().values()].some(x => has(x) != null));
-  const hasInferred = anyFlow(x => x.inferredOpen), hasStall = anyFlow(x => stalled(x));
-  const hasStep = anyCost(x => x.stepPriceUsd), hasTurns = anyCost(x => x.turnsPerResult), hasBot = anyCost(x => x.botSpendShare);
-  const orDash = (n: number | null | undefined, text: (n: number) => string) => n == null ? '–' : text(n);
+      <dt><i aria-hidden="true" />{label()}</dt><dd>{value()}</dd>
+    </div>;
+  const ticks = () => size() === 24 ? [0, 6, 12, 18, 24] : [0, ...days().filter(i => i >= 14 && i < hours().length - 14)];
+  const hasInferred = () => visibleFlow().some(x => x.inferredOpen);
+  const hasStall = () => visibleFlow().some(x => stalled(x));
+  const coverage = () => [
+    w()?.incompleteRuns ? 'Spend or attribution incomplete' : '',
+    w()?.releaseCoverageReason || (!w() ? 'Release data unavailable' : ''),
+  ].filter(Boolean).join(' · ');
+  const dataFailed = () => p.error || p.stale;
+  const retryAction = () => p.retry && !p.wall ? retry : undefined;
 
-  return <section class="li" aria-label="Live work indices" data-low-flow={lowFlow(f()) || lowFlow(p.data?.flow.at(-1)) ? '' : undefined}
-    onKeyDown={e => { if (e.key === 'Escape') reset(); }}>
+  return <section class="li" aria-label="Live charts" data-wall={p.wall ? '' : undefined}
+    data-low-flow={lowFlow(f()) || lowFlow(p.data?.flow.at(-1)) ? '' : undefined}
+    onKeyDown={e => { if (!p.wall && e.key === 'Escape' && !e.defaultPrevented) reset(); }}>
     <Show when={hours().length} fallback={<div class="li-card">
-      <h2 ref={flowHeading} tabindex="-1">Flow and cost per result</h2>
-      <Show when={p.error} fallback={<p class="li-muted">{p.data ? 'No completed hours in this window.' : 'Loading hourly data…'}</p>}>
-        <ErrorBanner text="Hourly flow and cost data are unavailable." onRetry={p.retry ? retry : undefined} />
+      <h2 ref={flowHeading} tabindex="-1">Hourly charts</h2>
+      <Show when={dataFailed()} fallback={<p class="li-muted">{p.data ? 'No completed hours in this window.' : 'Loading hourly data…'}</p>}>
+        <ErrorBanner text="Hourly chart data are unavailable." onRetry={retryAction()} />
       </Show>
     </div>}>
-      <Show when={p.error}>
-        <ErrorBanner text="Hourly data could not be refreshed. Showing the last received hours." onRetry={p.retry ? retry : undefined} />
+      <Show when={dataFailed()}>
+        <ErrorBanner text="Hourly charts show the last confirmed data." onRetry={retryAction()} />
       </Show>
+      <div class="li-toolbar">
+        <Show when={!p.wall} fallback={<span class="li-window-label">24 h</span>}>
+          <div role="group" aria-label="Chart time window" class="li-window">
+            <Button cls="li-window-day" kind="quiet" label="24 h" pressed={size() === 24} onClick={() => changeWindow(24)} />
+            <Button cls="li-window-week" kind="quiet" label="7 d" pressed={size() === 168} onClick={() => changeWindow(168)} />
+          </div>
+        </Show>
+        <div class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
+          <time datetime={new Date(at()).toISOString()}>{formatHour()}</time>
+          <Show when={!p.wall}>
+            <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
+          </Show>
+        </div>
+      </div>
       <article class="li-card">
         <header class="li-head">
           <div><h2 ref={flowHeading} tabindex="-1">Flow</h2><p>Share of open tasks that moved in the hour</p></div>
-          {stat(flowSummary)}
+          <div class="li-stat"><strong>{flowSummary()}</strong></div>
         </header>
         <div class="li-body">
           <div class="li-chart">
             {plotArea('flow', <>
-              <div class="li-line"><Plot mode="flow" hours={hours()} flow={flow()} cost={cost()} max={flowMax()} days={days()} /></div>
-              <div class="li-band"><Plot mode="reasons" hours={hours()} flow={flow()} cost={cost()} max={openMax()} days={days()} /></div>
+              <div class="li-line"><Plot mode="flow" hours={hours()} flow={flow()} max={flowMax()} days={days()} /></div>
+              <div class="li-band"><Plot mode="reasons" hours={hours()} flow={flow()} max={openMax()} days={days()} /></div>
             </>)}
-            {dates()}
           </div>
           <dl class="li-side">
             <For each={reasons().toReversed()}>{k => row(() => reasonNames[k], () => sumReasons(f(), k), k, false,
@@ -304,39 +361,56 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>Cost per result</h2><p>Rolling 24 h against the prior 7 days, which are 100</p></div>
-          {stat(costSummary, true)}
+          <div><h2>{leadTitle()}</h2><p>{withoutHuman() ? 'Task created to on site · Human wait excluded' : 'Task created to release on site'}</p></div>
+          <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span></div>
         </header>
         <div class="li-body">
-          <div class="li-chart">
-            {plotArea('cost', <>
-              <Show when={costHasIndex()} fallback={<div class="li-gap">
-                <Icon name="info" /><div><strong>No comparable hours</strong>
-                <span>{baselineHours()} of {hours().length} hours have a dollar cost but lack a usable baseline.</span></div>
-              </div>}>
-                <div class="li-line"><Plot mode="cost" hours={hours()} flow={flow()} cost={cost()} max={costMax()} days={days()} /></div>
-              </Show>
-              <Show when={states().length > 1}>
-                <div class="li-band"><Plot mode="coverage" hours={hours()} flow={flow()} cost={cost()} max={0} days={days()} /></div>
-              </Show>
-            </>)}
-            {dates()}
-          </div>
+          <div class="li-chart">{plotArea('lead',
+            <div class="li-stack"><Plot mode="lead" hours={hours()} stack={leadStack()} max={leadMax()} days={days()} /></div>)}</div>
           <dl class="li-side">
-            {row(() => c()?.unpricedRuns ? 'Known cost per result' : 'Cost per result', () => usd(c()?.costPerResultUsd))}
-            {row(() => 'Baseline', () => usd(c()?.baselineMeanUsd))}
-            {row(() => 'Results in 24 h', () => c() ? c()!.completedTasks + c()!.servedBotRequests : '–')}
-            {row(() => 'Known spend in 24 h', () => usd(c()?.knownUsd))}
-            <Show when={hasStep()}>{row(() => 'Fixed-basket cost per turn', () => orDash(c()?.stepPriceUsd, n => usd(n)))}</Show>
-            <Show when={hasTurns()}>{row(() => 'Turns per result', () => orDash(c()?.turnsPerResult, n => decimal(n)))}</Show>
-            <Show when={hasBot()}>{row(() => 'Bot spend share', () => orDash(c()?.botSpendShare, n => share(n)))}</Show>
-            <p class="li-muted li-note" title={costNote()}>{costNote()}</p>
+            <For each={stageKeys}>{(key, i) => row(
+              () => key === 'humanMs' && !p.wall
+                ? <Button label="Human wait" kind="quiet" cls="li-wait-toggle"
+                    tip={withoutHuman() ? 'Include Human wait to see Lead Time' : 'Exclude Human wait to see Cycle Time'} icon={withoutHuman() ? 'circle-slash' : 'circle-check'}
+                    name="Exclude human wait" pressed={withoutHuman()} onClick={() => select({ ...selection(), excludeHuman: !withoutHuman() })} />
+                : stageNames[i()],
+              () => key === 'humanMs' && withoutHuman() ? 'Excluded' : ms(l()?.[key]), key)}</For>
+            {row(() => 'p90 · Total', () => ms(l()?.p90Ms), 'tail')}
+            {row(() => 'First-pass rate', () => lead().get(at())?.firstPass == null ? '–' : share(lead().get(at())?.firstPass), undefined, true)}
           </dl>
         </div>
-        <Show when={states().length > 1}>
-          <ul class="li-legend"><For each={states()}>{key => <li data-coverage={key}><i aria-hidden="true" />{keyLabel[key as keyof typeof keyLabel]}</li>}</For></ul>
-        </Show>
       </article>
+      <article class="li-card">
+        <header class="li-head">
+          <div><h2>Cost &amp; Waste</h2><p>Spend accrued in the hour</p></div>
+          <div class="li-stat"><strong>{spendSummary()}</strong></div>
+        </header>
+        <div class="li-body">
+          <div class="li-chart">{plotArea('cost',
+            <div class="li-stack"><Plot mode="cost" hours={hours()} stack={costStack()} max={costMax()} days={days()} /></div>)}</div>
+          <dl class="li-side">
+            <For each={spendKeys.slice(0, 3)}>{(key, i) => row(() => spendNames[i()], () => usd(w()?.[key]), key)}</For>
+            <Show when={hours().some(hour => waste().get(hour)?.unattributedUsd != null)}>
+              {row(() => spendNames[3], () => usd(w()?.unattributedUsd), 'unattributedUsd')}
+            </Show>
+            {row(() => 'Releases on site', () => w()?.releases ?? '–', undefined, true)}
+            <div class="li-burn" data-burn={burn(w()) ? '' : undefined}>
+              <dt><Icon name="triangle-alert" /> 0 releases (burn without output)</dt>
+              <dd>{burn(w()) ? spendSummary() : '–'}</dd>
+            </div>
+            <Show when={[...waste().values()].some(point => point.incompleteRuns || point.releaseCoverageReason) || !p.data?.waste}>
+              <div class="li-coverage"><dt>{coverage()}</dt></div>
+            </Show>
+          </dl>
+        </div>
+      </article>
+      <div class="li-axis li-body" aria-hidden="true">
+        <div class="li-dates">
+          <For each={ticks()}>{i => <span style={{left: i / hours().length * 100 + '%'}}>
+            {size() === 24 ? time(hours()[0] + i * HOUR) : day(hours()[i])}
+          </span>}</For>
+        </div>
+      </div>
     </Show>
   </section>;
 }

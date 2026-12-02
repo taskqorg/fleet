@@ -1916,6 +1916,27 @@ AS $function$
  END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.task_site_release_retain()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF NEW.project_id IS NOT NULL AND lower(NEW.proof->>'repo') = 'taskqorg/fleet'
+       AND NEW.proof->>'delivered' = 'true' AND NEW.proof->>'releaseCovered' = 'true'
+       AND pg_input_is_valid(NEW.proof->>'number', 'bigint')
+       AND NEW.proof->>'mergeSha' ~ '^[[:xdigit:]]{40}$'
+       AND NEW.proof->>'headSha' ~ '^[[:xdigit:]]{40}$'
+       AND NEW.proof->>'releaseTarget' ~ '^[[:xdigit:]]{40}$'
+       AND NEW.proof->>'url' <> '' AND NEW.proof->>'release' <> '' THEN
+        INSERT INTO task_site_release(task_id, project_id, pr_number, pr_url, merge_sha, head_sha, release_tag, release_target)
+        VALUES (NEW.task_id, NEW.project_id, (NEW.proof->>'number')::bigint, NEW.proof->>'url', NEW.proof->>'mergeSha',
+                NEW.proof->>'headSha', NEW.proof->>'release', NEW.proof->>'releaseTarget')
+        ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NEW;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.touch_updated_at()
  RETURNS trigger
  LANGUAGE plpgsql

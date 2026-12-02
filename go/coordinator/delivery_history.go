@@ -497,11 +497,30 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 	}
 	retryNext := keep // st.RetryRuns stays whole until the loop ends, so a flush keeps the runs still to retry
+	mergeAt := map[int64]string{}
+	for _, p := range prs {
+		mergeAt[p.Number] = p.Merged
+	}
+	for _, p := range pulls {
+		if p.MergedAt != nil {
+			mergeAt[p.Number] = *p.MergedAt
+		}
+	}
 	var todo []dhRun
 	queued := map[int64]bool{} // a run on two pages (the list moved between reads) is read once
 	for _, r := range runs {
-		if o, ok := have[r.ID]; r.Status != "completed" || ok && o.Attempt == r.Attempt || tries[r.ID] >= dhRetries || queued[r.ID] {
+		if o, ok := have[r.ID]; r.Status != "completed" || ok && queueAttemptCurrent(o, r) || tries[r.ID] >= dhRetries || queued[r.ID] {
 			continue
+		}
+		if previous, ok := have[r.ID]; ok && previous.Pr != nil {
+			retained, keep, changed := retainQueueAttempt(previous, r, mergeAt[*previous.Pr])
+			if keep {
+				if changed {
+					have[r.ID] = retained
+					changedRuns = append(changedRuns, retained)
+				}
+				continue
+			}
 		}
 		queued[r.ID] = true
 		todo = append(todo, r)
@@ -524,6 +543,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 				continue
 			}
 			dr := deliveryRunOf(r, got[i].Jobs)
+			dr.UnplacedAttempts = queueUnplacedAttempts(have[r.ID], r)
 			have[r.ID] = dr
 			changedRuns = append(changedRuns, dr)
 		}
@@ -551,6 +571,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 				byNum[prs[i].Number] = &prs[i]
 			}
 		}
+		if r.HeadSha != p.Head.SHA {
+			r.PrCiDone, r.PrCiRetried = nil, nil
+		}
 		r.Title, r.Url, r.HeadSha, r.MergeSha, r.Opened, r.Merged = p.Title, p.URL, p.Head.SHA, p.MergeSHA, p.CreatedAt, *p.MergedAt
 		if p.User.Login != "" {
 			r.Author = ptr(p.User.Login)
@@ -559,9 +582,10 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			pullsUpdated = p.UpdatedAt // stored at the end: a flush mid-pass must not skip these pages next time
 		}
 	}
-	// PR CI done: the first green pull_request run of the ci workflow on the merged head, read once per pull request
-	// (and again for two days while GitHub may still be running it).
+	// PR CI done: the first green pull_request run of the ci workflow on the merged head.
+	// Refresh old green records lacking attempt evidence within the Live charts' seven-day window.
 	recent, hour := now.Add(-48*time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339)
+	attemptFrom := now.Add(-7 * 24 * time.Hour).Format(time.RFC3339)
 	tried := map[string]string{}
 	for k, v := range st.CiTried {
 		if v >= recent || backfill { // a resumed backfill keeps every marker
@@ -576,14 +600,17 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		// Read once in the backfill (a resumed one skips what it looked up), then at most hourly for two days: a head
 		// without a green run stays without one.
 		retry := st.CiRetry[num] > 0
-		if p.PrCiDone != nil || p.HeadSha == "" || backfill && tried[num] != "" && !retry || !backfill && !retry && (p.Merged < recent || tried[num] >= hour) {
+		attemptBackfill := p.PrCiDone != nil && p.PrCiRetried == nil && p.Merged >= attemptFrom
+		if p.PrCiDone != nil && !attemptBackfill || p.HeadSha == "" ||
+			backfill && tried[num] != "" && !retry || !backfill && !retry && (p.Merged < recent && !attemptBackfill || tried[num] >= hour) {
 			continue
 		}
 		look = append(look, i)
 	}
 	for c := range slices.Chunk(look, dhBatch) {
 		type ci struct {
-			Runs []dhRun `json:"workflow_runs"`
+			Total *int64  `json:"total_count"`
+			Runs  []dhRun `json:"workflow_runs"`
 		}
 		got, errs := dhParallel(len(c), func(k int) (ci, error) {
 			var r ci
@@ -610,6 +637,23 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			delete(st.CiRetry, num)
 			delete(st.CiError, num)
 			tried[num] = now.Format(time.RFC3339)
+			runs := got[k].Runs
+			started := 0
+			retried := false
+			for _, run := range runs {
+				if run.CreatedAt != "" && run.CreatedAt <= p.Merged {
+					started++
+					retried = retried || (run.Attempt > 1 && run.StartedAt != "" && run.StartedAt <= p.Merged)
+				}
+			}
+			if retried || started > 1 {
+				p.PrCiRetried = ptr(true)
+			} else if started == 1 && len(runs) == 1 && runs[0].Attempt == 1 &&
+				runs[0].UpdatedAt <= p.Merged && deref(runs[0].Conclusion) == "success" &&
+				got[k].Total != nil && *got[k].Total == 1 {
+				p.PrCiRetried = ptr(false)
+			}
+
 			for _, x := range got[k].Runs {
 				if x.Conclusion != nil && *x.Conclusion == "success" && (p.PrCiDone == nil || x.UpdatedAt < *p.PrCiDone) {
 					p.PrCiDone = ptr(x.UpdatedAt)
@@ -900,6 +944,35 @@ func uiOnlyRelease(tag string) bool { return uiReleaseTag.MatchString(tag) }
 // version sequence (release.yml). Any other tag is no Fleet release.
 func deliveryReleaseTag(tag string) bool { return strings.HasPrefix(tag, "v") || uiOnlyRelease(tag) }
 
+func queueAttemptCurrent(previous contract.DeliveryRun, next dhRun) bool {
+	return next.Attempt < previous.Attempt ||
+		next.Attempt == previous.Attempt && (previous.Started != nil || next.StartedAt == "")
+}
+
+// Keep a completed attempt observed by merge when a newer attempt belongs to a
+// later time or has no evidence of when it ran.
+func retainQueueAttempt(previous contract.DeliveryRun, next dhRun, merged string) (contract.DeliveryRun, bool, bool) {
+	if merged == "" || previous.Completed == nil || *previous.Completed > merged ||
+		next.Attempt <= previous.Attempt || (next.StartedAt != "" && next.StartedAt <= merged) {
+		return previous, false, false
+	}
+	unplaced := queueUnplacedAttempts(previous, next)
+	changed := !slices.Equal(previous.UnplacedAttempts, unplaced)
+	previous.UnplacedAttempts = unplaced
+	return previous, true, changed
+}
+
+func queueUnplacedAttempts(previous contract.DeliveryRun, next dhRun) []int64 {
+	out := previous.UnplacedAttempts
+	if next.StartedAt != "" {
+		return slices.DeleteFunc(slices.Clone(out), func(attempt int64) bool { return attempt == next.Attempt })
+	}
+	if next.Attempt > 1 && !slices.Contains(out, next.Attempt) {
+		return append(slices.Clone(out), next.Attempt)
+	}
+	return out
+}
+
 // deliveryDerive fills each pull request's queue fields, release, installs and durations from the runs and releases.
 func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, releases []contract.DeliveryRelease) {
 	mergedAt := map[string]string{}
@@ -938,6 +1011,9 @@ func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, rele
 			p.QueueRuns++
 			if p.Enqueued == nil {
 				p.Enqueued = ptr(r.Created)
+			}
+			if r.Attempt > 1 && (r.Started == nil || *r.Started > p.Merged) {
+				continue // The final attempt may be a rerun after the merge, with no retained outcome for the earlier attempt.
 			}
 			switch r.Conclusion {
 			case "success":
