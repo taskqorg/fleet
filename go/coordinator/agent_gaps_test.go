@@ -121,6 +121,8 @@ func TestAgentGapEventFailures(t *testing.T) {
 	}
 	const original = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation."}`
 	const lookup = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; inspect this request again. Do not repeat the mutation."}`
+	const telemetryOriginal = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; use agent_tool_result with this requestKey. The original telemetry read is still pending."}`
+	const telemetryLookup = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; inspect this request again. The original telemetry read is still pending."}`
 	const rejected = `{"error":"Coordinator rejected delegation","statusCode":403}`
 	const notFound = `{"error":"Coordinator rejected delegation","statusCode":404,"message":"Not found"}`
 	// Confirmed absence is a completed read. Generic 404s still count on both agent paths.
@@ -140,6 +142,10 @@ func TestAgentGapEventFailures(t *testing.T) {
 		{"mcp__code__poll", "pipeline_history", "pending", "unknown", original, "fleet-unconfirmed:pipeline_history"},
 		{"mcp__code__code", "agent_tool_result", "pending", "unknown", lookup, ""},
 		{"mcp__code__poll", "agent_tool_result", "pending", "unknown", lookup, ""},
+		{"mcp__fleet__telemetry_trace", "", "", "", telemetryOriginal, "fleet-unconfirmed:telemetry_trace"},
+		{"mcp__fleet__agent_tool_result", "", "", "", telemetryLookup, ""},
+		{"mcp__code__code", "telemetry_findings", "pending", "unknown", telemetryOriginal, "fleet-unconfirmed:telemetry_findings"},
+		{"mcp__code__poll", "agent_tool_result", "pending", "unknown", telemetryLookup, ""},
 		{"mcp__code__poll", "task_get", "tool-error", "error", rejected, "fleet-refused:task_get"},
 		{"mcp__fleet__design_unsealed_get", "", "", "", notFound, "fleet-refused:design_unsealed_get"},
 		{"mcp__code__poll", "design_unsealed_get", "tool-error", "error", notFound, "fleet-refused:design_unsealed_get"},

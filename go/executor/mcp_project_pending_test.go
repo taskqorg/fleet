@@ -16,12 +16,13 @@ import (
 
 // Risk: a pending long read is called a mutation or loses its same-command receipt in MCP or Code Mode.
 func TestAgentToolPendingGuidance(t *testing.T) {
-	const telemetryPending = "Telemetry read pending. Use agent_tool_result with this requestKey to retrieve the original result."
+	const telemetryPending = "Outcome unknown; use agent_tool_result with this requestKey. The original telemetry read is still pending."
+	const telemetryLookup = "Outcome unknown; inspect this request again. The original telemetry read is still pending."
 	for _, tc := range []struct {
 		name, initial, lookup string
 	}{
-		{"telemetry_trace", telemetryPending, telemetryPending},
-		{"telemetry_findings", telemetryPending, telemetryPending},
+		{"telemetry_trace", telemetryPending, telemetryLookup},
+		{"telemetry_findings", telemetryPending, telemetryLookup},
 		{"task_create", "Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation.", "Outcome unknown; inspect this request again. Do not repeat the mutation."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

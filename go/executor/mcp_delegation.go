@@ -467,12 +467,15 @@ func retryableReadError() M {
 }
 
 func pendingToolReply(name, key string, lookup bool) M {
-	instruction := "Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation."
-	// These telemetry reads keep the long-operation transport policy and original receipt.
+	// Agent-gap reporting uses these prefixes to distinguish original calls from local lookups.
+	instruction := "Outcome unknown; use agent_tool_result with this requestKey."
+	if lookup {
+		instruction = "Outcome unknown; inspect this request again."
+	}
 	if name == "telemetry_trace" || name == "telemetry_findings" {
-		instruction = "Telemetry read pending. Use agent_tool_result with this requestKey to retrieve the original result."
-	} else if lookup {
-		instruction = "Outcome unknown; inspect this request again. Do not repeat the mutation."
+		instruction += " The original telemetry read is still pending."
+	} else {
+		instruction += " Do not repeat the mutation."
 	}
 	return mcpText(M{"status": "pending", "requestKey": key, "instruction": instruction}, &yes)
 }
