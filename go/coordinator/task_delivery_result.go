@@ -316,6 +316,75 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 	})
 }
 
+func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL string) (deliveryMergedPR, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), source.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliveryMergedPR{}, fail(409, "The sibling task has no retained delivery proof")
+	}
+	if err != nil {
+		return deliveryMergedPR{}, err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil {
+		return deliveryMergedPR{}, err
+	}
+	policy := deliveryPolicyForProject(q, deref(duplicate.ProjectID))
+	if deref(proof.ProjectID) != deref(duplicate.ProjectID) || pr.URL != prURL ||
+		!installedSupersedingDelivery(pr, policy) {
+		return deliveryMergedPR{}, fail(409, "The selected PR has no verified merge and installation in this project")
+	}
+	req, err := taskAcceptancePolicy(duplicate)
+	if err != nil {
+		return deliveryMergedPR{}, err
+	}
+	destination := strings.TrimSpace(deref(duplicate.ResultDestination))
+	if (strings.Contains(destination, "/-/merge_requests/") && destination != pr.URL) ||
+		!taskSelectsRetainedDelivery(duplicate, req, pr, policy) {
+		return deliveryMergedPR{}, fail(409, "The selected PR conflicts with the duplicate task's delivery requirements")
+	}
+	check, err := taskLiveCheck(source)
+	if err != nil {
+		return deliveryMergedPR{}, err
+	}
+	verified, err := taskDeliveryVerified(q, source, check, pr)
+	if err != nil {
+		return deliveryMergedPR{}, err
+	}
+	if !verified || proof.VerificationKey != deliveryCheckKey(source.ID, check, pr) {
+		return deliveryMergedPR{}, fail(409, "The sibling task's current delivery and live check are unverified")
+	}
+	// Closed tasks no longer receive rollout updates. Recheck current host evidence before reusing their proof.
+	rollout, err := unscoped(q, func() (taskDeliveryRollout, error) { return observeFleetTaskRollout(q, uiServed()) })
+	if err != nil {
+		return deliveryMergedPR{}, err
+	}
+	if len(rollout.installation(pr.Release)) == 0 {
+		return deliveryMergedPR{}, fail(409, "The sibling delivery is not confirmed installed on the current rollout")
+	}
+	return pr, nil
+}
+
+func installedSupersedingDelivery(pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
+	required := releaseVersionOf(pr.Release)
+	if !pr.Delivered || pr.Stage != string(contract.DeliveryStageInstalled) || pr.RollbackConfirmed ||
+		!pr.ReleaseCovered || !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.HeadSHA) ||
+		!validCommitSHA(pr.MergeSHA) || pr.Number <= 0 || !deliveryRepositoryAllowed(policy, pr) ||
+		!deliveryReleaseTag(pr.Release) || !releaseVersionRe.MatchString(required) {
+		return false
+	}
+	target := "coordinator"
+	if uiOnlyRelease(pr.Release) {
+		target = "site"
+	}
+	merged, mergeErr := time.Parse(time.RFC3339, pr.MergedAt)
+	installed, installErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	return mergeErr == nil && installErr == nil && !installed.Before(merged) &&
+		slices.ContainsFunc(pr.InstalledOn, func(host taskDeliveryHostProof) bool {
+			return host.Target == target && releaseVersionRe.MatchString(host.Version) &&
+				!olderVersion(host.Version, required)
+		})
+}
+
 const nativeBindingPreparationFailure = "preparation failed: native account/session binding mismatch"
 
 func isNativeBindingPreparationFailure(run db.TaskAcceptanceExecutionRow) bool {
