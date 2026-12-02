@@ -210,9 +210,6 @@ export function ProjectEditor(props: {
     const { [key]: _, ...rest } = b.settings;
     return { ...b, settings: value == null ? rest : { ...rest, [key]: value } };
   });
-  const field = (label: string, value: string, onChange: (s: string) => void) => (
-    <TextField label={label} value={value} onChange={onChange} />
-  );
   const save = async () => {
     if (saving) return;
     saving = true;
@@ -268,13 +265,15 @@ export function ProjectEditor(props: {
     const change = (i: number, k: string, v: string) => setting(kind, items().map((item, n) => (n === i ? { ...item, [k]: v } : item)));
     return (
       <DetailSection title={title}>
-        <For each={items()}>
+        <For each={items()} keyed={false}>
           {(item, i) => (
             <div>
               <For each={keys}>
-                {k => field(`${title} ${i() + 1} ${{ id: 'ID', remote: 'URL', defaultBranch: 'Default branch', connection: 'Git connection', hostId: 'Host', checkoutPath: 'Checkout path', repo: 'Repository' }[k] ?? k}`, str(item[k]), v => change(i(), k, v))}
+                {k => <TextField
+                  label={`${title} ${i + 1} ${{ id: 'ID', remote: 'URL', defaultBranch: 'Default branch', connection: 'Git connection', hostId: 'Host', checkoutPath: 'Checkout path', repo: 'Repository' }[k] ?? k}`}
+                  value={str(item()[k])} onChange={v => change(i, k, v)} />}
               </For>
-              <Button label={`Remove ${title} ${i() + 1}`} icon="x" onClick={() => setting(kind, items().filter((_, n) => n !== i()))} />
+              <Button label={`Remove ${title} ${i + 1}`} icon="x" onClick={() => setting(kind, items().filter((_, n) => n !== i))} />
             </div>
           )}
         </For>
@@ -351,19 +350,19 @@ export function ProjectEditor(props: {
             </DetailSection>
           </Show>
           <DetailSection title="Context">
-            <Show when={!props.id}>{field('Project ID', str(bundle().settings.id), v => setting('id', v))}</Show>
-            {field('Name', str(bundle().settings.name), v => setting('name', v))}
-            {field('Description', str(bundle().settings.description), v => setting('description', v))}
-            {field('Domain', str(bundle().settings.domain), v => setting('domain', v))}
+            <Show when={!props.id}><TextField label="Project ID" value={str(bundle().settings.id)} onChange={v => setting('id', v)} /></Show>
+            <TextField label="Name" value={str(bundle().settings.name)} onChange={v => setting('name', v)} />
+            <TextField label="Description" value={str(bundle().settings.description)} onChange={v => setting('description', v)} />
+            <TextField label="Domain" value={str(bundle().settings.domain)} onChange={v => setting('domain', v)} />
             <KvRow label="Colour" value={<IdentityPicker code={props.code ?? ''} auto={props.autoColor}
               color={str(bundle().settings.color)} pattern={str(bundle().settings.pattern)}
               onColor={c => unsetting('color', c)} onPattern={x => unsetting('pattern', x)} />} />
-            <For each={bundle().contextFiles}>
+            <For each={bundle().contextFiles} keyed={file => file.path}>
               {(f, i) => (
-                <Disclosure summary={f.path} summaryClass="muted">
+                <Disclosure summary={f().path} summaryClass="muted">
                   <CodeEditor
-                    label={`Project context ${f.path}`}
-                    value={f.text}
+                    label={`Project context ${f().path}`}
+                    value={f().text}
                     onChange={text => setBundle(b => ({ ...b, contextFiles: b.contextFiles.map((old, n) => (i() === n ? { ...old, text } : old)) }))}
                   />
                 </Disclosure>
@@ -374,11 +373,11 @@ export function ProjectEditor(props: {
           {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
           {renderBindings('environments', 'Environment', ['hostId', 'checkoutPath', 'repo'])}
           <DetailSection title="Agent roles">
-            <For each={roleEntries()}>
-              {([role, profile]) => field(role, String(profile), v => {
+            <For each={roleEntries()} keyed={([role]) => role}>
+              {entry => <TextField label={entry()[0]} value={String(entry()[1])} onChange={v => {
                 const roles = bundle().settings.roles;
-                setting('roles', { ...(isRec(roles) ? roles : {}), [role]: v });
-              })}
+                setting('roles', { ...(isRec(roles) ? roles : {}), [entry()[0]]: v });
+              }} />}
             </For>
           </DetailSection>
           <Show when={access()} keyed>

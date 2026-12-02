@@ -352,15 +352,13 @@ function HomePage() {
   const renderCard = (c: Accessor<Card>): JSX.Element => {
     const q = createMemo(() => c().qs.find(x => !answers.answered(x.id)) ?? null);
     const lastAnsweredQ = createMemo(() => c().qs.filter(x => answers.answered(x.id)).at(-1));
-    const question = () => {
-      const x = q();
-      if (!x) {
-        const lq = lastAnsweredQ();
-        const a = lq ? answers.answered(lq.id) : undefined;
-        return a ? <QuestionCard code={lq?.code} questionId={lq?.id} question="" choices={[]} answered={a} /> : undefined;
-      }
-      return <OpenQuestion q={x} answers={answers} />;
-    };
+    const questionId = createMemo(() => q()?.id);
+    const question = createMemo(() => {
+      if (questionId()) return <OpenQuestion q={q()!} answers={answers} />;
+      const lq = lastAnsweredQ();
+      const a = lq ? answers.answered(lq.id) : undefined;
+      return a ? <QuestionCard code={lq?.code} questionId={lq?.id} question="" choices={[]} answered={a} /> : undefined;
+    });
     if (untrack(c).cause) {
       // Failed sessions of one cause (OR-58): the cause in words, how many, where; it opens Conversations' Failed list.
       const f = () => c().cause!;
@@ -448,21 +446,21 @@ function HomePage() {
           </section>
         </Match>
         <Match when={true}>
-          <For each={grouped()}>
+          <For each={grouped()} keyed={g => g.id}>
             {g => (
-              <Show when={g.cards.length > 0}>
-                <section class="home-group" aria-label={g.label}>
-                  <GroupHeader icon={g.icon} tone={g.tone} label={g.label} count={g.cards.length} open={!closed().includes(g.id)}
-                    onToggle={() => setClosed(c => (c.includes(g.id) ? c.filter(x => x !== g.id) : [...c, g.id]))} />
-                  <Show when={!closed().includes(g.id)}>
+              <Show when={g().cards.length > 0}>
+                <section class="home-group" aria-label={g().label}>
+                  <GroupHeader icon={g().icon} tone={g().tone} label={g().label} count={g().cards.length} open={!closed().includes(g().id)}
+                    onToggle={() => setClosed(c => (c.includes(g().id) ? c.filter(x => x !== g().id) : [...c, g().id]))} />
+                  <Show when={!closed().includes(g().id)}>
                     <div class="home-cards">
-                      <For each={shown(g)} keyed={c => c.key}>{c => renderCard(c)}</For>
+                      <For each={shown(g())} keyed={c => c.key}>{c => renderCard(c)}</For>
                     </div>
-                    <Show when={g.cards.length > shown(g).length}>
+                    <Show when={g().cards.length > shown(g()).length}>
                       {/* A preview, no toggle (OR-65): the rest is in Conversations under the group's filter. */}
-                      <a class="home-more" href={formatView({ view: 'conversations', state: g.states })}
-                        onClick={e => { e.preventDefault(); go(formatView({ view: 'conversations', state: g.states })); }}>
-                        All {g.cards.length} in Conversations ›
+                      <a class="home-more" href={formatView({ view: 'conversations', state: g().states })}
+                        onClick={e => { e.preventDefault(); go(formatView({ view: 'conversations', state: g().states })); }}>
+                        All {g().cards.length} in Conversations ›
                       </a>
                     </Show>
                   </Show>

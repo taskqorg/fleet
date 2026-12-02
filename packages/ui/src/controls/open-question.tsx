@@ -54,7 +54,9 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         draftKey={'question:' + p.q.id}
       />
       <Show when={machine() && answered()}>{a => {
-        onSettled(() => { if (p.answers.answered(p.q.id)) resolution?.focus({ preventScroll: true }); });
+        onSettled(() => {
+          if (p.answers.answered(p.q.id) && document.activeElement === document.body) resolution?.focus({ preventScroll: true });
+        });
         return <p ref={resolution} role="status" tabindex={-1}>{machineEnrollmentOutcome(a().answer)}</p>;
       }}</Show>
       <AnswerNote answers={p.answers} id={p.q.id} />
