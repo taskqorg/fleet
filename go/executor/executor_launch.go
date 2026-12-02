@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -1087,11 +1088,6 @@ func (e *executor) stageArtifactInputs(list []contract.InputArtifact, input, exe
 		if r.Url == nil {
 			return fmt.Errorf("input %s unavailable", rel)
 		}
-		// Every component is resolved inside the held input root (os.Root): a link whose target leaves the input folder,
-		// present or swapped in at any moment, is refused, so an input can only be created inside the input folder.
-		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-			return fmt.Errorf("input %s: %w", rel, err)
-		}
 		pin := pins[rel]
 		mode := os.FileMode(0o644)
 		if pins != nil {
@@ -1100,33 +1096,52 @@ func (e *executor) stageArtifactInputs(list []contract.InputArtifact, input, exe
 			}
 			mode = 0o600
 		}
-		out, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			return fmt.Errorf("input %s: %w", rel, err)
-		}
-		src, f := c.get(*r.Url)
-		if f == nil {
-			if pin.max == 0 {
-				_, err = io.Copy(out, src)
-			} else {
-				sum := sha256.New()
-				var n int64
-				n, err = io.Copy(io.MultiWriter(out, sum), io.LimitReader(src, pin.max+1))
-				if err == nil && (n <= 0 || n > pin.max || hex.EncodeToString(sum.Sum(nil)) != pin.sha256) {
-					err = errors.New("stored capture input differs from its immutable pin")
-				}
-			}
-			src.Close()
-		} else {
-			err = errors.New(f.msg)
-		}
-		out.Close()
-		if err != nil {
-			root.Remove(rel) // no partial input left behind
+		if err := stageArtifactInput(root, c, rel, *r.Url, mode, pin); err != nil {
 			return fmt.Errorf("input %s: %w", rel, err)
 		}
 	}
 	return nil
+}
+
+func stageArtifactInput(root *os.Root, c *transferClient, rel, url string, mode os.FileMode, pin artifactInputPin) error {
+	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		return err
+	}
+	src, failure := c.get(url)
+	if failure != nil {
+		return errors.New(failure.msg)
+	}
+	defer src.Close()
+
+	// Keep the temporary file at the held root so its cleanup is independent
+	// of changes to the destination's parent path.
+	tmp := ".fleet-input-" + rand.Text()
+	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	if pin.max == 0 {
+		_, err = io.Copy(out, src)
+	} else {
+		sum := sha256.New()
+		var n int64
+		n, err = io.Copy(io.MultiWriter(out, sum), io.LimitReader(src, pin.max+1))
+		if err == nil && (n <= 0 || n > pin.max || hex.EncodeToString(sum.Sum(nil)) != pin.sha256) {
+			err = errors.New("stored capture input differs from its immutable pin")
+		}
+	}
+	if err := errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	info, err := root.Lstat(rel)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return errors.New("destination is not a regular file")
+	}
+	return root.Rename(tmp, rel)
 }
 
 func anyPart(rel string, bad func(string) bool) bool {
