@@ -2233,6 +2233,14 @@ type TelegramLink struct {
 	UsedAt    *time.Time
 }
 
+type TelegramMenuMissing struct {
+	BotID      int64
+	ChatID     int64
+	LinkedAt   *time.Time
+	RejectedAt time.Time
+	Confirmed  bool
+}
+
 type TelegramOutbox struct {
 	ID                string
 	ChatID            int64
@@ -2290,18 +2298,20 @@ type TelegramTurn struct {
 }
 
 type TelegramUpdate struct {
-	ID            string
-	UpdateID      int64
-	ReceivedAt    time.Time
-	Payload       []byte
-	ChatID        *int64
-	MessageID     *int64
-	FromID        *int64
-	Outcome       string
-	WorkID        *string
-	Attempts      int32
-	NextAttemptAt time.Time
-	LastError     *string
+	ID                 string
+	UpdateID           int64
+	ReceivedAt         time.Time
+	Payload            []byte
+	ChatID             *int64
+	MessageID          *int64
+	FromID             *int64
+	Outcome            string
+	WorkID             *string
+	Attempts           int32
+	NextAttemptAt      time.Time
+	LastError          *string
+	MenuBotID          *int64
+	MenuEvidenceBefore *time.Time
 }
 
 type TelegramWork struct {

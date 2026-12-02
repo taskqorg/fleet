@@ -711,6 +711,11 @@ ALTER TABLE telegram_link ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS person_scope ON telegram_link;
 CREATE POLICY person_scope ON telegram_link FOR ALL TO public USING (((current_setting('fleet.project_ids'::text, true) = '*'::text) OR (email = current_setting('fleet.person'::text, true))));
 
+-- telegram_menu_missing
+ALTER TABLE telegram_menu_missing ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON telegram_menu_missing;
+CREATE POLICY operator_scope ON telegram_menu_missing FOR ALL TO public USING ((current_setting('fleet.project_ids'::text, true) = '*'::text));
+
 -- telegram_outbox
 ALTER TABLE telegram_outbox ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS session_scope ON telegram_outbox;

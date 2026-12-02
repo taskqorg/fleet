@@ -244,11 +244,30 @@ func telegramStop(x *tgCommandCall) error {
 	return nil
 }
 
-// telegramMenuStale: the menu is set again with the next poll (a person linked or changed language).
-func telegramMenuStale() {
+// A binding or language change keeps the existing immediate refresh. Chat activity
+// makes a recovered target eligible without advancing a refusal's retry.
+func telegramMenuStale(resetRetry bool) {
 	telegramHealth.Lock()
-	telegramHealth.menuSet, telegramHealth.menuRetryAt = false, time.Time{}
+	telegramHealth.menuSet = false
+	if resetRetry {
+		telegramHealth.menuRetryAt = time.Time{}
+	}
+	telegramHealth.menuRevision++
 	telegramHealth.Unlock()
+}
+
+// Recover from committed activity independently of the update journal transaction.
+func telegramMenuRecover(ctx context.Context, a *App, botID int64) error {
+	if botID == 0 {
+		return nil
+	}
+	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+		cleared, err := q.db().TelegramMenuMissingRecover(q.ctx(), botID)
+		if err == nil && cleared > 0 {
+			afterCommit(q, func() { telegramMenuStale(false) })
+		}
+		return err
+	})
 }
 
 // tgMenuCommands: the menu of a chat kind in a language.
@@ -264,27 +283,48 @@ func tgMenuCommands(kind, lang string) []map[string]string {
 	return commands
 }
 
+type tgMenuBot struct {
+	id  int64
+	key string
+}
+
 // telegramMenu sets the bot's command menu from the registry: for private chats and for groups, in each language
 // Fleet speaks (English also as the default for other languages). Telegram picks those by the app's language, so each
 // linked person also gets their Fleet language's menu in their private chat and, as a member, in every group room
 // Fleet knows (owner-tester: a Russian person with an English app saw English). Once per coordinator start, after
 // getMe, and again after a link or language change.
-func telegramMenu(ctx context.Context, a *App) error {
+func telegramMenu(ctx context.Context, a *App, bot tgMenuBot) error {
 	var people []db.TelegramPerson
 	var rooms []db.TelegramRoom
+	var missingRows []db.TelegramMenuMissing
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		if people, err = q.db().TelegramPersonList(q.ctx()); err != nil {
 			return err
 		}
-		rooms, err = q.db().TelegramRoomList(q.ctx())
+		if rooms, err = q.db().TelegramRoomList(q.ctx()); err != nil {
+			return err
+		}
+		missingRows, err = q.db().TelegramMenuMissingList(q.ctx(), bot.id)
 		return err
 	}); err != nil {
 		return err
 	}
-	groups := map[int64]bool{}
+	missing := make(map[int64]db.TelegramMenuMissing, len(missingRows))
+	for _, row := range missingRows {
+		missing[row.ChatID] = row
+	}
+
+	groups := map[int64]struct{}{}
+	skippedPrivate, skippedGroups := 0, 0
+	defer func() {
+		if span := obs.From(ctx); span != nil && span.Name == "pass.telegram-poll" {
+			span.Set("fleet.telegram_menu.skipped_private_chats", fmt.Sprint(skippedPrivate))
+			span.Set("fleet.telegram_menu.skipped_groups", fmt.Sprint(skippedGroups))
+		}
+	}()
 	for _, r := range rooms {
-		if r.Kind == "group" || r.Kind == "supergroup" {
-			groups[r.ChatID] = true
+		if telegramGroup(r.Kind) {
+			groups[r.ChatID] = struct{}{}
 		}
 	}
 	var failures []error
@@ -295,7 +335,10 @@ func telegramMenu(ctx context.Context, a *App) error {
 		lang := or(p.Language, "en")
 		// A person who never opened the bot's private chat has no chat for the scope: Telegram answers "chat not
 		// found". The defaults below still give them a menu.
-		if _, err := telegramSetMenu(ctx, a, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}, ""); err != nil {
+		private := missing[p.TelegramUserID]
+		if private.Confirmed && private.LinkedAt != nil && private.LinkedAt.Equal(p.LinkedAt) {
+			skippedPrivate++
+		} else if _, err := telegramSetChatMenu(ctx, a, bot, private, &p.LinkedAt, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}); err != nil {
 			failures = append(failures, err)
 			var deferred *providerPollDeferred
 			if !errors.As(err, &deferred) {
@@ -303,8 +346,16 @@ func telegramMenu(ctx context.Context, a *App) error {
 			}
 		}
 		for g := range groups {
-			missingChat, err := telegramSetMenu(ctx, a, "group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID}, "")
-			if missingChat {
+			if missing[g].Confirmed {
+				skippedGroups++
+				delete(groups, g)
+				continue
+			}
+			result, err := telegramSetChatMenu(ctx, a, bot, missing[g], nil, "group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID})
+			if result.available {
+				delete(missing, g)
+			}
+			if result.missingChat {
 				delete(groups, g)
 			}
 			if err != nil {
@@ -313,6 +364,40 @@ func telegramMenu(ctx context.Context, a *App) error {
 		}
 	}
 	return errors.Join(append(failures, telegramMenuDefaults(ctx, a))...)
+}
+
+// Only the exact chat-not-found reply contributes durable evidence. A first miss
+// leaves the chat eligible. Another missing member never confirms a missing chat.
+func telegramSetChatMenu(ctx context.Context, a *App, bot tgMenuBot, previous db.TelegramMenuMissing, linkedAt *time.Time, kind, lang string, scope tgScope) (tgMenuResult, error) {
+	result, callErr := telegramSetMenu(ctx, a, kind, lang, scope, "")
+	if bot.id == 0 || bot.key != result.key {
+		return result, callErr
+	}
+	if result.notFoundAt.IsZero() && (!result.available || previous.ChatID == 0) {
+		return result, callErr
+	}
+	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		if result.available {
+			_, err := q.db().TelegramMenuMissingClear(q.ctx(), db.TelegramMenuMissingClearParams{
+				BotID: bot.id, ChatID: scope.ChatID, BeforeAt: time.Now(),
+			})
+			return err
+		}
+		return q.db().TelegramMenuMissingRecord(q.ctx(), db.TelegramMenuMissingRecordParams{
+			BotID: bot.id, ChatID: scope.ChatID, LinkedAt: linkedAt, RejectedAt: result.notFoundAt,
+		})
+	})
+	if err != nil {
+		return result, errors.Join(callErr, errors.New("telegram: could not record command menu availability"))
+	}
+	return result, callErr
+}
+
+type tgMenuResult struct {
+	missingChat bool
+	available   bool
+	notFoundAt  time.Time
+	key         string
 }
 
 func telegramMenuTarget(scope tgScope, code string) providerPollTarget {
@@ -324,19 +409,19 @@ func telegramMenuTarget(scope tgScope, code string) providerPollTarget {
 
 // telegramSetMenu treats only Telegram's explicit missing-target replies as skips. A missing member
 // leaves other members of the group eligible, while a missing chat can be skipped for the whole pass.
-func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgScope, code string) (missingChat bool, err error) {
+func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgScope, code string) (tgMenuResult, error) {
 	args := tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code}
 	target := telegramMenuTarget(scope, code)
-	return providerPoll(ctx, a, target, func() (bool, providerPollReply, error) {
+	return providerPoll(ctx, a, target, func() (tgMenuResult, providerPollReply, error) {
 		startedAt := time.Now()
 		line := telegramCall(ctx, a, target.endpoint, args)
 		reply, err := tgParse(line)
 		observation := providerGatewayReply(line)
 		if err == nil {
-			return false, observation, nil
+			return tgMenuResult{available: true, key: deref(line.KeyFingerprint)}, observation, nil
 		}
 		if observation.status < 400 || observation.status >= 600 {
-			return false, observation, errors.New("telegram: command menu call failed")
+			return tgMenuResult{}, observation, errors.New("telegram: command menu call failed")
 		}
 		reason := "unknown"
 		if !reply.OK {
@@ -345,9 +430,13 @@ func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgSco
 		}
 		telegramMenuRejection(ctx, startedAt, scope.Type, observation.status, reason)
 		if observation.skipReason != "" {
-			return observation.skipReason == "missing-chat", observation, nil
+			result := tgMenuResult{missingChat: observation.skipReason == "missing-chat", key: deref(line.KeyFingerprint)}
+			if result.missingChat && reason == "chat-not-found" {
+				result.notFoundAt = startedAt
+			}
+			return result, observation, nil
 		}
-		return false, observation, fmt.Errorf("telegram: command menu rejected (HTTP %d, %s)", observation.status, reason)
+		return tgMenuResult{}, observation, fmt.Errorf("telegram: command menu rejected (HTTP %d, %s)", observation.status, reason)
 	})
 }
 

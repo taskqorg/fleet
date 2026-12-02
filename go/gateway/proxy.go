@@ -733,6 +733,12 @@ func (g *gateway) finish(w http.ResponseWriter, q *request, a *answer, transfer 
 
 func replyCall(w http.ResponseWriter, q *request, a *answer) {
 	w.Header().Set("X-Fleet-Call-Id", q.id)
+	if q.connection == "telegram" && q.run != nil && q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == "" && q.run.ProjectId == "" && a.key != "" {
+		switch q.tool {
+		case "get_me", "set_my_commands", "get_updates":
+			w.Header().Set(contract.GatewayTelegramKeyHeader, a.key)
+		}
+	}
 	w.Header().Set("X-Fleet-Outcome", a.outcome)
 	if a.err != "" {
 		w.Header().Set("X-Fleet-Error", a.err)

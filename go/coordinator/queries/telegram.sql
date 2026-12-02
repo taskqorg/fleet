@@ -5,8 +5,9 @@
 SELECT coalesce(max(update_id) + 1, 0)::bigint FROM telegram_update;
 
 -- name: TelegramUpdateAdd :execrows
-INSERT INTO telegram_update(id, update_id, payload, chat_id, message_id, from_id)
-VALUES (@id, @update_id, @payload, sqlc.narg(chat_id), sqlc.narg(message_id), sqlc.narg(from_id))
+INSERT INTO telegram_update(id, update_id, payload, chat_id, message_id, from_id, menu_bot_id, menu_evidence_before)
+VALUES (@id, @update_id, @payload, sqlc.narg(chat_id), sqlc.narg(message_id), sqlc.narg(from_id),
+        sqlc.narg(menu_bot_id), sqlc.narg(menu_evidence_before))
 ON CONFLICT DO NOTHING;
 
 -- name: TelegramUpdateDue :many
@@ -558,3 +559,37 @@ UPDATE telegram_outbox SET state = 'pending'
 WHERE id = @id AND state = 'failed' AND chat_id = @chat_id AND telegram_message_id IS NULL
  AND sent_at < clock_timestamp() - interval '5 minutes'
 RETURNING id;
+
+-- name: TelegramPollBinding :one
+-- Only a sole active key can prove which bot will receive the next menu call.
+SELECT count(*) > 0 AS ready,
+       coalesce(string_agg(k.id, ',' ORDER BY k.id), '')::text AS key_set,
+       CASE WHEN count(*) = 1 THEN coalesce(min(k.fingerprint), '') ELSE '' END::text AS fingerprint
+FROM connection_key k JOIN api_connection c ON c.id = 'connection:' || k.connection_id
+WHERE k.connection_id = 'telegram' AND k.state = 'active' AND c.payload->>'intake' = 'all';
+
+-- name: TelegramMenuGroupKnown :one
+SELECT EXISTS (SELECT 1 FROM telegram_room WHERE chat_id = $1 AND kind IN ('group', 'supergroup'));
+
+-- name: TelegramMenuMissingList :many
+SELECT * FROM telegram_menu_missing WHERE bot_id = $1;
+
+-- name: TelegramMenuMissingRecord :exec
+INSERT INTO telegram_menu_missing(bot_id, chat_id, linked_at, rejected_at)
+VALUES (@bot_id, @chat_id, sqlc.narg(linked_at), @rejected_at)
+ON CONFLICT (bot_id, chat_id) DO UPDATE SET
+  confirmed = telegram_menu_missing.linked_at IS NOT DISTINCT FROM EXCLUDED.linked_at,
+  linked_at = EXCLUDED.linked_at,
+  rejected_at = EXCLUDED.rejected_at
+WHERE telegram_menu_missing.rejected_at < EXCLUDED.rejected_at;
+
+-- name: TelegramMenuMissingClear :execrows
+DELETE FROM telegram_menu_missing WHERE bot_id = @bot_id AND chat_id = @chat_id
+  AND rejected_at < @before_at;
+
+-- name: TelegramMenuMissingRecover :execrows
+DELETE FROM telegram_menu_missing m WHERE m.bot_id = $1 AND EXISTS (
+  SELECT 1 FROM telegram_update u
+  WHERE u.menu_bot_id = m.bot_id AND u.chat_id = m.chat_id
+    AND u.menu_evidence_before > m.rejected_at AND u.received_at > m.rejected_at
+);
