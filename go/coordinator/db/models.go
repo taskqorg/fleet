@@ -2095,6 +2095,17 @@ type TaskRecovery struct {
 	Progress    []string
 }
 
+type TaskSiteRelease struct {
+	TaskID        string
+	ProjectID     string
+	PrNumber      int64
+	PrUrl         string
+	MergeSha      string
+	HeadSha       string
+	ReleaseTag    string
+	ReleaseTarget string
+}
+
 type TaskView struct {
 	TaskID            *string
 	ProjectID         *string

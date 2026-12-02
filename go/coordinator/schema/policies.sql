@@ -669,6 +669,13 @@ CREATE POLICY live ON task_recovery AS RESTRICTIVE FOR SELECT TO public USING ((
 DROP POLICY IF EXISTS project_scope ON task_recovery;
 CREATE POLICY project_scope ON task_recovery FOR ALL TO public USING (fleet_visible(project_id));
 
+-- task_site_release
+ALTER TABLE task_site_release ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON task_site_release;
+CREATE POLICY live ON task_site_release AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))));
+DROP POLICY IF EXISTS project_scope ON task_site_release;
+CREATE POLICY project_scope ON task_site_release FOR ALL TO public USING (fleet_visible(project_id));
+
 -- task_wake
 ALTER TABLE task_wake ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON task_wake;

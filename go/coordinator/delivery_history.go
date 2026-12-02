@@ -541,9 +541,10 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			pullsUpdated = p.UpdatedAt // stored at the end: a flush mid-pass must not skip these pages next time
 		}
 	}
-	// PR CI done: the first green pull_request run of the ci workflow on the merged head, read once per pull request
-	// (and again for two days while GitHub may still be running it).
+	// PR CI done: the first green pull_request run of the ci workflow on the merged head.
+	// Refresh old green records lacking attempt evidence within the Live charts' seven-day window.
 	recent, hour := now.Add(-48*time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339)
+	attemptFrom := now.Add(-7 * 24 * time.Hour).Format(time.RFC3339)
 	tried := map[string]string{}
 	for k, v := range st.CiTried {
 		if v >= recent || backfill { // a resumed backfill keeps every marker
@@ -558,7 +559,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		// Read once in the backfill (a resumed one skips what it looked up), then at most hourly for two days: a head
 		// without a green run stays without one.
 		retry := st.CiRetry[num] > 0
-		if p.PrCiDone != nil || p.HeadSha == "" || backfill && tried[num] != "" && !retry || !backfill && !retry && (p.Merged < recent || tried[num] >= hour) {
+		attemptBackfill := p.PrCiDone != nil && p.PrCiRetried == nil && p.Merged >= attemptFrom
+		if p.PrCiDone != nil && !attemptBackfill || p.HeadSha == "" ||
+			backfill && tried[num] != "" && !retry || !backfill && !retry && (p.Merged < recent && !attemptBackfill || tried[num] >= hour) {
 			continue
 		}
 		look = append(look, i)
@@ -594,10 +597,19 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			delete(st.CiError, num)
 			tried[num] = now.Format(time.RFC3339)
 			runs := got[k].Runs
-			retried := len(runs) > 1 || slices.ContainsFunc(runs, func(run dhRun) bool { return run.Attempt > 1 })
-			if retried {
+			started := 0
+			retried := false
+			for _, run := range runs {
+				if run.CreatedAt != "" && run.CreatedAt <= p.Merged {
+					started++
+					retried = retried || (run.Attempt > 1 && run.StartedAt != "" && run.StartedAt <= p.Merged)
+				}
+			}
+			if retried || started > 1 {
 				p.PrCiRetried = ptr(true)
-			} else if len(runs) == 1 && runs[0].Attempt == 1 && got[k].Total != nil && *got[k].Total == 1 {
+			} else if started == 1 && len(runs) == 1 && runs[0].Attempt == 1 &&
+				runs[0].UpdatedAt <= p.Merged && deref(runs[0].Conclusion) == "success" &&
+				got[k].Total != nil && *got[k].Total == 1 {
 				p.PrCiRetried = ptr(false)
 			}
 

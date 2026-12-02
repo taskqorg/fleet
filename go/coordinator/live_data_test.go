@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,9 +42,9 @@ func TestLiveTriad(t *testing.T) {
 	       VALUES($1,$2,$1,'1','1','fleet')`, at(0), at(120))
 	write(`INSERT INTO delivery_release(id,tag,payload,project_id)
 	       VALUES('fixture-release','fixture-release',$1,'fleet')`,
-		map[string]any{"tag": "fixture-release", "target": "fixture-target", "published": stamp(38), "uiOnSite": stamp(40)})
+		map[string]any{"tag": "fixture-release", "target": strings.Repeat("a", 40), "published": stamp(38), "uiOnSite": stamp(40)})
 	for i, task := range []string{"triad-first", "triad-retry"} {
-		number := i + 1
+		number := int64(i + 1)
 		write(`INSERT INTO task(id,project_id,title,created_at) VALUES($1,'fleet',$1,$2)`, task, at(-10))
 		write(`INSERT INTO session(id,project_id,task_id,directed_by) VALUES($1,'fleet',$2,$3)`, task+"-session", task, testOwnerEmail)
 		write(`INSERT INTO execution(id,kind,state,observation,project_id,session_id,started_at,ended_at)
@@ -51,12 +52,25 @@ func TestLiveTriad(t *testing.T) {
 		write(`INSERT INTO question(id,kind,project_id,task_id,state,text,asked_at,answered_at,addressed_to)
 		       VALUES($1,'operator_decision','fleet',$2,'answered','Fixture wait',$3,$4,$5)`, task+"-wait", task, at(1), at(9), testOwnerEmail)
 		write(`INSERT INTO delivery_pr(id,number,payload,project_id) VALUES($1,$2,$3,'fleet')`, task+"-pr", number,
-			map[string]any{"url": task, "mergeSha": "fixture-merge", "opened": stamp(12),
+			map[string]any{"url": task, "mergeSha": "fixture-merge", "headSha": "fixture-head", "opened": stamp(12),
 				"queueRuns": number, "prCiDone": stamp(21), "prCiRetried": false, "mqCiDone": stamp(30)})
-		write(`INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,'fleet',$2,$1)`, task,
-			map[string]any{"url": task, "number": number, "mergeSha": "fixture-merge", "delivered": true,
-				"releaseCovered": true, "release": "fixture-release", "releaseTarget": "fixture-target"})
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			row, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			return retainTaskDelivery(q, row, deliveryMergedPR{
+				Repo: githubPublicRepo, Number: number, URL: task, MergeSHA: "fixture-merge", HeadSHA: "fixture-head",
+				Release: "fixture-release", ReleaseTarget: strings.Repeat("a", 40), ReleaseCovered: true, Delivered: true,
+				InstalledOn: []taskDeliveryHostProof{{Target: "coordinator"}},
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	write(`UPDATE task_delivery_result SET proof='{"url":"different PR","delivered":false}' WHERE task_id='triad-first'`)
+	write(`INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at)
+	       VALUES('triad-late-failure','agent_run','failed','confirmed','fleet','triad-first',$1,$2)`, at(39), at(45))
 	write(`INSERT INTO execution(id,kind,state,observation,project_id,started_at,ended_at)
 	       VALUES('triad-spend','agent_run','failed','confirmed','fleet',$1,$2)`, at(61), at(71))
 	write(`UPDATE execution_spend SET cost_currency='USD',cost_value=6.2,cost_unpriced=0,stale=false,payload=NULL
@@ -74,10 +88,10 @@ func TestLiveTriad(t *testing.T) {
 	lead := got.Lead[0]
 	min := float64(time.Minute.Milliseconds())
 	wantLead := contract.LiveLeadStats{QueuedMs: 5 * min, AgentMs: 12 * min, HumanMs: 8 * min,
-		DeliveryMs: 25 * min, P50Ms: 50 * min, P90Ms: 50 * min}
+		DeliveryMs: 24 * min, P50Ms: 50 * min, P90Ms: 50 * min}
 	wantCycle := wantLead
 	wantCycle.HumanMs, wantCycle.P50Ms, wantCycle.P90Ms = 0, 42*min, 42*min
-	if lead.From != stamp(0) || lead.Lead != wantLead || lead.Cycle != wantCycle || lead.FirstPass == nil || *lead.FirstPass != .5 {
+	if lead.From != stamp(0) || lead.Lead == nil || *lead.Lead != wantLead || lead.Cycle == nil || *lead.Cycle != wantCycle || lead.FirstPass == nil || *lead.FirstPass != .5 {
 		t.Fatalf("lead partitions and first-pass rate: %+v", lead)
 	}
 	released, burn, unknown := got.Waste[0], got.Waste[1], got.Waste[2]
@@ -86,4 +100,26 @@ func TestLiveTriad(t *testing.T) {
 		burn.IncompleteRuns == 0 || unknown.Releases != nil || unknown.ReleaseCoverageReason == "" {
 		t.Fatalf("release and spend coverage: %+v", got.Waste)
 	}
+	// An absent run endpoint removes only that task from timing. The other task still supplies the hour.
+	write(`UPDATE execution SET ended_at=NULL WHERE id='triad-first-run'`)
+	// The pending release can still land during the hour following publication.
+	write(`INSERT INTO delivery_release(id,tag,payload,project_id)
+	       VALUES('pending','pending',$1,'fleet')`, map[string]any{"tag": "pending", "published": stamp(51)})
+	write(`INSERT INTO execution(id,kind,state,observation,project_id,started_at,ended_at)
+	       VALUES('triad-other','agent_run','succeeded','confirmed','elsewhere',$1,$2)`, at(62), at(70))
+	var partial contract.AnalyticsLiveIndicesReply
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "projectId": "fleet", "window": map[string]string{"from": stamp(0), "to": stamp(180)},
+	}, e.ownerHeaders(), &partial)
+	if partial.Lead[0].Lead == nil || partial.Lead[0].Lead.DeliveryMs != 25*min ||
+		partial.Waste[1].Releases != nil || partial.Waste[1].ReleaseCoverageReason != "Release site timing unavailable" {
+		t.Fatalf("partial timing: lead=%+v spend=%+v", partial.Lead, partial.Waste)
+	}
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "window": map[string]string{"from": stamp(0), "to": stamp(180)},
+	}, e.ownerHeaders(), &partial)
+	if partial.Waste[1].Releases != nil || partial.Waste[1].ReleaseCoverageReason != "Release coverage missing for some spend" {
+		t.Fatalf("scope coverage: %+v", partial.Waste[1])
+	}
+
 }

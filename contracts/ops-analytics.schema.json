@@ -28,7 +28,7 @@
         "notes": {"type": "array", "items": {"type": "string"}}
       }
     },
-    "LiveLeadPoint": {"type":"object","additionalProperties":false,"required":["from","lead","cycle","firstPass"],"properties":{"from":{"type":"string"},"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"firstPass":{"type":["number","null"]}}},
+    "LiveLeadPoint": {"type":"object","additionalProperties":false,"required":["from","firstPass"],"properties":{"from":{"type":"string"},"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"firstPass":{"type":["number","null"]}}},
     "LiveLeadStats": {"type":"object","additionalProperties":false,"required":["queuedMs","agentMs","humanMs","deliveryMs","p50Ms","p90Ms"],"properties":{"queuedMs":{"type":"number"},"agentMs":{"type":"number"},"humanMs":{"type":"number"},"deliveryMs":{"type":"number"},"p50Ms":{"type":"number"},"p90Ms":{"type":"number"}}},
     "LiveWastePoint": {"type":"object","additionalProperties":false,"required":["from","deliveredUsd","inProgressUsd","failedUsd","unattributedUsd","incompleteRuns","releases","releaseCoverageReason"],"properties":{"from":{"type":"string"},"deliveredUsd":{"type":["number","null"]},"inProgressUsd":{"type":["number","null"]},"failedUsd":{"type":["number","null"]},"unattributedUsd":{"type":["number","null"]},"incompleteRuns":{"type":"integer"},"releases":{"type":["integer","null"]},"releaseCoverageReason":{"type":"string"}}},
     "LiveFlowPoint": {

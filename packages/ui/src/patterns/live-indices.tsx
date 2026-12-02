@@ -31,8 +31,8 @@ const sumReasons = (p: Flow | undefined, key: string) => p?.reasons.reduce((n, r
 const preparingWait = (reason: string) => reason === 'auth' ? 'authentication' : reason === 'placement' ? 'host placement' : reason;
 const stageKeys = ['queuedMs', 'agentMs', 'humanMs', 'deliveryMs'] as const;
 const stageNames = ['Queued', 'Agent work', 'Human wait', 'Delivery'];
-const spendKeys = ['deliveredUsd', 'inProgressUsd', 'failedUsd'] as const;
-const spendNames = ['Delivered in releases', 'In progress', 'Failed / retries'];
+const spendKeys = ['deliveredUsd', 'inProgressUsd', 'failedUsd', 'unattributedUsd'] as const;
+const spendNames = ['Delivered in releases', 'In progress', 'Failed / retries', 'Unattributed spend'];
 const ms = (value?: number) => value == null ? '–' : duration(value / 1000).text;
 
 type StackPoint = { values: (number | null)[]; tail?: number; burn?: boolean };
@@ -40,7 +40,7 @@ type Mode = 'flow' | 'reasons' | 'lead' | 'cost';
 const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
 const knownSpend = (point?: Waste) => {
   if (!point) return null;
-  const values = [...spendKeys.map(key => point[key]), point.unattributedUsd];
+  const values = spendKeys.map(key => point[key]);
   return values.some(value => value != null) ? sum(values) : null;
 };
 const burn = (point?: Waste) => point?.releases === 0 && (knownSpend(point) ?? 0) > 0;
@@ -389,7 +389,10 @@ export function LiveIndices(p: {
           <div class="li-chart">{plotArea('cost',
             <div class="li-stack"><Plot mode="cost" hours={hours()} stack={costStack()} max={costMax()} days={days()} /></div>)}</div>
           <dl class="li-side">
-            <For each={spendKeys}>{(key, i) => row(() => spendNames[i()], () => usd(w()?.[key]), key)}</For>
+            <For each={spendKeys.slice(0, 3)}>{(key, i) => row(() => spendNames[i()], () => usd(w()?.[key]), key)}</For>
+            <Show when={hours().some(hour => waste().get(hour)?.unattributedUsd != null)}>
+              {row(() => spendNames[3], () => usd(w()?.unattributedUsd), 'unattributedUsd')}
+            </Show>
             {row(() => 'Releases on site', () => w()?.releases ?? '–', undefined, true)}
             <div class="li-burn" data-burn={burn(w()) ? '' : undefined}>
               <dt><Icon name="triangle-alert" /> 0 releases (burn without output)</dt>

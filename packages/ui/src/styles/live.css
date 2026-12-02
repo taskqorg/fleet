@@ -276,6 +276,7 @@
     --li-deliveredUsd: color-mix(in oklab, var(--success-fg) 72%, var(--surface));
     --li-inProgressUsd: var(--li-agentMs);
     --li-failedUsd: color-mix(in oklab, var(--danger-fg) 86%, var(--surface));
+    --li-unattributedUsd: var(--fg-muted);
     container: live-charts / inline-size;
     display: grid;
     gap: var(--space-3);
@@ -336,6 +337,7 @@
   .li-side [data-reason="deliveredUsd"] { --swatch: var(--li-deliveredUsd); }
   .li-side [data-reason="inProgressUsd"] { --swatch: var(--li-inProgressUsd); }
   .li-side [data-reason="failedUsd"] { --swatch: var(--li-failedUsd); }
+  .li-side [data-reason="unattributedUsd"] { --swatch: var(--li-unattributedUsd); }
   .li-side [data-reason="humanMs"] dt:has(button) { position: relative; flex: 1; }
   .li-side [data-reason="humanMs"] dt:has(button) > i { position: absolute; inset-inline-start: 0; pointer-events: none; }
   .li-side .li-wait-toggle {
