@@ -78,7 +78,7 @@ A task has an active execution or external operation. The operator must see what
 
 | Event | Expected behavior |
 |---|---|
-| An executor fails | Retain the error. Apply the [task transition rules](../fleet.md#task-states): safe authorized continuation, a required decision or failure. |
+| An executor fails | Retain the error. Apply the [task transition rules](contracts/task-lifecycle.md#task-states): safe authorized continuation, a required decision or failure. |
 | Contact is lost after deployment starts | Show the outcome as unconfirmed. Observe the original operation; do not automatically repeat the deployment. |
 | The operator pauses the task | Start no new steps. Show running operations and whether they can stop. |
 | The operator cancels the task | End further work and request active executions to stop. Keep their actual state visible. |
@@ -98,7 +98,7 @@ A project pipeline renders a batch of 3D assets in three steps: prepare inputs, 
 1. The worker starts the pipeline through its tool description, passing run parameters. The run records the definition revision and resolves each step's instruction at that step's start ([agent execution](../fleet.md#agent-execution)).
 2. The system checks granted connections, environment requirements and resource limits, then launches the prepare step; render steps start when prepare finishes and run concurrently.
 3. One render step fails. Its dependant assembly step does not start; other render steps finish and retain their outputs. The run fails with the error retained.
-4. The task applies the [transition rules](../fleet.md#task-states): the worker reads the error and reruns. The rerun reuses retained outputs of unchanged steps and repeats the failed render and the assembly step.
+4. The task applies the [transition rules](contracts/task-lifecycle.md#task-states): the worker reads the error and reruns. The rerun reuses retained outputs of unchanged steps and repeats the failed render and the assembly step.
 5. Environments are released after outputs reach the project's result storage; temporary working areas are cleaned under the [ownership and cleanup rules](execution-continuity.md#working-areas).
 
 ### Visibility
@@ -108,7 +108,7 @@ The operator sees the run as the definition combined with step states, including
 ### Checks
 
 - Definition to run: parameters, executors and instructions follow the [source rules](../fleet.md#knowledge-and-rules), including recorded drafts when explicitly selected; a pinned run uses its selected revision throughout.
-- Failure to rerun: retained outputs survive the failed run; reuse follows the [input and configuration rules](../fleet.md#tools-and-pipelines). Repeat failed or changed steps and affected dependants unless a full rerun is forced.
+- Failure to rerun: retained outputs survive the failed run; reuse follows the [input and configuration rules](contracts/pipeline-runtime.md#step-execution-and-reruns). Repeat failed or changed steps and affected dependants unless a full rerun is forced.
 - Run to result: the task completes only when assembled results reach their destination and the task's completion requirements hold.
 
 <a id="uc5"></a>

@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-// Requirement: fleet.md#persistent-bots: a bot conversation whose account changes resumes that account's own native
+// Requirement: docs/contracts/persistent-bots.md#persistent-bots: a bot conversation whose account changes resumes that account's own native
 // thread with the turns since its last run; an account without a thread of the conversation, or whose latest run
 // did not succeed on one, gets the whole transcript.
 // Risk: two accounts taking turns on one bot conversation re-send its whole transcript on every change, the request

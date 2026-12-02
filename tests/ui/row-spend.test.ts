@@ -1,4 +1,4 @@
-// Requirement: fleet.md Tasks, Conversations, and Projects row spend keeps currencies, bases, partial coverage, and unknown states distinct.
+// Requirement: docs/contracts/operator-interface.md#operator-interface keeps currencies, bases, partial coverage, and unknown states distinct when showing spend.
 // Risk: multi-currency or subscription spend collapses into one figure, missing prices render fake zero, or links share ambiguous labels.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

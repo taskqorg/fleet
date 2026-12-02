@@ -1,0 +1,29 @@
+# Execution and dispatch
+
+Executor readiness, worker model preference, native handoff and closure, and session reads and status. These rules extend the [Fleet contract](../../fleet.md).
+
+## Readiness and placement
+
+The candidate executor reports startup health after an authenticated poll during journal and worker recovery. Commands wait for recovery. Inventory runs independently. Follow [Self-update](../designs/fleet-self-update.md#34-health-and-rollback).
+
+New task-bound coding workers prefer lower-cost models for [declared routine work](../work-allocation.md#model-classes).
+
+## Handoff and turn recovery
+
+Host moves start fresh with the retained handoff. Check native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. Pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](../execution-continuity.md#codex-recovery) preserves queued work.
+
+[Manual fresh-session boundaries](../execution-continuity.md#fresh-session-example) retain routing decisions, handoff packets and execution lineage.
+
+The executor drains native turn output and closes owned processes before reporting the outcome. If a rejected host event leaves an ended turn active past shutdown grace, Fleet asks the owning host to clean up without cancelling queued turns. Host receipts and reconciliation determine the outcome.
+
+Native updates [fence new work and drain active turns and callbacks](../designs/fleet-self-update.md#33-restarts) within a bounded grace.
+
+## Conversation status and scoped reads
+
+Conversation status is the state of its latest visible agent run by execution sequence. A conversation with no visible agent run is idle. Detail, list rows, membership, status filters, group and navigation counts, entity cards and search use this rule under their existing visibility scope. Tool calls remain in conversation history and resource accounting and do not determine conversation status.
+
+Host-agent reads of queued messages and context handoffs default to the calling session. An explicit target must be that session or one it created. A bot may also target its own bot sessions and sessions attached to tasks it created or manages. A visible session outside that scope returns `403 Session belongs to another agent`. A missing or hidden target returns `404`.
+
+## Placement diagnostics
+
+- [E2BIG shadow](../work-allocation.md#e2big) leaves placement intact.

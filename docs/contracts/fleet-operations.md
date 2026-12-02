@@ -1,0 +1,37 @@
+# Fleet operations
+
+HAL0 duty, operations telemetry, PDS18 renderer qualification, and database backups. These rules extend the [Fleet contract](../../fleet.md).
+
+## HAL0 operations duty
+
+The Fleet operations bot uses the display name HAL0 (digit zero); bot display names remain configurable. HAL0 holds the system duty for problems ([routing rule](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner)): it owns every problem without a project and those of project `fleet`, and wakes on a new or changed problem it owns, on new Needs you entries and on its daily reconciliation.
+
+- **HAL0-DUTY-1.** Work each problem in its problem conversation. Read the evidence (`problem_get`, `telemetry_findings`, `telemetry_trace`, `agent_gaps`, `delivery_history`, Bugsink) and match it to existing tasks, pull requests and problems.
+  Continue or create one linked fix and set the phase (`working`, `review`, `watching`). Verify the fix on the affected surface before closing as fixed; close a proved duplicate with the other problem named. Never wait for a person to approve a technical fix.
+- **HAL0-DUTY-2.** Use `problem_recover` for technical recovery and eligible human acceptance offers. Use `problem_escalate` for `only-you`, `product` or `authority` choices. Give the diagnosis, prior actions, options and recommendation. Never ask whether to investigate.
+- **HAL0-DUTY-3.** The daily reconciliation reports in HAL0's conversation, quietly: problems opened, fixed and stuck since the last one, open escalations, and any uncovered interval. Unknown, stale or partial telemetry stays unknown with its reason.
+- **HAL0-DUTY-4.** Preserve active runs, explicit holds and dependencies; reread the task and current execution before acting. A wake that changes nothing records a quiet pass.
+
+The coordinator's watchdog, not HAL0, reports HAL0 itself down ([rule 6](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner)).
+
+## Payload retention
+
+- Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.
+
+## Host diagnosis and capacity
+
+- Host diagnosis retains the first command-poll send and result and first decisive updater probe under existing retention and grants. Correlate host, release and attempt. Use fixed outcomes and preserve unknowns. Omit payloads and credentials.
+- In Hosts, show [disk capacity](../designs/fleet-host-cleanup.md#disk-capacity) history, burn and time to full. Route impending exhaustion to a bot-owned problem.
+- Each disk-growth problem retains its [exact baseline and current aggregates](../designs/fleet-host-cleanup.md#disk-growth-evidence).
+
+## PDS18 renderer qualification
+
+Signed normal-app capture and Linux replay staging support [Live, Wall and Access](../../deploy/design-verifier/README.md#capture-app-originals-in-a-designer-execution).
+
+**Proposed.** The signed PDS18 updater stages fixed renderer inputs and may run one synthetic probe per [exact protected approval](../../deploy/design-verifier/README.md#fleet-qualification-target). Activation uses the existing broker and golden rotation and retains the previous signed payload. The receipt reports guest checks and confirmed teardown at probe time. It grants no capture or release authority.
+
+## PDS18 database backup
+
+[Nightly backups](../designs/fleet-system-management.md#backups) are full private LZ4 dumps with retention and a restore drill. A missing nightly backup or one older than 26 hours raises `problem:backup:missing`. An unreadable directory reports unknown.
+
+[Pre-deploy dumps](../designs/fleet-self-update.md) omit event rows only when every pending migration declares it safe.

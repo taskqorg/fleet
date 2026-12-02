@@ -26,7 +26,7 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 `design_renderer_readiness` reads the PDS18 updater's typed, point-in-time renderer qualification receipt for project `fleet`. Agent reads are fenced to executions assigned to PDS18. The read starts no renderer work.
 
-`design_review_get` confirms absence only after resolving a visible task and finding no sealed offer row. Missing and hidden tasks return the same opaque 404. See the [Fleet contract](../../fleet.md#verification).
+`design_review_get` confirms absence only after resolving a visible task and finding no sealed offer row. Missing and hidden tasks return the same opaque 404. See the [visual delivery contract](../../docs/contracts/operator-interface.md#visual-delivery).
 
 `host_diagnosis` and `host_diagnose` expose the existing retained report's executor log and first decisive executor update probe. For PDS18, [`host_diagnose.go`](host_diagnose.go) associates the probe in local updater state with the authenticated report for that host.
 
@@ -178,7 +178,7 @@ The task transition owner and question answer paths retain wake records in Postg
 
 `pipeline_condition.go` owns the closed Boolean/enum grammar. `pipeline_plan.go` owns version-1 plan identity, revision fencing, selected execution references, current authority/handoff and canonical result/input bindings. `pipelines.go` compiles static v2 and conditional v3 definitions into that one model and projects internal observations from selected rows. Public plan reads do not reconstruct omitted work from generic execution lists. Old runtime formats require a clean start, without an adapter or state reset in source delivery.
 
-[`projects.go`](projects.go) pages pipeline history by execution sequence. [`pipelines.go`](pipelines.go) measures run replies after MCP text encoding and uses the bounded reply format in the [pipeline contract](../../fleet.md#tools-and-pipelines).
+[`projects.go`](projects.go) pages pipeline history by execution sequence. [`pipelines.go`](pipelines.go) measures run replies after MCP text encoding and uses the bounded reply format in the [pipeline runtime contract](../../docs/contracts/pipeline-runtime.md#invocation-and-history).
 
 [`lab_example_use_case.go`](lab_example_use_case.go) keeps an example artifact's Lab use case on its row (`artifact.use_case_id`, migration 102): `lab_examples_add` records it, a start-up step (`untilDone`) reads it once from the content of examples stored before, and `lab_examples_list` and `lab_leaderboard` read the row instead of the object store.
 

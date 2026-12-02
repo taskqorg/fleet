@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Requirement: fleet.md#persistent-bots: a bot conversation whose next run lands on another host gets a bounded
+// Requirement: docs/contracts/persistent-bots.md#persistent-bots: a bot conversation whose next run lands on another host gets a bounded
 // handoff, as a host move of any other conversation does; an account change alone still resumes the account's own
 // thread with every turn since its last run.
 // Risk: dispatch reads every reply of a long bot conversation under DISPATCH on each host change (2026-11-30: 15 s and

@@ -47,7 +47,7 @@ The Fleet repository uses the private `taskqorg-fleet-publisher` GitHub App.
 The installation is `186749078` for App `5963672`. GitHub must report
 `taskqorg/fleet` (`1450484391`) as the sole selected repository. The baseline
 grant is Contents, Pull requests and Commit statuses write plus Checks and
-Metadata read. The [Fleet identity contract](../../fleet.md#project-publishing)
+Metadata read. The [Fleet identity contract](../../docs/contracts/project-publishing.md)
 governs the Workflows write addition. The design approval verifier has its own
 App and credential. Existing CI diagnostics and CI rerun use their separate grant.
 

@@ -98,7 +98,7 @@ executor poll reply carries target ─► executor rewrites update.json
 
 ### 3. Flaky tests
 
-* For a transient failure on an opted-in PR head, the worker uses `project-publishing rerun_failed`. Fleet records one round on the exact head and reads back the replacement attempt. Build and smoke failures go to the worker. See [PR-head CI recovery](../../fleet.md#project-publishing).
+* For a transient failure on an opted-in PR head, the worker uses `project-publishing rerun_failed`. Fleet records one round on the exact head and reads back the replacement attempt. Build and smoke failures go to the worker. See [PR-head CI recovery](../contracts/project-publishing.md).
 * GitHub's "re-run failed jobs" is never used on a queue run.
 * When the queue removes a pull request for a failed check the first time, its worker requests merge again once through the granted publishing tool. A second red run of the same pull request is a real failure; the pull request goes back to its lane.
 * A test that failed once and passed on the same head is deleted in the next change (owner decision 2026-11-25, [checks per change](#checks-per-change)); the `flaky` issue is no longer kept.

@@ -345,7 +345,7 @@ The principle behind FD4 is that the layer between Fleet and the harnesses belon
     | `in_progress` | an open question of kind `operator_decision` or `agent_question` blocks the task, or a dependency is not `completed` | `waiting`, with `wait_reason` |
     | `waiting` | a blocker clears, or work resumes after a result wait | `in_progress` when all wait conditions clear, otherwise `waiting` with the remaining reason |
     | `in_progress` | the latest primary execution is a confirmed successful agent turn, the worker has reported no failure, and no continuation is pending | `waiting`, with `wait_reason = awaiting result` unless a question or dependency already blocks the task |
-    | `in_progress` or result wait | the latest execution has an eligible result under [the task acceptance rule](../../fleet.md#work-management), with no pending continuation or open question | State stays open and Fleet asks one `acceptance` question for that result |
+    | `in_progress` or result wait | the latest execution has an eligible result under [the task acceptance rule](../contracts/task-lifecycle.md#result-selection-and-acceptance), with no pending continuation or open question | State stays open and Fleet asks one `acceptance` question for that result |
     | `in_progress` or result wait | the completion requirements are met and an `acceptance` question is answered `accepted` | `completed` |
     | `in_progress` or result wait | an `acceptance` question is answered `rejected` | State stays open for rework |
     | `in_progress` or `waiting` | the operator stops the task, or its last execution fails and the operator marks it failed | `failed` |
