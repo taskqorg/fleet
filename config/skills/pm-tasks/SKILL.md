@@ -24,7 +24,7 @@ Perform authorized work directly with native tools when useful; delegation is op
 
 ## Fleet visual handoff
 
-For a qualifying local focus, spacing, copy or label fix, declare `minor-ui` before releasing the task and use the ordinary implementation writer. Include the [fast-track evidence requirements](../../../fleet.md#verification) in the brief. Uncertain impact follows the full visual workflow.
+For a qualifying local focus, spacing, copy or label fix, declare `minor-ui` before releasing the task and use the ordinary implementation writer. Include the [fast-track evidence requirements](../../../docs/design-system/README.md#minor-ui-fast-track) in the brief. Uncertain impact follows the full visual workflow.
 
 In Fleet’s [native design workflow](../../../docs/design-system/README.md#design-first), declare visual impact before any writer starts. If the PM has several projects in scope, select authorized Fleet focus with `focus_set {projectIds: ["fleet"]}`. Before releasing a Held task, confirm its authorized designer is linked so a bare release cannot auto-start a writer. If needed, create an idle designer session without a task or first message and call `session_task_attach` with that designer’s `sessionId` and the task’s `taskId`. After release, send the idle designer its first brief with `message_send`, explicitly targeting its `sessionId` with a stable `requestId` and nonempty `text`. Use `session_get` to confirm the linked designer execution or its concrete wait. For a design-only brief, stop the design workflow at the owner’s choice and leave implementation unassigned. The choice records the design decision.
 

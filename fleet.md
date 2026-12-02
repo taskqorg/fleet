@@ -490,16 +490,7 @@ PRs reach `main` through the GitHub merge queue only. Workers run `/code-review`
 
 **Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified workflow, issuer and host evidence.
 
-At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown`, `minor-ui` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. An enrolled full-design task cannot move to the fast-track. A minor UI task can move to the full workflow before its first writer.
-
-`task_get.visualStage` reports the current stage of declared visual work. It is independent of the task's queue, wait and acceptance state.
-
-- `design`: prepare preview evidence. Rework or a withdrawn offer returns the task here.
-- `design_review`: a sealed or unsealed offer awaits the Fleet owner's choice.
-- `implement`: the owner has selected a sealed or unsealed design and the admitted writer implements it. A minor UI fix starts here.
-- `deliver`: successful implementation has the required evidence and proceeds through normal delivery and task acceptance. A full-design result must come from an execution admitted under the current selection. Once a managed PR is published, acceptance waits for its current head to reach the required delivery stage and selects the execution that published it. A subsequent live-check turn supplies its own verification and leaves the publishing execution as the result. Designer output is eligible for design review only.
-
-**Minor UI fast-track.** Use `minor-ui` for local fixes to focus, spacing, copy or labels that leave the existing interaction, meaning, navigation and shared design contract intact. Review confirms that scope. Uncertain impact follows the full workflow. The fast-track skips design and design review. Before marking a PR ready, requesting merge or offering the task result, Fleet requires the implementation execution's stored original artifacts `ui-before-<head>.png`, `ui-after-<head>.png` and `ui-regression-<head>.md`, using the full candidate commit SHA in each name. A revised head needs its own evidence. The screenshots show the affected state on the same route, using the same fixture, viewport and theme on base and candidate. Capture each affected state and retain any additional pairs with the task. The report records the revisions, screenshot references, regression tests and passing results on the candidate. The reviewer checks these claims against the candidate and evidence. Normal code review, CI, delivery and live-check rules still apply.
+Fleet tasks declare visual impact before the first production writer. See [visual task stages and fast-track evidence](docs/design-system/README.md#task-stages).
 
 `design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 

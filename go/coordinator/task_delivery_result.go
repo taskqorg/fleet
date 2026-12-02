@@ -523,15 +523,20 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if pending {
 		return none, fail(409, "Task work or a queued continuation is still pending")
 	}
-	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
-		return none, fail(409, "The visual delivery has no exact Fleet repository head")
-	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return none, err
 	}
 	if designStageExecution(latest) || idleExecutionNeedsDecision(latest) {
 		return none, fail(409, "The latest turn cannot supply implementation or delivery evidence")
+	}
+	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr))
+}
+
+func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport bool) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
+		return none, fail(409, "The visual delivery has no exact Fleet repository head")
 	}
 	publication, err := q.db().TaskLatestVisualPublication(q.ctx(), &t.ID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil &&
@@ -548,7 +553,7 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if err != nil {
 		return none, err
 	}
-	result, err := acceptanceExecutionResult(q, t, run, !deliverySuppliesResult(t, pr), pr.HeadSHA)
+	result, err := acceptanceExecutionResult(q, t, run, requireReport, pr.HeadSHA)
 	if err == nil {
 		result.delivery = &pr
 	}
@@ -756,7 +761,12 @@ func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr 
 	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(offers) != 0 {
 		return false, err
 	}
-	selected, err := acceptanceResult(q, t.ID, true, false, true)
+	var selected taskAcceptanceResult
+	if needsDesignSelection(t) || minorUITask(t) {
+		selected, err = visualPublishedResult(q, t, pr, true)
+	} else {
+		selected, err = acceptanceResult(q, t.ID, true, false, true)
+	}
 	var conflict *HTTPError
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return false, nil

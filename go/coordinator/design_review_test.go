@@ -527,7 +527,40 @@ func TestMinorUIFastTrack(t *testing.T) {
 	assertStatus(write(ordinaryResult), 0)
 	recordPublication(strings.Repeat("c", 40))
 	assertStatus(write(ordinaryResult), 409) // An earlier retained release cannot verify a newer draft.
+	gapID := newID()
+	gapKey := deliveryCheckKey(task.Id, "Verify the corrected label", pr)
+	addRun(gapID, doc{"report": doc{"outcome": "failed", "liveCheck": gapKey, "liveCheckGap": "missing_fixture", "summary": "Synthetic fixture was unavailable"}})
+	gapProbe := func(want bool) {
+		t.Helper()
+		rollback := errors.New("roll back successful recovery probe")
+		err := write(func(q *Request) error {
+			current, err := taskLoad(q, task.Id)
+			if err != nil {
+				return err
+			}
+			current.CompletionRequirements = jsonBytes(doc{"visualImpact": "minor-ui"})
+			latest, err := executionMaybe(q, gapID)
+			if err != nil {
+				return err
+			}
+			completed, err := completeDeliveredWithGap(q, current, latest, pr, gapKey,
+				deliveryProjectPolicy{autoAccept: true}, []db.TaskDeliveryVerification{{ExecutionID: gapID}})
+			if err != nil {
+				return err
+			}
+			if completed != want {
+				t.Fatalf("delivery gap accepted %t, want %t", completed, want)
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatal(err)
+		}
+	}
+	gapProbe(false)
 	recordPublication(head)
+	gapProbe(true)
+
 	exec(`UPDATE task SET completion_requirements=completion_requirements || '{"liveCheck":"Verify the corrected label"}'::jsonb WHERE id=$1`, task.Id)
 
 	assertStatus(write(func(q *Request) error {

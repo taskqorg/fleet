@@ -160,7 +160,7 @@ For idle executors, worst case from enable-auto-merge to the last executor, PDS1
 
 Managed publishing has its own host mediator and project grant. `project-publishing/capabilities` and `project-publishing/status` read that path without exposing credentials. Its exact-head `code-review` status and the protected App's `design-approval` check establish different facts.
 
-For the [minor UI fast-track](../../fleet.md#verification), managed publishing requires retained evidence before readiness and merge. Review checks scope and exact-head screenshots and regression results. Qualify trusted fast-track verification for both PR heads and merge-group trees before enrolling `design-approval` in the main ruleset.
+For the [minor UI fast-track](../design-system/README.md#minor-ui-fast-track), managed publishing requires retained evidence before readiness and merge. Review checks scope and exact-head screenshots and regression results. Qualify trusted fast-track verification for both PR heads and merge-group trees before enrolling `design-approval` in the main ruleset.
 
 ### 8. Workers merge and watch their own pull requests
 

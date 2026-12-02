@@ -10,7 +10,7 @@ This folder is the single knowledge base for Fleet's interface design. It plays 
 
 ## Design first
 
-Use Fleet's [minor UI fast-track](../../fleet.md#verification) for qualifying local fixes. The full design workflow follows below.
+Use Fleet's [minor UI fast-track](#minor-ui-fast-track) for qualifying local fixes. The full design workflow follows below.
 
 [OR-62 and OR-69](owner-rules.md#rules) define the approved target. The active procedure changes when Fleet qualifies the owner decision and production admission path, the trusted merge gate, and the host and decision channels. See the [delivery contract](../designs/fleet-delivery-pipeline.md#design-approval). Until then use the [prior board procedure](https://github.com/taskqorg/fleet/blob/912acb1992aa93324943e866a9f5a37216efa49d/docs/design-system/README.md#design-board) for production UI work.
 
@@ -23,6 +23,27 @@ Use Fleet's [minor UI fast-track](../../fleet.md#verification) for qualifying lo
 Scene discovery uses `packages/ui/book/scenes/<area>/<surface>/<scenario>/scene.json`. The owning specification links the scene or its directory. Each scene owns its fixture, composition and states. Catalogs, draft options and PNGs stay in run-private output or Fleet retained storage. Shared controls, styles and tokens still require coordinated ownership when multiple scenes use them.
 
 For whole-viewport approval, the designer’s capture must replay the actual application shell on the pinned normal route and state with deterministic coordinator operation fixtures and capture settings. For each case it must reproduce the four viewport and theme originals and retain the source and a recipe that binds those inputs and passes Fleet’s native seal with the originals. The book builder emits an isolated-scene v1 recipe. The [protected verifier](../../deploy/design-verifier/README.md#register-a-selected-route-and-impact-mapping) supplies separate route fixtures and compares candidate frames after selection. Fleet currently has no supported producer that meets the owner capture and seal requirement. Retain the proposed scope and missing prerequisite on the task and leave the choice pending; only the owner can end that wait with an [unsealed selection](#unsealed-owner-selection). A demo shell or a separate screenshot cannot qualify as a whole-viewport original. Take any proposed change to the comparison contract to the owner.
+
+### Task stages
+
+At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown`, `minor-ui` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. An enrolled full-design task cannot move to the fast-track. A minor UI task can move to the full workflow before its first writer.
+
+`task_get.visualStage` reports the current stage of declared visual work. It is independent of the task's queue, wait and acceptance state.
+
+- `design`: prepare preview evidence. Rework or a withdrawn offer returns the task here.
+- `design_review`: a sealed or unsealed offer awaits the Fleet owner's choice.
+- `implement`: the owner has selected a sealed or unsealed design and the admitted writer implements it. A minor UI fix starts here.
+- `deliver`: successful implementation has the required evidence and proceeds through normal delivery and task acceptance.
+
+A full-design result must come from an execution admitted under the current selection. Once a managed PR is published, acceptance waits for its current head to reach the required delivery stage and selects the execution that published it. A subsequent live-check turn supplies its own verification and leaves the publishing execution as the result. Designer output is eligible for design review only. The delivery-gap policy also requires the exact publisher and its evidence.
+
+### Minor UI fast-track
+
+Use `minor-ui` for local fixes to focus, spacing, copy or labels that leave the existing interaction, meaning, navigation and shared design contract intact. Review confirms that scope. Uncertain impact follows the full workflow. The fast-track skips design and design review.
+
+Before marking a PR ready, requesting merge or offering the task result, Fleet requires the implementation execution's stored original artifacts `ui-before-<head>.png`, `ui-after-<head>.png` and `ui-regression-<head>.md`, using the full candidate commit SHA in each name. A revised head needs its own evidence.
+
+The screenshots show the affected state on the same route, using the same fixture, viewport and theme on base and candidate. Capture each affected state and retain any additional pairs with the task. The report records the revisions, screenshot references, regression tests and passing results on the candidate. The reviewer checks these claims against the candidate and evidence. Normal code review, CI, delivery and live-check rules still apply.
 
 ### Unsealed owner selection
 
