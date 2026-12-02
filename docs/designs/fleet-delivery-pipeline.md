@@ -160,6 +160,8 @@ For idle executors, worst case from enable-auto-merge to the last executor, PDS1
 
 Managed publishing has its own host mediator and project grant. `project-publishing/capabilities` and `project-publishing/status` read that path without exposing credentials. Its exact-head `code-review` status and the protected App's `design-approval` check establish different facts.
 
+For the [minor UI fast-track](../../fleet.md#verification), managed publishing requires retained evidence before readiness and merge. Review checks scope and exact-head screenshots and regression results. Qualify trusted fast-track verification for both PR heads and merge-group trees before enrolling `design-approval` in the main ruleset.
+
 ### 8. Workers merge and watch their own pull requests
 
 Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #270: the orchestrator enqueued all 77 queue entries by hand; 93 of 290 commits were merges of `main` or of a sibling branch (#207 merged `main` 8 times); the queue removed pull requests 15 times for a conflict and once for a failed check; CI failed 8 of 146 pull request runs. The time went into hand-offs and conflicts, not into CI. The orchestrator also relayed "X landed, merge main" and "released, run the live test" to each lane, and workers sat idle until it did.

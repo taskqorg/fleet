@@ -10,6 +10,8 @@ This folder is the single knowledge base for Fleet's interface design. It plays 
 
 ## Design first
 
+Use Fleet's [minor UI fast-track](../../fleet.md#verification) for qualifying local fixes. The full design workflow follows below.
+
 [OR-62 and OR-69](owner-rules.md#rules) define the approved target. The active procedure changes when Fleet qualifies the owner decision and production admission path, the trusted merge gate, and the host and decision channels. See the [delivery contract](../designs/fleet-delivery-pipeline.md#design-approval). Until then use the [prior board procedure](https://github.com/taskqorg/fleet/blob/912acb1992aa93324943e866a9f5a37216efa49d/docs/design-system/README.md#design-board) for production UI work.
 
 1. **Walk.** Run `node scripts/ui-context.ts <page>`. Use the managed browser to walk the live page and its neighbours in both widths and themes. Record the release, routes, observed data, and each code, data or missing-field difference. Label a synthetic baseline as recreated and cite the live observations.

@@ -2874,7 +2874,7 @@ func (v *TaskConversation) Validate() error {
 
 type TaskCreateReply = TaskDetail
 
-// TaskCreateRequest: held: the task waits for task_release (always for an agent).
+// TaskCreateRequest: held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.
 type TaskCreateRequest struct {
 	BlocksTaskId           *string         `json:"blocksTaskId,omitempty"`
 	BotId                  *string         `json:"botId,omitempty"`
@@ -2997,6 +2997,7 @@ type TaskDetail struct {
 	TakenFrom               *string               `json:"takenFrom"`
 	Title                   string                `json:"title"`
 	UpdatedAt               string                `json:"updatedAt"`
+	VisualStage             *TaskVisualStage      `json:"visualStage,omitempty"`
 	WaitReason              *string               `json:"waitReason"`
 }
 
@@ -3076,6 +3077,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	if err := Check(&v.State, "state"); err != nil {
 		return err
+	}
+	if v.VisualStage != nil {
+		if err := Check(v.VisualStage, "visualStage"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -3504,7 +3510,7 @@ func (v *TaskTakeRequest) Validate() error {
 
 type TaskUpdateReply = TaskDetail
 
-// TaskUpdateRequest: action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot be changed to nonvisual.
+// TaskUpdateRequest: action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot switch to minor-ui or nonvisual. A minor-ui task cannot switch to nonvisual.
 type TaskUpdateRequest struct {
 	Action              *string           `json:"action,omitempty"`
 	ExpectedOutcome     *string           `json:"expectedOutcome,omitempty"`
@@ -3549,15 +3555,38 @@ type TaskVisualImpact string
 const (
 	TaskVisualImpactVisual    TaskVisualImpact = "visual"
 	TaskVisualImpactUnknown   TaskVisualImpact = "unknown"
+	TaskVisualImpactMinorUi   TaskVisualImpact = "minor-ui"
 	TaskVisualImpactNonvisual TaskVisualImpact = "nonvisual"
 )
 
 // TaskVisualImpactValues lists every TaskVisualImpact in schema order.
-var TaskVisualImpactValues = []TaskVisualImpact{TaskVisualImpactVisual, TaskVisualImpactUnknown, TaskVisualImpactNonvisual}
+var TaskVisualImpactValues = []TaskVisualImpact{TaskVisualImpactVisual, TaskVisualImpactUnknown, TaskVisualImpactMinorUi, TaskVisualImpactNonvisual}
 
 // Valid: v is one of the schema's values.
 func (v TaskVisualImpact) Valid() bool {
 	for _, x := range TaskVisualImpactValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type TaskVisualStage string
+
+const (
+	TaskVisualStageDesign       TaskVisualStage = "design"
+	TaskVisualStageDesignReview TaskVisualStage = "design_review"
+	TaskVisualStageImplement    TaskVisualStage = "implement"
+	TaskVisualStageDeliver      TaskVisualStage = "deliver"
+)
+
+// TaskVisualStageValues lists every TaskVisualStage in schema order.
+var TaskVisualStageValues = []TaskVisualStage{TaskVisualStageDesign, TaskVisualStageDesignReview, TaskVisualStageImplement, TaskVisualStageDeliver}
+
+// Valid: v is one of the schema's values.
+func (v TaskVisualStage) Valid() bool {
+	for _, x := range TaskVisualStageValues {
 		if v == x {
 			return true
 		}
@@ -3660,9 +3689,9 @@ func init() {
 		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by id, project, task, state or kind", Changes: []string{"question"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_withdraw":      {Read: false, Long: false, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner or full access: withdraw open questions that no longer need anyone (ids up to 1000, reason); one audit row each; skipped lists ids not open", InputSchema: json.RawMessage("{\"$comment\":\"Owner or full access: withdraws open questions that no longer need anyone; one setting-change audit row per question.\",\"additionalProperties\":false,\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"reason\"],\"type\":\"object\"}")},
 		"task_cancel":             {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"task_create":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent).", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent).\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
+		"task_create":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
 		"task_derived_check":      {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Check that stored task states match the states derived from their executions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
-		"task_get":                {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions and results. Pass the task UUID (id from a search task hit or a task_page row) as taskId. If you have a task code such as T-FLT-42, look it up with search or task_page first.", Changes: []string{"task", "execution", "question", "artifact", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"$comment\":\"Task UUID from the id field of a search task hit or task_page row. Display codes such as T-FLT-42 are only for lookup.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"task_get":                {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions, results and visualStage for declared Fleet visual work. Pass the task UUID (id from a search task hit or a task_page row) as taskId. If you have a task code such as T-FLT-42, look it up with search or task_page first.", Changes: []string{"task", "execution", "question", "artifact", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"$comment\":\"Task UUID from the id field of a search task hit or task_page row. Display codes such as T-FLT-42 are only for lookup.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_hold":               {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId): no new work starts until task_release", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_lifecycle_check":    {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Read task lifecycle wake health and a bounded sample of missing task and question wakes under the caller's access.", InputSchema: json.RawMessage("{\"properties\":{},\"type\":\"object\"}")},
 		"task_list":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Tasks, optionally of one project or state", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
@@ -3670,7 +3699,7 @@ func init() {
 		"task_release":            {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Release a held task (taskId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_request_acceptance": {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Request an acceptance offer. Use an existing open acceptance question if it still offers the intended eligible result. Check that the task allows acceptance and has no pending work, queued continuation or unresolved blocker. The current primary execution must have confirmed success and no report of incomplete work. A primary pipeline also needs its verified final result artifact. A task without a Fleet execution can offer an external result. Verify any required delivery and live-check evidence for the result. Omit artifactIds to use the result's stored originals, or pass only IDs from those originals and include all required ones. All required originals must already be stored. Project human acceptance policy applies.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_take":               {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Take a task (taskId) onto your own subscription", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"task_update":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot be changed to nonvisual.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"enum\":[\"visual\",\"unknown\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"task_update":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. Declare visualImpact before the first writer. minor-ui is for qualifying local focus, spacing, copy or label fixes with regression tests and before/after screenshots. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot switch to minor-ui or nonvisual. A minor-ui task cannot switch to nonvisual.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"enum\":[\"visual\",\"unknown\",\"minor-ui\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"work_stalls_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Current recorded task stalls in the viewer’s project focus, with a reason and onset for each task.", View: true, Changes: []string{"task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)

@@ -1218,7 +1218,7 @@ func checkPublishingDesign(q *Request, projectID string, source agentExecution, 
 		}
 		task = firstString(session.TaskID, session.DeliveryID)
 	}
-	return checkDesignPublication(q, task, source.ID, ref.Host+"/"+ref.Slug)
+	return checkDesignPublication(q, task, source.ID, ref.Host+"/"+ref.Slug, action == "mark_ready" || action == "request_merge")
 }
 
 // queuePublishingCommand creates a host job and its typed command in the caller's transaction.

@@ -932,7 +932,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return taskAcceptanceResult{}, false, err
 	}
-	if latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+	if latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" {
 		return result, false, resultErr
 	}

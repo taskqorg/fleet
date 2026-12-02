@@ -177,7 +177,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		t.Fatalf("wrong read of the selection, or the record moved the task from %s to %s: %+v", task.State, now.State, read)
 	}
 	publish := func(id string) error {
-		return as(owner, "", func(q *Request) error { return checkDesignPublication(q, task.Id, id, repo) })
+		return as(owner, "", func(q *Request) error { return checkDesignPublication(q, task.Id, id, repo, false) })
 	}
 	if err := publish(first); err != nil {
 		t.Fatalf("the admitted writer cannot publish: %v", err)
@@ -216,7 +216,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	}
 	exec("UPDATE question SET answer='A' WHERE id=$1", sealed)
 	var active db.Question
-	if err := as(owner, "", func(q *Request) (err error) { active, err = activeDesignOffer(q, task.Id); return err }); err != nil || active.ID != sealed {
+	if err := as(owner, "", func(q *Request) (err error) { _, active, err = activeDesignOffer(q, task.Id); return err }); err != nil || active.ID != sealed {
 		t.Fatalf("a later sealed selection did not take precedence: %s, %v", active.ID, err)
 	}
 	exec(`INSERT INTO question (id,kind,project_id,task_id,text,asked_by,addressed_to,data) VALUES ($1,'operator_decision',$2,$3,'Choose a design','execution:designer',$4,'{"designOffer":{"revision":2,"requestId":"r2","digest":"x","request":{"repository":"github.com/taskqorg/fleet"}}}')`, newID(), project, task.Id, testOwnerEmail)

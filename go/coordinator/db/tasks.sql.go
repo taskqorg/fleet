@@ -157,7 +157,7 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 }
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
-SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
+SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
  WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
@@ -188,7 +188,7 @@ type TaskAcceptanceExecutionRow struct {
 	EndedAt       *time.Time
 	DirectedBy    *string
 	ProjectID     *string
-	ProfileID     *string
+	ProfileID     string
 	AutomaticStop string
 	Outcome       string
 }

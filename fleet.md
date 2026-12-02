@@ -488,9 +488,18 @@ The coordinator opens `problem:backup:missing` when it finds no completed nightl
 
 PRs reach `main` through the GitHub merge queue only. Workers run `/code-review` before opening, enable auto-merge after `code-review` status, and rebase on `main` without merging or stacking. Worker cancellation permits reviewed rebase recovery. An orchestrator veto holds delivery until operator resume ([delivery pipeline](docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)).
 
-**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The owner selects a retained preview recipe before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified decision, admission, issuer and host evidence.
+**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified workflow, issuer and host evidence.
 
-At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. Visual and unknown tasks need the owner's sealed or recorded unsealed selection before a production writer starts.
+At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown`, `minor-ui` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. An enrolled full-design task cannot move to the fast-track. A minor UI task can move to the full workflow before its first writer.
+
+`task_get.visualStage` reports the current stage of declared visual work. It is independent of the task's queue, wait and acceptance state.
+
+- `design`: prepare preview evidence. Rework or a withdrawn offer returns the task here.
+- `design_review`: a sealed offer awaits the Fleet owner's choice.
+- `implement`: the owner has selected a sealed or unsealed design and the admitted writer implements it. A minor UI fix starts here.
+- `deliver`: successful implementation has the required evidence and proceeds through normal delivery and task acceptance. A full-design result must come from an execution admitted under the current selection. Designer output is eligible for design review only.
+
+**Minor UI fast-track.** Use `minor-ui` for local fixes to focus, spacing, copy or labels that leave the existing interaction, meaning, navigation and shared design contract intact. Review confirms that scope. Uncertain impact follows the full workflow. The fast-track skips design and design review. Before marking a PR ready, requesting merge or offering the task result, Fleet requires the implementation execution's stored original artifacts `ui-before.png`, `ui-after.png` and `ui-regression.md`. The screenshots show the affected state on the same route, using the same fixture, viewport and theme on base and candidate. Capture each affected state and retain any additional pairs with the task. The report records the revisions, screenshot references, regression tests and passing results on the candidate. The reviewer checks these claims against the candidate and evidence. Normal code review, CI, delivery and live-check rules still apply.
 
 `design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 

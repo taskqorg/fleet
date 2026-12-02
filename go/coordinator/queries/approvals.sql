@@ -30,9 +30,13 @@ AND data->'designOffer'->>'requestId'=sqlc.arg(request_key)::text ORDER BY (data
 SELECT * FROM artifact WHERE id=$1 AND tombstoned_at IS NULL AND state='stored' FOR SHARE;
 
 -- name: AssignDesignWriter :exec
--- Mutable build ownership is outside the sealed designOffer. The task lock serializes retries and replacements.
-UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb(sqlc.arg(execution_id)::text))
-WHERE id=sqlc.arg(question_id) AND state='answered' AND data ? 'designOffer';
+-- Build ownership and prior admissions sit outside the selection. The task lock serializes claims.
+UPDATE question SET data=jsonb_set(
+ CASE WHEN data ? 'designBuildExecution' THEN jsonb_set(data,'{priorDesignBuildExecutions}',
+  coalesce(data->'priorDesignBuildExecutions','[]'::jsonb) || jsonb_build_array(data->>'designBuildExecution'))
+ ELSE data END,
+ '{designBuildExecution}',to_jsonb(sqlc.arg(execution_id)::text))
+WHERE id=sqlc.arg(question_id) AND state='answered' AND (data ? 'designOffer' OR data ? 'designUnsealedSelection');
 
 -- name: LatestUnsealedDesignSelection :one
 -- The owner's newest recorded choice of an unsealed draft (design_unsealed.go). It is never a sealed offer.
@@ -51,7 +55,6 @@ SELECT EXISTS (SELECT 1 FROM question WHERE task_id=sqlc.arg(task_id) AND data ?
 SELECT (data->>'designBuildExecution')::text AS execution_id FROM question
 WHERE task_id=sqlc.arg(task_id) AND data ? 'designUnsealedSelection' AND data ? 'designBuildExecution';
 
--- name: AssignUnsealedDesignWriter :exec
--- Build ownership of an unsealed owner selection, serialized by the task lock like AssignDesignWriter.
-UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb(sqlc.arg(execution_id)::text))
-WHERE id=sqlc.arg(question_id) AND state='answered' AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer';
+-- name: TaskOpenUnsealedDesignOffer :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open'
+ AND data->'productChoice' ? 'unsealedArtifacts');

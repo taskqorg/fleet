@@ -659,7 +659,7 @@ func addressToManagingBot(q *Request, a questionAsk) error {
 }
 
 func designStageExecution(run db.TaskAcceptanceExecutionRow) bool {
-	return run.Kind == db.ExecutionKindAgentRun && fleetDesigner(deref(run.ProjectID), deref(run.ProfileID))
+	return run.Kind == db.ExecutionKindAgentRun && fleetDesigner(deref(run.ProjectID), run.ProfileID)
 }
 
 func idleExecutionNeedsDecision(latest db.TaskAcceptanceExecutionRow) bool {
@@ -904,8 +904,16 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 	if pending {
 		return result, fail(409, "Task work or a queued continuation is still pending")
 	}
+	task, err := taskLoad(q, taskID)
+	if err != nil {
+		return result, err
+	}
+	visual := needsDesignSelection(task) || minorUITask(task)
 	e, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier})
 	if errors.Is(err, pgx.ErrNoRows) {
+		if visual {
+			return result, fail(409, "The visual task awaits a successful implementation execution")
+		}
 		if earlier {
 			return result, fail(409, "No successful earlier work result is available")
 		}
@@ -960,6 +968,12 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
 			return result, fail(409, "The agent process finished without a successful work report")
 		}
+		if visual {
+			result.required, err = visualResultEvidence(q, task, e)
+			if err != nil {
+				return result, err
+			}
+		}
 		var canonical []Artifact
 		if e.Kind == db.ExecutionKindPipelineRun {
 			row, err := q.db().TaskPipelineResultArtifact(q.ctx(), e.ID)
@@ -980,7 +994,7 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 			return result, fail(409, "Required artifacts are unavailable for this execution")
 		}
 		result.id = e.ID
-		result.required = requirements.storedRequired
+		result.required = append(result.required, requirements.storedRequired...)
 		for _, id := range result.artifacts {
 			if !slices.Contains(result.required, id) {
 				result.required = append(result.required, id)
@@ -1469,17 +1483,6 @@ func createTask(q *Request, v newTask) (string, error) {
 	if len(cr) == 0 || string(cr) == "null" {
 		cr = []byte("{}")
 	}
-	if deref(v.ProjectID) == "fleet" {
-		var requirements rawObject
-		_ = json.Unmarshal(cr, &requirements)
-		if _, declared := requirements["visualImpact"]; declared {
-			switch designImpactOf(cr) {
-			case "visual", "unknown", "nonvisual":
-			default:
-				return "", fail(400, "Expected completionRequirements.visualImpact: visual, unknown or nonvisual")
-			}
-		}
-	}
 	var createdByExec, createdBySess *string
 	if eid, ok := strings.CutPrefix(v.CreatedBy, "execution:"); ok && eid != "" {
 		createdByExec = &eid
@@ -1535,6 +1538,17 @@ func createTask(q *Request, v newTask) (string, error) {
 				linkKind = string(contract.BotTaskLinkKindCreated)
 				linkSessionID = &s.ID
 				linkExecID = createdByExec
+			}
+		}
+	}
+	if deref(v.ProjectID) == "fleet" {
+		var requirements rawObject
+		_ = json.Unmarshal(cr, &requirements)
+		if _, declared := requirements["visualImpact"]; declared {
+			switch designImpactOf(cr) {
+			case "visual", "unknown", minorUIImpact, "nonvisual":
+			default:
+				return "", fail(400, "Expected completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual")
 			}
 		}
 	}
@@ -1820,6 +1834,10 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		Progress: it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+	d.VisualStage, err = taskVisualStage(q, t)
+	if err != nil {
+		return none, err
+	}
 	if openTask[string(t.State)] && t.State != db.TaskStatePaused && t.HeldBy == nil {
 		stall, err := q.db().TaskOpenStall(q.ctx(), id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
