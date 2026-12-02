@@ -257,7 +257,7 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(data->'report')::jsonb AS report,system_actor,seq
-FROM execution
+FROM execution_observation execution
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))

@@ -107,8 +107,11 @@ WITH published AS (
 ), connections AS (
  INSERT INTO change (kind, id, op, holder)
  SELECT DISTINCT 'api-connection', c.id, 'U', c.holder
- FROM execution e JOIN api_connection c ON c.name = e.data->>'connection'
- WHERE e.id = ANY($1::text[])
+ FROM (
+  SELECT e.data->>'connection' AS name FROM execution e WHERE e.id=ANY($1::text[])
+  UNION
+  SELECT r.connection FROM tool_call_receipt r WHERE r.id=ANY($1::text[])
+ ) calls JOIN api_connection c ON c.name=calls.name
  RETURNING id
 )
 SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published) OR EXISTS (SELECT 1 FROM connections)

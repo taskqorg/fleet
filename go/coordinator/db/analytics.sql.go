@@ -840,6 +840,28 @@ spend_items AS (
 
  UNION ALL
 
+ -- Receipts keep system counts through the requested window after detailed telemetry expires.
+ SELECT CASE $9::text
+   WHEN 'purpose' THEN 'system'
+   WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
+   WHEN 'category' THEN ''
+   WHEN 'day' THEN to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+   ELSE 'unknown'
+  END, 'system', coalesce(e.project_id, ''),
+  NULL, NULL, NULL, count(*)::bigint, 0::bigint,
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, count(*)::bigint
+ FROM tool_call_receipt e
+ WHERE $8::text IN ('include','only')
+   AND e.started_at >= $1::timestamptz AND e.started_at < $2::timestamptz
+   AND ($3::text IS NULL OR e.project_id = $3::text)
+   AND ($4::text[] IS NULL OR e.project_id = ANY($4::text[]) OR ($5::boolean AND e.project_id IS NULL))
+   AND NOT coalesce(e.project_id = ANY($6::text[]), false)
+   AND (NOT $7::boolean OR e.project_id IS NOT NULL)
+ GROUP BY 1,3
+
+ UNION ALL
+
  -- Multi-currency single-leaf overflow path (empty in normal workloads)
  SELECT
   CASE $9::text
@@ -1117,10 +1139,10 @@ func (q *Queries) AnalyticsWindowLeafCount(ctx context.Context, arg AnalyticsWin
 }
 
 const analyticsWindowVisibleLeafCount = `-- name: AnalyticsWindowVisibleLeafCount :one
-SELECT count(*)::bigint AS n
-FROM execution_spend
-WHERE started_at >= $1::pg_catalog.timestamptz
-  AND started_at < $2::pg_catalog.timestamptz
+SELECT (
+ (SELECT count(*) FROM execution_spend WHERE started_at >= $1::pg_catalog.timestamptz AND started_at < $2::pg_catalog.timestamptz) +
+ (SELECT count(*) FROM tool_call_receipt WHERE started_at >= $1::pg_catalog.timestamptz AND started_at < $2::pg_catalog.timestamptz)
+)::bigint AS n
 `
 
 type AnalyticsWindowVisibleLeafCountParams struct {

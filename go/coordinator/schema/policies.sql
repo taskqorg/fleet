@@ -749,6 +749,20 @@ CREATE POLICY session_scope ON telegram_work FOR ALL TO public USING (((current_
    FROM session s
   WHERE (s.id = telegram_work.session_id)))));
 
+-- tool_call_receipt
+ALTER TABLE tool_call_receipt ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON tool_call_receipt;
+CREATE POLICY live ON tool_call_receipt AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR (project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))));
+DROP POLICY IF EXISTS project_scope ON tool_call_receipt;
+CREATE POLICY project_scope ON tool_call_receipt FOR ALL TO public USING (fleet_visible(project_id));
+
+-- tool_call_telemetry
+ALTER TABLE tool_call_telemetry ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON tool_call_telemetry;
+CREATE POLICY live ON tool_call_telemetry AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR (project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))));
+DROP POLICY IF EXISTS project_scope ON tool_call_telemetry;
+CREATE POLICY project_scope ON tool_call_telemetry FOR ALL TO public USING (fleet_visible(project_id));
+
 -- transport_audit
 ALTER TABLE transport_audit ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON transport_audit;

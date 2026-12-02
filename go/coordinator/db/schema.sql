@@ -674,6 +674,48 @@ CREATE TABLE execution (
   "bot_id" text,
   "app_id" text
 );
+-- view
+CREATE TABLE execution_observation (
+  "id" text,
+  "kind" execution_kind,
+  "state" execution_state,
+  "observation" observation,
+  "last_seen_at" timestamp with time zone,
+  "project_id" text,
+  "task_id" text,
+  "experiment_id" text,
+  "variant" text,
+  "parent_execution_id" text,
+  "session_id" text,
+  "account_id" text,
+  "host_id" text,
+  "environment_id" text,
+  "harness" text,
+  "harness_version" text,
+  "model" text,
+  "config_ref" jsonb,
+  "problem" text,
+  "started_at" timestamp with time zone,
+  "ended_at" timestamp with time zone,
+  "updated_at" timestamp with time zone,
+  "delegation" jsonb,
+  "data" jsonb,
+  "seq" bigint,
+  "request_id" text,
+  "directed_by" text,
+  "wait_reason" text,
+  "definitions" jsonb,
+  "profile_id" text,
+  "profile_revision" bigint,
+  "pipeline_id" text,
+  "pipeline_revision" bigint,
+  "step_id" text,
+  "tombstoned_at" timestamp with time zone,
+  "system_actor" text,
+  "bot_id" text,
+  "app_id" text,
+  "telemetry_wall_ms" bigint
+);
 CREATE TABLE execution_spend (
   "execution_id" text NOT NULL,
   "project_id" text,
@@ -1754,6 +1796,24 @@ CREATE TABLE telegram_work (
   "last_at" timestamp with time zone NOT NULL,
   "closed_at" timestamp with time zone
 );
+CREATE TABLE tool_call_receipt (
+  "id" text NOT NULL,
+  "project_id" text,
+  "connection" text NOT NULL,
+  "tool" text NOT NULL,
+  "started_at" timestamp with time zone NOT NULL
+);
+CREATE TABLE tool_call_telemetry (
+  "id" text NOT NULL,
+  "started_at" timestamp with time zone NOT NULL,
+  "project_id" text,
+  "system_actor" text NOT NULL,
+  "parent_execution_id" text,
+  "seq" bigint NOT NULL,
+  "ended_at" timestamp with time zone NOT NULL,
+  "wall_ms" bigint NOT NULL,
+  "payload" jsonb NOT NULL
+);
 CREATE TABLE transport_audit (
   "id" text NOT NULL,
   "execution_id" text,
@@ -1980,6 +2040,8 @@ CREATE FUNCTION fleet_task_derived(p_task text) RETURNS void LANGUAGE sql AS $$ 
 CREATE FUNCTION fleet_task_hidden_lineage_count(tid text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_token_count(v jsonb) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_tool_call_day(at timestamp with time zone) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_tool_call_prune() RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_usage_counts(u jsonb) RETURNS TABLE(input_tokens bigint, output_tokens bigint, cache_read_tokens bigint, cache_write_tokens bigint, reasoning_tokens bigint) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_visible(p_project text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_window_leaf_count(win_from timestamp with time zone, win_to timestamp with time zone) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;

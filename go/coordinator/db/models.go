@@ -1107,6 +1107,48 @@ type Execution struct {
 	AppID             *string
 }
 
+type ExecutionObservation struct {
+	ID                *string
+	Kind              *ExecutionKind
+	State             *ExecutionState
+	Observation       *Observation
+	LastSeenAt        *time.Time
+	ProjectID         *string
+	TaskID            *string
+	ExperimentID      *string
+	Variant           *string
+	ParentExecutionID *string
+	SessionID         *string
+	AccountID         *string
+	HostID            *string
+	EnvironmentID     *string
+	Harness           *string
+	HarnessVersion    *string
+	Model             *string
+	ConfigRef         []byte
+	Problem           *string
+	StartedAt         *time.Time
+	EndedAt           *time.Time
+	UpdatedAt         *time.Time
+	Delegation        []byte
+	Data              []byte
+	Seq               *int64
+	RequestID         *string
+	DirectedBy        *string
+	WaitReason        *string
+	Definitions       []byte
+	ProfileID         *string
+	ProfileRevision   *int64
+	PipelineID        *string
+	PipelineRevision  *int64
+	StepID            *string
+	TombstonedAt      *time.Time
+	SystemActor       *string
+	BotID             *string
+	AppID             *string
+	TelemetryWallMs   *int64
+}
+
 type ExecutionSpend struct {
 	ExecutionID   string
 	ProjectID     *string
@@ -2271,6 +2313,26 @@ type TelegramWork struct {
 	CreatedAt time.Time
 	LastAt    time.Time
 	ClosedAt  *time.Time
+}
+
+type ToolCallReceipt struct {
+	ID         string
+	ProjectID  *string
+	Connection string
+	Tool       string
+	StartedAt  time.Time
+}
+
+type ToolCallTelemetry struct {
+	ID                string
+	StartedAt         time.Time
+	ProjectID         *string
+	SystemActor       string
+	ParentExecutionID *string
+	Seq               int64
+	EndedAt           time.Time
+	WallMs            int64
+	Payload           []byte
 }
 
 type TransportAudit struct {

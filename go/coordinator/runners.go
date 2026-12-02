@@ -284,7 +284,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 			out.Spend = append(out.Spend, contract.RunnerSpend{HostId: optStr(host), Kind: "all", Period: p.name, Runs: r.Runs, Tokens: &tokens, Cost: r.Cost})
 		}
 	}
-	kinds, err := q.db().RunnerRunsByKind(q.ctx(), pgtype.Timestamptz{Time: day, Valid: true})
+	kinds, err := q.db().RunnerRunsByKind(q.ctx(), day)
 	if err != nil {
 		return contract.ExecutionsRunnersReply{}, err
 	}

@@ -27,9 +27,14 @@ UPDATE budget SET "limit"=$2,set_by=$3,set_at=now() WHERE id=$1;
 
 -- name: BudgetSpendConnectionCalls :one
 -- Every call on a connection (Fleet's own included) since the start of the period; period NULL is all time.
-SELECT count(*)::float8 AS spend FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id
-WHERE e.kind='tool_run' AND e.data->>'connection'=sqlc.arg(connection)::text
- AND (sqlc.narg(period)::text IS NULL OR (e.data->>'startedAt')::bigint >= (extract(epoch from now() - ('1 '||sqlc.narg(period)::text)::interval)*1000)::bigint);
+SELECT (
+ (SELECT count(*) FROM execution e
+  WHERE e.kind='tool_run' AND e.data->>'connection'=sqlc.arg(connection)::text
+   AND (sqlc.narg(period)::text IS NULL OR (e.data->>'startedAt')::bigint >= (extract(epoch from now() - ('1 '||sqlc.narg(period)::text)::interval)*1000)::bigint))
+ +
+ (SELECT count(*) FROM tool_call_receipt r WHERE r.connection=sqlc.arg(connection)::text
+   AND (sqlc.narg(period)::text IS NULL OR r.started_at >= to_timestamp((extract(epoch from now() - ('1 '||sqlc.narg(period)::text)::interval)*1000)::bigint / 1000.0)))
+)::float8 AS spend;
 
 -- name: BudgetSpendConnectionAmount :one
 -- The measured amount of a unit on a connection since the start of the period.

@@ -1705,7 +1705,7 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 		if len(cursor) == 0 {
 			return empty, fail(400, "Invalid execution cursor")
 		}
-		p.AfterSeq, p.AfterID = &cursor[0].Seq, f.After
+		p.AfterSeq, p.AfterID = cursor[0].Seq, f.After
 	}
 	if f.Limit != nil {
 		lim := int32(*f.Limit + 1)
@@ -1717,7 +1717,7 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 	}
 	es := make([]contract.ExecutionRow, 0, len(rs))
 	for _, r := range rs {
-		e := contract.ExecutionRow{Id: r.ID, Kind: string(r.Kind), State: contract.ExecutionState(r.State), Observation: string(r.Observation), LastSeenAt: optTime(r.LastSeenAt),
+		e := contract.ExecutionRow{Id: deref(r.ID), Kind: string(*r.Kind), State: contract.ExecutionState(*r.State), Observation: string(*r.Observation), LastSeenAt: optTime(r.LastSeenAt),
 			ProjectId: r.ProjectID, TaskId: r.TaskID, ExperimentId: r.ExperimentID, Variant: r.Variant, ParentExecutionId: r.ParentExecutionID, SessionId: r.SessionID,
 			AccountId: r.AccountID, HostId: r.HostID, EnvironmentId: r.EnvironmentID, Harness: r.Harness, HarnessVersion: r.HarnessVersion, Model: r.Model,
 			ConfigRef: rawJSON(r.ConfigRef), Problem: r.Problem, StartedAt: optTime(r.StartedAt), SystemActor: r.SystemActor}

@@ -418,7 +418,7 @@ PMs apply the project's effective rules when preparing tasks. Executing agents a
 ### Observation and evaluation
 
 - Live execution shows agents, locations, progress, waits and problems.
-- Retain all execution history without default expiry for analysis and pipeline improvement, including sessions, outputs, actions, tool calls, questions, results and verification.
+- Retain all execution history indefinitely by default for analysis and pipeline improvement, including sessions, outputs, actions, tool calls, questions, results and verification. See [call retention](docs/designs/fleet-analytics.md#system-activity).
 - Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.
 - Operators and architects inspect skill and agent configuration revisions using version control and diff tools.
 - Version compatibility checks across harnesses, models, skills, tools and environments. Show incomplete and unchecked results. Block launch only on confirmed incompatibility.
