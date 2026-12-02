@@ -215,3 +215,33 @@ func TestGitHubFileAtSchema(t *testing.T) {
 		}
 	}
 }
+
+// Agents must see the exact SHA contract before submitting a comparison.
+func TestGitHubCompareCommitsSchema(t *testing.T) {
+	tool := snapshotProviders()["github"].Tools["compare_commits"]
+	spec := connectionToolSpec("compare_commits", tool)
+	var schema struct {
+		Required   []string
+		Properties map[string]struct{ Type, Pattern, Description string }
+	}
+	if err := json.Unmarshal(spec.InputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	const pattern = "^[a-f0-9]{40}$"
+	const requirement = "40-character lowercase hexadecimal"
+	for _, field := range []string{"base", "head"} {
+		p := schema.Properties[field]
+		if !slices.Contains(schema.Required, field) || p.Type != "string" || p.Pattern != pattern || p.Pattern != tool.PathPatterns[field] || !strings.Contains(p.Description, requirement) {
+			t.Errorf("%s must be required and describe the gateway SHA pattern %q, got %+v", field, tool.PathPatterns[field], p)
+		}
+	}
+	var description string
+	if err := json.Unmarshal(spec.Description, &description); err != nil {
+		t.Fatal(err)
+	}
+	for _, guidance := range []string{requirement, "release", "delivery", "commit record", "Fleet gateway", "GitHub", "404"} {
+		if !strings.Contains(description, guidance) {
+			t.Errorf("comparison description is missing %q", guidance)
+		}
+	}
+}
