@@ -62,7 +62,7 @@ Placement picks an account and one of its ready logins. The existing `managed_ac
 
 ### Model classes
 
-A model class is a named, ordered list of candidates, each `{harness, model, effort?}`. The default `coding` class lists Codex `gpt-6.2-sol`, Antigravity `gemini-3.8-flash-low` and Claude `sonnet`. Model classes are stored and edited like agent profiles using `config/model-classes/<id>.json`. See [definition editors](designs/fleet-definition-editors.md).
+A model class is a named, ordered list of candidates, each `{harness, model, effort?}`. The default `coding` class lists Codex `gpt-6.2-sol`, Antigravity `gemini-4-hydrogen-low` and Claude `sonnet`. Model classes are stored and edited like agent profiles using `config/model-classes/<id>.json`. See [definition editors](designs/fleet-definition-editors.md).
 
 * A profile names `modelClass` instead of `harness` and `model`. A profile that still names one harness and model is a class of one; nothing changes for it.
 * A profile may still require a harness (`harness` with `required: true`); then only that harness's candidates count.

@@ -22,7 +22,7 @@ func TestDefaultInstructionsAreGeneric(t *testing.T) {
 func TestDefaultModelPerHarness(t *testing.T) {
 	for cfg, want := range map[string]string{
 		`{"id":"p","harness":"claude"}`:                "sonnet",
-		`{"id":"p","harness":"antigravity"}`:           "gemini-3.8-flash-low",
+		`{"id":"p","harness":"antigravity"}`:           "gemini-4-hydrogen-low",
 		`{"id":"p","harness":"codex"}`:                 "gpt-6.1-sol",
 		`{"id":"p"}`:                                   "gpt-6.1-sol",
 		`{"id":"p","harness":"acp"}`:                   "gpt-6.1-sol",
