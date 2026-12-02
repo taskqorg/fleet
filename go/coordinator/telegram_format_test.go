@@ -3,7 +3,23 @@ package main
 import (
 	"testing"
 	"time"
+
+	"fleet/coordinator/db"
 )
+
+func TestTelegramRussianChoiceSummary(t *testing.T) {
+	card := telegramCardSummary("ru", "\u00a0  Сравниваем два варианта.\nВторая строка. ")
+	rich := tgRichFormatted(db.TelegramOutbox{ID: "qp:test", Text: card}, time.Time{}).Markdown
+	for _, tc := range []struct{ name, got, want string }{
+		{"rich", rich, "**Суть**\u00a0  \nСравниваем два варианта.  \nВторая строка. "},
+		{"HTML", tgHTML(card), "<b>Суть</b>\u00a0\nСравниваем два варианта.\nВторая строка. "},
+		{"plain", tgPlain(card), "Суть\u00a0\nСравниваем два варианта.\nВторая строка. "},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s summary = %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
+}
 
 func TestTelegramHTML(t *testing.T) {
 	for _, c := range []struct{ in, want string }{

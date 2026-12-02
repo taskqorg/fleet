@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -621,16 +622,30 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 	}
 	lines = append(lines, telegramCardSection(lang, "decisionHeadingOptions", strings.Join(effects, "\n\n")), recommendation,
 		telegramCardSection(lang, "decisionHeadingConsequences", wait))
-	var rows [][]map[string]string
-	if open {
-		if !private {
-			lines = append(lines, say(lang, "decisionReply", ""))
-		}
-		if len(buttons) > 0 {
-			rows = append(rows, buttons)
-		}
+	if open && !private {
+		lines = append(lines, say(lang, "decisionReply", ""))
 	}
-	return telegramCardParagraphs(lines), rows
+	return telegramCardParagraphs(lines), telegramChoiceButtonRows(buttons)
+}
+
+func telegramChoiceButtonRows(buttons []map[string]string) [][]map[string]string {
+	if len(buttons) == 0 {
+		return nil
+	}
+	longest := 0
+	for _, button := range buttons {
+		longest = max(longest, utf8.RuneCountInString(button["text"]))
+	}
+	// Allow room for the longest label in every column and for each button's padding.
+	const maxLabelRunes, rowBudget, buttonPadding = 15, 42, 4
+	if longest <= maxLabelRunes && (longest+buttonPadding)*len(buttons) <= rowBudget {
+		return [][]map[string]string{buttons}
+	}
+	rows := make([][]map[string]string, 0, len(buttons))
+	for i := range buttons {
+		rows = append(rows, buttons[i:i+1:i+1])
+	}
+	return rows
 }
 
 func telegramDecisionCopy(text string) (string, string) {
