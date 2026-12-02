@@ -905,7 +905,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		for _, s := range ranked {
 			if def == nil || s.ID != def.ID {
 				subs = append(subs, s)
-				ranks[s] = subscriptionRank{tier: 1, preference: weight(s)}
+				ranks[s] = subscriptionRank{tier: 1}
 			}
 		}
 		if !useDef {
