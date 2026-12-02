@@ -1027,6 +1027,7 @@ SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id,
   (coalesce(q.updated_at <= push.created_at, false) OR EXISTS (
     SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
   ))::boolean AS copy_queued,
+  upgrade.action_context_due::boolean AS action_context_due,
   EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qrem:' || q.id) AS reminder_edit,
   EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qr:' || q.id) AS legacy_reminder,
   coalesce((
@@ -1045,10 +1046,13 @@ FROM question q
 LEFT JOIN task t ON t.id=q.task_id AND t.tombstoned_at IS NULL
 LEFT JOIN session s ON s.id=q.session_id AND s.tombstoned_at IS NULL
 LEFT JOIN LATERAL (
-  SELECT o.id, o.state, o.created_at, o.sent_at, o.telegram_message_id FROM telegram_outbox o
+  SELECT o.id, o.state, o.created_at, o.sent_at, o.telegram_message_id, o.text FROM telegram_outbox o
   WHERE o.id IN ('qp:' || q.id, 'qp:' || q.id || ':resend')
   ORDER BY (o.state='sent') DESC, (o.id='qp:' || q.id || ':resend') DESC LIMIT 1
 ) push ON true
+CROSS JOIN LATERAL (VALUES (coalesce(
+  push.text ~ '(^|\n)(Can you complete the requested action in Fleet[?]|Можете выполнить запрошенное действие в Fleet[?])(\n|$)', false)
+  AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || ':action-context'))) upgrade(action_context_due)
 WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
   AND (NOT $5::boolean OR q.data ? 'stallEscalation')
@@ -1062,7 +1066,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
         OR q.data->>'escalation' IN ('only-you','product','authority')
         OR (q.kind IN ('agent_question','operator_decision') AND nullif(q.addressed_to, '') IS NOT NULL)
-        OR (q.kind='operator_decision' AND q.project_id IS NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
+        OR (q.kind='operator_decision' AND (q.project_id IS NULL OR q.task_id IS NULL) AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR (q.kind='agent_question' AND q.request_id IS NOT NULL AND (t.id IS NOT NULL OR s.id IS NOT NULL))
         OR ($4::text IS NOT NULL AND push.state='sent' AND push.telegram_message_id IS NOT NULL
             AND q.kind IN ('agent_question','operator_decision')))
@@ -1075,6 +1079,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
        OR NOT $2::boolean
        AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
        AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
+            OR upgrade.action_context_due
             OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
        AND (q.data ?| ARRAY['deliveryAuthority','stallEscalation'] OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL))))
@@ -1115,6 +1120,7 @@ type TelegramPrivateDecisionsRow struct {
 	DeliveryReported bool
 	ResendQueued     bool
 	CopyQueued       bool
+	ActionContextDue bool
 	ReminderEdit     bool
 	LegacyReminder   bool
 	Waiting          []byte
@@ -1162,6 +1168,7 @@ func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPriv
 			&i.DeliveryReported,
 			&i.ResendQueued,
 			&i.CopyQueued,
+			&i.ActionContextDue,
 			&i.ReminderEdit,
 			&i.LegacyReminder,
 			&i.Waiting,
@@ -1249,7 +1256,7 @@ func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuest
 }
 
 const telegramQuestionsEnded = `-- name: TelegramQuestionsEnded :many
-SELECT q.id, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.answered_at,
+SELECT q.id, q.kind::text AS kind, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.options, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
   edit.id::text AS edit_id
 FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
@@ -1260,7 +1267,18 @@ CROSS JOIN LATERAL (VALUES (CASE
   ELSE 'qend:' || o.id END
   || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) history(id)
 LEFT JOIN telegram_outbox prior_history ON prior_history.id=history.id
-CROSS JOIN LATERAL (VALUES (CASE WHEN q.kind='acceptance' AND q.state='answered' AND o.id LIKE 'qp:%'
+CROSS JOIN LATERAL (VALUES (CASE WHEN o.id LIKE 'qp:%' AND prior_history.state='sent'
+    AND prior_history.telegram_message_id=o.telegram_message_id AND (
+      (q.kind='secret' OR q.data ?| ARRAY['access','budgetAsk'] OR q.data->>'escalation'='only-you')
+        AND (position('Can you complete the requested action in Fleet?' in prior_history.text)>0
+          OR position('Можете выполнить запрошенное действие в Fleet?' in prior_history.text)>0)
+      OR q.answered_by='fleet:delivery' AND (position('Author unavailable' in prior_history.text)>0
+          OR position('Автор неизвестен' in prior_history.text)>0)
+      OR prior_history.text ~ '✓ (Answered|Ответ): [[:space:]]*(\{|\[)'
+    )
+  THEN 'qlog:' || substr(o.id, 4) || ':context' ||
+    CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
+  WHEN q.kind='acceptance' AND q.state='answered' AND o.id LIKE 'qp:%'
     AND tp.language='ru' AND q.data ?& ARRAY['inboxPresentation','inboxRecommendation']
     AND q.data->'inboxRecommendation'->>'option' IN ('accepted','rejected')
     AND prior_history.state='sent' AND prior_history.telegram_message_id=o.telegram_message_id
@@ -1270,17 +1288,19 @@ CROSS JOIN LATERAL (VALUES (CASE WHEN q.kind='acceptance' AND q.state='answered'
 WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR (o.id LIKE 'qn:%' AND q.data ? 'deliveryAuthority'))
   AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
-  AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR NOT EXISTS (
+  AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context' OR NOT EXISTS (
     SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || substr(o.id, 4), 'qlog:' || substr(o.id, 4) || ':ru')))
 LIMIT 50
 `
 
 type TelegramQuestionsEndedRow struct {
 	ID                string
+	Kind              string
 	State             string
 	Answer            string
 	AnsweredBy        string
 	Text              string
+	Options           []byte
 	AnsweredAt        *time.Time
 	CardID            string
 	ChatID            int64
@@ -1289,7 +1309,7 @@ type TelegramQuestionsEndedRow struct {
 }
 
 // Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
-// Older Russian acceptance history omitted recommendations that were already stored.
+// Keep the original message ID when repairing acknowledged private history.
 func (q *Queries) TelegramQuestionsEnded(ctx context.Context) ([]TelegramQuestionsEndedRow, error) {
 	rows, err := q.db.Query(ctx, telegramQuestionsEnded)
 	if err != nil {
@@ -1301,10 +1321,12 @@ func (q *Queries) TelegramQuestionsEnded(ctx context.Context) ([]TelegramQuestio
 		var i TelegramQuestionsEndedRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
 			&i.State,
 			&i.Answer,
 			&i.AnsweredBy,
 			&i.Text,
+			&i.Options,
 			&i.AnsweredAt,
 			&i.CardID,
 			&i.ChatID,

@@ -367,7 +367,7 @@ func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang st
 		return db.TelegramOutboxAddParams{}, err
 	}
 	if kind == "secret" {
-		body = "🔑 " + text + "\n" + say(lang, "keyInFleet", "")
+		body = "🔑 " + telegramKeyRequestCopy(qr.Options, lang) + "\n" + say(lang, "keyInFleet", "")
 	}
 	if card := data.productChoiceCard(lang); card != nil {
 		body, rows = telegramStructuredChoice(card, data.presentation(lang), tgChoices(qr.Options), lang, "q:"+questionID+":", true, nil, "")
@@ -608,25 +608,8 @@ func telegramWatch(ctx context.Context, a *App) error {
 		if err := telegramLocalizeAnsweredDecisions(q); err != nil {
 			return err
 		}
-		ended, err := q.db().TelegramQuestionsEnded(q.ctx())
-		if err != nil {
+		if err := telegramCloseDecisions(q); err != nil {
 			return err
-		}
-		for _, x := range ended {
-			var text string
-			keys := tgMarkup{InlineKeyboard: [][]map[string]string{}}
-			if telegramPrivateCardID(x.CardID) {
-				text, keys, err = telegramPrivateDecisionEnd(q, x)
-			} else {
-				text, err = telegramRoomDecisionEnd(q, x)
-			}
-			if err != nil {
-				return err
-			}
-			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: x.EditID, ChatID: x.ChatID, Kind: "edit", EditMessageID: x.TelegramMessageID,
-				Text: text, Payload: jsonBytes(keys)}); err != nil {
-				return err
-			}
 		}
 		if err := telegramClearLegacyDecisionNotices(q); err != nil {
 			return err
@@ -639,6 +622,30 @@ func telegramWatch(ctx context.Context, a *App) error {
 	timings.setAttrs(write)
 	write.End(err)
 	return err
+}
+
+func telegramCloseDecisions(q *Request) error {
+	ended, err := q.db().TelegramQuestionsEnded(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, x := range ended {
+		var text string
+		keys := tgMarkup{InlineKeyboard: [][]map[string]string{}}
+		if telegramPrivateCardID(x.CardID) {
+			text, keys, err = telegramPrivateDecisionEnd(q, x)
+		} else {
+			text, err = telegramRoomDecisionEnd(q, x)
+		}
+		if err != nil {
+			return err
+		}
+		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: x.EditID, ChatID: x.ChatID, Kind: "edit", EditMessageID: x.TelegramMessageID,
+			Text: text, Payload: jsonBytes(keys)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ string, err error) {
@@ -662,9 +669,14 @@ func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ stri
 		}
 		zone = settings.Timezone
 	}
-	body, err := telegramQuestionBody(q, x.ID, x.Text, lang)
-	if err != nil {
-		return "", err
+	var body string
+	if x.Kind == "secret" {
+		body = "🔑 " + telegramKeyRequestCopy(x.Options, lang)
+	} else {
+		body, err = telegramQuestionBody(q, x.ID, x.Text, lang)
+		if err != nil {
+			return "", err
+		}
 	}
 	body = telegramCardText(body, lang)
 	if x.State != "answered" {
@@ -674,7 +686,7 @@ func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ stri
 	if answer == approvalYes || answer == approvalNo {
 		answer = telegramRoomAnswerLabel(answer, lang)
 	}
-	return body + "\n\n" + telegramAnswerHistory(q, answer, x.AnsweredBy, x.AnsweredAt, lang, zone), nil
+	return body + "\n\n" + telegramAnswerHistory(q, x.Kind, answer, x.AnsweredBy, x.AnsweredAt, lang, zone), nil
 }
 
 // telegramOverlaps: when another Fleet conversation (any host) runs on a work item's task, the room hears once, with

@@ -54,7 +54,7 @@ func telegramOnlyAct(kind string, data telegramDecisionData) bool {
 func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData) *Person {
 	people := q.peopleSnapshot()
 	p := people.person(firstString(row.Holder, ownerEmail(q)))
-	if row.OutsideProject && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
+	if (row.OutsideProject || row.TaskID == nil) && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
 		p = nil
 		for _, director := range []string{row.TaskDirector, row.SessionDirector} {
 			if candidate := people.person(director); candidate != nil && !candidate.machine() {
@@ -219,8 +219,9 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 	seconds := *n.ReminderSeconds
 	remind := !row.ReminderEdit && !row.LegacyReminder && len(waiting) > 0 && seconds > 0 && now.Unix()-row.SentAt.Unix() >= seconds
 	copyDue := !row.CopyQueued && (data.InboxPresentation != nil || data.InboxRecommendation != nil)
+	actionUpgrade := kind == "act" && row.ActionContextDue
 	_, _, numbered := telegramDecisionChoices(row, data, lang, kind)
-	if !remind && !copyDue && len(numbered.options) == 0 {
+	if !remind && !copyDue && len(numbered.options) == 0 && !actionUpgrade {
 		return nil
 	}
 	original, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, row.CardID)
@@ -228,7 +229,7 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 		return err
 	}
 	numberedUpgrade := len(numbered.options) > 0 && strings.Contains(original.Text, say(lang, "replyToAnswer", ""))
-	if !remind && !copyDue && !numberedUpgrade {
+	if !remind && !copyDue && !numberedUpgrade && !actionUpgrade {
 		return nil
 	}
 	body, keys, err := telegramDecisionContent(q, row, data, kind, lang, waiting, true)
@@ -242,7 +243,9 @@ func telegramRefreshPrivateDecision(q *Request, row db.TelegramPrivateDecisionsR
 	if data.InboxPresentation != nil {
 		id += ":ru"
 	}
-	if remind {
+	if actionUpgrade {
+		id = "qcopy:" + row.ID + ":action-context"
+	} else if remind {
 		id = "qrem:" + row.ID
 	} else if !copyDue {
 		id += ":numbered"
@@ -304,10 +307,18 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	presentation := data.presentation(lang)
 	switch kind {
 	case "act":
-		// Secret and account specifics stay in Fleet.
-		question, details = say(lang, "decisionAct", ""), ""
-		if data.StallEscalation {
+		question, details = telegramCardSubstance(telegramCardText(row.Text, lang)), ""
+		switch {
+		case row.Kind == "secret":
+			question = telegramKeyRequestCopy(row.Options, lang)
+		case data.StallEscalation:
 			question = row.Text
+		case question != "" && lang == "ru":
+			question = say(lang, "decisionSource", question)
+		}
+		question = firstString(question, say(lang, "decisionAct", ""))
+		if row.Project != "" {
+			ref = strings.Trim(strings.Join([]string{ref, say(lang, "decisionProject", row.Project)}, " · "), " ·")
 		}
 	case "authority":
 		if data.Approval != nil {
@@ -792,7 +803,7 @@ func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ s
 	if err != nil {
 		return "", empty, err
 	}
-	return body + "\n\n" + telegramAnswerHistory(q, answer, x.AnsweredBy, x.AnsweredAt, lang, settings.Timezone), keys, nil
+	return body + "\n\n" + telegramAnswerHistory(q, row.Kind, answer, x.AnsweredBy, x.AnsweredAt, lang, settings.Timezone), keys, nil
 }
 
 func telegramRepairCollapsedCards(q *Request) error {
@@ -978,6 +989,11 @@ func init() {
 		"decisionClosed":              {"Decision closed in Fleet.", "Решение закрыто в Fleet."},
 		"decisionArchive":             {"See the decision cards in this chat.", "См. карточки решений в этом чате."},
 		"decisionAct":                 {"Can you complete the requested action in Fleet?", "Можете выполнить запрошенное действие в Fleet?"},
+		"decisionProject":             {"Project: %s", "Проект: %s"},
+		"decisionAddKey":              {"Add a key for connection %s in Fleet.", "Добавьте ключ для подключения %s в Fleet."},
+		"decisionKeyActive":           {"The key for connection %s is active", "Ключ для подключения %s активен"},
+		"decisionKeyDeclined":         {"Key request declined", "Запрос ключа отклонён"},
+		"decisionAnswerDetails":       {"Answer details in Fleet", "Подробности ответа в Fleet"},
 		"decisionSource":              {"Source: %s", "Исходный текст: %s"},
 		"decisionExpected":            {"Expected outcome: %s", "Ожидаемый результат: %s"},
 		"decisionSourceLanguage":      {"Source wording", "На языке источника"},

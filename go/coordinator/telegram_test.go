@@ -1368,3 +1368,98 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 		t.Fatalf("projectless choice was not saved by the linked recipient: %v, outcome=%s, notice=%s", err, update.Outcome, notice)
 	}
 }
+
+func TestTelegramActionDecisionContextAndHistory(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const chat int64 = 918011 // invented
+	lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES ('action-session','hello-world','site-agents')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,project_id,kind,text,session_id,addressed_to,asked_by,data,options) VALUES
+		('outside',NULL,'operator_decision','Approve restoring the billing connection.','action-session',NULL,'fleet','{"escalation":"only-you"}','[]'),
+		('taskless','hello-world','operator_decision','Confirm the rollout for billing.','action-session',NULL,'fleet','{"escalation":"only-you"}','[]'),
+		('directed','hello-world','operator_decision','Choose the rollout.','action-session',$1,'fleet','{}','["A","B"]'),
+		('unclassified','hello-world','operator_decision','Technical status.','action-session',NULL,'fleet','{}','[]'),
+		('rotate','hello-world','secret','Add a gitlab key for connection sample-gitlab: private reason',NULL,NULL,'fleet','{}','{"connection":"sample-gitlab"}')`, testOwnerEmail)
+
+	push := func() {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return telegramPrivateDecisions(q, time.Now())
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push()
+	readCard := func(id string) db.TelegramOutbox {
+		t.Helper()
+		card, err := db.New(e.ownerStore.pool).TelegramOutboxGet(e.ctx, id)
+		if err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+		return card
+	}
+	for id, context := range map[string]string{
+		"outside":  "Approve restoring the billing connection.",
+		"taskless": "Confirm the rollout for billing.",
+		"directed": "Choose the rollout.",
+		"rotate":   "sample-gitlab",
+	} {
+		card := readCard("qp:" + id)
+		if card.ChatID != chat || !strings.Contains(card.Text, context) || strings.Contains(card.Text, "private reason") {
+			t.Errorf("%s: expected action context in the linked chat, got %q in %d", id, card.Text, card.ChatID)
+		}
+	}
+	var unexpected bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM telegram_outbox WHERE id='qp:unclassified')`).Scan(&unexpected); err != nil || unexpected {
+		t.Fatalf("unclassified machine decision routed to a person: %t, %v", unexpected, err)
+	}
+	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',telegram_message_id=99,sent_at=now(),
+		text='Можете выполнить запрошенное действие в Fleet?' WHERE id='qp:taskless'`)
+	push()
+	upgraded := readCard("qcopy:taskless:action-context")
+	if upgraded.EditMessageID == nil || *upgraded.EditMessageID != 99 ||
+		!strings.Contains(upgraded.Text, "Confirm the rollout") ||
+		!strings.Contains(upgraded.Text, "Проект: hello-world") {
+		t.Errorf("open card was not updated in place with action and project context: %q", upgraded.Text)
+	}
+
+	// An existing closed card is repaired on its original message. A newly
+	// closed card uses the same output boundary as the history repair.
+	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',telegram_message_id=100,sent_at=now() WHERE id='qp:outside';
+		UPDATE telegram_outbox SET state='sent',telegram_message_id=101,sent_at=now() WHERE id='qp:rotate';
+		UPDATE telegram_outbox SET state='sent',telegram_message_id=102,sent_at=now() WHERE id='qp:directed'`)
+	receipt := keyAnswer("sample-gitlab", "aabbccddeeff", "active")
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,state,telegram_message_id,edit_message_id,text,sent_at)
+		VALUES ('qlog:outside',$1,'edit','sent',100,100,'Можете выполнить запрошенное действие в Fleet?' || chr(10) || '✓ Ответ: Done · Автор неизвестен',now()),
+		       ('qlog:rotate',$1,'edit','sent',101,101,'✓ Ответ: ' || $2,now())`, chat, receipt)
+	lifecycleSQL(t, e, `UPDATE question SET state='answered',answer='Done',answered_by=$1,answered_at=now() WHERE id='outside'`, deliveryActor)
+	lifecycleSQL(t, e, `UPDATE question SET state='answered',answer=$1,answered_by=$2,answered_at=now() WHERE id='rotate'`, receipt, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE question SET state='answered',answer='{"token":"invented-value"}',answered_by=$1,answered_at=now() WHERE id='directed'`, testOwnerEmail)
+
+	for range 2 {
+		if err := e.app.store.Write(e.ctx, nil, nil, telegramCloseDecisions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		id      string
+		message int64
+		want    string
+	}{
+		{"qlog:outside:context", 100, "✓ Ответ: Done · Fleet ·"},
+		{"qlog:rotate:context", 101, "✓ Ответ: Ключ для подключения sample-gitlab активен · Owner ·"},
+		{"qlog:directed", 102, "✓ Ответ: Подробности ответа в Fleet · Owner ·"},
+	} {
+		edit := readCard(tc.id)
+		if edit.EditMessageID == nil || *edit.EditMessageID != tc.message || !strings.Contains(edit.Text, "\n\n"+tc.want) ||
+			strings.Contains(edit.Text, `"connection"`) || strings.Contains(edit.Text, "Автор неизвестен") ||
+			strings.Contains(edit.Text, "invented-value") || strings.Contains(edit.Text, "private reason") {
+			t.Errorf("%s: incorrect history edit: %q", tc.id, edit.Text)
+		}
+		rich := tgRichFormatted(edit, time.Now())
+		if rich == nil || !strings.Contains(rich.Markdown, "\n\u00a0  \n✓ Ответ:") {
+			t.Errorf("%s: rich answer has no visible blank line: %+v", tc.id, rich)
+		}
+	}
+}

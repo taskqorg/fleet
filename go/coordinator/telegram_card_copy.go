@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -155,16 +156,49 @@ func telegramCardText(text, lang string) string {
 	return out.String()
 }
 
-func telegramAnswerHistory(q *Request, answer, actor string, at *time.Time, lang, zone string) string {
+func telegramKeyRequestCopy(options []byte, lang string) string {
+	var key struct{ Connection string }
+	if json.Unmarshal(options, &key) == nil && connName.MatchString(key.Connection) {
+		return say(lang, "decisionAddKey", key.Connection)
+	}
+	return say(lang, "decisionAct", "")
+}
+
+func telegramAnswerCopy(kind, answer, lang string) string {
+	if kind == "secret" {
+		if answer == "decline" {
+			return say(lang, "decisionKeyDeclined", "")
+		}
+		var key struct{ Connection, State string }
+		if json.Unmarshal([]byte(answer), &key) == nil && key.State == "active" && connName.MatchString(key.Connection) {
+			return say(lang, "decisionKeyActive", key.Connection)
+		}
+		return say(lang, "decisionAnswerDetails", "")
+	}
+	if jsonText := strings.TrimSpace(answer); strings.HasPrefix(jsonText, "{") || strings.HasPrefix(jsonText, "[") {
+		if json.Valid([]byte(jsonText)) {
+			return say(lang, "decisionAnswerDetails", "")
+		}
+	}
+	return telegramCardExcerpt(telegramCardText(answer, lang), 300)
+}
+
+func telegramAnswerHistory(q *Request, kind, answer, actor string, at *time.Time, lang, zone string) string {
 	who := say(lang, "decisionUnknownActor", "")
 	switch {
-	case actor == "fleet":
+	case actor == "fleet", actor == deliveryActor:
 		who = "Fleet"
+	case actor == "operator":
+		who = say(lang, "decisionPersonActor", "")
 	case strings.HasPrefix(actor, "execution:"), strings.HasPrefix(actor, "bot:"):
 		who = say(lang, "decisionAgentActor", "")
 	case actor != "":
 		if p := q.peopleSnapshot().person(actor); p != nil {
-			who = firstString(telegramCardText(p.Name, lang), say(lang, "decisionPersonActor", ""))
+			role := "decisionPersonActor"
+			if p.machine() {
+				role = "decisionAgentActor"
+			}
+			who = firstString(telegramCardText(p.Name, lang), say(lang, role, ""))
 		} else if telegramInternalRef.MatchString(actor) {
 			who = say(lang, "decisionAgentActor", "")
 		}
@@ -174,7 +208,7 @@ func telegramAnswerHistory(q *Request, answer, actor string, at *time.Time, lang
 		when = telegramCardTime(*at, lang, zone)
 	}
 	return "✓ " + say(lang, "decisionAnswered", strings.Join([]string{
-		telegramCardExcerpt(telegramCardText(answer, lang), 300), who, when,
+		telegramAnswerCopy(kind, answer, lang), who, when,
 	}, " · "))
 }
 
