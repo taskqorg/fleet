@@ -24,6 +24,7 @@ const (
 // the coordinator returns a credential that verifies the site-agents identity.
 func TestProjectBrowserProductionRetrievalRecovery(t *testing.T) {
 	dir := t.TempDir()
+	usePrivateBrowserTestNode(t, dir)
 	module := filepath.Join(dir, "fixture.cjs")
 	noErr(t, os.WriteFile(module, []byte(browserProductionFixture), 0o700))
 	t.Setenv("FLEET_BROWSER_BINDINGS", "")
@@ -153,13 +154,7 @@ func TestProjectBrowserProductionGrant(t *testing.T) {
 func TestProjectBrowserProductionAdapter(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("TMPDIR", d)
-	// CI's shared tool cache can be group-writable. Provide the private launcher
-	// that production preparation requires while using the installed test Node.
-	node, err := exec.LookPath("node")
-	noErr(t, err)
-	quotedNode := "'" + strings.ReplaceAll(node, "'", "'\\''") + "'"
-	noErr(t, os.WriteFile(filepath.Join(d, "node"), []byte("#!/bin/sh\nexec "+quotedNode+" \"$@\"\n"), 0o700))
-	t.Setenv("PATH", d+string(os.PathListSeparator)+os.Getenv("PATH"))
+	usePrivateBrowserTestNode(t, d)
 	binding := filepath.Join(d, "browser-bindings.json")
 	credential := filepath.Join(d, "authority.env")
 	module := filepath.Join(d, "fixture.cjs")
@@ -317,6 +312,17 @@ func TestProjectBrowserProductionAdapter(t *testing.T) {
 	if len(matches) > 0 {
 		t.Fatal("browser profile survived a closed or failed operation")
 	}
+}
+
+// CI's shared tool cache can be group-writable. The probe requires a private
+// launcher, which delegates to the installed Node in these fixtures.
+func usePrivateBrowserTestNode(t *testing.T, dir string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	noErr(t, err)
+	quotedNode := "'" + strings.ReplaceAll(node, "'", "'\\''") + "'"
+	noErr(t, os.WriteFile(filepath.Join(dir, "node"), []byte("#!/bin/sh\nexec "+quotedNode+" \"$@\"\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // Managed probes run in a separate world on the exact granted origin. Provider
