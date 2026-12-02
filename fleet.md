@@ -421,16 +421,17 @@ PMs apply the project's effective rules when preparing tasks. Executing agents a
 ### Observation and evaluation
 
 - Live execution shows agents, locations, progress, waits and problems.
-- Retain all execution history without default expiry for analysis and pipeline improvement: session history, agent output, actions, tool calls, questions, results and verification materials.
-- Operators and architects use existing version control and diff tools to inspect skill and agent configuration revisions.
-- Store versioned compatibility checks for harness, model, skill, tool and environment combinations. Show incomplete and unchecked results. Only confirmed incompatibility blocks launch.
-- Compare agents, methods and methodologies in [experiments](docs/designs/fleet-lab.md) with numeric evaluation and budgeted iteration per step, task or project.
-- Record call counts, duration, cost, CPU, memory, disk use, failures and recovery for agents, tools, Fleet components and infrastructure, including preparation and cleanup. Link records to applicable components, tools, working areas and runs. Show missing observations.
-- Host diagnosis retains the first command-poll send and outcome plus the first decisive updater probe. Keep existing retention and grants. Correlate host, release and attempt. Use fixed outcomes, keep unknowns and omit payloads and credentials.
-- Show per-host [disk capacity](docs/designs/fleet-host-cleanup.md#disk-capacity) history, burn and time to full in Hosts. Route impending exhaustion to a bot-owned problem.
-- Retain the [exact baseline and current aggregates](docs/designs/fleet-host-cleanup.md#disk-growth-evidence) used by each disk-growth problem.
+- Retain all execution history without default expiry for analysis and pipeline improvement, including sessions, outputs, actions, tool calls, questions, results and verification.
+- Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.
+- Operators and architects inspect skill and agent configuration revisions using version control and diff tools.
+- Version compatibility checks across harnesses, models, skills, tools and environments. Show incomplete and unchecked results. Block launch only on confirmed incompatibility.
+- Compare agents, methods and methodologies numerically in [experiments](docs/designs/fleet-lab.md) with iteration budgets by step, task or project.
+- Measure calls, duration, cost, CPU, memory, disk, failures and recovery for agents, tools, Fleet components and infrastructure, including preparation and cleanup. Link to components, tools, work areas and runs. Show missing observations.
+- Host diagnosis retains the first command-poll send and result and first decisive updater probe under existing retention and grants. Correlate host, release and attempt. Use fixed outcomes and preserve unknowns. Omit payloads and credentials.
+- In Hosts, show [disk capacity](docs/designs/fleet-host-cleanup.md#disk-capacity) history, burn and time to full. Route impending exhaustion to a bot-owned problem.
+- Each disk-growth problem retains its [exact baseline and current aggregates](docs/designs/fleet-host-cleanup.md#disk-growth-evidence).
 
-A run records conditions and results. Keep failed runs visible. An append-only assessment of runs records criteria, comparisons, limitations and suitability. A recommendation links its assessment to a catalogue work kind at project or system scope. Runs and assessments carry comments and tags.
+Record conditions and results. Keep failed runs visible. Append assessments with criteria, comparisons, limits and suitability. Link recommendations to assessments and catalogue work kinds per project or system. Runs and assessments carry comments and tags.
 
 Architects and assisting agents write assessments. Changing recommendations requires architect authority, which architects may delegate. Agents without it ask. Changes preserve prior runs and assessments. New work reads current recommendations when choosing a method.
 

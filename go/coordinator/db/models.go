@@ -837,6 +837,7 @@ type Command struct {
 	Seq          int64
 	UpdatedAt    time.Time
 	TombstonedAt *time.Time
+	PayloadRefs  []byte
 }
 
 type ConnectionKey struct {
@@ -1047,18 +1048,22 @@ type EntityCode struct {
 }
 
 type Event struct {
-	ID           string
-	Delta        bool
-	ExecutionID  *string
-	SessionID    *string
-	ProjectID    *string
-	EventSeq     *int64
-	Type         *string
-	At           *time.Time
-	Payload      []byte
-	Seq          int64
-	UpdatedAt    time.Time
-	TombstonedAt *time.Time
+	ID            string
+	Delta         bool
+	ExecutionID   *string
+	SessionID     *string
+	ProjectID     *string
+	EventSeq      *int64
+	Type          *string
+	At            *time.Time
+	Payload       []byte
+	Seq           int64
+	UpdatedAt     time.Time
+	TombstonedAt  *time.Time
+	PayloadRefs   []byte
+	ArchiveStore  *string
+	ArchiveSha256 *string
+	FrameDigest   *string
 }
 
 type Execution struct {
@@ -1322,6 +1327,16 @@ type LabWork struct {
 	LastError     *string
 }
 
+type LimitReadingHour struct {
+	ExecutionID string
+	Hour        time.Time
+	Period      string
+	EventID     string
+	EventSeq    int64
+	UpdatedAt   time.Time
+	Reading     []byte
+}
+
 type LimitReadingLatest struct {
 	AccountID string
 	Period    string
@@ -1363,6 +1378,13 @@ type Message struct {
 	Seq          int64
 	UpdatedAt    time.Time
 	TombstonedAt *time.Time
+}
+
+type PayloadContent struct {
+	Scope         string
+	SkillID       string
+	ContentSha256 string
+	Content       []byte
 }
 
 type Person struct {
@@ -2329,6 +2351,16 @@ type UploadFinishWork struct {
 	Attempts      int32
 	NextAttemptAt time.Time
 	LastError     *string
+}
+
+type UsageObservationHour struct {
+	ExecutionID      string
+	Hour             time.Time
+	InputTokens      *int64
+	OutputTokens     *int64
+	CacheReadTokens  *int64
+	CacheWriteTokens *int64
+	ReasoningTokens  *int64
 }
 
 type WakeOutbox struct {

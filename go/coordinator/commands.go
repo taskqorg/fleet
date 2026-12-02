@@ -60,6 +60,15 @@ func commandOfRow(r db.Command) (agentCommand, error) {
 	return c, nil
 }
 
+func commandOfStoredRow(q *Request, r db.Command) (agentCommand, error) {
+	var err error
+	r.Payload, err = restoreTextPayload(q, r.ProjectID, r.ExecutionID, r.Payload, r.PayloadRefs)
+	if err != nil {
+		return agentCommand{}, err
+	}
+	return commandOfRow(r)
+}
+
 func commandRawOf(r db.Command) (rawObject, error) {
 	out, err := recordRaw(r.Payload)
 	if err != nil {
@@ -97,7 +106,7 @@ func commandGet(q *Request, id string) (agentCommand, error) {
 	if err != nil {
 		return agentCommand{}, err
 	}
-	return commandOfRow(r)
+	return commandOfStoredRow(q, r)
 }
 
 func commandRawByID(q *Request, id string) (rawObject, error) {
@@ -111,6 +120,10 @@ func commandRawByID(q *Request, id string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.Payload, err = restoreTextPayload(q, r.ProjectID, r.ExecutionID, r.Payload, r.PayloadRefs)
+	if err != nil {
+		return nil, err
+	}
 	return commandRawOf(r)
 }
 
@@ -121,7 +134,7 @@ func commandsList(q *Request, p db.CommandsParams) ([]agentCommand, error) {
 	}
 	out := make([]agentCommand, 0, len(rs))
 	for _, r := range rs {
-		c, err := commandOfRow(r)
+		c, err := commandOfStoredRow(q, r)
 		if err != nil {
 			return nil, err
 		}
@@ -160,6 +173,13 @@ func commandPut(q *Request, c *agentCommand) error {
 	if err != nil {
 		return err
 	}
+	var refs []byte
+	if compactCommandKind(c.Kind) && len(commandTransitions[status]) == 0 {
+		body, refs, err = compactTextPayload(q, c.Kind, true, strPtr(c.ProjectID), strPtr(c.ExecutionID), body)
+		if err != nil {
+			return err
+		}
+	}
 	if err := commandCreate(q, db.CommandUpsertParams{
 		ID:          c.ID,
 		ExecutionID: strPtr(c.ExecutionID),
@@ -172,6 +192,7 @@ func commandPut(q *Request, c *agentCommand) error {
 		HandedOut:   c.HandedOut,
 		Traceparent: c.Traceparent,
 		Payload:     body,
+		PayloadRefs: refs,
 	}); err != nil {
 		return err
 	}

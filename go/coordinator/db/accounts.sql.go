@@ -698,12 +698,24 @@ func (q *Queries) AccountTakesWork(ctx context.Context, account string) (bool, e
 const limitReadingsSince = `-- name: LimitReadingsSince :many
 WITH w AS MATERIALIZED (
  SELECT d.execution_id, d.payload->'data'->'readings' AS readings, d.updated_at, d.seq FROM event d
- WHERE NOT d.delta AND d.type = 'limit_reading' AND d.updated_at >= $1
-)
-SELECT x.account_id::text AS account_id, r.value::jsonb AS reading, w.updated_at
- FROM w JOIN execution x ON x.id = w.execution_id CROSS JOIN LATERAL jsonb_array_elements(coalesce(w.readings,'[]'::jsonb)) r(value)
+ WHERE NOT d.delta AND d.type = 'limit_reading' AND d.updated_at >= $1 AND d.archive_sha256 IS NULL
+), readings AS (
+ SELECT x.account_id::text AS account_id, r.value::jsonb AS reading, w.updated_at, w.seq FROM w
+ JOIN execution x ON x.id = w.execution_id CROSS JOIN LATERAL jsonb_array_elements(coalesce(w.readings,'[]'::jsonb)) r(value)
  WHERE x.account_id IS NOT NULL
- ORDER BY w.updated_at, w.seq
+ UNION ALL
+ SELECT x.account_id::text AS account_id, h.reading, h.updated_at, h.event_seq AS seq
+ FROM limit_reading_hour h JOIN execution x ON x.id = h.execution_id
+ WHERE x.account_id IS NOT NULL AND h.updated_at >= $1
+), ranked AS (
+ SELECT account_id, reading, updated_at, seq,
+  row_number() OVER (PARTITION BY account_id, reading->>'period', date_trunc('hour', updated_at, 'UTC')
+                     ORDER BY updated_at DESC, seq DESC) AS recency
+ FROM readings
+)
+SELECT account_id, reading, updated_at FROM ranked
+WHERE updated_at >= now() - interval '72 hours' OR recency = 1
+ORDER BY updated_at, seq
 `
 
 type LimitReadingsSinceRow struct {

@@ -294,7 +294,13 @@ AS $function$ DECLARE r record; k text; i text; t text; s text; h text; p text; 
 CREATE OR REPLACE FUNCTION public.fleet_change()
  RETURNS trigger
  LANGUAGE plpgsql
-AS $function$ DECLARE r record; k text; i text; t text; s text; h text; w text; ek text; st text; signal text; task_signal text; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w := r.holder; st := nullif(r.target, ''); ELSIF TG_TABLE_NAME = 'project_recommendation' THEN k := 'project-recommendation'; i := r.id; ELSIF TG_TABLE_NAME IN ('delivery_state', 'delivery_pr', 'delivery_run', 'delivery_release', 'delivery_check') THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) = (to_jsonb(NEW) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) THEN RETURN NULL; END IF; k := 'delivery'; i := r.id; ELSIF TG_TABLE_NAME = 'host_observation' THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{last_seen_at,updated_at}'::text[]) = (to_jsonb(NEW) - '{last_seen_at,updated_at}'::text[]) THEN RETURN NULL; END IF; k := 'host'; i := r.id; h := r.id; ELSIF TG_TABLE_NAME = 'host_diagnosis' THEN IF TG_OP = 'UPDATE' AND OLD.reported_at IS NOT DISTINCT FROM NEW.reported_at THEN RETURN NULL; END IF; k := 'host'; i := r.host_id; h := r.host_id; ELSIF TG_TABLE_NAME IN ('managed_account', 'api_connection') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; w := r.holder; ELSIF TG_TABLE_NAME = 'connection_key' THEN k := 'connection-key'; i := r.id; ELSIF TG_TABLE_NAME IN ('access_grant', 'access_server') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; ELSIF TG_TABLE_NAME = 'project_app' THEN k := 'project-app'; i := r.id; ELSIF TG_TABLE_NAME = 'session' THEN k := 'session'; i := r.id; s := r.id; ELSIF TG_TABLE_NAME IN ('message', 'event') THEN k := 'event'; i := r.id; s := r.session_id; ELSIF TG_TABLE_NAME = 'command' THEN k := 'command'; i := r.id; h := r.host_id; s := r.session_id; ELSIF TG_TABLE_NAME = 'task' THEN k := 'task'; i := r.id; t := r.id;
+AS $function$ DECLARE r record; k text; i text; t text; s text; h text; w text; ek text; st text; signal text; task_signal text; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_OP = 'UPDATE' THEN
+ IF TG_TABLE_NAME = 'event' THEN
+  IF OLD.frame_digest IS NULL AND NEW.frame_digest IS NOT NULL THEN RETURN NULL; END IF;
+ ELSIF TG_TABLE_NAME = 'command' THEN
+  IF OLD.payload_refs IS NULL AND NEW.payload_refs IS NOT NULL AND OLD.updated_at = NEW.updated_at THEN RETURN NULL; END IF;
+ END IF;
+END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w := r.holder; st := nullif(r.target, ''); ELSIF TG_TABLE_NAME = 'project_recommendation' THEN k := 'project-recommendation'; i := r.id; ELSIF TG_TABLE_NAME IN ('delivery_state', 'delivery_pr', 'delivery_run', 'delivery_release', 'delivery_check') THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) = (to_jsonb(NEW) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) THEN RETURN NULL; END IF; k := 'delivery'; i := r.id; ELSIF TG_TABLE_NAME = 'host_observation' THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{last_seen_at,updated_at}'::text[]) = (to_jsonb(NEW) - '{last_seen_at,updated_at}'::text[]) THEN RETURN NULL; END IF; k := 'host'; i := r.id; h := r.id; ELSIF TG_TABLE_NAME = 'host_diagnosis' THEN IF TG_OP = 'UPDATE' AND OLD.reported_at IS NOT DISTINCT FROM NEW.reported_at THEN RETURN NULL; END IF; k := 'host'; i := r.host_id; h := r.host_id; ELSIF TG_TABLE_NAME IN ('managed_account', 'api_connection') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; w := r.holder; ELSIF TG_TABLE_NAME = 'connection_key' THEN k := 'connection-key'; i := r.id; ELSIF TG_TABLE_NAME IN ('access_grant', 'access_server') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; ELSIF TG_TABLE_NAME = 'project_app' THEN k := 'project-app'; i := r.id; ELSIF TG_TABLE_NAME = 'session' THEN k := 'session'; i := r.id; s := r.id; ELSIF TG_TABLE_NAME IN ('message', 'event') THEN k := 'event'; i := r.id; s := r.session_id; ELSIF TG_TABLE_NAME = 'command' THEN k := 'command'; i := r.id; h := r.host_id; s := r.session_id; ELSIF TG_TABLE_NAME = 'task' THEN k := 'task'; i := r.id; t := r.id;
  task_signal := '';
  IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND
    (NEW.state, NEW.pause_reason, NEW.wait_reason) IS DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason)) THEN
@@ -601,6 +607,26 @@ BEGIN
  SELECT EXISTS(SELECT 1 FROM session WHERE id=sid AND project_id IS NULL AND directed_by=who AND director_access_revoked_at IS NULL) INTO allowed;
  PERFORM set_config('fleet.project_ids',coalesce(prev,''),true); RETURN allowed;
 END $function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_payload_restore(body jsonb, refs jsonb, scope_id text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+DECLARE ref jsonb; value jsonb;
+BEGIN
+ FOR ref IN SELECT jsonb_array_elements(refs) LOOP
+  IF ref ? 'source' THEN
+   value := body #> ARRAY(SELECT jsonb_array_elements_text(ref->'source'));
+  ELSE
+   SELECT c.content INTO STRICT value FROM payload_content c
+    WHERE c.scope=scope_id AND c.skill_id=ref->>'skill_id' AND c.content_sha256=ref->>'content_sha256';
+  END IF;
+  body := jsonb_set(body, ARRAY(SELECT jsonb_array_elements_text(ref->'path')), value, false);
+ END LOOP;
+ RETURN body;
+END;
+$function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_project_app_id_taken(app text)
  RETURNS boolean
@@ -1561,6 +1587,23 @@ AS $function$
  SELECT CASE WHEN jsonb_typeof(v)='number' AND v::text ~ '^[0-9]{1,18}$' THEN v::text::bigint END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_usage_counts(u jsonb)
+ RETURNS TABLE(input_tokens bigint, output_tokens bigint, cache_read_tokens bigint, cache_write_tokens bigint, reasoning_tokens bigint)
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ WITH counts AS (
+  SELECT fleet_token_count(coalesce(u->'input_tokens',u->'inputTokens')) AS input,
+   fleet_token_count(coalesce(u->'output_tokens',u->'outputTokens')) AS output,
+   fleet_token_count(coalesce(u->'cache_read_input_tokens',u->'cached_input_tokens',u->'cachedInputTokens',u->'cachedReadTokens',u->'cache_read_tokens')) AS cache_read,
+   fleet_token_count(coalesce(u->'cache_creation_input_tokens',u->'cacheWriteInputTokens',u->'cachedWriteTokens',u->'cache_write_tokens')) AS cache_write,
+   fleet_token_count(coalesce(u->'reasoning_output_tokens',u->'reasoningOutputTokens',u->'thought_tokens',u->'thoughtTokens',u->'output_tokens_details'->'reasoning_tokens')) AS reasoning
+ )
+ SELECT CASE WHEN (u ? 'cached_input_tokens' OR u ? 'cachedInputTokens') AND input IS NOT NULL
+             THEN greatest(0, input - coalesce(cache_read,0)) ELSE input END,
+  output, cache_read, cache_write, reasoning FROM counts
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_visible(p_project text)
  RETURNS boolean
  LANGUAGE sql
@@ -1612,20 +1655,23 @@ AS $function$
   SELECT payload AS data, seq
   FROM event
   WHERE NOT delta AND execution_id=eid
+   AND NOT (coalesce(type, '')='usage.observation' AND archive_sha256 IS NOT NULL
+    AND coalesce(payload#>>'{data,fleetNormalized,lifecycle}', '')='usage.observation')
  ),
  evs AS (
   SELECT data->'data'->'fleetNormalized'->>'lifecycle' AS lc, data->'data'->'fleetNormalized'->'nativeUsage' AS u, seq
   FROM doc_evs WHERE jsonb_typeof(data->'data'->'fleetNormalized'->'nativeUsage')='object'
  ),
  calls AS (SELECT u->'last' AS u FROM evs WHERE lc='usage.observation' AND jsonb_typeof(u->'last')='object'),
+ hourly AS (SELECT * FROM usage_observation_hour WHERE execution_id=eid),
  rep AS (
   SELECT CASE WHEN jsonb_typeof(u->'last')='object' THEN u->'last' ELSE u END AS u FROM evs
-  WHERE lc IN ('result','turn.completed') AND NOT EXISTS (SELECT 1 FROM calls) ORDER BY seq DESC LIMIT 1
+  WHERE lc IN ('result','turn.completed') AND NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM hourly) ORDER BY seq DESC LIMIT 1
  ),
  inc_native AS (
   SELECT CASE WHEN jsonb_typeof(u->'last')='object' THEN u->'last' ELSE u END AS u FROM evs
   WHERE coalesce(lc,'') NOT IN ('usage.observation','result','turn.completed')
-   AND NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM rep)
+   AND NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM hourly) AND NOT EXISTS (SELECT 1 FROM rep)
  ),
  inc_assistant AS (
   SELECT DISTINCT ON (mid) mu AS u FROM (
@@ -1634,14 +1680,16 @@ AS $function$
     coalesce(d.data->'data'->'fleetNormalized'->'message'->'usage', d.data->'data'->'message'->'usage') AS mu,
     d.seq
    FROM doc_evs d
-   WHERE NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM rep)
+   WHERE NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM hourly) AND NOT EXISTS (SELECT 1 FROM rep)
     AND coalesce(d.data->'data'->'fleetNormalized'->>'lifecycle', d.data->'data'->>'type')='assistant'
     AND jsonb_typeof(d.data->'data'->'fleetNormalized'->'nativeUsage') IS DISTINCT FROM 'object'
   ) m WHERE jsonb_typeof(mu)='object' ORDER BY mid, seq DESC
  ),
  rows AS (
-  SELECT fleet_token_count(coalesce(u->'reasoning_output_tokens',u->'reasoningOutputTokens',u->'thought_tokens',u->'thoughtTokens',u->'output_tokens_details'->'reasoning_tokens')) AS reasoning
+  SELECT reasoning_tokens AS reasoning
   FROM (SELECT u FROM calls UNION ALL SELECT u FROM rep UNION ALL SELECT u FROM inc_native UNION ALL SELECT u FROM inc_assistant) x
+  CROSS JOIN LATERAL fleet_usage_counts(x.u)
+  UNION ALL SELECT reasoning_tokens FROM hourly
  ), n AS (
   SELECT CASE WHEN count(*)=count(reasoning) THEN sum(reasoning) END AS reasoning FROM rows
  )
@@ -1666,20 +1714,23 @@ AS $function$
   SELECT payload AS data, seq
   FROM event
   WHERE NOT delta AND execution_id=eid
+   AND NOT (coalesce(type, '')='usage.observation' AND archive_sha256 IS NOT NULL
+    AND coalesce(payload#>>'{data,fleetNormalized,lifecycle}', '')='usage.observation')
  ),
  evs AS (
   SELECT data->'data'->'fleetNormalized'->>'lifecycle' AS lc, data->'data'->'fleetNormalized'->'nativeUsage' AS u, seq
   FROM doc_evs WHERE jsonb_typeof(data->'data'->'fleetNormalized'->'nativeUsage')='object'
  ),
  calls AS (SELECT u->'last' AS u FROM evs WHERE lc='usage.observation' AND jsonb_typeof(u->'last')='object'),
+ hourly AS (SELECT * FROM usage_observation_hour WHERE execution_id=eid),
  rep AS (
   SELECT CASE WHEN jsonb_typeof(u->'last')='object' THEN u->'last' ELSE u END AS u FROM evs
-  WHERE lc IN ('result','turn.completed') AND NOT EXISTS (SELECT 1 FROM calls) ORDER BY seq DESC LIMIT 1
+  WHERE lc IN ('result','turn.completed') AND NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM hourly) ORDER BY seq DESC LIMIT 1
  ),
  inc_native AS (
   SELECT CASE WHEN jsonb_typeof(u->'last')='object' THEN u->'last' ELSE u END AS u FROM evs
   WHERE coalesce(lc,'') NOT IN ('usage.observation','result','turn.completed')
-   AND NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM rep)
+   AND NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM hourly) AND NOT EXISTS (SELECT 1 FROM rep)
  ),
  inc_assistant AS (
   SELECT DISTINCT ON (mid) mu AS u FROM (
@@ -1688,24 +1739,20 @@ AS $function$
     coalesce(d.data->'data'->'fleetNormalized'->'message'->'usage', d.data->'data'->'message'->'usage') AS mu,
     d.seq
    FROM doc_evs d
-   WHERE NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM rep)
+   WHERE NOT EXISTS (SELECT 1 FROM calls) AND NOT EXISTS (SELECT 1 FROM hourly) AND NOT EXISTS (SELECT 1 FROM rep)
     AND coalesce(d.data->'data'->'fleetNormalized'->>'lifecycle', d.data->'data'->>'type')='assistant'
     AND jsonb_typeof(d.data->'data'->'fleetNormalized'->'nativeUsage') IS DISTINCT FROM 'object'
   ) m WHERE jsonb_typeof(mu)='object' ORDER BY mid, seq DESC
  ),
  rows AS (
-  SELECT
-   fleet_token_count(coalesce(u->'input_tokens',u->'inputTokens')) AS input,
-   fleet_token_count(coalesce(u->'output_tokens',u->'outputTokens')) AS output,
-   fleet_token_count(coalesce(u->'cache_read_input_tokens',u->'cached_input_tokens',u->'cachedInputTokens',u->'cachedReadTokens',u->'cache_read_tokens')) AS cache_read,
-   fleet_token_count(coalesce(u->'cache_creation_input_tokens',u->'cacheWriteInputTokens',u->'cachedWriteTokens',u->'cache_write_tokens')) AS cache_write,
-   (u ? 'cached_input_tokens' OR u ? 'cachedInputTokens') AS input_has_cache
+  SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
   FROM (SELECT u FROM calls UNION ALL SELECT u FROM rep UNION ALL SELECT u FROM inc_native UNION ALL SELECT u FROM inc_assistant) x
+  CROSS JOIN LATERAL fleet_usage_counts(x.u)
+  UNION ALL SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM hourly
  ),
  n AS (
-  SELECT
-   sum(CASE WHEN input_has_cache AND input IS NOT NULL THEN greatest(0, input - coalesce(cache_read,0)) ELSE input END) AS input,
-   sum(output) AS output, sum(cache_read) AS cache_read, sum(cache_write) AS cache_write
+  SELECT sum(input_tokens) AS input, sum(output_tokens) AS output,
+   sum(cache_read_tokens) AS cache_read, sum(cache_write_tokens) AS cache_write
   FROM rows
  )
  UPDATE execution_totals SET

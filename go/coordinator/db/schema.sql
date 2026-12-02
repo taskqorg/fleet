@@ -426,7 +426,8 @@ CREATE TABLE command (
   "payload" jsonb NOT NULL,
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "payload_refs" jsonb
 );
 CREATE TABLE connection_key (
   "id" text NOT NULL,
@@ -627,7 +628,11 @@ CREATE TABLE event (
   "payload" jsonb NOT NULL,
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "payload_refs" jsonb,
+  "archive_store" text,
+  "archive_sha256" text,
+  "frame_digest" text
 );
 CREATE TABLE execution (
   "id" text NOT NULL,
@@ -876,6 +881,15 @@ CREATE TABLE lab_work (
   "next_attempt_at" timestamp with time zone NOT NULL,
   "last_error" text
 );
+CREATE TABLE limit_reading_hour (
+  "execution_id" text NOT NULL,
+  "hour" timestamp with time zone NOT NULL,
+  "period" text NOT NULL,
+  "event_id" text NOT NULL,
+  "event_seq" bigint NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL,
+  "reading" jsonb NOT NULL
+);
 CREATE TABLE limit_reading_latest (
   "account_id" text NOT NULL,
   "period" text NOT NULL,
@@ -915,6 +929,12 @@ CREATE TABLE message (
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
+);
+CREATE TABLE payload_content (
+  "scope" text NOT NULL,
+  "skill_id" text NOT NULL,
+  "content_sha256" text NOT NULL,
+  "content" jsonb NOT NULL
 );
 CREATE TABLE person (
   "email" text NOT NULL,
@@ -1809,6 +1829,15 @@ CREATE TABLE upload_finish_work (
   "next_attempt_at" timestamp with time zone NOT NULL,
   "last_error" text
 );
+CREATE TABLE usage_observation_hour (
+  "execution_id" text NOT NULL,
+  "hour" timestamp with time zone NOT NULL,
+  "input_tokens" bigint,
+  "output_tokens" bigint,
+  "cache_read_tokens" bigint,
+  "cache_write_tokens" bigint,
+  "reasoning_tokens" bigint
+);
 CREATE TABLE wake_outbox (
   "wake_id" uuid NOT NULL,
   "source_xid" xid8 NOT NULL,
@@ -1930,6 +1959,7 @@ CREATE FUNCTION fleet_issue_code(p_type text, p_project text, p_entity text) RET
 CREATE FUNCTION fleet_native_launch_work(event_type text, payload jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_own_projectless_execution(eid text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_own_projectless_session(sid text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_payload_restore(body jsonb, refs jsonb, scope_id text) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_project_app_id_taken(app text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_project_code(p_project text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_project_code_set(p_project text, p_code text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
@@ -1942,6 +1972,7 @@ CREATE FUNCTION fleet_task_derived(p_task text) RETURNS void LANGUAGE sql AS $$ 
 CREATE FUNCTION fleet_task_hidden_lineage_count(tid text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_token_count(v jsonb) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_usage_counts(u jsonb) RETURNS TABLE(input_tokens bigint, output_tokens bigint, cache_read_tokens bigint, cache_write_tokens bigint, reasoning_tokens bigint) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_visible(p_project text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_window_leaf_count(win_from timestamp with time zone, win_to timestamp with time zone) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_write_model(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
