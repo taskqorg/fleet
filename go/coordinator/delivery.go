@@ -370,6 +370,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
+		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
+		retain := func(err error) (collection, error) {
+			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error()}
+			if p := prev.repos[key]; p != nil {
+				r.items, r.landing, r.delivered, r.ci = p.items, p.landing, p.delivered, p.ci
+			}
+			return collection{repo: r}, err
+		}
 		if t.provider == "gitlab" {
 			var gl glRepo
 			var err error
@@ -386,7 +394,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				{"releases", &gl.releases},
 			} {
 				var body []byte
-				if body, err = gitlabRead(repoCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
+				if body, err = gitlabRead(pollCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
 					err = json.Unmarshal(body, r.into)
 				}
 				if err != nil {
@@ -394,11 +402,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				}
 			}
 			if err != nil {
-				r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error()}
-				if p := prev.repos[key]; p != nil {
-					r.items, r.landing, r.delivered, r.ci = p.items, p.landing, p.delivered, p.ci
-				}
-				return collection{repo: r}, err
+				return retain(err)
 			}
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
 			return collection{repo: &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, now)}, fresh: true}, nil
@@ -419,7 +423,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}{{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases}} {
 			var body []byte
 			// The read is made for the first project listing the repository (its token's access check).
-			if body, _, err = githubRead(repoCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
+			if body, _, err = githubRead(pollCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
 				err = json.Unmarshal(body, r.into)
 			}
 			if err != nil {
@@ -429,16 +433,12 @@ func deliveryPass(ctx context.Context, a *App) error {
 		name := t.owner + "/" + t.repo
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
-			r := &deliveryRepo{projects: t.projects, problem: name + ": " + err.Error()}
-			if p := prev.repos[key]; p != nil {
-				r.items, r.landing, r.delivered, r.ci = p.items, p.landing, p.delivered, p.ci
-			}
-			return collection{repo: r}, err
+			return retain(err)
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
 		// required: a connection that does not grant runs_completed_pr leaves failed checks unseen, not the repository.
 		if keyedRepo[key] {
-			if body, ferr := githubReadKeyed(repoCtx, a, t.projects[0], "runs_completed_pr", map[string]string{"owner": t.owner, "repo": t.repo}); ferr == nil {
+			if body, ferr := githubReadKeyed(pollCtx, a, t.projects[0], "runs_completed_pr", map[string]string{"owner": t.owner, "repo": t.repo}); ferr == nil {
 				if uerr := json.Unmarshal(body, &finished); uerr != nil {
 					log.Printf("delivery %s: failed checks unreadable: %v", name, uerr)
 				}
@@ -446,7 +446,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s: failed checks unread: %v", name, ferr)
 			}
 			// Removed from the merge queue: the latest finished merge_group runs, the same way (runs_completed_mq).
-			if body, ferr := githubReadKeyed(repoCtx, a, t.projects[0], "runs_completed_mq", map[string]string{"owner": t.owner, "repo": t.repo}); ferr == nil {
+			if body, ferr := githubReadKeyed(pollCtx, a, t.projects[0], "runs_completed_mq", map[string]string{"owner": t.owner, "repo": t.repo}); ferr == nil {
 				if uerr := json.Unmarshal(body, &queueDone); uerr != nil {
 					log.Printf("delivery %s: failed queue checks unreadable: %v", name, uerr)
 				}

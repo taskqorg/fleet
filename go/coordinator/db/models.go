@@ -1601,6 +1601,14 @@ type ProjectWriteRequest struct {
 	Result         []byte
 }
 
+type ProviderPollBackoff struct {
+	ID         string
+	Status     int16
+	Streak     int16
+	SkipReason string
+	RetryAt    *time.Time
+}
+
 type PublishingCiRecovery struct {
 	ID                string
 	ProjectID         string

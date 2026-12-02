@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var providerPollDelays = [...]time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+type providerPollTarget struct {
+	project, provider, resource, route, endpoint string
+	selector                                     string
+}
+
+func (t providerPollTarget) cause() string {
+	route := "keyed"
+	if t.provider == "github" && t.route == "public" {
+		route = "public"
+	}
+	return "problem:provider-poll:" + sha256hex(jsonBytes([]string{t.project, t.provider, t.resource, t.endpoint, t.selector, route}))
+}
+
+type providerPollReply struct {
+	status     int16
+	skipReason string // Telegram's accepted missing-chat/member replies
+}
+
+type providerPollDeferred struct {
+	providerPollReply
+	until time.Time
+}
+
+func (d *providerPollDeferred) Error() string {
+	return fmt.Sprintf("Provider returned HTTP %d. Next poll is eligible at %s.", d.status, d.until.UTC().Format(time.RFC3339))
+}
+
+func providerPollRetryAt(err error) time.Time {
+	switch err := err.(type) {
+	case *providerPollDeferred:
+		return err.until
+	case interface{ Unwrap() []error }:
+		var earliest time.Time
+		for _, cause := range err.Unwrap() {
+			if at := providerPollRetryAt(cause); !at.IsZero() && (earliest.IsZero() || at.Before(earliest)) {
+				earliest = at
+			}
+		}
+		return earliest
+	default:
+		return time.Time{}
+	}
+}
+
+func providerGatewayReply(line contract.CallLine) providerPollReply {
+	// An edge or gateway refusal is not a provider response. GatewayCall
+	// renders provider status codes as http-<status>.
+	code := deref(line.ErrorCode)
+	if line.CallId != "" && (line.Outcome == contract.CallOutcomeOk || code == fmt.Sprintf("http-%d", line.Status) || code == fmt.Sprintf("provider-%d", line.Status)) {
+		return providerPollReply{status: int16(line.Status)}
+	}
+	return providerPollReply{}
+}
+
+// The periodic callers serialize calls to each target. The circuit guards
+// provider calls inside their existing cadence, including the first pass after restart.
+func providerPoll[T any](ctx context.Context, a *App, target providerPollTarget, fetch func() (T, providerPollReply, error)) (T, error) {
+	id := target.cause()
+	var previous db.ProviderPollBackoffGetRow
+	var found bool
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		previous, err = q.db().ProviderPollBackoffGet(q.ctx(), id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	var zero T
+	if err != nil {
+		return zero, fmt.Errorf("read provider poll backoff: %w", err)
+	}
+	if previous.RetryAt != nil && time.Now().Before(*previous.RetryAt) {
+		return zero, &providerPollDeferred{providerPollReply{previous.Status, previous.SkipReason}, *previous.RetryAt}
+	}
+	value, reply, fetchErr := fetch()
+	if reply.status == 0 {
+		return value, fetchErr
+	}
+	retryAt, err := recordProviderPoll(ctx, a, id, target, previous, found, reply)
+	if err != nil {
+		return value, errors.Join(fetchErr, fmt.Errorf("record provider poll backoff: %w", err))
+	}
+	if retryAt != nil {
+		return value, errors.Join(fetchErr, &providerPollDeferred{reply, *retryAt})
+	}
+	return value, fetchErr
+}
+
+func recordProviderPoll(ctx context.Context, a *App, id string, target providerPollTarget, previous db.ProviderPollBackoffGetRow, found bool, reply providerPollReply) (*time.Time, error) {
+	success := reply.status >= 200 && reply.status < 300
+	next := db.ProviderPollBackoffPutParams{ID: id}
+	switch reply.status {
+	case 400, 403, 404:
+		next.Status, next.SkipReason, next.Streak = reply.status, reply.skipReason, 1
+		if previous.Status == reply.status && previous.SkipReason == reply.skipReason {
+			next.Streak = min(previous.Streak+1, int16(len(providerPollDelays)+2))
+		}
+		if next.Streak >= 3 {
+			next.RetryAt = new(time.Now().Add(providerPollDelays[next.Streak-3]))
+		}
+	default:
+		if !found || !success && previous.Streak == 0 {
+			return nil, nil
+		}
+	}
+	err := a.store.Write(ctx, nil, []string{"problems:" + id}, func(q *Request) error {
+		if success {
+			if err := q.db().ProviderPollBackoffDelete(q.ctx(), id); err != nil {
+				return err
+			}
+			return problemClose(q, id)
+		}
+		if err := q.db().ProviderPollBackoffPut(q.ctx(), next); err != nil || next.RetryAt == nil {
+			return err
+		}
+		text := fmt.Sprintf("%s %s returned HTTP %d for %s. Next poll eligible after %s.",
+			target.provider, target.endpoint, next.Status, target.resource, providerPollDelays[next.Streak-3])
+		return problemRaise(q, "provider-poll", Problem{
+			Cause: id, ProjectID: target.project, Text: text, RefreshText: true,
+			Data: struct {
+				Provider string    `json:"provider"`
+				Endpoint string    `json:"endpoint"`
+				Resource string    `json:"resource"`
+				Route    string    `json:"route"`
+				Status   int16     `json:"status"`
+				RetryAt  time.Time `json:"retryAt"`
+			}{target.provider, target.endpoint, target.resource, target.route, next.Status, *next.RetryAt},
+		})
+	})
+	return next.RetryAt, err
+}

@@ -150,8 +150,8 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 	}
 	problems := []string{}
 	var keyed bool
-	runsOf := func(tool string, kv ...string) []ciRun {
-		b, k, err := githubRead(ctx, a, ciProject, tool, args(kv...))
+	runsOf := func(readCtx context.Context, tool string, kv ...string) []ciRun {
+		b, k, err := githubRead(readCtx, a, ciProject, tool, args(kv...))
 		keyed = keyed || k
 		var r struct {
 			Runs []ciRun `json:"workflow_runs"`
@@ -206,8 +206,9 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 		}
 		return int64(*r.ID)
 	}
-	active := append(runIDs(runsOf("runs_in_progress")), runIDs(runsOf("runs_queued"))...)
-	recent := runsOf("runs_recent", "date", today)
+	pollCtx := forgePollContext(ctx, "github.com", ciOwner+"/"+ciRepo)
+	active := append(runIDs(runsOf(pollCtx, "runs_in_progress")), runIDs(runsOf(pollCtx, "runs_queued"))...)
+	recent := runsOf(ctx, "runs_recent", "date", today)
 	jobs := []contract.CiJob{}
 	type acc struct {
 		minutes float64

@@ -186,7 +186,7 @@ var telegramHealth struct {
 	botUsername string
 	readsGroups bool
 	menuSet     bool                            // the command menu is set (telegramMenu), once per start
-	menuTried   time.Time                       // the last attempt to set it
+	menuRetryAt time.Time                       // next attempt to set it
 	conductor   *contract.TelegramConductorCall // the last model call
 }
 
@@ -273,16 +273,20 @@ func telegramPoll(ctx context.Context, a *App) error {
 		telegramHealth.Unlock()
 	}
 	telegramHealth.Lock()
-	menu, tried := telegramHealth.menuSet, telegramHealth.menuTried
+	menu, retryAt := telegramHealth.menuSet, telegramHealth.menuRetryAt
 	telegramHealth.Unlock()
-	if !menu && time.Since(tried) > 10*time.Minute {
+	if !menu && !time.Now().Before(retryAt) {
 		// The menu follows the registry of this build; a refusal is logged and tried again later, never stopping intake.
 		err := telegramMenu(ctx, a)
 		if err != nil {
 			slog.Warn("telegram command menu not set", "err", err.Error())
 		}
 		telegramHealth.Lock()
-		telegramHealth.menuSet, telegramHealth.menuTried = err == nil, time.Now()
+		retryAt := time.Now().Add(10 * time.Minute)
+		if due := providerPollRetryAt(err); !due.IsZero() && due.Before(retryAt) {
+			retryAt = due
+		}
+		telegramHealth.menuSet, telegramHealth.menuRetryAt = err == nil, retryAt
 		telegramHealth.Unlock()
 	}
 	var offset int64

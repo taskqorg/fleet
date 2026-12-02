@@ -164,7 +164,14 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	public := func() ([]byte, error) {
 		// A failed public read is kept too (a rate-limited address must not ask again before the cache expires), but
 		// not a caller that left: its cancelled read says nothing about GitHub.
-		return githubOnce(ctx, "public "+path, 5*time.Minute, func() ([]byte, error) { return githubPublic(ctx, path) }, func(error) bool { return ctx.Err() == nil })
+		return githubOnce(ctx, "public "+path, 5*time.Minute, func() ([]byte, error) {
+			return forgePollRead(ctx, a, project, "github", "public", tool, func() ([]byte, providerPollReply, error) {
+				return githubPublic(ctx, path)
+			})
+		}, func(err error) bool {
+			var deferred *providerPollDeferred
+			return ctx.Err() == nil && !errors.As(err, &deferred)
+		})
 	}
 	githubMu.Lock()
 	refused := time.Since(githubRefused[tool]) < 5*time.Minute
@@ -174,7 +181,9 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 		body, err = public()
 		return body, false, err
 	}
-	body, err = githubOnce(ctx, cacheKey, ttl, func() ([]byte, error) { return githubGateway(ctx, a, connection, project, tool, args) }, func(err error) bool { return err == nil })
+	body, err = githubOnce(ctx, cacheKey, ttl, func() ([]byte, error) {
+		return readForgeGateway(ctx, a, "github", connection, project, tool, args)
+	}, func(err error) bool { return err == nil })
 	if errors.Is(err, errNotGranted) {
 		// A grant gap is the connection's settings, not a refused key: the keyless API would hide it behind its 60
 		// reads an hour (403 for hours, 2026-11-26). The call is recorded and problem problem:grant:<connection> names the fix.
@@ -182,10 +191,13 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	}
 	if err != nil && isPublic && ctx.Err() == nil {
 		// A refused key (expired, wrong lifetime for the org) must not blank the public repository.
-		log.Printf("github %s keyed: %v; read public", tool, err)
-		githubMu.Lock()
-		githubRefused[tool] = time.Now()
-		githubMu.Unlock()
+		var deferred *providerPollDeferred
+		if !errors.As(err, &deferred) {
+			log.Printf("github %s keyed: %v; read public", tool, err)
+			githubMu.Lock()
+			githubRefused[tool] = time.Now()
+			githubMu.Unlock()
+		}
 		body, err = public()
 		return body, false, err
 	}
@@ -221,21 +233,23 @@ func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map
 	if strings.Contains(path, "{") {
 		return nil, fmt.Errorf("github %s: a path field is missing", tool)
 	}
-	return githubOnce(ctx, "key "+connection+" "+project+" "+path, 30*time.Second, func() ([]byte, error) { return githubGateway(ctx, a, connection, project, tool, args) }, func(err error) bool { return err == nil })
+	return githubOnce(ctx, "key "+connection+" "+project+" "+path, 30*time.Second, func() ([]byte, error) {
+		return readForgeGateway(ctx, a, "github", connection, project, tool, args)
+	}, func(err error) bool { return err == nil })
 }
 
-func githubPublic(ctx context.Context, path string) (_ []byte, err error) {
+func githubPublic(ctx context.Context, path string) (_ []byte, _ providerPollReply, err error) {
 	ctx, span := deliverySpan(ctx, "forge-request")
 	defer func() { span.End(err) }()
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com"+path, nil)
 	if err != nil {
-		return nil, err
+		return nil, providerPollReply{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "fleet-coordinator")
 	res, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, providerPollReply{}, err
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20+1))
@@ -245,7 +259,7 @@ func githubPublic(ctx context.Context, path string) (_ []byte, err error) {
 	if err == nil && res.StatusCode != 200 {
 		err = fmt.Errorf("GitHub %d on %s", res.StatusCode, strings.SplitN(path, "?", 2)[0])
 	}
-	return b, err
+	return b, providerPollReply{status: int16(res.StatusCode)}, err
 }
 
 // readToks: one minted token per connection and project for the coordinator's own reads (GitHub screens, the Bugsink
@@ -432,28 +446,45 @@ func wakeReadTokens() {
 	}
 }
 
-// githubGateway: one call through the gateway with the connection's shared read token, recorded as a tool_run.
-func githubGateway(ctx context.Context, a *App, connection, project, tool string, args map[string]string) (_ []byte, err error) {
-	if gatewayURL() == "" {
-		return nil, fmt.Errorf("github %s: connection-unavailable", tool)
+type forgePollRepoKey struct{}
+
+func forgePollContext(ctx context.Context, host, repo string) context.Context {
+	return context.WithValue(ctx, forgePollRepoKey{}, strings.ToLower(host+"/"+repo))
+}
+
+func forgePollRead(ctx context.Context, a *App, project, provider, route, tool string, fetch func() ([]byte, providerPollReply, error)) ([]byte, error) {
+	if repo, ok := ctx.Value(forgePollRepoKey{}).(string); ok {
+		return providerPoll(ctx, a, providerPollTarget{project: project, provider: provider, resource: repo, route: route, endpoint: tool}, fetch)
 	}
-	tokenCtx, tokenSpan := deliverySpan(ctx, "forge-token")
-	token, release, err := readTokenFor(tokenCtx, a, connection, project)
-	tokenSpan.End(err)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	ctx, request := deliverySpan(ctx, "forge-request")
-	defer func() { request.End(err) }()
-	line := gatewayCall(ctx, token, connection, tool, args, gatewayProviders["github"].Tools[tool].Idempotent)
-	if line.Outcome != contract.CallOutcomeOk && deref(line.ErrorCode) == "unknown-tool" {
-		return nil, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
-	}
-	if line.Outcome != contract.CallOutcomeOk {
-		return nil, fmt.Errorf("github %s: %s %d", tool, deref(line.ErrorCode), line.Status)
-	}
-	return line.Output, nil
+	body, _, err := fetch()
+	return body, err
+}
+
+// readForgeGateway makes one provider call with the shared read token, recorded as a tool_run.
+func readForgeGateway(ctx context.Context, a *App, provider, connection, project, tool string, args map[string]string) ([]byte, error) {
+	return forgePollRead(ctx, a, project, provider, connection, tool, func() (_ []byte, _ providerPollReply, err error) {
+		if gatewayURL() == "" {
+			return nil, providerPollReply{}, fmt.Errorf("%s %s: connection-unavailable", provider, tool)
+		}
+		tokenCtx, tokenSpan := deliverySpan(ctx, "forge-token")
+		token, release, err := readTokenFor(tokenCtx, a, connection, project)
+		tokenSpan.End(err)
+		if err != nil {
+			return nil, providerPollReply{}, err
+		}
+		defer release()
+		ctx, request := deliverySpan(ctx, "forge-request")
+		defer func() { request.End(err) }()
+		line := gatewayCall(ctx, token, connection, tool, args, gatewayProviders[provider].Tools[tool].Idempotent)
+		reply := providerGatewayReply(line)
+		if line.Outcome != contract.CallOutcomeOk {
+			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
+				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
+			}
+			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, deref(line.ErrorCode), line.Status)
+		}
+		return line.Output, reply, nil
+	})
 }
 
 // gitlabConnectionOf finds an active gateway API connection for a GitLab host/owner (gitlab-<host>, gitlab-<owner>, or gitlab).
@@ -516,23 +547,7 @@ func gitlabRead(ctx context.Context, a *App, project, host, owner, repoConn, too
 	if strings.Contains(path, "{") {
 		return nil, fmt.Errorf("gitlab %s: a path field is missing", tool)
 	}
-	return githubOnce(ctx, "key "+connection+" "+project+" "+host+" "+path, 30*time.Second, func() (_ []byte, err error) {
-		if gatewayURL() == "" {
-			return nil, fmt.Errorf("gitlab %s: connection-unavailable", tool)
-		}
-		tokenCtx, tokenSpan := deliverySpan(ctx, "forge-token")
-		token, release, err := readTokenFor(tokenCtx, a, connection, project)
-		tokenSpan.End(err)
-		if err != nil {
-			return nil, err
-		}
-		defer release()
-		ctx, request := deliverySpan(ctx, "forge-request")
-		defer func() { request.End(err) }()
-		line := gatewayCall(ctx, token, connection, tool, args, gatewayProviders["gitlab"].Tools[tool].Idempotent)
-		if line.Outcome != contract.CallOutcomeOk {
-			return nil, fmt.Errorf("gitlab %s: %s %d", tool, deref(line.ErrorCode), line.Status)
-		}
-		return line.Output, nil
+	return githubOnce(ctx, "key "+connection+" "+project+" "+host+" "+path, 30*time.Second, func() ([]byte, error) {
+		return readForgeGateway(ctx, a, "gitlab", connection, project, tool, args)
 	}, func(err error) bool { return err == nil })
 }
