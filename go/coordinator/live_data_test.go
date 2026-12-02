@@ -139,6 +139,26 @@ func TestLiveTriad(t *testing.T) {
 		burn.IncompleteRuns == 0 || unknown.Releases != nil || unknown.ReleaseCoverageReason == "" || unknown.IncompleteRuns != 2 {
 		t.Fatalf("release and spend coverage: %+v", got.Waste)
 	}
+	// The same completed attempt can arrive again with its corrected start.
+	// Before it does, classify only the other, confirmed first pass.
+	write(`UPDATE delivery_pr SET payload=jsonb_set(payload,'{queueRuns}','1') WHERE number=2`)
+	write(`UPDATE delivery_run SET payload=payload-'started' || '{"unplacedAttempts":[2]}'::jsonb WHERE run_id=1`)
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "window": map[string]string{"from": stamp(0), "to": stamp(180)},
+	}, e.ownerHeaders(), &got)
+	if value := got.Lead[0].FirstPass; value == nil || *value != 1 {
+		t.Fatalf("only the known first pass qualifies: %v", value)
+	}
+	write(`UPDATE delivery_run SET payload=(payload-'unplacedAttempts') || jsonb_build_object('started',$1::text) WHERE run_id=1`, stamp(28))
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "window": map[string]string{"from": stamp(0), "to": stamp(180)},
+	}, e.ownerHeaders(), &got)
+	if value := got.Lead[0].FirstPass; value == nil || *value != .5 {
+		t.Fatalf("the corrected pre-merge retry qualifies: %v", value)
+	}
+	write(`UPDATE delivery_pr SET payload=jsonb_set(payload,'{queueRuns}','2') WHERE number=2`)
+	write(`DELETE FROM delivery_run WHERE run_id=1`)
+
 	// An absent run endpoint removes only that task from timing. The other task still supplies the hour.
 	write(`UPDATE execution SET ended_at=NULL WHERE id='triad-first-run'`)
 	// The pending release can still land during the hour following publication.

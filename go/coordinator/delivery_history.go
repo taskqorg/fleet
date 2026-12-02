@@ -488,7 +488,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	var todo []dhRun
 	queued := map[int64]bool{} // a run on two pages (the list moved between reads) is read once
 	for _, r := range runs {
-		if o, ok := have[r.ID]; r.Status != "completed" || ok && o.Attempt == r.Attempt || tries[r.ID] >= dhRetries || queued[r.ID] {
+		if o, ok := have[r.ID]; r.Status != "completed" || ok && queueAttemptCurrent(o, r) || tries[r.ID] >= dhRetries || queued[r.ID] {
 			continue
 		}
 		if previous, ok := have[r.ID]; ok && previous.Pr != nil {
@@ -922,6 +922,11 @@ func uiOnlyRelease(tag string) bool { return uiReleaseTag.MatchString(tag) }
 // deliveryReleaseTag: a tag that delivers the merges it covers, a native v<version> or a UI-only release; both share one
 // version sequence (release.yml). Any other tag is no Fleet release.
 func deliveryReleaseTag(tag string) bool { return strings.HasPrefix(tag, "v") || uiOnlyRelease(tag) }
+
+func queueAttemptCurrent(previous contract.DeliveryRun, next dhRun) bool {
+	return next.Attempt < previous.Attempt ||
+		next.Attempt == previous.Attempt && (previous.Started != nil || next.StartedAt == "")
+}
 
 // Keep a completed attempt observed by merge when a newer attempt belongs to a
 // later time or has no evidence of when it ran.

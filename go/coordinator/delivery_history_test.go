@@ -568,4 +568,13 @@ func TestRetainQueueAttemptWithMissingRetryTime(t *testing.T) {
 	if !keep || !changed || resolved.Attempt != 2 || len(resolved.UnplacedAttempts) != 0 {
 		t.Fatalf("post-merge timestamp did not resolve its unknown retry: %+v", resolved)
 	}
+	storedWithoutStart := contract.DeliveryRun{Attempt: 2, UnplacedAttempts: []int64{2}}
+	corrected := dhRun{Attempt: 2, StartedAt: "2026-12-01T12:01:00Z"}
+	if queueAttemptCurrent(storedWithoutStart, corrected) || len(queueUnplacedAttempts(storedWithoutStart, corrected)) != 0 {
+		t.Fatal("a repeated attempt must add its newly observed start and clear the unresolved entry")
+	}
+	if !queueAttemptCurrent(storedWithoutStart, dhRun{Attempt: 1}) {
+		t.Fatal("an older provider observation must not replace a newer recorded attempt")
+	}
+
 }
