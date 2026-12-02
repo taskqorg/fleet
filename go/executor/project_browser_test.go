@@ -3,6 +3,7 @@ package main
 // Requirement: browser access is project-granted through normal MCP, never arbitrary origins.
 // Risk: a missing binding or cross-origin navigation launches an unscoped host browser.
 import (
+	"context"
 	"encoding/json"
 	"image/color"
 	"image/png"
@@ -17,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 func TestProjectBrowserScope(t *testing.T) {
@@ -543,6 +546,51 @@ module.exports={chromium:{}};
 	output, err := cmd.Output()
 	if err != nil || !strings.Contains(string(output), "https://fleet.ufobe.com") || strings.Contains(string(output), "invented-") {
 		t.Fatal("managed browser did not advertise its scoped origin without credential output")
+	}
+}
+
+// Host readiness distinguishes credential retrieval failures without reporting
+// a response body, redirect URL, coordinator URL, or credential value.
+func TestProjectBrowserProductionRetrievalProblems(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"redirect", http.StatusFound, "", "browser access route returned HTTP 302"},
+		{"refused", http.StatusForbidden, "invented-private-detail", "browser access route returned HTTP 403"},
+		{"edge unavailable", http.StatusServiceUnavailable, "invented-private-detail", "browser access route returned HTTP 503"},
+		{"credential invalid", http.StatusServiceUnavailable, enc(M{"message": contract.ProductionBrowserCredentialInvalid}), contract.ProductionBrowserCredentialInvalid},
+		{"invalid JSON", http.StatusOK, "invented-private-detail", "coordinator returned an invalid browser credential reply"},
+		{"incomplete credential", http.StatusOK, `{"clientId":"invented-private-detail"}`, "coordinator returned an invalid browser credential reply"},
+		{"ungranted", http.StatusOK, `{}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", "/access-login?session=invented-private-detail")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer coordinator.Close()
+			e := &executor{url: coordinator.URL, token: "invented-host-token"}
+			want := tc.want
+			if want != "" && want != contract.ProductionBrowserCredentialInvalid {
+				want = "Production browser credential could not be retrieved (" + want + ")"
+			}
+			if ready, detail := e.probeProductionBrowser(); ready || detail != want {
+				t.Fatalf("readiness = %t, %q, want false, %q", ready, detail, want)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e := &executor{url: "http://127.0.0.1:1", stopCtx: ctx}
+	if ready, detail := e.probeProductionBrowser(); ready || detail != "Production browser credential could not be retrieved (coordinator request failed before receiving a response)" {
+		t.Fatalf("cancelled request readiness = %t, %q", ready, detail)
 	}
 }
 
