@@ -71,7 +71,7 @@ const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasin
 
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
 type Problem = { host: string | null; cause: string; text: string; n: number; since: number; latest: number };
-type LiveReturn = { hour?: number; scroll: number; focus?: string };
+type LiveReturn = { hour?: number; scroll: number; focus?: string; rowTop?: number };
 const LIVE_FOCUS = ['.li-plot[data-plot="flow"]', '.li-plot[data-plot="cost"]', '.li-latest', '.li h2', '.live-bar button'];
 
 export function Live(props: { wall: boolean }) {
@@ -135,8 +135,14 @@ export function Live(props: { wall: boolean }) {
     const remember = () => {
       // A reload while the opener is still loading must retain the existing snapshot.
       if (restoring || !view.isConnected || nav.currentEntry !== entry) return;
+      const scroller = view.closest('.shell-main');
+      const opener = document.activeElement;
+      const rowTop = scroller && opener instanceof HTMLElement && view.contains(opener) &&
+        opener.dataset.liveReturn && opener.dataset.liveReturn === focusKey
+        ? opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+        : undefined;
       nav.updateCurrentEntry({ state: { ...entry.getState(), live: {
-        hour: pickedHour, scroll: view.closest('.shell-main')?.scrollTop ?? 0, focus: focusKey,
+        hour: pickedHour, scroll: scroller?.scrollTop ?? 0, focus: focusKey, rowTop,
       } satisfies LiveReturn } });
     };
     nav.addEventListener('navigate', remember);
@@ -377,11 +383,20 @@ export function Live(props: { wall: boolean }) {
         ? view.querySelector<HTMLElement>(key)
         : [...view.querySelectorAll<HTMLElement>('a[href], [data-live-return]')].find(node => (node.dataset.liveReturn ?? node.getAttribute('href')) === key))
         : null;
-      const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= returning.scroll);
+      let scroll = returning.scroll;
+      if (scroller && opener?.dataset.liveReturn) {
+        // On mobile, late content above In work can move the row far from its saved page offset.
+        const row = opener.getBoundingClientRect();
+        const rowStart = scroller.scrollTop + row.top - scroller.getBoundingClientRect().top;
+        const rowTop = returning.rowTop ?? rowStart - scroll;
+        const visibleTop = Math.max(0, Math.min(rowTop, scroller.clientHeight - row.height));
+        scroll = Math.max(0, rowStart - visibleTop);
+      }
+      const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= scroll);
       const settled = returnReads.every(read => !!(read.error || (read.data && !read.restored)));
       if (!canRestore && !settled) return;
       restoring = false;
-      if (scroller) scroller.scrollTop = returning.scroll;
+      if (scroller) scroller.scrollTop = scroll;
       opener?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
