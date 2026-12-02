@@ -110,8 +110,13 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
       const scroller = scrollPane(page);
       if (!scroller) { cancel(); return; }
       let opener: HTMLElement | null = null;
+      let fallback: HTMLElement | null = null;
       const restore = () => {
-        if (!opener?.isConnected) return;
+        if (!opener?.isConnected) {
+          scroller.scrollTop = returning.scroll;
+          if (rowReturn && fallback?.isConnected) fallback.scrollIntoView({ block: 'nearest' });
+          return;
+        }
         const relative = opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
         const maximumTop = Math.max(0, scroller.clientHeight - opener.offsetHeight);
         const top = Math.max(0, Math.min(maximumTop, returning.offset));
@@ -127,12 +132,11 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
           focus(opener);
           return;
         }
-        const fallback = rowReturn
+        fallback = rowReturn
           ? page.querySelector<HTMLElement>('[aria-label="In work"] .live-open') ?? page.querySelector<HTMLElement>('.li-window-day')
           : page.querySelector<HTMLElement>('.recovery-open');
+        restore();
         if (fallback && focused === fallback) return;
-        scroller.scrollTop = returning.scroll;
-        if (rowReturn) fallback?.scrollIntoView({ block: 'nearest' });
         focus(fallback);
       };
       restoreOpener();
