@@ -41,6 +41,7 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 | Evidence record | A measurement or source finding that a specification or code cites for its exact numbers | Unchanged after merge except link fixes. Deleted when nothing cites it. |
 | Working paper | Brief, draft, review report, drift report, handoff, screenshot, rejected prototype, research notes | Never committed. Lives in the pull request description or comments, CI artifacts, a task, or local `.egm/` (git-ignored). |
 
+- The root contract owns Fleet-wide invariants, architecture boundaries and the subsystem map. A domain contract under `docs/contracts/` is a specification that owns detailed subsystem rules. Link it from the root contract and list it in the [topic index](../README.md#topics). Routine changes edit the specification that owns the affected rule.
 - An accepted design is the specification of its topic. Where a topic has both an area page and a design, the rework merges them into one file.
 - A decision's reason goes next to its rule in one sentence. The discussion stays in the pull request ([rule homes](https://github.com/taskqorg/specq/blob/13772b779be68103d0581d61a5f8fe7af2b92dd1/engineering/principles.md#rule-homes)).
 - A conclusion goes into the specification. An evidence record stays only when a citation needs its exact numbers.

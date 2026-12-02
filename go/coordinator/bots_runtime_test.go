@@ -8,7 +8,7 @@ import (
 	"fleet/contract"
 )
 
-// Requirement: fleet.md#persistent-bots: a fresh native thread gets the bot's memory body once; a resumed Codex thread
+// Requirement: docs/contracts/persistent-bots.md#persistent-bots: a fresh native thread gets the bot's memory body once; a resumed Codex thread
 // whose run has bot_get gets instructions no memory save changes, a pointer to bot_get and the memory revision after
 // its request. Any other resumed run keeps the body.
 // Risk: a bot that saves its memory on every run has its whole instructions appended to the resumed thread on every

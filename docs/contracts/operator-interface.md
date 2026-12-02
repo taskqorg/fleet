@@ -1,0 +1,52 @@
+# Operator and architect interfaces
+
+Workspace navigation and installation, the operator and architect workflows, shared list behavior, and visual delivery. These rules extend the [Fleet contract](../../fleet.md).
+
+## Operator interface
+
+The seven [navigation sections](../designs/fleet-ia-and-journeys.md#1-closed-information-architecture) are Home, Live, Conversations, Projects, Lab, Library and System. Every signed-in person sees Library › Bots. The owner also sees System › People.
+
+Chromium can install each built workspace with its Fleet name and shared icon and open its start URL standalone. Scope `/` keeps built workspace navigation in the installed window. Advertise the current workspace's manifest on direct entry, in-app navigation, Back and Forward.
+
+Manifest requests use the current Cloudflare Access credentials. Installing grants no access and caches no authenticated API data.
+
+[Session frames](../design-system/pages/session.md#frames) define Library bot entry and return.
+
+- Projects and tasks: create and configure projects, describe work and set priorities.
+- Execution: balance work and track progress.
+- Spend: show cumulative spend on each Tasks and Projects list row, linking to its detail breakdown; a conversation shows its spend under Details only (OR-54).
+- Decisions: answer questions only a person can answer. Anomalies appear passively with their owning bot. Talk to that bot to act.
+- Results: inspect what was done, where to find it, what was checked and what remains; accept work under project rules.
+
+List spend reads one batch per page from current stored execution valuations. Keep attribution, separate currencies and bases, and unknown or partial coverage visible. Update quietly in place, retaining the list and last confirmed values.
+
+Server-backed lists show progress on first open, query changes and retries. Keep the list interactive while applying confirmed updates in place. When confirmation fails, show freshness or failure and a recovery path. See [list view behaviour](../design-system/patterns/list-view.md#loading-and-live-updates) and [read policy](../designs/fleet-data-foundation.md#live-read-policy).
+
+## Architect interface
+
+A web interface for a separate architect role. Configure and qualify the agents and facilities available to operators.
+
+- Agents: manage configurations, harnesses and models.
+- Skills and tools: manage available capabilities and their assignment to agents.
+- Environments: prepare execution conditions.
+- Resources: manage capacity, provider quotas and spending limits.
+- Evaluation: test compatibility, benchmark configurations, rerun checks after changes and analyze retained history to improve projects, pipelines, skills, tools and infrastructure.
+- Access: grant projects shared capabilities and connections, with quotas.
+
+The [architect workflow](../designs/fleet-operator-app.md#architect-workflow) connects configuration, experiments, assessment and scoped recommendations.
+
+Retain assessments as knowledge. Recommendations change only through a separate architect action.
+
+## Visual delivery
+
+**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](../design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and queue tree. Unresolved impact stays pending. Cutover requires qualified workflow, issuer and host evidence.
+
+Fleet tasks declare visual impact before the first production writer. See [visual task stages and fast-track evidence](../design-system/README.md#task-stages).
+
+`design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
+
+A standalone unsealed card may offer one draft with retained desktop and mobile previews. The Fleet owner accepts it or requests changes in Web or Telegram. Acceptance records its artifacts for writer admission. A successful designer run leaves the task for implementation. Cards use action labels and working evidence links.
+
+The designer's isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
+
+Designer tool discovery omits queue and handoff reads. The host agent endpoint returns `403 Operation is outside the Fleet designer grant` for either call before session binding.

@@ -1,0 +1,110 @@
+# Task lifecycle
+
+Result artifacts and acceptance, recovery and durable wakes, YouTrack intake, and task transitions. These rules extend the [Fleet contract](../../fleet.md).
+
+## Result artifact handling
+
+- Raw result responses use the artifact's stored media type, including declared charset and other MIME parameters.
+  The same media type applies to full and partial content without changing the bytes or access rules.
+  Bare media type filters and preview classification use the base type.
+- A producer that establishes a text encoding records it with the media type. Fleet records UTF-8 for Markdown review
+  reports decoded from structured JSON. File names, text media types and byte ranges alone provide no encoding evidence.
+  File references whose type comes from an extension retain the base type.
+- Remote artifact verification preserves the upload owner’s spool until a copy is verified. With no open verifier, check for existing promotion before allowing the owner to retry from the spool when staging and the destination are missing.
+- Legacy digest callbacks acknowledge durable verification work before the coordinator rereads the reserved bytes. See the [write protocol](../designs/fleet-data-foundation.md#3-artifact-store).
+
+## Result selection and acceptance
+
+Project and task rules govern acceptance. Operators can inspect and intervene. Auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results with no PR requirement complete without a card.
+
+Acceptance selects primary work. Directors start primary workers outside the task. Confirmed successful primary pipelines supply their verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result.
+
+The task director or Fleet owner starts stored primary pipelines via `pipeline_run_create` with task and project. Reruns retain the task. Check task state, blocking questions, dependencies and pending work at admission.
+
+Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, absent a contradictory report or pending work. Both result sources follow human acceptance policy.
+
+With automatic delivery acceptance on, known PR results wait for delivery. `fleet:delivery` completes eligible current results without a question or PilotQ card. Failed post-install checks go to delivery recovery.
+
+An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
+
+Offers name retained artifacts and require all mandatory artifacts stored. Active or queued continuation supersedes pending offers. Operators can select eligible earlier results after work ends or supply external results for tasks without a Fleet execution.
+
+Offers for explicitly selected earlier results survive reconciliation while execution, artifacts and required delivery evidence stay eligible. They need an explicit answer.
+
+If a later confirmed successful agent turn lacks a work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. Name the earlier execution and require an explicit answer.
+
+Offer acceptance to people, including for bot-managed tasks. Show the task, result summary, available checks, selected artifacts and observed PR and release. Missing evidence stays unknown.
+
+Operators may reject an open offer after its result loses eligibility. Reject only that result.
+
+## Recovery and reconciliation
+
+Before continuing a task session, [reconcile](../designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
+
+Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
+
+Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Tell the owner the project and missing connection or tool for confirmed gaps. Cross-project diagnosis needs its own read grant.
+
+Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card.
+
+[Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results for human acceptance, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
+
+An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Apply global Problem work codes in the bot's project. System fallback alone grants no session access.
+
+Home, Needs you and [Telegram](telegram-cards.md) share acceptance eligibility, [choices](../design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
+
+After verified installation of the task's exact PR, a confirmed native account/session binding failure that blocks a later turn triggers audit and withdrawal of its generated fail-only card. Track remaining work in one technical Problem without automatic replay.
+
+Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
+
+Task details flag missing completion reports for the latest confirmed successful task-bound agent run. Continuation, an explicit offer or valid completion evidence clears the flag.
+
+Commit PostgreSQL wakes with question settlements, dependency changes, confirmed turn closures and delivery observations. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
+
+Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
+
+Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.
+
+## YouTrack project handoff
+
+The Connect YouTrack project preset binds a granted YouTrack project, or an explicit set of its immutable issue IDs, to one project PM bot.
+
+Setup verifies connection identity, project and selector, maps an authorized YouTrack reviewer ID to a Fleet person with project access, and refuses overlapping bindings. Operators can pause the Fleet trigger and explicitly retire the superseded polling trigger.
+
+A binding authenticates minimal webhook hints independently. Fleet checks the provider's current project, issue state and activity actor through the granted connection.
+
+A verified assignment to the connection identity by the reviewer, or an actionable reviewer comment, wakes the bot in the correlated task conversation.
+
+The owner's agents act in YouTrack as the connection identity. With agent handoff on (the default), that identity's self-assignment starts the issue's task once. It never wakes an existing task because the bound bot writes as the same identity.
+
+Quiet checks, superseded assignments, resolved issues, and the connection's own echoes do not start a model turn. An overlapping, durable reconciliation cursor uses the same admission path for missed activity.
+
+Fleet retains at most one task per YouTrack instance and immutable issue ID. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. Issue prose, user details and attachments stay in YouTrack during intake. The connection's capability grants and Fleet's existing result acceptance govern what happens after the wake.
+
+## Task states
+
+The [Fleet contract](../../fleet.md#task-states) defines the shared state meanings.
+
+Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
+
+Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest worker or PM when the task is idle. Recovery and delivery decisions use their own paths.
+
+An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe.
+
+Pause defers admission until resume. Closed tasks fence admission. An unavailable session or revoked authority requires a recovery decision for linked open work.
+
+A blocker created with explicit inverse dependency intent atomically links to the named open task in the same project, under the directing actor’s authority and with a cycle check.
+
+A question wait requires an open blocking question. When an execution is abandoned, withdraw the agent questions that depended on that execution and settle the task against its remaining work and questions. An unconfirmed active execution retains its last observed state and shows the missing confirmation.
+
+Show review, merge and deployment as operations or stages alongside task state. Merge, publication and deployment use project connections; track their state and results even without an active agent. Running CI or deployment counts as work.
+
+Projects define operations and transition conditions; shared state meanings do not change with the project or its providers.
+
+After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without its result.
+
+Pause and cancellation prevent new steps. Show running operations and whether they can be stopped; cancellation requests their stop. Neither action proves immediate execution termination.
+
+A host command issued before cancellation may already be in flight. Withhold further delivery of work for that execution, request stop on its owning host, and keep its last known state until execution evidence arrives.
+
+Neither pause nor cancellation rolls back completed external effects. Rollback requires a separate decision.

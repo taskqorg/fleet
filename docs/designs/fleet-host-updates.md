@@ -216,7 +216,7 @@ For a native release, the required executor version defaults to the release vers
 - Delivery status and the full-access release card count executor versions from the last hour against the required version. At least one live version must be known and every counted host must meet the requirement for the release to show as installed.
 - Durable task proof requires the running coordinator's own healthy marker, its version at or above the target, and at least one observation of a configured executor. Removed hosts and executors with auto-update off or actively held are excluded from the required set. An expired hold returns the executor to that set. A stale or unknown required observation leaves proof unconfirmed. An eligible executor below the requirement still has to update. The selected release's commit must cover the pull request merge.
 - Retained proof records observed versions and any lower executor requirement used. A confirmed downgrade below a previously proven target's requirement invalidates the rollout proof. The full release version remains the coordinator and site requirement, and it applies to retained targets without a recorded lower requirement. Fleet retains prior proof when new observations are missing or unknown.
-- A UI-only release uses the UI version served by the site. [Task completion and human acceptance](../../fleet.md#work-management) apply independently of rollout proof.
+- A UI-only release uses the UI version served by the site. [Task completion and human acceptance](../contracts/task-lifecycle.md#result-selection-and-acceptance) apply independently of rollout proof.
 
 ### Compatibility
 

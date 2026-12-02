@@ -7,7 +7,7 @@ import (
 	"fleet/coordinator/db"
 )
 
-// Requirement: fleet.md#persistent-bots, docs/designs/fleet-conversations.md: the next turn's routing (last host and
+// Requirement: docs/contracts/persistent-bots.md#persistent-bots, docs/designs/fleet-conversations.md: the next turn's routing (last host and
 // account, a stale native session) and a handoff's turn list read the same facts as each run's whole record.
 // Risk: the narrow read (ExecutionTurnsOfSession) used under DISPATCH disagrees with the record: a run that never
 // started or a host command counts as the last host, a turn is listed under the wrong project or harness, and a run

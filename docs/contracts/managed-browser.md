@@ -1,0 +1,31 @@
+# Managed browser access
+
+Project browser grants, readiness, secret handling, private scenes, and DAM production verification. These rules extend the [Fleet contract](../../fleet.md).
+
+## Browser runtime
+
+- Project-browser production access uses an exact HTTPS origin and scoped secret headers. The coordinator manages
+  Fleet's site-agents credentials. Other projects use host-local or coordinator bindings under the project and host
+  grant. Credentials travel only by private IPC and authenticated host channel. Preview grants are separate.
+  Hosts probe readiness before launch, including Fleet navigation and identity. Generic file probes stay on-origin
+  and refuse redirects. Launch waits for Chromium's complete endpoint. Readiness findings distinguish startup
+  failures. Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay
+  uncertain operations. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+- Fleet's official designer can open a private scene built in its checkout through the managed browser without
+  listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
+  Chromium process with OS network denial and serves only that document through browser interception.
+  See [scene capture](../../packages/ui/book/README.md#capture).
+- The DAM project grant for `https://revilio.com` applies the
+  [DAM verification contract](https://gitlab.ufobe.com/gradus/dam/-/blob/d0ea9ef91e4480c7063de4e6cb26a0ac7499d914/deploy/README.md#agent-verification)
+  to browser tool calls. Production results contain only fixed boolean or aggregate checks. Only
+  approved top-level GET routes receive authority. Same-origin script and stylesheet requests
+  carry no authority. Media, downloads and other requests are denied, including across redirects.
+
+## Site access grants
+
+- R-PROJECT-SITE-ACCESS. Project settings declare agent site-access intent by exact HTTPS origin, role and scope.
+  An independent owner grant binds the intended principal and probe to private credentials. Live access requires that
+  grant, the run's director and role, task access, and a verified host. Preview access is independent.
+  Setup reads current evidence without starting jobs. An explicit non-web project has no site-access attention.
+  Setup findings are advisory. Tasks that require live verification still prove the requested scenario.
+  See [Agent Site Access](../designs/fleet-project-access.md#agent-site-access).

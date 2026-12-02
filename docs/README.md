@@ -1,11 +1,19 @@
 # Specification guide
 
-[Fleet](../fleet.md) is the contract. Each topic below has one target file: the current rule for that topic. Read and edit the target. Files in the last column hold older or partial text on the same topic; the [docs rework](designs/fleet-docs-governance.md#rework-plan) merges them into the target and deletes them. Accepted design is not shipped behaviour; check the code. Document kinds and what an agent may add: [docs governance](designs/fleet-docs-governance.md).
+[Fleet](../fleet.md) defines the core invariants, architecture boundaries and subsystem map. For a feature or bugfix, read and edit the target that owns the affected rule. The domain contracts under `docs/contracts/` are binding subsystem specifications. Files in the last column hold older or partial text that the [docs rework](designs/fleet-docs-governance.md#rework-plan) folds into the target. Verify shipped behavior against the implementation. See [docs governance](designs/fleet-docs-governance.md) for document kinds and what an agent may add.
 
 ## Topics
 
 | Topic | Target file | Summary | Merges into the target |
 |---|---|---|---|
+| Task lifecycle | [contracts/task-lifecycle.md](contracts/task-lifecycle.md) | Result artifacts, acceptance, recovery, durable wakes, YouTrack handoff and task transitions. | none |
+| Project publishing | [contracts/project-publishing.md](contracts/project-publishing.md) | Managed GitHub and GitLab publishing, exact-head review, diagnostics and CI recovery. | none |
+| Execution and dispatch | [contracts/execution-and-dispatch.md](contracts/execution-and-dispatch.md) | Executor readiness, worker model preference, native turn recovery, and conversation status and reads. | none |
+| Persistent bots | [contracts/persistent-bots.md](contracts/persistent-bots.md) | Bot memory, session and wake admission, automation scheduling and attribution. | none |
+| Managed browser access | [contracts/managed-browser.md](contracts/managed-browser.md) | Browser grants, runtime readiness, private scenes and production verification restrictions. | none |
+| Pipeline runtime | [contracts/pipeline-runtime.md](contracts/pipeline-runtime.md) | Invocation lineage, history, activation, persistence and step reruns. | none |
+| Fleet operations | [contracts/fleet-operations.md](contracts/fleet-operations.md) | HAL0 duty, payload retention, host evidence, PDS18 renderer qualification and backups. | none |
+| Shared interface behavior and visual delivery | [contracts/operator-interface.md](contracts/operator-interface.md) | Workspace installation, operator and architect roles, list behavior and visual admission. | none |
 | IA & user journeys | [designs/fleet-ia-and-journeys.md](designs/fleet-ia-and-journeys.md) | Closed navigation map, Lab-first evaluation model, Core Journeys `J1`–`J5`, and agentic method. | none |
 | Benchmarks & real-work cases | [benchmarks/llm-code-benchmarks.md](benchmarks/llm-code-benchmarks.md) | Coding benchmark tracks (`llm-code-benchmarks.json`) and Hermes real-work use cases ([real-work-use-cases.md](benchmarks/real-work-use-cases.md)); DAM use cases ([dam-use-cases.md](benchmarks/dam-use-cases.md)). | none |
 | Lab | [designs/fleet-lab.md](designs/fleet-lab.md) | Experiments over examples, variants, evaluators and budgets, Promote, the `/lab` screen, work analysis. | |
