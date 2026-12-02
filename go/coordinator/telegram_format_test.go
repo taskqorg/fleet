@@ -8,12 +8,14 @@ import (
 )
 
 func TestTelegramRussianChoiceSummary(t *testing.T) {
-	card := telegramCardSummary("ru", "\u00a0  Сравниваем два варианта.\nВторая строка. ")
+	card, _ := renderTelegramCard(telegramCardSpec{
+		Code: "Q-FLT-1092", Context: "Fleet", Language: "ru", Summary: "\u00a0  Сравниваем два варианта.\nВторая строка. ",
+	})
 	rich := tgRichFormatted(db.TelegramOutbox{ID: "qp:test", Text: card}, time.Time{}).Markdown
 	for _, tc := range []struct{ name, got, want string }{
-		{"rich", rich, "**Суть**\u00a0  \nСравниваем два варианта.  \nВторая строка. "},
-		{"HTML", tgHTML(card), "<b>Суть</b>\u00a0\nСравниваем два варианта.\nВторая строка. "},
-		{"plain", tgPlain(card), "Суть\u00a0\nСравниваем два варианта.\nВторая строка. "},
+		{"rich", rich, "Q-FLT-1092 · Fleet\n\nСравниваем два варианта.  \nВторая строка."},
+		{"HTML", tgHTML(card), "Q-FLT-1092 · Fleet\n\nСравниваем два варианта.\nВторая строка."},
+		{"plain", tgPlain(card), "Q-FLT-1092 · Fleet\n\nСравниваем два варианта.\nВторая строка."},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s summary = %q, want %q", tc.name, tc.got, tc.want)

@@ -23,6 +23,7 @@ import (
 type telegramDecisionFrame struct {
 	ID, Label string
 	Dark      bool
+	Number    int `json:",omitempty"`
 }
 
 func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (map[string][]telegramDecisionFrame, error) {
@@ -38,13 +39,12 @@ func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data
 			}
 		}
 	}
-	for _, option := range tgChoices(row.Options) {
-		labelOption := decisionCardCopy(option)
+	for index, option := range tgChoices(row.Options) {
 		for _, id := range data.decisionPreviewIDs(option) {
 			if seen[id] {
 				continue
 			}
-			label := fmt.Sprintf("%s · %s %d", labelOption, say(lang, "decisionFrame", ""), len(frames[option])+1)
+			label := fmt.Sprintf("%s %d", say(lang, "decisionFrame", ""), len(frames[option])+1)
 			var dark bool
 			a, err := q.db().ArtByID(q.ctx(), id)
 			switch {
@@ -62,18 +62,18 @@ func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data
 				if row.TaskCode != nil {
 					name = strings.TrimPrefix(name, *row.TaskCode+"-"+option+"-")
 				}
-				if name = telegramCardText(strings.Join(strings.Fields(name), " "), lang); name != "" {
-					label = labelOption + " · " + name
+				if name = telegramCardOptionText(name); name != "" {
+					label = name
 				}
 			}
 			if frame, ok := sealed[id]; ok {
 				dark = frame.Theme == "dark"
 				if errors.Is(err, pgx.ErrNoRows) {
-					label = labelOption + " · " + frame.Viewport + " " + frame.Theme
+					label = frame.Viewport + " " + frame.Theme
 				}
 			}
 			seen[id] = true
-			frames[option] = append(frames[option], telegramDecisionFrame{ID: id, Label: label, Dark: dark})
+			frames[option] = append(frames[option], telegramDecisionFrame{ID: id, Label: label, Dark: dark, Number: index + 1})
 		}
 	}
 	return frames, nil
@@ -122,6 +122,10 @@ func telegramDecisionFrameLink(frame telegramDecisionFrame, lang string) string 
 }
 
 func telegramFrameCaption(frame telegramDecisionFrame, lang string) string {
+	if frame.Number > 0 {
+		return strconv.Itoa(frame.Number) + " · " + telegramCardOptionText(telegramDecisionFrameName(frame.Label, lang))
+	}
+	// Stored media may already have been acknowledged with its original caption.
 	if option, name, ok := strings.Cut(frame.Label, " · "); ok && lang != "" {
 		return option + " · " + telegramDecisionFrameName(name, lang)
 	}
@@ -357,14 +361,25 @@ func telegramMediaCardFallback(text string, payload []byte) (string, []byte) {
 	}
 	lines := strings.Split(text, "\n")
 	kept := lines[:0]
+	var frameRows [][]map[string]string
 	for _, line := range lines {
 		link := mdLink.FindStringSubmatch(line)
 		if len(link) == 3 && link[0] == line && strings.HasPrefix(link[2], origin) {
-			keys.InlineKeyboard = append(keys.InlineKeyboard, []map[string]string{{"text": link[1], "url": link[2]}})
+			frameRows = append(frameRows, []map[string]string{{"text": link[1], "url": link[2]}})
 		} else {
 			kept = append(kept, line)
 		}
 	}
+	if len(frameRows) == 0 {
+		return telegramFitMediaCard(kept), payload
+	}
+	last := len(keys.InlineKeyboard)
+	if last > 0 && slices.ContainsFunc(keys.InlineKeyboard[last-1], func(button map[string]string) bool {
+		return button["text"] == say("ru", "decisionOpen", "") || button["text"] == say("en", "decisionOpen", "")
+	}) {
+		last--
+	}
+	keys.InlineKeyboard = slices.Insert(keys.InlineKeyboard, last, frameRows...)
 	return telegramFitMediaCard(kept), jsonBytes(keys)
 }
 
@@ -484,9 +499,10 @@ func telegramSendDecisionMedia(q *Request, now time.Time, c *kitClaim, o db.Tele
 		return err
 	}
 	var frames []telegramMediaUploadFrame
+	numbers := telegramDecisionFrameNumbers(row, data)
 	seen := map[string]bool{}
 	for _, frame := range payload.Frames {
-		if seen[frame.ID] || !telegramOfferedFrame(row, data, frame.ID) {
+		if seen[frame.ID] || numbers[frame.ID] == 0 {
 			continue
 		}
 		a, err := q.db().ArtByID(q.ctx(), frame.ID)
@@ -497,6 +513,12 @@ func telegramSendDecisionMedia(q *Request, now time.Time, c *kitClaim, o db.Tele
 			return err
 		}
 		if telegramPhotoArtifact(row.Project, a) {
+			if frame.Number == 0 {
+				if _, name, ok := strings.Cut(frame.Label, " · "); ok {
+					frame.Label = name
+				}
+				frame.Number = numbers[frame.ID]
+			}
 			seen[frame.ID] = true
 			frames = append(frames, telegramMediaUploadFrame{a, frame, clip(telegramFrameCaption(frame, person.Language), 300)})
 		}
@@ -515,6 +537,18 @@ func telegramSendDecisionMedia(q *Request, now time.Time, c *kitClaim, o db.Tele
 		return result
 	}
 	return nil
+}
+
+func telegramDecisionFrameNumbers(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) map[string]int {
+	numbers := map[string]int{}
+	for i, option := range tgChoices(row.Options) {
+		for _, id := range data.decisionPreviewIDs(option) {
+			if numbers[id] == 0 {
+				numbers[id] = i + 1
+			}
+		}
+	}
+	return numbers
 }
 
 func telegramOfferedFrame(row db.TelegramPrivateDecisionsRow, data telegramDecisionData, id string) bool {

@@ -3,13 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -19,6 +16,7 @@ import (
 
 type telegramDecisionData struct {
 	StallEscalation       bool                                   `json:"stallEscalation"`
+	StallActions          []string                               `json:"stallActions"`
 	StallTaskCode         string                                 `json:"stallTaskCode"`
 	InboxRussianRequested bool                                   `json:"inboxRussianRequested"`
 	RecommendationBot     string                                 `json:"recommendationBot"`
@@ -279,233 +277,192 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 }
 
 func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (string, tgMarkup, error) {
-	row.Text = decisionCardCopy(row.Text)
-	task := deref(row.TaskCode)
-	ref := strings.Trim(strings.Join(unique([]string{deref(row.Code), task}), " · "), " ·")
-	if card := data.productChoiceCard(lang); kind == "choice" && card != nil {
-		var frames map[string][]telegramDecisionFrame
-		if open {
-			var err error
-			frames, err = telegramDecisionFallbackFrames(q, row, data, lang)
-			if err != nil {
-				return "", tgMarkup{}, err
-			}
-		}
-		body, rows := telegramStructuredChoice(card, data.presentation(lang), tgChoices(row.Options), lang, "qp:"+row.ID+":", open, frames,
-			telegramWaitingCopy(waiting, task, lang))
-		if ref != "" {
-			body = ref + "\n\n" + body
-		}
-		if link := telegramDecisionLink(row, data); link != "" {
-			rows = append(rows, []map[string]string{{"text": say(lang, "decisionOpen", ""), "url": link}})
-		}
-		return body, tgMarkup{InlineKeyboard: rows}, nil
+	spec, err := telegramDecisionSpec(q, row, data, kind, lang, waiting, "qp:", open)
+	if err != nil {
+		return "", tgMarkup{}, err
 	}
-	question, details := telegramDecisionCopy(row.Text)
-	rows := [][]map[string]string{}
-	link := telegramDecisionLink(row, data)
-	var evidence string
+	body, keys := renderTelegramCard(spec)
+	return body, keys, nil
+}
+
+func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, route string, open bool) (telegramCardSpec, error) {
+	row.Text = decisionCardCopy(row.Text)
+	task := firstString(deref(row.TaskCode), data.StallTaskCode)
+	project := row.Project
+	if project == "fleet" {
+		project = "Fleet"
+	}
+	spec := telegramCardSpec{
+		Code: deref(row.Code), Context: firstString(task, project, "Fleet"), Language: lang,
+		CallbackPrefix: route + row.ID + ":", Open: open, FleetURL: telegramDecisionLink(row, data),
+		Warning: data.StallEscalation || data.Escalation == "work-stall" || kind == "authority",
+	}
+	choices, labels, numbered := telegramDecisionChoices(row, data, lang, kind)
 	presentation := data.presentation(lang)
-	switch kind {
-	case "act":
+	var card *contract.ProductChoiceCard
+	if kind == "choice" {
+		card = data.productChoiceCard(lang)
+	}
+	wait := telegramWaitingCopy(waiting, task, lang)
+	question, details := telegramDecisionCopy(telegramCardContext(row.Text))
+	if data.StallTaskCode != "" {
+		question = strings.TrimPrefix(question, data.StallTaskCode+" ")
+	}
+	switch {
+	case card != nil:
+		question, details = card.Decision, ""
+		if card.Unsealed != nil && *card.Unsealed {
+			details = say(lang, "decisionUnsealed", "")
+		}
+		silence := telegramMaterialWait(card.OnSilence, lang)
+		if silence != "" {
+			if wait == say(lang, "decisionCurrentTaskWaiting", "") {
+				wait = ""
+			}
+			wait = strings.TrimSpace(silence + "\n" + wait)
+		}
+	case kind == "act":
 		question, details = telegramCardSubstance(telegramCardText(row.Text, lang)), ""
-		switch {
-		case row.Kind == "secret":
+		if row.Kind == "secret" {
 			question = telegramKeyRequestCopy(row.Options, lang)
-		case data.StallEscalation:
-			question = row.Text
-		case question != "" && lang == "ru":
-			question = say(lang, "decisionSource", question)
 		}
 		question = firstString(question, say(lang, "decisionAct", ""))
-		if row.Project != "" {
-			ref = strings.Trim(strings.Join([]string{ref, say(lang, "decisionProject", row.Project)}, " · "), " ·")
-		}
-	case "authority":
+		wait = say(lang, "decisionWaitAct", "")
+	case kind == "authority":
 		if data.Approval != nil {
-			body, err := telegramQuestionBody(q, row.ID, row.Text, lang)
-			if err != nil {
-				return "", tgMarkup{}, err
-			}
-			question, details = telegramDecisionCopy(body)
+			question, details = telegramApprovalCopy(q, row.Project, *data.Approval, lang)
 		}
-	case "acceptance":
+		wait = say(lang, "decisionWaitAuthority", "")
+	case kind == "acceptance":
 		details = ""
 		var err error
 		question, err = telegramAcceptanceSummary(q, row, data, lang)
 		if err != nil {
-			return "", tgMarkup{}, err
+			return telegramCardSpec{}, err
 		}
 		if data.Delivery != nil {
-			evidence = data.Delivery.URL
+			spec.ResultURL = data.Delivery.URL
 		}
-		if browserOrigin != "" && len(data.ArtifactIDs) > 0 {
-			evidence = telegramFleetLink("/results/", data.ArtifactIDs[0])
+		if len(data.ArtifactIDs) > 0 {
+			spec.ResultURL = firstString(telegramFleetLink("/results/", data.ArtifactIDs[0]), spec.ResultURL)
 		}
 	}
-
-	if presentation != nil && kind != "acceptance" {
+	if presentation != nil && card == nil && kind != "acceptance" && row.Kind != "secret" {
 		question = presentation.Summary
 		if kind != "authority" {
 			details = ""
 		}
-	} else if kind == "choice" && lang == "ru" && data.Escalation != "work-stall" {
+	}
+	if len(numbered.options) > 0 {
+		question, details = firstString(numbered.summary, say(lang, "decisionChoose", "")), ""
+	} else if kind == "choice" && len(choices) == 0 && presentation == nil && open {
+		question, details = row.Text, ""
+	}
+	if lang == "ru" && presentation == nil && (kind == "choice" || kind == "act" && row.Kind != "secret") &&
+		!data.StallEscalation && data.Escalation != "work-stall" {
 		question = say(lang, "decisionSource", question)
 	}
-
-	choices, labels, numbered := telegramDecisionChoices(row, data, lang, kind)
-	if len(numbered.options) > 0 {
-		question = firstString(numbered.summary, say(lang, "decisionChoose", ""))
-		details = ""
-	} else if kind == "choice" && len(choices) == 0 && presentation == nil {
-		if open {
-			// Keep the complete prompt available for a reply.
-			question, details = row.Text, ""
-			if lang == "ru" {
-				question = say(lang, "decisionSource", question)
-			}
+	spec.Summary = telegramCardContext(telegramCardText(question, lang))
+	spec.Details = telegramCardText(details, lang)
+	if data.Approval == nil {
+		if kind != "acceptance" && (!open || len(choices) > 0) {
+			spec.Summary = telegramCardSubstance(spec.Summary)
+		}
+		spec.Details = telegramCardExcerpt(spec.Details, 600)
+	}
+	if open {
+		spec.Wait = telegramCardText(wait, lang)
+		switch {
+		case card != nil && route == "q:":
+			spec.Reply = say(lang, "decisionReply", "")
+		case kind != "act" && (len(choices) == 0 || route == "q:" && card == nil):
+			spec.Reply = say(lang, "replyToAnswer", "")
 		}
 	}
-	main := telegramCardText(question, lang)
-	if kind != "acceptance" && (!open || len(choices) > 0) {
-		main = telegramCardSubstance(main)
-	}
-	lines := []string{ref, main}
-	if kind == "acceptance" {
-		lines[1] = telegramCardSection(lang, "decisionHeadingSummary", main)
-	} else if kind == "choice" && details == "" {
-		lines[1] = telegramCardSummary(lang, main)
+	if kind == "act" {
+		return spec, nil
 	}
 
-	if details != "" {
-		detail := telegramCardExcerpt(telegramCardText(details, lang), 600)
-		section := telegramCardSection(lang, "decisionHeadingSummary", detail)
-		if kind == "choice" {
-			section = telegramCardSummary(lang, detail)
-		}
-		lines = append(lines, section)
-	}
 	rec := decisionRecommendation(data)
-	if rec == nil && data.DeliveryAuthority != nil {
+	switch {
+	case card != nil:
+		rec = card.Recommendation
+	case rec == nil && data.DeliveryAuthority != nil:
 		rec = &contract.QuestionRecommendation{Option: data.DeliveryAuthority.Recommendation}
 	}
 	if rec == nil || !slices.Contains(choices, rec.Option) {
 		rec = numbered.recommendation
 	}
-	recommended := -1
-	if rec != nil {
-		recommended = slices.Index(choices, rec.Option)
-	}
-	if kind != "act" && (open || kind == "choice" || kind == "acceptance") {
-		var options []string
-		var frames map[string][]telegramDecisionFrame
-		if open {
-			var err error
-			frames, err = telegramDecisionFallbackFrames(q, row, data, lang)
-			if err != nil {
-				return "", tgMarkup{}, err
-			}
-		}
-		for i, choice := range choices {
-			label := telegramCardText(labels[i], lang)
-			if len(numbered.options) > 0 {
-				options = append(options, fmt.Sprintf("%d. %s", i+1, telegramCardText(choice, lang)))
-				continue
-			}
-			effect := ""
-			if data.Escalation != "work-stall" {
-				effect = telegramDecisionEffect(choice, kind, lang)
-			}
-			if a := data.DeliveryAuthority; a != nil {
-				for _, option := range a.Choices {
-					if option.Label == choice {
-						effect = option.Consequence
-						break
-					}
-				}
-			}
-			if presentation != nil {
-				effect = firstString(presentation.Options[choice].Effect, effect)
-			}
-			line := "• " + label
-			if kind == "choice" && (data.ProductChoice != nil || data.DesignOffer != nil) && effect == say(lang, "effectChoice", "") {
-				effect = ""
-			}
-			if effect != "" && choiceEffect(effect, labels[i]) {
-				if kind == "acceptance" {
-					// The button supplies the short action label.
-					line = "• " + telegramCardText(effect, lang)
-				} else {
-					line += " — " + telegramCardText(effect, lang)
-				}
-			}
-			line = strings.Join(appendDecisionArtifactLinks([]string{line}, frames[choice], lang), "\n")
-			options = append(options, line)
-		}
-		lines = append(lines, telegramCardSection(lang, "decisionHeadingOptions", strings.Join(options, "\n\n")))
-		if recommended >= 0 {
-			reason := rec.Reason
-			if presentation != nil && presentation.Reason != nil {
-				reason = *presentation.Reason
-			} else if reason != "" && lang == "ru" {
-				reason = say(lang, "decisionSource", reason)
-			}
-			label := telegramCardText(labels[recommended], lang)
-			if len(numbered.options) > 0 {
-				label = say(lang, "decisionOptionNumber", strconv.Itoa(recommended+1))
-			}
-			line := "**" + say(lang, "decisionRecommended", label) + "**"
-			if reason != "" {
-				line += "\n" + telegramCardExcerpt(telegramCardText(reason, lang), 250)
-			}
-			lines = append(lines, line)
-		}
-	}
+	var frames map[string][]telegramDecisionFrame
 	if open {
-		if kind != "act" {
-			for _, i := range telegramChoiceOrder(len(choices), recommended) {
-				label := telegramCardText(labels[i], lang)
-				if len(numbered.options) > 0 {
-					excerpt := telegramCardExcerpt(strings.Join(strings.Fields(label), " "), 56)
-					label = say(lang, "decisionOptionNumber", strconv.Itoa(i+1))
-					if excerpt != "…" {
-						label = strconv.Itoa(i+1) + ". " + excerpt
-					}
-				}
-				rows = append(rows, []map[string]string{{"text": label, "callback_data": "qp:" + row.ID + ":" + strconv.Itoa(i)}})
+		var err error
+		if route == "qp:" {
+			frames, err = telegramDecisionFallbackFrames(q, row, data, lang)
+		} else {
+			frames, err = telegramDecisionFrames(q, row, data, lang)
+		}
+		if err != nil {
+			return telegramCardSpec{}, err
+		}
+	}
+	for i, value := range choices {
+		option := telegramCardOption{
+			Value: value, Label: labels[i], Effect: telegramOptionEffect(data, card, value, kind, lang, i),
+			Frames: frames[value],
+		}
+		if len(numbered.options) > 0 {
+			label, effect, ok := strings.Cut(value, " — ")
+			option.Label, option.Effect = "", value
+			if ok {
+				option.Label, option.Effect = label, effect
 			}
 		}
-		wait := telegramWaitingCopy(waiting, task, lang)
-		switch kind {
-		case "act":
-			wait = say(lang, "decisionWaitAct", "")
-		case "authority":
-			wait = say(lang, "decisionWaitAuthority", "")
+		if rec != nil && value == rec.Option {
+			option.Recommended, option.Reason = true, rec.Reason
+			if presentation != nil && presentation.Reason != nil {
+				option.Reason = *presentation.Reason
+			} else if option.Reason != "" && lang == "ru" {
+				option.Reason = say(lang, "decisionSource", option.Reason)
+			}
 		}
-		lines = append(lines, telegramCardSection(lang, "decisionHeadingConsequences", wait))
-		if kind == "choice" && len(choices) == 0 {
-			lines = append(lines, say(lang, "replyToAnswer", ""))
-		}
+		spec.Options = append(spec.Options, option)
 	}
-	if evidence != "" && evidence != link {
-		rows = append(rows, []map[string]string{{"text": say(lang, "decisionEvidence", ""), "url": evidence}})
-	}
-	if link != "" {
-		rows = append(rows, []map[string]string{{"text": say(lang, "decisionOpen", ""), "url": link}})
-	}
-	return telegramCardParagraphs(lines), tgMarkup{InlineKeyboard: rows}, nil
+	return spec, nil
 }
 
-func telegramChoiceOrder(count, recommended int) []int {
-	order := make([]int, count)
-	for i := range order {
-		order[i] = i
+func telegramOptionEffect(data telegramDecisionData, card *contract.ProductChoiceCard, value, kind, lang string, index int) string {
+	if card != nil {
+		for _, option := range card.Options {
+			if option.Value == value {
+				return option.Effect
+			}
+		}
+		if value == designRework && standaloneUnsealedChoice(data.ProductChoice) {
+			return standaloneDraftRework(lang).Effect
+		}
 	}
-	if recommended >= 0 {
-		copy(order[1:recommended+1], order[:recommended])
-		order[0] = recommended
+	if p := data.presentation(lang); p != nil && p.Options[value].Effect != "" {
+		return p.Options[value].Effect
 	}
-	return order
+	if a := data.DeliveryAuthority; a != nil {
+		for _, option := range a.Choices {
+			if option.Label == value {
+				return option.Consequence
+			}
+		}
+	}
+	if data.StallEscalation || data.Escalation == "work-stall" {
+		for _, action := range []string{"retry", "diagnose", "recheck", "cancel"} {
+			if index < len(data.StallActions) && action == data.StallActions[index] ||
+				value == say("en", "stall_"+action, "") || value == say("ru", "stall_"+action, "") {
+				return say(lang, "effectStall_"+action, "")
+			}
+		}
+	}
+	if data.DesignOffer != nil && value != designRework {
+		return say(lang, "effectDesign", "")
+	}
+	return telegramDecisionEffect(value, kind, lang)
 }
 
 func (d telegramDecisionData) decisionPreviewIDs(value string) []string {
@@ -530,125 +487,6 @@ func (d telegramDecisionData) decisionPreviewIDs(value string) []string {
 		}
 	}
 	return nil
-}
-
-func appendTelegramRoomArtifactLinks(lines, ids []string, label string, seen map[string]bool) []string {
-	for i, id := range ids {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		if url := telegramFleetLink("/results/", id); url != "" {
-			text := label
-			if len(ids) > 1 {
-				text += " " + strconv.Itoa(i+1)
-			}
-			lines = append(lines, "["+text+"]("+url+")")
-		}
-	}
-	return lines
-}
-
-func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *contract.TelegramDecisionPresentation, choices []string, lang, callbackPrefix string, open bool, frames map[string][]telegramDecisionFrame, waiting string) (string, [][]map[string]string) {
-	private := strings.HasPrefix(callbackPrefix, "qp:")
-	summary := telegramCardExcerpt(telegramCardText(card.Decision, lang), 400)
-	if private {
-		summary = telegramCardSubstance(summary)
-	}
-	if lang == "ru" && presentation == nil {
-		summary = say(lang, "decisionSource", summary)
-	}
-	summarySection := telegramCardSection(lang, "decisionHeadingSummary", summary)
-	if private {
-		summarySection = telegramCardSummary(lang, summary)
-	}
-	lines := []string{summarySection}
-	unsealed := card.Unsealed != nil && *card.Unsealed
-	if unsealed {
-		lines = append(lines, say(lang, "decisionUnsealed", ""))
-	}
-	options := slices.Clone(card.Options)
-	if slices.Contains(choices, designRework) {
-		label, effect := say(lang, "decision"+designRework, ""), say(lang, "effect"+designRework, "")
-		if presentation != nil {
-			label = firstString(presentation.Options[designRework].Label, label)
-			effect = firstString(presentation.Options[designRework].Effect, effect)
-		}
-		rework := contract.ProductChoiceCardOption{Value: designRework, Label: label, Effect: effect}
-		if unsealed && len(card.Options) == 1 {
-			rework = standaloneDraftRework(lang)
-		}
-		options = append(options, rework)
-	}
-	var effects []string
-	seen := map[string]bool{}
-	buttons := make([]map[string]string, 0, len(options))
-	recommended := -1
-	if card.Recommendation != nil {
-		recommended = slices.IndexFunc(options, func(option contract.ProductChoiceCardOption) bool {
-			return option.Value == card.Recommendation.Option
-		})
-	}
-	var recommendation string
-	for _, optionIndex := range telegramChoiceOrder(len(options), recommended) {
-		option := options[optionIndex]
-		label := telegramCardText(option.Label, lang)
-		line := "• " + label
-		defaultRework := option.Value == designRework && option.Effect == say(lang, "effect"+designRework, "")
-		if option.Effect != "" && (!private || !defaultRework && choiceEffect(option.Effect, option.Label)) {
-			line += " — " + telegramCardText(option.Effect, lang)
-		}
-		optionLines := []string{line}
-		if private {
-			optionLines = appendDecisionArtifactLinks(optionLines, frames[option.Value], lang)
-		} else if open {
-			optionLines = appendTelegramRoomArtifactLinks(optionLines, option.ImageArtifactIds, say(lang, "decisionImage", ""), seen)
-		}
-		effects = append(effects, strings.Join(optionLines, "\n"))
-		i := slices.Index(choices, option.Value)
-		if i >= 0 && optionIndex == recommended {
-			recommendation = "**" + say(lang, "decisionRecommended", label) + "**"
-			if reason := telegramCardText(card.Recommendation.Reason, lang); reason != "" {
-				recommendation += "\n" + reason
-			}
-		}
-		if i >= 0 && open {
-			buttons = append(buttons, map[string]string{"text": label, "callback_data": callbackPrefix + strconv.Itoa(i)})
-		}
-	}
-	wait := telegramCardText(card.OnSilence, lang)
-	if private {
-		wait = telegramMaterialWait(wait, lang)
-		if open && waiting != "" && (wait == "" || waiting != say(lang, "decisionCurrentTaskWaiting", "")) {
-			wait = strings.TrimSpace(wait + "\n" + waiting)
-		}
-	}
-	lines = append(lines, telegramCardSection(lang, "decisionHeadingOptions", strings.Join(effects, "\n\n")), recommendation,
-		telegramCardSection(lang, "decisionHeadingConsequences", wait))
-	if open && !private {
-		lines = append(lines, say(lang, "decisionReply", ""))
-	}
-	return telegramCardParagraphs(lines), telegramChoiceButtonRows(buttons)
-}
-
-func telegramChoiceButtonRows(buttons []map[string]string) [][]map[string]string {
-	if len(buttons) == 0 {
-		return nil
-	}
-	longest := 0
-	for _, button := range buttons {
-		longest = max(longest, utf8.RuneCountInString(button["text"]))
-	}
-	// Allow room for the longest label in every column and for each button's padding.
-	const maxLabelRunes, rowBudget, buttonPadding = 15, 42, 4
-	if longest <= maxLabelRunes && (longest+buttonPadding)*len(buttons) <= rowBudget {
-		return [][]map[string]string{buttons}
-	}
-	rows := make([][]map[string]string, 0, len(buttons))
-	for i := range buttons {
-		rows = append(rows, buttons[i:i+1:i+1])
-	}
-	return rows
 }
 
 func telegramDecisionCopy(text string) (string, string) {
@@ -688,7 +526,7 @@ func (d telegramDecisionData) presentation(lang string) *contract.TelegramDecisi
 func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang, kind string) (choices, labels []string, numbered telegramNumberedChoice) {
 	choices = tgChoices(row.Options)
 	if kind == "choice" && data.DesignOffer == nil && data.ProductChoice == nil {
-		numbered = telegramNumberedQuestion(row.Kind, row.Text, choices)
+		numbered = telegramNumberedQuestion(row.Kind, decisionCardCopy(row.Text), choices)
 		if len(numbered.options) > 0 {
 			choices = numbered.options
 		}
@@ -705,7 +543,7 @@ func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDe
 			if data.DesignOffer != nil {
 				for _, option := range data.DesignOffer.Request.Options {
 					if option.Key == choice {
-						label = choice + " · " + option.Label
+						label = option.Label
 					}
 				}
 			}
@@ -805,23 +643,15 @@ func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ s
 	if !telegramDecisionAccess(person, row) {
 		return say(lang, "decisionClosed", ""), empty, nil
 	}
-	body, keys, err := telegramDecisionBody(q, row, data, telegramDecisionKind(row, data), lang, nil, false)
+	spec, err := telegramDecisionSpec(q, row, data, telegramDecisionKind(row, data), lang, nil, "qp:", false)
 	if err != nil {
 		return "", empty, err
 	}
-	if x.State != "answered" {
-		return body + "\n\n— " + say(lang, "withdrawn", ""), keys, nil
-	}
-	answer := x.Answer
-	choices, labels, _ := telegramDecisionChoices(row, data, lang, telegramDecisionKind(row, data))
-	if i := slices.Index(choices, answer); i >= 0 {
-		answer = labels[i]
-	}
-	settings, err := personSettings(q, tp.Email)
-	if err != nil {
+	if err := telegramCloseCard(q, &spec, x, tp.Email); err != nil {
 		return "", empty, err
 	}
-	return body + "\n\n" + telegramAnswerHistory(q, row.Kind, answer, x.AnsweredBy, x.AnsweredAt, lang, settings.Timezone), keys, nil
+	body, keys := renderTelegramCard(spec)
+	return body, keys, nil
 }
 
 func telegramRepairCollapsedCards(q *Request) error {
@@ -880,50 +710,20 @@ func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisions
 	if o.State != "sent" || o.TelegramMessageID == nil || o.Kind != "text" {
 		return false
 	}
+	kind := telegramDecisionKind(row, data)
+	choices, _, _ := telegramDecisionChoices(row, data, lang, kind)
+	// Current cards carry the question code. Older cards need their original question text.
+	code := deref(row.Code)
+	current := code != "" && strings.HasPrefix(o.Text, code+" · ")
+	copy := decisionCardCopy(row.Text)
 	if card := data.productChoiceCard(lang); card != nil {
-		_, buttons := telegramStructuredChoice(card, data.presentation(lang), tgChoices(row.Options), lang, "q:"+row.ID+":", true, nil, "")
-		var keys tgMarkup
-		if !(strings.Contains(o.Text, card.Decision) ||
-			strings.Contains(o.Text, telegramCardExcerpt(telegramCardText(card.Decision, lang), 400))) ||
-			json.Unmarshal(o.Payload, &keys) != nil {
-			return false
-		}
-		for _, group := range buttons {
-			for _, expected := range group {
-				if !slices.ContainsFunc(keys.InlineKeyboard, func(row []map[string]string) bool {
-					return slices.ContainsFunc(row, func(actual map[string]string) bool {
-						return actual["callback_data"] == expected["callback_data"] && strings.TrimSpace(actual["text"]) != ""
-					})
-				}) {
-					return false
-				}
-			}
-		}
-		return len(buttons) > 0
+		copy = telegramCardExcerpt(telegramCardText(card.Decision, lang), 400)
 	}
-	if copy := decisionCardCopy(row.Text); strings.TrimSpace(copy) == "" || !strings.Contains(o.Text, copy) {
+	if !current && (strings.TrimSpace(copy) == "" || !strings.Contains(o.Text, copy)) {
 		return false
 	}
-	choices := tgChoices(row.Options)
-	if len(choices) == 0 {
-		return row.Kind != "secret" && strings.Contains(o.Text, say(lang, "replyToAnswer", ""))
-	}
-	var keys tgMarkup
-	if json.Unmarshal(o.Payload, &keys) != nil {
-		return false
-	}
-	for i, choice := range choices {
-		callback := "q:" + row.ID + ":" + strconv.Itoa(i)
-		label := telegramRoomAnswerLabel(choice, lang)
-		if !slices.ContainsFunc(keys.InlineKeyboard, func(buttons []map[string]string) bool {
-			return slices.ContainsFunc(buttons, func(button map[string]string) bool {
-				return button["callback_data"] == callback && button["text"] == label
-			})
-		}) {
-			return false
-		}
-	}
-	return true
+	return telegramActionableCard(db.TelegramCardDeliveriesRow{ID: o.ID, Text: o.Text, Payload: o.Payload},
+		row.ID, kind, lang, len(choices))
 }
 
 func telegramClearLegacyDecisionNotices(q *Request) error {
@@ -1001,56 +801,57 @@ func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now 
 
 func init() {
 	for key, words := range map[string][2]string{
-		"decisionPhotosInReplies":     {"See the photos in the replies to the decision card.", "Кадры в ответах к карточке решения."},
-		"decisionBatch":               {"Fleet decision cards", "Карточки решений Fleet"},
-		"decisionReminder":            {"Still waiting for your decision · %s", "Вашего решения всё ещё ждут · %s"},
-		"decisionClosed":              {"Decision closed in Fleet.", "Решение закрыто в Fleet."},
-		"decisionArchive":             {"See the decision cards in this chat.", "См. карточки решений в этом чате."},
-		"decisionAct":                 {"Can you complete the requested action in Fleet?", "Можете выполнить запрошенное действие в Fleet?"},
-		"decisionProject":             {"Project: %s", "Проект: %s"},
-		"decisionAddKey":              {"Add a key for connection %s in Fleet.", "Добавьте ключ для подключения %s в Fleet."},
-		"decisionKeyActive":           {"The key for connection %s is active", "Ключ для подключения %s активен"},
-		"decisionKeyDeclined":         {"Key request declined", "Запрос ключа отклонён"},
-		"decisionAnswerDetails":       {"Answer details in Fleet", "Подробности ответа в Fleet"},
-		"decisionSource":              {"Source: %s", "Исходный текст: %s"},
-		"decisionExpected":            {"Expected outcome: %s", "Ожидаемый результат: %s"},
-		"decisionSourceLanguage":      {"Source wording", "На языке источника"},
-		"decisionReply":               {"Reply to send a rework note.", "Ответьте на сообщение, чтобы отправить замечания."},
-		"decisionImage":               {"View image in Fleet", "Открыть изображение в Fleet"},
-		"decisionFrame":               {"Frame", "Кадр"},
-		"decisionCurrentTaskWaiting":  {"The task is waiting for this decision.", "Задача ждёт этого решения."},
-		"decisionNoOutcome":           {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
-		"decisionRecommended":         {"Recommended: %s", "Рекомендация: %s"},
-		"decisionHeadingSummary":      {"Summary", "Суть"},
-		"decisionHeadingOptions":      {"Options", "Варианты"},
-		"decisionHeadingConsequences": {"Consequences", "Последствия"},
-		"decisionChoose":              {"Choose one option", "Выберите один вариант"},
-		"decisionOptionNumber":        {"Option %s", "Вариант %s"},
-		"decisionPersonActor":         {"Fleet user", "Пользователь Fleet"},
-		"decisionAgentActor":          {"Fleet agent", "Агент Fleet"},
-		"decisionWaiting":             {"Waiting: %s", "Ожидают: %s"},
-		"decisionWait":                {"Without an answer, this decision stays open.", "Без ответа решение останется открытым."},
-		"decisionWaitAct":             {"The request stays open until the action is completed in Fleet.", "Запрос останется открытым до выполнения действия в Fleet."},
-		"decisionWaitAuthority":       {"Without an answer, the requested action remains unauthorized.", "Без ответа разрешение на действие не будет выдано."},
-		"decisionEvidence":            {"Evidence", "Результат и проверки"},
-		"decisionOpen":                {"Open in Fleet", "Открыть в Fleet"},
-		"decisionaccepted":            {"Accept", "Принять"},
-		"decisionrejected":            {"Reject", "Отклонить"},
-		"decision" + designRework:     {"Rework", "На доработку"},
-		"decisionAnswered":            {"Answered: %s", "Ответ: %s"},
-		"decisionUnknownTime":         {"Time unavailable", "Время неизвестно"},
-		"decisionUnknownActor":        {"Author unavailable", "Автор неизвестен"},
-		"effectaccepted":              {"Complete the task with the offered result.", "Задача завершится приёмкой предложенного результата."},
-		"effectrejected":              {"Leave the task without an accepted result.", "Задача останется без принятого результата."},
-		"effect" + designRework:       {"return the proposal for changes", "вернуть предложение на доработку"},
-		"effectApprove":               {"authorize the stated action", "разрешить указанное действие"},
-		"effectDecline":               {"decline the requested authorization", "отказать в разрешении"},
-		"effectAuthority":             {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
-		"decisionUnsealed":            {"Unsealed design draft", "Незапечатанный черновик дизайна"},
-		"decisionAcceptDraft":         {"Accept draft", "Принять черновик"},
-		"decisionDraftRework":         {"Request changes", "Запросить доработку"},
-		"effectDraftRework":           {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},
-		"effectChoice":                {"record this choice in Fleet", "зафиксировать этот выбор в Fleet"},
+		"decisionPhotosInReplies":    {"See the photos in the replies to the decision card.", "Кадры в ответах к карточке решения."},
+		"decisionBatch":              {"Fleet decision cards", "Карточки решений Fleet"},
+		"decisionReminder":           {"Still waiting for your decision · %s", "Вашего решения всё ещё ждут · %s"},
+		"decisionClosed":             {"Decision closed in Fleet.", "Решение закрыто в Fleet."},
+		"decisionArchive":            {"See the decision cards in this chat.", "См. карточки решений в этом чате."},
+		"decisionAct":                {"Can you complete the requested action in Fleet?", "Можете выполнить запрошенное действие в Fleet?"},
+		"decisionAddKey":             {"Add a key for connection %s in Fleet.", "Добавьте ключ для подключения %s в Fleet."},
+		"decisionKeyActive":          {"The key for connection %s is active", "Ключ для подключения %s активен"},
+		"decisionKeyDeclined":        {"Key request declined", "Запрос ключа отклонён"},
+		"decisionAnswerDetails":      {"Answer details in Fleet", "Подробности ответа в Fleet"},
+		"decisionSource":             {"Source: %s", "Исходный текст: %s"},
+		"decisionExpected":           {"Expected outcome: %s", "Ожидаемый результат: %s"},
+		"decisionSourceLanguage":     {"Source wording", "На языке источника"},
+		"decisionReply":              {"Reply to send a rework note.", "Ответьте на сообщение, чтобы отправить замечания."},
+		"decisionFrame":              {"Frame", "Кадр"},
+		"decisionCurrentTaskWaiting": {"The task is waiting for this decision.", "Задача ждёт этого решения."},
+		"decisionNoOutcome":          {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
+		"decisionChoose":             {"Choose one option", "Выберите один вариант"},
+		"decisionPersonActor":        {"Fleet user", "Пользователь Fleet"},
+		"decisionAgentActor":         {"Fleet agent", "Агент Fleet"},
+		"decisionWaiting":            {"Waiting: %s", "Ожидают: %s"},
+		"decisionWait":               {"Without an answer, this decision stays open.", "Без ответа решение останется открытым."},
+		"decisionWaitAct":            {"The request stays open until the action is completed in Fleet.", "Запрос останется открытым до выполнения действия в Fleet."},
+		"decisionWaitAuthority":      {"Without an answer, the requested action remains unauthorized.", "Без ответа разрешение на действие не будет выдано."},
+		"decisionEvidence":           {"Result ↗", "Результат ↗"},
+		"decisionOpen":               {"Open in Fleet ↗", "Открыть в Fleet ↗"},
+		"decisionaccepted":           {"Accept", "Принять"},
+		"decisionrejected":           {"Reject", "Отклонить"},
+		"decision" + designRework:    {"Rework", "На доработку"},
+		"decisionAnswered":           {"Selected: %s", "Выбрано: %s"},
+		"decisionUnknownTime":        {"Time unavailable", "Время неизвестно"},
+		"decisionUnknownActor":       {"Author unavailable", "Автор неизвестен"},
+		"effectaccepted":             {"Complete the task with the offered result.", "Задача завершится приёмкой предложенного результата."},
+		"effectrejected":             {"Leave the task without an accepted result.", "Задача останется без принятого результата."},
+		"effect" + designRework:      {"Return the proposal for changes.", "Предложение вернётся на доработку."},
+		"effectApprove":              {"The requested action can proceed.", "Запрошенное действие можно будет выполнить."},
+		"effectDecline":              {"Authorization for the action is declined.", "Действие останется без разрешения."},
+		"effectAuthority":            {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
+		"decisionUnsealed":           {"Unsealed design draft", "Незапечатанный черновик дизайна"},
+		"decisionAcceptDraft":        {"Accept draft", "Принять черновик"},
+		"decisionDraftRework":        {"Request changes", "Запросить доработку"},
+		"effectDraftRework":          {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},
+		"decisionQuestion":           {"Question", "Вопрос"},
+		"decisionOption":             {"Option", "Вариант"},
+		"decisionEffectDetails":      {"Open Fleet for details on this option.", "Подробности этого варианта доступны в Fleet."},
+		"effectDesign":               {"This design goes into implementation.", "Этот дизайн пойдёт в реализацию."},
+		"effectStall_retry":          {"Start a new worker attempt on this task.", "Исполнитель запустится повторно."},
+		"effectStall_diagnose":       {"Send the stall to the duty bot for diagnosis and repair.", "Дежурный бот получит задачу найти и устранить причину остановки."},
+		"effectStall_recheck":        {"Ask the duty bot to recheck the problem.", "Дежурный бот повторно проверит проблему."},
+		"effectStall_cancel":         {"Stop work and close the task as canceled.", "Работа остановится, задача будет отменена."},
+		"effectChoice":               {"record this choice in Fleet", "зафиксировать этот выбор в Fleet"},
 	} {
 		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]
 	}

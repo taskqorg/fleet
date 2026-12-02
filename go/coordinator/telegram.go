@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -1490,6 +1491,10 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		_ = json.Unmarshal(o.Payload, &cb)
 		tool, args = "answer_callback_query", tgArgs{CallbackQueryID: cb.ID}
 	}
+	if deref(o.Error) == "html-refused" && telegramDecisionCardOutbox(o.ID) {
+		body, keys := telegramMediaCardFallback(o.Text, o.Payload)
+		args.Text, args.ReplyMarkup = ptr(tgPlain(body)), json.RawMessage(keys)
+	}
 	if fence {
 		changed, err := q.db().TelegramOutboxFence(q.ctx(), o.ID)
 		if err != nil || changed == 0 {
@@ -1519,16 +1524,25 @@ func tgRichFormatted(o db.TelegramOutbox, now time.Time) *tgRichMessage {
 		return nil
 	}
 	md := tgRich(o.Text, now)
-	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qlog:") ||
-		strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qrepair:") || strings.HasPrefix(o.ID, "qmedia:") {
-		// Telegram's paragraph rendering collapses adjacent blocks. A hard break around a nonbreaking space
-		// retains the requested empty line without changing the stored HTML and plain fallback source.
-		md = strings.ReplaceAll(md, "\n\n**", "  \n\u00a0  \n**")
+	if telegramDecisionCardOutbox(o.ID) {
+		// Telegram collapses adjacent paragraphs. Keep visible spacing before numbered options.
+		md = telegramCardOptionBreak.ReplaceAllString(md, "  \n\u00a0  \n${1}\\. ")
 	}
 	if strings.HasPrefix(o.ID, "qlog:") || strings.HasPrefix(o.ID, "qend:") {
 		md = strings.ReplaceAll(md, "\n\n✓ ", "  \n\u00a0  \n✓ ")
 	}
 	return &tgRichMessage{Markdown: md}
+}
+
+var telegramCardOptionBreak = regexp.MustCompile(`\n\n([0-9]+)\. `)
+
+func telegramDecisionCardOutbox(id string) bool {
+	prefix, _, _ := strings.Cut(id, ":")
+	switch prefix {
+	case "q", "qn", "qp", "qr", "qcopy", "qlog", "qend", "qrem", "qrepair", "qmedia":
+		return true
+	}
+	return false
 }
 
 type tgRichMessage struct {
@@ -1570,6 +1584,113 @@ type tgArgs struct {
 type tgReplyTo struct {
 	MessageID                int64 `json:"message_id"`
 	AllowSendingWithoutReply bool  `json:"allow_sending_without_reply"`
+}
+
+// telegramCardSpec is the presentation boundary for PilotQ decision cards.
+// Option order is the stored callback order and stays stable across edits.
+type telegramCardSpec struct {
+	Code, Context, Language, CallbackPrefix string
+	Summary, Details, Wait, Reply           string
+	ResultURL, FleetURL                     string
+	Open, Warning, Withdrawn                bool
+	Options                                 []telegramCardOption
+	Answer                                  *telegramCardAnswer
+}
+
+type telegramCardOption struct {
+	Value, Label, Effect, Reason string
+	Recommended                  bool
+	Frames                       []telegramDecisionFrame
+}
+
+type telegramCardAnswer struct {
+	Value, Copy, Actor, When string
+}
+
+func renderTelegramCard(card telegramCardSpec) (string, tgMarkup) {
+	lang := card.Language
+	code := firstString(telegramCardOptionText(card.Code), say(lang, "decisionQuestion", ""))
+	context := firstString(telegramCardOptionText(card.Context), "Fleet")
+	summary := telegramCardContext(card.Summary)
+	if card.Warning {
+		summary = "⚠ " + summary
+	}
+	lines := []string{code + " · " + context, summary, telegramCardContext(card.Details)}
+	keys := tgMarkup{InlineKeyboard: [][]map[string]string{}}
+	var buttons []map[string]string
+	var options []string
+	answer := ""
+	if card.Answer != nil {
+		answer = strings.Join(strings.Fields(telegramCardContext(card.Answer.Copy)), " ")
+		answer = firstString(answer, say(lang, "decisionAnswerDetails", ""))
+	}
+	for i, option := range card.Options {
+		number := strconv.Itoa(i + 1)
+		label := firstString(telegramCardOptionText(option.Label), say(lang, "decisionOption", ""))
+		caption := number + " · " + label
+		effect := telegramCardOptionText(option.Effect)
+		if effect == "" || !choiceEffect(effect, label) {
+			effect = say(lang, "decisionEffectDetails", "")
+		}
+		line := number + ". "
+		if option.Recommended {
+			line += "★ "
+		}
+		line += effect
+		if reason := telegramCardExcerpt(telegramCardOptionText(option.Reason), 250); option.Recommended && reason != "" {
+			line += " " + reason
+		}
+		for _, frame := range option.Frames {
+			if link := telegramDecisionFrameLink(frame, lang); link != "" {
+				line += "\n" + link
+			}
+		}
+		options = append(options, line)
+		if card.Open {
+			buttons = append(buttons, map[string]string{"text": caption, "callback_data": card.CallbackPrefix + strconv.Itoa(i)})
+		}
+		if card.Answer != nil && option.Value == card.Answer.Value {
+			answer = caption
+		}
+	}
+	lines = append(lines, strings.Join(options, "\n\n"), telegramCardContext(card.Wait), card.Reply)
+	keys.InlineKeyboard = append(keys.InlineKeyboard, telegramChoiceButtonRows(buttons)...)
+	var links []map[string]string
+	if card.ResultURL != "" && card.ResultURL != card.FleetURL {
+		links = append(links, map[string]string{"text": say(lang, "decisionEvidence", ""), "url": card.ResultURL})
+	}
+	if card.FleetURL != "" {
+		links = append(links, map[string]string{"text": say(lang, "decisionOpen", ""), "url": card.FleetURL})
+	}
+	if len(links) > 0 {
+		keys.InlineKeyboard = append(keys.InlineKeyboard, links)
+	}
+	if card.Answer != nil {
+		lines = append(lines, "✓ "+say(lang, "decisionAnswered", answer+" · "+strings.Join(strings.Fields(card.Answer.Actor), " ")+", "+card.Answer.When))
+	} else if card.Withdrawn {
+		lines = append(lines, say(lang, "withdrawn", ""))
+	}
+	return telegramCardParagraphs(lines), keys
+}
+
+func telegramChoiceButtonRows(buttons []map[string]string) [][]map[string]string {
+	if len(buttons) == 0 {
+		return nil
+	}
+	longest := 0
+	for _, button := range buttons {
+		longest = max(longest, utf8.RuneCountInString(button["text"]))
+	}
+	// Estimate the space of equal-width columns, including the number and padding.
+	const maxLabelRunes, rowBudget, buttonPadding = 19, 42, 4
+	if longest <= maxLabelRunes && (longest+buttonPadding)*len(buttons) <= rowBudget {
+		return [][]map[string]string{buttons}
+	}
+	rows := make([][]map[string]string, 0, len(buttons))
+	for i := range buttons {
+		rows = append(rows, buttons[i:i+1:i+1])
+	}
+	return rows
 }
 
 type tgMarkup struct {

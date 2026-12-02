@@ -1,0 +1,30 @@
+## open
+Q-FLT-1096 · Fleet
+
+Добавьте ключ для подключения fixture-connection в Fleet.
+
+Запрос останется открытым до выполнения действия в Fleet.
+
+[
+  [
+    {
+      "text": "Открыть в Fleet ↗",
+      "url": "https://fleet.example.test/system/access"
+    }
+  ]
+]
+## answered
+Q-FLT-1096 · Fleet
+
+Добавьте ключ для подключения fixture-connection в Fleet.
+
+✓ Выбрано: Запрос ключа отклонён · Пользователь Fleet, 2 декабря 2026, 12:00
+
+[
+  [
+    {
+      "text": "Открыть в Fleet ↗",
+      "url": "https://fleet.example.test/system/access"
+    }
+  ]
+]

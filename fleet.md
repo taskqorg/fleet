@@ -133,7 +133,7 @@ Missing results, failed runs, incomplete reports, spent budgets, failed dependen
 
 An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Global Problem work codes apply in the bot's project. System fallback grants no session access on its own.
 
-Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share acceptance eligibility, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
+Home, Needs you and [Telegram](docs/contracts/telegram-cards.md) share acceptance eligibility, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
 
 If a confirmed native account/session binding failure blocks a later turn after verified installation of the task's exact PR, Fleet audits and withdraws its generated fail-only card. One technical Problem tracks remaining work without automatic replay.
 

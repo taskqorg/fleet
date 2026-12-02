@@ -308,93 +308,54 @@ func tgChoices(options []byte) []string {
 	return obj.Choices
 }
 
-// telegramQuestionMessage queues one question with its buttons. A key request only links to Fleet: keys are never
-// typed in chat.
-// telegramQuestionBody: a question as Telegram shows it. An approval card is in the reader's language: the scope as the
-// agent wrote it, Fleet's labels translated; the edit after an answer keeps it so (owner-tester F13b).
-func telegramQuestionBody(q *Request, questionID, text, lang string) (string, error) {
-	a, err := q.db().ApprovalOf(q.ctx(), questionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "❓ " + text, nil
+// The approval scope stays intact in Telegram. Its display labels are localized.
+func telegramApprovalCopy(q *Request, project string, scope approvalScope, lang string) (string, string) {
+	details := []string{say(lang, "approvalWhere", scope.Where)}
+	if scope.Version != "" {
+		details = append(details, say(lang, "approvalVersion", scope.Version))
 	}
+	if scope.Rollback != "" {
+		details = append(details, say(lang, "approvalRollback", scope.Rollback))
+	}
+	details = append(details, say(lang, "approvalWaiting", strings.Join(approverNames(approvers(q, project, scope.Action)), ", ")))
+	return say(lang, "approvalNeeded", scope.What), strings.Join(details, "\n")
+}
+
+func telegramRoomCardSpec(q *Request, questionID, lang string, open bool) (telegramCardSpec, error) {
+	qr, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
 	if err != nil {
-		return "", err
+		return telegramCardSpec{}, err
 	}
-	var sc approvalScope
-	_ = json.Unmarshal(a.Approval, &sc)
-	body := "⚠️ " + say(lang, "approvalNeeded", sc.What) + "\n" + say(lang, "approvalWhere", sc.Where)
-	if sc.Version != "" {
-		body += "\n" + say(lang, "approvalVersion", sc.Version)
+	var data telegramDecisionData
+	if err := json.Unmarshal(qr.Data, &data); err != nil {
+		return telegramCardSpec{}, err
 	}
-	if sc.Rollback != "" {
-		body += "\n" + say(lang, "approvalRollback", sc.Rollback)
+	row := db.TelegramPrivateDecisionsRow{
+		ID: qr.ID, Code: qr.Code, Kind: qr.Kind, Text: qr.Text, Options: qr.Options,
+		TaskID: qr.TaskID, TaskCode: qr.TaskCode, TaskOutcome: qr.TaskOutcome, SessionID: qr.SessionID,
+		Project: qr.ProjectContext, OutsideProject: qr.ProjectID == nil,
 	}
-	return body + "\n" + say(lang, "approvalWaiting", strings.Join(approverNames(approvers(q, a.ProjectID, sc.Action)), ", ")), nil
+	return telegramDecisionSpec(q, row, data, telegramDecisionKind(row, data), lang, nil, "q:", open)
 }
 
-func telegramRoomAnswerLabel(choice, lang string) string {
-	if choice == approvalYes || choice == approvalNo {
-		choice = say(lang, "btn"+strings.ReplaceAll(choice, " ", ""), "")
-	}
-	return clip(decisionCardCopy(choice), 30)
-}
-
-func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) error {
-	p, err := telegramRoomQuestionPayload(q, id, questionID, kind, text, lang, chat, thread, workID, sessionID, replyTo)
+func telegramQuestionMessage(q *Request, id, questionID, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) error {
+	p, err := telegramRoomQuestionPayload(q, id, questionID, lang, chat, thread, workID, sessionID, replyTo)
 	if err != nil {
 		return err
 	}
 	return telegramOutbox(q, p)
 }
 
-func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) (_ db.TelegramOutboxAddParams, err error) {
+func telegramRoomQuestionPayload(q *Request, id, questionID, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) (_ db.TelegramOutboxAddParams, err error) {
 	if stage := telegramWatchStageOf(q, telegramWatchRender); stage != nil {
 		start := time.Now()
 		defer func() { stage.record(start, err) }()
 	}
-	rows := [][]map[string]string{}
-	text = decisionCardCopy(text)
-	body, err := telegramQuestionBody(q, questionID, text, lang)
+	spec, err := telegramRoomCardSpec(q, questionID, lang, true)
 	if err != nil {
 		return db.TelegramOutboxAddParams{}, err
 	}
-	qr, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
-	if err != nil {
-		return db.TelegramOutboxAddParams{}, err
-	}
-	var data telegramDecisionData
-	if err := json.Unmarshal(qr.Data, &data); err != nil {
-		return db.TelegramOutboxAddParams{}, err
-	}
-	if kind == "secret" {
-		body = "🔑 " + telegramKeyRequestCopy(qr.Options, lang) + "\n" + say(lang, "keyInFleet", "")
-	}
-	card := data.productChoiceCard(lang)
-	if card != nil {
-		body, rows = telegramStructuredChoice(card, data.presentation(lang), tgChoices(qr.Options), lang, "q:"+questionID+":", true, nil, "")
-	} else if !telegramOnlyAct(kind, data) {
-		row := []map[string]string{}
-		for i, c := range tgChoices(qr.Options) {
-			if i == 6 {
-				break
-			}
-			row = append(row, map[string]string{"text": telegramRoomAnswerLabel(c, lang), "callback_data": "q:" + questionID + ":" + strconv.Itoa(i)})
-			if len(row) == 2 {
-				rows, row = append(rows, row), []map[string]string{}
-			}
-		}
-		if len(row) > 0 {
-			rows = append(rows, row)
-		}
-		body += "\n" + say(lang, "replyToAnswer", "")
-	}
-	if card != nil {
-		if link := telegramFleetLink("/home?question=", questionID); link != "" {
-			rows = append(rows, []map[string]string{{"text": say(lang, "decisionOpen", ""), "url": link}})
-		}
-	} else if link := conversationLink(sessionID); link != "" && sessionID != "" {
-		rows = append(rows, []map[string]string{{"text": say(lang, "open", ""), "url": link}})
-	}
+	body, keys := renderTelegramCard(spec)
 	p := db.TelegramOutboxAddParams{ID: id, ChatID: chat, ThreadID: thread, Kind: "text", Text: body, ReplyTo: replyTo}
 	if workID != "" {
 		p.WorkID = &workID
@@ -402,8 +363,8 @@ func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang st
 	if sessionID != "" {
 		p.SessionID = &sessionID
 	}
-	if len(rows) > 0 {
-		p.Payload = jsonBytes(tgMarkup{InlineKeyboard: rows})
+	if len(keys.InlineKeyboard) > 0 {
+		p.Payload = jsonBytes(keys)
 	}
 	return p, nil
 }
@@ -439,7 +400,7 @@ func telegramNeeds(q *Request, row *db.TelegramUpdate, room db.TelegramRoom, tp 
 			} else if err != nil {
 				return 0, err
 			}
-			if err := telegramQuestionMessage(q, "qn:"+x.ID+":"+row.ID, x.ID, x.Kind, x.Text, tp.Language, room.ChatID, 0, "", deref(x.SessionID), nil); err != nil {
+			if err := telegramQuestionMessage(q, "qn:"+x.ID+":"+row.ID, x.ID, tp.Language, room.ChatID, 0, "", deref(x.SessionID), nil); err != nil {
 				return 0, err
 			}
 			n++
@@ -451,7 +412,7 @@ func telegramNeeds(q *Request, row *db.TelegramUpdate, room db.TelegramRoom, tp 
 		return 0, err
 	}
 	for _, x := range qs {
-		if err := telegramQuestionMessage(q, "qn:"+x.ID+":"+row.ID, x.ID, x.Kind, x.Text, tp.Language, room.ChatID, room.ThreadID, "", deref(x.SessionID), nil); err != nil {
+		if err := telegramQuestionMessage(q, "qn:"+x.ID+":"+row.ID, x.ID, tp.Language, room.ChatID, room.ThreadID, "", deref(x.SessionID), nil); err != nil {
 			return 0, err
 		}
 	}
@@ -597,7 +558,7 @@ func telegramWatch(ctx context.Context, a *App) error {
 					lang = tp.Language
 				}
 			}
-			if err := telegramQuestionMessage(q, "q:"+x.ID, x.ID, x.Kind, x.Text, lang, x.ChatID, x.ThreadID, x.WorkID, x.SessionID, nil); err != nil {
+			if err := telegramQuestionMessage(q, "q:"+x.ID, x.ID, lang, x.ChatID, x.ThreadID, x.WorkID, x.SessionID, nil); err != nil {
 				return err
 			}
 		}
@@ -640,7 +601,7 @@ func telegramCloseDecisions(q *Request) error {
 		if telegramPrivateCardID(x.CardID) {
 			text, keys, err = telegramPrivateDecisionEnd(q, x)
 		} else {
-			text, err = telegramRoomDecisionEnd(q, x)
+			text, keys, err = telegramRoomDecisionEnd(q, x)
 		}
 		if err != nil {
 			return err
@@ -653,45 +614,27 @@ func telegramCloseDecisions(q *Request) error {
 	return nil
 }
 
-func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ string, err error) {
+func telegramRoomDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ string, _ tgMarkup, err error) {
 	if stage := telegramWatchStageOf(q, telegramWatchRender); stage != nil {
 		start := time.Now()
 		defer func() { stage.record(start, err) }()
 	}
-	lang, zone := "", ""
 	tp, err := q.db().TelegramPersonByUser(q.ctx(), x.ChatID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		tp, err = q.db().TelegramPersonGet(q.ctx(), x.AnsweredBy)
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+		return "", tgMarkup{}, err
 	}
-	if err == nil {
-		lang = tp.Language
-		settings, err := personSettings(q, tp.Email)
-		if err != nil {
-			return "", err
-		}
-		zone = settings.Timezone
+	spec, err := telegramRoomCardSpec(q, x.ID, tp.Language, false)
+	if err != nil {
+		return "", tgMarkup{}, err
 	}
-	var body string
-	if x.Kind == "secret" {
-		body = "🔑 " + telegramKeyRequestCopy(x.Options, lang)
-	} else {
-		body, err = telegramQuestionBody(q, x.ID, x.Text, lang)
-		if err != nil {
-			return "", err
-		}
+	if err := telegramCloseCard(q, &spec, x, tp.Email); err != nil {
+		return "", tgMarkup{}, err
 	}
-	body = telegramCardText(body, lang)
-	if x.State != "answered" {
-		return body + "\n\n— " + say(lang, "withdrawn", ""), nil
-	}
-	answer := x.Answer
-	if answer == approvalYes || answer == approvalNo {
-		answer = telegramRoomAnswerLabel(answer, lang)
-	}
-	return body + "\n\n" + telegramAnswerHistory(q, x.Kind, answer, x.AnsweredBy, x.AnsweredAt, lang, zone), nil
+	body, keys := renderTelegramCard(spec)
+	return body, keys, nil
 }
 
 // telegramOverlaps: when another Fleet conversation (any host) runs on a work item's task, the room hears once, with
@@ -886,6 +829,14 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 		return err
 	}
 	choices := tgChoices(qr.Options)
+	if !private && len(choices) == 0 {
+		var data telegramDecisionData
+		if err := json.Unmarshal(qr.Data, &data); err != nil {
+			return err
+		}
+		row := db.TelegramPrivateDecisionsRow{Kind: qr.Kind, Text: qr.Text, Options: qr.Options}
+		choices, _, _ = telegramDecisionChoices(row, data, tp.Language, telegramDecisionKind(row, data))
+	}
 	if private {
 		if cb.Message == nil || cb.Message.Chat.Type != "private" || cb.Message.Chat.ID != cb.From.ID {
 			return telegramDone(q, row.ID, "tap-ignored", "")
@@ -951,7 +902,6 @@ func init() {
 			"noWork":         "No open work here.",
 			"home":           "Your conversation",
 			"noTask":         "No task %s that you can see.",
-			"keyInFleet":     "Keys are never typed in chat: add it in Fleet (Open in Fleet).",
 			"replyToAnswer":  "Reply to this message to answer.",
 			"withdrawn":      "withdrawn",
 			"approvalNeeded": "Approval needed: %s", "approvalWhere": "Where: %s", "approvalVersion": "Version: %s",
@@ -985,7 +935,6 @@ func init() {
 			"noWork":         "Открытой работы здесь нет.",
 			"home":           "Ваш разговор",
 			"noTask":         "Задачи %s среди доступных вам нет.",
-			"keyInFleet":     "Ключи не вводятся в чат: добавьте его во Fleet (Открыть во Fleet).",
 			"replyToAnswer":  "Ответьте на это сообщение, чтобы ответить.",
 			"withdrawn":      "отозван",
 			"approvalNeeded": "Нужно согласие: %s", "approvalWhere": "Где: %s", "approvalVersion": "Версия: %s",
@@ -1069,7 +1018,7 @@ func telegramApprovalText(q *Request, c *kitClaim, row *db.TelegramUpdate, room 
 		if err != nil {
 			return false, err
 		}
-		if err := telegramQuestionMessage(q, "qn:"+id+":"+row.ID, id, qr.Kind, qr.Text, tp.Language, room.ChatID, room.ThreadID, "", deref(qr.SessionID), &m.MessageID); err != nil {
+		if err := telegramQuestionMessage(q, "qn:"+id+":"+row.ID, id, tp.Language, room.ChatID, room.ThreadID, "", deref(qr.SessionID), &m.MessageID); err != nil {
 			return false, err
 		}
 	}

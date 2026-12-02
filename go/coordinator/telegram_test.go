@@ -299,7 +299,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 			}
 			if card.ChatID != chat || !strings.Contains(card.Text, "Совпадает с глоссарием.") ||
 				!strings.Contains(string(card.Payload), "На доработку") ||
-				strings.Index(string(card.Payload), "qp:"+id+":1") > strings.Index(string(card.Payload), "qp:"+id+":0") {
+				strings.Index(string(card.Payload), "qp:"+id+":1") < strings.Index(string(card.Payload), "qp:"+id+":0") {
 				t.Fatalf("incorrect private decision card: %s, %s", card.Text, card.Payload)
 			}
 			_, err = q.db().TelegramOutboxGet(q.ctx(), "qp:tg-bot-question")
@@ -415,7 +415,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(text, "Какую подпись используем?") || !strings.Contains(text, "Ответ: B · ") ||
+		if !strings.Contains(text, "Какую подпись используем?") || !strings.Contains(text, "Выбрано: 2 · B · ") ||
 			edits[0].AnsweredAt == nil || !strings.Contains(text, edits[0].AnsweredAt.UTC().Format("UTC 15:04")) ||
 			strings.Contains(text, edits[0].AnsweredAt.UTC().Format(time.RFC3339)) ||
 			strings.Contains(string(jsonBytes(keys)), "callback_data") {
@@ -477,15 +477,15 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(fresh, "Рекомендация: Вторая подпись") ||
-			freshKeys.InlineKeyboard[0][0]["callback_data"] != "qp:"+id+":1" {
+		if !strings.Contains(fresh, "2. ★ Поставить подпись из глоссария") ||
+			freshKeys.InlineKeyboard[1][0]["callback_data"] != "qp:"+id+":1" {
 			t.Fatal("localized fresh copy changed the recommended answer value or order")
 		}
 		_, englishKeys, err := telegramDecisionContent(q, row, data, "choice", "en", nil, true)
 		if err != nil {
 			return err
 		}
-		if englishKeys.InlineKeyboard[0][0]["text"] != "B" {
+		if englishKeys.InlineKeyboard[0][1]["text"] != "2 · B" {
 			t.Fatal("Russian presentation replaced the English option labels")
 		}
 		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
@@ -499,7 +499,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(text, "Какую подпись поставить на карточке?") || !strings.Contains(text, "Ответ: Вторая подпись") ||
+		if !strings.Contains(text, "Какую подпись поставить на карточке?") || !strings.Contains(text, "Выбрано: 2 · Вторая подпись") ||
 			strings.Contains(string(jsonBytes(keys)), "callback_data") {
 			t.Fatal("localized history lost the question or recorded answer")
 		}
@@ -514,37 +514,26 @@ func TestTelegramStructuredChoiceKeyboard(t *testing.T) {
 		stack  bool
 	}{
 		{"short labels", []string{"Да", "Нет", "Позже"}, false},
-		{"Cyrillic at the rune threshold", []string{"абвгдежзийклмно", "Нет"}, false},
-		{"one long label", []string{"абвгдежзийклмноп", "Нет"}, true},
-		{"row at the width budget", []string{"0123456789", "0123456789", "0123456789"}, false},
+		{"Cyrillic at the row threshold", []string{"абвгдежзийклм", "Нет"}, false},
+		{"one long label", []string{"абвгдежзийклмн", "Нет"}, true},
+		{"row at the width budget", []string{"012345", "012345", "012345"}, false},
 		{"row over the width budget", []string{"Запустить", "Отложить", "Обсудить ещё"}, true},
 		{"reported long labels", []string{"Два подписанных релиза", "Переключение вручную", "Land high-volume reduction"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			card := &contract.ProductChoiceCard{
-				Decision:       "Что выбрать?",
-				Recommendation: &contract.QuestionRecommendation{Option: "1"},
-			}
-			var choices []string
-			for i, label := range tc.labels {
-				value := fmt.Sprint(i)
-				choices = append(choices, value)
-				card.Options = append(card.Options, contract.ProductChoiceCardOption{Value: value, Label: label})
-			}
-			order := []int{1, 0}
-			if len(choices) == 3 {
-				order = append(order, 2)
-			}
+			spec := telegramCardSpec{Language: "ru", CallbackPrefix: "qp:test:", Open: true}
 			var want [][]map[string]string
-			for _, i := range order {
-				button := map[string]string{"text": tc.labels[i], "callback_data": fmt.Sprintf("qp:test:%d", i)}
+			for i, label := range tc.labels {
+				spec.Options = append(spec.Options, telegramCardOption{Label: label, Recommended: i == 1})
+				button := map[string]string{"text": fmt.Sprintf("%d · %s", i+1, label), "callback_data": fmt.Sprintf("qp:test:%d", i)}
 				if tc.stack || len(want) == 0 {
 					want = append(want, []map[string]string{button})
 				} else {
 					want[0] = append(want[0], button)
 				}
 			}
-			_, rows := telegramStructuredChoice(card, nil, choices, "ru", "qp:test:", true, nil, "")
+			_, keys := renderTelegramCard(spec)
+			rows := keys.InlineKeyboard
 			if got := string(jsonBytes(rows)); got != string(jsonBytes(want)) {
 				t.Errorf("keyboard = %s, want %s", got, jsonBytes(want))
 			}
@@ -655,8 +644,8 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		wantCopy := []string{"Верх страницы — Показать предупреждение над списком.", "/results/" + second,
-			"Боковая панель — Показать предупреждение под списком.", "/results/" + first, "Мобильный выпуск ждёт выбора."}
+		wantCopy := []string{"1. Показать предупреждение под списком.", "/results/" + first,
+			"2. ★ Показать предупреждение над списком.", "/results/" + second, "Мобильный выпуск ждёт выбора."}
 		start := 0
 		for _, want := range wantCopy {
 			at := strings.Index(body[start:], want)
@@ -665,8 +654,8 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			}
 			start += at + len(want)
 		}
-		wantValues := []string{"1", "0", "2"}
-		wantLabels := []string{"Верх страницы", "Боковая панель", "Вернуть на доработку"}
+		wantValues := []string{"0", "1", "2"}
+		wantLabels := []string{"1 · Боковая панель", "2 · Верх страницы", "3 · Вернуть на доработку"}
 		if len(keys.InlineKeyboard) != len(wantValues)+1 {
 			t.Fatalf("expected one row per action and one Fleet link: %+v", keys)
 		}
@@ -693,17 +682,21 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			}
 		}
 
-		card := data.productChoiceCard("ru")
-		card.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
-		reworkBody, rework := telegramStructuredChoice(card, copy, tgChoices(row.Options), "ru", "q:", true, nil, "")
+		data.ProductChoice.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
+		data.InboxPresentation.Reason = ptr("Нужен новый макет.")
+		roomSpec, err := telegramDecisionSpec(q, row, data, "choice", "ru", nil, "q:", true)
+		if err != nil {
+			return err
+		}
+		reworkBody, rework := renderTelegramCard(roomSpec)
 		for _, id := range technical {
 			if strings.Contains(reworkBody, "/results/"+id) {
 				t.Fatalf("technical draft artifact %s leaked into the room card", id)
 			}
 		}
-		if len(rework) != 3 || len(rework[0]) != 1 || rework[0][0]["callback_data"] != "q:2" ||
-			strings.Index(reworkBody, "• Вернуть на доработку") > strings.Index(reworkBody, "• Верх страницы") {
-			t.Fatalf("recommended rework lost its order or stable value: %s, %v", reworkBody, rework)
+		if len(rework.InlineKeyboard) != 4 || rework.InlineKeyboard[2][0]["callback_data"] != "q:"+row.ID+":2" ||
+			!strings.Contains(reworkBody, "3. ★ Дизайнер подготовит новую версию.") {
+			t.Fatalf("recommended rework lost its number or stable value: %s, %v", reworkBody, rework)
 		}
 		return nil
 	})
@@ -711,19 +704,13 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	rich := tgRichFormatted(db.TelegramOutbox{ID: "qp:" + result.Id, Text: candidate}, time.Now()).Markdown
-	for _, markup := range []struct{ text, gap, heading string }{
-		{rich, "  \n\u00a0  \n", "**Варианты**"},
-		{tgHTML(candidate), "\n\n", "<b>Варианты</b>"},
-		{tgPlain(candidate), "\n\n", "Варианты"},
+	for _, markup := range []struct{ text, gap, marker string }{
+		{rich, "  \n\u00a0  \n", `\.`},
+		{tgHTML(candidate), "\n\n", "."},
+		{tgPlain(candidate), "\n\n", "."},
 	} {
-		if !strings.Contains(markup.text, markup.gap+markup.heading) {
-			t.Fatalf("option heading lost separation: %s", markup.text)
-		}
-		// Simulate a preview extractor that discards line breaks and formatting.
-		_, after, ok := strings.Cut(markup.text, "Суть")
-		flat := strings.NewReplacer("</b>", "", "**", "", "\n", "").Replace(after)
-		if !ok || !strings.HasPrefix(strings.ReplaceAll(flat, " ", ""), "\u00a0Где") {
-			t.Fatalf("summary words join in the flattened preview: %q", flat)
+		if !strings.Contains(markup.text, markup.gap+"1"+markup.marker+" Показать") {
+			t.Fatalf("options lost their separation: %s", markup.text)
 		}
 	}
 	originalUpload, originalCall := telegramUploadDecisionMedia, telegramCall
@@ -798,7 +785,8 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			var photos []doc
 			seenLight := false
 			for i, f := range frames {
-				if !strings.HasSuffix(f.caption, telegramDecisionFrameName(frameNames[f.artifact.ID], "ru")) {
+				if !(strings.HasPrefix(f.caption, "1 · ") || strings.HasPrefix(f.caption, "2 · ")) ||
+					!strings.HasSuffix(f.caption, telegramDecisionFrameName(frameNames[f.artifact.ID], "ru")) {
 					t.Fatalf("wrong caption: %s", f.caption)
 				}
 				if !f.source.Dark {
@@ -1124,7 +1112,7 @@ func TestTelegramLegacyOpenCardRepair(t *testing.T) {
 			if edit.Kind != "edit" || deref64(edit.EditMessageID) != tc.message ||
 				!strings.Contains(edit.Text, "Full question "+tc.id) ||
 				!strings.Contains(edit.Text+string(edit.Payload), tc.answer) ||
-				tc.id == "collapsed" && !strings.Contains(edit.Text, strings.Repeat("More context. ", 60)) {
+				tc.id == "collapsed" && !strings.Contains(edit.Text, strings.TrimSpace(strings.Repeat("More context. ", 60))) {
 				t.Fatalf("repair did not restore the original actionable card for %s", tc.id)
 			}
 			allowed, err := telegramPrivateSendAllowed(q, edit, tc.id, time.Now())
@@ -1297,8 +1285,8 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 			return err
 		}
 		for _, body := range []string{open, closed} {
-			for _, want := range []string{"**Суть**\nСопоставлены задержки", "\n\n**Варианты**", "подтверждённым диагнозом",
-				"дальнейших замеров", "\n\n**Рекомендация: Принять отчёт**"} {
+			for _, want := range []string{"\n\nСопоставлены задержки", "\n\n1. ★ Закрыть задачу", "подтверждённым диагнозом",
+				"дальнейших замеров", "Замеры подтвердили причину."} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("localized card lacks %q: %s", want, body)
 				}
@@ -1340,7 +1328,7 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(use, "**Рекомендация: Принять отчёт**") || !strings.Contains(use, "Ответ: Принять отчёт") {
+		if !strings.Contains(use, "1. ★ Закрыть задачу") || !strings.Contains(use, "Выбрано: 1 · Принять отчёт · ") {
 			t.Fatalf("repaired history did not keep the recommendation and answer: %s", use)
 		}
 
@@ -1520,7 +1508,7 @@ func TestTelegramActionDecisionContextAndHistory(t *testing.T) {
 	upgraded := readCard("qcopy:taskless:action-context")
 	if upgraded.EditMessageID == nil || *upgraded.EditMessageID != 99 ||
 		!strings.Contains(upgraded.Text, "Confirm the rollout") ||
-		!strings.Contains(upgraded.Text, "Проект: hello-world") {
+		!strings.Contains(upgraded.Text, " · hello-world") {
 		t.Errorf("open card was not updated in place with action and project context: %q", upgraded.Text)
 	}
 
@@ -1547,9 +1535,9 @@ func TestTelegramActionDecisionContextAndHistory(t *testing.T) {
 		message int64
 		want    string
 	}{
-		{"qlog:outside:context", 100, "✓ Ответ: Done · Fleet ·"},
-		{"qlog:rotate:context", 101, "✓ Ответ: Ключ для подключения sample-gitlab активен · Owner ·"},
-		{"qlog:directed", 102, "✓ Ответ: Подробности ответа в Fleet · Owner ·"},
+		{"qlog:outside:context", 100, "✓ Выбрано: Done · Fleet,"},
+		{"qlog:rotate:context", 101, "✓ Выбрано: Ключ для подключения sample-gitlab активен · Owner,"},
+		{"qlog:directed", 102, "✓ Выбрано: Подробности ответа в Fleet · Owner,"},
 	} {
 		edit := readCard(tc.id)
 		if edit.EditMessageID == nil || *edit.EditMessageID != tc.message || !strings.Contains(edit.Text, "\n\n"+tc.want) ||
@@ -1558,7 +1546,7 @@ func TestTelegramActionDecisionContextAndHistory(t *testing.T) {
 			t.Errorf("%s: incorrect history edit: %q", tc.id, edit.Text)
 		}
 		rich := tgRichFormatted(edit, time.Now())
-		if rich == nil || !strings.Contains(rich.Markdown, "\n\u00a0  \n✓ Ответ:") {
+		if rich == nil || !strings.Contains(rich.Markdown, "\n\u00a0  \n✓ Выбрано:") {
 			t.Errorf("%s: rich answer has no visible blank line: %+v", tc.id, rich)
 		}
 	}
