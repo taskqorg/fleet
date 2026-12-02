@@ -330,6 +330,12 @@ WITH candidates AS (
       AND (r.payload->>'uiOnSite')::pg_catalog.timestamptz > t.created_at
       AND (r.payload->>'uiOnSite')::pg_catalog.timestamptz < $2::pg_catalog.timestamptz
     ORDER BY t.id, landed, sr.release_tag, sr.pr_number
+), pr_runs AS MATERIALIZED (
+    -- The candidates' delivery runs, read once: under RLS the cast blocks an index, so a per-candidate lookup scanned
+    -- every run each time (FLT-91).
+    SELECT (r.payload->>'pr')::bigint AS pr, r.payload
+    FROM delivery_run r
+    WHERE r.tombstoned_at IS NULL AND (r.payload->>'pr')::bigint = ANY (ARRAY(SELECT c.number FROM candidates c))
 ), task_intervals AS (
     SELECT c.id, c.created_at, c.landed, c.opened, c.merged, c.number, c.payload, c.last_error, c.head_sha,
            tstzrange(c.created_at, c.landed, '[)') AS lifetime,
@@ -364,9 +370,18 @@ WITH candidates AS (
                bool_or(e.started_at IS NOT NULL AND (e.observation IS DISTINCT FROM 'confirmed'
                    OR e.ended_at IS NULL OR e.ended_at < e.started_at)
                    OR e.started_at IS NULL AND (e.state IN ('succeeded','running') OR e.last_seen_at IS NOT NULL)) AS missing_time
-        FROM execution e LEFT JOIN session s ON s.id = e.session_id
-        WHERE (e.task_id = c.id OR s.task_id = c.id) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-          AND coalesce(e.started_at, e.ended_at, e.updated_at) < c.landed
+        -- The task's own runs and its sessions' other runs as two index lookups (FLT-91): an OR across execution and
+        -- session read every agent run once per candidate.
+        FROM (
+            SELECT e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at
+            FROM execution e
+            WHERE e.task_id = c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+            UNION ALL
+            SELECT e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at
+            FROM session s JOIN execution e ON e.session_id = s.id
+            WHERE s.task_id = c.id AND e.task_id IS DISTINCT FROM c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+        ) e
+        WHERE coalesce(e.started_at, e.ended_at, e.updated_at) < c.landed
     ) a ON true
     WHERE c.landed >= $3::pg_catalog.timestamptz
 ), partitioned AS (
@@ -386,16 +401,16 @@ SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog
             OR EXISTS (SELECT 1 FROM task_dependency d WHERE d.task_id=i.id AND d.kind='revision_of')
             OR (i.payload->>'flakes')::int > 0 OR (i.payload->>'queueRuns')::int > 1
             OR (i.payload->>'queueRemovals')::int > 0
-            OR EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
-                       AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL
+            OR EXISTS (SELECT 1 FROM pr_runs r WHERE r.pr = i.number
+                       AND (r.payload->>'attempt')::int > 1
                        AND (r.payload->>'started')::pg_catalog.timestamptz <= i.merged)
             OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.number = i.number AND r.repo = 'taskqorg/fleet'
                        AND r.head_sha = i.head_sha AND r.dispatched AND r.updated_at <= i.landed AND r.tombstoned_at IS NULL)
           THEN 'retry'
           WHEN i.confirmed_attempt AND i.last_error IS NULL AND i.payload->>'headSha' = i.head_sha AND i.payload ? 'prCiDone'
             AND i.payload->>'prCiRetried' = 'false' AND i.payload ? 'mqCiDone' AND (i.payload->>'queueRuns')::int = 1
-            AND NOT EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
-                AND r.tombstoned_at IS NULL AND (r.payload->>'created')::pg_catalog.timestamptz <= i.merged
+            AND NOT EXISTS (SELECT 1 FROM pr_runs r WHERE r.pr = i.number
+                AND (r.payload->>'created')::pg_catalog.timestamptz <= i.merged
                 AND ((r.payload->>'attempt')::int > 1 AND r.payload->>'started' IS NULL
                     OR coalesce(jsonb_array_length(r.payload->'unplacedAttempts'),0) > 0))
           THEN 'first'
@@ -447,6 +462,16 @@ func (q *Queries) LiveLeadTasks(ctx context.Context, arg LiveLeadTasksParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const liveStatementTimeout = `-- name: LiveStatementTimeout :exec
+SELECT set_config('statement_timeout', $1::text, true)
+`
+
+// Bounds every statement of the live indices read for the rest of its transaction (FLT-91).
+func (q *Queries) LiveStatementTimeout(ctx context.Context, timeout string) error {
+	_, err := q.db.Exec(ctx, liveStatementTimeout, timeout)
+	return err
 }
 
 const liveWasteSpend = `-- name: LiveWasteSpend :many

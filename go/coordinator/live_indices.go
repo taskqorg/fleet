@@ -12,6 +12,9 @@ import (
 const (
 	liveCostHours = 24
 	liveBaseDays  = 7
+	// liveStatementTimeout: no statement of one read may run longer; a slow plan fails the read instead of piling up
+	// copies that saturate the database (FLT-91).
+	liveStatementTimeout = "20s"
 )
 
 func init() {
@@ -47,6 +50,9 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		return out, fail(400, "projectId must not be empty")
 	}
 	d, ctx := q.db(), q.ctx()
+	if err := d.LiveStatementTimeout(ctx, liveStatementTimeout); err != nil {
+		return out, err
+	}
 	flow, err := d.LiveFlowByReason(ctx, db.LiveFlowByReasonParams{WinFrom: from, WinTo: to, ProjectID: r.ProjectId})
 	if err != nil {
 		return out, err

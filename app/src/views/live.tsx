@@ -104,7 +104,8 @@ export function Live(props: { wall: boolean }) {
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds());
   const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
-  const indices = useView('analytics_live_indices', {triad: true});
+  // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
+  const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
