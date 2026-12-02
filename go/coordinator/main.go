@@ -196,7 +196,7 @@ func main() {
 	// The migration ids this build carries: fleet-update dumps the database before a release only when one of them is
 	// not applied yet (docs/designs/fleet-self-update.md, step 8).
 	if len(os.Args) == 2 && os.Args[1] == "migrations" {
-		ids, err := migrationIDs()
+		ids, err := migrationIDs(os.Getenv("FLEET_MIGRATION_BACKUP") == "1")
 		if err != nil {
 			log.Fatal("migrations: ", err)
 		}

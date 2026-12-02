@@ -215,7 +215,7 @@ All numbers are settings with these defaults: `breaker.factor` 10, `breaker.wind
 
 Copy the pattern of `pg_dump` with daily and weekly rotation (as in common `pg_dump` cron scripts and Postgres docs), plus a restore test, which is what makes a backup real.
 
-*   **Nightly job:** the pds18 updater installs a system timer at 03:30 UTC. The job runs `pg_dump -Fc -d fleet` as `postgres` and streams it into a private temporary file as `fleet`. A successful dump is synced and renamed to `/backup/fleet/daily/fleet-<YYYYMMDD>.dump`. The coordinator reads these completed files directly. Pre-deploy dumps and incomplete writes do not count.
+*   **Nightly job:** the pds18 updater installs a system timer at 03:30 UTC. The job runs a full `pg_dump -Fc --compress=lz4 -d fleet` as `postgres` with nice 19 and idle I/O priority and streams it into a private temporary file as `fleet`. A successful dump is synced and renamed to `/backup/fleet/daily/fleet-<YYYYMMDD>.dump`. The coordinator reads these completed files directly. Pre-deploy dumps and incomplete writes do not count.
 *   **Rotation:** keep 7 daily, 4 weekly (Sunday's daily is hard-linked into `weekly/`), and the pre-deploy dumps of current and previous (self-update keeps that rule). Prune after a good dump only.
 *   **Restore check:** the nightly service qualifies its first archive by running `pg_restore` in an isolated PostgreSQL instance over a private socket and reading Fleet tables. It records success in the backup directory and in the service journal.
 *   **Off-host copy (target):** after a good dump, put it into the artifact store as a system artifact with a replica on a second host (data foundation §3 placement); rotation removes the store copy too. This uses the existing store; no new service.

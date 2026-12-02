@@ -235,15 +235,27 @@ func TestPruneDumps(t *testing.T) {
 	os.Symlink("1.261111.2", filepath.Join(root, "current"))
 	os.Symlink("1.261111.1", filepath.Join(root, "previous"))
 	for _, v := range []string{"1.261111.0", "1.261111.1", "1.261111.2"} {
-		os.WriteFile(filepath.Join(dumps, "fleet-pre-"+v+".dump"), nil, 0o600)
+		for _, omitEvent := range []bool{false, true} {
+			if err := os.WriteFile(filepath.Join(dumps, dumpName(v, omitEvent)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	os.WriteFile(filepath.Join(dumps, "fleet-pre-1.261111.3.dump"), nil, 0o600)
+	if err := os.WriteFile(filepath.Join(dumps, "fleet-pre-1.261111.3-without-event.dump"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r, _ := os.OpenRoot(root)
 	defer r.Close()
 	pruneDumps(dumps, r, &State{Refused: map[string]string{"1.261111.3": "unhealthy"}})
-	if exists(filepath.Join(dumps, "fleet-pre-1.261111.0.dump")) || !exists(filepath.Join(dumps, "fleet-pre-1.261111.1.dump")) ||
-		!exists(filepath.Join(dumps, "fleet-pre-1.261111.3.dump")) {
-		t.Fatal("wrong dumps pruned")
+	for _, omitEvent := range []bool{false, true} {
+		if exists(filepath.Join(dumps, dumpName("1.261111.0", omitEvent))) ||
+			!exists(filepath.Join(dumps, dumpName("1.261111.1", omitEvent))) ||
+			!exists(filepath.Join(dumps, dumpName("1.261111.2", omitEvent))) {
+			t.Fatal("wrong dumps pruned")
+		}
+	}
+	if !exists(filepath.Join(dumps, "fleet-pre-1.261111.3-without-event.dump")) {
+		t.Fatal("refused release's dump pruned")
 	}
 }
 
@@ -378,20 +390,37 @@ func TestLatestConditionalGet(t *testing.T) {
 
 // The pre-deploy dump runs only for a release that carries a migration the database lacks, or when that cannot be told.
 func TestDumpOnlyForMigrations(t *testing.T) {
-	for i, c := range []struct {
-		need  bool
-		err   error
-		dumps int
-	}{{false, nil, 0}, {true, nil, 1}, {false, errors.New("psql unavailable"), 1}} {
-		f := newFixture(t)
-		f.p.dump = true
-		dumps := 0
-		f.u.dumpCmd = func(string, string) error { dumps++; return nil }
-		f.u.migrates = func(string) (bool, error) { return c.need, c.err }
-		f.release("1.261111.0", 0)
-		if r := f.run("1.261111.0"); r.State != "ok" || dumps != c.dumps {
-			t.Fatalf("case %d: %+v, %d dumps", i, r, dumps)
-		}
+	for _, c := range []struct {
+		name, carried, applied string
+		want                   backupMode
+	}{
+		{"all applied", "1\n2 event-independent", "1\n2", backupSkip},
+		{"old coordinator", "1\n2", "1", backupFull},
+		{"event independent", "1\n2 event-independent", "1", backupWithoutEvent},
+		{"mixed pending migrations", "1\n2 event-independent\n3", "1", backupFull},
+		{"unreadable list", "", "1", backupFull},
+		{"invalid metadata", "1\n2 unexpected", "1", backupFull},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.p.dump = true
+			got := backupSkip
+			f.u.dumpCmd = func(ver, file string, omitEvent bool) error {
+				got = backupFull
+				if omitEvent {
+					got = backupWithoutEvent
+				}
+				if filepath.Base(file) != dumpName(ver, omitEvent) {
+					t.Fatalf("wrong archive name: %s", file)
+				}
+				return nil
+			}
+			f.u.migrates = func(string) (backupMode, error) { return migrationBackup(c.carried, c.applied) }
+			f.release("1.261111.0", 0)
+			if r := f.run("1.261111.0"); r.State != "ok" || got != c.want {
+				t.Fatalf("%+v, backup mode %v, want %v", r, got, c.want)
+			}
+		})
 	}
 }
 

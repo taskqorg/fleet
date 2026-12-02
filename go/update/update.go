@@ -135,11 +135,11 @@ type updater struct {
 	coordURL        string // coordinator health on PDS18
 	gatewayURL      string
 	guardURL        string // Access origin guard /verify on PDS18; "" skips the smoke
-	dumpCmd         func(ver, file string) error
-	migrates        func(staged string) (bool, error) // whether the staged coordinator carries a migration the database lacks
-	cacheDir        string                            // conditional GET cache (ETag and body per URL); "" caches nothing
-	bugsinkDir      string                            // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
-	published       map[string]time.Time              // release version -> publish time, when a fetch learned it cheaply (lazily made)
+	dumpCmd         func(ver, file string, omitEvent bool) error
+	migrates        func(staged string) (backupMode, error)
+	cacheDir        string               // conditional GET cache (ETag and body per URL); "" caches nothing
+	bugsinkDir      string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
+	published       map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
@@ -451,9 +451,14 @@ func (u *updater) install(p *part, ver, staged string) error {
 	// The dump guards the database against the release's migrations; a release without one leaves the schema as it is,
 	// and a full dump on every release slowed every read for its duration. When it cannot be told, it dumps.
 	if p.dump {
-		if need, err := u.migrates(staged); err != nil || need {
-			file := "/backup/fleet/pre-deploy/fleet-pre-" + ver + ".dump"
-			if err := u.dumpCmd(ver, file); err != nil {
+		mode, err := u.migrates(staged)
+		if err != nil {
+			log.Printf("%s: migration comparison failed, taking a full pre-deploy dump: %v", ver, err)
+			mode = backupFull
+		}
+		if mode != backupSkip {
+			file := filepath.Join("/backup/fleet/pre-deploy", dumpName(ver, mode == backupWithoutEvent))
+			if err := u.dumpCmd(ver, file, mode == backupWithoutEvent); err != nil {
 				return fmt.Errorf("pg_dump: %w", err)
 			}
 		} else {
@@ -773,58 +778,91 @@ func (u *updater) getCached(url string, check func([]byte) error) (cached, error
 	}
 }
 
-// stagedMigrates tells whether the staged coordinator carries a migration id the database has not applied
-// (`fleet-coordinator migrations` prints them one per line). schema_migration is read by id, or by version before the
-// coordinator converted it from numbers to ids.
-func stagedMigrates(staged string) (bool, error) {
-	out, err := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations").Output()
+type backupMode int
+
+const (
+	backupSkip backupMode = iota
+	backupFull
+	backupWithoutEvent
+)
+
+// stagedMigrates compares the staged coordinator's IDs with schema_migration IDs or legacy version numbers.
+func stagedMigrates(staged string) (backupMode, error) {
+	cmd := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
+	cmd.Env = append(os.Environ(), "FLEET_MIGRATION_BACKUP=1")
+	out, err := cmd.Output()
 	if err != nil {
-		return true, err
+		return backupFull, err
 	}
 	applied, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-d", "fleet", "-Atc",
 		"SELECT coalesce(to_jsonb(m)->>'id', to_jsonb(m)->>'version') FROM schema_migration m").Output()
 	if err != nil {
-		return true, err
+		return backupFull, err
 	}
-	return missingMigration(string(out), string(applied))
+	return migrationBackup(string(out), string(applied))
 }
 
-// missingMigration: whether a line of carried (the staged build's migration ids) is not a line of applied.
-func missingMigration(carried, applied string) (bool, error) {
+func migrationBackup(carried, applied string) (backupMode, error) {
 	have := map[string]bool{}
 	for _, id := range strings.Fields(applied) {
 		have[id] = true
 	}
-	ids := strings.Fields(carried)
-	if len(ids) == 0 {
-		return true, errors.New("the staged coordinator lists no migration")
+	carried = strings.TrimSpace(carried)
+	if carried == "" {
+		return backupFull, errors.New("the staged coordinator lists no migration")
 	}
-	for _, id := range ids {
-		if !have[id] {
-			return true, nil
+	mode := backupSkip
+	for _, line := range strings.Split(carried, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || len(fields) > 2 || (len(fields) == 2 && fields[1] != "event-independent") {
+			return backupFull, errors.New("invalid staged migration metadata")
 		}
+		if have[fields[0]] {
+			continue
+		}
+		if len(fields) == 1 {
+			return backupFull, nil
+		}
+		mode = backupWithoutEvent
 	}
-	return false, nil
+	return mode, nil
+}
+
+func dumpName(ver string, omitEvent bool) string {
+	if omitEvent {
+		return "fleet-pre-" + ver + "-without-event.dump"
+	}
+	return "fleet-pre-" + ver + ".dump"
 }
 
 // pgDump runs pg_dump as postgres; root writes the file (postgres cannot write /backup/fleet/pre-deploy).
-func pgDump(_, file string) error {
+func pgDump(ver, file string, omitEvent bool) error {
 	f, err := os.OpenFile(file+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	c := exec.Command("runuser", "-u", "postgres", "--", "pg_dump", "-Fc", "-d", "fleet")
+	args := []string{"-u", "postgres", "--", "nice", "-n", "19", "ionice", "-c", "3", "pg_dump",
+		"--no-password", "-Fc", "--compress=lz4", "--lock-wait-timeout=1s", "-d", "fleet"}
+	if omitEvent {
+		args = append(args, "--exclude-table-data=public.event")
+	}
+	log.Printf("%s: starting pre-deploy dump %s", ver, filepath.Base(file))
+	c := exec.Command("runuser", args...)
 	var stderr bytes.Buffer
 	c.Stdout, c.Stderr = f, &stderr
 	err = c.Run()
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		err = os.Rename(file+".tmp", file)
+	}
 	if err != nil {
 		os.Remove(file + ".tmp")
 		return fmt.Errorf("%v %s", err, bytes.TrimSpace(stderr.Bytes()))
 	}
-	return os.Rename(file+".tmp", file)
+	log.Printf("%s: completed pre-deploy dump %s", ver, filepath.Base(file))
+	return nil
 }
 
 func command(argv ...string) func() error {
@@ -1000,14 +1038,18 @@ func pruneReleases(r *os.Root, pinned map[string]bool, dataDir string) {
 // release ran its migrations; its dump is the state before them).
 func pruneDumps(dir string, r *os.Root, st *State) {
 	keep := map[string]bool{}
+	add := func(ver string) {
+		keep[dumpName(ver, false)] = true
+		keep[dumpName(ver, true)] = true
+	}
 	for _, l := range []string{"current", "previous"} {
 		if t, err := r.Readlink(l); err == nil {
-			keep["fleet-pre-"+filepath.Base(t)+".dump"] = true
+			add(filepath.Base(t))
 		}
 	}
 	for v := range st.Refused { // ponytail: kept until removed by hand; a cap if refused releases pile up
 
-		keep["fleet-pre-"+v+".dump"] = true
+		add(v)
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
