@@ -134,6 +134,10 @@ Required live checks, eligible earlier results, pending work, delivery gates, Ho
 
 Task details flag a missing completion report for the latest confirmed successful task-bound agent run. The note clears on continuation, an explicit offer or valid completion evidence.
 
+An open task records a stall with its reason and onset when its worker reports a blocker, when it has no successful step for two hours and has no named scheduled wait, or when a human question has waited 30 minutes. The task manager gets the first wake. System duty (HAL0) takes unmanaged tasks and unresolved stalls after the manager’s pass. An unresolved stall goes to the owner once after the HAL0 pass, or immediately when only the owner can act. Each bot has at most 25 minutes to finish its pass. An hour without movement while work is eligible creates one system stall, starting at HAL0.
+
+The owner escalation is actionable in Needs you and uses Telegram’s verified instant-card delivery. A confirmed send failure goes to HAL0 and retries through the outbox. Live shows the current task stall count and the reason and onset in its task rows. Stall observations do not mutate task eligibility.
+
 Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
 [Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work after a blocker clears, routes idle tasks to duty and returns legacy bot acceptances to people.

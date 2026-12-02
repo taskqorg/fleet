@@ -2990,6 +2990,7 @@ type TaskDetail struct {
 	RequestedBy             *string               `json:"requestedBy"`
 	Resources               *ScopedResourceRollup `json:"resources,omitempty"`
 	ResultDestination       *string               `json:"resultDestination"`
+	Stall                   *WorkStallRow         `json:"stall,omitempty"`
 	State                   TaskState             `json:"state"`
 	TakenFrom               *string               `json:"takenFrom"`
 	Title                   string                `json:"title"`
@@ -3063,6 +3064,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	if v.Resources != nil {
 		if err := Check(v.Resources, "resources"); err != nil {
+			return err
+		}
+	}
+	if v.Stall != nil {
+		if err := Check(v.Stall, "stall"); err != nil {
 			return err
 		}
 	}
@@ -3580,6 +3586,47 @@ func (v *TelegramDecisionPresentation) Validate() error {
 	return nil
 }
 
+type WorkStallRow struct {
+	Code   *string `json:"code,omitempty"`
+	Kind   string  `json:"kind"`
+	Reason string  `json:"reason"`
+	Since  int64   `json:"since"`
+	TaskId string  `json:"taskId"`
+	Title  string  `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkStallRow) Validate() error {
+	return nil
+}
+
+type WorkStallsViewReply struct {
+	Stalls []WorkStallRow `json:"stalls"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkStallsViewReply) Validate() error {
+	if v.Stalls == nil {
+		return Missing("stalls")
+	}
+	for i := range v.Stalls {
+		if err := Check(&v.Stalls[i], "stalls"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type WorkStallsViewRequest struct {
+	ExcludeProjectIds []string `json:"excludeProjectIds,omitempty"`
+	ProjectIds        []string `json:"projectIds,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkStallsViewRequest) Validate() error {
+	return nil
+}
+
 func init() {
 	for n, o := range map[string]Operation{
 		"entity_card":             {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "A short card of one entity: code (T-FLT-42, Q-…, C-…, old codes too) or kind (task, question, conversation, execution, result, experiment, project, host, agent, pipeline, pull_request as owner/repo#n, release as its tag) with id. Returns its state, title, project, harness, last time, 1-4 facts, the app path and an outside url; unknown and forbidden are both 404", Changes: []string{"task", "question", "session", "artifact", "experiment", "host", "definition", "delivery", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"A code, or a kind with its id, or an id alone (a UUID: its kind is looked up among runs, tasks, conversations, results, questions and experiments). Unknown and forbidden both answer 404.\",\"additionalProperties\":false,\"properties\":{\"code\":{\"$comment\":\"A D17 code (T-, Q-, C-; old codes too), case-insensitive.\",\"type\":\"string\"},\"id\":{\"$comment\":\"The entity id: a UUID, a host, project, agent or pipeline id, owner/repo#number for a pull request, a release tag (v1.2.3, ui-1.2.2-v1.2.3).\",\"type\":\"string\"},\"kind\":{\"$comment\":\"What an entity reference names (docs/design-system/controls/entity-card.md).\",\"enum\":[\"task\",\"question\",\"conversation\",\"execution\",\"result\",\"experiment\",\"project\",\"host\",\"agent\",\"pipeline\",\"pull_request\",\"release\"],\"type\":\"string\"}},\"type\":\"object\"}")},
@@ -3613,7 +3660,7 @@ func init() {
 		"task_cancel":             {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_create":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent).", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent).\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
 		"task_derived_check":      {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Check that stored task states match the states derived from their executions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
-		"task_get":                {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions and results. Pass the task UUID (id from a search task hit or a task_page row) as taskId. If you have a task code such as T-FLT-42, look it up with search or task_page first.", Changes: []string{"task", "execution", "question", "artifact"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"$comment\":\"Task UUID from the id field of a search task hit or task_page row. Display codes such as T-FLT-42 are only for lookup.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"task_get":                {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions and results. Pass the task UUID (id from a search task hit or a task_page row) as taskId. If you have a task code such as T-FLT-42, look it up with search or task_page first.", Changes: []string{"task", "execution", "question", "artifact", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"$comment\":\"Task UUID from the id field of a search task hit or task_page row. Display codes such as T-FLT-42 are only for lookup.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_hold":               {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId): no new work starts until task_release", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_lifecycle_check":    {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Read task lifecycle wake health and a bounded sample of missing task and question wakes under the caller's access.", InputSchema: json.RawMessage("{\"properties\":{},\"type\":\"object\"}")},
 		"task_list":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Tasks, optionally of one project or state", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
@@ -3622,6 +3669,7 @@ func init() {
 		"task_request_acceptance": {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Request an acceptance offer. Use an existing open acceptance question if it still offers the intended eligible result. Check that the task allows acceptance and has no pending work, queued continuation or unresolved blocker. The current primary execution must have confirmed success and no report of incomplete work. A primary pipeline also needs its verified final result artifact. A task without a Fleet execution can offer an external result. Verify any required delivery and live-check evidence for the result. Omit artifactIds to use the result's stored originals, or pass only IDs from those originals and include all required ones. All required originals must already be stored. Project human acceptance policy applies.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_take":               {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Take a task (taskId) onto your own subscription", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_update":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. A visual or unknown task cannot be changed to nonvisual.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"enum\":[\"visual\",\"unknown\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"work_stalls_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Current recorded task stalls in the viewer’s project focus, with a reason and onset for each task.", View: true, Changes: []string{"task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)
 	}

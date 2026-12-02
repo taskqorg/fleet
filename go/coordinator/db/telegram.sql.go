@@ -926,6 +926,7 @@ LEFT JOIN LATERAL (
 ) push ON true
 WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
+  AND (NOT $5::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
     $3::boolean AND $4::text IS NOT NULL AND push.state='sent'
@@ -949,7 +950,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
        AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
             OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
-       AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
+       AND (q.data ?| ARRAY['deliveryAuthority','stallEscalation'] OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL))))
 ORDER BY q.seq
 `
@@ -959,6 +960,7 @@ type TelegramPrivateDecisionsParams struct {
 	DeliveryCheck bool
 	IncludeClosed bool
 	QuestionID    *string
+	StallsOnly    bool
 }
 
 type TelegramPrivateDecisionsRow struct {
@@ -994,6 +996,7 @@ func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPriv
 		arg.DeliveryCheck,
 		arg.IncludeClosed,
 		arg.QuestionID,
+		arg.StallsOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -1171,7 +1174,7 @@ FROM question q
 JOIN telegram_work w ON w.session_id = q.session_id AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND q.asked_at > clock_timestamp() - interval '2 days'
-  AND NOT (q.data ? 'deliveryAuthority')
+  AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
@@ -1218,6 +1221,26 @@ func (q *Queries) TelegramQuestionsToPush(ctx context.Context) ([]TelegramQuesti
 		return nil, err
 	}
 	return items, nil
+}
+
+const telegramRetryStallCard = `-- name: TelegramRetryStallCard :one
+UPDATE telegram_outbox SET state = 'pending'
+WHERE id = $1 AND state = 'failed' AND chat_id = $2 AND telegram_message_id IS NULL
+ AND sent_at < clock_timestamp() - interval '5 minutes'
+RETURNING id
+`
+
+type TelegramRetryStallCardParams struct {
+	ID     string
+	ChatID int64
+}
+
+// Only a confirmed failure can be sent again. A possible delivery stays unknown.
+func (q *Queries) TelegramRetryStallCard(ctx context.Context, arg TelegramRetryStallCardParams) (string, error) {
+	row := q.db.QueryRow(ctx, telegramRetryStallCard, arg.ID, arg.ChatID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const telegramRoomCloseWork = `-- name: TelegramRoomCloseWork :exec

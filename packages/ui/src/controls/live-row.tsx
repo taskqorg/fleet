@@ -3,7 +3,7 @@
 import { Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Tone, Stage, Life } from '../registry.ts';
-import { Ago, StageChip } from './primitives.tsx';
+import { AgeChip, Ago, Icon, StageChip } from './primitives.tsx';
 import { Sparkline } from './figure-tile.tsx';
 import { StateDot } from './state-dot.tsx';
 
@@ -23,6 +23,8 @@ export type LiveRowProps = (
   stale?: boolean;
   /** Opens the item. Omit in wall mode. */
   onOpen?: () => void;
+  /** Stable return target in the same Live list. */
+  returnKey?: string;
 };
 
 /** A row's kind is fixed for its life: key rows by item and kind. */
@@ -53,8 +55,27 @@ export function LiveRow(p: LiveRowProps) {
   return (
     <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
-        <button type="button" class="lr-in" onClick={() => p.onOpen?.()}>{body()}</button>
+        <button type="button" class="lr-in" data-live-return={p.returnKey} onClick={() => p.onOpen?.()}>{body()}</button>
       </Show>
     </li>
   );
+}
+
+
+export function LiveStallCount(p: { count: number }) {
+  return <Show when={p.count > 0}>
+    <span class="stall-count t-danger">
+      <Icon name="circle-alert" />
+      <span class="mono">{p.count}</span>
+      <span>{p.count === 1 ? 'stalled task' : 'stalled tasks'}</span>
+    </span>
+  </Show>;
+}
+
+export function LiveStallReason(p: { reason: string; tone: 'attention' | 'danger' }) {
+  return <span class={['stall-reason', 't-' + p.tone]}>{p.reason}</span>;
+}
+
+export function LiveStallAge(p: { since: number }) {
+  return <span class="stall-since">Stalled for <AgeChip t={p.since} /></span>;
 }

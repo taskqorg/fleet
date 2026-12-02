@@ -1049,7 +1049,11 @@ CREATE TABLE problem (
   "close_reason" text,
   "tombstoned_at" timestamp with time zone,
   "woken_at" timestamp with time zone,
-  "wake_reason" text
+  "wake_reason" text,
+  "stall_since" timestamp with time zone,
+  "stall_stage" text,
+  "stall_deadline" timestamp with time zone,
+  "stall_pass_id" text
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,

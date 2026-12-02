@@ -156,7 +156,7 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 }
 
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason FROM problem p JOIN question q ON q.id = p.question_id
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
 ORDER BY p.seq
 `
@@ -197,6 +197,10 @@ func (q *Queries) OpenDeliveryEscalations(ctx context.Context) ([]Problem, error
 			&i.TombstonedAt,
 			&i.WokenAt,
 			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
 		); err != nil {
 			return nil, err
 		}
@@ -209,7 +213,7 @@ func (q *Queries) OpenDeliveryEscalations(ctx context.Context) ([]Problem, error
 }
 
 const openDeliveryProblems = `-- name: OpenDeliveryProblems :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE source = 'publishing-blocker' AND state = 'open'
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem WHERE source = 'publishing-blocker' AND state = 'open'
  AND ($1::text IS NULL OR data->'delivery'->>'host' = $1::text)
  AND ($2::text IS NULL OR lower(data->'delivery'->>'repo') = lower($2::text))
  AND ($3::text IS NULL OR project_id = $3::text)
@@ -259,6 +263,10 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 			&i.TombstonedAt,
 			&i.WokenAt,
 			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
 		); err != nil {
 			return nil, err
 		}
@@ -271,7 +279,7 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 }
 
 const problemBySeq = `-- name: ProblemBySeq :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE seq = $1
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem WHERE seq = $1
 `
 
 func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) {
@@ -304,6 +312,10 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 		&i.TombstonedAt,
 		&i.WokenAt,
 		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
 	)
 	return i, err
 }
@@ -361,7 +373,7 @@ func (q *Queries) ProblemDutyHealth(ctx context.Context) ([]ProblemDutyHealthRow
 }
 
 const problemGet = `-- name: ProblemGet :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE id = $1
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem WHERE id = $1
 `
 
 func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
@@ -394,6 +406,10 @@ func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
 		&i.TombstonedAt,
 		&i.WokenAt,
 		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
 	)
 	return i, err
 }
@@ -473,7 +489,7 @@ func (q *Queries) ProblemOpenByCause(ctx context.Context, cause string) (Problem
 }
 
 const problemOpenGet = `-- name: ProblemOpenGet :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem WHERE cause = $1 AND state = 'open'
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem WHERE cause = $1 AND state = 'open'
 `
 
 func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, error) {
@@ -506,6 +522,10 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 		&i.TombstonedAt,
 		&i.WokenAt,
 		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
 	)
 	return i, err
 }
@@ -779,7 +799,7 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 }
 
 const problemsList = `-- name: ProblemsList :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason FROM problem
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem
 WHERE ($1::text IS NULL OR state = $1::text)
  AND ($2::text IS NULL OR phase = $2::text)
  AND ($3::text IS NULL OR owner_bot_id = $3::text)
@@ -840,6 +860,10 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 			&i.TombstonedAt,
 			&i.WokenAt,
 			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
 		); err != nil {
 			return nil, err
 		}

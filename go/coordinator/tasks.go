@@ -814,6 +814,29 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	case latest.Outcome == "failed":
 		reason, cause = "The worker reported that the task is incomplete", "worker_incomplete"
 	}
+	if (cause == "run_failed" || cause == "worker_incomplete") && latest.Kind == db.ExecutionKindAgentRun &&
+		latest.Observation == db.ObservationConfirmed {
+		execution, err := executionMaybe(q, t.LatestID)
+		if err != nil {
+			return false, err
+		}
+		now := time.Now()
+		since := now
+		if latest.EndedAt != nil {
+			since = *latest.EndedAt
+		}
+		if execution != nil && execution.Report != nil && execution.Report.At > 0 {
+			since = time.UnixMilli(execution.Report.At)
+		}
+		if execution != nil && execution.Report != nil && deref(execution.Report.Summary) != "" {
+			reason = cutRunes(strings.Join(strings.Fields(*execution.Report.Summary), " "), 240)
+		} else if latest.State == db.ExecutionStateFailed && latest.StartedAt == nil {
+			reason = "The worker failed to start"
+		}
+		return true, recordWorkStall(q, now, since, deref(task.ProjectID), firstString(deref(task.Code), task.Title),
+			workStallEvidence{TaskID: task.ID, TaskCode: deref(task.Code), ExecutionID: t.LatestID,
+				RecoveryKind: cause, Kind: "blocked", Reason: reason})
+	}
 	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
 }
 
@@ -1770,6 +1793,17 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		Progress: it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+	if openTask[string(t.State)] && t.State != db.TaskStatePaused && t.HeldBy == nil {
+		stall, err := q.db().TaskOpenStall(q.ctx(), id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if err == nil {
+			d.Stall = &contract.WorkStallRow{
+				TaskId: id, Code: t.Code, Title: t.Title, Reason: stall.Reason, Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
+			}
+		}
+	}
 	missingReport, err := taskCompletionReportMissing(q, t)
 	if err != nil {
 		return none, err

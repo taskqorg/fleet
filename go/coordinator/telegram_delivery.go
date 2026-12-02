@@ -30,6 +30,11 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 		}
 		tp, err := q.db().TelegramPersonGet(q.ctx(), person.Email)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && tp.TelegramUserID == 0 {
+			if data.StallEscalation && row.DeliveryOverdue {
+				if err := telegramStallDeliveryProblem(q, row, "the owner has no linked Telegram account"); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err != nil {
@@ -37,6 +42,11 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 		}
 		room, err := q.db().TelegramRoomGet(q.ctx(), telegramRoomID(tp.TelegramUserID, 0))
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && room.Kind != "private" {
+			if data.StallEscalation && row.DeliveryOverdue {
+				if err := telegramStallDeliveryProblem(q, row, "the owner has no verified private chat"); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err != nil {
@@ -48,10 +58,32 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 			return err
 		}
 		if !telegramDecisionEnabled(settings.TelegramNotify, kind, row.Project, now) {
+			if data.StallEscalation && row.DeliveryOverdue && (row.Pushed != "sent" || row.SentAt == nil) {
+				if err := telegramStallDeliveryProblem(q, row, "instant notifications are unavailable under the owner's current settings"); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err := telegramRecoverDecisionDelivery(q, row, data, kind, tp, person); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func telegramWatchStallsUnavailable(q *Request, now time.Time) error {
+	rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{
+		StallsOnly: true, DeliveryCheck: true, CheckBefore: tsOf(new(now.Add(-5 * time.Minute))),
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.DeliveryOverdue && (row.Pushed != "sent" || row.SentAt == nil) {
+			if err := telegramStallDeliveryProblem(q, row, "the Telegram connection is unavailable"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -73,6 +105,9 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 			}
 			if telegramActionableCard(card, row.ID, kind, tp.Language, len(choices)) ||
 				len(numbered.options) > 0 && telegramActionableCard(card, row.ID, kind, tp.Language, 0) {
+				if data.StallEscalation && row.DeliveryReported {
+					return problemClose(q, "telegram-card:"+deref(row.Code))
+				}
 				return nil
 			}
 			collapsed = true
@@ -100,15 +135,27 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 			reason = "send failed"
 		}
 		code := deref(row.Code)
-		if err := problemRaise(q, "telegram-delivery", Problem{
-			Cause: "telegram-card:" + code, ProjectID: row.Project, Text: code + " Telegram delivery: " + reason,
-		}); err != nil {
-			return err
+		if data.StallEscalation {
+			if err := telegramStallDeliveryProblem(q, row, reason); err != nil {
+				return err
+			}
+		} else {
+			if err := problemRaise(q, "telegram-delivery", Problem{
+				Cause: "telegram-card:" + code, ProjectID: row.Project, Text: code + " Telegram delivery: " + reason,
+			}); err != nil {
+				return err
+			}
+			afterCommit(q, q.app.wakeBots)
 		}
-		afterCommit(q, q.app.wakeBots)
 	}
 	// Let an in-flight send or legacy repair finish. A send with an unknown outcome may already exist.
-	if unknown || row.ResendQueued {
+	if unknown {
+		return nil
+	}
+	if row.ResendQueued {
+		if data.StallEscalation && failed && !pending {
+			return telegramRetryStallCard(q, "qp:"+row.ID+":resend", tp.TelegramUserID)
+		}
 		return nil
 	}
 	if collapsed && !pending {
@@ -129,6 +176,29 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 		return err
 	}
 	return telegramPrivateDecisionCard(q, "qp:"+row.ID+":resend", row, data, kind, tp.TelegramUserID, tp.Language, waiting)
+}
+
+func telegramStallDeliveryProblem(q *Request, row db.TelegramPrivateDecisionsRow, reason string) error {
+	code := deref(row.Code)
+	cause := "telegram-card:" + code
+	open, err := q.db().ProblemIsOpen(q.ctx(), cause)
+	if err != nil || open {
+		return err
+	}
+	bot, err := problemOwner(q, "")
+	if err != nil {
+		return err
+	}
+	if err := problemRaise(q, "telegram-delivery", Problem{
+		Cause: cause, Text: code + " Telegram delivery: " + reason + ". The escalation is in Needs you.",
+		Owner: deref(bot), Unowned: bot == nil,
+	}); err != nil {
+		return err
+	}
+	if q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
+	return nil
 }
 
 func telegramActionableCard(card db.TelegramCardDeliveriesRow, id, kind, lang string, choices int) bool {

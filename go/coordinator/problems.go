@@ -557,6 +557,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if p.State != "open" {
 		return contract.ProblemUpdateReply{}, fail(409, "The problem is closed")
 	}
+	if r.Close != nil && p.StallStage != nil {
+		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
+	}
 	var phase *string
 	if r.Phase != nil {
 		phase = ptr(string(*r.Phase))
@@ -615,6 +618,9 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if p.State != "open" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is closed")
 	}
+	if p.StallStage != nil && p.QuestionID != nil {
+		return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+	}
 	if p.QuestionID != nil {
 		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
 			return contract.ProblemEscalateReply{}, err
@@ -642,17 +648,33 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		options = jsonBytes(r.Options)
 	}
 	by := actor(q, "fleet")
-	data := jsonBytes(struct {
-		ProblemID  string `json:"problemId"`
-		Problem    string `json:"problem"`
-		Escalation string `json:"escalation"`
-	}{p.ID, problemCode(p.Seq), string(r.Kind)})
+	data := struct {
+		ProblemID       string `json:"problemId"`
+		Problem         string `json:"problem"`
+		Escalation      string `json:"escalation"`
+		StallEscalation bool   `json:"stallEscalation,omitempty"`
+		StallTaskCode   string `json:"stallTaskCode,omitempty"`
+	}{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
+	if p.StallStage != nil {
+		var evidence workStallEvidence
+		if err := lenientDecode(p.Data, &evidence); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		data.StallEscalation, data.StallTaskCode = true, evidence.TaskCode
+		text = p.Text + "\n\n" + text
+	}
 	qid, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
-		ProjectID: deref(p.ProjectID), SessionID: optStr(session), Data: data})
+		ProjectID: deref(p.ProjectID), SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: data.StallEscalation})
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
+	if data.StallEscalation {
+		if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: ownerEmail(q), ID: qid}); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+	}
+
 	return linkProblemEscalation(q, p.ID, qid)
 }
 
@@ -695,11 +717,20 @@ func problemWakeBatch(q *Request, bot string) ([]string, []string, error) {
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
 		ids = append(ids, p.ID)
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For task recovery, check the task, execution and scoped publishing status and follow problem_recover eligibility before applying a control. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, check the task, execution and scoped publishing status and follow problem_recover eligibility before applying a control. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
 	return lines, ids, nil
 }
 
-func recordProblemWake(q *Request, ids []string) error {
+func recordProblemWake(q *Request, ids []string, execution string) error {
+	stalls, err := q.db().WorkStallPass(q.ctx(), db.WorkStallPassParams{Ids: ids, ExecutionID: execution})
+	if err != nil {
+		return err
+	}
+	for _, stall := range stalls {
+		if err := audit(q, "problem:"+stall.ID, "stall-pass", stall.StallStage, execution, auditExtra{ProjectID: stall.ProjectID}); err != nil {
+			return err
+		}
+	}
 	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
 }
 

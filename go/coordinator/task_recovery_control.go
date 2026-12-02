@@ -37,12 +37,14 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err := kitLock(q, "bot:"+bot); err != nil {
 		return out, err
 	}
-	duty, err := problemOwner(q, deref(p.ProjectID))
-	if err != nil {
-		return out, err
-	}
-	if bot != deref(duty) {
-		return out, fail(403, "The bot no longer holds recovery duty for this project")
+	if p.StallStage == nil {
+		duty, err := problemOwner(q, deref(p.ProjectID))
+		if err != nil {
+			return out, err
+		}
+		if bot != deref(duty) {
+			return out, fail(403, "The bot no longer holds recovery duty for this project")
+		}
 	}
 	var evidence struct {
 		TaskID      string `json:"taskId"`

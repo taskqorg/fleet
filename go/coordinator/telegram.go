@@ -1596,6 +1596,20 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 	return err
 }
 
+func telegramRetryStallCard(q *Request, id string, chat int64) error {
+	retry, err := q.db().TelegramRetryStallCard(q.ctx(), db.TelegramRetryStallCardParams{ID: id, ChatID: chat})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := kitSchedule(q, "telegram-send", retry, time.Now()); err != nil {
+		return err
+	}
+	return kitNotify(q, "telegram-send")
+}
+
 // telegramRichRefused moves an item to its HTML form. A text longer than one HTML message becomes parts that follow it
 // in the chat's order (same created_at, ids after it); the buttons go with the last part. An edit keeps one message.
 func telegramRichRefused(q *Request, o db.TelegramOutbox) error {

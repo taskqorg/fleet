@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/live.md",
+  "route": "/live",
+  "states": {
+    "default": "/live/stalled-work",
+    "wall": "/live/stalled-work-wall",
+    "clear": "/live/stalled-work-clear"
+  },
+  "landmark": "[data-stalled-work-preview]"
+}

@@ -1,0 +1,108 @@
+-- name: TaskStallSignals :many
+WITH signals AS (
+  SELECT t.id AS task_id, t.project_id, t.code, t.title,
+    coalesce(e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
+    coalesce(q.holder,'')::text AS question_holder,
+    coalesce(e.recovery_kind,'')::text AS recovery_kind,
+    CASE WHEN q.id IS NOT NULL THEN 'question'
+         WHEN e.id IS NOT NULL THEN 'blocked'
+         ELSE '' END::text AS stall_kind,
+    CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
+         WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
+         ELSE '' END::text AS reason,
+    coalesce(q.asked_at + interval '30 minutes', e.reported_at)::timestamptz AS since
+  FROM task t
+  LEFT JOIN LATERAL (
+    SELECT ex.id, coalesce(nullif(ex.data->'report'->>'summary',''),
+        CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
+             WHEN ex.state='failed' THEN 'The last worker execution failed'
+             ELSE 'The worker reported that the task is incomplete' END) AS summary,
+      CASE WHEN ex.data->'report'->>'outcome'='failed' THEN 'worker_incomplete' ELSE 'run_failed' END::text AS recovery_kind,
+      CASE WHEN jsonb_typeof(ex.data->'report'->'at')='number'
+        THEN to_timestamp((ex.data->'report'->>'at')::double precision / 1000)
+        ELSE coalesce(ex.ended_at,ex.updated_at) END AS reported_at,
+      ex.observation = 'confirmed' AND
+        (ex.state = 'failed' OR ex.data->'report'->>'outcome' = 'failed') AS blocked
+    FROM execution ex
+    WHERE ex.task_id=t.id AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
+    ORDER BY ex.seq DESC LIMIT 1
+  ) e ON e.blocked
+  LEFT JOIN LATERAL (
+    SELECT qq.id, qq.asked_at, coalesce(nullif(qq.addressed_to,''),nullif(t.directed_by,'')) AS holder FROM question qq
+    WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
+      AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
+      AND NOT (qq.data ? 'stallEscalation')
+      AND task_recovery_question_cause(qq.kind::text, qq.asked_by, qq.data) IS NULL
+      AND qq.asked_at <= sqlc.arg(now_at)::timestamptz - interval '30 minutes'
+    ORDER BY qq.asked_at, qq.seq LIMIT 1
+  ) q ON true
+  WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
+    AND t.held_by IS NULL
+)
+SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;
+
+-- name: OpenWorkStalls :many
+SELECT p.*, coalesce(p.data->>'taskId','')::text AS task_id,
+  coalesce(p.data->>'stallKind','')::text AS stall_kind,
+  coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation
+FROM problem p LEFT JOIN execution e ON e.id=p.stall_pass_id
+WHERE p.state='open' AND p.stall_since IS NOT NULL
+ORDER BY p.seq;
+
+-- name: TaskWorkStallProblem :one
+SELECT * FROM problem WHERE data->>'taskId'=$1::text AND state='open' AND stall_since IS NOT NULL
+ORDER BY seq LIMIT 1 FOR UPDATE;
+
+-- name: WorkStallStage :exec
+UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
+  stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,
+  owner_bot_id=sqlc.narg(owner_bot_id)::text,
+  wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NULL OR @stage::text='owner' THEN NULL ELSE 'changed' END,
+  quiet_wakes=0, question_id=NULL
+WHERE id= @id AND state='open';
+
+-- name: WorkStallPass :many
+UPDATE problem SET stall_pass_id= @execution_id::text
+WHERE id=ANY(@ids::text[]) AND stall_stage IN ('manager','system') AND stall_pass_id IS NULL AND state='open'
+RETURNING id,project_id,stall_stage;
+
+-- name: WorkStallRefresh :exec
+UPDATE problem SET stall_since= @since::timestamptz, text= @text, data= @data::jsonb
+WHERE id= @id AND state='open';
+
+-- name: WorkStallsView :many
+SELECT t.id, t.code, t.title, p.stall_since,
+  coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind
+FROM problem p JOIN task t ON t.id=p.data->>'taskId'
+WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
+  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+  AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
+ORDER BY p.stall_since,t.id;
+
+-- name: TaskOpenStall :one
+SELECT stall_since, coalesce(data->>'reason',text)::text AS reason,
+  coalesce(data->>'stallKind','')::text AS kind
+FROM problem WHERE data->>'taskId'=$1::text AND state='open' AND stall_since IS NOT NULL
+ORDER BY seq LIMIT 1;
+
+-- name: SystemWorkStall :one
+-- An open task must have been eligible for the full hour. A hold, a dependency, a question or a scheduled
+-- trigger is not eligibility. Task state transitions and confirmed execution completions are forward movement.
+SELECT (EXISTS (
+  SELECT 1 FROM task t
+  WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+    AND t.state_at <= sqlc.arg(since)::timestamptz
+    AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
+      WHERE d.task_id=t.id AND d.kind='blocks' AND dep.state IS DISTINCT FROM 'completed')
+    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL
+      AND NOT (q.data ? 'stallEscalation'))
+    AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
+      WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
+) AND NOT EXISTS (
+  SELECT 1 FROM task t WHERE t.tombstoned_at IS NULL AND t.state_at > sqlc.arg(since)::timestamptz
+) AND NOT EXISTS (
+  SELECT 1 FROM execution e WHERE e.task_id IS NOT NULL AND e.tombstoned_at IS NULL
+    AND e.state='succeeded' AND e.observation='confirmed' AND e.ended_at > sqlc.arg(since)::timestamptz
+    AND (e.data->'report'->>'outcome') IS DISTINCT FROM 'failed'
+))::boolean;

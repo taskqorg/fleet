@@ -7,7 +7,7 @@ import { createEffect, createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps,
   statesOf, openStates,
   timeOf, usdOf,
@@ -91,6 +91,8 @@ export function Live(props: { wall: boolean }) {
   const projectsOp = useOp('project_list', {});
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
+  const stalls = useView('work_stalls_view', () => scopeIds());
+  const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
   const indices = useView('analytics_live_indices', () => props.wall ? null : {});
 
   const offset = useClockOffset(hostsOp);
@@ -126,7 +128,7 @@ export function Live(props: { wall: boolean }) {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     cancelRestore();
-    focusKey = LIVE_FOCUS.find(selector => target.matches(selector)) ?? target.closest('a[href]')?.getAttribute('href') ?? focusKey;
+    focusKey = LIVE_FOCUS.find(selector => target.matches(selector)) ?? target.dataset.liveReturn ?? target.closest('a[href]')?.getAttribute('href') ?? focusKey;
   };
   createEffect(() => props.wall, wall => {
     if (wall || !entry) return;
@@ -324,11 +326,17 @@ export function Live(props: { wall: boolean }) {
     .toSorted((a, b) => ms(b.since) - ms(a.since)));
   const work = createMemo(() => {
     const delivering = new Set(delivery().filter(i => IN_FLIGHT.has(i.stage)).map(i => i.taskId));
-    return openList().filter(t => t.waitReason !== 'awaiting result' || isTaskActive(t)
+    const ordinary = openList().filter(t => t.waitReason !== 'awaiting result' || isTaskActive(t)
       || delivering.has(t.id) || (t.stage && IN_FLIGHT.has(t.stage)))
       .toSorted((a, b) => Number(isTaskActive(b)) - Number(isTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
         || (timeAt(a.startedAt) || Infinity) - (timeAt(b.startedAt) || Infinity) || a.title.localeCompare(b.title));
+    const stalled = [...stallByTask().values()].map(stall => ({
+      id: stall.taskId, code: stall.code, title: stall.title, task: taskById().get(stall.taskId), stall,
+    }));
+    return [...stalled, ...ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({
+      id: task.id, code: task.code, title: task.title, task, stall: undefined,
+    }))];
   });
   const ci = createMemo(() => {
     const d = ciOp.data;
@@ -357,7 +365,7 @@ export function Live(props: { wall: boolean }) {
     return f.length ? f.slice(0, 2).map(p => projectName().get(p) ?? p).join(', ') + (f.length > 2 ? ` +${f.length - 2}` : '') : 'all projects';
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
-  const returnReads = [indices, hostsOp, runnersOp, openTasks, doneTasks, projectsOp, deliveryOp, ciOp, recent];
+  const returnReads = [indices, hostsOp, runnersOp, openTasks, doneTasks, projectsOp, deliveryOp, ciOp, recent, stalls];
   createEffect(() => returning && !props.wall ? returnReads.flatMap(read => [read.data, read.error, read.restored]) : null, reads => {
     if (!reads || !restoring || !returning || !(hostsOp.data || hostsOp.error) || !(indices.data || indices.error)) return;
     // Late reads can add the opener or extend the scroll range after the charts render.
@@ -367,7 +375,7 @@ export function Live(props: { wall: boolean }) {
       const key = returning.focus;
       const opener = key ? (LIVE_FOCUS.includes(key)
         ? view.querySelector<HTMLElement>(key)
-        : [...view.querySelectorAll<HTMLAnchorElement>('a[href]')].find(anchor => anchor.getAttribute('href') === key))
+        : [...view.querySelectorAll<HTMLElement>('a[href], [data-live-return]')].find(node => (node.dataset.liveReturn ?? node.getAttribute('href')) === key))
         : null;
       const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= returning.scroll);
       const settled = returnReads.every(read => !!(read.error || (read.data && !read.restored)));
@@ -392,6 +400,7 @@ export function Live(props: { wall: boolean }) {
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
+        <Show when={!stalls.error && !stale()}><LiveStallCount count={stallByTask().size} /></Show>
         <span class="grow" />
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
@@ -399,6 +408,7 @@ export function Live(props: { wall: boolean }) {
         </Show>
       </header>
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
+      <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
       <Show when={props.wall}>{figuresBlock()}</Show>
       <div class="live-cols">
         <div class="live-main">
@@ -429,12 +439,18 @@ export function Live(props: { wall: boolean }) {
             <section aria-label="In work">
               {head('In work', work().length, '/tasks')}
               <ul class="live-list">
-                <For each={feed(work())} keyed={t => t.id}>{t => (
-                  <LiveRow kind="task" state={taskWorkLife(t())} code={t().code ?? undefined} title={t().title} stale={stale()} onOpen={open(`/tasks/${t().code ?? t().id}`)}
-                    facts={<WorkFacts attempts={t().executions} attemptsFence={attemptsFence()} lastAt={timeAt(t().lastStartedAt ?? t().activeStartedAt) - offset()}
-                      workAt={timeAt(t().startedAt) - offset()} workFence={workFence()} agent={t().agent ?? t().lastAgent}
-                      state={{ label: taskWorkLabel(t()), at: timeAt(t().stateAt) - offset() }} />} />
-                )}</For>
+                <For each={feed(work())} keyed={t => t.id}>{row => {
+                  const task = () => row().task;
+                  const stall = () => row().stall;
+                  const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
+                  return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
+                    title={row().title} stale={stale()} onOpen={open(path())} returnKey={path()}
+                    facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
+                      workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
+                      state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
+                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={item.reason} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
+                      time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
+                }}</For>
               </ul>
             </section>
           </Show>

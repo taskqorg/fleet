@@ -35,8 +35,9 @@ func init() {
 		},
 	})
 	onStart(func(ctx context.Context, a *App) {
-		everyWake(ctx, "task-lifecycle-audit", time.Minute, nil, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
+		a.ensureRuntime()
+		everyWake(ctx, "task-lifecycle-audit", time.Minute, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
+			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
 		})
 	})
 }
@@ -747,6 +748,9 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if err == nil {
+		if open.StallStage != nil {
+			return nil
+		}
 		return refreshTaskRecoveryProblem(q, open, p)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err

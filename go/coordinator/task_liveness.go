@@ -206,7 +206,14 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			return taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), reason, "stalled")
+			last := t.UpdatedAt
+			if latest.EndedAt != nil && latest.EndedAt.After(last) {
+				last = *latest.EndedAt
+			}
+			since := last.Add(now.Sub(cutoff))
+			return recordWorkStall(q, now, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
+				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID, Kind: "idle", Reason: reason,
+			})
 		}))
 	}
 	return failed

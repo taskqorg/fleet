@@ -12,6 +12,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
 
 1. **Status bar.**
    * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
+   * When stalls are present, the count of stalled tasks in focus.
    * The focus (OR-34) and the clock.
 2. **Flow and Cost per result.** The [linked hourly charts](#flow-and-cost-per-result) lead the left column on normal Live.
 3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
@@ -37,6 +38,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
 5. **Side column.**
    * Projects now: running, queued and done counts per project, with a sparkline.
    * In work: open tasks (working, then waiting, then queued, longest in work first) with their work facts: agent turns, the agent and the time in work, last; the latest attempt and the time in its state on hover. A task stuck in retries shows here between attempts. An idle task awaiting its result stays in Tasks and leaves In work unless delivery is in flight.
+   * Stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores the row focus and scroll on return. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state.
    * Delivery: pull requests moving through checks, merge, release and install, each with its time since opened (time in the stage on hover) and its stage chip.
    * CI runners: jobs running and minutes today; self-hosted runner state.
    * Just now: the newest work entries of [History](history.md) in the focus (`history_view` section work, 5 rows; a host's upkeep jobs, settings and Lab stay on their own pages), each with its state, what happened, the actor and the age; repeats come folded with `×N` (OR-58). The heading opens History.
@@ -104,6 +106,7 @@ Each line says why in words: who set it, when, until, what it moved. A subscript
 | Strips | `executions_runners` (the newest runs, per host, with time strips) |
 | Figures | `execution_totals` (via `executions_runners`: runs, tokens and list-price spend today and this month), `task_page` (tasks done today and their lead time) |
 | Projects now | `task_page` grouped by project with state counts; done today from the completed tasks |
+| Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason and onset |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
 | CI | `executions_ci` |
 | Events | the runs of `executions_runners` (started, finished, failed), grouped by task, else session, and state; named by `taskTitle`, else `sessionTitle` |

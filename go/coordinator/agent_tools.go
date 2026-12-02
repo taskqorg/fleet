@@ -239,6 +239,9 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return none, err
 		}
 	}
+	if outcome == "failed" && q.app != nil {
+		afterCommit(q, q.app.wakeTaskStalls)
+	}
 	if e.terminal() {
 		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

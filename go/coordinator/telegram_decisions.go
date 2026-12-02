@@ -17,6 +17,8 @@ import (
 )
 
 type telegramDecisionData struct {
+	StallEscalation       bool                                   `json:"stallEscalation"`
+	StallTaskCode         string                                 `json:"stallTaskCode"`
 	InboxRussianRequested bool                                   `json:"inboxRussianRequested"`
 	RecommendationBot     string                                 `json:"recommendationBot"`
 	InboxPresentation     *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
@@ -271,6 +273,9 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	case "act":
 		// Secret and account specifics stay in Fleet.
 		question, details = say(lang, "decisionAct", ""), ""
+		if data.StallEscalation {
+			question = row.Text
+		}
 	case "authority":
 		if data.Approval != nil {
 			body, err := telegramQuestionBody(q, row.ID, row.Text, lang)
@@ -651,6 +656,8 @@ func telegramFleetLink(path, id string) string {
 
 func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
 	switch {
+	case data.StallTaskCode != "":
+		return telegramFleetLink("/tasks/", data.StallTaskCode)
 	case data.BudgetAsk != nil:
 		return telegramFleetLink("/system/spend", "")
 	case row.Kind == "secret" || data.Access != nil && data.Approval == nil:

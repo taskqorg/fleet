@@ -564,7 +564,9 @@ func telegramWatch(ctx context.Context, a *App) error {
 	}
 	readiness.End(err)
 	if err != nil || !ready {
-		return err
+		return errors.Join(err, a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+			return telegramWatchStallsUnavailable(q, time.Now())
+		}))
 	}
 	ctx, write := obs.Start(ctx, "telegram.watch.write", obs.KindCheck)
 	var timings telegramWatchTimings

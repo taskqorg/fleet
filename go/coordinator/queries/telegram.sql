@@ -219,7 +219,7 @@ FROM question q
 JOIN telegram_work w ON w.session_id = q.session_id AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND q.asked_at > clock_timestamp() - interval '2 days'
-  AND NOT (q.data ? 'deliveryAuthority')
+  AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
@@ -265,6 +265,7 @@ LEFT JOIN LATERAL (
 ) push ON true
 WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
+  AND (NOT sqlc.arg(stalls_only)::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
     @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent'
@@ -288,7 +289,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
        AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='q:' || q.id)
        AND (NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('qr:' || q.id, 'qrem:' || q.id))
             OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
-       AND (q.data ? 'deliveryAuthority' OR NOT EXISTS (
+       AND (q.data ?| ARRAY['deliveryAuthority','stallEscalation'] OR NOT EXISTS (
           SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL))))
 ORDER BY q.seq;
 
@@ -489,3 +490,10 @@ UNION ALL
 SELECT o.sent_at, 'Fleet', o.text, 'fleet' FROM telegram_outbox o
 WHERE o.chat_id = @chat_id AND o.thread_id = @thread_id::bigint AND o.state = 'sent' AND o.kind = 'text' AND o.id LIKE 'reply:%' AND o.sent_at IS NOT NULL
 ORDER BY 1 DESC LIMIT @lim;
+
+-- name: TelegramRetryStallCard :one
+-- Only a confirmed failure can be sent again. A possible delivery stays unknown.
+UPDATE telegram_outbox SET state = 'pending'
+WHERE id = @id AND state = 'failed' AND chat_id = @chat_id AND telegram_message_id IS NULL
+ AND sent_at < clock_timestamp() - interval '5 minutes'
+RETURNING id;

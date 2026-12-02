@@ -68,6 +68,7 @@ type App struct {
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}
 	botWakeCh           chan struct{}
+	taskStallWake       chan struct{}
 
 	envCacheGen  atomic.Uint64
 	envMu        sync.RWMutex
@@ -94,6 +95,7 @@ func (a *App) ensureRuntime() {
 		a.lostCh = make(chan struct{}, 1)
 		a.artifactWaitsCh = make(chan struct{}, 1)
 		a.botWakeCh = make(chan struct{}, 1)
+		a.taskStallWake = make(chan struct{}, 1)
 		a.hostWake = map[string]*hostWakeEntry{}
 		a.heartbeats = map[string]*hostHeartbeat{}
 		a.stopCh = make(chan struct{})
