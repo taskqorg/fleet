@@ -139,7 +139,9 @@ The assigned duty bot uses `problem_recover {id, action, reason}` against a curr
 
 Before calling `problem_recover`, read the current task and its latest execution with `task_get`. Read `publishing_status` with the task's `projectId` and `taskId`. Use `focus_set` to include the task's project when session focus excludes it, within existing grants. A failed or unobserved publishing read leaves the status unknown.
 
-For an idle duplicate with no scoped delivery, use `action: "supersede"` with `sourceTaskId` (a completed sibling task ID or task code), `prUrl` and a reason explaining how that installed change fixed the duplicate. Fleet verifies the exact retained sibling delivery and current installation before cancelling the duplicate and closing its recovery Problem. The Problem note and task audit retain the source task and PR.
+For an idle duplicate with no scoped delivery, use `action: "supersede"` with `sourceTaskId` (a completed sibling in the same project, by ID or code), the exact `prUrl` and a reason explaining how the change fixed the duplicate. Fleet requires retained merge and installation proof for a project repository, a current installed rollout and any required live check on the sibling.
+
+Supersession cancels the duplicate and closes its recovery Problem. The Problem note and task audit retain the source task and exact PR. Task acceptance and blocking dependency requirements keep their usual rules.
 
 Skip retry and fail while linked delivery is in `pr_open` (including drafts), `pr_ci`, `mq_wait`, `mq_ci`, `releasing` or `installing`. An offer follows the retained-result eligibility and human acceptance rules. Retry also requires remaining recovery budget and no blocking unreconciled receipt. Wait for the blocking condition to change before repeating a deterministically refused action. Repeating retry cannot restore an exhausted budget.
 
