@@ -1210,6 +1210,9 @@ func (st *dispatchStalls) add(cause string, s dispatchStall) {
 // run of 37 queued sessions). Host context is read once per pass, and liveness also reads the current poll cache.
 // A run ending meanwhile only frees a slot this pass does not count yet. polling == "" evaluates and assigns every host.
 func (a *App) dispatchRun(ctx context.Context, polling string) error {
+	if a.updateDrain.Draining() {
+		return nil
+	}
 	var ids []string
 	var k *dispatchContext
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -1259,7 +1262,12 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		}
 		ectx, span := obs.Start(ctx, "dispatch.execution", obs.KindInternal)
 		span.Set("fleet.execution.id", id)
+		if !a.updateDrain.Enter(true) {
+			span.End(nil)
+			return nil
+		}
 		err = a.store.Write(ectx, nil, locks, func(q *Request) error { return a.dispatchOne(q, id, k, polling, st) })
+		a.updateDrain.Leave()
 		span.End(err)
 		if err != nil {
 			return err

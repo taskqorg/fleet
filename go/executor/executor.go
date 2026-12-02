@@ -24,11 +24,13 @@ import (
 	"fleet/errtrack"
 	"fleet/harnessrelease"
 	"fleet/obs"
+	"fleet/updatedrain"
 )
 
 var shutdown atomic.Bool
 
 type executor struct {
+	updateDrain   updatedrain.Gate
 	stopCtx       context.Context
 	db            *sql.DB
 	ex            execer // db, or the open transaction
@@ -288,6 +290,11 @@ func runExecutor() error {
 	if errors.Is(startupErr, errHostRemoved) {
 		e.stopRemovedHost()
 		return nil
+	}
+	if version != "dev" {
+		if err := updatedrain.Listen(stopCtx, "executor", &e.updateDrain, e.updateIdle); err != nil {
+			fmt.Fprintln(os.Stderr, "executor: update drain listener:", err)
+		}
 	}
 	e.startSweep() // after reconcile: the journal's launches are the runs that may still need their session directory
 	status("working", "")
@@ -681,7 +688,7 @@ func (e *executor) exchange() (err error) {
 	beatCtx, cancelBeat := context.WithCancel(e.baseCtx())
 	stop, done := make(chan struct{}), make(chan struct{})
 	var removed atomic.Bool
-	errtrack.Go("update.drain", func() {
+	errtrack.Go("poll.heartbeat", func() {
 		defer close(done)
 		beat := time.NewTicker(time.Second)
 		defer beat.Stop()
@@ -713,8 +720,7 @@ func (e *executor) exchange() (err error) {
 		if removed.Load() {
 			return errHostRemoved
 		}
-		// The outer loop checks drain. Keep processes responsive between commands
-		// without rescanning the journal for each command deferred during an update.
+		// Keep processes responsive between commands, including during update drain.
 		if err := e.tickProcesses(); err != nil {
 			return err
 		}
@@ -728,6 +734,19 @@ func (e *executor) exchange() (err error) {
 // runOrFail runs one command. A command that errors before its run is live fails, and a start or input says why:
 // without the reason an execution failed with no problem and no preparation.failed event.
 func (e *executor) runOrFail(m M) error {
+	if e.baseCtx().Err() != nil {
+		return nil
+	}
+	newWork := true
+	kind, _ := str(m["kind"])
+	switch contract.CommandKind(kind) {
+	case contract.CommandKindStop, contract.CommandKindSteer, contract.CommandKindArtifactVerify, contract.CommandKindArtifactCopy, contract.CommandKindTeardown:
+		newWork = false
+	}
+	if !e.updateDrain.Enter(newWork) {
+		return nil // unreceipted commands remain pending on the coordinator
+	}
+	defer e.updateDrain.Leave()
 	err := e.run(m)
 	if err == nil {
 		return nil

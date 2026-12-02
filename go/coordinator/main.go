@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	"fleet/errtrack"
 	"fleet/obs"
+	"fleet/updatedrain"
 )
 
 type Person struct {
@@ -83,8 +85,9 @@ type App struct {
 
 	connSpool map[string]spoolPosition // protected by ingestMu
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
+	stopOnce    sync.Once
+	stopCh      chan struct{}
+	updateDrain updatedrain.Gate
 }
 
 func (a *App) ensureRuntime() {
@@ -266,7 +269,7 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              "127.0.0.1:" + port,
-		Handler:           obs.Handler(a.routes(), spanName),
+		Handler:           obs.Handler(a.trackUpdateRequests(a.routes()), spanName),
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -283,6 +286,11 @@ func main() {
 	ln, err := activatedListener(srv.Addr)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if version != "dev" && runtime.GOOS != "windows" {
+		if err := updatedrain.Listen(reqCtx, "coordinator", &a.updateDrain, a.updateIdle); err != nil {
+			log.Printf("coordinator: update drain listener: %v", err)
+		}
 	}
 	startDeliverySiteObservations(bgCtx, a.recordDeliverySite)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/updatedrain"
 )
 
 // verRe is the strict release version N.yymmdd.M (section 1); the tag is "v" + version.
@@ -116,6 +117,7 @@ type part struct {
 	app               string // the release's app directory ("." for a UI release); its source maps go to Bugsink
 	uiPool            string // nonempty pools native release dist/app/assets into FLEET_UI_ROOT/assets
 	dataDir           string // nonempty points to the executor data directory containing active-releases/<ver>.lock
+	drainHome         string // service home containing its private update drain socket
 	selfExec          bool   // true lets an executor poller self-exec into cand before falling back to unit restart
 	restart           func() error
 	health            func(ver string) probe
@@ -208,7 +210,7 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if err != nil {
 		return u.result(cand, "error", err.Error())
 	}
-	if err := u.install(p, cand, dir); err != nil {
+	if err := u.prepareInstall(p, cand, dir); err != nil {
 		return u.result(cand, "error", err.Error())
 	}
 	if p.uiPool != "" && p.app != "" {
@@ -219,7 +221,15 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if p.app != "" {
 		u.uploadSourcemaps(filepath.Join(p.root, cand, p.app), cand)
 	}
-	result := u.settle(p, cand, true)
+	release, err := p.beginDrain()
+	if err != nil {
+		return u.result(cand, "error", err.Error())
+	}
+	if err := switchCurrent(p.r, cand); err != nil {
+		release()
+		return u.result(cand, "error", err.Error())
+	}
+	result := u.settleWithDrain(p, cand, true, release)
 	if p.name == "executor" && result.State == "ok" {
 		u.pruneHarnesses(p)
 	}
@@ -446,8 +456,15 @@ func writeFrom(path string, r io.Reader, mode fs.FileMode) error {
 	return f.Close()
 }
 
-// install puts the staged tree at <root>/<ver> (read-only files) and switches current and previous.
 func (u *updater) install(p *part, ver, staged string) error {
+	if err := u.prepareInstall(p, ver, staged); err != nil {
+		return err
+	}
+	return switchCurrent(p.r, ver)
+}
+
+// prepareInstall puts the staged tree at <root>/<ver> before fencing the service.
+func (u *updater) prepareInstall(p *part, ver, staged string) error {
 	// The dump guards the database against the release's migrations; a release without one leaves the schema as it is,
 	// and a full dump on every release slowed every read for its duration. When it cannot be told, it dumps.
 	if p.dump {
@@ -483,12 +500,16 @@ func (u *updater) install(p *part, ver, staged string) error {
 	if err := p.r.Rename(tmp, ver); err != nil {
 		return err
 	}
-	if old, err := p.r.Readlink("current"); err == nil && filepath.Base(old) != ver {
-		if err := relink(p.r, "previous", filepath.Base(old)); err != nil {
+	return nil
+}
+
+func switchCurrent(r *os.Root, ver string) error {
+	if old, err := r.Readlink("current"); err == nil && filepath.Base(old) != ver {
+		if err := relink(r, "previous", filepath.Base(old)); err != nil {
 			return err
 		}
 	}
-	return relink(p.r, "current", ver)
+	return relink(r, "current", ver)
 }
 
 // relink points <root>/<name> at the relative target atomically.
@@ -501,9 +522,20 @@ func relink(r *os.Root, name, target string) error {
 	return r.Rename(tmp, name)
 }
 
+func (p *part) beginDrain() (func(), error) {
+	if p.drainHome == "" {
+		return func() {}, nil
+	}
+	return updatedrain.Begin(p.drainHome, p.name)
+}
+
 // settle restarts and probes ver up to three unhealthy starts, then rolls back (section 3.4). restart false first
 // probes the running release without a restart (resume of an earlier run).
 func (u *updater) settle(p *part, ver string, restart bool) *Result {
+	return u.settleWithDrain(p, ver, restart, nil)
+}
+
+func (u *updater) settleWithDrain(p *part, ver string, restart bool, release func()) *Result {
 	startsFile, healthyFile := ver+"/starts", ver+"/healthy"
 	allowSelfExec := restart && p.selfExec
 	for {
@@ -519,9 +551,20 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 			}
 		}
 		if restart {
+			if release == nil {
+				var err error
+				release, err = p.beginDrain()
+				if err != nil {
+					return u.result(ver, "error", err.Error())
+				}
+			}
 			if err := p.restart(); err != nil {
 				log.Printf("%s: restart: %v", p.name, err)
 			}
+		}
+		if release != nil {
+			release()
+			release = nil
 		}
 		restart = true
 		result, evidence := u.probe(p, ver)
@@ -559,6 +602,11 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 			r.Error = optional("unhealthy")
 			return r
 		}
+		release, err := p.beginDrain()
+		if err != nil {
+			return u.result(ver, "error", err.Error())
+		}
+		defer release()
 		if err := relink(p.r, "current", filepath.Base(prev)); err != nil {
 			return u.result(ver, "failed", err.Error())
 		}
