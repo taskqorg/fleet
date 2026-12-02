@@ -811,6 +811,15 @@
         "liveCheck": {
           "type": "string",
           "description": "Exact Fleet delivery verification key for a successful live check. Include observed evidence in summary."
+        },
+        "blockedConnection": {
+          "type": "object",
+          "description": "On the first failed attempt, name the connection or tool whose absence or grant refusal prevents task completion. Use the configured connection name. Report provider errors in the summary.",
+          "required": ["connection"],
+          "properties": {
+            "connection": { "type": "string" },
+            "tool": { "type": "string" }
+          }
         }
       },
       "required": [

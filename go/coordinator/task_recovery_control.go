@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -225,7 +226,71 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	if s.PendingTransition != nil {
 		return nil, fail(409, "A session transition is pending")
 	}
+	if reason, err := taskRecoveryConnectionBlock(q, t.ID, e, s); err != nil {
+		return nil, err
+	} else if reason != "" {
+		return nil, fail(409, reason)
+	}
 	return s, nil
+}
+
+// Check only access that the worker identified as necessary for remaining work.
+// Use the same grant expansion and tool catalogue as dispatch, without minting a token.
+func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s *agentSession) (string, error) {
+	if e == nil || !e.terminal() || e.Observation != "confirmed" || e.Report == nil ||
+		e.Report.Outcome != "failed" || e.Report.BlockedConnection == nil || e.SessionID == "" {
+		return "", nil
+	}
+	if s == nil {
+		var err error
+		s, err = sessionMaybe(q, e.SessionID)
+		if err != nil || s == nil {
+			return "", err
+		}
+	}
+	if s.ProjectID != e.ProjectID || s.TaskID != taskID || s.PipelineRunID != "" || s.BotID != "" {
+		return "", nil
+	}
+	blocked := e.Report.BlockedConnection
+	run := mintRun{DirectedBy: strPtr(s.DirectedBy), ProjectID: strPtr(s.ProjectID)}
+	project := firstString(s.ProjectID, "(no project)")
+	need := blocked.Connection
+	if blocked.Tool != nil {
+		need += "/" + *blocked.Tool
+	}
+	scope := fmt.Sprintf("The worker needs %s in project %s.", need, project)
+	conn, err := apiConnectionMaybe(q, "connection:"+blocked.Connection)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case conn == nil:
+		return scope + " The connection is missing.", nil
+	case !runConnectionAllowed(q, *conn, run):
+		return scope + " The task session has no grant for this connection.", nil
+	case conn.Intake != "all":
+		return scope + " The connection intake is paused.", nil
+	}
+	var profile dispatchAgentProfile
+	if jsonIsObject(s.AgentConfig) {
+		if err := lenientDecode(s.AgentConfig, &profile); err != nil {
+			return "", err
+		}
+	}
+	requested, err := accessExpand(q, run, runConnections(jsonStrings(profile.Connections)))
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(requested, conn.Name) {
+		return scope + " The session profile does not request this connection.", nil
+	}
+	if blocked.Tool != nil {
+		tool, offered := gatewayProviders[conn.Provider].Tools[*blocked.Tool]
+		if !offered || tool.CoordinatorRequires != nil || !slices.Contains(conn.Tools, *blocked.Tool) {
+			return scope + " The current connection grant does not offer this tool.", nil
+		}
+	}
+	return "", nil
 }
 
 func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*string, error) {

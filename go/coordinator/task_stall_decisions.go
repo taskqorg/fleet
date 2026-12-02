@@ -94,6 +94,9 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
+	if e.OwnerOnly && e.Kind == "blocked" {
+		text = stallTaskName(t) + ". " + e.Reason
+	}
 	if e.QuestionID != "" {
 		source, err := q.db().TaskQuestion(q.ctx(), e.QuestionID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
