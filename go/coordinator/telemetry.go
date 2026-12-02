@@ -292,6 +292,29 @@ func spanScope(p *Person, params map[string]string) string {
 
 var windowSeconds = map[contract.TelemetryWindow]int{"5m": 300, "1h": 3600, "24h": 86400, "7d": 7 * 86400}
 
+func readPayloadStorageDiagnostics(writer *obs.Writer) *contract.PayloadStorageDiagnostics {
+	rulesMu.Lock()
+	read := payloadStorageAbsenceRead
+	rulesMu.Unlock()
+
+	writes := writer.PayloadStorageWrites()
+	reply := &contract.PayloadStorageDiagnostics{
+		Writes: make([]contract.PayloadStorageWrite, 0, len(writes)), AbsenceRead: read,
+	}
+	for _, write := range writes {
+		row := contract.PayloadStorageWrite{
+			TraceId: write.TraceID, CompletedUs: write.CompletedUs,
+			EnqueueUs: write.EnqueueUs, DequeueUs: write.DequeueUs,
+			DispatchUs: write.DispatchUs, ReturnUs: write.ReturnUs,
+		}
+		if write.InsertErrorClass != "" {
+			row.InsertErrorClass = ptr(write.InsertErrorClass)
+		}
+		reply.Writes = append(reply.Writes, row)
+	}
+	return reply
+}
+
 func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract.TelemetrySummaryReply, error) {
 	w := contract.TelemetryWindow("1h")
 	if r.Window != nil {
@@ -317,6 +340,9 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 				diagnostics.LastInsertErrorClass = ptr(loss.LastInsertErrorClass)
 			}
 			out.WriterLoss = diagnostics
+			if r.PayloadStorageDiagnostics != nil && *r.PayloadStorageDiagnostics {
+				out.PayloadStorageDiagnostics = readPayloadStorageDiagnostics(spanWriter)
+			}
 		}
 	}
 	rulesMu.Lock()

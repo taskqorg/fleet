@@ -44,6 +44,9 @@ var (
 	passIntervals  sync.Map              // pass name to its period, filled by every
 )
 
+// payloadStorageAbsenceRead is the latest SELECT, guarded by rulesMu.
+var payloadStorageAbsenceRead *contract.PayloadStorageAbsenceRead
+
 func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "rules", envMs("FLEET_RULES_TICK_MS", int(rulesEvery/time.Millisecond)), func(ctx context.Context) error { return rulesPass(ctx, a) })
@@ -182,12 +185,29 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 	// A single-flight pass publishes its span at completion and waits its interval before running again.
 	// Measure silence from that completion, since the span's start includes time the pass was working.
 	var passes []struct {
-		Name, TraceID string
-		Age, Duration float64
+		Name, TraceID     string
+		Age, Duration     float64
+		ClickHouseClockUs int64
 	}
-	if err := spanStore.Query(ctx, `SELECT name AS Name, dateDiff('millisecond', max(start), now64()) / 1000 AS Age,
-	argMax(duration_ns, start) / 1e9 AS Duration, argMax(trace_id, start) AS TraceID FROM span
-	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`, map[string]string{"h": obs.HostID}, &passes); err != nil {
+	read := &contract.PayloadStorageAbsenceRead{DispatchUs: time.Now().UnixMicro()}
+	err := spanStore.Query(ctx, `SELECT name AS Name, dateDiff('millisecond', max(start), now64()) / 1000 AS Age,
+	argMax(duration_ns, start) / 1e9 AS Duration, argMax(trace_id, start) AS TraceID,
+	if(name = {payloadPass:String}, toUnixTimestamp64Micro(now64()), 0) AS ClickHouseClockUs FROM span
+	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`,
+		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass}, &passes)
+	read.ReturnUs, read.Ok = time.Now().UnixMicro(), err == nil
+	if read.Ok {
+		for _, p := range passes {
+			if p.Name == obs.PayloadStoragePass {
+				read.SelectedTraceId, read.ClickHouseClockUs = ptr(p.TraceID), ptr(p.ClickHouseClockUs)
+				break
+			}
+		}
+	}
+	rulesMu.Lock()
+	payloadStorageAbsenceRead = read
+	rulesMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	for _, p := range passes {
