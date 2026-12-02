@@ -12,7 +12,7 @@ import { useList, useOp, type Kind } from './store.ts';
 import { closedGroups, flipGroup } from './lists.ts';
 import { listKey, formatView, parseView, type View, type ViewName } from '../../packages/view-url/view-url.ts';
 import { useUrlView, useSearchBox } from './url.ts';
-import { currentUrl } from './router.ts';
+import { currentUrl, useLocation } from './router.ts';
 import { targetUrl } from './routes.ts';
 import { usePins, useViews, listGroups, setListGroups, setNavCounter, type SavedView } from './prefs.ts';
 import { navCounted } from './nav-counts.ts';
@@ -370,6 +370,7 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
   facts: (r: R) => JSX.Element;
   focused?: string;
   onOpen?: (row: R) => void;
+  retainOnOpen?: boolean;
   /** Rows under a row, spanning its width ; the list then measures its rows. */
   after?: (r: R) => JSX.Element;
   /** A class on the panel, for a page's own row layout (Conversations: the phone row). */
@@ -379,7 +380,15 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
 }) {
   const g = p.page;
   const isFocused = (r: R) => p.focused !== undefined && (r.id === p.focused || g.focusOf(r) === p.focused);
-  const open = (r: R) => { p.onOpen?.(r); g.set(g.opening(r)); };
+  const [, go] = useLocation();
+  const open = (r: R, opener?: HTMLElement) => {
+    p.onOpen?.(r);
+    if (p.retainOnOpen) {
+      const row = opener ?? document.querySelector<HTMLElement>(`.work-route:not([inert]) [data-key="${CSS.escape(r.id)}"] .row-link`) ?? undefined;
+      go(g.href(g.opening(r)), { retainSource: true, opener: row });
+    }
+    else g.set(g.opening(r));
+  };
   const rowMenu = (r: R): MenuItems => [
     { label: 'Open', icon: actions.open, onClick: () => open(r) },
     { label: g.pins.has(r.id) ? 'Unpin' : 'Pin', icon: g.pins.has(r.id) ? 'pin-off' : 'pin', onClick: () => g.pins.toggle(r.id) },
@@ -430,7 +439,7 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
               }} /></span></Show>
               <span class="lead">{p.state(i.r)}</span>
               <span class="tt">{p.before?.(i.r)}<a class="title row-link" href={targetUrl(g.href(g.opening(i.r)))} aria-keyshortcuts="P X"
-                onClick={e => { e.preventDefault(); if (g.selecting || e.shiftKey) g.select(i.r); else open(i.r); }}
+                onClick={e => { if (e.metaKey || e.ctrlKey || e.altKey) return; e.preventDefault(); if (g.selecting || e.shiftKey) g.select(i.r); else open(i.r, e.currentTarget); }}
                 onKeyDown={e => {
                   if (e.altKey || e.ctrlKey || e.metaKey) return;
                   if (e.key === 'p') { e.preventDefault(); g.pins.toggle(i.r.id); }

@@ -351,9 +351,13 @@ function EntityCardDialog(p: { cur: Shown; onImage: OpenQuestionImage }) {
 }
 
 // Resolve question files through the existing access-checked reference registry.
-type QuestionPicture = { src: string; title: string };
-type OpenQuestionImage = (picture: QuestionPicture, anchor: HTMLElement, blocked: () => void, available?: () => boolean) => void;
+type QuestionPicture = { src: string; title: string; backLabel?: string };
+type OpenQuestionImage = (picture: QuestionPicture, anchor: HTMLElement, blocked: () => void, available?: () => boolean) => boolean;
 let openQuestionImage: OpenQuestionImage | undefined;
+/** Opens the app's image viewer from a retained source control. */
+export function openResultImage(src: string, title: string, anchor: HTMLElement, available?: () => boolean) {
+  return openQuestionImage?.({ src, title, backLabel: 'Close' }, anchor, () => {}, available) ?? false;
+}
 export function QuestionImages(p: { text: string; questionId?: string | null; artifactIds?: unknown; compact?: boolean }) {
   const source = useContext(EntityCards);
   const refs = createMemo(() => [...new Set([
@@ -396,8 +400,9 @@ type OriginalReturn = {
   scroll: number[]; scrollIncludesHidden?: true;
 };
 const originalReturn = (): OriginalReturn | undefined => typeof history === 'undefined' ? undefined : history.state?.questionImageOriginal;
-export function questionImageReturnPending(): boolean {
-  return typeof originalReturn()?.href === 'string';
+export function resultImageReturnPending(): boolean {
+  const saved = originalReturn();
+  return saved?.questionId === null && typeof saved.href === 'string';
 }
 
 function scrollParents(element: HTMLElement, includeHidden = false) {
@@ -472,7 +477,7 @@ function QuestionImageAttachment(p: { data: EntityLive; src: (id: string) => str
   const original = () => p.src(p.data.id);
   const thumbnail = () => p.data.preview?.view === 'image' && p.data.preview.resultId !== p.data.id ? p.data.preview.resultId : undefined;
   const open = (e: MouseEvent) => openQuestionImage?.(
-    { src: original(), title: p.data.title }, e.currentTarget as HTMLElement, () => setBlocked(true),
+    { src: original(), title: p.data.title, backLabel: p.questionId ? undefined : 'Close' }, e.currentTarget as HTMLElement, () => setBlocked(true),
   );
   if (p.compact) {
     return <div class="qiv-compact">
@@ -482,7 +487,7 @@ function QuestionImageAttachment(p: { data: EntityLive; src: (id: string) => str
   }
   return (
     <div class="qiv-attachment">
-      <Show when={thumbnail()} keyed fallback={<span class="qiv-thumbnail-placeholder" aria-hidden="true"><Icon name="file-text" /></span>}>
+      <Show when={thumbnail()} keyed fallback={<Button label={`Open ${p.data.title}`} cls="qiv-thumbnail" icon="maximize-2" iconOnly onClick={open} />}>
         {id => <button type="button" class="qiv-thumbnail" aria-label={`Open ${p.data.title}`} onClick={open}>
           <img src={p.src(id)} alt="" loading="lazy" decoding="async" />
         </button>}
@@ -500,22 +505,27 @@ function QuestionImageAttachment(p: { data: EntityLive; src: (id: string) => str
  *  focus leaving it or the code again close it; Escape and the Open action give focus back to the code. */
 export function EntityCardLayer(p: { privateReady?: boolean; privateGeneration?: number; privateRoute?: string }) {
   const [image, setImage] = createSignal<(QuestionPicture & {
-    anchor: HTMLElement; scroll: [HTMLElement, number][]; valid: () => boolean;
+    anchor: HTMLElement; scroll: [HTMLElement, number][]; valid: () => boolean; entry: string;
   }) | null>(null);
+  let retained: ReturnType<typeof image> = null;
   let fullscreen = false;
   let closing = false;
   let opening = false;
   let disposed = false;
   let observer: MutationObserver | undefined;
+  const showImage = (next: NonNullable<ReturnType<typeof image>>) => {
+    setImage(next);
+    observer = new MutationObserver(checkSource);
+    observer.observe(document.body, { childList: true, subtree: true });
+    requestAnimationFrame(() => { if (next.valid()) document.querySelector<HTMLElement>('.qiv-stage')?.focus({ preventScroll: true }); });
+  };
   const openImage: OpenQuestionImage = (picture, anchor, blocked, available = () => true) => {
-    if (opening || closing || image() || p.privateReady === false) return;
-    const question = anchor.closest('[data-question-images]');
-    if (!question) return;
+    if (opening || closing || image() || p.privateReady === false) return false;
     const route = location.href, generation = p.privateGeneration;
     const valid = () => !disposed && p.privateReady !== false && p.privateGeneration === generation &&
-      location.href === route && anchor.isConnected && question.contains(anchor) && available();
-    if (!valid()) return;
-    const scroll = scrollParents(anchor).map((parent): [HTMLElement, number] => [parent, parent.scrollTop]);
+      location.href === route && anchor.isConnected && available();
+    if (!valid()) return false;
+    const scroll = scrollParents(anchor, true).map((parent): [HTMLElement, number] => [parent, parent.scrollTop]);
     const open = () => {
       if (!valid()) {
         if (fullscreen && document.fullscreenElement === document.documentElement) void document.exitFullscreen().catch(() => {});
@@ -523,31 +533,34 @@ export function EntityCardLayer(p: { privateReady?: boolean; privateGeneration?:
         return;
       }
       showCard(null);
-      setImage({ ...picture, anchor, scroll, valid });
-      observer = new MutationObserver(checkSource);
-      observer.observe(document.body, { childList: true, subtree: true });
-      requestAnimationFrame(() => { if (valid()) document.querySelector<HTMLElement>('.qiv-stage')?.focus({ preventScroll: true }); });
+      const entry = crypto.randomUUID();
+      history.pushState({ ...history.state, fleetImage: entry }, '');
+      retained = { ...picture, anchor, scroll, valid, entry };
+      showImage(retained);
     };
     const refuse = () => {
       if (valid()) blocked();
     };
     const embedded = window.self !== window.top;
     if (!document.fullscreenEnabled || !document.documentElement.requestFullscreen) {
-      if (!embedded) open(); else refuse();
-      return;
+      if (!embedded) { open(); return true; }
+      refuse();
+      return false;
     }
     opening = true;
     document.documentElement.requestFullscreen().then(() => {
       fullscreen = true;
       open();
     }, () => { if (!embedded) open(); else refuse(); }).finally(() => { opening = false; });
+    return true;
   };
   openQuestionImage = openImage;
   onCleanup(() => { if (openQuestionImage === openImage) openQuestionImage = undefined; });
-  const closeImage = () => {
+  const closeImage = (fromHistory = false) => {
     const current = image();
     if (!current || closing) return;
     closing = true;
+    if (!fromHistory && history.state?.fleetImage === current.entry) history.back();
     observer?.disconnect();
     observer = undefined;
     setImage(null);
@@ -565,18 +578,23 @@ export function EntityCardLayer(p: { privateReady?: boolean; privateGeneration?:
   createEffect(() => [p.privateReady, p.privateGeneration, p.privateRoute, image()?.valid()], checkSource);
   const onFullscreen = () => { if (fullscreen && !document.fullscreenElement && !closing) closeImage(); };
   document.addEventListener('fullscreenchange', onFullscreen);
-  window.addEventListener('popstate', checkSource);
+  const onBack = () => {
+    const current = image();
+    if (current && history.state?.fleetImage !== current.entry) closeImage(true);
+    if (!current && !closing && retained?.entry === history.state?.fleetImage && retained?.valid()) showImage(retained);
+  };
+  window.addEventListener('popstate', onBack);
   onCleanup(() => {
     disposed = true;
     observer?.disconnect();
     if (fullscreen && document.fullscreenElement === document.documentElement) void document.exitFullscreen().catch(() => {});
     document.removeEventListener('fullscreenchange', onFullscreen);
-    window.removeEventListener('popstate', checkSource);
+    window.removeEventListener('popstate', onBack);
   });
   return <>
     <Show when={shown()} keyed>{c => <EntityCardDialog cur={c} onImage={openImage} />}</Show>
-    <PanelSheet open={!!image()} label="Image viewer" onClose={closeImage}>
-      <Show when={image()} keyed>{v => <QuestionImageViewer src={v.src} title={v.title} onClose={closeImage} />}</Show>
+    <PanelSheet open={!!image()} label="Image viewer" onClose={() => closeImage()}>
+      <Show when={image()} keyed>{v => <QuestionImageViewer src={v.src} title={v.title} backLabel={v.backLabel} onClose={() => closeImage()} />}</Show>
     </PanelSheet>
   </>;
 }

@@ -108,7 +108,7 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>, target?: ()
     const g = gen;
     try {
       // full: false: tool blocks come as summaries; a call opened in a tool line loads its input and output (tool_output).
-      const p = await op('thread_entries', { key: currentWin?.key ?? currentKey, resolve: true, full: false, limit: PAGE, ...args });
+      const p = await op('thread_entries', { key: currentWin?.key ?? currentKey, resolve: currentWin?.key === undefined, full: false, limit: PAGE, ...args });
       if (g !== gen) return;
       if (p.key) follow.task = 'task' in p.key ? p.key.task : undefined;
       for (const s of p.sessionIds ?? []) follow.sessions.add(s);
@@ -126,10 +126,12 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>, target?: ()
   const open = (around?: string) => {
     windowAnchor = around;
     nextWindow();
-    if (!around) return load({}, p => commitWin(fromPage(p)));
-    return load({ around }, p => {
-      setTargetMissing(!p.entries.some(b => b.key === around));
-      commitWin(fromPage(p));
+    if (!around) return load({ key: currentKey, resolve: true }, p => commitWin(fromPage(p)));
+    return load({ around, key: currentKey, resolve: false }, p => {
+      const found = p.entries.some(b => b.key === around);
+      setTargetMissing(!found);
+      if (found) commitWin(fromPage(p));
+      else void newest();
     });
   };
   const newest = () => open();

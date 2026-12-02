@@ -115,6 +115,7 @@
   .rv-b { min-inline-size: 0; background: var(--surface-sunken); padding: var(--space-4); overflow-wrap: anywhere; }
   .av { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; }
   .av-frame { aspect-ratio: 4/3; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .av-image-link { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; outline-offset: -3px; }
   .av-frame.video { aspect-ratio: 16/9; }
   .av-frame img, .av-frame video { max-width: 100%; max-height: 100%; object-fit: contain; }
   .av-frame.page { aspect-ratio: auto; height: var(--size-page-list); }
@@ -212,6 +213,7 @@
   .att-x .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
   .att-bar { position: absolute; left: 0; bottom: 0; height: var(--space-1); background: var(--accent); }
   .msg-files { margin-top: var(--space-2); }
+  .msg-file { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
   .msg-files .att { cursor: pointer; }
   .msg-files .att:hover { border-color: var(--accent); }
   .msg-files .att.img { width: var(--size-thumb); height: var(--size-thumb); padding: 0; }

@@ -8,11 +8,12 @@ import {
   ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
-  questionImageReturnPending,
+  QuestionImages, ListEnd, resultImageReturnPending,
   type TreeNode, type Harness, type StateOf, type Stat, states as states_, isFinished, openStates,
   type Tone, life, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
+import { workFault } from '../work-return.tsx';
 import { useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
 import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/ops.ts';
@@ -21,6 +22,7 @@ import { DEFAULT_TASK_SORT, DEFAULT_TASK_GROUP, type View } from '../../../packa
 import { usePins, prefs, setFocus } from '../prefs.ts';
 import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-page.tsx';
 import { useItemId } from '../codes.ts';
+import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
 import { describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
@@ -46,6 +48,7 @@ const savedView = (v: View): View => (v.group ? v : { ...v, group: 'priority' })
  * (`project`, docs/design-system/pages/projects.md) the list stays on that project and `frame` lays it out in one column.
  */
 export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
+  const [, go] = useLocation();
   const taskId = useItemId(() => props.id);
   // Pinned tasks are read by id with an empty filter and live through task changes.
   const page = useListPage<TaskRow>({
@@ -112,6 +115,7 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
           />
         }
         listLabel="Tasks"
+        retainOnOpen
         title={t => t.title}
         groupIcon={g => (g === 'priority' ? 'list-ordered' : 'folder-open')}
         state={t => {
@@ -139,7 +143,8 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
                 stale={!!spend.error}
                 name={t.code ?? t.title}
                 href={page.href({ focus: t.code ?? t.id })}
-                open={extend => (page.selecting || extend ? page.select(t) : set({ focus: t.code ?? t.id }))}
+                open={extend => page.selecting || extend ? page.select(t)
+                  : go(page.href({ focus: t.code ?? t.id }), { retainSource: true })}
               />
             }
           />
@@ -340,8 +345,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const tDoc = useOp('task_get', () => ({ taskId: props.id }));
   const board = useSwarmBoard('task', () => props.id);
   const hasSwarm = createMemo(() => hasSwarmBoard(board.data));
-  const initialTab = () => questionImageReturnPending() ? 'details' : 'history';
-  const [tab, setTab] = createSignal<'history' | 'details' | 'swarm'>(initialTab(), { ownedWrite: true });
+  const [tab, setTab] = createSignal<'history' | 'details' | 'executions' | 'results' | 'swarm'>(resultImageReturnPending() ? 'results' : 'details', { ownedWrite: true });
   const [busy, setBusy] = createSignal<string | null>(null, { ownedWrite: true });
   const [failure, setFailure] = createSignal<string | null>(null, { ownedWrite: true });
   const answers = useAnswers();
@@ -350,7 +354,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   createEffect(
     () => props.id,
     () => {
-      setTab(initialTab());
+      setTab(resultImageReturnPending() ? 'results' : 'details');
       setBusy(null);
       setFailure(null);
       setConfirming(false);
@@ -367,9 +371,10 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     finally { setBusy(null); setConfirming(false); }
   };
 
-  const t = () => tDoc.data;
+  const t = createMemo(() => tDoc.status === 403 || tDoc.status === 404 ? undefined : tDoc.data);
+  const fault = () => workFault('Task', tDoc.status);
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
-  const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'history' : tab());
+  const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());
   const swarmCount = createMemo(() => (board.data ? (board.data.summary.messagesTotal || board.data.roster.length || undefined) : undefined));
   const result = createMemo(() => latestResult(t()?.latestResult));
   const req = createMemo(() => {
@@ -395,6 +400,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   // stage, the first (lowest number) first (J4).
   // The project's read (not taskId): a delivery change names the project, so it rereads this one.
   const delivery = useOp('publishing_status', () => (t()?.projectId ? { projectId: t()!.projectId! } : null), { every: 300_000 });
+  const deliveryUnknown = () => !!delivery.error || !!delivery.data?.error || delivery.restored || !delivery.data?.refreshedAt || delivery.data.source === 'none';
+  const deliveryFact = () => deliveryUnknown() ? 'Unknown' : prs().length ? undefined : 'No recent delivery reported';
   const prs = createMemo(() => (delivery.data?.items ?? []).filter(it => it.taskId === t()?.id)
     .sort((a, b) => a.number - b.number || a.repo.localeCompare(b.repo)));
   const reported = createMemo(() =>
@@ -408,6 +415,9 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     const task = () => t()!;
     return (
       <>
+        <Show when={task().expectedOutcome || req().length > 0 || task().dependencies.length > 0}>
+          <OutcomeBlock outcome={task().expectedOutcome ?? ''} requirements={req()} inputs={[]} depends={task().dependencies.length ? dependsOn(task().dependencies) : undefined} />
+        </Show>
         <Show when={unconfirmed()}>
           <ProblemRow
             severity="warning"
@@ -421,7 +431,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             const authority = () => deliveryAuthorityContent(q());
             const answer = () => answers.answered(q().id);
             return (
-              <Show when={q().choiceCard} fallback={<>
+              <Show when={q().choiceCard || q().answerEligibility === 'read-only' || (q().answerEligibility === 'unavailable' || q().answerEligibility === 'unknown')} fallback={<>
                 <DecisionBlock
                   question={authority()?.title ?? q().text}
                   questionId={q().id}
@@ -442,7 +452,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 />
                 <AnswerNote answers={answers} id={q().id} />
               </>}>
-                <OpenQuestion q={q()} answers={answers} />
+                <OpenQuestion q={q()} answers={answers} showImages />
               </Show>
             );
           }}
@@ -480,15 +490,12 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             </For>
           </DetailSection>
         </Show>
-        <Show when={task().expectedOutcome || req().length > 0 || task().dependencies.length > 0}>
-          <OutcomeBlock outcome={task().expectedOutcome ?? ''} requirements={req()} inputs={[]} depends={task().dependencies.length ? dependsOn(task().dependencies) : undefined} />
-        </Show>
+        <DetailSection title="Task facts">
+          <Show when={deliveryFact()}>{fact => <KvRow label="Delivery" value={fact()} />}</Show>
+          <KvRow label="Executions" value={task().executions.length} />
+          <KvRow label="Task controls" value={task().canControl === true ? 'Available to you' : task().canControl === false ? 'Read-only' : 'Unknown'} />
+        </DetailSection>
         <ScopedRollupBar rollup={task().resources} cost={task().cost} />
-        <Show when={nodes().length > 0}>
-          <DetailSection title="Executions">
-            <ExecTree nodes={nodes()} now={now()} label="Executions" />
-          </DetailSection>
-        </Show>
       </>
     );
   };
@@ -505,7 +512,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <span class="grow" />
             <Show when={conversation()}>{sid => <Button label="Open session" icon="messages-square" onClick={() => go(`/conversations/${encodeURIComponent(sid())}`)} />}</Show>
             <Button label={pins.has(props.id) ? 'Unpin' : 'Pin'} icon={pins.has(props.id) ? 'pin-off' : 'pin'} iconOnly pressed={pins.has(props.id)} onClick={() => pins.toggle(props.id)} />
-            <Show
+            <Show when={t()!.canControl === true && !tDoc.restored && !tDoc.error}><Show
               when={t()!.state === 'paused'}
               fallback={
                 <Show when={!isFinished('task', t()!.state)}>
@@ -517,7 +524,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               }
             >
               <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={disabled()} onClick={() => act('resume')} />
-            </Show>
+            </Show></Show>
           </header>
           <Show when={confirming()}>
             <ProblemRow
@@ -539,7 +546,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               <span class="muted">{t()!.pauseReason === 'held' ? 'created by' : 'by'} {actor(t()!.createdBy!)}</span>
             </Show>
             <Show when={ms(t()!.createdAt)}>{at => <AgeChip t={at()} />}</Show>
-            <Show when={prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>
+            <Show when={!deliveryUnknown() && prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>
           </div>
           <Show when={t()?.stall} keyed>{stall =>
             <p class="state-line">
@@ -548,6 +555,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             </p>
           }</Show>
           <Show when={prs().length > 0}>
+            <Show when={deliveryUnknown()}><p class="muted">Last observed pull requests. Current delivery is unknown.</p></Show>
             <ul class="live-list" aria-label="Pull requests">
               <For each={prs()}>{pr => (
                 <LiveRow kind="delivery" tone={(states_.delivery[pr.stage]?.tone ?? 'neutral') as Tone} code={`#${pr.number}`} title={pr.title}
@@ -556,26 +564,29 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               )}</For>
             </ul>
           </Show>
-          <Show when={result()} keyed>
-            {res => (
-              <p class="state-line">
-                <EntityCode id={res.artifactId ?? res.id} kind="result" form="full" title={fileLabel(res.path ?? res.name ?? '') || 'Result'} />
-              </p>
-            )}
-          </Show>
           <TabBar
             cls="detail-tabs"
             label="Task views"
             tabs={[
-              { id: 'history', label: 'History' },
               { id: 'details', label: 'Details' },
+              { id: 'executions', label: 'Executions' },
+              { id: 'results', label: 'Results' },
+              { id: 'history', label: 'History' },
               ...(hasSwarm() ? [{ id: 'swarm' as const, label: 'Swarm', count: swarmCount() }] : []),
             ]}
             value={activeTab()}
             onChange={setTab}
           />
-          <div role="tabpanel" aria-label={activeTab() === 'swarm' ? 'Swarm' : activeTab() === 'history' ? 'History' : 'Details'} class="stack">
+          <div role="tabpanel" aria-label={activeTab()[0].toUpperCase() + activeTab().slice(1)} class="stack">
             <Switch fallback={renderDetailsBody()}>
+              <Match when={activeTab() === 'executions'}>
+                <Show when={nodes().length} fallback={<Empty text="No executions recorded." />}>
+                  <ExecTree nodes={nodes()} now={now()} label="Executions" />
+                </Show>
+              </Match>
+              <Match when={activeTab() === 'results'}>
+                <TaskResults id={props.id} preferred={result()} />
+              </Match>
               <Match when={activeTab() === 'swarm'}><SwarmPanel scopeKind="task" scopeId={props.id} board={board} /></Match>
               {/* History (docs/designs/fleet-history.md): the task's activity, its conversations' runs, questions and state moves
                   interleaved; a row opens its conversation. */}
@@ -586,7 +597,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
       }
     >
       <Match when={tDoc.error && !t()}>
-        <article class="detail" data-ui="detail" tabindex={-1}><ErrorBanner text={`Task did not load: ${tDoc.error}`} /></article>
+        <article class="detail" data-ui="detail" tabindex={-1}><Button label="Close" icon="x" iconOnly onClick={props.onClose} /><ErrorBanner text={fault().text} onRetry={fault().retry ? tDoc.reload : undefined} /></article>
       </Match>
       <Match when={!t()}>
         <article class="detail" data-ui="detail" tabindex={-1}><Skeleton rows={6} /></article>
@@ -595,3 +606,41 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   );
 }
 
+
+/** The task owns membership. The shared result controls own the bytes and the full viewer. */
+function TaskResults(props: { id: string; preferred: ReturnType<typeof latestResult> }) {
+  const { pages, first } = useOpPages('artifact_list', () => ({ taskId: props.id, limit: 50 }), {
+    page: reply => ({ rows: reply.artifacts, next: reply.nextBefore ?? null }),
+    after: before => ({ before }),
+    key: row => row.id,
+  });
+  const preferredId = () => props.preferred?.artifactId ?? props.preferred?.id;
+  const artifacts = createMemo(() => pages.rows.filter(row => row.role === 'original'));
+  const loading = () => !first.data && !first.error;
+  return <>
+    <Show when={first.error}><ErrorBanner text={workFault('Task results', first.status).text}
+      onRetry={workFault('Task results', first.status).retry ? first.reload : undefined} /></Show>
+    <Show when={loading()}><Skeleton rows={4} /></Show>
+    <Show when={first.data && !first.error}>
+      <Show when={!artifacts().some(row => row.id === preferredId()) && preferredId()}>{id =>
+        <DetailSection title="Latest result">
+          <EntityCode id={id()} kind="result" form="full" title={fileLabel(props.preferred?.path ?? props.preferred?.name ?? '') || 'Result'} />
+          <QuestionImages text="" artifactIds={[id()]} />
+        </DetailSection>
+      }</Show>
+      <Show when={artifacts().length} fallback={!preferredId() && pages.done ? <Empty text="No results recorded." /> : undefined}>
+        <DetailSection title="Results">
+          <For each={artifacts()} keyed={row => row.id}>{row =>
+            <div class="stack">
+              <EntityCode id={row().id} code={row().code} kind="result" form="full" title={row().summary || fileLabel(row().name) || 'Result'} />
+              <Show when={row().state === 'stored' && viewOf(row().mediaType) === 'image'}>
+                <QuestionImages text="" artifactIds={[row().id]} />
+              </Show>
+            </div>
+          }</For>
+        </DetailSection>
+      </Show>
+      <ListEnd pages={pages} what="Older results" />
+    </Show>
+  </>;
+}

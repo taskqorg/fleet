@@ -17,6 +17,10 @@
 | `/library/changes` | Repository and store drift |
 | `/catalogue…`, `/agents…`, `/pipelines…`, `/changes`, `/bots…` | Redirect to the matching Library route |
 
+
+The bot’s Tasks tab owns its relationship and list filters. Each row shows that relationship with the task identity and opens the canonical Projects task. The return restores the same bot, tab, filter, scroll and row focus.
+
+
 ## Layout
 
 Three columns ([OR-24](../owner-rules.md)). Shell header: title, New (`plus`, a short menu: agent, pipeline, bot), focus chip, search.

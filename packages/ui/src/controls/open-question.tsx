@@ -4,22 +4,28 @@ import { onSettled, Show } from 'solid-js';
 import { AcceptanceEvidence } from './acceptance-evidence.tsx';
 import { ErrorBanner } from './primitives.tsx';
 import { QuestionCard } from './question-card.tsx';
+import { actor } from '../format.ts';
 import { Markdown } from './thread.tsx';
 import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, type Answers, type OpenQuestionRow } from '../answer.ts';
 
 /** The outcome of an answer written under a question that is not a card (a full decision block). */
-export function AnswerNote(p: { answers: Answers<unknown>; id: string }) {
-  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} />}</Show>;
+export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean }) {
+  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} onRetry={p.readOnly ? undefined : p.answers.retry(p.id)} />}</Show>;
 }
 
 /**
  * One open question as a card: its choices, a typed answer, or for a key request a password field with Add key and
  * decline. `title` replaces the question's text (a list names the asking session first).
  */
-export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean }) {
+export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean; hideNote?: boolean }) {
   const authority = () => deliveryAuthorityContent(p.q);
   const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
-  const answered = () => p.answers.answered(p.q.id) ?? p.q.machineAnswer;
+  const unavailable = () => p.q.answerEligibility === 'unavailable';
+  const blocked = () => p.q.answerEligibility === 'read-only' || p.q.answerEligibility === 'unknown' || (unavailable() && p.q.kind !== 'acceptance');
+  const answered = () => {
+    const receipt = p.answers.answered(p.q.id);
+    return receipt ? { ...receipt, by: actor(receipt.by) } : p.q.machineAnswer;
+  };
   let resolution: HTMLParagraphElement | undefined;
   const text = () => machine()?.title ?? (authority()
     ? (p.title?.split('\n\n', 1)[0] ?? authority()!.title)
@@ -31,6 +37,9 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         questionId={p.q.id}
         artifactIds={p.q.artifactIds}
         showImages={p.showImages}
+        readOnly={blocked()}
+        allowTyped={p.q.kind !== 'acceptance'}
+        evidenceAfterAnswer={p.evidenceAfterAnswer}
         question={text()}
         choiceCard={p.q.choiceCard}
         context={
@@ -45,7 +54,10 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
             <p>{m().reason}</p>
           </div>}</Show>
         }
-        choices={answerChoices(p.q).filter(choice => !machine() || choice.label !== 'Request changes')}
+        choices={answerChoices(p.q).filter(choice => (!machine() || choice.label !== 'Request changes') && (!unavailable() || choice.label !== 'accepted')).map(choice =>
+          p.q.kind === 'acceptance' && choice.label === 'accepted' ? { ...choice, label: 'Accept result', value: 'accepted' }
+            : p.q.kind === 'acceptance' && choice.label === 'rejected' ? { ...choice, label: 'Request rework', value: 'rejected' }
+              : choice)}
         answering={p.answers.answering(p.q.id)}
         answered={answered()}
         onAnswer={a => void p.answers.send(p.q, a)}
@@ -59,7 +71,11 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         });
         return <p ref={resolution} role="status" tabindex={-1}>{machineEnrollmentOutcome(a().answer)}</p>;
       }}</Show>
-      <AnswerNote answers={p.answers} id={p.q.id} />
+      <Show when={(blocked() || unavailable()) && !answered()}>
+        <p class="muted">{p.q.answerEligibility === 'unknown' ? 'Answer eligibility is unavailable.'
+          : unavailable() ? 'This result is unavailable for acceptance.' : 'This decision is read-only for you.'}</p>
+      </Show>
+      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked() || unavailable()} /></Show>
     </>
   );
 }

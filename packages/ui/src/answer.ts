@@ -13,7 +13,7 @@ export const keyConnection = (options: unknown): string | undefined => {
 export type QuestionChoice = { label: string; value?: string; primary?: boolean };
 
 /** A question as the reads carry it: `questions_list` and `session_get` rows (text) and thread blocks (question). */
-export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
+export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; answerEligibility?: string; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
 
 /** Delivery decisions keep the same options on the task, the conversation and Telegram. */
 export function deliveryAuthorityChoices(options: unknown): string[] | undefined {
@@ -80,14 +80,15 @@ export type AnswerIO<R = unknown> = {
   answer: (questionId: string, answer: string, onUnknown: () => void, reworkNote?: string) => Promise<R>;
   addKey: (questionId: string, connection: string, value: string) => Promise<unknown>;
 };
-type Outcome<R> = { answering?: string; unknown?: boolean; error?: string; answered?: { answer: string; at: number; reply?: R } };
+type Outcome<R> = { retry?: () => Promise<void>; answering?: string; unknown?: boolean; error?: string; answered?: { answer: string; at: number; by?: string; reply?: R } };
 export type Answers<R = unknown> = {
   /** The label on its way, while the write is pending. */
   answering: (id: string) => string | undefined;
   /** The answer given here, once the write returned; `reply` is the stored question row. */
-  answered: (id: string) => { answer: string; at: number; reply?: R } | undefined;
+  answered: (id: string) => { answer: string; at: number; by?: string; reply?: R } | undefined;
   /** What the person reads about the write: offline, outcome unknown (retrying), or the refusal. */
   note: (id: string) => string | undefined;
+  retry: (id: string) => (() => Promise<void>) | undefined;
   /** Sends an answer; a refusal or an offline browser leaves the question open and sets `note`. */
   send: (q: OpenQuestionRow, answer: string, reworkNote?: string) => Promise<void>;
   /** Sends a requested key's value to its connection; it answers the question with the key's fingerprint only. */
@@ -100,17 +101,31 @@ const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
   const [state, setState] = createSignal<Record<string, Outcome<R>>>({});
   const put = (id: string, o: Outcome<R>) => setState(m => ({ ...m, [id]: o }));
-  const write = async (q: OpenQuestionRow, label: string, call: (onUnknown: () => void) => Promise<R | undefined>) => {
-    if (!io.online()) { put(q.id, { error: 'Offline: the answer was not sent.' }); return; }
+  const write = async (q: OpenQuestionRow, label: string, call: (onUnknown: () => void) => Promise<R | undefined>, retryable = true) => {
+    if (state()[q.id]?.answering || state()[q.id]?.answered) return;
+    const retry = retryable ? () => write(q, label, call) : undefined;
+    if (!io.online()) { put(q.id, { error: 'Offline: the answer was not sent.', retry }); return; }
     put(q.id, { answering: label });
+    let unknown = false;
     try {
-      const reply = await call(() => put(q.id, { answering: label, unknown: true }));
-      put(q.id, { answered: { answer: label, at: Date.now(), reply } });
+      const reply = await call(() => {
+        unknown = true;
+        put(q.id, { answering: label, unknown });
+      });
+      const record = reply as { answer?: string; answeredAt?: string; answeredBy?: string } | undefined;
+      put(q.id, { answered: {
+        answer: record?.answer ?? label,
+        at: record?.answeredAt ? Date.parse(record.answeredAt) : Date.now(),
+        ...(record?.answeredBy ? { by: record.answeredBy } : {}),
+        reply,
+      } });
     } catch (e) {
-      put(q.id, { error: `The answer was not sent: ${why(e)}` });
+      const prefix = unknown ? 'Answer could not be confirmed' : 'The answer was not sent';
+      put(q.id, { error: `${prefix}: ${why(e)}`, retry });
     }
   };
   return {
+    retry: id => state()[id]?.retry,
     answering: id => state()[id]?.answering,
     answered: id => state()[id]?.answered,
     note: id => {
@@ -120,7 +135,7 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
     send: (q, a, note) => write(q, a, onUnknown => io.answer(q.id, a, onUnknown, note)),
     addKey: (q, value) => {
       const conn = keyConnection(q.options);
-      return conn ? write(q, 'key added', async () => { await io.addKey(q.id, conn, value); return undefined; }) : Promise.resolve();
+      return conn ? write(q, 'key added', async () => { await io.addKey(q.id, conn, value); return undefined; }, false) : Promise.resolve();
     },
   };
 }

@@ -521,6 +521,10 @@ export function setIdentity(read: () => string | undefined) { identityKey = read
 export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (!c.touches?.includes(name)) return false;
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
+  if (name === 'questions_list' && c.kind !== 'question') {
+    const task = c.kind === 'task' ? c.id : c.taskId;
+    return typeof r.questionId === 'string' && typeof r.taskId === 'string' && task === r.taskId;
+  }
   if (name === 'entity_card' && typeof r.kind === 'string') {
     if (typeof r.id !== 'string') return false;
     if (CARD_OWN[r.kind]) return CARD_OWN[r.kind](c, r.id);

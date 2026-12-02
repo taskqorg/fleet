@@ -1119,16 +1119,109 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	EarlierResult bool              `json:"earlierResult"`
-	HumanOnly     bool              `json:"humanOnly"`
-	Idle          bool              `json:"idle"`
-	TaskRecovery  string            `json:"taskRecovery,omitempty"`
-	ArtifactIds   []string          `json:"artifactIds"`
-	Delivery      *deliveryMergedPR `json:"delivery,omitempty"`
+	EarlierResult   bool              `json:"earlierResult"`
+	HumanOnly       bool              `json:"humanOnly"`
+	Idle            bool              `json:"idle"`
+	StallEscalation bool              `json:"stallEscalation,omitempty"`
+	TaskRecovery    string            `json:"taskRecovery,omitempty"`
+	ArtifactIds     []string          `json:"artifactIds"`
+	Delivery        *deliveryMergedPR `json:"delivery,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 	return a.URL == b.URL && a.Repo == b.Repo && a.Number == b.Number && a.HeadSHA == b.HeadSHA && a.MergeSHA == b.MergeSHA && a.Release == b.Release && a.Stage == b.Stage
+}
+
+// answerableOffer checks the current result and authority for both decision display and submission.
+func answerableOffer(q *Request, row db.Question, data questionData, by string) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	t, err := taskLoad(q, deref(row.TaskID))
+	if err != nil {
+		return none, err
+	}
+	human, err := acceptanceRequiresHuman(q, t)
+	if err != nil {
+		return none, err
+	}
+	if human && (q.agent != "" || q.person == nil || q.person.machine() || by == deliveryActor) {
+		return none, fail(403, "This result requires human acceptance")
+	}
+	pending, err := q.db().TaskHasPendingWork(q.ctx(), row.TaskID)
+	if err != nil {
+		return none, err
+	}
+	selected, err := eligibleOfferedTaskResult(q, t.ID, data, pending, deref(row.AskedBy))
+	if err == nil && (selected.id != deref(row.ExecutionID) || !selected.matches(data.ArtifactIds)) {
+		err = fail(409, "The offer no longer matches the eligible result")
+	}
+	return selected, err
+}
+
+// exactQuestionEligibility observes the current authority and acceptance offer. Submission rechecks both.
+func exactQuestionEligibility(q *Request, id string) (string, error) {
+	row, err := q.db().TaskQuestion(q.ctx(), id)
+	if err != nil {
+		return "", err
+	}
+	p := q.person
+	if row.State != db.QuestionStateOpen || p == nil || isViewer(p) || q.agent != "" || q.caller != nil ||
+		(deref(row.AddressedTo) != "" && !strings.EqualFold(deref(row.AddressedTo), p.Email)) {
+		return "read-only", nil
+	}
+	if p.MachineProjects != nil && (!machineGrantPermits(p, "questions_answer") ||
+		(row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindAcceptance)) {
+		return "read-only", nil
+	}
+	var data questionData
+	if err := lenientDecode(row.Data, &data); err != nil {
+		return "", err
+	}
+	if (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
+		return "read-only", nil
+	}
+	decision, authority := deliveryAuthorityOf(row.Data)
+	if (data.StallEscalation || authority) && !p.Owner {
+		return "read-only", nil
+	}
+	design, err := designRecord(row)
+	if err != nil {
+		return "", err
+	}
+	// The rework option checks a product choice's recipient without recording a selection.
+	err = productChoiceMayAnswer(q, row, designRework)
+	if err == nil && design != nil {
+		err = observeDesignDecision(q, row)
+	}
+	if err == nil {
+		err = approvalMayAnswer(q, id)
+	}
+	if err == nil && authority {
+		err = checkDeliveryAuthorityAnswer(q, id, decision)
+	}
+	if err == nil && row.Kind == db.QuestionKindAcceptance {
+		_, err = answerableOffer(q, row, data, p.Email)
+	}
+	var denied *HTTPError
+	if errors.As(err, &denied) && denied.Code < 500 {
+		if denied.Code == 403 {
+			return "read-only", nil
+		}
+		return "unavailable", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "eligible", nil
+}
+
+// A failed authority read leaves the question readable and leaves eligibility unknown.
+func observeQuestionEligibility(q *Request, id string) *string {
+	state, err := exactQuestionEligibility(q, id)
+	if err != nil {
+		slog.Warn("question eligibility unavailable", "question", id, "error", err)
+		return ptr("unknown")
+	}
+	return optStr(state)
 }
 
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
@@ -1228,27 +1321,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if decodeErr != nil {
 			return nil, fail(409, "The offer has invalid result data")
 		}
-		t, err := taskLoad(q, deref(cur.TaskID))
+		selected, err := answerableOffer(q, cur, data, by)
 		if err != nil {
 			return nil, err
-		}
-		human, err := acceptanceRequiresHuman(q, t)
-		if err != nil {
-			return nil, err
-		}
-		if human && (q.agent != "" || q.person == nil || q.person.machine() || by == deliveryActor) {
-			return nil, fail(403, "This result requires human acceptance")
-		}
-		pending, err := q.db().TaskHasPendingWork(q.ctx(), cur.TaskID)
-		if err != nil {
-			return nil, err
-		}
-		selected, err := eligibleOfferedTaskResult(q, deref(cur.TaskID), data, pending, deref(cur.AskedBy))
-		if err != nil {
-			return nil, err
-		}
-		if selected.id != deref(cur.ExecutionID) || !selected.matches(data.ArtifactIds) {
-			return nil, fail(409, "The offer no longer matches the eligible result")
 		}
 		if artifactIDs != nil {
 			ids := make([]string, 0, len(artifactIDs))
@@ -1845,7 +1920,8 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
-		Progress: it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+		CanControl: ptr(q.person != nil && !isViewer(q.person) && (q.person.MachineProjects == nil || machineGrantPermits(q.person, "task_update"))),
+		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
@@ -1919,6 +1995,11 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	d.Questions, err = questionsList(q, id, "", "", "", nil, nil, nil)
 	if err != nil {
 		return none, err
+	}
+	for i := range d.Questions {
+		if d.Questions[i].State == "open" {
+			d.Questions[i].AnswerEligibility = observeQuestionEligibility(q, d.Questions[i].Id)
+		}
 	}
 	d.NextAction, err = taskNextAction(q, t, d)
 	if err != nil {
@@ -2364,6 +2445,9 @@ func init() {
 		}
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
 			PeopleOnly: r.ForPeople != nil && *r.ForPeople}, r.ProjectIds, r.ExcludeProjectIds)
+		if err == nil && r.QuestionId != nil && len(qs) == 1 && qs[0].State == "open" {
+			qs[0].AnswerEligibility = observeQuestionEligibility(q, qs[0].Id)
+		}
 		return contract.QuestionsListReply{Questions: qs}, err
 	})
 	// questions_withdraw: the owner (or full access) withdraws open questions that no longer need anyone, with one

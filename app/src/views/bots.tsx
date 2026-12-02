@@ -1,10 +1,10 @@
 // A persistent bot's definition in Library (pages/library.md, Bots root): runtime controls, automations, tasks, runs and
 // settings. Its open questions show on Home; its cost is a purpose on System > Spend (OR-54).
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, useContext, untrack } from 'solid-js';
-import { useLocation } from '../router.ts';
+import { useLocation, useWorkSelection } from '../router.ts';
 import { botReturnView, openBotConversation } from '../bot-conversation-route.ts';
 import {
-  Ago, Avatar, Button, Choice, DataTable, DetailSection, Empty, EntityCards, EntityCode, EntityPicker, ErrorBanner,
+  Ago, Avatar, Button, Choice, DataTable, FactCount, Fact, Icon, FilterBar, ListFrame, matchSearch, DetailSection, Empty, EntityCards, EntityCode, EntityPicker, ErrorBanner,
   KvRow, ListEnd, ProblemRow, Skeleton, StateBadge, TabBar, TextField, states as uiStates, causeOf, type Pager,
   type StateOf,
 } from '../../../packages/ui/src/index.ts';
@@ -18,11 +18,13 @@ const VALID_BOT_RUN_STATES = new Set<string>(Object.keys(uiStates.botRun));
 const VALID_TASK_STATES = new Set<string>(Object.keys(uiStates.task));
 const asBotRunState = (s: string | null | undefined): StateOf<'botRun'> =>
   s && VALID_BOT_RUN_STATES.has(s) ? (s as StateOf<'botRun'>) : 'queued';
-const asTaskState = (s: string): StateOf<'task'> =>
-  VALID_TASK_STATES.has(s) ? (s as StateOf<'task'>) : 'queued';
+const asTaskState = (s: string): StateOf<'task'> | undefined =>
+  VALID_TASK_STATES.has(s) ? (s as StateOf<'task'>) : undefined;
 import { useOp } from '../store.ts';
 import { usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
+import { useSearchBox } from '../url.ts';
+import { targetUrl } from '../routes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { parseMs as ms } from '../task-facts.ts';
 import { BotAutomations } from './bot-automations.tsx';
@@ -192,7 +194,7 @@ export function BotDetail(props: {
               <Show when={statusBadge()}>
                 {st => (
                   <Show when={st().family === 'task'} fallback={<StateBadge family="botRun" state={asBotRunState(st().state)} />}>
-                    <StateBadge family="task" state={asTaskState(st().state)} />
+                    <Show when={asTaskState(st().state)} fallback={<span class="muted">Unknown</span>}>{state => <StateBadge family="task" state={state()} />}</Show>
                   </Show>
                 )}
               </Show>
@@ -240,7 +242,13 @@ export function BotDetail(props: {
                 onRun={reloadAll} />
             </Match>
             <Match when={tab() === 'tasks'}>
-              <BotTasksTab pages={tasksPaged.pages} tasks={tasks()} projectNames={props.projectNames} loading={!tasksOp.data && !tasksOp.error} error={tasksOp.error} onRetry={tasksOp.reload} />
+              <BotTasksTab pages={tasksPaged.pages} tasks={tasks()} projectNames={props.projectNames} loading={!tasksOp.data && !tasksOp.error} error={tasksOp.error} onRetry={tasksOp.reload}
+                bucket={params().get('bucket')} query={params().get('q') ?? ''}
+                onFilter={(key, value) => {
+                  const next = new URLSearchParams(params());
+                  if (value) next.set(key, value); else next.delete(key);
+                  go(path(props.bot) + '?' + next, { replace: true });
+                }} />
             </Match>
             <Match when={tab() === 'runs'}>
               <Show when={automationId()} keyed fallback={
@@ -347,77 +355,63 @@ function BotOverviewTab(props: {
 
 function BotTasksTab(props: {
   pages: Pager; tasks: BotTask[]; projectNames: Map<string, string>; loading: boolean; error: string | null; onRetry: () => void;
+  bucket: string | null; query: string; onFilter: (key: string, value: string) => void;
 }) {
-  const [bucket, setBucket] = createSignal<BotTaskBucket>('all');
-  const filtered = createMemo(() => filterBotTasks(props.tasks, bucket()));
-  const counts = createMemo(() => ({
-    all: props.tasks.length,
-    active: props.tasks.filter(t => classifyBotTaskBucket(t.state) === 'active').length,
-    waiting: props.tasks.filter(t => classifyBotTaskBucket(t.state) === 'waiting').length,
-    history: props.tasks.filter(t => classifyBotTaskBucket(t.state) === 'history').length,
-  }));
+  const bucket = (): BotTaskBucket => props.bucket === 'active' || props.bucket === 'waiting' || props.bucket === 'history' ? props.bucket : 'all';
+  const [text, setText] = useSearchBox(() => props.query, q => props.onFilter('q', q));
+  const searched = createMemo(() => props.tasks.filter(t => matchSearch(props.query, [t.title, t.taskCode, t.linkKind].join(' '))));
+  const filtered = createMemo(() => filterBotTasks(searched(), bucket()));
 
-  return (
-    <div class="stack">
-      <Show when={props.error}>{err => <ErrorBanner text={err()} onRetry={props.onRetry} />}</Show>
-      <div class="row" style={{ 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
-        <Choice
-          label="Task state"
-          value={bucket()}
-          onChange={v => setBucket(v as BotTaskBucket)}
-          options={[
-            { id: 'all', label: `All (${counts().all})` },
-            { id: 'active', label: `Active (${counts().active})` },
-            { id: 'waiting', label: `Waiting (${counts().waiting})` },
-            { id: 'history', label: `Historical (${counts().history})` },
-          ]}
-        />
-      </div>
+  return <div class="stack">
+    <Show when={props.error}>{err => <ErrorBanner text={err()} onRetry={props.onRetry} />}</Show>
+    <ListFrame pending={props.loading} bar={<>
+      <FilterBar query={text()} onQuery={setText} placeholder="Search bot tasks" shown={filtered().length} total={props.tasks.length} />
+      <Choice label="Task state" value={bucket()} onChange={v => props.onFilter('bucket', v === 'all' ? '' : v)}
+        options={(['all', 'active', 'waiting', 'history'] as const).map((id, i) => ({
+          id, label: `${['All', 'Active', 'Waiting', 'Historical'][i]} (${filterBotTasks(searched(), id).length})`,
+        }))} />
+    </>}>
       <Show when={!props.loading} fallback={<Skeleton rows={4} />}>
-        <Show when={filtered().length > 0} fallback={<Empty text="No tasks in this category." />}>
+        <Show when={filtered().length > 0} fallback={<Empty text="No loaded tasks match these filters." />}>
           <BotTasksTable tasks={filtered()} projectNames={props.projectNames} />
         </Show>
         <ListEnd pages={props.pages} what="Older tasks" />
       </Show>
-    </div>
-  );
+    </ListFrame>
+  </div>;
 }
 
 function BotTasksTable(props: { tasks: BotTask[]; projectNames: Map<string, string> }) {
   const [, go] = useLocation();
-  return (
-    <DataTable
-      label="Managed bot tasks"
-      head={
-        <tr>
-          <th scope="col">Task</th>
-          <th scope="col">State</th>
-          <th scope="col">Title</th>
-          <th scope="col">Link</th>
-          <th scope="col" class="num">Questions</th>
-          <th scope="col" class="num">Executions</th>
-          <th scope="col">Updated</th>
-        </tr>
-      }
-    >
-      <For each={props.tasks}>
-        {t => (
-          <tr>
-            <td><EntityCode kind="task" code={t.taskCode} id={t.taskId} /></td>
-            <td><StateBadge family="task" state={asTaskState(t.state)} reason={t.waitReason ?? t.pauseReason ?? undefined} /></td>
-            <td>
-              <Button label={t.title} rowLink cls="bot-task-title" onClick={() => go('/tasks/' + encodeURIComponent(t.taskId))} />
-              <div class="muted">{props.projectNames.get(t.projectId) ?? t.projectId}</div>
-            </td>
-            <td><span class="badge t-neutral">{t.linkKind}</span></td>
-            <td class="num"><span class={t.openQuestions > 0 ? 'badge t-attention' : 'muted'}>{t.openQuestions}</span></td>
-            <td class="num">{t.executionCount}</td>
-            <td><Ago t={ms(t.updatedAt)!} /></td>
-          </tr>
-        )}
-      </For>
-    </DataTable>
-  );
+  const [selected, select] = useWorkSelection();
+  return <ul class="live-list" aria-label="Bot tasks">
+    <For each={props.tasks} keyed={t => t.taskId}>{task => {
+      const state = () => task().pauseReason === 'held' ? 'held' : asTaskState(task().state);
+      const reason = () => task().waitReason ?? task().pauseReason ?? undefined;
+      const href = () => targetUrl('/tasks/' + encodeURIComponent(task().taskCode ?? task().taskId) +
+        '?' + new URLSearchParams({ project: task().projectId }));
+      return <li class="lrow" data-key={task().taskId}>
+        <div class="lr-in">
+          <Show when={state()} fallback={<span class="muted">Unknown</span>}>
+            {s => <StateBadge family="task" state={s()} reason={reason()} compact />}
+          </Show>
+          <span class="lr-main lr-two">
+            <a class="title row-link" href={href()} aria-current={selected() === task().taskId ? 'true' : undefined} onClick={e => {
+              if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              e.preventDefault();
+              select(task().taskId);
+              go(href(), { retainSource: true, opener: e.currentTarget });
+            }}>{task().title}</a>
+            <span class="muted type-sm"><EntityCode kind="task" code={task().taskCode} id={task().taskId} form="code" />
+              {' · '}{props.projectNames.get(task().projectId) ?? 'Unknown project'}{' · '}{task().linkKind}
+            </span>
+            <Show when={reason()}>{r => <span class="muted type-sm">{r()}</span>}</Show>
+          </span>
+          <span class="rz"><FactCount kind="questions" n={task().openQuestions} /> <Fact tip="Executions"><Icon name="layers-2" />{task().executionCount}</Fact> <Ago t={ms(task().updatedAt)!} /></span>
+        </div>
+      </li>;
+    }}</For>
+  </ul>;
 }
 
 function BotRunsTab(props: {

@@ -2085,27 +2085,28 @@ func (v *QuestionRecommendation) Validate() error {
 
 // QuestionRow: One question row (questionCols in go/coordinator/tasks.go); artifactIds, cause and addressedTo only when set.
 type QuestionRow struct {
-	Acceptance  *AcceptanceContext `json:"acceptance,omitempty"`
-	AddressedTo *string            `json:"addressedTo,omitempty"`
-	Answer      *string            `json:"answer"`
-	AnsweredAt  *string            `json:"answeredAt"`
-	AnsweredBy  *string            `json:"answeredBy"`
-	ArtifactIds json.RawMessage    `json:"artifactIds,omitempty"`
-	AskedAt     string             `json:"askedAt"`
-	AskedBy     *string            `json:"askedBy"`
-	Cause       json.RawMessage    `json:"cause,omitempty"`
-	ChoiceCard  *ProductChoiceCard `json:"choiceCard,omitempty"`
-	Code        *string            `json:"code"`
-	ExecutionId *string            `json:"executionId"`
-	Id          string             `json:"id"`
-	Kind        QuestionKind       `json:"kind"`
-	Options     json.RawMessage    `json:"options"`
-	ProjectId   *string            `json:"projectId"`
-	ReworkNote  *string            `json:"reworkNote,omitempty"`
-	SessionId   *string            `json:"sessionId"`
-	State       string             `json:"state"`
-	TaskId      *string            `json:"taskId"`
-	Text        string             `json:"text"`
+	Acceptance        *AcceptanceContext `json:"acceptance,omitempty"`
+	AddressedTo       *string            `json:"addressedTo,omitempty"`
+	Answer            *string            `json:"answer"`
+	AnswerEligibility *string            `json:"answerEligibility,omitempty"`
+	AnsweredAt        *string            `json:"answeredAt"`
+	AnsweredBy        *string            `json:"answeredBy"`
+	ArtifactIds       json.RawMessage    `json:"artifactIds,omitempty"`
+	AskedAt           string             `json:"askedAt"`
+	AskedBy           *string            `json:"askedBy"`
+	Cause             json.RawMessage    `json:"cause,omitempty"`
+	ChoiceCard        *ProductChoiceCard `json:"choiceCard,omitempty"`
+	Code              *string            `json:"code"`
+	ExecutionId       *string            `json:"executionId"`
+	Id                string             `json:"id"`
+	Kind              QuestionKind       `json:"kind"`
+	Options           json.RawMessage    `json:"options"`
+	ProjectId         *string            `json:"projectId"`
+	ReworkNote        *string            `json:"reworkNote,omitempty"`
+	SessionId         *string            `json:"sessionId"`
+	State             string             `json:"state"`
+	TaskId            *string            `json:"taskId"`
+	Text              string             `json:"text"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2967,6 +2968,7 @@ type TaskDetail struct {
 	AcceptedAt              *string               `json:"acceptedAt"`
 	AcceptedBy              *string               `json:"acceptedBy"`
 	BotLink                 *BotTaskLink          `json:"botLink,omitempty"`
+	CanControl              *bool                 `json:"canControl,omitempty"`
 	Code                    *string               `json:"code"`
 	CompletionReportMissing *bool                 `json:"completionReportMissing,omitempty"`
 	CompletionRequirements  json.RawMessage       `json:"completionRequirements"`
@@ -3724,7 +3726,7 @@ func init() {
 		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason or localized copy for a private decision card. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"presentation\":{\"additionalProperties\":false,\"properties\":{\"language\":{\"enum\":[\"ru\"],\"type\":\"string\"},\"onSilence\":{\"description\":\"The consequence of silence in Russian, preserving the English meaning.\",\"type\":\"string\"},\"options\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"label\",\"effect\"],\"type\":\"object\"},\"description\":\"Map exact offered options to Russian labels and consequences. Never change answer values.\",\"type\":\"object\"},\"reason\":{\"description\":\"The recommendation's reason in Russian.\",\"type\":\"string\"},\"summary\":{\"description\":\"One sentence in Russian. For acceptance state what was delivered. For a choice state the decision.\",\"type\":\"string\"}},\"required\":[\"language\",\"summary\"],\"type\":\"object\"},\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\"],\"type\":\"object\"}")},
 		"questions":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "bound:session", Description: "List questions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_answer":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answer a question (questionId, answer, optional artifactIds or reworkNote for Request changes)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"reworkNote\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
-		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by id, project, task, state or kind", Changes: []string{"question"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by id, project, task, state or kind", Changes: []string{"question", "task", "artifact", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_withdraw":      {Read: false, Long: false, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner or full access: withdraw open questions that no longer need anyone (ids up to 1000, reason); one audit row each; skipped lists ids not open", InputSchema: json.RawMessage("{\"$comment\":\"Owner or full access: withdraws open questions that no longer need anyone; one setting-change audit row per question.\",\"additionalProperties\":false,\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"reason\"],\"type\":\"object\"}")},
 		"task_cancel":             {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_create":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},

@@ -18,7 +18,10 @@ export function QuestionCard(p: {
   question: string; context?: JSX.Element; choiceCard?: ProductChoiceCard; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
-  answered?: { answer: string; at: number };
+  answered?: { answer: string; at: number; by?: string };
+  readOnly?: boolean;
+  allowTyped?: boolean;
+  evidenceAfterAnswer?: boolean;
   onAnswer?: (answer: string) => void;
   onTypedAnswer?: (answer: string) => void;
   /** A key request: the one-line field takes the key (write-only) and Add key sends it here, never to onAnswer. */
@@ -87,7 +90,7 @@ export function QuestionCard(p: {
               </div>
             )}
           </Show>
-          <div class="qcard-choices">
+          <Show when={!p.readOnly}><div class="qcard-choices">
             <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button
@@ -99,8 +102,8 @@ export function QuestionCard(p: {
                 />
               )}
             </For>
-          </div>
-          <Show when={p.onSecret}>
+          </div></Show>
+          <Show when={!p.readOnly && p.onSecret}>
             <div class="qcard-choices">
               <input
                 class="qcard-answer"
@@ -117,7 +120,7 @@ export function QuestionCard(p: {
               <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={secret().trim() ? undefined : 'Paste the key first'} onClick={addKey} />
             </div>
           </Show>
-          <Show when={!danger() && !p.onSecret}>
+          <Show when={!p.readOnly && !danger() && !p.onSecret && p.allowTyped !== false}>
             <input
               class="qcard-answer"
               value={answer()}
@@ -131,7 +134,19 @@ export function QuestionCard(p: {
         </div>
       }
     >
-      {a => <div class="qcard answered" data-ui="question-card" role="status">{ref()}<span>Answered · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer} · <Ago t={a.at} /></span></div>}
+      {a => <div class="qcard answered" data-ui="question-card">
+        {ref()}
+        <span role="status">Answered · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer}
+          <Show when={a.by}> · {a.by}</Show><Show when={Number.isFinite(a.at)}> · <Ago t={a.at} /></Show>
+        </span>
+        <Show when={p.evidenceAfterAnswer}>
+          <p class="qcard-q">{linkCodes(decision(), 0)}</p>
+          <QuestionImages text={p.question} questionId={p.questionId} artifactIds={p.artifactIds} />
+          <For each={Array.isArray(p.artifactIds) ? [...new Set(p.artifactIds.filter((id): id is string => typeof id === 'string'))] : []}>
+            {id => <EntityCode kind="result" id={id} form="full" />}
+          </For>
+        </Show>
+      </div>}
     </Show>
   );
 }
