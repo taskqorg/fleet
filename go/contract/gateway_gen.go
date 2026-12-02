@@ -508,6 +508,7 @@ type GatewayTool struct {
 	Method              string                     `json:"method"`
 	Path                string                     `json:"path"`
 	PathPatterns        map[string]string          `json:"pathPatterns,omitempty"`
+	PathSegmentFields   []string                   `json:"pathSegmentFields,omitempty"`
 	ServiceActor        *string                    `json:"serviceActor,omitempty"`
 	TextReply           *bool                      `json:"textReply,omitempty"`
 	Unit                string                     `json:"unit"`

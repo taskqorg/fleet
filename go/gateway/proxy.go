@@ -1333,7 +1333,7 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 }
 
 // fillPath puts body fields into {field} in the catalogue path (Meshy task id); a used field leaves the body.
-// A field after the path's "?" is query-escaped; a field before it is inserted as matched by its pattern.
+// Query fields are query-escaped. A field before "?" is path-escaped only if it represents a single segment.
 // The caller never selects a key: api_key is dropped, and catalogue fields (Tavily include_usage) are added.
 func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
 	delete(body, "api_key")
@@ -1382,6 +1382,8 @@ func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
 		if query {
 			// A query value (a YouTrack search) is escaped, so it cannot add or end a parameter.
 			value = url.QueryEscape(value)
+		} else if contains(t.PathSegmentFields, field) {
+			value = url.PathEscape(value)
 		}
 		out.WriteString(rest[:start])
 		out.WriteString(value)
