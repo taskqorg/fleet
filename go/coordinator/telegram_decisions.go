@@ -263,11 +263,11 @@ func telegramPrivateDecisionCard(q *Request, id string, row db.TelegramPrivateDe
 	if err != nil {
 		return err
 	}
-	if err := telegramQueueDecisionMedia(q, row, data, chat, lang); err != nil {
+	if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: body,
+		SessionID: row.SessionID, Payload: jsonBytes(keys)}); err != nil {
 		return err
 	}
-	return telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: body,
-		SessionID: row.SessionID, Payload: jsonBytes(keys)})
+	return telegramQueueDecisionMedia(q, id, row, data, chat, lang)
 }
 
 func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (_ string, _ tgMarkup, err error) {
@@ -508,9 +508,9 @@ func telegramChoiceOrder(count, recommended int) []int {
 	return order
 }
 
-func (d telegramDecisionData) decisionDrafts(value string) []string {
+func (d telegramDecisionData) decisionPreviewIDs(value string) []string {
 	if d.ProductChoice != nil {
-		return d.ProductChoice.UnsealedArtifacts[value]
+		return d.ProductChoice.OptionDetails[value].ImageArtifactIds
 	}
 	if d.DesignOffer != nil {
 		for _, option := range d.DesignOffer.Request.Options {
@@ -532,8 +532,12 @@ func (d telegramDecisionData) decisionDrafts(value string) []string {
 	return nil
 }
 
-func appendTelegramRoomArtifactLinks(lines, ids []string, label string) []string {
+func appendTelegramRoomArtifactLinks(lines, ids []string, label string, seen map[string]bool) []string {
 	for i, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		if url := telegramFleetLink("/results/", id); url != "" {
 			text := label
 			if len(ids) > 1 {
@@ -577,6 +581,7 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 		options = append(options, rework)
 	}
 	var effects []string
+	seen := map[string]bool{}
 	buttons := make([]map[string]string, 0, len(options))
 	recommended := -1
 	if card.Recommendation != nil {
@@ -597,9 +602,7 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 		if private {
 			optionLines = appendDecisionArtifactLinks(optionLines, frames[option.Value], lang)
 		} else if open {
-			optionLines = appendTelegramRoomArtifactLinks(optionLines, option.ImageArtifactIds, say(lang, "decisionImage", ""))
-			drafts := slices.DeleteFunc(slices.Clone(option.DraftArtifactIds), func(id string) bool { return slices.Contains(option.ImageArtifactIds, id) })
-			optionLines = appendTelegramRoomArtifactLinks(optionLines, drafts, say(lang, "decisionDraft", ""))
+			optionLines = appendTelegramRoomArtifactLinks(optionLines, option.ImageArtifactIds, say(lang, "decisionImage", ""), seen)
 		}
 		effects = append(effects, strings.Join(optionLines, "\n"))
 		i := slices.Index(choices, option.Value)
@@ -957,7 +960,7 @@ func telegramDecisionWaiting(row db.TelegramPrivateDecisionsRow, person *Person)
 }
 
 func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now time.Time) (bool, error) {
-	row, data, p, err := telegramPrivateDecision(q, id, o.Kind == "photo" && !strings.HasPrefix(o.ID, "qalbum:"))
+	row, data, p, err := telegramPrivateDecision(q, id, o.Kind == "photo")
 	if err != nil || p == nil {
 		return false, err
 	}
@@ -1013,7 +1016,6 @@ func init() {
 		"decisionExpected":            {"Expected outcome: %s", "Ожидаемый результат: %s"},
 		"decisionSourceLanguage":      {"Source wording", "На языке источника"},
 		"decisionReply":               {"Reply to send a rework note.", "Ответьте на сообщение, чтобы отправить замечания."},
-		"decisionDraft":               {"View draft in Fleet", "Открыть черновик в Fleet"},
 		"decisionImage":               {"View image in Fleet", "Открыть изображение в Fleet"},
 		"decisionFrame":               {"Frame", "Кадр"},
 		"decisionCurrentTaskWaiting":  {"The task is waiting for this decision.", "Задача ждёт этого решения."},

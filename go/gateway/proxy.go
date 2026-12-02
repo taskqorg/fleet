@@ -960,10 +960,10 @@ func (g *gateway) serveUpload(w http.ResponseWriter, r *http.Request, q *request
 }
 
 type uploadMetadata struct {
-	pathArgs             map[string]json.RawMessage
-	name, mediaType, sha string
-	photo                *telegramPhotoFields
-	mediaChat            int64
+	pathArgs              map[string]json.RawMessage
+	name, mediaType, sha  string
+	photo                 *telegramPhotoFields
+	mediaChat, mediaReply int64
 }
 
 type telegramPhotoFields struct {
@@ -989,12 +989,17 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 	delete(args, "name")
 	delete(args, "mediaType")
 	var photo *telegramPhotoFields
-	var mediaChat int64
+	var mediaChat, mediaReply int64
 	if isTelegramMediaGroup(q) {
 		if json.Unmarshal(args["chat_id"], &mediaChat) != nil || mediaChat <= 0 {
 			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat is required")
 		}
+		// Older coordinators omit the reply target until both services are updated.
+		if args["message_id"] != nil && (json.Unmarshal(args["message_id"], &mediaReply) != nil || mediaReply <= 0) {
+			return uploadMetadata{}, refusal(400, "error", "bad-request", "a positive reply message ID is required")
+		}
 		delete(args, "chat_id")
+		delete(args, "message_id")
 	}
 	if isTelegramPhoto(q) {
 		photo = &telegramPhotoFields{}
@@ -1024,7 +1029,7 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		return uploadMetadata{}, refusal(400, "error", "bad-file-name", "the file name must be 1 to 255 bytes of UTF-8 without control characters, \", \\ or /")
 	}
 
-	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, mediaChat: mediaChat}, nil
+	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, mediaChat: mediaChat, mediaReply: mediaReply}, nil
 }
 
 func (g *gateway) uploadSecrets(q *request) [][]byte {

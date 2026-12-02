@@ -1421,6 +1421,11 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 		if !allowed {
+			if o.ID == "qp:"+id || o.ID == "qp:"+id+":resend" {
+				return q.db().TelegramPrivateMediaPairDrop(q.ctx(), db.TelegramPrivateMediaPairDropParams{
+					ChatID: o.ChatID, QuestionID: id,
+				})
+			}
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 		}
 		if fence {

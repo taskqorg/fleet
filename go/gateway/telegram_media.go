@@ -31,7 +31,7 @@ func providerUploadBody(meta uploadMetadata, file *os.File, size int64, secrets 
 	switch {
 	case meta.mediaChat != 0:
 		var err error
-		parts, err = telegramAlbumParts(meta.mediaChat, file, size, secrets)
+		parts, err = telegramAlbumParts(meta.mediaChat, meta.mediaReply, file, size, secrets)
 		if err != nil {
 			return body{}, refusal(400, "error", "bad-telegram-media", "invalid private decision media bundle")
 		}
@@ -40,7 +40,7 @@ func providerUploadBody(meta uploadMetadata, file *os.File, size int64, secrets 
 		parts[0].field = "photo"
 		fields := append(telegramMediaFields(photo.chat), uploadPart{field: "caption", value: photo.caption})
 		if photo.message != 0 {
-			fields = append(fields, uploadPart{field: "reply_parameters", value: fmt.Sprintf(`{"message_id":%d}`, photo.message)})
+			fields = append(fields, uploadPart{field: "reply_parameters", value: telegramMediaReply(photo.message)})
 		}
 		parts = append(fields, parts...)
 	}
@@ -92,7 +92,11 @@ func telegramMediaFields(chat int64) []uploadPart {
 	}
 }
 
-func telegramAlbumParts(chat int64, file *os.File, size int64, secrets [][]byte) ([]uploadPart, error) {
+func telegramMediaReply(messageID int64) string {
+	return fmt.Sprintf(`{"message_id":%d}`, messageID)
+}
+
+func telegramAlbumParts(chat, replyTo int64, file *os.File, size int64, secrets [][]byte) ([]uploadPart, error) {
 	// A single manifest line holds at most ten 1024-character captions plus their JSON metadata.
 	const manifestBytes = 64 << 10
 	r := bufio.NewReaderSize(io.NewSectionReader(file, 0, size), manifestBytes)
@@ -129,5 +133,8 @@ func telegramAlbumParts(chat int64, file *os.File, size int64, secrets [][]byte)
 	}
 	data, _ := json.Marshal(media)
 	parts := append(telegramMediaFields(chat), uploadPart{field: "media", value: string(data)})
+	if replyTo != 0 {
+		parts = append(parts, uploadPart{field: "reply_parameters", value: telegramMediaReply(replyTo)})
+	}
 	return append(parts, files...), nil
 }

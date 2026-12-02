@@ -153,9 +153,10 @@ ON CONFLICT DO NOTHING;
 
 -- name: TelegramOutboxDue :many
 -- The oldest pending item of each chat when it is due: one chat's messages leave one at a time, in order.
+-- Legacy photos and albums may predate their card. Process them after the pending text.
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qalbum:')), created_at, id
+  ORDER BY chat_id, (kind = 'photo' AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
 ) o WHERE o.next_attempt_at <= sqlc.arg(now)::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT sqlc.arg(lim);
 
 -- name: TelegramOutboxGet :one
@@ -195,7 +196,7 @@ WHERE chat_id = @chat_id AND state = 'pending'
   AND NOT starts_with(coalesce(error, ''), 'send-in-flight:');
 
 -- name: TelegramMediaAccepted :exec
-UPDATE telegram_outbox SET state = 'sent', telegram_message_id = @message_id,
+UPDATE telegram_outbox SET state = 'sent', telegram_message_id = @message_id, reply_to = sqlc.narg(reply_to),
   payload = payload || jsonb_build_object('accepted', @accepted::jsonb),
   sent_at = clock_timestamp(), error = NULL
 WHERE id = @id AND state = 'pending';
