@@ -4,14 +4,13 @@ import "slices"
 
 type subscriptionRank struct {
 	// Lower tiers are tried first: the configured default, then managed accounts, then unmanaged.
-	tier       int
-	preference int
-	resetAt    float64
-	spare      bool
+	tier    int
+	resetAt float64
+	spare   bool
 }
 
 // rankHostLoad only exchanges eligible routes of equal rank whose slot counts are known.
-// The existing order decides ties and still applies wherever utilization cannot be compared.
+// Subscription list order decides utilization ties and still applies where load is unknown.
 func rankHostLoad(cs []*candidate) {
 	groups := map[subscriptionRank][]int{}
 	for i, c := range cs {

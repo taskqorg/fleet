@@ -13,12 +13,14 @@ import (
 // It then holds a busy native home, treats a first harness switch as fresh, and returns to the prior harness's home.
 func TestDispatchBalancesCodingAndReviewWithHarnessHomes(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
 	h := e.ownerHeaders()
 	e.app.hostID = "pds18-native"
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "placement-project", "id": fleetReviewProject, "content": doc{
 		"settings": doc{"id": fleetReviewProject, "name": "Fleet",
-			"roles": doc{"worker": "coding-worker", "reviewer": claudeReviewProfile}, "contextFiles": []string{"rules.md"}},
+			"roles": doc{"worker": "coding-worker", "reviewer": claudeReviewProfile}, "contextFiles": []string{"rules.md"},
+			"subscriptions": []string{"codex-pds18-native", "codex-windows", "codex-owner-mac"}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
 	}}, h, &project)
 
@@ -201,6 +203,24 @@ func TestDispatchLoadRespectsPlacementOrder(t *testing.T) {
 		if routes[i] != want[i] {
 			t.Fatalf("route %d = %s, want %s", i, routes[i].Host, want[i].Host)
 		}
+	}
+}
+
+// T-FLT-419: a later managed subscription can put a fresh turn on the idle host.
+func TestDispatchLoadPrefersIdleHostAcrossSubscriptions(t *testing.T) {
+	rank := subscriptionRank{tier: 1}
+	windows := &candidate{Host: "windows", Subscription: &candidateSubscription{ID: "fleet-codex-windows"},
+		RunningAgents: ptr(int64(3)), EffectiveSlots: ptr(int64(8)), subscriptionRank: rank}
+	mac := &candidate{Host: "owner-mac", Subscription: &candidateSubscription{ID: "fleet-secondary"},
+		RunningAgents: ptr(int64(0)), EffectiveSlots: ptr(int64(8)), subscriptionRank: rank}
+	overloaded := &candidate{Host: "pds18-native", Skipped: "overloaded",
+		RunningAgents: ptr(int64(8)), EffectiveSlots: ptr(int64(8)), subscriptionRank: rank}
+	limited := &candidate{Host: "owner-mac", Subscription: &candidateSubscription{ID: "fleet-primary"},
+		Skipped: "rate limited", subscriptionRank: rank}
+	routes := []*candidate{overloaded, windows, limited, mac}
+	rankHostLoad(routes)
+	if routes[0] != overloaded || routes[1] != mac || routes[2] != limited || routes[3] != windows {
+		t.Fatal("the first eligible route should be the idle Mac on its available subscription")
 	}
 }
 
