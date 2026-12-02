@@ -50,6 +50,14 @@ Publish a reusable Codex thread identity after Codex accepts a native turn. An e
 
 If the launch leaves no reusable thread, the next queued request gets a bounded, project-scoped history handoff. Carry fork-time context from the retained snapshot. Preserve outcome labels for shortened turns. Deliver the current request once and keep earlier requests as untrusted history.
 
+### PM rollover
+
+Fleet checks usage before dispatching the next turn of an existing native session for a PM role, the built-in `pm` profile, or a bot using its project's mapped PM profile. The coordinator setting `FLEET_PM_ROLLOVER_TURNS` defaults to 100 started turns. `FLEET_PM_ROLLOVER_INPUT_TOKENS` optionally triggers earlier from recorded input and cache-read tokens summed across started turns. The token threshold is disabled by default. Both settings accept positive integers. Missing usage still leaves the turn threshold in effect.
+
+The first check counts prior turns in the conversation. Each rollover starts a new counting interval and retires earlier native threads from automatic resume, including threads under another account. The conversation identity, queued requests, workspace, and retained history carry forward.
+
+The retained handoff uses the execution project's recent requests, observed outcomes and result references within the existing automatic handoff budget. It points the PM back to Fleet for older history and current work state. Bot memory follows its normal fresh-thread delivery. A launch that leaves no reusable native identity can rebuild the handoff for the next request. Earlier requests remain history.
+
 ## Fresh-session example
 
 1. In Conversations, send `Remember demo code ORCHID-42. Reply ready.` and wait for the turn to finish.

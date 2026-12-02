@@ -25,6 +25,7 @@ SELECT id,
 FROM execution
 WHERE session_id = $1 AND id <> $2 AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
   AND data->'effectiveAccount'->>'binding' = $3::text
+  AND seq >= $4::bigint
 ORDER BY seq DESC
 LIMIT 1
 `
@@ -33,6 +34,7 @@ type BotAccountLastDispatchParams struct {
 	SessionID *string
 	ID        string
 	Binding   string
+	SinceSeq  int64
 }
 
 type BotAccountLastDispatchRow struct {
@@ -50,7 +52,12 @@ type BotAccountLastDispatchRow struct {
 // The account binding's latest run of the conversation, as BotLastSessionDispatch reads a run, with its native thread.
 // A run records the thread it was asked to resume even when the resume was refused, so the caller needs succeeded.
 func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLastDispatchParams) (BotAccountLastDispatchRow, error) {
-	row := q.db.QueryRow(ctx, botAccountLastDispatch, arg.SessionID, arg.ID, arg.Binding)
+	row := q.db.QueryRow(ctx, botAccountLastDispatch,
+		arg.SessionID,
+		arg.ID,
+		arg.Binding,
+		arg.SinceSeq,
+	)
 	var i BotAccountLastDispatchRow
 	err := row.Scan(
 		&i.ID,

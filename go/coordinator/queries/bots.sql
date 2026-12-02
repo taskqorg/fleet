@@ -182,6 +182,7 @@ SELECT id,
 FROM execution
 WHERE session_id = @session_id AND id <> @id AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
   AND data->'effectiveAccount'->>'binding' = @binding::text
+  AND seq >= @since_seq::bigint
 ORDER BY seq DESC
 LIMIT 1;
 

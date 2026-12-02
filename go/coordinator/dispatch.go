@@ -1725,6 +1725,7 @@ type dispatchSession struct {
 	NativeSessionID     *string                    `json:"nativeSessionId,omitempty"`
 	ForkNativeSessionID string                     `json:"forkNativeSessionId,omitempty"`
 	PendingHandoffID    string                     `json:"pendingHandoffId,omitempty"`
+	PMRolloverSeq       int64                      `json:"pmRolloverSeq,omitempty"`
 	Role                *string                    `json:"role,omitempty"`
 	Access              *string                    `json:"access,omitempty"`
 	Branch              *bool                      `json:"branch,omitempty"`
@@ -1745,6 +1746,7 @@ type dispatchSessionPayload struct {
 	NativeSessionID     *string                    `json:"nativeSessionId,omitempty"`
 	ForkNativeSessionID string                     `json:"forkNativeSessionId,omitempty"`
 	PendingHandoffID    string                     `json:"pendingHandoffId,omitempty"`
+	PMRolloverSeq       int64                      `json:"pmRolloverSeq,omitempty"`
 	Role                *string                    `json:"role,omitempty"`
 	Access              *string                    `json:"access,omitempty"`
 	Branch              *bool                      `json:"branch,omitempty"`
@@ -1799,6 +1801,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		NativeSessionID:     s.NativeSessionID,
 		ForkNativeSessionID: s.ForkNativeSessionID,
 		PendingHandoffID:    s.PendingHandoffID,
+		PMRolloverSeq:       s.PMRolloverSeq,
 		Role:                s.Role,
 		Access:              s.Access,
 		Branch:              s.Branch,
@@ -2087,6 +2090,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	} else if line != "" {
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + line))
 	}
+	if err := stagePMRollover(q, e, &liveSession, d, profile.ID, p.Project); err != nil {
+		return none, err
+	}
 	if err := checkBotDispatchCompatibility(q, e, &liveSession, host, deref(p.Account), d); err != nil {
 		return none, err
 	}
@@ -2123,7 +2129,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// agentDecorateStart completes the payload for the session's dispatch project/checkout and clears any pending handoff.
 	sess := agentSession{ID: liveSession.ID, AgentConfig: liveSession.AgentConfig, Account: deref(liveSession.Account),
 		ProjectID: deref(d.ProjectID), WorkingDirectory: deref(d.WorkingDirectory), WorkspaceKey: deref(d.WorkspaceKey),
-		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID}
+		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID,
+		BotID: deref(liveSession.BotID)}
 	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
 	// that session, so the fresh one gets the whole handoff below instead.
 	if hid := sess.PendingHandoffID; moved && hid != "" {
@@ -2143,16 +2150,17 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		}
 	}
-	// A Codex launch can end without an accepted turn or a reusable thread. Its handoff may already have been
-	// consumed, so rebuild history for the next queued request, without resubmitting the earlier request.
+	// A Codex launch or PM rollover can end without a reusable thread. Rebuild a consumed handoff for the next
+	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
-	if (moved || noCodexThread) && sess.PendingHandoffID == "" {
+	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
+	if (moved || noCodexThread || rolloverRecovery) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID)
 		if err != nil {
 			return none, err
 		}
 		var inherited []*agentHandoff
-		if noCodexThread && !moved {
+		if (noCodexThread && !moved) || rolloverRecovery {
 			snapshot, err := forkHandoffSnapshot(q, sess.ID, sess.ProjectID, agentView[agentForkOf](liveSession.rest["forkOf"]))
 			if err != nil {
 				return none, err
@@ -2169,6 +2177,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
 		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
+		}
+		if rolloverRecovery {
+			strategy, source = pmRolloverStrategy, "session "+sess.ID+", after a launch left no reusable native session"
 		}
 		if _, err := makeHandoff(q, &sess, turns, strategy, source, inherited...); err != nil {
 			return none, err

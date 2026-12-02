@@ -60,6 +60,22 @@ SELECT * FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
 ORDER BY seq LIMIT 1;
 
+-- name: PMRolloverBoundary :one
+-- The next turn's sequence is also the first sequence of a new rollover interval.
+-- Missing usage cannot trigger the token threshold. Started turns still count.
+SELECT next.seq
+FROM execution next
+WHERE next.id = @execution_id::text AND next.session_id = @session_id::text
+  AND EXISTS (
+    SELECT 1 FROM execution e
+    LEFT JOIN execution_totals t ON @input_limit::bigint > 0 AND t.execution_id = e.id
+    WHERE e.session_id = next.session_id AND e.seq >= @since_seq::bigint AND e.seq < next.seq
+      AND e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+    HAVING count(*) >= @turn_limit::bigint
+       OR (@input_limit::bigint > 0
+           AND sum(coalesce(t.tokens_input, 0)::numeric + coalesce(t.tokens_cache_read, 0)) >= @input_limit)
+  );
+
 -- name: ExecutionStateOf :one
 -- An execution's state and observation, both empty when there is none.
 SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation

@@ -246,6 +246,8 @@ An execution may start or continue a session according to harness capabilities. 
 
 A host move starts fresh with the retained handoff. Validate native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. A pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](docs/execution-continuity.md#codex-recovery) preserves queued work.
 
+PM conversations automatically start a fresh native session between turns when a configured turn or input-token threshold is reached. Fleet keeps the conversation, workspace, queue and retained history. The new native session receives a compact handoff scoped to its execution project. [PM rollover](docs/execution-continuity.md#pm-rollover) defines the thresholds and recovery.
+
 Conversations exposes a [manual fresh-session boundary](docs/execution-continuity.md#fresh-session-example) with a retained routing decision, handoff packet and execution lineage.
 
 Execution states are preparing, running, waiting, succeeded, failed and cancelled. Available controls depend on the harness or tool.
