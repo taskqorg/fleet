@@ -177,13 +177,14 @@ export function LiveIndices(p: {
   initial?: LiveIndicesSelection; onSelection?: (selection: LiveIndicesSelection) => void;
 }) {
   const [hover, setHover] = createSignal<number>();
-  const [picked, setPicked] = createSignal<number | undefined>(p.initial?.hour);
-  const [windowSize, setWindowSize] = createSignal<WindowHours>(p.initial?.window ?? 24);
-  const [exclude, setExclude] = createSignal(Boolean(p.initial?.excludeHuman));
-  const size = () => p.wall ? 24 : windowSize();
-  const withoutHuman = () => !p.wall && exclude();
-  const remember = () => p.onSelection?.({ hour: picked(), window: windowSize(), excludeHuman: exclude() });
-  const pick = (hour?: number) => { setPicked(hour); remember(); };
+  const [selection, setSelection] = createSignal<LiveIndicesSelection>({ ...p.initial, window: p.initial?.window ?? 24 });
+  const size = () => p.wall ? 24 : selection().window ?? 24;
+  const withoutHuman = () => !p.wall && Boolean(selection().excludeHuman);
+  const select = (next: LiveIndicesSelection) => {
+    setSelection(next);
+    p.onSelection?.(next);
+  };
+  const pick = (hour?: number) => select({ ...selection(), hour });
   let restoreAfterRetry = false;
   let flowHeading: HTMLHeadingElement | undefined;
   let flowPlot: HTMLDivElement | undefined;
@@ -209,7 +210,7 @@ export function LiveIndices(p: {
   const lead = createMemo(() => new Map<number, Lead>(p.data?.lead?.map(x => [Date.parse(x.from), x])));
   const waste = createMemo(() => new Map<number, Waste>(p.data?.waste?.map(x => [Date.parse(x.from), x])));
   const leadStats = (point?: Lead) => withoutHuman() ? point?.cycle : point?.lead;
-  const pickedIndex = () => p.wall ? -1 : hours().indexOf(picked() ?? NaN);
+  const pickedIndex = () => p.wall ? -1 : hours().indexOf(selection().hour ?? NaN);
   const index = () => {
     const preview = p.wall ? -1 : hours().indexOf(hover() ?? NaN);
     const kept = pickedIndex();
@@ -253,11 +254,15 @@ export function LiveIndices(p: {
   const reset = () => { setHover(undefined); pick(); };
   const changeWindow = (value: WindowHours) => {
     setHover(undefined);
-    setWindowSize(value);
-    if (pickedIndex() < 0) setPicked(undefined);
-    remember();
+    const current = selection(), end = Date.parse(p.data?.to ?? '');
+    const start = Math.max(Date.parse(p.data?.from ?? ''), end - value * HOUR);
+    const hour = current.hour;
+    select({ ...current, window: value, hour: hour != null && hour >= start && hour < end ? hour : undefined });
   };
-  const step = (by: number) => pick(hours()[Math.max(0, Math.min(hours().length - 1, index() + by))]);
+  const step = (by: number) => {
+    const kept = pickedIndex(), latest = hours().length - 1;
+    pick(hours()[Math.max(0, Math.min(latest, (kept < 0 ? latest : kept) + by))]);
+  };
   const keys: Record<string, () => void> = {
     ArrowLeft: () => step(-1), ArrowDown: () => step(-1), ArrowRight: () => step(1), ArrowUp: () => step(1),
     PageDown: () => step(-24), PageUp: () => step(24), Home: () => pick(hours()[0]), End: reset, Escape: reset,
@@ -367,7 +372,7 @@ export function LiveIndices(p: {
               () => key === 'humanMs' && !p.wall
                 ? <Button label="Human wait" kind="quiet" cls="li-wait-toggle"
                     tip={withoutHuman() ? 'Include Human wait to see Lead Time' : 'Exclude Human wait to see Cycle Time'} icon={withoutHuman() ? 'circle-slash' : 'circle-check'}
-                    name="Exclude human wait" pressed={withoutHuman()} onClick={() => { setExclude(!exclude()); remember(); }} />
+                    name="Exclude human wait" pressed={withoutHuman()} onClick={() => select({ ...selection(), excludeHuman: !withoutHuman() })} />
                 : stageNames[i()],
               () => key === 'humanMs' && withoutHuman() ? 'Excluded' : ms(l()?.[key]), key)}</For>
             {row(() => 'p90 · Total', () => ms(l()?.p90Ms), 'tail')}
