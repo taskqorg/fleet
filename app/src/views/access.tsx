@@ -12,6 +12,7 @@ import {
 import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { AccessServers, useAccessGrants } from './access-grants.tsx';
+import { MachineAccess } from './machine-access.tsx';
 import { LocalAgents } from './local-agents.tsx';
 
 type Status = Ops['access_status']['reply'];
@@ -86,6 +87,9 @@ export function Access(props: { onOpen: (path: string) => void }) {
       </>} />
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={status.error && !status.data}><ErrorBanner text={status.error ?? ''} onRetry={status.reload} /></Show>
+    <Show when={status.data?.managesMachines}>
+      <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
+    </Show>
     <Show when={flow()}>{f => <Switch>
       <Match when={f().kind === 'key'}><KeyFlow flow={f() as Flow & { kind: 'key' }} onChanged={status.reload} onDone={() => { setFlow(null); status.reload(); }} /></Match>
       <Match when={f().kind === 'login'}><LoginFlow flow={f() as Flow & { kind: 'login' }} onDone={() => { setFlow(null); status.reload(); }} /></Match>

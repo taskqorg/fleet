@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/system.md",
+  "route": "/system",
+  "states": {
+    "default": "/system/access",
+    "enroll": "/system/machine-enroll",
+    "renew": "/system/machine-renew",
+    "revoke": "/system/machine-revoke",
+    "revoked": "/system/machine-revoked",
+    "requested": "/system/machine-requested",
+    "renewed": "/system/machine-renewed"
+  },
+  "landmark": "[aria-label='System Access draft']",
+  "stateLandmarks": {
+    "enroll": "[aria-label='Enroll a machine']",
+    "renew": "[aria-label='Renew machine access']",
+    "revoke": "[aria-label='Revoke machine access']",
+    "revoked": "[role=status][data-machine-result]",
+    "requested": "[role=status][data-machine-result]",
+    "renewed": "[role=status][data-machine-result]"
+  }
+}

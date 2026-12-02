@@ -1822,23 +1822,45 @@ func (v *SessionUpdateRequest) Validate() error {
 	return nil
 }
 
+type SessionViewMachineAnswer struct {
+	Answer string `json:"answer"`
+	At     int64  `json:"at"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SessionViewMachineAnswer) Validate() error {
+	return nil
+}
+
 type SessionViewQuestion struct {
-	ArtifactIds       []string           `json:"artifactIds,omitempty"`
-	ChoiceCard        *ProductChoiceCard `json:"choiceCard,omitempty"`
-	Code              *string            `json:"code,omitempty"`
-	DeliveryAuthority *bool              `json:"deliveryAuthority,omitempty"`
-	ExecutionId       *string            `json:"executionId"`
-	Id                string             `json:"id"`
-	Kind              string             `json:"kind"`
-	Options           []string           `json:"options"`
-	SessionId         string             `json:"sessionId"`
-	Text              string             `json:"text"`
+	ArtifactIds       []string                  `json:"artifactIds,omitempty"`
+	ChoiceCard        *ProductChoiceCard        `json:"choiceCard,omitempty"`
+	Code              *string                   `json:"code,omitempty"`
+	DeliveryAuthority *bool                     `json:"deliveryAuthority,omitempty"`
+	ExecutionId       *string                   `json:"executionId"`
+	Id                string                    `json:"id"`
+	Kind              string                    `json:"kind"`
+	MachineAnswer     *SessionViewMachineAnswer `json:"machineAnswer,omitempty"`
+	MachineEnrollment *MachineEnrollmentCard    `json:"machineEnrollment,omitempty"`
+	Options           []string                  `json:"options"`
+	SessionId         string                    `json:"sessionId"`
+	Text              string                    `json:"text"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SessionViewQuestion) Validate() error {
 	if v.ChoiceCard != nil {
 		if err := Check(v.ChoiceCard, "choiceCard"); err != nil {
+			return err
+		}
+	}
+	if v.MachineAnswer != nil {
+		if err := Check(v.MachineAnswer, "machineAnswer"); err != nil {
+			return err
+		}
+	}
+	if v.MachineEnrollment != nil {
+		if err := Check(v.MachineEnrollment, "machineEnrollment"); err != nil {
 			return err
 		}
 	}

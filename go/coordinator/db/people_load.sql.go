@@ -116,11 +116,11 @@ func (q *Queries) PersonGrantInsert(ctx context.Context, arg PersonGrantInsertPa
 }
 
 const personGrantsClear = `-- name: PersonGrantsClear :exec
-DELETE FROM person_grant
+DELETE FROM person_grant WHERE NOT (email = ANY (coalesce($1::text[], ARRAY[]::text[])))
 `
 
-func (q *Queries) PersonGrantsClear(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, personGrantsClear)
+func (q *Queries) PersonGrantsClear(ctx context.Context, preserve []string) error {
+	_, err := q.db.Exec(ctx, personGrantsClear, preserve)
 	return err
 }
 

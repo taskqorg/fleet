@@ -63,6 +63,7 @@
   /* System › Access: sentences wrap inside the work area instead of widening the table. */
   .access-table td { white-space: normal; overflow-wrap: anywhere; }
   .access-table td:last-child { white-space: nowrap; overflow-wrap: normal; }
+  .machine-grants td:nth-child(3), .machine-grants td:nth-child(4) { white-space: normal; overflow-wrap: break-word; }
   /* Reflow table (ReflowTable): columns while wide, two lines per row while narrow; never a sideways scroll. */
   .reflow-frame { container-type: inline-size; min-inline-size: 0; }
   .reflow { display: grid; grid-template-columns: var(--reflow-cols); font-size: var(--font-size-sm); }

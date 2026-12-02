@@ -34,11 +34,12 @@ import (
 )
 
 type Person struct {
-	AccessVersion string   `json:"-"`
-	Email         string   `json:"email"`
-	Name          string   `json:"name"`
-	Roles         []string `json:"roles"`
-	Owner         bool     `json:"owner"`
+	AccessVersion   string   `json:"-"`
+	MachineProjects []string `json:"-"` // resolved from the approved managed grant
+	Email           string   `json:"email"`
+	Name            string   `json:"name"`
+	Roles           []string `json:"roles"`
+	Owner           bool     `json:"owner"`
 	// A Cloudflare Access service token's common_name (the guard's X-Fleet-Person for it); empty for people.
 	AccessCommonName string `json:"accessCommonName,omitempty"`
 	Grants           []struct {
@@ -50,6 +51,7 @@ type Person struct {
 type App struct {
 	store         *Store
 	people        atomic.Pointer[peopleSnapshot]
+	machinePeople atomic.Pointer[peopleSnapshot]
 	peopleFile    string
 	browserSecret string
 	hostID        string
@@ -293,7 +295,10 @@ func main() {
 // when it changes.
 func (a *App) loadPeople(ctx context.Context, file string) error {
 	a.peopleFile = file
-	return a.refreshPeople(ctx)
+	if err := a.refreshPeople(ctx); err != nil {
+		return err
+	}
+	return a.loadMachinePeople(ctx)
 }
 
 var personEmail = regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)
@@ -387,6 +392,16 @@ func (a *App) setPeople(ctx context.Context, raw []byte, strict bool, change fun
 			emails = append(emails, p.Email)
 		}
 		q := req.db()
+		managed, err := q.ServiceGrantManagedNames(ctx)
+		if err != nil {
+			return err
+		}
+		for _, name := range managed {
+			if people[name] != nil {
+				return fmt.Errorf("person %s conflicts with a managed machine grant", name)
+			}
+		}
+		emails = append(emails, managed...)
 		for _, revoke := range []func(context.Context, []string) error{q.PeopleRevokeInitialMembers, q.PeopleRevokeSessionDirectors,
 			q.PeopleRevokeExecutionDirectors, q.PeopleRevokeRunTokens, q.PeopleMarkRemovedRequesters} {
 			if err := revoke(ctx, emails); err != nil {
@@ -407,7 +422,7 @@ func (a *App) setPeople(ctx context.Context, raw []byte, strict bool, change fun
 				}
 			}
 		}
-		if err := q.PersonGrantsClear(ctx); err != nil {
+		if err := q.PersonGrantsClear(ctx, managed); err != nil {
 			return err
 		}
 		for _, p := range list {
@@ -443,7 +458,7 @@ func scopeOf(p *Person) *Scope {
 	}
 	ids := []string{}
 	for _, g := range p.Grants {
-		if g.Kind == "project" {
+		if g.Kind == "project" && g.ID != "*" {
 			ids = append(ids, g.ID)
 		}
 	}
@@ -634,11 +649,29 @@ func (a *App) authorize(q *Request) error {
 	if email == "" {
 		return fail(401, "Person required")
 	}
-	p := q.peopleSnapshot().person(strings.ToLower(email))
-	for _, c := range q.peopleSnapshot().list() { // ponytail: linear scan, fewer than 10 people
-		if p == nil && c.AccessCommonName != "" && strings.EqualFold(c.AccessCommonName, email) {
-			p = c
-			break
+	var p *Person
+	normalized := strings.ToLower(email)
+	if serviceGrantClientID.MatchString(normalized) {
+		var name string
+		err := a.store.Read(q.ctx(), nil, func(r *Request) error {
+			var err error
+			name, err = r.db().ServiceGrantManagedClient(r.ctx(), &normalized)
+			return err
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if name != "" {
+			p = &Person{Email: name}
+		}
+	}
+	if p == nil {
+		p = q.peopleSnapshot().person(normalized)
+		for _, c := range q.peopleSnapshot().list() { // ponytail: linear scan of the file roster for legacy common names
+			if p == nil && c.AccessCommonName != "" && strings.EqualFold(c.AccessCommonName, email) {
+				p = c
+				break
+			}
 		}
 	}
 	if p == nil {
@@ -653,7 +686,17 @@ func (a *App) authorize(q *Request) error {
 	if err != nil {
 		return err
 	}
-	if q.person.Email == designVerifierIdentity {
+	if q.person.MachineProjects != nil {
+		if !strings.EqualFold(q.person.AccessCommonName, email) {
+			return fail(403, "The machine must authenticate with its Fleet service credential")
+		}
+		operation := q.r.Method == http.MethodPost && strings.HasPrefix(q.r.URL.Path, "/api/ops/")
+		result := (q.r.Method == http.MethodGet || q.r.Method == http.MethodHead) &&
+			strings.HasPrefix(q.r.URL.Path, "/api/results/") && q.r.PathValue("id") != ""
+		if !operation && !result {
+			return fail(403, "This machine uses Fleet task, conversation and result operations")
+		}
+	} else if q.person.Email == designVerifierIdentity {
 		if p.AccessCommonName == "" || !strings.EqualFold(p.AccessCommonName, email) || !designVerifierRequest(q.person, q.r) {
 			return fail(403, "Fleet design verifier operation denied")
 		}

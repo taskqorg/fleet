@@ -1194,6 +1194,10 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, err
 	} else if len(old) > 0 {
 		o := old[0]
+		if err := machineTaskConversation(q, o); err != nil {
+			return none, err
+		}
+
 		if o.ReviewRequestHash != "" && o.ReviewRequestHash != reviewRequestHash(q, r) {
 			return none, fail(409, "requestId already started a different Fleet Review")
 		}
@@ -1251,6 +1255,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 				return none, fail(403, "Profile not in project roles")
 			}
 		}
+	}
+	if err := machineRequestProfile(q, project, profileID, r); err != nil {
+		return none, err
 	}
 	scopedReview := pid == fleetReviewProject && !givenProfile && role == "reviewer" &&
 		profileID == claudeReviewProfile && (pre == nil || fleetReviewPreset(pid, *pre, role, profileID))
@@ -1361,6 +1368,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	} else if given["taskId"] {
 		var err error
 		if taskID, err = taskFor(q, deref(r.TaskId), pid, true); err != nil {
+			return none, err
+		}
+		if err := machineTaskDirector(q, taskID); err != nil {
 			return none, err
 		}
 		if held, err := q.db().AgentTaskHeld(q.ctx(), taskID); err != nil {

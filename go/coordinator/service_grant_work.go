@@ -16,6 +16,7 @@ type serviceGrantWorkResult struct {
 	sequence    int64
 	observation *serviceGrantObservation
 	refresh     *serviceGrantRefresh
+	machine     *machineGrantWork
 }
 
 func serviceGrantDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
@@ -28,6 +29,9 @@ func serviceGrantDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 }
 
 func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
+	if err := kitLock(q, GLOBAL); err != nil {
+		return err
+	}
 	g, err := q.db().ServiceGrantLock(q.ctx(), c.Key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errKitSkip
@@ -37,13 +41,18 @@ func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
 	}
 	now := time.Now()
 	if c.Result == nil {
-		if g.TokenID == nil || g.ApprovedAt == nil || g.CheckSequence != c.Guard[0] || g.NextAttemptAt.After(now) {
+		if (g.TokenID == nil && g.ProjectIds == nil) || g.ApprovedAt == nil || g.CleanedAt != nil ||
+			g.CheckSequence != c.Guard[0] || g.NextAttemptAt.After(now) {
 			return errKitSkip
 		}
 		if err := q.db().ServiceGrantBeginCheck(q.ctx(), db.ServiceGrantBeginCheckParams{Name: c.Key, CheckStartedAt: &now}); err != nil {
 			return err
 		}
 		g.CheckSequence++
+		if g.ProjectIds != nil && (g.AdoptedAt == nil || g.RevokedAt != nil ||
+			(g.CredentialsTakenAt != nil && g.CredentialsRemovedAt == nil)) {
+			return machineGrantCall(q, g, now, c, "")
+		}
 		return serviceGrantObserveCall(q, g, now, c)
 	}
 
@@ -52,6 +61,12 @@ func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
 		return errKitSkip
 	}
 	c.Guard = []any{result.sequence}
+	if result.machine != nil {
+		return machineGrantRecord(q, g, *result.machine, now, c)
+	}
+	if g.RevokedAt != nil {
+		return serviceGrantFinishCheck(q, g.Name, now)
+	}
 	attempt, active, err := serviceGrantActive(q, g.Name)
 	if err != nil {
 		return err
@@ -112,6 +127,12 @@ func serviceGrantRecordObservation(q *Request, g db.ServiceGrant, a db.ServiceGr
 	}
 	if err := d.ServiceGrantObserve(q.ctx(), observed); err != nil {
 		return err
+	}
+	if g.ProjectIds != nil {
+		if err := d.ServiceGrantChange(q.ctx(), g.Name); err != nil {
+			return err
+		}
+		afterCommit(q, func() { q.app.setMachinePerson(g, adopted) })
 	}
 
 	if active && a.DispatchedAt != nil {

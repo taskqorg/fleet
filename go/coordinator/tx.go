@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -82,6 +83,9 @@ func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string,
 
 // Full project access retains the person's identity for owner-only rows.
 func databaseScopeOf(p *Person) *Scope {
+	if p != nil && p.MachineProjects != nil {
+		return &Scope{ProjectIDs: strings.Join(p.MachineProjects, ","), Person: p.Email}
+	}
 	sc := scopeOf(p)
 	if p != nil && !p.Owner && sc == nil {
 		return &Scope{ProjectIDs: "*", Person: p.Email}

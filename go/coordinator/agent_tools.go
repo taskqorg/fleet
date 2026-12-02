@@ -757,6 +757,9 @@ func agentDenied(name string) bool { return contract.Operations[name].Agent == "
 // agentMay: an operation outside the agent table offered to the director: one whose declared auth is architect needs
 // the architect role; every other one is offered and runOp's declaredAuth decides.
 func agentMay(p *Person, name string) bool {
+	if p != nil && p.MachineProjects != nil && !machineGrantPermits(p, name) {
+		return false
+	}
 	if !resourceOperationAdvertised(name) {
 		return false
 	}
@@ -781,6 +784,9 @@ func agentMay(p *Person, name string) bool {
 func agentTools(p *Person, designer bool) []string {
 	out := []string{}
 	for n := range operations {
+		if p != nil && p.MachineProjects != nil && !machineGrantPermits(p, n) {
+			continue
+		}
 		if designer && !contract.FleetDesignerAgentTool(n) {
 			continue
 		}

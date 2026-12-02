@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -56,6 +58,36 @@ type personGrant = struct {
 }
 
 func resolveAccessQuery(ctx context.Context, tx pgx.Tx, email string, share bool) (*Person, error) {
+	p, err := resolveRosterAccess(ctx, tx, email, share)
+	if err != nil || !serviceGrantName.MatchString(email) {
+		return p, err
+	}
+	d := db.New(tx)
+	grant, err := d.ServiceGrantManagedPerson(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !serviceGrantAdmits(grant, time.Now()) || p.Owner || !slices.Equal(p.Roles, []string{grant.Role}) {
+		return nil, fail(403, "The machine grant is inactive or unverified")
+	}
+	p.AccessCommonName = deref(grant.ClientID)
+	p.Grants = machineProjectGrants(grant)
+	p.MachineProjects = grant.ProjectIds
+	if grant.AllProjects {
+		ids, err := d.ServiceGrantProjectIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		p.MachineProjects = append([]string{}, ids...)
+	}
+	return p, nil
+}
+
+func resolveRosterAccess(ctx context.Context, tx pgx.Tx, email string, share bool) (*Person, error) {
+
 	d := db.New(tx)
 	out := Person{Grants: []personGrant{}}
 	err := func() error {

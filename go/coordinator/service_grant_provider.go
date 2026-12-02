@@ -58,9 +58,11 @@ type serviceGrantRules struct {
 
 type serviceGrantPolicy struct {
 	serviceGrantRules
-	ID        string `json:"id"`
-	AccountID string `json:"account_id"`
-	Decision  string `json:"decision"`
+	ID         string `json:"id"`
+	AccountID  string `json:"account_id"`
+	Decision   string `json:"decision"`
+	Name       string `json:"name"`
+	Precedence int    `json:"precedence"`
 }
 
 type serviceGrantObservation struct {
@@ -124,6 +126,7 @@ func serviceGrantExactApp(app serviceGrantApp, want string) bool {
 
 func serviceGrantExactPolicy(p serviceGrantPolicy, grant db.ServiceGrant) bool {
 	if p.ID != deref(grant.PolicyID) || p.Decision != "non_identity" ||
+		(grant.ProjectIds != nil && (machineGrantPolicyName(grant) == "" || p.Name != machineGrantPolicyName(grant))) ||
 		(p.AccountID != "" && p.AccountID != deref(grant.AccountID)) ||
 		len(p.Include) != 1 || len(p.Require) != 0 || len(p.Exclude) != 0 || len(p.Include[0]) != 1 {
 		return false
@@ -140,8 +143,15 @@ func serviceGrantRuleMatches(ctx context.Context, cf *cloudflareAccountAPI, rule
 			jsonPathString(rule["service_token"], "token_id") == token.ID {
 			return true, nil
 		}
-		if rule["service_token_tag"] != nil && len(token.Tags) != 0 {
-			return true, nil
+		if selector := rule["service_token_tag"]; selector != nil {
+			tag := recOf(selector)
+			key, value := rawText(tag["key"]), rawText(tag["value"])
+			if len(tag) != 2 || key == "" || value == "" {
+				return false, errors.New("invalid Cloudflare service token tag selector")
+			}
+			if token.Tags[key] == value {
+				return true, nil
+			}
 		}
 		id := jsonPathString(rule["group"], "id")
 		if id == "" {
@@ -255,7 +265,8 @@ func serviceGrantObserveProvider(ctx context.Context, cf *cloudflareAccountAPI, 
 	token.ExpiresAt = token.ExpiresAt.Truncate(time.Microsecond)
 	duration, _ := time.ParseDuration(token.Duration)
 	if token.ID != deref(grant.TokenID) || token.Name != grant.Name || !serviceGrantClientID.MatchString(token.ClientID) ||
-		(grant.ClientID != nil && token.ClientID != *grant.ClientID) || duration != serviceGrantDuration ||
+		(grant.ClientID != nil && token.ClientID != *grant.ClientID) ||
+		(grant.ProjectIds != nil && !machineGrantOwnsToken(grant, token)) || duration != serviceGrantDuration ||
 		token.ExpiresAt.IsZero() || (token.Enabled != nil && !*token.Enabled) || token.LeakReportedAt != nil {
 		out.provider = "Cloudflare token identity, one-year duration or enabled state differs from the grant"
 		return out

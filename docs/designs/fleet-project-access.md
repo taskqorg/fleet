@@ -29,12 +29,21 @@ See [configuration and cutover](../configuration.md#agent-site-access-configurat
 
 ## Machine service access
 
-A machine grant names one viewer project, one Cloudflare service token of 8760 hours, and one exact Service Auth
-policy on the existing `fleet.ufobe.com` Access app. The coordinator uses its existing Cloudflare account authority.
-Enrollment and the ingress guard share the same audience constant. The coordinator alone holds its Cloudflare account
-credential. The machine secret stays in its encrypted systemd credential on PDS18.
+A managed machine grant binds one Fleet person to one Cloudflare service token of 8760 hours and one exact Service Auth policy on the existing `fleet.ufobe.com` Access application. Use `service_grant_ask` with the `fleet-machine-…` name, a stable request ID, a reason and the project that owns the approval conversation. Explicit `role` is `operator` or `viewer`. Use `projectIds` for named projects or `allProjects: true` for every project, including Fleet and projects created later. The approval names the exact role, projects, authority and revocation path. Only the addressed Fleet owner can approve it.
 
-### Enroll and verify
+Fleet creates and verifies the token and its exact policy using the existing protected Cloudflare account authority. Successful readback enables the Fleet roster binding, with the service token's verified common name. Changes in account, application, policy, token or effective Fleet binding remain visible. Fleet records commitment to send at the provider boundary. An interrupted job that never reached that boundary can recover on its next claim. The enrollment tag identifies the token and a private, reserved policy name ties readback to that dispatch. Once Fleet records the dispatch, an uncertain create stays pending until definitive provider evidence settles it. Fleet can recognize a late object during revocation without repeating the create. Before deletion it reads each found object by ID and verifies its exact ownership and binding. The hourly work kit rechecks grants and renews verified bindings within 30 days of expiry. The owner can request renewal in System › Access. Fleet confirms a renewal by provider readback with the same policy, token, client ID and secret version where available.
+
+System › Access shows role, scope, expiry, last provider use and enrollment state. When the designated machine secret store and installer are ready, the Fleet owner takes the client ID and secret there once. The coordinator keeps the pending credential in its private secret directory until transfer. The database records only nonsecret metadata and consumption. Reconciliation confirms removal of the pending file and reports cleanup failures. A second take returns 409, including after an uncertain delivery. Treat missing credentials as a recovery issue and revoke and re-enroll. Keep credential values out of chat, repository history, logs, artifacts and browser persistence.
+
+A machine identifies itself at Access with the client-ID and client-secret headers on each Fleet API call. It uses the Fleet origin for writes. A live authenticated call proves credential installation, while Cloudflare's last-use timestamp shows provider activity. Use [machine PM authority](fleet-people-access.md#machine-pm-authority) for allowed operations. In production, verify scoped task and conversation work, explicit refusals, anonymous Access denial and the reported grant state.
+
+Revoke the exact identity in System › Access. Fleet removes its roster authority immediately, revokes its managed run credentials and queues cleanup of its exact Cloudflare policy and token. A cleanup error leaves Fleet access revoked. After cleanup the owner opens Restore and approves the previous role and scope in one confirmation. Fleet records a new approval and provisions a fresh enrollment. A scope change needs a separate enrollment request. The prior credential remains revoked and the new credential follows the same designated-store handoff.
+
+### Existing viewer grants
+
+Requests that omit role and scope keep one-project viewer enrollment through the trusted operator. Existing grants, including the design verifier, keep their pinned provider IDs and verification flow below.
+
+#### Enroll and verify
 
 1. For a new `fleet-machine-…` identity, call `service_grant_ask` with its project, name, request ID and reason.
    The Fleet owner approves the exact scope in the existing decision flow. `fleet-design-verifier` in project `fleet`
@@ -57,7 +66,7 @@ credential. The machine secret stays in its encrypted systemd credential on PDS1
    that the exact machine is admitted on its authorized routes, unrelated operations are refused and the anonymous
    request is blocked at Access. Persist only the check results and times.
 
-### Refresh and recover
+#### Refresh and recover
 
 The work kit checks enrolled grants hourly and queues automatic renewal within 30 days of expiry. The owner may
 queue a fresh check or renewal with `service_grant_maintain` and action `check` or `renew`. Give each manual renewal

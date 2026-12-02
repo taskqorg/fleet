@@ -45,11 +45,18 @@ SELECT ('execution:' || e.id)::text,
 FROM execution e LEFT JOIN task t ON t.id = e.task_id WHERE e.id = ANY (@execution_ids::text[]);
 
 -- name: SessionViewOpenQuestions :many
--- Open questions of the given sessions, oldest first.
+-- Open questions and the latest machine enrollment outcome of each session, oldest first.
 SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id,
  (CASE WHEN sqlc.arg(include_question_artifact_ids)::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
- CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data
-FROM question x WHERE x.session_id = ANY (@session_ids::text[]) AND x.state = 'open' ORDER BY x.asked_at;
+ CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data,
+ x.answer, x.answered_at
+FROM question x WHERE x.session_id = ANY (@session_ids::text[]) AND (
+ x.state = 'open' OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (
+   SELECT y.id FROM question y WHERE y.session_id = x.session_id AND y.options ? 'machineEnrollment'
+     AND y.state IN ('open','answered')
+   ORDER BY y.asked_at DESC, y.id DESC LIMIT 1
+ )))
+ORDER BY x.asked_at;
 
 -- name: SessionViewTitle :one
 -- The head's title (set or generated, else the first message's start) and the project's current code.

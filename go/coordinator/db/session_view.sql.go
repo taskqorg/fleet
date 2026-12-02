@@ -112,8 +112,15 @@ func (q *Queries) SessionViewLastMessage(ctx context.Context, sessionID string) 
 const sessionViewOpenQuestions = `-- name: SessionViewOpenQuestions :many
 SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id,
  (CASE WHEN $1::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
- CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data
-FROM question x WHERE x.session_id = ANY ($2::text[]) AND x.state = 'open' ORDER BY x.asked_at
+ CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data,
+ x.answer, x.answered_at
+FROM question x WHERE x.session_id = ANY ($2::text[]) AND (
+ x.state = 'open' OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (
+   SELECT y.id FROM question y WHERE y.session_id = x.session_id AND y.options ? 'machineEnrollment'
+     AND y.state IN ('open','answered')
+   ORDER BY y.asked_at DESC, y.id DESC LIMIT 1
+ )))
+ORDER BY x.asked_at
 `
 
 type SessionViewOpenQuestionsParams struct {
@@ -131,9 +138,11 @@ type SessionViewOpenQuestionsRow struct {
 	ExecutionID *string
 	ArtifactIds []byte
 	ChoiceData  []byte
+	Answer      *string
+	AnsweredAt  *time.Time
 }
 
-// Open questions of the given sessions, oldest first.
+// Open questions and the latest machine enrollment outcome of each session, oldest first.
 func (q *Queries) SessionViewOpenQuestions(ctx context.Context, arg SessionViewOpenQuestionsParams) ([]SessionViewOpenQuestionsRow, error) {
 	rows, err := q.db.Query(ctx, sessionViewOpenQuestions, arg.IncludeQuestionArtifactIds, arg.SessionIds)
 	if err != nil {
@@ -153,6 +162,8 @@ func (q *Queries) SessionViewOpenQuestions(ctx context.Context, arg SessionViewO
 			&i.ExecutionID,
 			&i.ArtifactIds,
 			&i.ChoiceData,
+			&i.Answer,
+			&i.AnsweredAt,
 		); err != nil {
 			return nil, err
 		}

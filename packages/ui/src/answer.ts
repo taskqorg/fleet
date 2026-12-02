@@ -1,7 +1,7 @@
 // Answering open questions, the same way on every screen (controls/decision-block.md#open-question, OR-53): the labels a
 // question is answered with and the write state of a view's answers. `controls/open-question.tsx` shows them.
 import { createSignal } from 'solid-js';
-import type { ProductChoiceCard } from '../../../contracts/generated/ops.ts';
+import type { MachineEnrollmentCard, ProductChoiceCard, SessionViewMachineAnswer } from '../../../contracts/generated/ops.ts';
 import type { AcceptanceEvidenceRow } from './controls/acceptance-evidence.tsx';
 
 /** The connection a key request (a secret question) asks a key for: its options are {connection}. */
@@ -13,7 +13,7 @@ export const keyConnection = (options: unknown): string | undefined => {
 export type QuestionChoice = { label: string; value?: string; primary?: boolean };
 
 /** A question as the reads carry it: `questions_list` and `session_get` rows (text) and thread blocks (question). */
-export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard };
+export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
 
 /** Delivery decisions keep the same options on the task, the conversation and Telegram. */
 export function deliveryAuthorityChoices(options: unknown): string[] | undefined {
@@ -34,6 +34,22 @@ export function deliveryAuthorityContent(q: Pick<OpenQuestionRow, 'text' | 'opti
   return { title: q.text.slice(0, divider), evidence };
 }
 
+export function machineEnrollmentContent(options: unknown) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined;
+  const enrollment = (options as { machineEnrollment?: unknown }).machineEnrollment;
+  if (!enrollment || typeof enrollment !== 'object') return undefined;
+  const { title, scope, authority, reason } = enrollment as Record<string, unknown>;
+  if (typeof title === 'string' && typeof scope === 'string' && typeof authority === 'string' && typeof reason === 'string') {
+    return { title, scope, authority, reason };
+  }
+}
+
+export function machineEnrollmentOutcome(answer?: string) {
+  if (answer === 'Approve enrollment') return 'Fleet recorded approval. See System › Access for enrollment status.';
+  if (answer === 'Decline') return 'Fleet recorded the decline.';
+  if (answer === 'Request changes') return 'A revised request needs a new owner decision.';
+}
+
 /**
  * The labels a question can be answered with, in the asker's order: its options (strings, or objects with a label or a
  * value), the two answers of an acceptance, `decline` for a key request (the key itself goes to `addKey`), else none.
@@ -42,8 +58,9 @@ export function answerLabels(q: Pick<OpenQuestionRow, 'kind' | 'options'>): stri
   if (keyConnection(q.options)) return ['decline'];
   const authority = deliveryAuthorityChoices(q.options);
   if (authority) return authority;
-  if (Array.isArray(q.options) && q.options.length) {
-    return (q.options as unknown[]).map(o => {
+  const choices = machineEnrollmentContent(q.options) ? (q.options as { choices?: unknown }).choices : q.options;
+  if (Array.isArray(choices) && choices.length) {
+    return (choices as unknown[]).map(o => {
       if (o && typeof o === 'object') {
         const r = o as { label?: unknown; value?: unknown };
         return typeof r.label === 'string' && r.label ? r.label : typeof r.value === 'string' ? r.value : '';

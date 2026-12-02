@@ -22,7 +22,10 @@ import (
 )
 
 // Published projections are immutable; callers receive copies, and one request keeps one projection.
-type peopleSnapshot struct{ byEmail map[string]*Person }
+type peopleSnapshot struct {
+	byEmail map[string]*Person
+	managed map[string]*Person
+}
 
 func copyPerson(p *Person) *Person {
 	if p == nil {
@@ -30,6 +33,7 @@ func copyPerson(p *Person) *Person {
 	}
 	c := *p
 	c.Roles = slices.Clone(p.Roles)
+	c.MachineProjects = slices.Clone(p.MachineProjects)
 	c.Grants = slices.Clone(p.Grants)
 	return &c
 }
@@ -41,10 +45,14 @@ func (a *App) publishPeople(people map[string]*Person) {
 	a.people.Store(snapshot)
 }
 func (a *App) peopleSnapshot() *peopleSnapshot {
+	out := peopleSnapshot{}
 	if snapshot := a.people.Load(); snapshot != nil {
-		return snapshot
+		out.byEmail = snapshot.byEmail
 	}
-	return &peopleSnapshot{}
+	if snapshot := a.machinePeople.Load(); snapshot != nil {
+		out.managed = snapshot.byEmail
+	}
+	return &out
 }
 func (q *Request) peopleSnapshot() *peopleSnapshot {
 	if q.peopleView == nil {
@@ -52,11 +60,21 @@ func (q *Request) peopleSnapshot() *peopleSnapshot {
 	}
 	return q.peopleView
 }
-func (s *peopleSnapshot) person(email string) *Person { return copyPerson(s.byEmail[email]) }
-func (s *peopleSnapshot) count() int                  { return len(s.byEmail) }
+func (s *peopleSnapshot) person(email string) *Person {
+	if machine := s.managed[email]; machine != nil {
+		return copyPerson(machine)
+	}
+	return copyPerson(s.byEmail[email])
+}
+func (s *peopleSnapshot) count() int { return len(s.byEmail) + len(s.managed) }
 func (s *peopleSnapshot) list() []*Person {
-	out := make([]*Person, 0, len(s.byEmail))
+	out := make([]*Person, 0, s.count())
 	for _, p := range s.byEmail {
+		if s.managed[p.Email] == nil {
+			out = append(out, copyPerson(p))
+		}
+	}
+	for _, p := range s.managed {
 		out = append(out, copyPerson(p))
 	}
 	return out
@@ -138,7 +156,7 @@ func grantsVersion(p *Person) string {
 func hasRole(p *Person, r string) bool { return p != nil && slices.Contains(p.Roles, r) }
 
 func hasAllProjects(p *Person) bool {
-	return (hasRole(p, "architect") || isViewer(p)) && slices.Contains(p.Grants, personGrant{"project", "*"})
+	return (hasRole(p, "architect") || isViewer(p) || (p != nil && p.MachineProjects != nil && hasRole(p, "operator"))) && slices.Contains(p.Grants, personGrant{"project", "*"})
 }
 
 // isViewer: a person with the viewer role only (docs/designs/fleet-people-access.md, Wall viewer): reads within the
@@ -306,6 +324,7 @@ func (p *Person) machine() bool { return p.AccessCommonName != "" || !personEmai
 
 func publicPerson(p *Person) *Person {
 	out := *p
+	out.MachineProjects = slices.Clone(p.MachineProjects)
 	out.AccessCommonName = ""
 	return &out
 }

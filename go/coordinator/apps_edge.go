@@ -196,8 +196,9 @@ type cfServiceToken struct {
 }
 
 type cfTokenCreate struct {
-	Name     string `json:"name"`
-	Duration string `json:"duration"`
+	Name     string            `json:"name"`
+	Duration string            `json:"duration"`
+	Tags     map[string]string `json:"tags,omitempty"`
 }
 
 type cfTokenRef struct {
