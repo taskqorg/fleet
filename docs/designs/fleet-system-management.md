@@ -143,7 +143,7 @@ Skip retry and fail while linked delivery is in `pr_open` (including drafts), `p
 
 <a id="post-release-verification"></a>
 
-**Post-release verification.** For an exact Fleet delivery verified installed on all target hosts, the coordinator allows one automatic live-check retry within 90 minutes of recorded installation. Each attempt has up to 45 minutes within that window.
+**Post-release verification.** For an exact Fleet delivery verified installed on all target hosts, the coordinator allows at most one automatic live-check retry within 90 minutes of recorded installation. A reported failure without an eligible evidence gap goes directly to delivery recovery. Each attempt has up to 45 minutes within that window.
 
 If missing evidence such as an unavailable fixture or an expired observation window prevents verification, Fleet completes an otherwise eligible auto-accept task as delivered with a gap. The task retains a link to one Problem. The live check stays unverified.
 

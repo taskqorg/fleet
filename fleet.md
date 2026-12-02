@@ -123,7 +123,7 @@ Before continuing a task session, Fleet reconciles missing results against eligi
 
 Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
 
-Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet updates it in place and records it when withdrawing a legacy card.
+Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet updates it and records it when withdrawing a legacy card.
 
 [Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
@@ -133,7 +133,7 @@ Fleet withdraws its generated fail-only card with an audit record if a confirmed
 
 Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
 
-Task details flag a missing completion report on the latest confirmed successful task-bound agent run. Continuation, an explicit offer or valid completion evidence clears the flag.
+Task details flag the latest confirmed successful task-bound agent run if its completion report is missing. Continuation, an explicit offer or valid completion evidence clears it.
 
 Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with the facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 

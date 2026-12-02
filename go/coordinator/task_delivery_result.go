@@ -618,6 +618,9 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
+	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
+		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
+	}
 	if installed {
 		if attemptDeadline := now.Add(deliveryCheckWindow); attemptDeadline.Before(deadline) {
 			deadline = attemptDeadline
