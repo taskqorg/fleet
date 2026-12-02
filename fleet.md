@@ -1,6 +1,6 @@
 # Fleet
 
-A system for performing work through agents across projects. This specification defines the target architecture, not implementation status.
+Fleet coordinates work through agents across projects. This specification defines the target architecture.
 
 ## Principles
 
@@ -23,27 +23,27 @@ Fleet exists to run, evaluate and compare harnesses, models and coordination met
 
 ## Operator interface
 
-Deliver the operator and architect interfaces on the web first, across all projects. Later desktop applications for Windows, macOS and Linux reuse the web UI and shared operations. Follow the [delivery order](docs/designs/fleet-stack.md#delivery-order-and-change-cycles).
+Deliver web interfaces for operators and architects first, across all projects. Windows, macOS and Linux apps later reuse the UI and operations. Follow the [delivery order](docs/designs/fleet-stack.md#delivery-order-and-change-cycles).
 
-The navigation has seven sections (Home, Live, Conversations, Projects, Lab, Library, System); Bots are in Library for every signed-in person, and the owner also sees System › People. See [information architecture](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) for the full section map.
+The seven [navigation sections](docs/designs/fleet-ia-and-journeys.md#1-closed-information-architecture) are Home, Live, Conversations, Projects, Lab, Library and System. Every signed-in person sees Library › Bots. The owner also sees System › People.
 
-Chromium can install each built workspace with its Fleet name and shared Fleet icon and launch its start URL standalone. Scope `/` keeps navigation between built workspaces in the installed window. The current workspace advertises its manifest on direct entry, in-app navigation, Back and Forward.
+Chromium can install each built workspace with its Fleet name and shared icon and open its start URL standalone. Scope `/` keeps built workspace navigation in the installed window. Advertise the current workspace's manifest on direct entry, in-app navigation, Back and Forward.
 
 Manifest requests use the current Cloudflare Access credentials. Installing grants no access and caches no authenticated API data.
 
-Use an ordinary product manager (PM) conversation as the main way to discuss and assign work. Choose an agent with role-specific instructions, tools and project access. Conversations can span related projects. They differ from permanent project channels and have no separate request object.
+Discuss and assign work primarily in ordinary product manager (PM) conversations. Choose an agent with role-specific instructions, tools and project access. These conversations can span related projects and are distinct from permanent project channels. They have no separate request object.
 
 [Session frames](docs/design-system/pages/session.md#frames) define Library bot entry and return.
 
 - Projects and tasks: create and configure projects, describe work and set priorities.
 - Execution: balance work and track progress.
 - Spend: show cumulative spend on each Tasks and Projects list row, linking to its detail breakdown; a conversation shows its spend under Details only (OR-54).
-- Decisions: answer questions that only a person can answer. Anomalies show passively with the bot that owns each; the person reacts by talking to that bot.
+- Decisions: answer questions only a person can answer. Anomalies appear passively with their owning bot. Talk to that bot to act.
 - Results: inspect what was done, where to find it, what was checked and what remains; accept work under project rules.
 
-List spend reads one batch per page from current stored execution valuations, preserving visible attribution, separate currencies and bases, and unknown or partial coverage, and updates quietly in place while retaining the operator's list and last confirmed values.
+List spend reads one batch per page from current stored execution valuations. Keep attribution, separate currencies and bases, and unknown or partial coverage visible. Update quietly in place, retaining the list and last confirmed values.
 
-Server-backed lists show progress when first opened or when an operator changes or retries the query. Live updates keep the current list interactive and apply confirmed changes in place. If the server cannot confirm the current list, show its freshness or failure and a recovery path. [List view behaviour](docs/design-system/patterns/list-view.md#loading-and-live-updates) and [read policy](docs/designs/fleet-data-foundation.md#live-read-policy) define the presentation and data paths.
+Server-backed lists show progress on first open, query changes and retries. Keep the list interactive while applying confirmed updates in place. When confirmation fails, show freshness or failure and a recovery path. See [list view behaviour](docs/design-system/patterns/list-view.md#loading-and-live-updates) and [read policy](docs/designs/fleet-data-foundation.md#live-read-policy).
 
 ## Architect interface
 
@@ -58,13 +58,13 @@ A web interface for a separate architect role. Configure and qualify the agents 
 
 The [architect workflow](docs/designs/fleet-operator-app.md#architect-workflow) connects configuration, experiments, assessment and scoped recommendations.
 
-Retain assessments as knowledge. Changing a recommendation is a separate architect action; comments and conclusions do not change it automatically.
+Retain assessments as knowledge. Recommendations change only through a separate architect action.
 
 ## Shared core
 
 ### Work management
 
-A project groups the goal, context, rules and work for a product or area. Follow the [project context](docs/configuration.md#project-context) baseline for files, materials and reusable methods.
+A project groups a product or area's goal, context, rules and work. Follow the [project context](docs/configuration.md#project-context) baseline for files, materials and reusable methods.
 
 Configure these areas as needed, using shared defaults:
 
