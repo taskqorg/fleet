@@ -494,6 +494,8 @@ At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unk
 
 `design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 
+A standalone unsealed design choice may offer one draft with retained desktop and mobile previews. The Fleet owner can accept the draft or request changes from the shared decision card on the web and in Telegram. Acceptance records the offered artifacts for implementation admission. Card copy uses human actions and working evidence links.
+
 The designer's isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
 
 Designer tool discovery omits queue and handoff reads. The host agent endpoint returns `403 Operation is outside the Fleet designer grant` for either call before session binding.

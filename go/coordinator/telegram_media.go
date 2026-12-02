@@ -27,12 +27,13 @@ type telegramDecisionFrame struct {
 func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (map[string][]telegramDecisionFrame, error) {
 	frames := map[string][]telegramDecisionFrame{}
 	for _, option := range tgChoices(row.Options) {
+		labelOption := decisionCardCopy(option)
 		ids := data.decisionDrafts(option)
 		if data.ProductChoice != nil {
 			ids = append(slices.Clone(data.ProductChoice.OptionDetails[option].ImageArtifactIds), ids...)
 		}
 		for i, id := range unique(ids) {
-			label := fmt.Sprintf("%s · %s %d", option, say(lang, "decisionFrame", ""), i+1)
+			label := fmt.Sprintf("%s · %s %d", labelOption, say(lang, "decisionFrame", ""), i+1)
 			a, err := q.db().ArtByID(q.ctx(), id)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
@@ -47,7 +48,7 @@ func telegramDecisionFrames(q *Request, row db.TelegramPrivateDecisionsRow, data
 					name = strings.TrimPrefix(name, *row.TaskCode+"-"+option+"-")
 				}
 				if name = telegramCardText(strings.Join(strings.Fields(name), " "), lang); name != "" {
-					label = option + " · " + name
+					label = labelOption + " · " + name
 				}
 			}
 			frames[option] = append(frames[option], telegramDecisionFrame{ID: id, Label: label})
