@@ -83,22 +83,23 @@ func linkDeliveryItems(q *Request, items []contract.DeliveryItem) error {
 
 // taskDeliveryStages: for each of the given tasks with a pull request delivery still holds, the stage of its first one
 // (the lowest number; a repository's own numbers, so the first repository by name on a tie across repositories). The
-// stage is publishing_status's: a host's publishing record of the pull request wins over the GitHub read. A record's
+// stage follows publishing_status: a host receipt preserves installed evidence for the exact merged head. A record's
 // source execution links it when its branch names no session.
 func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.DeliveryStage, error) {
 	type pr struct {
-		repo   string
-		number int64
-		branch string
-		source string
-		stage  contract.DeliveryStage
+		repo     string
+		number   int64
+		branch   string
+		source   string
+		stage    contract.DeliveryStage
+		delivery contract.DeliveryItem
 	}
 	byKey := map[string]pr{}
 	deliveryMu.Lock()
 	for _, r := range deliveryLast.repos {
 		for _, it := range r.items {
 			if b := deref(it.Branch); branchSession(b) != "" {
-				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{it.Repo, it.Number, b, "", it.Stage}
+				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{it.Repo, it.Number, b, "", it.Stage, it}
 			}
 		}
 	}
@@ -106,16 +107,20 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 	pubMu.Lock()
 	for _, rec := range pubRecords {
 		key := strings.ToLower(rec.Repo) + "#" + strconv.FormatInt(rec.Number, 10)
+		existing := byKey[key]
 		b := deref(rec.Branch)
 		if b == "" {
-			b = byKey[key].branch
+			b = existing.branch
 		}
 		stage := contract.DeliveryStage(rec.Stage)
 		if !stage.Valid() {
 			stage = contract.DeliveryStagePrOpen
 		}
+		if keepsInstalledDelivery(existing.delivery, rec) {
+			stage = existing.delivery.Stage
+		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
-			byKey[key] = pr{rec.Repo, rec.Number, b, src, stage}
+			byKey[key] = pr{rec.Repo, rec.Number, b, src, stage, existing.delivery}
 		}
 	}
 	pubMu.Unlock()

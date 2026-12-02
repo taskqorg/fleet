@@ -1,10 +1,89 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"fleet/contract"
 )
+
+// Requirement: scoped publishing preserves installed evidence for the exact merged head.
+// Risk: a later merge receipt drops the release or lends installation evidence to another head.
+func TestPublishingStatusKeepsExactInstalledDelivery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, session := newID(), newID()
+	lifecycleTask(t, e, taskID, session, newID(), "succeeded")
+	branch, release := "fleet/"+session, "v1.261202.1"
+	deliveryMu.Lock()
+	saved := deliveryLast
+	head := strings.Repeat("a", 40)
+	item := contract.DeliveryItem{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 42, Stage: contract.DeliveryStageInstalled,
+		Branch: &branch, HeadSha: &head, Release: &release, Since: "2026-12-02T00:02:00Z"}
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+		item.Repo: {projects: []string{item.ProjectId}, items: []contract.DeliveryItem{item}},
+	}}
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	records := pubRecords
+	pubRecords = map[string]contract.PublishingRecord{}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = records
+		pubMu.Unlock()
+	})
+
+	sinceMerge := "2026-12-02T00:01:00Z"
+	for _, tc := range []struct {
+		name, branch, head string
+		wantInstalled      bool
+	}{
+		{"exact binding", branch, head, true},
+		{"different head", branch, strings.Repeat("b", 40), false},
+		{"unknown head", branch, "", false},
+		{"different branch", "fleet/other-fixture", head, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := contract.PublishingRecord{
+				ProjectId: item.ProjectId, Repo: item.Repo, Number: item.Number, Title: "from mediator",
+				Branch: &tc.branch, HeadSha: optStr(tc.head), Stage: string(contract.DeliveryStageMerged), Since: sinceMerge,
+			}
+			pubMu.Lock()
+			pubRecords["fixture"] = receipt
+			pubMu.Unlock()
+			_, items, records, err := publishingItems(&Request{}, &contract.PublishingStatusRequest{},
+				map[string]bool{item.ProjectId: true}, nil)
+			if err != nil || len(items) != 1 || len(records) != 1 || records[0].Stage != string(contract.DeliveryStageMerged) {
+				t.Fatalf("publishing read lost the item or original receipt: %+v %+v %v", items, records, err)
+			}
+			got := items[0]
+			if got.Title != receipt.Title {
+				t.Fatalf("publishing read lost mediator metadata: %+v", got)
+			}
+			if tc.wantInstalled {
+				if got.Stage != item.Stage || got.Since != item.Since || deref(got.Release) != release || deref(got.HeadSha) != head {
+					t.Fatalf("exact merged receipt regressed installed delivery: %+v", got)
+				}
+			} else if got.Stage != contract.DeliveryStageMerged || got.Since != sinceMerge || got.Release != nil {
+				t.Fatalf("nonmatching receipt inherited installed delivery: %+v", got)
+			}
+			if tc.branch == branch {
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					stages, err := taskDeliveryStages(q, []string{taskID})
+					if err == nil && stages[taskID] != got.Stage {
+						t.Fatalf("task stage = %q, scoped publishing stage = %q", stages[taskID], got.Stage)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 // Requirement: a coordinator that starts answers the last delivery pass's pull requests (with their age) before its own
 // first pass. Risk: after every release publishing_status, Delivery, Home and Changes show no pull requests for a minute
