@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strconv"
 
@@ -40,79 +39,45 @@ func compactEventKind(kind string) bool {
 	return kind == "thread.started" || kind == "preparation"
 }
 
-// The reference list is column metadata, never a marker an executor can forge
-// in its JSON. Null placeholders retain object and array locations verbatim.
+// The reference list is column metadata. Null placeholders retain object and array locations.
 func compactTextPayload(q *Request, kind string, command bool, project, execution *string, raw []byte) ([]byte, []byte, error) {
-	var root map[string]any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&root); err != nil {
+	var root rawObject
+	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, nil, err
 	}
 	refs := []payloadContentRef{}
 	bodies := []payloadContentRef{}
-	add := func(path []string, id string, value any) any {
-		raw := jsonBytes(value)
-		digest := payloadSHA(raw)
-		if s, ok := value.(string); ok {
-			digest = payloadSHA([]byte(s))
+	add := func(path []string, id string, value json.RawMessage) json.RawMessage {
+		digest := payloadSHA(value)
+		var text *string
+		if json.Unmarshal(value, &text) == nil && text != nil {
+			digest = payloadSHA([]byte(*text))
 		}
 		refs = append(refs, payloadContentRef{Path: slices.Clone(path), Skill: id, Digest: digest})
-		bodies = append(bodies, payloadContentRef{Skill: id, Digest: digest, Body: raw})
-		return nil
+		bodies = append(bodies, payloadContentRef{Skill: id, Digest: digest, Body: value})
+		return json.RawMessage("null")
 	}
 	if command {
-		payload, _ := root["payload"].(map[string]any)
-		for _, key := range []string{"instructions", "text", "connections", "fleetOperations"} {
-			if v, ok := payload[key]; ok && len(jsonBytes(v)) >= 256 {
-				payload[key] = add([]string{"payload", key}, key, v)
-			}
+		if payload := root.object("payload"); payload != nil {
+			compactCommandText(payload, add)
+			root["payload"] = jsonBytes(payload)
 		}
-		for _, key := range []string{"agentConfig", "project"} {
-			obj, _ := payload[key].(map[string]any)
-			if s, ok := obj["instructions"].(string); ok && s != "" {
-				obj["instructions"] = add([]string{"payload", key, "instructions"}, "instructions", s)
-			}
-		}
-		skills, _ := payload["skills"].([]any)
-		for i, value := range skills {
-			skill, _ := value.(map[string]any)
-			id, _ := skill["id"].(string)
-			if s, ok := skill["text"].(string); ok && id != "" {
-				skill["text"] = add([]string{"payload", "skills", strconv.Itoa(i), "text"}, id, s)
-			}
-		}
-	} else {
-		data, _ := root["data"].(map[string]any)
+	} else if data := root.object("data"); data != nil {
 		if kind == "thread.started" {
-			n, _ := data["fleetNormalized"].(map[string]any)
-			wrapper, _ := n["native"].(map[string]any)
-			original, hasOriginal := data["native"]
-			mirror, hasMirror := wrapper["native"]
-			if hasOriginal && hasMirror && reflect.DeepEqual(original, mirror) {
-				wrapper["native"] = nil
-				refs = append(refs, payloadContentRef{Path: []string{"data", "fleetNormalized", "native", "native"},
-					Source: []string{"data", "native"}})
-			}
-			if hasOriginal {
-				data["native"] = compactLongText(original, []string{"data", "native"}, add)
-			}
-			if v, ok := n["native"]; ok {
-				n["native"] = compactLongText(v, []string{"data", "fleetNormalized", "native"}, add)
-			}
-			// Copies must follow their source's content references.
-			if len(refs) > 1 && refs[0].Source != nil {
-				mirror := refs[0]
-				refs = append(refs[1:], mirror)
+			mirror := compactThreadText(data, add)
+			if mirror != nil {
+				refs = append(refs, *mirror)
 			}
 		} else {
 			for _, key := range []string{"requested", "applied"} {
-				obj, _ := data[key].(map[string]any)
-				if s, ok := obj["instructions"].(string); ok && s != "" {
-					obj["instructions"] = add([]string{"data", key, "instructions"}, "instructions", s)
+				obj := data.object(key)
+				if obj.text("instructions") != "" {
+					obj["instructions"] = add([]string{"data", key, "instructions"}, "instructions", obj["instructions"])
+					data[key] = jsonBytes(obj)
 				}
 			}
 		}
+		root["data"] = jsonBytes(data)
 	}
 	if len(refs) == 0 {
 		return raw, jsonBytes(refs), nil
@@ -124,22 +89,89 @@ func compactTextPayload(q *Request, kind string, command bool, project, executio
 	return jsonBytes(root), jsonBytes(refs), err
 }
 
-func compactLongText(v any, path []string, add func([]string, string, any) any) any {
-	switch x := v.(type) {
-	case string:
-		if len(x) >= 256 {
-			return add(path, "native-text", x)
-		}
-	case map[string]any:
-		for k, value := range x {
-			x[k] = compactLongText(value, append(path, k), add)
-		}
-	case []any:
-		for i, value := range x {
-			x[i] = compactLongText(value, append(path, strconv.Itoa(i)), add)
+type addPayloadRef func([]string, string, json.RawMessage) json.RawMessage
+
+func compactCommandText(payload rawObject, add addPayloadRef) {
+	for _, key := range []string{"instructions", "text", "connections", "fleetOperations"} {
+		if v := payload[key]; len(v) >= 256 {
+			payload[key] = add([]string{"payload", key}, key, v)
 		}
 	}
-	return v
+	for _, key := range []string{"agentConfig", "project"} {
+		obj := payload.object(key)
+		if obj.text("instructions") != "" {
+			obj["instructions"] = add([]string{"payload", key, "instructions"}, "instructions", obj["instructions"])
+			payload[key] = jsonBytes(obj)
+		}
+	}
+	var skills []json.RawMessage
+	if json.Unmarshal(payload["skills"], &skills) != nil || len(skills) == 0 {
+		return
+	}
+	for i, raw := range skills {
+		var skill rawObject
+		if json.Unmarshal(raw, &skill) != nil || skill.text("id") == "" {
+			continue
+		}
+		if _, ok := skill.str("text"); ok {
+			skill["text"] = add([]string{"payload", "skills", strconv.Itoa(i), "text"}, skill.text("id"), skill["text"])
+			skills[i] = jsonBytes(skill)
+		}
+	}
+	payload["skills"] = jsonBytes(skills)
+}
+
+func compactThreadText(data rawObject, add addPayloadRef) *payloadContentRef {
+	var mirror *payloadContentRef
+	n := data.object("fleetNormalized")
+	wrapper := n.object("native")
+	original := data["native"]
+	if len(original) > 0 && bytes.Equal(original, wrapper["native"]) {
+		wrapper["native"] = json.RawMessage("null")
+		n["native"] = jsonBytes(wrapper)
+		mirror = &payloadContentRef{
+			Path: []string{"data", "fleetNormalized", "native", "native"}, Source: []string{"data", "native"},
+		}
+	}
+	if len(original) > 0 {
+		data["native"] = compactLongText(original, []string{"data", "native"}, add)
+	}
+	if native := n["native"]; len(native) > 0 {
+		n["native"] = compactLongText(native, []string{"data", "fleetNormalized", "native"}, add)
+		data["fleetNormalized"] = jsonBytes(n)
+	}
+	return mirror
+}
+
+func compactLongText(raw json.RawMessage, path []string, add addPayloadRef) json.RawMessage {
+	v := bytes.TrimSpace(raw)
+	if len(v) == 0 {
+		return raw
+	}
+	switch v[0] {
+	case '"':
+		var text string
+		if len(v) >= 256 && json.Unmarshal(v, &text) == nil && len(text) >= 256 {
+			return add(path, "native-text", v)
+		}
+	case '{':
+		var obj rawObject
+		if json.Unmarshal(v, &obj) == nil {
+			for k, value := range obj {
+				obj[k] = compactLongText(value, append(path, k), add)
+			}
+			return jsonBytes(obj)
+		}
+	case '[':
+		var items []json.RawMessage
+		if json.Unmarshal(v, &items) == nil {
+			for i, value := range items {
+				items[i] = compactLongText(value, append(path, strconv.Itoa(i)), add)
+			}
+			return jsonBytes(items)
+		}
+	}
+	return raw
 }
 
 func restoreTextPayload(q *Request, project, execution *string, payload, refs []byte) ([]byte, error) {

@@ -43,11 +43,7 @@ func (a eventArchive) read(ctx context.Context, digest string) ([]byte, error) {
 
 func (a eventArchive) put(ctx context.Context, digest string, body []byte) error {
 	path := a.s3.path(a.store.Bucket, eventArchiveKey(digest))
-	if err := drain(a.s3.sendContext(ctx, "PUT", path, nil, ctype("application/json"), body)); err != nil {
-		return err
-	}
-	_, err := a.read(ctx, digest)
-	return err
+	return drain(a.s3.sendContext(ctx, "PUT", path, nil, ctype("application/json"), body))
 }
 
 type eventPayloadReader struct {
@@ -235,6 +231,10 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 	}
 	if archive != nil {
 		digest := payloadSHA(e.Payload)
+		// The source row remains committed until the upload can be read back.
+		if err := archive.put(ctx, digest, e.Payload); err != nil {
+			return err
+		}
 		p.ArchiveStore, p.ArchiveSha256 = &archive.store.ID, &digest
 		p.Payload = eventArchiveSummary(kind, e.Payload)
 	}
@@ -258,7 +258,7 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 			if err := objectLock(q.ctx(), q.tx, archive.store.ID, eventArchiveKey(*p.ArchiveSha256)); err != nil {
 				return err
 			}
-			if err := archive.put(q.ctx(), *p.ArchiveSha256, e.Payload); err != nil {
+			if _, err := archive.read(q.ctx(), *p.ArchiveSha256); err != nil {
 				return err
 			}
 		}
