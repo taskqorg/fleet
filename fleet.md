@@ -483,9 +483,9 @@ Signed normal-app capture and Linux replay staging support [Live, Wall and Acces
 
 ## PDS18 database backup
 
-Fleet takes a private PostgreSQL custom-format dump nightly at 03:30 UTC under `/backup/fleet/daily/`. It keeps seven daily and four Sunday dumps and qualifies the first successful run by restoring its archive into an isolated PostgreSQL instance.
+[Nightly backups](docs/designs/fleet-system-management.md#backups) are full private LZ4 dumps with retention and a restore drill. A missing nightly backup or one older than 26 hours raises `problem:backup:missing`. An unreadable directory reports unknown.
 
-The coordinator opens `problem:backup:missing` when it finds no completed nightly dump or the newest is older than 26 hours. An unreadable backup directory is reported as unknown. See [system management](docs/designs/fleet-system-management.md#backups).
+[Pre-deploy dumps](docs/designs/fleet-self-update.md) omit event rows only when every pending migration declares it safe.
 
 ## Verification
 

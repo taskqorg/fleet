@@ -14,7 +14,7 @@ trap 'as_fleet rm -f -- "$tmp"' EXIT
 
 # pg_dump runs with the local PostgreSQL identity that can read FORCE RLS tables.
 # pipefail prevents an interrupted or failed dump from replacing a completed one.
-runuser -u postgres -- pg_dump --no-password -Fc -d fleet |
+runuser -u postgres -- nice -n 19 ionice -c 3 pg_dump --no-password -Fc --compress=lz4 -d fleet |
     as_fleet dd "of=$tmp" conv=fsync status=none
 as_fleet test -s "$tmp"
 as_fleet mv -fT -- "$tmp" "$root/daily/$name"

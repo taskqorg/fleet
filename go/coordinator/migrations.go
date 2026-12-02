@@ -97,7 +97,7 @@ func migrationsText() string {
 // migrationIDs: the ids this build carries, one per line (`fleet-coordinator migrations`). fleet-update dumps the
 // database before a release only when one of them is missing from schema_migration (docs/designs/fleet-self-update.md,
 // step 8).
-func migrationIDs() (string, error) {
+func migrationIDs(backupMetadata bool) (string, error) {
 	ms, err := migrations()
 	if err != nil {
 		return "", err
@@ -105,6 +105,10 @@ func migrationIDs() (string, error) {
 	ids := make([]string, len(ms))
 	for i, m := range ms {
 		ids[i] = m.id
+		firstLine, _, _ := strings.Cut(m.body, "\n")
+		if backupMetadata && firstLine == "-- fleet: event-independent" {
+			ids[i] += " event-independent"
+		}
 	}
 	return strings.Join(ids, "\n"), nil
 }
