@@ -230,16 +230,23 @@ func serviceGrantRestore(q *Request, g db.ServiceGrant, previousQuestionID, requ
 	if g.ProjectIds == nil {
 		return none, fail(409, "Only a managed machine grant can be restored")
 	}
-	if g.RequestID == requestID && deref(g.QuestionID) != previousQuestionID && g.ApprovedAt != nil {
-		return serviceGrantView(q, g, nil)
+	if g.RequestID == requestID && g.QuestionID != nil && g.ApprovedAt != nil {
+		decision, err := q.db().TaskQuestion(q.ctx(), *g.QuestionID)
+		if err != nil {
+			return none, err
+		}
+		if jsonPathString(decision.Data, "restoredFrom") == previousQuestionID {
+			return serviceGrantView(q, g, nil)
+		}
+		return none, fail(409, "That request ID belongs to another enrollment decision")
 	}
 	if deref(g.QuestionID) != previousQuestionID || g.CleanedAt == nil || g.RevokedAt == nil || g.RequestID == requestID {
 		return none, fail(409, "Restore needs the matching revoked machine after Cloudflare cleanup")
 	}
-	asked, err := serviceGrantAsk(q, &contract.ServiceGrantAskRequest{
+	asked, err := serviceGrantAskFrom(q, &contract.ServiceGrantAskRequest{
 		ProjectId: g.ProjectID, Name: g.Name, RequestId: requestID, Role: &g.Role,
 		ProjectIds: g.ProjectIds, AllProjects: &g.AllProjects, Reason: "The Fleet owner approved restoration in System › Access.",
-	})
+	}, previousQuestionID)
 	if err != nil {
 		return none, err
 	}

@@ -401,6 +401,8 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	apply()
 	newGrant := status()
 	viewer := as(deref(newGrant.ClientId))
+	expect("service_grant_maintain", doc{"projectId": "desiign", "name": name, "action": "restore", "requestId": "managed-2",
+		"previousQuestionId": deref(first.QuestionId)}, owner, 409)
 	expect("me", doc{}, machine, 403)
 	expect("task_list", doc{"projectId": "desiign"}, viewer, 200)
 	expect("task_list", doc{"projectId": "machine-future-one"}, viewer, 404)
@@ -431,6 +433,8 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	if repeat := expect("service_grant_maintain", restore, owner, 200); repeat["questionId"] != restored["questionId"] {
 		t.Fatal("retry created a second restoration approval")
 	}
+	staleRestore["requestId"] = restore["requestId"]
+	expect("service_grant_maintain", staleRestore, owner, 409)
 	apply()
 	restoredGrant := status()
 	if restoredGrant.Enrollment != "adopted" || deref(restoredGrant.ClientId) == deref(newGrant.ClientId) {

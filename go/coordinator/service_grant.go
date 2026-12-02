@@ -196,6 +196,10 @@ func serviceGrantReadiness(problem *string) string {
 }
 
 func serviceGrantAsk(q *Request, r *contract.ServiceGrantAskRequest) (contract.ServiceGrantAskReply, error) {
+	return serviceGrantAskFrom(q, r, "")
+}
+
+func serviceGrantAskFrom(q *Request, r *contract.ServiceGrantAskRequest, restoredFrom string) (contract.ServiceGrantAskReply, error) {
 	var out contract.ServiceGrantAskReply
 	if !serviceGrantScopeValid(r.ProjectId, r.Name) || r.Name == designVerifierIdentity ||
 		!serviceGrantReceipt.MatchString(r.RequestId) || strings.TrimSpace(r.Reason) == "" || len(r.Reason) > 500 {
@@ -246,9 +250,10 @@ func serviceGrantAsk(q *Request, r *contract.ServiceGrantAskRequest) (contract.S
 		Text:    approvalText(scope, approverNames(approvers(q, r.ProjectId, serviceGrantApproval))),
 		AskedBy: ptr(actor(q, "operator")), RequestID: &scope.RequestID, DirectToOwner: true,
 		Options: options, Data: jsonBytes(struct {
-			Approval  approvalScope `json:"approval"`
-			HumanOnly bool          `json:"humanOnly,omitempty"`
-		}{scope, ids != nil})}
+			Approval     approvalScope `json:"approval"`
+			HumanOnly    bool          `json:"humanOnly,omitempty"`
+			RestoredFrom string        `json:"restoredFrom,omitempty"`
+		}{scope, ids != nil, restoredFrom})}
 	if ids != nil {
 		ask.SessionID, err = machineGrantConversation(q, r.ProjectId)
 		if err != nil {
