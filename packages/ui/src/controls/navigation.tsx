@@ -426,7 +426,7 @@ export function BottomBar(p: {
     document.addEventListener('keydown', close, true);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close, true); };
   });
-  const go = (id: string) => { setOpen(false); p.onGo(id); };
+  const go = (id: string) => { p.onGo(id); setOpen(false); };
   return (
     <nav class="bottom-bar" data-ui="bottom-bar" aria-label="Sections" ref={el => { ref = el; }}>
       <For each={tabs()}>
@@ -459,7 +459,7 @@ export function BottomBar(p: {
             {p.extra?.(() => setOpen(false))}
             <For each={more()}>
               {(it, i) => (
-                <button type="button" role="menuitem" class={{ cur: it.id === p.current }} aria-current={it.id === p.current ? 'page' : undefined} ref={el => { if (i() === 0 && !p.extra) focusOnMount(el); }} onClick={() => go(it.id)}>
+                <button type="button" role="menuitem" data-workspace={it.id} class={{ cur: it.id === p.current }} aria-current={it.id === p.current ? 'page' : undefined} ref={el => { if (i() === 0 && !p.extra) focusOnMount(el); }} onClick={() => go(it.id)}>
                   <Icon name={it.icon} />{it.label}
                 </button>
               )}

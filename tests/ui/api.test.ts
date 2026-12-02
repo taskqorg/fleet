@@ -6,9 +6,29 @@ import { registerAccessValidator, registerAccessBaseline, ensureAccessGeneration
 registerAccessValidator(async () => ({ identityKey: 'unit@fixture.test', grantsVersion: 'one' }));
 registerAccessBaseline(async () => ({ cursor: 0, activate() {}, dispose() {} }));
 await ensureAccessGeneration();
-import { op, OpError, writeOnce, sendingId, authorizedDraftScope, preparedResourcesSelected } from '../../app/src/api.ts';
+import { op, OpError, writeOnce, sendingId, authorizedDraftScope, preparedResourcesSelected, signedOut } from '../../app/src/api.ts';
 
 const reply = (status: number, body: () => Promise<unknown>) => (globalThis as any).fetch = async () => ({ type: 'basic', status, ok: status < 300, statusText: 'x', json: body });
+
+// Requirement: standalone work surfaces distinguish an operation refusal from an expired sign-in.
+test('a typed coordinator 403 keeps the person signed in and an edge refusal expires access', async () => {
+  const saved = globalThis.fetch, previous = signedOut.peek();
+  try {
+    signedOut.value = false;
+    reply(403, async () => ({ statusCode: 403, error: 'Forbidden', message: 'Access denied' }));
+    await assert.rejects(op('questions_list', { questionId: 'invented' }), (error: unknown) =>
+      error instanceof OpError && error.status === 403 && error.message === 'Access denied');
+    assert.equal(signedOut.value, false);
+
+    reply(403, async () => { throw new SyntaxError('edge returned HTML'); });
+    await assert.rejects(op('questions_list', { questionId: 'invented' }), (error: unknown) =>
+      error instanceof OpError && error.status === 403 && error.message === 'signed out');
+    assert.equal(signedOut.value, true);
+  } finally {
+    globalThis.fetch = saved;
+    signedOut.value = previous;
+  }
+});
 
 // Requirement: ordinary fresh Projects uses advertised prepared reads; risk: rollout stays opt-in
 // forever or an invalid query silently overrides the owner's intentional opt-out.
