@@ -14,12 +14,20 @@ import (
 )
 
 const (
-	ciLogLimit      = 16 * 1024
-	ciLogScanLimit  = 8 * 1024 * 1024
-	ciMetadataLimit = 256 * 1024
+	ciLogLimit        = 16 * 1024
+	ciLogScanLimit    = 8 * 1024 * 1024
+	ciMetadataLimit   = 256 * 1024
+	gitLabMRRefPrefix = "refs/merge-requests/"
 )
 
 type ciGet func(target string, authenticated bool) (*http.Response, error)
+
+type ciGitLabPipeline struct {
+	ID        int64  `json:"id"`
+	ProjectID int64  `json:"project_id"`
+	SHA       string `json:"sha"`
+	Ref       string `json:"ref"`
+}
 
 type ciJob struct {
 	ID            int64                             `json:"id"`
@@ -41,10 +49,7 @@ type ciJob struct {
 	Commit        struct {
 		ID string `json:"id"`
 	} `json:"commit"`
-	Pipeline struct {
-		ID  int64  `json:"id"`
-		SHA string `json:"sha"`
-	} `json:"pipeline"`
+	Pipeline ciGitLabPipeline `json:"pipeline"`
 }
 
 func ciLogsCall(arguments any, ctx forgeContext) (any, error) {
@@ -110,7 +115,14 @@ func readCILogs(ref contract.RepoRef, branch string, args contract.PublishingCIL
 	if gitlab {
 		// GitLab scopes the job and trace endpoints to the project.
 		if job.Commit.ID != args.ExpectedHeadSha || (job.Pipeline.SHA != "" && job.Pipeline.SHA != args.ExpectedHeadSha) ||
-			job.Ref != branch || job.Tag || job.Status != "failed" {
+			job.Tag || job.Status != "failed" {
+			return reply, errors.New("CI job must have failed on the granted branch and expectedHeadSha")
+		}
+		if strings.HasPrefix(job.Ref, gitLabMRRefPrefix) || strings.HasPrefix(job.Pipeline.Ref, gitLabMRRefPrefix) {
+			if !verifyGitLabCIHeadRef(get, base, branch, args.ExpectedHeadSha, job) {
+				return reply, errors.New("CI merge-request pipeline could not be verified for the granted repository, branch and head")
+			}
+		} else if job.Ref != branch {
 			return reply, errors.New("CI job must have failed on the granted branch and expectedHeadSha")
 		}
 	} else {
@@ -204,6 +216,52 @@ func readCILogs(ref contract.RepoRef, branch string, args contract.PublishingCIL
 		return contract.PublishingCILogsReply{}, errors.New("CI diagnostics could not be returned safely")
 	}
 	return reply, nil
+}
+
+func verifyGitLabCIHeadRef(get ciGet, base, branch, sha string, job ciJob) bool {
+	// The pipeline can name the MR ref even when the job names the source branch.
+	ref := job.Ref
+	if strings.HasPrefix(job.Pipeline.Ref, gitLabMRRefPrefix) {
+		ref = job.Pipeline.Ref
+	}
+	number, suffix, _ := strings.Cut(strings.TrimPrefix(ref, gitLabMRRefPrefix), "/")
+	iid, err := strconv.ParseInt(number, 10, 64)
+	if err != nil || iid <= 0 || suffix != "head" || ref != gitLabMRRefPrefix+strconv.FormatInt(iid, 10)+"/head" ||
+		(job.Ref != ref && job.Ref != branch) || (job.Pipeline.Ref != "" && job.Pipeline.Ref != ref) ||
+		job.Pipeline.ID <= 0 || job.Pipeline.ProjectID <= 0 || job.Pipeline.SHA != sha {
+		return false
+	}
+
+	mrURL := base + "/merge_requests/" + number
+	var mr struct {
+		IID             int64  `json:"iid"`
+		ProjectID       int64  `json:"project_id"`
+		SourceProjectID int64  `json:"source_project_id"`
+		TargetProjectID int64  `json:"target_project_id"`
+		SourceBranch    string `json:"source_branch"`
+		SHA             string `json:"sha"`
+	}
+	if _, ok := ciMetadata(get, mrURL, &mr); !ok || mr.IID != iid || mr.ProjectID != job.Pipeline.ProjectID ||
+		mr.SourceProjectID != mr.ProjectID || mr.TargetProjectID != mr.ProjectID ||
+		mr.SourceBranch != branch || mr.SHA != sha {
+		return false
+	}
+	for page := 1; ; page++ {
+		var pipelines []ciGitLabPipeline
+		more, ok := ciMetadata(get, mrURL+"/pipelines?page="+strconv.Itoa(page), &pipelines)
+		if !ok {
+			return false
+		}
+		for _, pipeline := range pipelines {
+			if pipeline.ID == job.Pipeline.ID {
+				return pipeline.SHA == sha && pipeline.Ref == ref &&
+					(pipeline.ProjectID == 0 || pipeline.ProjectID == mr.ProjectID)
+			}
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // ciMetadata decodes exactly one bounded response from a caller-constructed URL.
