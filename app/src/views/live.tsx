@@ -3,7 +3,7 @@
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
 // gauges, slots in start order), executions_runners (strips, figures, slot details), executions_list (failures in
 // plain words), task_page (task codes and projects, done today), delivery_status, executions_ci, project_list.
-import { createEffect, createMemo, For, Show } from 'solid-js';
+import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
@@ -123,7 +123,13 @@ export function Live(props: { wall: boolean }) {
   let pickedHour = returning?.hour;
   let focusKey = returning?.focus;
   let restoring = !!returning;
-  const cancelRestore = () => { restoring = false; };
+  let releaseRow: (() => void) | undefined;
+  const cancelRestore = () => {
+    restoring = false;
+    releaseRow?.();
+    releaseRow = undefined;
+  };
+  onCleanup(cancelRestore);
   const rememberFocus = (event: FocusEvent) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
@@ -384,13 +390,16 @@ export function Live(props: { wall: boolean }) {
         : [...view.querySelectorAll<HTMLElement>('a[href], [data-live-return]')].find(node => (node.dataset.liveReturn ?? node.getAttribute('href')) === key))
         : null;
       let scroll = returning.scroll;
+      let rowScroll: (() => number) | undefined;
       if (scroller && opener?.dataset.liveReturn) {
-        // On mobile, late content above In work can move the row far from its saved page offset.
-        const row = opener.getBoundingClientRect();
-        const rowStart = scroller.scrollTop + row.top - scroller.getBoundingClientRect().top;
-        const rowTop = returning.rowTop ?? rowStart - scroll;
-        const visibleTop = Math.max(0, Math.min(rowTop, scroller.clientHeight - row.height));
-        scroll = Math.max(0, rowStart - visibleTop);
+        const position = () => opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        const rowTop = returning.rowTop ?? scroller.scrollTop + position() - returning.scroll;
+        rowScroll = () => {
+          const maxTop = scroller.clientHeight - opener.getBoundingClientRect().height;
+          const visibleTop = Math.max(0, Math.min(rowTop, maxTop));
+          return Math.max(0, scroller.scrollTop + position() - visibleTop);
+        };
+        scroll = rowScroll();
       }
       const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= scroll);
       const settled = returnReads.every(read => !!(read.error || (read.data && !read.restored)));
@@ -398,6 +407,23 @@ export function Live(props: { wall: boolean }) {
       restoring = false;
       if (scroller) scroller.scrollTop = scroll;
       opener?.focus({ preventScroll: true });
+      if (rowScroll && scroller && opener && document.activeElement === opener) {
+        // On mobile, the main column can grow above In work after the row receives focus.
+        const restoreRowScroll = rowScroll;
+        const layout = new ResizeObserver(() => {
+          if (document.activeElement === opener) scroller.scrollTop = restoreRowScroll();
+          else cancelRestore();
+        });
+        layout.observe(view);
+        layout.observe(scroller);
+        layout.observe(opener);
+        const main = view.querySelector('.live-main');
+        if (main) layout.observe(main);
+        const input = new AbortController();
+        scroller.addEventListener('pointerdown', cancelRestore, { signal: input.signal, capture: true });
+        scroller.addEventListener('wheel', cancelRestore, { signal: input.signal, capture: true, passive: true });
+        releaseRow = () => { layout.disconnect(); input.abort(); };
+      }
     });
     return () => cancelAnimationFrame(frame);
   });
@@ -411,7 +437,7 @@ export function Live(props: { wall: boolean }) {
 
   return (
     <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
-      onFocusIn={rememberFocus} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
+      onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
