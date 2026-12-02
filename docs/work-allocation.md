@@ -62,7 +62,7 @@ Placement picks an account and one of its ready logins. The existing `managed_ac
 
 ### Model classes
 
-A model class is a named, ordered list of candidates, each `{harness, model, effort?}`: for example `coding`: Antigravity `gemini-3.8-flash-low`, Codex `gpt-6.2-sol`, Claude `opus`. It is a definition kind next to agent profiles, stored and edited the same way ([definition editors](designs/fleet-definition-editors.md)), file `config/model-classes/<id>.json`.
+A model class is a named, ordered list of candidates, each `{harness, model, effort?}`. The default `coding` class lists Codex `gpt-6.2-sol`, Antigravity `gemini-3.8-flash-low` and Claude `sonnet`. Model classes are stored and edited like agent profiles using `config/model-classes/<id>.json`. See [definition editors](designs/fleet-definition-editors.md).
 
 * A profile names `modelClass` instead of `harness` and `model`. A profile that still names one harness and model is a class of one; nothing changes for it.
 * A profile may still require a harness (`harness` with `required: true`); then only that harness's candidates count.
@@ -70,6 +70,10 @@ A model class is a named, ordered list of candidates, each `{harness, model, eff
 * The execution pins the class revision at enqueue. The order in that revision is the architects' default. The director's effective harness and model preferences reorder it at first claim; the class file does not change.
 * A candidate must meet the profile's requirements on the chosen host (tools, Code Mode, skills, sandbox). The existing capability filters in dispatch apply unchanged.
 * The chosen harness and model are fixed on the session at its first start. A continuation keeps them, as it keeps its native session; another harness is a handoff.
+
+For a new task-bound session using the `coding-worker` profile with the `coding` class, the task director can declare routine scope at the start of the title with `Routine rebase:`, `Docs only:` (also `Docs-only:` or `Docs:`), `Simple CI fix:` or `Initial triage:`. Add the concrete outcome after the marker and use it only when the full brief stays within that scope. This applies to queue autostart and explicit task-bound starts. Unmarked briefs, including architecture, complex debugging and multi-file features, use the standard class.
+
+Routine work pins the revision of `coding-routine` alongside `coding`. By default, its candidates rank before the standard candidates. Director preferences, host and account eligibility and spare-host ordering still apply. The standard candidates keep the work runnable if the routine class is absent or its candidates cannot start. Route decisions retain the selected model and execution definitions retain the class revisions. If the work turns into a separate complex task, use a new task-bound start so it can select from the standard class.
 
 ### Expected unused quota
 

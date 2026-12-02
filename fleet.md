@@ -229,6 +229,8 @@ Preserve images, history, session controls and other harness capabilities. See t
 
 An agent configuration defines its harness, model, settings, instructions, skills, tools and environment requirements. Fleet prepares it without inheriting personal host instructions, memory, tools, hooks or settings.
 
+New task-bound coding workers prefer lower-cost models for [declared routine work](docs/work-allocation.md#model-classes).
+
 Roles give agents instructions and tools. Projects can adapt or add roles, including the standard PM, worker and [reviewer](docs/designs/fleet-conversations.md#fleet-review-placement) roles.
 
 An execution binds a configuration version, role, inputs, environment, permissions, session and any task.

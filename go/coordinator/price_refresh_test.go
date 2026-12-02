@@ -32,10 +32,10 @@ func TestProviderPriceFormats(t *testing.T) {
 		provider, count int
 		now             time.Time
 	}{
-		{"OpenAI Standard only", openai, "Long-context", 0, 6, now},
+		{"OpenAI Standard only", openai, "Long-context", 0, 9, now},
 		{"OpenAI changed table heading", strings.Replace(openai, "### Standard pricing data", "### Price list", 1), "changed", 0, 0, now},
-		{"OpenAI duplicate model", strings.Replace(openai, "| gpt-6-astra |", "| gpt-6.2-sol |", 1), "gpt-6.2-sol: exact Standard row missing, ambiguous", 0, 3, now},
-		{"Anthropic unit changes", strings.Replace(fixtures[providerPriceSources[1].document], "$0.10 / MTok", "$0.10 / KTok", 1), "claude-sonnet-5-5 cache_read_tokens", 1, 5, now},
+		{"OpenAI duplicate model", strings.Replace(openai, "| gpt-6-astra |", "| gpt-6.2-sol |", 1), "gpt-6.2-sol: exact Standard row missing, ambiguous", 0, 6, now},
+		{"Anthropic unit changes", strings.Replace(fixtures[providerPriceSources[1].document], "$0.10 / MTok", "$0.10 / KTok", 1), "claude-sonnet-5-5 cache_read_tokens", 1, 8, now},
 		{"Gemini uses paid Standard", gemini, "token-hour", 2, 6, now},
 		{"Gemini rejects modality rate", strings.Replace(gemini, "$0.75 through", "$0.75 (text) through", 1), "input_tokens", 2, 4, now},
 		{"Gemini rejects date gap", strings.Replace(gemini, "$1.50 starting January 1", "$1.50 starting January 2", 1), "input_tokens", 2, 4, now},
