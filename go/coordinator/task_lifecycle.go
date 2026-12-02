@@ -635,19 +635,17 @@ func admitTaskContinuation(q *Request, t db.Task, e *agentExecution, requestID, 
 }
 
 func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSession, error) {
-	if e == nil || e.SessionID == "" {
-		return eligibleTaskContinuationSession(q, t, e)
-	}
-	if err := kitLock(q, "session:"+e.SessionID); err != nil {
-		return nil, err
-	}
-	return eligibleTaskContinuationSession(q, t, e)
+	return checkTaskContinuationSession(q, t, e, true)
 }
 
-// The card checks eligibility without reserving the task's session.
-func eligibleTaskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSession, error) {
+func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock bool) (*agentSession, error) {
 	if e == nil || e.SessionID == "" || !e.terminal() || e.unconfirmed() {
 		return nil, fail(409, "Fleet cannot prove ownership has ended for the previous task session.")
+	}
+	if lock {
+		if err := kitLock(q, "session:"+e.SessionID); err != nil {
+			return nil, err
+		}
 	}
 	s, err := sessionMaybe(q, e.SessionID)
 	if err != nil {

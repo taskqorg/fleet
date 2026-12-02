@@ -218,11 +218,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	if e != nil {
 		e.DirectedBy = deref(latest.DirectedBy)
 	}
-	read := eligibleTaskContinuationSession
-	if lock {
-		read = taskContinuationSession
-	}
-	s, err := read(q, t, e)
+	s, err := checkTaskContinuationSession(q, t, e, lock)
 	if err != nil {
 		return nil, err
 	}
