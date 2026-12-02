@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -17,6 +18,9 @@ type designBuildWait struct{ reason string }
 
 func (w *designBuildWait) Error() string { return w.reason }
 
+const minorUIImpact = "minor-ui"
+const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before-<head>.png, ui-after-<head>.png and ui-regression-<head>.md in this execution for the full candidate commit SHA. Capture a before and after pair for every affected state and retain any additional pairs with the task. Use the same route, state, fixture, viewport and theme on base and candidate. Run the regression tests on the candidate and record the revisions, screenshots, commands and passing results in the report."
+
 func designImpactOf(requirements json.RawMessage) string {
 	var r struct {
 		VisualImpact string `json:"visualImpact"`
@@ -28,6 +32,10 @@ func designImpactOf(requirements json.RawMessage) string {
 func needsDesignSelection(t db.Task) bool {
 	impact := designImpactOf(t.CompletionRequirements)
 	return deref(t.ProjectID) == "fleet" && (impact == "visual" || impact == "unknown")
+}
+
+func minorUITask(t db.Task) bool {
+	return deref(t.ProjectID) == "fleet" && designImpactOf(t.CompletionRequirements) == minorUIImpact
 }
 
 func declareDesignImpact(q *Request, id, impact string) error {
@@ -51,8 +59,9 @@ func declareDesignImpact(q *Request, id, impact string) error {
 	case db.TaskStateCompleted, db.TaskStateCancelled, db.TaskStateFailed:
 		return fail(409, "A terminal task cannot change its design declaration")
 	}
-	if needsDesignSelection(task) && impact == "nonvisual" {
-		return fail(409, "An enrolled design task cannot be declared nonvisual")
+	if needsDesignSelection(task) && (impact == "nonvisual" || impact == minorUIImpact) ||
+		minorUITask(task) && impact == "nonvisual" {
+		return fail(409, "An enrolled visual task cannot move to a lighter workflow")
 	}
 	started, err := q.db().TaskHasPriorDesignWriter(q.ctx(), &id)
 	if err != nil {
@@ -67,27 +76,180 @@ func declareDesignImpact(q *Request, id, impact string) error {
 	return wakeTask(q, id)
 }
 
-func activeDesignOffer(q *Request, task string) (db.Question, error) {
+func activeDesignOffer(q *Request, task string) (db.Task, db.Question, error) {
 	if task == "" {
-		return db.Question{}, nil
+		return db.Task{}, db.Question{}, nil
 	}
 	// Fence both intake enrollment and the first offer against dispatch.
 	if err := q.db().TaskLifecycleLock(q.ctx(), task); err != nil {
-		return db.Question{}, err
+		return db.Task{}, db.Question{}, err
 	}
 	t, err := taskLoad(q, task)
-	if err != nil || !needsDesignSelection(t) {
-		return db.Question{}, err
+	if err != nil {
+		return db.Task{}, db.Question{}, err
+	}
+	row, err := designSelection(q, t)
+	if err == nil && row.ID == "" && needsDesignSelection(t) {
+		err = &designBuildWait{"Waiting for the first sealed design offer"}
+	}
+	return t, row, err
+}
+
+func designSelection(q *Request, t db.Task) (db.Question, error) {
+	if !needsDesignSelection(t) {
+		return db.Question{}, nil
 	}
 	// The owner's unsealed selection admits until a sealed offer is answered after it (design_unsealed.go).
-	if unsealed, ok, err := unsealedDesignInForce(q, task); err != nil || ok {
+	if unsealed, ok, err := unsealedDesignInForce(q, t.ID); err != nil || ok {
 		return unsealed, err
 	}
-	row, err := q.db().LatestDesignOffer(q.ctx(), &task)
+	row, err := q.db().LatestDesignOffer(q.ctx(), &t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.Question{}, &designBuildWait{"Waiting for the first sealed design offer"}
+		return db.Question{}, nil
 	}
 	return row, err
+}
+
+func hasDesignSelection(row db.Question) bool {
+	return row.ID != "" && row.State == db.QuestionStateAnswered &&
+		deref(row.AnsweredBy) != "" && deref(row.AnsweredBy) == deref(row.AddressedTo) &&
+		deref(row.Answer) != "" && deref(row.Answer) != designRework
+}
+
+func taskVisualStage(q *Request, t db.Task) (*contract.TaskVisualStage, error) {
+	full := needsDesignSelection(t)
+	if !full && !minorUITask(t) {
+		return nil, nil
+	}
+	if t.State == db.TaskStateCompleted {
+		return ptr(contract.TaskVisualStageDeliver), nil
+	}
+	if full {
+		choice, err := designSelection(q, t)
+		if err != nil {
+			return nil, err
+		}
+		if !hasDesignSelection(choice) {
+			if choice.State == db.QuestionStateOpen {
+				return ptr(contract.TaskVisualStageDesignReview), nil
+			}
+			open, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &t.ID)
+			if open && err == nil {
+				return ptr(contract.TaskVisualStageDesignReview), nil
+			}
+			return ptr(contract.TaskVisualStageDesign), err
+		}
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if latest.State == db.ExecutionStateSucceeded && latest.Observation == db.ObservationConfirmed && latest.Outcome != "failed" {
+		_, err := visualResultEvidence(q, t, latest, "")
+		if err == nil {
+			return ptr(contract.TaskVisualStageDeliver), nil
+		}
+		var conflict *HTTPError
+		if !errors.As(err, &conflict) || conflict.Code != 409 {
+			return nil, err
+		}
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ptr(contract.TaskVisualStageImplement), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil {
+		return nil, err
+	}
+	if pr.Delivered {
+		_, err := visualDeliveredResult(q, t, pr, false)
+		if err == nil {
+			return ptr(contract.TaskVisualStageDeliver), nil
+		}
+		var conflict *HTTPError
+		if !errors.As(err, &conflict) || conflict.Code != 409 {
+			return nil, err
+		}
+	}
+	return ptr(contract.TaskVisualStageImplement), nil
+}
+
+func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, head string) ([]string, error) {
+	if run.Kind != db.ExecutionKindAgentRun || designStageExecution(run) {
+		return nil, fail(409, "The visual task awaits a successful implementation execution")
+	}
+	if minorUITask(t) {
+		return minorUIEvidence(q, t, run.ID, head)
+	}
+	choice, err := designSelection(q, t)
+	if err != nil {
+		return nil, err
+	}
+	if !hasDesignSelection(choice) {
+		return nil, fail(409, "The task awaits the Fleet owner's design selection")
+	}
+	var admission struct {
+		Writer string   `json:"designBuildExecution"`
+		Prior  []string `json:"priorDesignBuildExecutions"`
+	}
+	if err := json.Unmarshal(choice.Data, &admission); err != nil {
+		return nil, err
+	}
+	if run.ID != admission.Writer && !slices.Contains(admission.Prior, run.ID) {
+		return nil, fail(409, "The result was not admitted to implement the current design")
+	}
+	return nil, nil
+}
+
+func minorUIEvidence(q *Request, t db.Task, executionID, head string) ([]string, error) {
+	artifacts, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &executionID, StoredOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	for _, a := range artifacts {
+		if a.Size <= 0 || a.TombstonedAt != nil || a.TaskID != nil && *a.TaskID != t.ID ||
+			deref(a.ProjectID) != deref(t.ProjectID) {
+			continue
+		}
+		media, _, _ := strings.Cut(a.MediaType, ";")
+		files[a.Name+" "+media] = firstString(deref(a.LegacyID), a.ID)
+	}
+	if head != "" {
+		return minorUIArtifactSet(files, head)
+	}
+	// Before a delivery is linked, use the newest complete candidate set.
+	for i := len(artifacts) - 1; i >= 0; i-- {
+		name, ok := strings.CutPrefix(artifacts[i].Name, "ui-regression-")
+		candidate, markdown := strings.CutSuffix(name, ".md")
+		if ok && markdown && validCommitSHA(candidate) {
+			if ids, err := minorUIArtifactSet(files, candidate); err == nil {
+				return ids, nil
+			}
+		}
+	}
+	return nil, fail(409, "Minor UI fast-track requires stored before and after screenshots and a regression report for one candidate head")
+}
+
+func minorUIArtifactSet(files map[string]string, head string) ([]string, error) {
+	var ids []string
+	for _, required := range []struct{ prefix, suffix, mime string }{
+		{"ui-before-", ".png", "image/png"},
+		{"ui-after-", ".png", "image/png"},
+		{"ui-regression-", ".md", "text/markdown"},
+	} {
+		name := required.prefix + head + required.suffix
+		id := files[name+" "+required.mime]
+		if id == "" {
+			return nil, fail(409, "Minor UI fast-track requires stored "+name+" for this execution")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // admittedDesign checks the active decision of row for repo: a sealed selected option, or the owner's unsealed selection.
@@ -108,7 +270,7 @@ func selectedBuildSource(q *Request, row db.Question, repo string) (*contract.De
 	if err != nil {
 		return nil, err
 	}
-	if s == nil || row.State != db.QuestionStateAnswered || row.AnsweredBy == nil || deref(row.AnsweredBy) != deref(row.AddressedTo) || deref(row.Answer) == designRework {
+	if s == nil || !hasDesignSelection(row) {
 		return nil, &designBuildWait{"Waiting for the Fleet owner's design selection"}
 	}
 	if repo != s.Request.Repository {
@@ -143,9 +305,15 @@ const designInputDirectory = "design-review"
 // execution, and a replacement command for that execution needs fresh exclusive targets.
 // It also answers the notice of an unsealed selection; a sealed selection has none.
 func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract.InputArtifact, string, error) {
-	row, err := activeDesignOffer(q, task)
-	if err != nil || row.ID == "" {
+	t, row, err := activeDesignOffer(q, task)
+	if err != nil {
 		return nil, "", err
+	}
+	if minorUITask(t) {
+		return nil, minorUIEvidenceNotice, nil
+	}
+	if row.ID == "" {
+		return nil, "", nil
 	}
 	selected, unsealed, err := admittedDesign(q, row, repo)
 	if err != nil {
@@ -173,18 +341,13 @@ func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract
 		return nil, "", err
 	}
 	prefix := designInputDirectory + "/" + id + "/" + commandID + "/"
-	if unsealed != nil {
-		if writer != id {
-			if err := q.db().AssignUnsealedDesignWriter(q.ctx(), db.AssignUnsealedDesignWriterParams{QuestionID: row.ID, ExecutionID: id}); err != nil {
-				return nil, "", err
-			}
-		}
-		return unsealed.inputs(prefix), unsealedDesignNotice(row, unsealed), nil
-	}
 	if writer != id {
 		if err := q.db().AssignDesignWriter(q.ctx(), db.AssignDesignWriterParams{QuestionID: row.ID, ExecutionID: id}); err != nil {
 			return nil, "", err
 		}
+	}
+	if unsealed != nil {
+		return unsealed.inputs(prefix), unsealedDesignNotice(row, unsealed), nil
 	}
 	inputs := []contract.InputArtifact{{ArtifactId: selected.SourceArtifactId, Path: prefix + "selected-source"}}
 	for i, c := range selected.Cases {
@@ -203,8 +366,14 @@ func attachDesignSources(q *Request, task string, e *dispatchExecution, host, co
 	_ = lenientDecode(snap.Settings, &settings)
 	ref, _ := forgeSelectedRepoRef(settings, host)
 	inputs, notice, err := claimDesignInputs(q, task, e.ID, commandID, ref.Host+"/"+ref.Slug)
-	if err != nil || len(inputs) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(inputs) == 0 {
+		if notice != "" {
+			p.Text = ptr(deref(p.Text) + "\n\n" + notice)
+		}
+		return nil
 	}
 	for _, old := range p.Inputs {
 		if strings.HasPrefix(old.Path, designInputDirectory+"/") || old.Path == designInputDirectory {
@@ -226,10 +395,16 @@ func attachDesignSources(q *Request, task string, e *dispatchExecution, host, co
 }
 
 // A replacement or withdrawal invalidates a writer's former selection before a new publishing command is issued.
-func checkDesignPublication(q *Request, task, id, repo string) error {
-	row, err := activeDesignOffer(q, task)
+func checkDesignPublication(q *Request, task, id, repo, action, head string) error {
+	t, row, err := activeDesignOffer(q, task)
 	if err == nil && row.ID == "" {
-		return nil
+		if minorUITask(t) && (action == "mark_ready" || action == "request_merge") {
+			if !forgeSHAPattern.MatchString(head) {
+				return fail(409, "Minor UI fast-track requires the exact candidate head")
+			}
+			_, err = minorUIEvidence(q, t, id, head)
+		}
+		return err
 	}
 	if err == nil {
 		err = activeDesignTask(q, task, deref(row.ProjectID))

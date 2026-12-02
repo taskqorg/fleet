@@ -1071,7 +1071,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 
 	if sourceExec != nil {
-		if err := checkPublishingDesign(q, projectID, *sourceExec, p.action, chosenRef); err != nil {
+		if err := checkPublishingDesign(q, projectID, *sourceExec, p.action, deref(p.expectedHeadSha), chosenRef); err != nil {
 			return "", "", "", err
 		}
 	}
@@ -1210,7 +1210,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	return projectID, targetHost, cmdID, err
 }
 
-func checkPublishingDesign(q *Request, projectID string, source agentExecution, action string, ref contract.RepoRef) error {
+func checkPublishingDesign(q *Request, projectID string, source agentExecution, action, head string, ref contract.RepoRef) error {
 	if projectID != "fleet" || (!projectpublisher.PushAction(action) && action != "mark_ready" && action != "request_merge") {
 		return nil
 	}
@@ -1226,7 +1226,7 @@ func checkPublishingDesign(q *Request, projectID string, source agentExecution, 
 		}
 		task = firstString(session.TaskID, session.DeliveryID)
 	}
-	return checkDesignPublication(q, task, source.ID, ref.Host+"/"+ref.Slug)
+	return checkDesignPublication(q, task, source.ID, ref.Host+"/"+ref.Slug, action, head)
 }
 
 // queuePublishingCommand creates a host job and its typed command in the caller's transaction.

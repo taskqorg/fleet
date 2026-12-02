@@ -89,8 +89,12 @@ func (q *Queries) ApprovalOpenForSession(ctx context.Context, sessionID *string)
 }
 
 const assignDesignWriter = `-- name: AssignDesignWriter :exec
-UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb($1::text))
-WHERE id=$2 AND state='answered' AND data ? 'designOffer'
+UPDATE question SET data=jsonb_set(
+ CASE WHEN data ? 'designBuildExecution' THEN jsonb_set(data,'{priorDesignBuildExecutions}',
+  coalesce(data->'priorDesignBuildExecutions','[]'::jsonb) || jsonb_build_array(data->>'designBuildExecution'))
+ ELSE data END,
+ '{designBuildExecution}',to_jsonb($1::text))
+WHERE id=$2 AND state='answered' AND (data ? 'designOffer' OR data ? 'designUnsealedSelection')
 `
 
 type AssignDesignWriterParams struct {
@@ -98,25 +102,9 @@ type AssignDesignWriterParams struct {
 	QuestionID  string
 }
 
-// Mutable build ownership is outside the sealed designOffer. The task lock serializes retries and replacements.
+// Build ownership and prior admissions sit outside the selection. The task lock serializes claims.
 func (q *Queries) AssignDesignWriter(ctx context.Context, arg AssignDesignWriterParams) error {
 	_, err := q.db.Exec(ctx, assignDesignWriter, arg.ExecutionID, arg.QuestionID)
-	return err
-}
-
-const assignUnsealedDesignWriter = `-- name: AssignUnsealedDesignWriter :exec
-UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb($1::text))
-WHERE id=$2 AND state='answered' AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
-`
-
-type AssignUnsealedDesignWriterParams struct {
-	ExecutionID string
-	QuestionID  string
-}
-
-// Build ownership of an unsealed owner selection, serialized by the task lock like AssignDesignWriter.
-func (q *Queries) AssignUnsealedDesignWriter(ctx context.Context, arg AssignUnsealedDesignWriterParams) error {
-	_, err := q.db.Exec(ctx, assignUnsealedDesignWriter, arg.ExecutionID, arg.QuestionID)
 	return err
 }
 
@@ -291,6 +279,18 @@ func (q *Queries) LatestUnsealedDesignSelection(ctx context.Context, taskID *str
 		&i.TombstonedAt,
 	)
 	return i, err
+}
+
+const taskOpenUnsealedDesignOffer = `-- name: TaskOpenUnsealedDesignOffer :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open'
+ AND data->'productChoice' ? 'unsealedArtifacts')
+`
+
+func (q *Queries) TaskOpenUnsealedDesignOffer(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskOpenUnsealedDesignOffer, taskID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const unsealedDesignWriters = `-- name: UnsealedDesignWriters :many

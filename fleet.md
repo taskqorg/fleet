@@ -495,9 +495,9 @@ Signed normal-app capture and Linux replay staging support [Live, Wall and Acces
 
 PRs reach `main` through the GitHub merge queue only. Workers run `/code-review` before opening, enable auto-merge after `code-review` status, and rebase on `main` without merging or stacking. Worker cancellation permits reviewed rebase recovery. An orchestrator veto holds delivery until operator resume ([delivery pipeline](docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)).
 
-**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The owner selects a retained preview recipe before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified decision, admission, issuer and host evidence.
+**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](docs/design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and merge-queue tree. Cutover requires qualified workflow, issuer and host evidence.
 
-At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. Visual and unknown tasks need the owner's sealed or recorded unsealed selection before a production writer starts.
+Fleet tasks declare visual impact before the first production writer. See [visual task stages and fast-track evidence](docs/design-system/README.md#task-stages).
 
 `design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 

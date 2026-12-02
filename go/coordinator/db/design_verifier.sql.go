@@ -88,3 +88,40 @@ func (q *Queries) DesignVerifierPublishingSources(ctx context.Context, arg Desig
 	}
 	return items, nil
 }
+
+const taskLatestVisualPublication = `-- name: TaskLatestVisualPublication :one
+SELECT e.id AS execution, (a.value->>'number')::text AS number,
+ (a.value->>'branch')::text AS branch, (a.value->>'headSha')::text AS head
+FROM audit_log a
+JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+LEFT JOIN session s ON s.id = e.session_id AND s.project_id = 'fleet' AND s.tombstoned_at IS NULL
+WHERE a.project_id = 'fleet' AND a.target = 'publishing:taskqorg/fleet'
+ AND a.field IN ('publish_draft', 'republish_draft')
+ AND a.value->>'commandId' <> '' AND coalesce(a.value->>'error', '') = ''
+ AND a.value->>'provider' = 'github' AND a.value->>'host' = 'github.com'
+ AND a.value->>'kind' = 'pull_request' AND a.value->>'baseBranch' = 'main'
+ AND a.value->>'state' = 'OPEN' AND a.value->>'number' <> '' AND a.value->>'branch' <> '' AND a.value->>'headSha' <> ''
+ AND e.project_id = 'fleet' AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ AND coalesce(e.task_id, s.task_id) = $1
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type TaskLatestVisualPublicationRow struct {
+	Execution string
+	Number    string
+	Branch    string
+	Head      string
+}
+
+// Use the most recent exact managed push for this task, including rebases.
+func (q *Queries) TaskLatestVisualPublication(ctx context.Context, taskID *string) (TaskLatestVisualPublicationRow, error) {
+	row := q.db.QueryRow(ctx, taskLatestVisualPublication, taskID)
+	var i TaskLatestVisualPublicationRow
+	err := row.Scan(
+		&i.Execution,
+		&i.Number,
+		&i.Branch,
+		&i.Head,
+	)
+	return i, err
+}

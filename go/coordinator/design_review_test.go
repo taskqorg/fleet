@@ -44,11 +44,23 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	var task contract.TaskDetail
 	e.opInto(t, "task_create", doc{"title": "Compare a design", "projectId": project, "completionRequirements": doc{"requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "unknown"}, e.ownerHeaders(), &task)
+	checkStage := func(want contract.TaskVisualStage) {
+		t.Helper()
+		var got contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &got)
+		if got.VisualStage == nil || *got.VisualStage != want {
+			t.Fatalf("visual stage: got %v, want %q", got.VisualStage, want)
+		}
+	}
+	checkStage(contract.TaskVisualStageDesign)
 	if designImpactOf(task.CompletionRequirements) != "unknown" || !bytes.Contains(task.CompletionRequirements, []byte("requireHumanAcceptance")) {
 		t.Fatalf("enrollment did not preserve the existing task requirements: %s", task.CompletionRequirements)
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task.Id, "visualImpact": "nonvisual"}, e.ownerHeaders()); code != 409 {
 		t.Fatalf("design enrollment weakened: %d", code)
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task.Id, "visualImpact": "minor-ui"}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("full design switched to fast-track: %d", code)
 	}
 	eid, sid := newID(), newID()
 	e.registerHost(t, "design-host")
@@ -115,7 +127,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		if _, err := q.tx.Exec(q.ctx(), "SET LOCAL lock_timeout='75ms'"); err != nil {
 			return err
 		}
-		_, err := activeDesignOffer(q, task.Id)
+		_, _, err := activeDesignOffer(q, task.Id)
 		return err
 	})
 	var locked *pgconn.PgError
@@ -141,6 +153,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if err := submit(); err != nil {
 		t.Fatal(err)
 	}
+	checkStage(contract.TaskVisualStageDesignReview)
 	var review contract.DesignOfferReply
 	e.opInto(t, "design_review_get", doc{"taskId": task.Id}, e.ownerHeaders(), &review)
 	if review.State != "open" || review.QuestionId != offer.QuestionId || review.Digest != offer.Digest || review.Selected != nil {
@@ -195,6 +208,16 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": id, "answer": "A"}, e.ownerHeaders()); code != 200 {
 		t.Fatalf("owner choice %d %v", code, body)
 	}
+	checkStage(contract.TaskVisualStageImplement)
+	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", builder)
+	if err := write(func(q *Request) error {
+		_, err := acceptanceResult(q, task.Id, false, false, false)
+		return err
+	}); err == nil {
+		t.Fatal("successful run without design admission became an eligible result")
+	}
+	checkStage(contract.TaskVisualStageImplement)
+	exec("UPDATE execution SET state='running', ended_at=NULL WHERE id=$1", builder)
 	e.opInto(t, "design_review_get", doc{"taskId": task.Id}, e.ownerHeaders(), &review)
 	if review.State != "selected" || deref(review.Selected) != "A" || deref(review.Owner) != testOwnerEmail || review.Digest != offer.Digest {
 		t.Fatal("different selection")
@@ -249,10 +272,14 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if err := claim(newID()); err == nil {
 		t.Fatal("two simultaneous writers")
 	}
-	if err := write(func(q *Request) error { return checkDesignPublication(q, task.Id, builder, r.Repository) }); err != nil {
+	if err := write(func(q *Request) error {
+		return checkDesignPublication(q, task.Id, builder, r.Repository, "publish_draft", "")
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := write(func(q *Request) error { return checkDesignPublication(q, task.Id, eid, r.Repository) }); err == nil {
+	if err := write(func(q *Request) error {
+		return checkDesignPublication(q, task.Id, eid, r.Repository, "publish_draft", "")
+	}); err == nil {
 		t.Fatal("designer published")
 	}
 	// The new App route must allow the selected writer in the normal task-linked flow.
@@ -325,15 +352,49 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		t.Fatalf("new head inherited the former admission: %d", code)
 	}
 	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", builder)
+	checkStage(contract.TaskVisualStageDeliver)
+	published := deliveryMergedPR{Repo: githubPublicRepo, Number: prNumber, Branch: branch, HeadSHA: head}
+	deliveredRun := func(pr deliveryMergedPR) (string, error) {
+		var selected taskAcceptanceResult
+		err := write(func(q *Request) error {
+			t, err := taskLoad(q, task.Id)
+			if err != nil {
+				return err
+			}
+			selected, err = visualDeliveredResult(q, t, pr, false)
+			return err
+		})
+		return selected.id, err
+	}
 	resumed := newID()
 	addBuilder(resumed)
 	start(resumed)
+	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", resumed)
+	if got, err := deliveredRun(published); err != nil || got != builder {
+		t.Fatalf("writer turnover lost the exact result within the active selection: %s, %v", got, err)
+	}
 	exec("UPDATE artifact SET state='failed' WHERE id=$1", c.Frames[0].ArtifactId)
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_review_get", doc{"taskId": task.Id}, e.ownerHeaders()); code != 409 {
 		t.Fatalf("missing evidence %d", code)
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_verifier_evidence", exact, e.ownerHeaders()); code != 409 {
 		t.Fatalf("unavailable originals were still attested: %d", code)
+	}
+	exec("UPDATE artifact SET state='stored' WHERE id=$1", c.Frames[0].ArtifactId)
+	r.RequestId, r.Replaces = "third", &id
+	if err := submit(); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": offer.QuestionId, "answer": "A"}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("replacement choice %d %v", code, body)
+	}
+	replacement := newID()
+	addBuilder(replacement)
+	start(replacement)
+	exec("UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", replacement)
+	var conflict *HTTPError
+	if got, err := deliveredRun(published); !errors.As(err, &conflict) || conflict.Code != 409 {
+		t.Fatalf("old head was accepted under the replacement selection: %s, %v", got, err)
 	}
 }
 
@@ -349,6 +410,180 @@ func TestDesignOriginalDimensionsAndRecipe(t *testing.T) {
 	_ = json.Unmarshal([]byte(`{"repository":"repo","requestId":"r","options":[]}`), &req)
 	if designEvidence(&req, nil) == nil {
 		t.Fatal("empty options")
+	}
+}
+
+// A minor fix starts without a design decision. Proof from the actual implementation
+// is required for readiness, merge and acceptance. Preview work can never supply a result.
+func TestMinorUIFastTrack(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "minor-ui-project", "id": "fleet", "content": doc{
+		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}, "repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented minor UI fixture."}},
+	}}, e.ownerHeaders(), &project)
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui", "requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
+	id, sid, designer := newID(), newID(), newID()
+	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", sid, task.Id, testOwnerEmail)
+	addRun := func(id string, data doc) {
+		exec("INSERT INTO execution (id,kind,state,project_id,session_id,task_id,started_at,ended_at,data,observation,config_ref) VALUES ($1,'agent_run','succeeded','fleet',$2,$3,now(),now(),$4,'confirmed','{}')", id, sid, task.Id, jsonBytes(data))
+	}
+	write := func(fn func(q *Request) error) error {
+		return e.appStore.Write(e.ctx, &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}, nil, fn)
+	}
+	assertStatus := func(err error, want int) {
+		t.Helper()
+		var conflict *HTTPError
+		if want == 0 && err == nil || errors.As(err, &conflict) && conflict.Code == want {
+			return
+		}
+		t.Fatalf("expected status %d, got %v", want, err)
+	}
+	checkResult := func(q *Request) error {
+		_, err := acceptanceResult(q, task.Id, false, false, true)
+		return err
+	}
+	assertStatus(write(checkResult), 409) // External results cannot stand in for implementation.
+	addRun(designer, doc{"agentConfig": doc{"id": designProfileID}, "report": doc{"outcome": "succeeded"}})
+	assertStatus(write(checkResult), 409)
+	addRun(id, doc{"report": doc{"outcome": "succeeded"}})
+	assertStatus(write(func(q *Request) error {
+		_, _, err := claimDesignInputs(q, task.Id, id, newID(), fleetDesignRepository)
+		return err
+	}), 0)
+	head := strings.Repeat("a", 40)
+	checkPublishing := func(action, candidate string) error {
+		return write(func(q *Request) error {
+			return checkPublishingDesign(q, "fleet", agentExecution{ID: id, SessionID: sid}, action, candidate, contract.RepoRef{Host: "github.com", Slug: "taskqorg/fleet"})
+		})
+	}
+	retain := func(run, name, mime string) string {
+		artifact := newID()
+		exec("INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state) VALUES ($1,'fleet','prod',$2,9,$3,$4,$5,$6,'stored')",
+			artifact, sha256hex([]byte(artifact)), mime, name, task.Id, run)
+		return artifact
+	}
+	retain(designer, "ui-after-"+head+".png", "image/png")
+	retain(id, "ui-before-"+head+".png", "image/png")
+	retain(id, "ui-after-"+head+".png", "text/plain")
+	retain(id, "ui-regression-"+head+".md", "text/markdown; charset=utf-8")
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.VisualStage == nil || *task.VisualStage != contract.TaskVisualStageImplement {
+		t.Fatalf("incomplete fast-track advanced to %v", task.VisualStage)
+	}
+	assertStatus(write(checkResult), 409)
+	assertStatus(checkPublishing("mark_ready", head), 409)
+	assertStatus(checkPublishing("request_merge", head), 409)
+	after := retain(id, "ui-after-"+head+".png", "image/png")
+	assertStatus(write(checkResult), 0)
+	assertStatus(checkPublishing("mark_ready", head), 0)
+	assertStatus(checkPublishing("request_merge", head), 0)
+	assertStatus(checkPublishing("request_merge", strings.Repeat("b", 40)), 409)
+	assertStatus(checkPublishing("mark_ready", ""), 409)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.VisualStage == nil || *task.VisualStage != contract.TaskVisualStageDeliver {
+		t.Fatalf("complete fast-track stayed at %v", task.VisualStage)
+	}
+	exec("UPDATE artifact SET state='failed' WHERE id=$1", after)
+	assertStatus(write(checkResult), 409)
+	exec("UPDATE artifact SET state='stored' WHERE id=$1", after)
+	exec("UPDATE task SET state='in_progress' WHERE id=$1", task.Id)
+	landed := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	pr := deliveryMergedPR{Repo: githubPublicRepo, Number: 182, URL: "https://github.com/taskqorg/fleet/pull/182",
+		Branch: "fleet/" + sid, HeadSHA: head, MergeSHA: strings.Repeat("b", 40), MergedAt: landed, DeliveredAt: landed,
+		Delivered: true, Stage: "installed", Release: "v1.261202.1", ReleaseCovered: true,
+		ReleaseTarget: strings.Repeat("b", 40), InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261202.1"}}}
+	recordPublication := func(candidate string) {
+		t.Helper()
+		assertStatus(write(func(q *Request) error {
+			return audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{"sourceExecutionId": id,
+				"commandId": "invented-publish", "baseBranch": "main", "provider": "github", "host": "github.com",
+				"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": candidate}, auditExtra{ProjectID: ptr("fleet")})
+		}), 0)
+	}
+	ordinaryResult := func(q *Request) error {
+		result, err := eligibleTaskResult(q, task.Id, false, false, false, nil)
+		if err == nil && (result.id != id || result.delivery == nil || result.delivery.HeadSHA != head) {
+			t.Fatalf("ordinary acceptance did not bind the implementation to the current publication: %+v", result)
+		}
+		return err
+	}
+	recordPublication(head)
+	assertStatus(write(ordinaryResult), 409)
+	assertStatus(write(func(q *Request) error {
+		t, err := taskLoad(q, task.Id)
+		if err != nil {
+			return err
+		}
+		return retainTaskDelivery(q, t, pr)
+	}), 0)
+	assertStatus(write(ordinaryResult), 0)
+	recordPublication(strings.Repeat("c", 40))
+	assertStatus(write(ordinaryResult), 409) // An earlier retained release cannot verify a newer draft.
+	gapID := newID()
+	gapKey := deliveryCheckKey(task.Id, "Verify the corrected label", pr)
+	addRun(gapID, doc{"report": doc{"outcome": "failed", "liveCheck": gapKey, "liveCheckGap": "missing_fixture", "summary": "Synthetic fixture was unavailable"}})
+	gapProbe := func(want bool) {
+		t.Helper()
+		rollback := errors.New("roll back successful recovery probe")
+		err := write(func(q *Request) error {
+			current, err := taskLoad(q, task.Id)
+			if err != nil {
+				return err
+			}
+			current.CompletionRequirements = jsonBytes(doc{"visualImpact": "minor-ui"})
+			latest, err := executionMaybe(q, gapID)
+			if err != nil {
+				return err
+			}
+			completed, err := completeDeliveredWithGap(q, current, latest, pr, gapKey,
+				deliveryProjectPolicy{autoAccept: true}, []db.TaskDeliveryVerification{{ExecutionID: gapID}})
+			if err != nil {
+				return err
+			}
+			if completed != want {
+				t.Fatalf("delivery gap accepted %t, want %t", completed, want)
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatal(err)
+		}
+	}
+	gapProbe(false)
+	recordPublication(head)
+	gapProbe(true)
+
+	exec(`UPDATE task SET completion_requirements=completion_requirements || '{"liveCheck":"Verify the corrected label"}'::jsonb WHERE id=$1`, task.Id)
+
+	assertStatus(write(func(q *Request) error {
+		_, err := reconcileTaskDelivery(q, task.Id, pr)
+		return err
+	}), 409)
+	verify := newID()
+	addRun(verify, doc{"report": doc{"outcome": "succeeded", "liveCheck": deliveryCheckKey(task.Id, "Verify the corrected label", pr)}})
+	assertStatus(write(func(q *Request) error {
+		_, err := reconcileTaskDelivery(q, task.Id, pr)
+		return err
+	}), 0)
+	var offers contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"taskId": task.Id, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &offers)
+	if len(offers.Questions) != 1 || deref(offers.Questions[0].ExecutionId) != id ||
+		!slices.Contains(jsonStrings(offers.Questions[0].ArtifactIds), after) {
+		t.Fatalf("offer lost the implementation evidence after the live check: %+v", offers)
+	}
+	var answer contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": offers.Questions[0].Id, "answer": "accepted"}, e.ownerHeaders(), &answer)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.State != contract.TaskStateCompleted {
+		t.Fatalf("verified fast-track result was not accepted: %s", task.State)
 	}
 }
 

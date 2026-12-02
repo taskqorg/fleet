@@ -379,7 +379,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	admission := *q
 	admission.person = person
-	if err := checkPublishingDesign(&admission, projectID, e, op.Action, ref); err != nil {
+	if err := checkPublishingDesign(&admission, projectID, e, op.Action, op.Head, ref); err != nil {
 		return g, err
 	}
 	taskID := firstString(e.TaskID, session.TaskID)
