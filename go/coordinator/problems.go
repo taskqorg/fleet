@@ -359,12 +359,8 @@ func problemOwner(q *Request, projectID string) (*string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if projectID != "" {
-		for _, d := range duties {
-			if slices.Contains(d.projects, projectID) {
-				return &d.bot, nil
-			}
-		}
+	if bot := projectProblemDuty(duties, projectID); bot != "" {
+		return &bot, nil
 	}
 	for _, d := range duties {
 		if d.system {
@@ -372,6 +368,17 @@ func problemOwner(q *Request, projectID string) (*string, error) {
 		}
 	}
 	return nil, nil
+}
+
+func projectProblemDuty(duties []problemDuty, projectID string) string {
+	if projectID != "" {
+		for _, d := range duties {
+			if slices.Contains(d.projects, projectID) {
+				return d.bot
+			}
+		}
+	}
+	return ""
 }
 
 // problemsAdopt: a duty saved after problems opened: the bot takes the open problems without an owner that its duty

@@ -89,6 +89,30 @@ FROM problem WHERE state = 'open' GROUP BY 1, 2;
 -- name: ProblemsOwnedIDs :many
 SELECT id FROM problem WHERE state = 'open' AND owner_bot_id = @bot::text;
 
+-- name: TaskHasOwnedOpenProblem :one
+-- No row for a task outside the target session's project.
+SELECT EXISTS (
+ SELECT 1 FROM problem p
+ WHERE p.owner_bot_id = sqlc.arg(bot_id)::text AND p.state = 'open' AND p.tombstoned_at IS NULL
+ AND (p.project_id IS NULL OR p.project_id = t.project_id)
+ AND (
+  p.data->>'taskId' = t.id
+  OR (
+   EXISTS (SELECT 1 FROM entity_code c WHERE c.code = p.work AND c.type = 'T'
+    AND c.entity_id = t.id AND c.project_id = t.project_id)
+   AND (p.project_id IS NOT NULL OR EXISTS (
+    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND b.project_id = t.project_id AND b.tombstoned_at IS NULL
+   ))
+  )
+  OR EXISTS (
+   SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.task_id = t.id
+   AND e.project_id = t.project_id AND e.tombstoned_at IS NULL
+  )
+ )
+)
+FROM task t
+WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::text AND t.tombstoned_at IS NULL;
+
 -- name: ProblemsSetOwner :exec
 -- Problems without an owner get one (a duty saved after they opened).
 UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
