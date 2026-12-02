@@ -23,7 +23,14 @@ digest() {
 # A failed go list must fail the run: a digest without the packages would look unchanged forever.
 exec_pkgs=$(pkgs ./executor ./update) && [ -n "$exec_pkgs" ] || { echo "release-parts: go list failed for the executor" >&2; exit 1; }
 coord_pkgs=$(pkgs ./coordinator ./gateway) && [ -n "$coord_pkgs" ] || { echo "release-parts: go list failed for the coordinator" >&2; exit 1; }
-executor=$( { blobs $exec_pkgs; trees go/go.mod go/go.sum config/executor-defaults.json deploy/hosts scripts/lab; } | digest)
+# Linux capture staging invokes the signed designer bundle alongside fleet-executor.
+executor=$( {
+  blobs $exec_pkgs
+  trees go/go.mod go/go.sum config/executor-defaults.json deploy/hosts scripts/lab \
+    deploy/design-verifier scripts/app-originals-fixture.ts packages/ui/scripts/capture-scene.mjs \
+    packages/ui/scripts/scenes.ts packages/ui/scripts/design-*.mjs \
+    packages/view-url/view-url.ts contracts/vocabulary.json contracts/ops*.schema.json
+} | digest)
 coordinator=$( { blobs $coord_pkgs; trees go/go.mod go/go.sum config deploy; } | digest)
 web=$(trees app packages package.json pnpm-lock.yaml | digest)
 cli=$(trees config/harness-pins.json | digest)

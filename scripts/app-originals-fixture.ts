@@ -159,3 +159,60 @@ export const projectSetupFixture = {
     };
   }),
 };
+
+const liveAccessRoutes = {
+  '/live': { scopeKey: 'pages/live/app-shell:default', landmark: '[data-ui=live]:not([data-wall]) .live-hosts' },
+  '/live?wall': { scopeKey: 'pages/live/app-shell:wall', landmark: '[data-ui=app-shell][data-wall] [data-ui=live][data-wall] .live-hosts' },
+  '/system/access': { scopeKey: 'pages/system/access:default', landmark: '[data-ui=detail][aria-label=Access]:has([data-ui=detail-section])' },
+};
+
+const hostsRead = response('hosts_list', {}, { hosts: [], serverNow: clock, staleAfterMs: 90_000 }, true);
+const liveReads = [
+  ...shared,
+  hostsRead,
+  response('executions_runners', {}, { serverNow: clock, runs: [], spend: [] }, true),
+  response('executions_list', { needsYou: true }, { executions: [] }, true),
+  response('task_page', { filter: { state: ['queued', 'in_progress', 'waiting', 'held', 'paused'] }, group: 'project', groupCounts: true, limit: 200 }, { tasks: [], ...emptyPage }, true),
+  response('task_page', { filter: { state: ['completed'] }, sort: '-changed', limit: 200 }, { tasks: [], ...emptyPage }, true),
+  response('delivery_status', {}, { source: 'none', items: [], samples: [], landing: 0 }, true),
+  response('executions_ci', {}, { serverNow: clock, keyed: false, jobs: [], minutesToday: [], runsUncounted: 0, runners: null, problems: [] }, true),
+  response('work_stalls_view', {}, { stalls: [] }, true),
+  response('history_view', { section: 'work', limit: 5 }, { entries: [], nextCursor: null, scopeTitle: null }, true),
+] satisfies FixtureResponse[];
+
+const accessOwner = { ...me, owner: true };
+const accessLimits = { windowHours: 3, from: Date.parse(date) - 3_600_000, to: Date.parse(date) + 3_600_000 };
+const accessReads = [
+  ...shared.filter(row => row.op !== 'boot' && row.op !== 'me'),
+  response('boot', {}, { person: 'known', me: accessOwner, settings, cursor: 0 }, true),
+  response('me', {}, accessOwner),
+  hostsRead,
+  response('connections_list', {}, { connections: [], providers: {} }, true),
+  response('subscription_limits', accessLimits, { ...accessLimits, serverNow: clock, subscriptions: [], pools: [] }, true),
+  response('people_list', { manage: true }, { people: [] }),
+  response('spend_summary', { window: { from: '2026-11-01', to: '2026-11-02' }, by: 'purpose' }, {
+    by: 'purpose', totals: { measures: {}, cost: [] }, rows: [], byPurpose: [], hidden: 0, unknown: 0,
+    bought: { completedTasks: 0, conversationRuns: 0, taskCost: [], conversationCost: [], byProject: [] },
+  }),
+  response('access_status', {}, { checkedAt: clock, counts: { works: 0, needYou: 0, notAdded: 0 }, items: [] }, true),
+  response('access_grants', {}, { grants: [], servers: [] }, true),
+  response('local_agents', {}, { agents: [] }, true),
+] satisfies FixtureResponse[];
+
+function liveAccessCase(path: keyof typeof liveAccessRoutes, responses: FixtureResponse[]) {
+  const { scopeKey, landmark } = liveAccessRoutes[path];
+  return { scopeKey, scenario: { flow: 'open', start: path, target: path, landmark, responses } };
+}
+
+export const liveFixture = {
+  version: 1, clock, cases: [
+    liveAccessCase('/live', [...liveReads, response('analytics_live_indices', {}, {
+      from: '2026-10-31T00:00:00Z', to: date, flow: [], cost: [], notes: [],
+    }, true)]),
+    liveAccessCase('/live?wall', liveReads),
+  ],
+};
+
+export const systemAccessFixture = {
+  version: 1, clock, cases: [liveAccessCase('/system/access', accessReads)],
+};
