@@ -492,9 +492,13 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			continue
 		}
 		if previous, ok := have[r.ID]; ok && previous.Pr != nil {
-			merged := mergeAt[*previous.Pr]
-			if merged != "" && previous.Completed != nil && *previous.Completed <= merged && r.StartedAt > merged {
-				continue // Keep the attempt that was observed before merge.
+			retained, keep, changed := retainQueueAttempt(previous, r, mergeAt[*previous.Pr])
+			if keep {
+				if changed {
+					have[r.ID] = retained
+					changedRuns = append(changedRuns, retained)
+				}
+				continue
 			}
 		}
 		queued[r.ID] = true
@@ -518,6 +522,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 				continue
 			}
 			dr := deliveryRunOf(r, got[i].Jobs)
+			dr.UnplacedAttempts = queueUnplacedAttempts(have[r.ID], r)
 			have[r.ID] = dr
 			changedRuns = append(changedRuns, dr)
 		}
@@ -917,6 +922,30 @@ func uiOnlyRelease(tag string) bool { return uiReleaseTag.MatchString(tag) }
 // deliveryReleaseTag: a tag that delivers the merges it covers, a native v<version> or a UI-only release; both share one
 // version sequence (release.yml). Any other tag is no Fleet release.
 func deliveryReleaseTag(tag string) bool { return strings.HasPrefix(tag, "v") || uiOnlyRelease(tag) }
+
+// Keep a completed attempt observed by merge when a newer attempt belongs to a
+// later time or has no evidence of when it ran.
+func retainQueueAttempt(previous contract.DeliveryRun, next dhRun, merged string) (contract.DeliveryRun, bool, bool) {
+	if merged == "" || previous.Completed == nil || *previous.Completed > merged ||
+		next.Attempt <= previous.Attempt || (next.StartedAt != "" && next.StartedAt <= merged) {
+		return previous, false, false
+	}
+	unplaced := queueUnplacedAttempts(previous, next)
+	changed := !slices.Equal(previous.UnplacedAttempts, unplaced)
+	previous.UnplacedAttempts = unplaced
+	return previous, true, changed
+}
+
+func queueUnplacedAttempts(previous contract.DeliveryRun, next dhRun) []int64 {
+	out := previous.UnplacedAttempts
+	if next.StartedAt != "" {
+		return slices.DeleteFunc(slices.Clone(out), func(attempt int64) bool { return attempt == next.Attempt })
+	}
+	if next.Attempt > 1 && !slices.Contains(out, next.Attempt) {
+		return append(slices.Clone(out), next.Attempt)
+	}
+	return out
+}
 
 // deliveryDerive fills each pull request's queue fields, release, installs and durations from the runs and releases.
 func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, releases []contract.DeliveryRelease) {

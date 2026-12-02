@@ -112,6 +112,11 @@ func TestLiveTriad(t *testing.T) {
 	write(`INSERT INTO execution(id,kind,state,observation,project_id,ended_at)
 	       VALUES('triad-missing-start','agent_run','succeeded','confirmed','fleet',$1)`, at(141))
 
+	write(`INSERT INTO execution(id,kind,state,observation,project_id,started_at,ended_at)
+	       VALUES('triad-reversed','agent_run','failed','confirmed','fleet',$1,$2)`, at(72), at(71))
+	write(`UPDATE execution_spend SET cost_currency='USD',cost_value=7,cost_unpriced=0,stale=false,payload=NULL
+	       WHERE execution_id='triad-reversed'`)
+
 	var got contract.AnalyticsLiveIndicesReply
 	e.opInto(t, "analytics_live_indices", map[string]any{
 		"triad": true, "window": map[string]string{"from": stamp(0), "to": stamp(180)},

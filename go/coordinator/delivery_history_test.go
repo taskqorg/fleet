@@ -547,3 +547,25 @@ func TestDeliveryEarlierUISighting(t *testing.T) {
 		t.Fatalf("earlier supported observation lost: %+v", r)
 	}
 }
+
+func TestRetainQueueAttemptWithMissingRetryTime(t *testing.T) {
+	previous := contract.DeliveryRun{
+		Attempt: 2, Conclusion: "success", Completed: ptr("2026-12-01T12:01:00Z"),
+	}
+	merged := "2026-12-01T12:03:00Z"
+	unplaced := dhRun{Attempt: 3}
+	retained, keep, changed := retainQueueAttempt(previous, unplaced, merged)
+	if !keep || !changed || retained.Attempt != 2 || retained.Conclusion != "success" ||
+		len(retained.UnplacedAttempts) != 1 || retained.UnplacedAttempts[0] != 3 {
+		t.Fatalf("pre-merge attempt or unresolved rerun was lost: %+v", retained)
+	}
+	_, keep, changed = retainQueueAttempt(retained, unplaced, merged)
+	if !keep || changed {
+		t.Fatal("duplicate observation changed retained evidence")
+	}
+	unplaced.StartedAt = "2026-12-01T12:04:00Z"
+	resolved, keep, changed := retainQueueAttempt(retained, unplaced, merged)
+	if !keep || !changed || resolved.Attempt != 2 || len(resolved.UnplacedAttempts) != 0 {
+		t.Fatalf("post-merge timestamp did not resolve its unknown retry: %+v", resolved)
+	}
+}

@@ -395,8 +395,9 @@ SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog
           WHEN i.confirmed_attempt AND i.last_error IS NULL AND i.payload->>'headSha' = i.head_sha AND i.payload ? 'prCiDone'
             AND i.payload->>'prCiRetried' = 'false' AND i.payload ? 'mqCiDone' AND (i.payload->>'queueRuns')::int = 1
             AND NOT EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
-                AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL
-                AND r.payload->>'started' IS NULL AND (r.payload->>'created')::pg_catalog.timestamptz <= i.merged)
+                AND r.tombstoned_at IS NULL AND (r.payload->>'created')::pg_catalog.timestamptz <= i.merged
+                AND ((r.payload->>'attempt')::int > 1 AND r.payload->>'started' IS NULL
+                    OR coalesce(jsonb_array_length(r.payload->'unplacedAttempts'),0) > 0))
           THEN 'first'
           ELSE 'unknown'
         END)::text AS attempt
@@ -463,6 +464,8 @@ WITH relevant AS MATERIALIZED (
             AND (e.ended_at > $2::pg_catalog.timestamptz
               OR e.started_at >= $2::pg_catalog.timestamptz
               OR (e.ended_at IS NULL AND (e.state = 'running' OR e.observation <> 'confirmed'))))
+           OR (e.ended_at < e.started_at AND e.ended_at < $1::pg_catalog.timestamptz
+              AND e.started_at >= $2::pg_catalog.timestamptz)
            OR (e.started_at IS NULL AND e.ended_at > $2::pg_catalog.timestamptz
               AND e.ended_at <= $1::pg_catalog.timestamptz
               AND (e.state = 'succeeded' OR e.last_seen_at IS NOT NULL OR sp.cost_value > 0)))
@@ -489,12 +492,13 @@ WITH relevant AS MATERIALIZED (
     LEFT JOIN task t ON t.id=e.task_id AND t.tombstoned_at IS NULL
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
-           CASE WHEN r.observation = 'confirmed' AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
+           CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
            (r.priced IS NOT TRUE OR r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
-              OR r.started_at IS NULL OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
+              OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
     FROM rated r
     CROSS JOIN LATERAL generate_series(
-        greatest($2::pg_catalog.timestamptz, date_bin('1 hour', coalesce(r.started_at, r.ended_at - interval '1 microsecond'), 'epoch'::pg_catalog.timestamptz)),
+        greatest($2::pg_catalog.timestamptz, date_bin('1 hour', least(coalesce(r.started_at, r.ended_at - interval '1 microsecond'), r.ended_at),
+                 'epoch'::pg_catalog.timestamptz)),
         least($1::pg_catalog.timestamptz - interval '1 hour',
               date_bin('1 hour', greatest(r.started_at, coalesce(r.ended_at, $1::pg_catalog.timestamptz)
                           - interval '1 microsecond'), 'epoch'::pg_catalog.timestamptz)),
