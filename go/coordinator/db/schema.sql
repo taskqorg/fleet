@@ -1113,6 +1113,13 @@ CREATE TABLE project_write_request (
   "project_id" text NOT NULL,
   "result" jsonb NOT NULL
 );
+CREATE TABLE provider_poll_backoff (
+  "id" text NOT NULL,
+  "status" smallint NOT NULL,
+  "streak" smallint NOT NULL,
+  "skip_reason" text NOT NULL,
+  "retry_at" timestamp with time zone
+);
 CREATE TABLE publishing_ci_recovery (
   "id" text NOT NULL,
   "project_id" text NOT NULL,

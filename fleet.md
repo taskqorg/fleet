@@ -224,6 +224,7 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
   grant change withdraws the question. One answer returns to the bot's ordinary conversation queue under current
   authority. An answer does not grant credentials, run CI, or bypass publishing policy.
 - **Policy and fencing:** mutations carry `requestId`, preserve `sourceExecutionId` provenance, fence against moved heads via `expectedHeadSha`, and enforce project review, CI and merge policy without admin bypass.
+- **Provider polling.** For recurring GitHub and GitLab repository Delivery reads, including the workflow lists shared with Runners, and for Telegram command menu publication, three consecutive identical provider HTTP 400, 403 or 404 replies for the same target open one Problem. Skip provider calls during cooldown and retry on the first eligible poll after 1, 5, 15 and then 60 minutes for continued identical replies. Persist cooldowns across coordinator restarts. A different provider response resets the streak. A successful probe clears the Problem. If a required Delivery read is skipped, retain the repository's last observed data and its age.
 - **Rebased task branches:** `project-forge publish_draft` defaults to a regular push. An explicit force-with-lease names the expected remote commit and may update only the active session's granted `fleet/*` branch. Its source head is implicit. The base branch and `main` are excluded.
 
 ### Agent execution

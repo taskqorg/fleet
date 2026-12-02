@@ -246,7 +246,7 @@ func telegramStop(x *tgCommandCall) error {
 // telegramMenuStale: the menu is set again with the next poll (a person linked or changed language).
 func telegramMenuStale() {
 	telegramHealth.Lock()
-	telegramHealth.menuSet, telegramHealth.menuTried = false, time.Time{}
+	telegramHealth.menuSet, telegramHealth.menuRetryAt = false, time.Time{}
 	telegramHealth.Unlock()
 }
 
@@ -295,7 +295,11 @@ func telegramMenu(ctx context.Context, a *App) error {
 		// A person who never opened the bot's private chat has no chat for the scope: Telegram answers "chat not
 		// found". The defaults below still give them a menu, so the refusal is skipped, not retried every pass.
 		if _, err := telegramSetMenu(ctx, a, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}, ""); err != nil {
-			return errors.Join(append(failures, err)...)
+			failures = append(failures, err)
+			var deferred *providerPollDeferred
+			if !errors.As(err, &deferred) {
+				return errors.Join(failures...)
+			}
 		}
 		for g := range groups {
 			missingChat, err := telegramSetMenu(ctx, a, "group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID}, "")
@@ -313,21 +317,36 @@ func telegramMenu(ctx context.Context, a *App) error {
 // telegramSetMenu treats only Telegram's explicit missing-target replies as skips. A missing member
 // leaves other members of the group eligible, while a missing chat can be skipped for the whole pass.
 func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgScope, code string) (missingChat bool, err error) {
-	line := telegramCall(ctx, a, "set_my_commands", tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code})
-	reply, err := tgParse(line)
-	if line.Status == 400 && !reply.OK {
-		switch reply.Description {
-		case "Bad Request: chat not found":
-			if scope.Type == "chat" || scope.Type == "chat_member" {
-				return true, nil
-			}
-		case "Bad Request: member not found", "Bad Request: user not found":
-			if scope.Type == "chat_member" {
-				return false, nil
+	args := tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code}
+	target := providerPollTarget{
+		provider: "telegram", resource: fmt.Sprintf("command menu scope %s (language %q)", scope.Type, code),
+		route: telegramConn, endpoint: "set_my_commands", selector: string(jsonBytes(scope)),
+	}
+	missingChat, err = providerPoll(ctx, a, target, func() (bool, providerPollReply, error) {
+		line := telegramCall(ctx, a, target.endpoint, args)
+		reply, err := tgParse(line)
+		observation := providerGatewayReply(line)
+		if line.Status == 400 && !reply.OK {
+			switch reply.Description {
+			case "Bad Request: chat not found":
+				if scope.Type == "chat" || scope.Type == "chat_member" {
+					observation.skipReason = "missing-chat"
+					return true, observation, nil
+				}
+			case "Bad Request: member not found", "Bad Request: user not found":
+				if scope.Type == "chat_member" {
+					observation.skipReason = "missing-member"
+					return false, observation, nil
+				}
 			}
 		}
+		return false, observation, err
+	})
+	var deferred *providerPollDeferred
+	if errors.As(err, &deferred) && deferred.skipReason == "missing-chat" {
+		missingChat = true
 	}
-	return false, err
+	return missingChat, err
 }
 
 // tgScope: a BotCommandScope.
@@ -339,6 +358,7 @@ type tgScope struct {
 
 // telegramMenuDefaults: the menus by chat kind and app language.
 func telegramMenuDefaults(ctx context.Context, a *App) error {
+	var failures []error
 	langs := make([]string, 0, len(telegramWords))
 	for lang := range telegramWords {
 		langs = append(langs, lang)
@@ -351,9 +371,13 @@ func telegramMenuDefaults(ctx context.Context, a *App) error {
 		}
 		for _, lang := range append([]string{""}, langs...) {
 			if _, err := telegramSetMenu(ctx, a, kind, or(lang, "en"), scope, lang); err != nil {
-				return err
+				failures = append(failures, err)
+				var deferred *providerPollDeferred
+				if !errors.As(err, &deferred) {
+					return errors.Join(failures...)
+				}
 			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
