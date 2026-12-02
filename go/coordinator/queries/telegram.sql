@@ -558,3 +558,19 @@ UPDATE telegram_outbox SET state = 'pending'
 WHERE id = @id AND state = 'failed' AND chat_id = @chat_id AND telegram_message_id IS NULL
  AND sent_at < clock_timestamp() - interval '5 minutes'
 RETURNING id;
+
+-- name: TelegramMenuMissingList :many
+SELECT * FROM telegram_menu_missing WHERE bot_id = $1;
+
+-- name: TelegramMenuMissingRecord :exec
+INSERT INTO telegram_menu_missing(bot_id, chat_id, linked_at, rejected_at)
+VALUES (@bot_id, @chat_id, sqlc.narg(linked_at), @rejected_at)
+ON CONFLICT (bot_id, chat_id) DO UPDATE SET
+  confirmed = telegram_menu_missing.linked_at IS NOT DISTINCT FROM EXCLUDED.linked_at,
+  linked_at = EXCLUDED.linked_at,
+  rejected_at = EXCLUDED.rejected_at
+WHERE telegram_menu_missing.rejected_at < EXCLUDED.rejected_at;
+
+-- name: TelegramMenuMissingClear :execrows
+DELETE FROM telegram_menu_missing WHERE bot_id = @bot_id AND chat_id = @chat_id
+  AND rejected_at < @before_at;

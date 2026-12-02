@@ -2233,6 +2233,14 @@ type TelegramLink struct {
 	UsedAt    *time.Time
 }
 
+type TelegramMenuMissing struct {
+	BotID      int64
+	ChatID     int64
+	LinkedAt   *time.Time
+	RejectedAt time.Time
+	Confirmed  bool
+}
+
 type TelegramOutbox struct {
 	ID                string
 	ChatID            int64

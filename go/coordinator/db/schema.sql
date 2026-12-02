@@ -1720,6 +1720,13 @@ CREATE TABLE telegram_link (
   "created_at" timestamp with time zone NOT NULL,
   "used_at" timestamp with time zone
 );
+CREATE TABLE telegram_menu_missing (
+  "bot_id" bigint NOT NULL,
+  "chat_id" bigint NOT NULL,
+  "linked_at" timestamp with time zone,
+  "rejected_at" timestamp with time zone NOT NULL,
+  "confirmed" boolean NOT NULL
+);
 CREATE TABLE telegram_outbox (
   "id" text NOT NULL,
   "chat_id" bigint NOT NULL,

@@ -115,6 +115,8 @@ type tgChat struct {
 
 type tgMessage struct {
 	MessageID       int64      `json:"message_id"`
+	Date            int64      `json:"date"`
+	EditDate        int64      `json:"edit_date"`
 	MessageThreadID int64      `json:"message_thread_id"`
 	IsTopicMessage  bool       `json:"is_topic_message"`
 	From            *tgUser    `json:"from"`
@@ -181,14 +183,15 @@ func telegramHome(q *Request, tp db.TelegramPerson) (*string, error) {
 
 var telegramHealth struct {
 	sync.Mutex
-	polledAt    int64
-	pollError   string
-	botID       int64
-	botUsername string
-	readsGroups bool
-	menuSet     bool                            // the command menu is set (telegramMenu), once per start
-	menuRetryAt time.Time                       // next attempt to set it
-	conductor   *contract.TelegramConductorCall // the last model call
+	polledAt     int64
+	pollError    string
+	botID        int64
+	botUsername  string
+	readsGroups  bool
+	menuSet      bool // the command menu is set (telegramMenu), once per start
+	menuRevision uint64
+	menuRetryAt  time.Time                       // next attempt to set it
+	conductor    *contract.TelegramConductorCall // the last model call
 }
 
 func telegramNote(err string) {
@@ -259,9 +262,9 @@ func telegramPoll(ctx context.Context, a *App) error {
 		return err
 	}
 	telegramHealth.Lock()
-	known := telegramHealth.botID != 0
+	botID := telegramHealth.botID
 	telegramHealth.Unlock()
-	if !known {
+	if botID == 0 {
 		r, err := tgParse(telegramCall(ctx, a, "get_me", struct{}{}))
 		if err != nil {
 			telegramNote(err.Error())
@@ -270,24 +273,30 @@ func telegramPoll(ctx context.Context, a *App) error {
 		var me tgUser
 		_ = json.Unmarshal(r.Result, &me)
 		telegramHealth.Lock()
-		telegramHealth.botID, telegramHealth.botUsername, telegramHealth.readsGroups = me.ID, me.Username, me.ReadsGroups
+		botID = me.ID
+		telegramHealth.botID, telegramHealth.botUsername, telegramHealth.readsGroups = botID, me.Username, me.ReadsGroups
 		telegramHealth.Unlock()
 	}
 	telegramHealth.Lock()
-	menu, retryAt := telegramHealth.menuSet, telegramHealth.menuRetryAt
+	menu, retryAt, revision := telegramHealth.menuSet, telegramHealth.menuRetryAt, telegramHealth.menuRevision
 	telegramHealth.Unlock()
 	if !menu && !time.Now().Before(retryAt) {
 		// The menu follows the registry of this build; a refusal is logged and tried again later, never stopping intake.
-		err := telegramMenu(ctx, a)
+		err := telegramMenu(ctx, a, botID)
 		if err != nil {
 			slog.Warn("telegram command menu not set", "err", err.Error())
 		}
 		telegramHealth.Lock()
-		retryAt := time.Now().Add(10 * time.Minute)
-		if due := providerPollRetryAt(err); !due.IsZero() && due.Before(retryAt) {
-			retryAt = due
+		var retryAt time.Time
+		if err != nil {
+			retryAt = time.Now().Add(10 * time.Minute)
+			if due := providerPollRetryAt(err); !due.IsZero() && due.Before(retryAt) {
+				retryAt = due
+			}
 		}
-		telegramHealth.menuSet, telegramHealth.menuRetryAt = err == nil, retryAt
+		if telegramHealth.menuRevision == revision {
+			telegramHealth.menuSet, telegramHealth.menuRetryAt = err == nil, retryAt
+		}
 		telegramHealth.Unlock()
 	}
 	var offset int64
@@ -337,6 +346,9 @@ func telegramRecordUpdates(ctx context.Context, a *App, receivedAt time.Time, ra
 		cb *tgCallback
 	}
 	var taps []tap
+	telegramHealth.Lock()
+	botID := telegramHealth.botID
+	telegramHealth.Unlock()
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 		taps = taps[:0] // a transaction retry rebuilds the list from the committed inserts
 		for _, raw := range raws {
@@ -345,7 +357,8 @@ func telegramRecordUpdates(ctx context.Context, a *App, receivedAt time.Time, ra
 				continue
 			}
 			p := db.TelegramUpdateAddParams{ID: "tg:" + strconv.FormatInt(u.UpdateID, 10), UpdateID: u.UpdateID, Payload: raw}
-			if m := firstMessage(&u); m != nil {
+			m := firstMessage(&u)
+			if m != nil {
 				p.ChatID, p.MessageID = &m.Chat.ID, &m.MessageID
 				if m.From != nil {
 					p.FromID = &m.From.ID
@@ -357,8 +370,29 @@ func telegramRecordUpdates(ctx context.Context, a *App, receivedAt time.Time, ra
 			if err != nil {
 				return err
 			}
-			if added != 0 && telegramPrivateCallback(u.CallbackQuery) {
+			if added == 0 {
+				continue
+			}
+			if telegramPrivateCallback(u.CallbackQuery) {
 				taps = append(taps, tap{p.ID, u.CallbackQuery})
+			}
+			if m == nil || botID == 0 || m.Chat.ID == 0 {
+				continue
+			}
+			date := max(m.Date, m.EditDate)
+			if date <= 0 {
+				continue
+			}
+			// Telegram dates only have second precision. Activity in the same
+			// second as a rejection is enough evidence to try again.
+			cleared, err := q.db().TelegramMenuMissingClear(q.ctx(), db.TelegramMenuMissingClearParams{
+				BotID: botID, ChatID: m.Chat.ID, BeforeAt: time.Unix(date, 0).Add(time.Second),
+			})
+			if err != nil {
+				return err
+			}
+			if cleared > 0 {
+				afterCommit(q, func() { telegramMenuStale(false) })
 			}
 		}
 		return kitNotify(q, "telegram-intake")
@@ -629,7 +663,7 @@ func telegramStart(q *Request, row *db.TelegramUpdate, m *tgMessage, code string
 	if err := q.db().TelegramPersonLink(q.ctx(), db.TelegramPersonLinkParams{Email: email, TelegramUserID: m.From.ID, Username: m.From.Username, Language: lang}); err != nil {
 		return err
 	}
-	telegramMenuStale()
+	afterCommit(q, func() { telegramMenuStale(true) })
 	if err := audit(q, "telegram-person:"+email, "telegramUserId", nil, m.From.ID, auditExtra{Holder: email, Reason: "linked by /start code"}); err != nil {
 		return err
 	}
@@ -2007,11 +2041,11 @@ func telegramPersonSet(q *Request, r *contract.TelegramPersonSetRequest) (contra
 	if target == nil {
 		return out, errNotFound
 	}
-	telegramMenuStale() // a link or language changes the person's own menu
 	// Full access manages other people's links, never the owner's.
 	if target.Owner && email != director(q) && (q.person == nil || !q.person.Owner) {
 		return out, fail(403, "Only the owner changes the owner's Telegram link")
 	}
+	afterCommit(q, func() { telegramMenuStale(true) }) // a link or language changes the person's own menu
 	// Linking lives on the person record and is set through Fleet: the owner, a full-access person, or an agent acting
 	// for one (owner's rule, 2026-11-25). The bot confirms a link in the user's private chat.
 	confirmChat := int64(0)

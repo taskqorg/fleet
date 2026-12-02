@@ -456,6 +456,82 @@ func (q *Queries) TelegramMediaAccepted(ctx context.Context, arg TelegramMediaAc
 	return err
 }
 
+const telegramMenuMissingClear = `-- name: TelegramMenuMissingClear :execrows
+DELETE FROM telegram_menu_missing WHERE bot_id = $1 AND chat_id = $2
+  AND rejected_at < $3
+`
+
+type TelegramMenuMissingClearParams struct {
+	BotID    int64
+	ChatID   int64
+	BeforeAt time.Time
+}
+
+func (q *Queries) TelegramMenuMissingClear(ctx context.Context, arg TelegramMenuMissingClearParams) (int64, error) {
+	result, err := q.db.Exec(ctx, telegramMenuMissingClear, arg.BotID, arg.ChatID, arg.BeforeAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const telegramMenuMissingList = `-- name: TelegramMenuMissingList :many
+SELECT bot_id, chat_id, linked_at, rejected_at, confirmed FROM telegram_menu_missing WHERE bot_id = $1
+`
+
+func (q *Queries) TelegramMenuMissingList(ctx context.Context, botID int64) ([]TelegramMenuMissing, error) {
+	rows, err := q.db.Query(ctx, telegramMenuMissingList, botID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramMenuMissing
+	for rows.Next() {
+		var i TelegramMenuMissing
+		if err := rows.Scan(
+			&i.BotID,
+			&i.ChatID,
+			&i.LinkedAt,
+			&i.RejectedAt,
+			&i.Confirmed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const telegramMenuMissingRecord = `-- name: TelegramMenuMissingRecord :exec
+INSERT INTO telegram_menu_missing(bot_id, chat_id, linked_at, rejected_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (bot_id, chat_id) DO UPDATE SET
+  confirmed = telegram_menu_missing.linked_at IS NOT DISTINCT FROM EXCLUDED.linked_at,
+  linked_at = EXCLUDED.linked_at,
+  rejected_at = EXCLUDED.rejected_at
+WHERE telegram_menu_missing.rejected_at < EXCLUDED.rejected_at
+`
+
+type TelegramMenuMissingRecordParams struct {
+	BotID      int64
+	ChatID     int64
+	LinkedAt   *time.Time
+	RejectedAt time.Time
+}
+
+func (q *Queries) TelegramMenuMissingRecord(ctx context.Context, arg TelegramMenuMissingRecordParams) error {
+	_, err := q.db.Exec(ctx, telegramMenuMissingRecord,
+		arg.BotID,
+		arg.ChatID,
+		arg.LinkedAt,
+		arg.RejectedAt,
+	)
+	return err
+}
+
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
 WHERE state = 'open' AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))

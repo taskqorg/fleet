@@ -214,7 +214,7 @@ func TestTelegramMenuPublication(t *testing.T) {
 				}
 			})
 			t.Cleanup(func() { obs.SetSink(nil) })
-			err := telegramMenu(ctx, e.app)
+			err := telegramMenu(ctx, e.app, 987)
 			if (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || err.Error() != tc.wantError)) {
 				t.Errorf("menu error = %v, want %q", err, tc.wantError)
 			}
@@ -266,6 +266,158 @@ func TestTelegramMenuPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The startup menu keeps valid menus and learns only exact missing chats across restarts.
+func TestTelegramMenuUnavailableChats(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO telegram_person (email, telegram_user_id, language) VALUES
+		  ('owner@trial.test', 42, 'ru'), ('member@trial.test', 43, 'en');
+		INSERT INTO telegram_room (id, chat_id, thread_id, kind) VALUES
+		  ('-100:0', -100, 0, 'supergroup'), ('-200:0', -200, 0, 'group'), ('-300:0', -300, 0, 'group');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_GATEWAY_URL", "")
+	originalCall, originalReady := telegramCall, telegramReady
+	resetMenu := func() {
+		telegramHealth.Lock()
+		telegramHealth.botID = 0
+		telegramHealth.botUsername = ""
+		telegramHealth.Unlock()
+		telegramMenuStale(true)
+	}
+	t.Cleanup(func() {
+		telegramCall, telegramReady = originalCall, originalReady
+		resetMenu()
+		telegramNote("")
+	})
+	telegramReady = func(context.Context, *App) (bool, error) { return true, nil }
+	botID := int64(987)
+	calls := map[int64]int{}
+	refuse := false
+	unavailable := map[int64]bool{42: true, -100: true, -200: true}
+	telegramCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
+		switch tool {
+		case "get_me":
+			return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: jsonBytes(map[string]any{
+				"ok": true, "result": tgUser{ID: botID, Username: "fixture_bot"},
+			})}
+		case "set_my_commands":
+			chatID := args.(tgArgs).Scope.(tgScope).ChatID
+			calls[chatID]++
+			if refuse && chatID == -300 {
+				code := "http-400"
+				return contract.CallLine{CallId: "fixture-menu", Status: 400, Outcome: contract.CallOutcomeError,
+					ErrorCode: &code, Output: json.RawMessage(`{"ok":false,"description":"Bad Request: BOT_COMMAND_INVALID"}`)}
+			}
+			if unavailable[chatID] {
+				code := "http-400"
+				return contract.CallLine{CallId: "fixture-menu", Status: 400, Outcome: contract.CallOutcomeError,
+					ErrorCode: &code, Output: json.RawMessage(`{"ok":false,"description":"Bad Request: chat not found"}`)}
+			}
+			return contract.CallLine{CallId: "fixture-menu", Status: 200, Outcome: contract.CallOutcomeOk,
+				Output: json.RawMessage(`{"ok":true,"result":true}`)}
+		default:
+			t.Fatalf("unexpected call %s", tool)
+			return contract.CallLine{}
+		}
+	}
+	checkPoll := func(label string, restart bool, want map[int64]int) {
+		t.Helper()
+		if restart {
+			resetMenu()
+		}
+		clear(calls)
+		if err := telegramPoll(e.ctx, e.app); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if !maps.Equal(calls, want) {
+			t.Errorf("%s calls = %v, want %v", label, calls, want)
+		}
+	}
+	all := map[int64]int{0: 6, 42: 1, 43: 1, -100: 1, -200: 1, -300: 2}
+	defaultsAndValid := map[int64]int{0: 6, 43: 1, -300: 2}
+	checkPoll("first startup", true, all)
+	checkPoll("one rejection leaves a second startup eligible", true, all)
+	checkPoll("confirmed targets are skipped after restart", true, defaultsAndValid)
+	// An old queued message is not evidence that a rejected chat has returned.
+	record := func(id, chatID, date int64, kind string) {
+		t.Helper()
+		raw := jsonBytes(tgUpdate{UpdateID: id, Message: &tgMessage{
+			MessageID: id, Date: date, Chat: tgChat{ID: chatID, Type: kind}, From: &tgUser{ID: 42}, Text: "/help",
+		}})
+		if err := telegramRecordUpdates(e.ctx, e.app, time.Now(), []json.RawMessage{raw}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(1, -100, time.Now().Add(-time.Hour).Unix(), "supergroup")
+	checkPoll("old activity leaves targets skipped", true, defaultsAndValid)
+
+	delete(unavailable, -100)
+	record(2, -100, time.Now().Unix(), "supergroup")
+	e.telegramPass(t, "telegram-intake")
+	if u := e.telegramUpdate(t, "tg:2"); u.Outcome != "command" {
+		t.Fatalf("fresh message intake = %s, want command", u.Outcome)
+	}
+	checkPoll("fresh group message restores both member menus on the next poll", false,
+		map[int64]int{0: 6, 43: 1, -100: 2, -300: 2})
+
+	delete(unavailable, 42)
+	record(3, 42, time.Now().Unix(), "private")
+	checkPoll("fresh private message survives restart before refresh", true,
+		map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -300: 2})
+
+	unavailable[42] = true
+	recovered := map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -300: 2}
+	checkPoll("fresh private rejection", true, recovered)
+	delete(unavailable, 42)
+	checkPoll("success clears the first rejection", true, recovered)
+	unavailable[42] = true
+	checkPoll("new first rejection remains eligible", true, recovered)
+	checkPoll("new second rejection remains eligible", true, recovered)
+	privateSkipped := map[int64]int{0: 6, 43: 1, -100: 2, -300: 2}
+	checkPoll("private is confirmed missing again", true, privateSkipped)
+	personSet := func(req contract.TelegramPersonSetRequest) {
+		t.Helper()
+		if status, body := e.callJSON(t, "POST", "/api/ops/telegram_person_set", req, e.ownerHeaders()); status != 200 {
+			t.Fatalf("telegram_person_set = %d %v", status, body)
+		}
+	}
+	personSet(contract.TelegramPersonSetRequest{Language: ptr("en")})
+	checkPoll("language-only change preserves the skip", false, privateSkipped)
+	personSet(contract.TelegramPersonSetRequest{Unlink: ptr(true)})
+	personSet(contract.TelegramPersonSetRequest{TelegramUserId: ptr(int64(42))})
+	delete(unavailable, 42)
+	checkPoll("new private binding restores eligibility", false, recovered)
+
+	// A real refusal still waits ten minutes if another chat returns meanwhile.
+	refuse = true
+	checkPoll("real refusal", true, map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -300: 2})
+	telegramHealth.Lock()
+	retryAt := telegramHealth.menuRetryAt
+	telegramHealth.Unlock()
+	if remaining := time.Until(retryAt); remaining < 9*time.Minute || remaining > 10*time.Minute {
+		t.Fatalf("real refusal retry in %s, want ten minutes", remaining)
+	}
+	record(4, -200, time.Now().Unix(), "group")
+	refuse = false
+	checkPoll("activity keeps the refusal retry", false, map[int64]int{})
+	checkPoll("one renewed rejection for returning group", true,
+		map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -200: 1, -300: 2})
+	checkPoll("second renewed rejection for returning group", true,
+		map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -200: 1, -300: 2})
+
+	// A new group ID or a replacement bot has no suppression for the previous identity.
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO telegram_room (id,chat_id,thread_id,kind) VALUES ('-201:0',-201,0,'supergroup')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	checkPoll("replacement chat", true, map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -300: 2, -201: 2})
+	botID++
+	checkPoll("replacement bot", true, map[int64]int{0: 6, 42: 1, 43: 1, -100: 2, -200: 1, -300: 2, -201: 2})
 }
 
 func TestTelegramNewWorkCue(t *testing.T) {
