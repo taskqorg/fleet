@@ -145,16 +145,16 @@ func questionReplyText(qid, question, answer string) string {
 	return fmt.Sprintf("Fleet reply to your question %s (\"%s\"):\n%s", qid, question, answer)
 }
 
-func submitQuestionReply(q *Request, sid, qid, question, answer string) (agentSubmitted, error) {
-	return agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + qid),
-		Text: ptr(questionReplyText(qid, question, answer))}, "wake")
+func questionAskerSession(question db.Question) string {
+	if eid := deref(question.ExecutionID); eid != "" && deref(question.AskedBy) == "execution:"+eid {
+		return deref(question.SessionID)
+	}
+	return ""
 }
 
-// continueQuestionAsker retains the semantic receipt in the answer transaction.
-func continueQuestionAsker(q *Request, question db.Question) error {
-	eid := deref(question.ExecutionID)
-	if (question.Kind != db.QuestionKindAgentQuestion && question.Kind != db.QuestionKindOperatorDecision) ||
-		eid == "" || deref(question.SessionID) == "" || deref(question.AskedBy) != "execution:"+eid {
+// wakeQuestionReply retains the semantic receipt in the answer transaction.
+func wakeQuestionReply(q *Request, question db.Question) error {
+	if questionAskerSession(question) == "" && deref(question.TaskID) == "" {
 		return nil
 	}
 	if err := q.db().TaskWakeAnswer(q.ctx(), question.ID); err != nil {

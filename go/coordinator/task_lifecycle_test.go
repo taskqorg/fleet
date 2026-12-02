@@ -216,6 +216,76 @@ func TestTaskQuestionWakeReplay(t *testing.T) {
 	}
 }
 
+func TestTaskQuestionWakeWithoutAsker(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		kind, role string
+		busy       bool
+	}{
+		{kind: "operator_decision", role: "worker"},
+		{kind: "agent_question", role: "pm", busy: true},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			taskID, oldSession, oldRun, qid := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, oldSession, oldRun, "succeeded")
+			lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"worker"}' WHERE id=$1`, oldSession)
+			sid, run := newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,payload)
+				VALUES($1,$2,$3,jsonb_build_object('role',$4::text))`, sid, taskID, testOwnerEmail, tc.role)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,task_id,directed_by,ended_at)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now())`, run, sid, taskID, testOwnerEmail)
+			if tc.busy {
+				lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL WHERE id=$1", oldRun)
+			}
+			const question, answerText = "Which release policy?", "two-signed-releases"
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, err := askQuestionAs(q, questionAsk{ID: qid, Kind: tc.kind, Text: question, TaskID: taskID, AskedBy: ptr("operator")})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			answer := func() {
+				e.opInto(t, "question_answer", doc{"questionId": qid, "answer": answerText}, e.ownerHeaders(), &map[string]any{})
+			}
+			answer()
+			if tc.busy {
+				// The auditor can reconstruct a missing wake for a task-only question.
+				lifecycleSQL(t, e, "DELETE FROM task_wake WHERE id=$1", "reply:"+qid)
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now().Add(time.Second)
+			runLifecycleWake(t, e, "reply:"+qid, now)
+			if tc.busy {
+				var count int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM message WHERE request_id=$1", "reply:"+qid).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("busy task received %d answer messages, err %v", count, err)
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", oldRun)
+				runLifecycleWake(t, e, "reply:"+qid, now.Add(6*time.Second))
+			}
+			// Replay a lost wake after another worker has run. The original receipt still owns delivery.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,task_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now(),now())`, newID(), oldSession, taskID, testOwnerEmail)
+			lifecycleSQL(t, e, "DELETE FROM task_wake WHERE id=$1", "reply:"+qid)
+			answer()
+			runLifecycleWake(t, e, "reply:"+qid, time.Now().Add(time.Second))
+			var count int
+			var gotSession, gotText string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),coalesce(max(session_id),''),coalesce(max(text),'')
+				FROM message WHERE request_id=$1`, "reply:"+qid).Scan(&count, &gotSession, &gotText)
+			if err != nil || count != 1 || gotSession != sid || !strings.Contains(gotText, answerText) {
+				var disposition, problem string
+				_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,''),coalesce(
+					(SELECT text FROM problem WHERE cause=$2 AND state='open' LIMIT 1),'')
+					FROM task_wake WHERE id=$1`, "reply:"+qid, taskRecoveryCause(taskID, "reply")).Scan(&disposition, &problem)
+				t.Fatalf("answer messages %d, session %q, text %q, err %v; wake %q, problem %q", count, gotSession, gotText, err, disposition, problem)
+			}
+		})
+	}
+}
+
 func TestTaskMissingResultRecovery(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, sid, run := newID(), newID(), newID()

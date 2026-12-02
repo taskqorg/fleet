@@ -173,7 +173,7 @@ Fleet retains at most one task per YouTrack instance and immutable issue ID. Eve
 
 Show each wait's reason and release condition. Missing executors, environments, access or capacity before launch keep the task queued with the missing prerequisite visible.
 
-An answered agent question or execution-authored operator decision has a durable wake for the asking session.
+An answered agent question or operator decision has a durable wake for its asking session. When a task question has no execution-authored asking session, Fleet delivers the answer to the task's latest worker or PM session once the task has no pending work. Fleet-generated recovery and delivery decisions follow their own continuations.
 
 An active turn can acknowledge the answer by reading it. Otherwise the wake admits at most one ordinary `reply:<question-id>` message when the session is safe to continue.
 
