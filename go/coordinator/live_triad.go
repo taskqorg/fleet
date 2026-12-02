@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"math"
 	"slices"
@@ -14,11 +15,15 @@ import (
 
 func liveTriad(q *Request, from, to time.Time, project *string) ([]contract.LiveLeadPoint, []contract.LiveWastePoint, error) {
 	d, ctx := q.db(), q.ctx()
-	tasks, err := d.LiveLeadTasks(ctx, db.LiveLeadTasksParams{WinFrom: from, WinTo: to, ProjectID: project})
+	tasks, err := liveIndexQuery(ctx, "LiveLeadTasks", func(ctx context.Context) ([]db.LiveLeadTasksRow, error) {
+		return d.LiveLeadTasks(ctx, db.LiveLeadTasksParams{WinFrom: from, WinTo: to, ProjectID: project})
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	spend, err := d.LiveWasteSpend(ctx, db.LiveWasteSpendParams{WinFrom: from, WinTo: to, ProjectID: project})
+	spend, err := liveIndexQuery(ctx, "LiveWasteSpend", func(ctx context.Context) ([]db.LiveWasteSpendRow, error) {
+		return d.LiveWasteSpend(ctx, db.LiveWasteSpendParams{WinFrom: from, WinTo: to, ProjectID: project})
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -99,7 +104,7 @@ type liveReleaseCoverage struct {
 func readLiveReleaseCoverage(q *Request) (liveReleaseCoverage, error) {
 	d, ctx := q.db(), q.ctx()
 	var out liveReleaseCoverage
-	history, err := d.DeliveryHistoryState(ctx)
+	history, err := liveIndexQuery(ctx, "DeliveryHistoryState", d.DeliveryHistoryState)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
@@ -107,11 +112,12 @@ func readLiveReleaseCoverage(q *Request) (liveReleaseCoverage, error) {
 		out.historyFrom, _ = time.Parse(time.RFC3339, history.InstallsFrom)
 		out.historyThrough, _ = time.Parse(time.RFC3339, history.RefreshedAt)
 	}
-	out.site, err = d.DeliverySiteObservations(ctx)
+	out.site, err = liveIndexQuery(ctx, "DeliverySiteObservations", d.DeliverySiteObservations)
 	if err != nil {
 		return out, err
 	}
-	out.releases, err = dhLoad[contract.DeliveryRelease](q, "delivery-release")
+	rows, err := liveIndexQuery(ctx, "DeliveryReleasePayloads", d.DeliveryReleasePayloads)
+	out.releases = decodeDeliveryRecords[contract.DeliveryRelease](rows)
 	return out, err
 }
 

@@ -122,14 +122,18 @@ func dhLoad[T any](q *Request, kind string) ([]T, error) {
 		return nil, fmt.Errorf("unknown delivery record kind %s", kind)
 	}
 	rs, err := read(q.ctx())
+	return decodeDeliveryRecords[T](rs), err
+}
+
+func decodeDeliveryRecords[T any](rows [][]byte) []T {
 	out := []T{}
-	for _, r := range rs {
+	for _, r := range rows {
 		var v T
 		if json.Unmarshal(r, &v) == nil {
 			out = append(out, v)
 		}
 	}
-	return out, err
+	return out
 }
 
 func dhStateOf(q *Request) (dhState, error) {
