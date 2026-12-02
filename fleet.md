@@ -215,9 +215,11 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
   Read `ci_recovery` without contacting the provider. On a second red result or unconfirmed outcome, Fleet submits the evidence to the worker's session when the task still allows work.
   Merge-group runs use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
 - **CI and delivery blockers.** Workers report persistent publishing access, diagnostic or provider blockers
-  through `publishing_report_blocker`. Fleet binds the report to the calling execution and routes one open
-  Problem per delivery target and cause to the configured Problems duty. Recovery readback that stays
-  unconfirmed goes to the duty as well. Known code and test failures return to the worker.
+  through `publishing_report_blocker` from their own active task-bound write worktree. Fleet supplies the
+  project and source execution for MCP calls. The [operation catalogue](contracts/ops-publishing.schema.json)
+  describes which verified delivery facts to include and how to report a branch-level blocker when facts are
+  unavailable. Fleet routes one open Problem per delivery target and cause to the configured Problems duty.
+  Recovery readback that stays unconfirmed goes to the duty as well. Known code and test failures return to the worker.
   Only the Problem's duty bot may request an owner decision, with the affected delivery, evidence, authority
   needed, options, consequences and recommendation. The same question appears in the task, bot conversation,
   Needs you and authorized private Telegram. A confirmed head or run change, closure, resolution or relevant
