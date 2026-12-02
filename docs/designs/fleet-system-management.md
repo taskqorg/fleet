@@ -141,6 +141,14 @@ Before calling `problem_recover`, read the current task and its latest execution
 
 Skip retry and fail while linked delivery is in `pr_open` (including drafts), `pr_ci`, `mq_wait`, `mq_ci`, `releasing` or `installing`. An offer follows the retained-result eligibility and human acceptance rules. Retry also requires remaining recovery budget and no blocking unreconciled receipt. Wait for the blocking condition to change before repeating a deterministically refused action. Repeating retry cannot restore an exhausted budget.
 
+<a id="post-release-verification"></a>
+
+**Post-release verification.** For an exact Fleet delivery verified installed on all target hosts, the coordinator allows one automatic live-check retry within 90 minutes of recorded installation. Each attempt has up to 45 minutes within that window.
+
+If missing evidence such as an unavailable fixture or an expired observation window prevents verification, Fleet completes an otherwise eligible auto-accept task as delivered with a gap. The task retains a link to one Problem. The live check stays unverified.
+
+Regressions, unclassified failures, manual acceptance and other completion requirements retain their normal controls.
+
 **Duty.** A bot's settings carry `duty.problems`: `system` (true: owns every problem without a project and those of projects no other bot claims) and `projects` (ids it owns). HAL0 holds `system: true` and `projects: ["fleet"]` ([HAL0](../../fleet.md#hal0-operations-duty)). A bot trigger with `ifChanged: ["problem"]` wakes on a new problem it owns or a change of one (a raise of an open cause wakes nobody; the bot's own updates wake nobody); the `needs-you` preset includes `problem`.
 
 *   **One batch, one conversation.** A pass's problem changes for one bot go as one message to the bot's problems conversation (subject `problems`): every problem in it with its code, phase and why it is in the wake (new, back, changed by someone else, not started). The bot works the batch there and may open a problem's own conversation (subject `problem:<id>`) for a long investigation; `problem_talk` (a person's words) always goes to the problem's own conversation. A burst of 48 problems is one turn, not 48 runs (2026-11-26: HAL0 started 104 runs an hour).

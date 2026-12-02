@@ -121,7 +121,7 @@ An operator may reject an open offer after its result loses eligibility. The rej
 
 Fleet reconciles a missing result against eligible deliveries, answers and pending work before continuing the task session.
 
-For an exact installed Fleet delivery, the coordinator allows one automatic retry of its live check within 90 minutes of recorded installation. If verification ends with a confirmed evidence gap, such as a missing fixture or expired observation window, Fleet completes an otherwise eligible auto-accept task as delivered with a gap and links one open Problem. A gap is not a live-check pass. Regressions, unclassified failures, manual acceptance and other completion requirements keep their existing controls.
+[Post-release verification](docs/designs/fleet-system-management.md#post-release-verification) bounds reconciliation.
 
 Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
 
