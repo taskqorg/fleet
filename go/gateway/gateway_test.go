@@ -350,6 +350,26 @@ func TestUsageReportsEachKeyFromProvider(t *testing.T) {
 	if b["usage"] != nil || !strings.Contains(b["unknown"].(string), "500") {
 		t.Fatal(b)
 	}
+	// Drain must also stop new provider usage probes while retaining probes for disabled keys.
+	for _, step := range []struct {
+		state string
+		keys  []string
+	}{
+		{"draining", []string{"invented-key-b"}},
+		{"active", []string{"invented-key-a", "invented-key-b"}},
+	} {
+		gw.write(testSnapshot(gw.url, []keyState{{"invented-key-a", step.state}, {"invented-key-b", "disabled"}}, []string{testToken}, "all"))
+		gw.adoptWritten()
+		before := len(upstream.calls())
+		status, _, report := gw.raw("GET", "/v1/usage", "Bearer usage-token", "")
+		expect(t, status, 200, "usage report status")
+		expect(t, len(report["keys"].([]any)), len(step.keys), "usage rows")
+		var probed []string
+		for _, call := range upstream.calls()[before:] {
+			probed = append(probed, call.key)
+		}
+		expect(t, probed, step.keys, "probed keys after "+step.state)
+	}
 }
 
 func TestPathFieldFillsGetAndReachedBudgetRefuses(t *testing.T) {
