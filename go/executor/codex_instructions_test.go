@@ -25,7 +25,7 @@ func TestCodexLargeInstructionsStayOutOfArgv(t *testing.T) {
 		t.Fatalf("spawn with %d bytes of instructions: %v", len(text), err)
 	}
 	frames, _, _, err := sess.Receive(M{"id": 1, "result": M{}})
-	if err != nil || len(frames) != 2 || jAt(frames[1], "params", "developerInstructions") != text {
+	if err != nil || len(frames) != 2 || jAt(frames[1], "params", "developerInstructions") != jStr(runtime, "agentConfig", "instructions") {
 		t.Fatal("protocol does not carry the instructions", err)
 	}
 }

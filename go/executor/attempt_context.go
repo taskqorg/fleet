@@ -280,6 +280,14 @@ func prepareInstructions(harness string, p M, projectInstructions string, contex
 		base = p
 	}
 	text := assembledInstructions(profileInstructions(base), p["skills"], projectInstructions, context)
+	if harness == "codex" {
+		text += `
+
+# Image tools on Fleet hosts
+Use view_image for visual inspection of local images when available. Use the project's existing tools for image metadata or transformations.
+Pillow is optional on Fleet hosts. Before using it, check importlib.util.find_spec("PIL") with the same Python interpreter that would run the script.
+If it returns None, use an available alternative allowed by the project or report the missing prerequisite.`
+	}
 	// A private runtime copy can carry verified source bodies beyond the strict profile-definition text limit; only
 	// top-level keys change, so a shallow copy keeps the received payload unchanged.
 	runtime := maps.Clone(p)

@@ -141,12 +141,13 @@ func TestTelegramMenuPublication(t *testing.T) {
 		  ('ann@example.com', 42, 'ru'), ('bob@example.com', 43, 'en');
 		INSERT INTO telegram_room (id, chat_id, thread_id, kind) VALUES
 		  ('-100:0', -100, 0, 'supergroup'), ('-100:3', -100, 3, 'supergroup'),
-		  ('-200:0', -200, 0, 'group'), ('42:0', 42, 0, 'private');
+		  ('-200:0', -200, 0, 'group'), ('-300:0', -300, 0, 'supergroup'),
+		  ('-400:0', -400, 0, 'channel'), ('42:0', 42, 0, 'private');
 	`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, rejection, wantError string }{
-		{"unavailable member", "Bad Request: member not found", ""},
+		{"unavailable member", "Bad Request: USER_ID_INVALID", ""},
 		{"unexpected rejection", "Bad Request: BOT_COMMAND_INVALID", "BOT_COMMAND_INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,21 +174,40 @@ func TestTelegramMenuPublication(t *testing.T) {
 				scope := payload.Scope
 				calls[target{scope, payload.LanguageCode}]++
 				description := ""
+				status, code := int64(400), "http-400"
 				switch {
-				case scope.Type == "chat" && scope.ChatID == 42, scope.ChatID == -200:
-					description = "Bad Request: chat not found"
+				case scope.Type == "chat" && scope.ChatID == 42:
+					description = "Bad Request: private chat not found"
+				case scope.ChatID == -200:
+					description = "Bad Request: group chat was upgraded to a supergroup chat"
+				case scope.ChatID == -300:
+					status, code = 403, "http-403"
+					description = "Forbidden: bot was kicked from the supergroup chat"
 				case scope.ChatID == -100 && scope.UserID == 42:
 					description = tc.rejection
 				}
 				if description != "" {
-					return contract.CallLine{Status: 400, Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400"),
+					return contract.CallLine{CallId: "test-menu", Status: status, Outcome: contract.CallOutcomeError, ErrorCode: &code,
 						Output: jsonBytes(map[string]any{"ok": false, "description": description})}
 				}
 				return contract.CallLine{Status: 200, Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"ok":true,"result":true}`)}
 			}
+			// Recreate the old persisted backoff for an already recognized missing target.
+			scope := tgScope{Type: "chat", ChatID: 42}
+			targetID := telegramMenuTarget(scope, "").cause()
+			if _, err := e.ownerStore.pool.Exec(e.ctx, `
+				INSERT INTO provider_poll_backoff (id, status, streak, skip_reason, retry_at)
+				VALUES ($1, 400, 3, 'missing-chat', now() + interval '1 hour')
+			`, targetID); err != nil {
+				t.Fatal(err)
+			}
 			err := telegramMenu(e.ctx, e.app)
 			if (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
 				t.Errorf("menu error = %v, want %q", err, tc.wantError)
+			}
+			var pending int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM provider_poll_backoff WHERE id=$1`, targetID).Scan(&pending); err != nil || pending != 0 {
+				t.Errorf("settled missing target has %d backoff rows, query error %v", pending, err)
 			}
 			want := map[target]int{
 				{scope: tgScope{Type: "chat", ChatID: 42}}:                      1,
@@ -195,6 +215,7 @@ func TestTelegramMenuPublication(t *testing.T) {
 				{scope: tgScope{Type: "chat_member", ChatID: -100, UserID: 42}}: 1,
 				{scope: tgScope{Type: "chat_member", ChatID: -100, UserID: 43}}: 1,
 				{scope: tgScope{Type: "chat_member", ChatID: -200, UserID: 42}}: 1,
+				{scope: tgScope{Type: "chat_member", ChatID: -300, UserID: 42}}: 1,
 			}
 			for _, scope := range []string{"all_private_chats", "all_group_chats"} {
 				for _, lang := range []string{"", "en", "ru"} {

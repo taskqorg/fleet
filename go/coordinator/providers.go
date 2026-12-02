@@ -1323,7 +1323,7 @@ const providersJSON = `
    "send_rich_message_draft": {"forbiddenIsCall": true, "method": "POST", "path": "/sendRichMessageDraft", "unit": "calls", "idempotent": true, "description": "Show a private chat a passing preview of a message still being written (draft_id names it; the final message is sent separately).", "inputSchema": {"type": "object", "required": ["chat_id", "draft_id", "rich_message"], "properties": {"chat_id": {"type": "integer"}, "message_thread_id": {"type": "integer"}, "draft_id": {"type": "integer"}, "rich_message": {"type": "object"}}}},
    "edit_message_text": {"forbiddenIsCall": true, "method": "POST", "path": "/editMessageText", "unit": "calls", "idempotent": true, "description": "Replace the text or rich message (and buttons) of a message the bot sent.", "inputSchema": {"type": "object", "required": ["chat_id", "message_id"], "properties": {"chat_id": {"type": "integer"}, "message_id": {"type": "integer"}, "text": {"type": "string"}, "rich_message": {"type": "object"}, "parse_mode": {"type": "string"}, "reply_markup": {"type": "object"}}}},
    "set_my_commands": {
-    "method": "POST", "path": "/setMyCommands", "unit": "calls", "idempotent": true,
+    "forbiddenIsCall": true, "method": "POST", "path": "/setMyCommands", "unit": "calls", "idempotent": true,
     "description": "Set up to 100 bot commands for a Telegram scope and language. Omit scope for the default scope. Omit language_code or pass an empty string to set the fallback for users in that scope whose language has no dedicated commands.",
     "inputSchema": {
      "type": "object", "required": ["commands"],
