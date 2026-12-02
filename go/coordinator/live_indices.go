@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -50,18 +56,27 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		return out, fail(400, "projectId must not be empty")
 	}
 	d, ctx := q.db(), q.ctx()
-	if err := d.LiveStatementTimeout(ctx, liveStatementTimeout); err != nil {
-		return out, err
-	}
-	flow, err := d.LiveFlowByReason(ctx, db.LiveFlowByReasonParams{WinFrom: from, WinTo: to, ProjectID: r.ProjectId})
+	endTimeoutSetup := startLiveIndexQuery(ctx, "LiveStatementTimeout")
+	err := d.LiveStatementTimeout(ctx, liveStatementTimeout)
+	endTimeoutSetup(err)
 	if err != nil {
 		return out, err
 	}
-	spend, err := d.LiveIndexSpend(ctx, db.LiveIndexSpendParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+	flow, err := liveIndexQuery(ctx, "LiveFlowByReason", func(ctx context.Context) ([]db.LiveFlowByReasonRow, error) {
+		return d.LiveFlowByReason(ctx, db.LiveFlowByReasonParams{WinFrom: from, WinTo: to, ProjectID: r.ProjectId})
+	})
 	if err != nil {
 		return out, err
 	}
-	results, err := d.LiveIndexResults(ctx, db.LiveIndexResultsParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+	spend, err := liveIndexQuery(ctx, "LiveIndexSpend", func(ctx context.Context) ([]db.LiveIndexSpendRow, error) {
+		return d.LiveIndexSpend(ctx, db.LiveIndexSpendParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+	})
+	if err != nil {
+		return out, err
+	}
+	results, err := liveIndexQuery(ctx, "LiveIndexResults", func(ctx context.Context) ([]db.LiveIndexResultsRow, error) {
+		return d.LiveIndexResults(ctx, db.LiveIndexResultsParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+	})
 	if err != nil {
 		return out, err
 	}
@@ -82,6 +97,32 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		}
 	}
 	return out, nil
+}
+
+func liveIndexQuery[T any](ctx context.Context, name string, query func(context.Context) (T, error)) (T, error) {
+	end := startLiveIndexQuery(ctx, name)
+	value, err := query(ctx)
+	end(err)
+	return value, err
+}
+
+// The name is a fixed sqlc identifier. Timing includes the database round trip and row scanning.
+func startLiveIndexQuery(ctx context.Context, name string) func(error) {
+	_, span := obs.Start(obs.WithRun(ctx, obs.Run{}), "analytics_live_indices."+name+".sql", obs.KindInternal)
+	return func(err error) {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "57014" {
+			span.Set("db.sqlstate", "57014")
+			// 57014 also covers other cancellations. Only the statement-timeout diagnostic identifies this one.
+			if pgErr.Message == "canceling statement due to statement timeout" {
+				span.Fail("timeout")
+			}
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil // The statement succeeded and returned no row.
+		}
+		span.End(err)
+	}
 }
 
 func liveFlowPoints(rows []db.LiveFlowByReasonRow) []contract.LiveFlowPoint {
