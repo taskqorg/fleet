@@ -136,7 +136,7 @@ Task details flag a missing completion report for the latest confirmed successfu
 
 Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
-[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work after a blocker clears, routes idle tasks to duty and returns legacy bot acceptances to people.
+[Task recovery and escalation](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes unblocked work, routes stalls to the manager, HAL0 and the owner, and returns legacy bot acceptances to people.
 
 Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 

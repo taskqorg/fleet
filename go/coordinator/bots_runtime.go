@@ -681,7 +681,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		return nil, "", false, err
 	}
 	if len(problems) > 0 {
-		if err := recordProblemWake(q, problems); err != nil {
+		if err := recordProblemWake(q, problems, e.ID); err != nil {
 			return nil, "", false, err
 		}
 	}

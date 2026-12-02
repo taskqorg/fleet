@@ -333,13 +333,14 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
    AND (w.kind<>'problem-task' OR NOT EXISTS (SELECT 1 FROM question offer WHERE offer.task_id=t.id
     AND offer.kind='acceptance' AND offer.state='open' AND offer.addressed_to LIKE 'bot:%' AND offer.tombstoned_at IS NULL)))
  AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
-   WHERE s.task_id=t.id AND tr.enabled AND tr.next_at IS NOT NULL)
+   WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>sqlc.arg(idle_before)::timestamptz))
- AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id)
+ AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id
+   AND (p.stall_since IS NULL OR NOT sqlc.arg(include_open_stall)::boolean))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
    AND p.closed_at>sqlc.arg(idle_before)::timestamptz)
 ORDER BY t.updated_at,t.id;

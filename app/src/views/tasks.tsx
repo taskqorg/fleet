@@ -4,7 +4,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  ListDetail, LiveRow, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
+  ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
   questionImageReturnPending,
@@ -534,6 +534,12 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Show when={ms(t()!.createdAt)}>{at => <AgeChip t={at()} />}</Show>
             <Show when={prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>
           </div>
+          <Show when={t()?.stall} keyed>{stall =>
+            <p class="state-line">
+              <LiveStallReason reason={stall.reason} tone={stall.kind === 'question' ? 'attention' : 'danger'} />
+              <span>Stalled since <time datetime={new Date(stall.since).toISOString()}>{exact(stall.since)}</time></span>
+            </p>
+          }</Show>
           <Show when={prs().length > 0}>
             <ul class="live-list" aria-label="Pull requests">
               <For each={prs()}>{pr => (

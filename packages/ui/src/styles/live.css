@@ -406,3 +406,48 @@
     .li-head p, .li-stat time, .li-cost-detail { font-size: var(--font-size-xs); }
   }
 }
+
+
+@layer controls {
+  .stall-count {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--tone-fg);
+  }
+  .stall-count .icon {
+    inline-size: var(--size-icon-sm);
+    block-size: var(--size-icon-sm);
+  }
+  .lrow[data-kind="task"] .lr-in {
+    min-block-size: var(--size-row-2);
+  }
+  .lr-in > .row-facts:has(.stall-reason) {
+    flex: 1 0 calc(100% - var(--space-6));
+    min-inline-size: 0;
+    max-inline-size: calc(100% - var(--space-6));
+    margin-inline-start: var(--space-6);
+    padding-block-start: var(--space-1);
+  }
+  .stall-reason {
+    color: var(--tone-fg);
+    flex: 1 1 0;
+    font-family: var(--font-sans);
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .stall-since {
+    flex: none;
+    white-space: nowrap;
+  }
+  [data-stalled-work-preview] .stall-preview {
+    max-inline-size: calc(var(--size-list) + var(--space-7));
+  }
+  [data-stalled-work-preview] .stall-detail {
+    padding: var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+}
