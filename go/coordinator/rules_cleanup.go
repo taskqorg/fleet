@@ -33,7 +33,7 @@ func envFloat(k string, d float64) float64 {
 }
 
 // diskKeys: the host.disk attributes that add up to Fleet's bytes on a host.
-var diskKeys = []string{"sessions_worktree", "sessions_other", "run_tmp", "tmp_owned", "releases", "harnesses", "journal", "candidates", "spool"}
+var diskKeys = []string{"sessions_worktree", "sessions_other", "run_tmp", "tmp_owned", "releases", "harnesses", "journal", "candidates", "spool", "project_go_cache"}
 
 // cleanupSpanRules: disk-growth and orphan over the span table.
 func cleanupSpanRules(ctx context.Context) ([]contract.Finding, error) {
@@ -149,7 +149,7 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				if s.Kept > 0 {
 					sentences = append(sentences, fmt.Sprintf("On %s, cleanup.keepWhen retained worktrees from settled sessions (%d).", h, s.Kept))
 				}
-				sentences = append(sentences, "The default cleanup.keepWhen can retain worktrees for uncommitted changes, unpushed commits, or a failed teardown script.")
+				sentences = append(sentences, "A teardown can keep an unpushed checkout or a worktree whose teardown script failed.")
 				text(&f, strings.Join(sentences, " "))
 				out = append(out, f)
 			}
@@ -178,7 +178,7 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 		for _, r := range failing {
 			h := r.HostID
 			f := contract.Finding{Rule: "cleanup-failing", Subject: h, Value: float64(r.N), Cause: "problem:host:" + h + ":cleanup-failing", HostId: ptr(h), Exemplars: []string{}}
-			text(&f, fmt.Sprintf("%d worktree teardowns on %s failed to remove their worktree in the last day.", r.N, h))
+			text(&f, fmt.Sprintf("%d worktree teardowns on %s reported a cleanup or recovery gap in the last day.", r.N, h))
 			out = append(out, f)
 		}
 		frequencyMu.Lock()
@@ -227,25 +227,27 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		params["host"] = *r.Host
 		where += " AND host_id = {host:String}"
 	}
-	cols := make([]string, 0, len(diskKeys)+4)
-	for _, k := range append(append([]string{}, diskKeys...), "sessions_worktree_count", "sessions_other_count", "free", "total") {
-		cols = append(cols, "max(toFloat64OrZero(attrs['fleet.disk."+k+"']))")
+	names := append(append([]string{}, diskKeys...), "sessions_worktree_count", "sessions_other_count", "free", "total",
+		"sessions_go_cache", "sessions_logs", "sessions_worktree_files", "sessions_egm", "sessions_input",
+		"session_go_cache_count", "sessions_without_worktree_older_than_two_hours")
+	cols := make([]string, 0, len(names))
+	for _, k := range names {
+		cols = append(cols, "max(toFloat64OrNull(attrs['fleet.disk."+k+"']))")
 	}
 	var rows []struct {
 		HostID, Day string
-		Values      []float64
+		Values      []*float64
 	}
 	if err := spanStore.Query(q.ctx(), `SELECT host_id AS HostID, toString(toDate(start)) AS Day, [`+strings.Join(cols, ", ")+`] AS Values
 	FROM span WHERE name = 'host.disk' AND start >= now64() - toIntervalDay({d:UInt32}) AND `+where+`
 	GROUP BY host_id, Day ORDER BY host_id, Day`, params, &rows); err != nil {
 		return out, fail(400, "span store: "+err.Error())
 	}
-	names := append(append([]string{}, diskKeys...), "sessions_worktree_count", "sessions_other_count", "free", "total")
 	for _, x := range rows {
 		p := contract.TelemetryDiskPoint{HostId: x.HostID, Day: x.Day, Values: map[string]float64{}}
 		for i, v := range x.Values {
-			if i < len(names) {
-				p.Values[names[i]] = v
+			if i < len(names) && v != nil {
+				p.Values[names[i]] = *v
 			}
 		}
 		out.Points = append(out.Points, p)

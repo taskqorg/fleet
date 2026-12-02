@@ -44,6 +44,7 @@ type transferJob struct {
 	StoreId        string              `json:"storeId"`
 	Url            string              `json:"url"`
 	StagingKey     *string             `json:"stagingKey"`
+	Digest         string              `json:"sha256,omitempty"`
 	Size           *uint64             `json:"size"`
 	PartSize       *uint64             `json:"partSize"`
 	Source         transferSource      `json:"source"`
@@ -484,6 +485,7 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 	path := body.Path
 	var digest string
 	var size int64
+
 	if body.Url != "verifying" || str0(body.ArtifactId) == "" {
 		var err error
 		digest, size, err = hashFile(path)
@@ -538,9 +540,16 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 			body.ArtifactId = &a
 			body.StoreId = storeID
 			body.PartSize = &partSize
+			// Keep the coordinator's reservation bytes in the internal
+			// journal. An idempotent retry can have a different local spool.
+			body.Digest, body.Size = "", nil
+			if r.Sha256 != nil && r.Size != nil && *r.Size >= 0 {
+				body.Digest = *r.Sha256
+				body.Size = new(uint64(*r.Size))
+			}
 			if db != nil {
-				db.Exec("UPDATE transfers SET body=json_set(body,'$.artifactId',?,'$.storeId',?,'$.partSize',?),response=? WHERE id=?",
-					a, storeID, int64(partSize), enc(M{"artifactId": r.ArtifactId, "state": r.State}), id)
+				db.Exec("UPDATE transfers SET body=json_set(body,'$.artifactId',?,'$.storeId',?,'$.partSize',?,'$.sha256',?,'$.size',?),response=? WHERE id=?",
+					a, storeID, int64(partSize), body.Digest, r.Size, enc(M{"artifactId": r.ArtifactId, "state": r.State}), id)
 				wake(db, id)
 			}
 			switch r.State {

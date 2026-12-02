@@ -390,6 +390,8 @@ func (v *ArtifactPartsRequest) Validate() error {
 type ArtifactReserveReply struct {
 	ArtifactId string  `json:"artifactId"`
 	PartSize   *int64  `json:"partSize,omitempty"`
+	Sha256     *string `json:"sha256,omitempty"`
+	Size       *int64  `json:"size,omitempty"`
 	State      string  `json:"state"`
 	StoreId    *string `json:"storeId,omitempty"`
 }
@@ -708,10 +710,11 @@ const (
 	CapabilityAttachments         Capability = "attachments"
 	CapabilityPublishingCiRerunV1 Capability = "publishing-ci-rerun-v1"
 	CapabilityAgentSiteAccessV1   Capability = "agent-site-access-v1"
+	CapabilityRetentionTeardownV1 Capability = "retention-teardown-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityAgentSiteAccessV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -1821,19 +1824,27 @@ func (v *HostDiagnosis) Validate() error {
 
 // HostDisk: bytes Fleet keeps on the host (docs/designs/fleet-host-cleanup.md#12-disk-readings)
 type HostDisk struct {
-	Candidates            *float64 `json:"candidates,omitempty"`
-	Free                  *float64 `json:"free,omitempty"`
-	Harnesses             *float64 `json:"harnesses,omitempty"`
-	Journal               *float64 `json:"journal,omitempty"`
-	Releases              *float64 `json:"releases,omitempty"`
-	RunTmp                *float64 `json:"runTmp,omitempty"`
-	SessionsOther         *float64 `json:"sessionsOther,omitempty"`
-	SessionsOtherCount    *int64   `json:"sessionsOtherCount,omitempty"`
-	SessionsWorktree      *float64 `json:"sessionsWorktree,omitempty"`
-	SessionsWorktreeCount *int64   `json:"sessionsWorktreeCount,omitempty"`
-	Spool                 *float64 `json:"spool,omitempty"`
-	TmpOwned              *float64 `json:"tmpOwned,omitempty"`
-	Total                 *float64 `json:"total,omitempty"`
+	Candidates                               *float64 `json:"candidates,omitempty"`
+	Free                                     *float64 `json:"free,omitempty"`
+	Harnesses                                *float64 `json:"harnesses,omitempty"`
+	Journal                                  *float64 `json:"journal,omitempty"`
+	ProjectGoCache                           *float64 `json:"projectGoCache,omitempty"`
+	Releases                                 *float64 `json:"releases,omitempty"`
+	RunTmp                                   *float64 `json:"runTmp,omitempty"`
+	SessionGoCacheCount                      *int64   `json:"sessionGoCacheCount,omitempty"`
+	SessionsEgm                              *float64 `json:"sessionsEgm,omitempty"`
+	SessionsGoCache                          *float64 `json:"sessionsGoCache,omitempty"`
+	SessionsInput                            *float64 `json:"sessionsInput,omitempty"`
+	SessionsLogs                             *float64 `json:"sessionsLogs,omitempty"`
+	SessionsOther                            *float64 `json:"sessionsOther,omitempty"`
+	SessionsOtherCount                       *int64   `json:"sessionsOtherCount,omitempty"`
+	SessionsWithoutWorktreeOlderThanTwoHours *int64   `json:"sessionsWithoutWorktreeOlderThanTwoHours,omitempty"`
+	SessionsWorktree                         *float64 `json:"sessionsWorktree,omitempty"`
+	SessionsWorktreeCount                    *int64   `json:"sessionsWorktreeCount,omitempty"`
+	SessionsWorktreeFiles                    *float64 `json:"sessionsWorktreeFiles,omitempty"`
+	Spool                                    *float64 `json:"spool,omitempty"`
+	TmpOwned                                 *float64 `json:"tmpOwned,omitempty"`
+	Total                                    *float64 `json:"total,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1877,6 +1888,7 @@ func (v *HostEvents) Validate() error {
 }
 
 type HostInventoryReply struct {
+	Deferred         *int64   `json:"deferred,omitempty"`
 	InventoryAt      *int64   `json:"inventoryAt,omitempty"`
 	Keep             int64    `json:"keep"`
 	RetainDiagnostic *bool    `json:"retainDiagnostic,omitempty"`
@@ -1896,8 +1908,9 @@ func (v *HostInventoryReply) Validate() error {
 }
 
 type HostInventoryRequest struct {
-	Disk     *HostDisk              `json:"disk,omitempty"`
-	Sessions []HostInventorySession `json:"sessions"`
+	Disk              *HostDisk              `json:"disk,omitempty"`
+	RetentionTeardown *bool                  `json:"retentionTeardown,omitempty"`
+	Sessions          []HostInventorySession `json:"sessions"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1919,10 +1932,12 @@ func (v *HostInventoryRequest) Validate() error {
 }
 
 type HostInventorySession struct {
-	Bytes     float64 `json:"bytes"`
-	ChangedAt float64 `json:"changedAt"`
-	Id        string  `json:"id"`
-	Output    *bool   `json:"output,omitempty"`
+	Bytes      float64  `json:"bytes"`
+	ChangedAt  float64  `json:"changedAt"`
+	Id         string   `json:"id"`
+	Output     *bool    `json:"output,omitempty"`
+	OutputOnly *bool    `json:"outputOnly,omitempty"`
+	Workspaces []string `json:"workspaces,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1932,6 +1947,8 @@ func (v *HostInventorySession) Validate() error {
 
 type HostLoad struct {
 	Cpus          *int64         `json:"cpus,omitempty"`
+	DiskFree      *float64       `json:"diskFree,omitempty"`
+	DiskTotal     *float64       `json:"diskTotal,omitempty"`
 	Load1         *float64       `json:"load1,omitempty"`
 	MemCompressed *float64       `json:"memCompressed,omitempty"`
 	MemFree       *float64       `json:"memFree,omitempty"`
@@ -2114,6 +2131,8 @@ const (
 	InventoryOutcomeBusyLaunchAndCommand InventoryOutcome = "busy-launch-and-command"
 	InventoryOutcomeJournalReadError     InventoryOutcome = "journal-read-error"
 	InventoryOutcomeGitCommonDirError    InventoryOutcome = "git-common-dir-error"
+	InventoryOutcomeOwnershipUnverified  InventoryOutcome = "ownership-unverified"
+	InventoryOutcomeBotRetained          InventoryOutcome = "bot-retained"
 	InventoryOutcomeUncommitted          InventoryOutcome = "uncommitted"
 	InventoryOutcomeGitStatusError       InventoryOutcome = "git-status-error"
 	InventoryOutcomeUnpushed             InventoryOutcome = "unpushed"
@@ -2125,7 +2144,7 @@ const (
 )
 
 // InventoryOutcomeValues lists every InventoryOutcome in schema order.
-var InventoryOutcomeValues = []InventoryOutcome{InventoryOutcomeBusyLaunch, InventoryOutcomeBusyCommand, InventoryOutcomeBusyLaunchAndCommand, InventoryOutcomeJournalReadError, InventoryOutcomeGitCommonDirError, InventoryOutcomeUncommitted, InventoryOutcomeGitStatusError, InventoryOutcomeUnpushed, InventoryOutcomeGitReachabilityError, InventoryOutcomeTeardownFailed, InventoryOutcomeNoWorktree, InventoryOutcomeWorktreeRemoveFailed, InventoryOutcomeRemoved}
+var InventoryOutcomeValues = []InventoryOutcome{InventoryOutcomeBusyLaunch, InventoryOutcomeBusyCommand, InventoryOutcomeBusyLaunchAndCommand, InventoryOutcomeJournalReadError, InventoryOutcomeGitCommonDirError, InventoryOutcomeOwnershipUnverified, InventoryOutcomeBotRetained, InventoryOutcomeUncommitted, InventoryOutcomeGitStatusError, InventoryOutcomeUnpushed, InventoryOutcomeGitReachabilityError, InventoryOutcomeTeardownFailed, InventoryOutcomeNoWorktree, InventoryOutcomeWorktreeRemoveFailed, InventoryOutcomeRemoved}
 
 // Valid: v is one of the schema's values.
 func (v InventoryOutcome) Valid() bool {
@@ -2969,11 +2988,16 @@ func (v ProjectOperation) Valid() bool {
 
 // ProjectPayload: readiness, base-updated and teardown: the project context plus kind-specific fields
 type ProjectPayload struct {
-	Branch        *bool                      `json:"branch,omitempty"`
-	DeleteBranch  *bool                      `json:"deleteBranch,omitempty"`
-	OutputsStored *bool                      `json:"outputsStored,omitempty"`
-	Project       map[string]json.RawMessage `json:"project,omitempty"`
-	Step          *bool                      `json:"step,omitempty"`
+	BotConversation   *bool                      `json:"botConversation,omitempty"`
+	Branch            *bool                      `json:"branch,omitempty"`
+	DeleteBranch      *bool                      `json:"deleteBranch,omitempty"`
+	MergedHead        *string                    `json:"mergedHead,omitempty"`
+	OutputProof       []TeardownOutput           `json:"outputProof,omitempty"`
+	OutputsStored     *bool                      `json:"outputsStored,omitempty"`
+	PreserveSource    *bool                      `json:"preserveSource,omitempty"`
+	Project           map[string]json.RawMessage `json:"project,omitempty"`
+	RetentionTeardown *bool                      `json:"retentionTeardown,omitempty"`
+	Step              *bool                      `json:"step,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -2995,6 +3019,11 @@ func (v *ProjectPayload) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectPayload) Validate() error {
+	for i := range v.OutputProof {
+		if err := Check(&v.OutputProof[i], "outputProof"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -3746,6 +3775,7 @@ type StartPayload struct {
 	Account             *string                    `json:"account,omitempty"`
 	AgentConfig         map[string]json.RawMessage `json:"agentConfig,omitempty"`
 	Attachments         []StartAttachment          `json:"attachments,omitempty"`
+	BotConversation     *bool                      `json:"botConversation,omitempty"`
 	Branch              *bool                      `json:"branch,omitempty"`
 	Connections         []json.RawMessage          `json:"connections,omitempty"`
 	Effort              *string                    `json:"effort,omitempty"`
@@ -3971,6 +4001,8 @@ func (v *StoresRequest) Validate() error {
 // Teardown: data of a teardown event
 type Teardown struct {
 	BranchDeleted *bool                `json:"branchDeleted,omitempty"`
+	KeptRef       *string              `json:"keptRef,omitempty"`
+	MergedHead    *string              `json:"mergedHead,omitempty"`
 	Reason        *string              `json:"reason,omitempty"`
 	Removed       bool                 `json:"removed"`
 	Teardown      *ProjectScriptResult `json:"teardown,omitempty"`
@@ -4027,6 +4059,17 @@ func (v *TeardownCommand) Validate() error {
 			return err
 		}
 	}
+	return nil
+}
+
+type TeardownOutput struct {
+	Name   string `json:"name"`
+	Sha256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TeardownOutput) Validate() error {
 	return nil
 }
 

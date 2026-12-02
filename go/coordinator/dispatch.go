@@ -2094,6 +2094,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	accountChange := false
 	// A bot conversation's account change is decided above (checkBotDispatchCompatibility), with its own handoff.
 	bot := e.BotContext != nil || deref(liveSession.BotID) != ""
+	p.BotConversation = ptr(bot)
 	if p.NativeSessionId != nil && binding != nil && !d.NativeStale && !bot {
 		under, err := nativeAccount(q, &liveSession, d.LastAccount)
 		if err != nil {

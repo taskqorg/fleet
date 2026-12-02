@@ -804,7 +804,7 @@ func sessionArchive(q *Request, sid string) (any, error) {
 		return nil, err
 	}
 	for i := range es {
-		if !es[i].terminal() && !es[i].unconfirmed() {
+		if !es[i].terminal() {
 			return nil, fail(409, "Execution active")
 		}
 	}
@@ -827,7 +827,15 @@ func sessionArchive(q *Request, sid string) (any, error) {
 	if last == nil {
 		return sessionArchived{SessionID: sid, ArchivedAt: at}, nil
 	}
-	return teardownCommand(q, s, *last, false)
+	rows, err := q.db().InventorySessions(q.ctx(), []string{sid})
+	if err != nil {
+		return nil, err
+	}
+	r := rows[0]
+	if r.Busy || r.Asking || r.Uploading {
+		return sessionArchived{SessionID: sid, ArchivedAt: at}, nil
+	}
+	return teardownCommandWith(q, s, *last, teardownFlags{preserveSource: true, outputsStored: r.OutputsStored != nil && *r.OutputsStored})
 }
 
 // sessionDeleteArchive: a deleted session is archived (object_delete, cleanup.go tombstone) and its worktree torn down
@@ -871,14 +879,19 @@ type teardownSkipped struct {
 
 // teardownPayload: a teardown command's payload: the worktree to remove and how.
 type teardownPayload struct {
-	WorkspaceKey     json.RawMessage `json:"workspaceKey,omitempty"`
-	DeleteBranch     bool            `json:"deleteBranch,omitempty"`
-	OutputsStored    bool            `json:"outputsStored,omitempty"`
-	Step             bool            `json:"step,omitempty"`
-	ProjectID        string          `json:"projectId,omitempty"`
-	Project          json.RawMessage `json:"project,omitempty"`
-	WorkingDirectory string          `json:"workingDirectory,omitempty"`
-	Branch           *bool           `json:"branch,omitempty"`
+	WorkspaceKey      json.RawMessage           `json:"workspaceKey,omitempty"`
+	DeleteBranch      bool                      `json:"deleteBranch,omitempty"`
+	OutputsStored     bool                      `json:"outputsStored,omitempty"`
+	OutputProof       []contract.TeardownOutput `json:"outputProof,omitempty"`
+	RetentionTeardown bool                      `json:"retentionTeardown"`
+	PreserveSource    bool                      `json:"preserveSource,omitempty"`
+	BotConversation   bool                      `json:"botConversation,omitempty"`
+	MergedHead        string                    `json:"mergedHead,omitempty"`
+	Step              bool                      `json:"step,omitempty"`
+	ProjectID         string                    `json:"projectId,omitempty"`
+	Project           json.RawMessage           `json:"project,omitempty"`
+	WorkingDirectory  string                    `json:"workingDirectory,omitempty"`
+	Branch            *bool                     `json:"branch,omitempty"`
 }
 
 // teardownCommand: the teardown of a session's worktree on the host of its last execution (an agentCommand), or why
@@ -892,7 +905,10 @@ func teardownCommand(q *Request, s agentSession, last agentExecution, deleteBran
 // teardownFlags: how the host treats the worktree (docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind):
 // outputsStored lets worktree/output go before keepWhen; step marks a pipeline step session.
 type teardownFlags struct {
-	deleteBranch, outputsStored, step bool
+	deleteBranch, outputsStored, step, preserveSource bool
+	merges                                            map[string]sessionMergeEvidence
+	mergeRequired                                     bool
+	priorKeep                                         db.KeptTeardownWorkspacesRow
 }
 
 // legacyTeardownWorkspace recovers the launch settings for a project run that predates dispatch snapshots.
@@ -929,7 +945,7 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if live, err := knownHost(q, host); err != nil || !live {
 		return teardownSkipped{SessionID: sid, Cleanup: "skipped", Reason: "host-gone"}, err
 	}
-	var payload teardownPayload
+	payload := teardownPayload{RetentionTeardown: true, BotConversation: s.BotID != "", PreserveSource: f.preserveSource}
 	missingWorkspace := teardownSkipped{SessionID: sid, Cleanup: "unknown", Reason: "cleanup_context_unknown: original workspace settings unavailable"}
 	if last.Dispatch == nil && last.ProjectID != "" {
 		if found, err := legacyTeardownWorkspace(q, last, &payload); err != nil || !found {
@@ -944,7 +960,7 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 		payload.WorkspaceKey = d["workspaceKey"]
 	}
 	workingDirectory := d.val("workingDirectory")
-	payload.DeleteBranch, payload.OutputsStored, payload.Step = deleteBranch, f.outputsStored, f.step
+	payload.DeleteBranch, payload.Step = deleteBranch, f.step
 	if p := d.text("projectId"); p != "" {
 		workspace := rawObject(last.rest).object("workspaceSnapshot")
 		snapshots := rawObject(s.rest).object("workspaceSnapshots")
@@ -966,11 +982,42 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if w, _ := workingDirectory.(string); w != "" {
 		payload.WorkingDirectory = w
 	}
+	if last.Dispatch != nil {
+		payload.Branch = last.Dispatch.Branch
+	}
 	if payload.Branch == nil && s.Branch != nil && !*s.Branch { // a session started without a branch (presets.go): its worktree was detached
 		payload.Branch = s.Branch
 	}
+	rows, err := q.db().SessionTeardownOutputs(q.ctx(), &sid)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		payload.OutputProof = append(payload.OutputProof, contract.TeardownOutput{Name: row.Name, Size: row.Size, Sha256: row.ContentHash})
+	}
+	payload.OutputsStored = f.outputsStored && len(payload.OutputProof) > 0
+	if len(f.merges) > 0 && (payload.Branch == nil || *payload.Branch) {
+		var project contract.ProjectContext
+		if json.Unmarshal(payload.Project, &project) == nil {
+			prefix := "fleet"
+			if project.Worktree != nil && project.Worktree.BranchPrefix != nil {
+				prefix = *project.Worktree.BranchPrefix
+			}
+			var workspace string
+			_ = json.Unmarshal(payload.WorkspaceKey, &workspace)
+			payload.MergedHead = f.merges[prefix+"/"+contract.WorkspaceSession(sid, workspace)].Head
+		}
+	}
+	if f.mergeRequired && payload.MergedHead == "" {
+		return teardownSkipped{SessionID: sid, Cleanup: "unknown", Reason: "cleanup_merge_workspace_unknown"}, nil
+	}
+
+	if f.priorKeep.Reason == "unpushed" && !payload.DeleteBranch && payload.MergedHead == f.priorKeep.MergedHead {
+		return teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: "unpushed"}, nil
+	}
+
 	c := agentCommand{ID: newID(), ExecutionID: last.ID, SessionID: sid, HostID: host, ProjectID: firstString(last.ProjectID, s.ProjectID), Kind: "teardown", Payload: jsonBytes(payload), Status: "pending"}
-	err := commandPut(q, &c)
+	err = commandPut(q, &c)
 	return c, err
 }
 
@@ -981,32 +1028,12 @@ func deliveredTeardown(q *Request, taskID string) error {
 	if err != nil {
 		return err
 	}
-	for _, sid := range sids {
-		s, err := sessionByID(q, sid)
-		if errors.Is(err, errNotFound) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if old, err := teardownPending(q, sid); err != nil || len(old) > 0 {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		es, err := agentExecutions(q, sid)
-		if err != nil {
-			return err
-		}
-		active := false
-		for i := range es {
-			active = active || (!es[i].terminal() && !es[i].unconfirmed())
-		}
-		last := lastOnHost(es)
-		if active || last == nil {
-			continue
-		}
-		if _, err := teardownCommand(q, s, *last, true); err != nil {
+	rows, err := q.db().InventorySessions(q.ctx(), sids)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if _, err := inventoryTeardownOf(q, "", r, nil); err != nil {
 			return err
 		}
 	}

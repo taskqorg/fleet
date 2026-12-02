@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -183,18 +184,27 @@ func treeSize(d string) int64 {
 	return size
 }
 
-func measureTree(d string) (int64, bool) {
+func measureTree(d string) (int64, bool) { return measureTreeFiles(d, nil) }
+
+func measureTreeFiles(d string, observe func(string, int64, bool)) (int64, bool) {
 	var n int64
 	complete := true
-	_ = filepath.WalkDir(d, func(_ string, e fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(d, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			complete = false
-		} else if !e.IsDir() {
+		} else if e.IsDir() {
+			if observe != nil && path != d {
+				observe(strings.TrimPrefix(path, d+string(filepath.Separator)), 0, true)
+			}
+		} else {
 			i, err := e.Info()
 			if err != nil {
 				complete = false
 			} else {
 				n += i.Size()
+				if observe != nil {
+					observe(strings.TrimPrefix(path, d+string(filepath.Separator)), i.Size(), false)
+				}
 			}
 		}
 		return nil
@@ -252,27 +262,89 @@ func cleanupAtStart(root string, unresolved map[string]bool) {
 
 // startSweep: at start and every hour, remove session directories nothing needs any more (sweepSessions) and, with
 // FLEET_TMP_SWEEP=owned (a host whose executor has a user of its own), top-level entries of /tmp the executor user owns.
-// Both use one age, FLEET_TMP_SWEEP_AGE_HOURS (24): nothing in the entry changed for that long.
+// Both use FLEET_TMP_SWEEP_AGE_HOURS (1): nothing in the entry changed for that long.
 func (e *executor) startSweep() {
-	age := time.Duration(setting("FLEET_TMP_SWEEP_AGE_HOURS", 24)) * time.Hour
+	roots := e.sessionSweepRoots()
 	tmp := os.Getenv("FLEET_TMP_SWEEP") == "owned"
-	roots := []string{e.sessions}
-	if legacy := filepath.Join(e.root, "sessions"); legacy != e.sessions {
-		roots = append(roots, legacy)
-	}
 	errtrack.Go("cleanup.sweep", func() {
 		for {
-			now := time.Now()
 			diagnostic := e.newInventoryDiagnostic()
-			c := sweepSessions(roots, e.sessionCleanupBlock, age, now, diagnostic)
-			if tmp {
-				c.add(sweepTmp("/tmp", age, now))
-			}
+			c := e.sweepLocal(roots, tmp, diagnostic)
 			c.add(e.inventoryPass(roots, tmp, diagnostic))
 			c.record("sweep")
 			time.Sleep(time.Hour)
 		}
 	})
+}
+
+func (e *executor) sessionSweepRoots() []string {
+	roots := []string{e.sessions}
+	if legacy := filepath.Join(e.root, "sessions"); legacy != e.sessions {
+		roots = append(roots, legacy)
+	}
+	return roots
+}
+
+func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDiagnostic) cleanupLedger {
+	now := time.Now()
+	age := time.Duration(setting("FLEET_TMP_SWEEP_AGE_HOURS", 1)) * time.Hour
+	c := sweepSessionRoots(roots, age, now, diagnostic, func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome {
+		e.cleanupMu.Lock()
+		defer e.cleanupMu.Unlock()
+		if block := e.sessionCleanupBlock(filepath.Base(path)); block != "" {
+			if block == contract.InventoryOutcomeJournalReadError {
+				return contract.InventorySweepOutcomeJournalReadError
+			}
+			return contract.InventorySweepOutcomeBusy
+		}
+		if err := e.proveSweepOutputs(path); err != nil {
+			return contract.InventorySweepOutcomeProtected
+		}
+		return quarantineSweepDir(path, st, gone)
+	})
+	c.add(e.sweepLegacyGoCaches(roots))
+	if tmp {
+		c.add(sweepTmp("/tmp", age, now))
+	}
+	return c
+}
+
+// A legacy Go cache is disposable even when its worktree has to stay. The
+// journal guard also protects workers started before the shared-cache release.
+func (e *executor) sweepLegacyGoCaches(roots []string) cleanupLedger {
+	var c cleanupLedger
+	for _, root := range roots {
+		sessions, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, session := range sessions {
+			if !session.IsDir() || strings.HasPrefix(session.Name(), ".") {
+				continue
+			}
+			dirs, err := sessionWorkspaceDirs(filepath.Join(root, session.Name()))
+			if err != nil {
+				continue
+			}
+			for _, dir := range dirs {
+				cache := filepath.Join(dir, "go-cache")
+				if !realDirectory(cache) || !e.insideDirs(dir) {
+					continue
+				}
+				e.cleanupMu.Lock()
+				if !e.sessionBusy(session.Name()) {
+					if err := c.removeDir(cache); err != nil {
+						diagnostic := fmt.Errorf("legacy Go cache removal failed")
+						_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
+						span.Set("fleet.cleanup.trigger", "legacy-go-cache")
+						span.End(diagnostic)
+					}
+				}
+				e.cleanupMu.Unlock()
+			}
+		}
+	}
+	return c
 }
 
 // sessionBusy: the journal holds an open command of the session (accepted, so preparation may be writing into its
@@ -284,9 +356,16 @@ func (e *executor) sessionBusy(session string) bool {
 
 // sessionCleanupBlock classifies the same fail-closed journal guard for inventory and the age sweep.
 func (e *executor) sessionCleanupBlock(session string) contract.InventoryOutcome {
+	return e.sessionCleanupBlockExcept(session, "")
+}
+
+func (e *executor) sessionCleanupBlockExcept(session, command string) contract.InventoryOutcome {
+	if e.db == nil {
+		return contract.InventoryOutcomeJournalReadError
+	}
 	var launches, commands int
 	err := e.db.QueryRow(`SELECT (SELECT count(*) FROM launches WHERE session=?1),
-		(SELECT count(*) FROM commands WHERE (terminal=0 OR script_staging_held=1) AND coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId'))=?1)`, session).Scan(&launches, &commands)
+		(SELECT count(*) FROM commands WHERE id<>?2 AND (terminal=0 OR script_staging_held=1) AND coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId'))=?1)`, session, command).Scan(&launches, &commands)
 	switch {
 	case err != nil:
 		return contract.InventoryOutcomeJournalReadError
@@ -306,6 +385,21 @@ func (e *executor) sessionCleanupBlock(session string) contract.InventoryOutcome
 // journaled, and nothing in it changed for age. What remains is rebuilt by the next turn: per-run logs already sent,
 // inputs fetched per run, caches.
 func sweepSessions(roots []string, block func(string) contract.InventoryOutcome, age time.Duration, now time.Time, diagnostic *inventoryDiagnostic) cleanupLedger {
+	return sweepSessionRoots(roots, age, now, diagnostic, func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome {
+		switch block(filepath.Base(path)) {
+		case contract.InventoryOutcomeJournalReadError:
+			return contract.InventorySweepOutcomeJournalReadError
+		case "":
+			return quarantineSweepDir(path, st, gone)
+		default:
+			return contract.InventorySweepOutcomeBusy
+		}
+	})
+}
+
+func sweepSessionRoots(roots []string, age time.Duration, now time.Time, diagnostic *inventoryDiagnostic,
+	quarantine func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome) cleanupLedger {
+
 	var c cleanupLedger
 	for _, root := range roots {
 		entries, err := os.ReadDir(root)
@@ -318,11 +412,7 @@ func sweepSessions(roots []string, block func(string) contract.InventoryOutcome,
 			if err != nil || !st.IsDir() {
 				continue
 			}
-			if w, _ := filepath.Glob(filepath.Join(p, "worktree*")); len(w) > 0 {
-				diagnostic.swept(p, contract.InventorySweepOutcomeWorktreeLike)
-				continue
-			}
-			if w, _ := filepath.Glob(filepath.Join(p, "workspaces", "*", "worktree*")); len(w) > 0 {
+			if hasWorktree(p) {
 				diagnostic.swept(p, contract.InventorySweepOutcomeWorktreeLike)
 				continue
 			}
@@ -335,28 +425,45 @@ func sweepSessions(roots []string, block func(string) contract.InventoryOutcome,
 				diagnostic.swept(p, contract.InventorySweepOutcomeRecent)
 				continue
 			}
-			// The journal is asked last, and the directory is first renamed away: a command accepted after that check
-			// prepares into a fresh directory instead of one being removed.
-			if reason := block(en.Name()); reason != "" {
-				outcome := contract.InventorySweepOutcomeBusy
-				if reason == contract.InventoryOutcomeJournalReadError {
-					outcome = contract.InventorySweepOutcomeJournalReadError
-				}
-				diagnostic.swept(p, outcome)
+			gone := filepath.Join(root, ".sweep-"+en.Name())
+			if strings.HasPrefix(en.Name(), ".sweep-") {
+				gone = p // finish a removal interrupted after quarantine
+			}
+			if reason := quarantine(p, st, gone); reason != "" {
+				diagnostic.swept(p, reason)
 				continue
 			}
-			gone := filepath.Join(root, ".sweep-"+en.Name())
-			switch {
-			case os.Rename(p, gone) != nil:
-				diagnostic.swept(p, contract.InventorySweepOutcomeRenameFailed)
-			case c.removeDir(gone) != nil:
+			if c.removeDir(gone) != nil {
 				diagnostic.swept(p, contract.InventorySweepOutcomeRemoveFailed)
-			default:
+			} else {
 				diagnostic.swept(p, contract.InventorySweepOutcomeRemoved)
 			}
+
 		}
 	}
 	return c
+}
+
+func quarantineSweepDir(path string, observed fs.FileInfo, gone string) contract.InventorySweepOutcome {
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(current, observed) || !current.ModTime().Equal(observed.ModTime()) {
+		return contract.InventorySweepOutcomeRecent
+	}
+	if path != gone {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) || os.Rename(path, gone) != nil {
+			return contract.InventorySweepOutcomeRenameFailed
+		}
+	}
+	return ""
+}
+
+func hasWorktree(dir string) bool {
+	for _, pattern := range []string{filepath.Join(dir, "worktree*"), filepath.Join(dir, "workspaces", "*", "worktree*")} {
+		if paths, _ := filepath.Glob(pattern); len(paths) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *cleanupLedger) add(o cleanupLedger) {

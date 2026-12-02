@@ -537,25 +537,18 @@ func TestDeliveryTaskReconcileAuditEntry(t *testing.T) {
 	}
 }
 
+// Only a confirmed merge of the same-repository branch can authorize teardown.
 func TestDeliveryTeardownNeedsMerge(t *testing.T) {
-	closed := "45b43cf3-dbe5-4334-b9a4-c4e11e674ca4"
-	merged := "08a24aa8-535b-4aa3-acaf-f7f0433132bf"
-	deliveryMu.Lock()
-	before := deliveryLast
-	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
-		"example/repo": {delivered: []deliveryMergedPR{
-			{Branch: "fleet/" + closed, Stage: "closed"},
-			{Branch: "fleet/" + merged, Stage: "releasing", MergedAt: "2026-11-27T12:00:00Z"},
-		}},
-	}}
-	deliveryMu.Unlock()
-	t.Cleanup(func() {
-		deliveryMu.Lock()
-		deliveryLast = before
-		deliveryMu.Unlock()
-	})
-	if sessions := mergedSessionIDs(); sessions[closed] || !sessions[merged] {
-		t.Fatalf("teardown merge evidence = %v", sessions)
+	const sid = "08a24aa8-535b-4aa3-acaf-f7f0433132bf"
+	branch, sha := "fleet/"+sid, strings.Repeat("a", 40)
+	const at = "2026-11-27T12:00:00Z"
+	var evidence []sessionMergeEvidence
+	evidence = appendSessionMerge(evidence, "fleet", branch, sha, "", true)
+	evidence = appendSessionMerge(evidence, "fleet", branch, sha, at, false)
+	evidence = appendSessionMerge(evidence, "fleet", "fleet/not-a-session", sha, at, true)
+	evidence = appendSessionMerge(evidence, "fleet", branch, sha, at, true)
+	if len(evidence) != 1 || evidence[0].Session != sid || evidence[0].Head != sha {
+		t.Fatalf("teardown merge evidence = %v", evidence)
 	}
 }
 

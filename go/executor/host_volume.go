@@ -1,0 +1,86 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/executor/supervise"
+	"golang.org/x/sys/unix"
+)
+
+// Query the volume containing the distribution's virtual disk. Reading the
+// guest's Statfs on WSL reports virtual capacity, even if its host volume is full.
+const wslVolumeScript = `
+$ErrorActionPreference = 'Stop'
+$name = $env:FLEET_WSL_VOLUME_DISTRO
+if (-not $name) {
+    $running = @(& wsl.exe --list --running --quiet | ForEach-Object { ($_ -replace [string][char]0, '').Trim() } | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $running.Length -ne 1) { exit 1 }
+    $name = $running[0]
+}
+$distro = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' |
+    Where-Object { $_.GetValue('DistributionName') -eq $name })
+if ($distro.Length -ne 1) { exit 1 }
+$name = $distro[0].GetValue('VhdFileName', 'ext4.vhdx')
+$base = $distro[0].GetValue('BasePath')
+if ($base.Length -gt 5 -and $base.StartsWith('\\?\') -and $base[5] -eq ':') { $base = $base.Substring(4) }
+$file = [IO.Path]::Combine($base, $name)
+$volume = @(Get-Volume -FilePath $file)
+if ($volume.Length -ne 1 -or $null -eq $volume[0].SizeRemaining) { exit 1 }
+[Console]::WriteLine(([string]$volume[0].SizeRemaining) + ' ' + ([string]$volume[0].Size))
+`
+
+func readHostVolume(root string) (free, total *float64) {
+	if platform() == string(contract.PlatformWin32) {
+		distro := envOr("FLEET_WSL_DISTRO_NAME", os.Getenv("WSL_DISTRO_NAME"))
+		powershell, err := exec.LookPath("powershell.exe")
+		if err != nil {
+			powershell = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+		}
+		cmd := newCmd(powershell, "")
+		cmd.Args = append(cmd.Args, "-NoProfile", "-NonInteractive", "-Command", wslVolumeScript)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "WSLENV=FLEET_WSL_VOLUME_DISTRO", "FLEET_WSL_VOLUME_DISTRO=" + distro}
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 4 * time.Second, KillLeftovers: true})
+		if err != nil || proc.Wait() != nil {
+			return nil, nil
+		}
+		return parseWindowsVolume(out.String())
+	}
+	var fs unix.Statfs_t
+	if unix.Statfs(root, &fs) != nil || fs.Blocks == 0 {
+		return nil, nil
+	}
+	return new(float64(fs.Bavail) * float64(fs.Bsize)), new(float64(fs.Blocks) * float64(fs.Bsize))
+}
+
+func parseWindowsVolume(output string) (*float64, *float64) {
+	fields := strings.Fields(output)
+	if len(fields) != 2 {
+		return nil, nil
+	}
+	free, ferr := strconv.ParseUint(fields[0], 10, 64)
+	total, terr := strconv.ParseUint(fields[1], 10, 64)
+	if ferr != nil || terr != nil || total == 0 || free > total {
+		return nil, nil
+	}
+	return new(float64(free)), new(float64(total))
+}
+
+// Perform one urgent pass when pressure starts; the hourly pass continues as
+// usual if the disk remains low. A failed read leaves pressure unknown.
+func (e *executor) placementDisk(read func() (*float64, *float64), sweep func()) (*float64, *float64) {
+	free, total := read()
+	if contract.HostDiskLow(free, total) && !e.diskPressured {
+		sweep()
+		free, total = read()
+	}
+	e.diskPressured = contract.HostDiskLow(free, total)
+	return free, total
+}

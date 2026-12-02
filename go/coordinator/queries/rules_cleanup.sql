@@ -4,7 +4,8 @@
 SELECT coalesce(e.host_id, '')::text AS host_id, count(*)::bigint AS n
 FROM event ev JOIN execution e ON e.id = ev.execution_id
 WHERE ev.type = 'teardown' AND ev.at >= now() - interval '1 day'
-  AND ev.payload->'data'->>'reason' IN ('teardown-failed', 'worktree-remove-failed')
+  AND ev.payload->'data'->>'reason' IN ('teardown-failed', 'worktree-remove-failed', 'output-unverified', 'source-unverified',
+    'stale-worktree-unverified', 'worktree-ownership-unknown', 'worktree-branch-unknown')
 GROUP BY 1;
 
 -- name: RulesRunFrequency :many

@@ -13,7 +13,7 @@ import (
 
 // Requirement: docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind: a run's stored outputs
 // are not work, so a teardown with outputs stored removes the worktree that only output/ made dirty, and an unknown
-// session's worktree goes through the same path. Risk: untracked output/ keeps every pipeline worktree forever
+// session's output remains until its retention can be verified. Risk: untracked output/ keeps every pipeline worktree forever
 // (2026-11-26: 502 left on three hosts).
 func TestTeardownDropsStoredOutput(t *testing.T) {
 	top, root := t.TempDir(), t.TempDir()
@@ -40,11 +40,13 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 	}
 	const id = "00000000-0000-4000-8000-000000000001" // invented session ID
 	kept := add(id)
-	if r := teardownWith(kept, id, top, proj(M{}), teardownOptions{}); r.Removed || str0(r.Reason) != "uncommitted" {
+	if r := teardownWith(kept, id, top, proj(M{}), teardownOptions{}); r.Removed || str0(r.Reason) != "output-unverified" {
 		t.Fatal("output must keep the worktree without outputsStored", r)
 	}
 	stored := add("stored")
-	if r := teardownWith(stored, "stored", top, proj(M{}), teardownOptions{dropOutput: true, deleteBranch: true}); !r.Removed {
+	if r := teardownWith(stored, "stored", top, proj(M{}), teardownOptions{outputProof: []contract.TeardownOutput{{
+		Name: "result.json", Size: 2, Sha256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+	}}, deleteBranch: true}); !r.Removed {
 		t.Fatal("stored outputs kept the worktree", str0(r.Reason))
 	}
 	unknown := add("unknown")
@@ -84,15 +86,15 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 	if report.Response != contract.InventoryResponseReceived || report.StartedAt != 123 || report.InventoryAt == nil || *report.InventoryAt != 456 {
 		t.Fatalf("uncorrelated report: %+v", report)
 	}
-	if c.dirs != 1 || exists(filepath.Join(unknown, "worktree")) || !exists(worktree) {
+	if c.dirs != 0 || !exists(filepath.Join(unknown, "worktree")) || !exists(worktree) {
 		t.Fatal("unexpected removal", c)
 	}
 	if len(report.Candidates) != 3 {
 		t.Fatalf("candidates: %+v", report.Candidates)
 	}
 	protected, removed := report.Candidates[0], report.Candidates[1]
-	if removed.Outcome != contract.InventoryOutcomeRemoved || removed.SessionId != nil || removed.Root != contract.InventoryRootEffective ||
-		protected.Outcome != contract.InventoryOutcomeUncommitted || str0(protected.SessionId) != id || protected.Root != contract.InventoryRootEffective ||
+	if removed.Outcome != contract.InventoryOutcomeOwnershipUnverified || removed.SessionId != nil || removed.Root != contract.InventoryRootEffective ||
+		protected.Outcome != contract.InventoryOutcomeOwnershipUnverified || str0(protected.SessionId) != id || protected.Root != contract.InventoryRootEffective ||
 		protected.Layout != contract.InventoryLayoutDirect {
 		t.Fatalf("outcomes: %+v", report.Candidates)
 	}
@@ -112,7 +114,7 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 	if diagnostic.incomplete || len(diagnostic.sample.Directories) != 3 ||
 		len(diagnostic.sample.Reconciled) != 3 ||
 		diagnostic.sample.Reconciled[1].Key != diagnostic.key(unknown) ||
-		diagnostic.sample.Reconciled[1].Outcome != contract.InventoryOutcomeRemoved ||
+		diagnostic.sample.Reconciled[1].Outcome != contract.InventoryOutcomeOwnershipUnverified ||
 		diagnostic.sample.Reconciled[2].Outcome != contract.InventoryOutcomeGitCommonDirError {
 		t.Fatalf("invalid projected outcome: %+v", diagnostic.sample)
 	}

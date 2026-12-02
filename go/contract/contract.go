@@ -173,12 +173,19 @@ type HostRoute[Req, Rep any] struct {
 	Long, Plain bool
 }
 
+// HostDiskLow is shared by the executor's urgent sweep and coordinator placement.
+func HostDiskLow(free, total *float64) bool {
+	return free != nil && total != nil && *free >= 0 && *total > 0 && *free <= *total &&
+		(*free < 30_000_000_000 || *free < 0.05**total)
+}
+
 // StartNeeds: what a start or input asks of the executor that runs it.
 type StartNeeds struct {
-	ReadOnly     bool // read access: the executor must honour it
-	Branchless   bool // a project start without a branch
-	WorkspaceKey bool // a workspace key (its own worktree)
-	Attachments  bool // message attachments
+	ReadOnly          bool // read access: the executor must honour it
+	Branchless        bool // a project start without a branch
+	WorkspaceKey      bool // a workspace key (its own worktree)
+	Attachments       bool // message attachments
+	RetentionTeardown bool // verify output and preserve recoverable source
 }
 
 // MissingCapability is the one capability gate (dispatch and poll): the first capability the host lacks for n, and
@@ -187,7 +194,7 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	for _, c := range []struct {
 		need bool
 		cap  Capability
-	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}} {
+	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}} {
 		if c.need && !HasCapability(caps, string(c.cap)) {
 			return c.cap, true
 		}
@@ -219,6 +226,14 @@ func WorkspaceSession(session, key string) string {
 	if key == "" {
 		return session
 	}
+	return session + "-" + WorkspaceDirectory(key)
+}
+
+// WorkspaceDirectory is the executor's directory name for a keyed workspace.
+func WorkspaceDirectory(key string) string {
+	if key == "" {
+		return ""
+	}
 	sum := sha256.Sum256([]byte(key))
-	return session + "-" + hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:])
 }

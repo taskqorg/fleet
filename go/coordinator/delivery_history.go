@@ -298,9 +298,14 @@ func deliveryHistoryPass(ctx context.Context, a *App) error {
 
 func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bool, forgeRead func(string, map[string]string) ([]byte, error)) error {
 	var st dhState
+	var cleanupBackfillRecorded bool
 	var obs []db.DeliveryHostsSeenRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		if st, err = dhStateOf(q); err != nil {
+			return err
+		}
+		cleanupBackfillRecorded, err = q.db().DeliveryCleanupBackfillRecorded(q.ctx())
+		if err != nil {
 			return err
 		}
 		obs, err = deliveryHostsSeen(q)
@@ -355,15 +360,31 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	backfill := !st.Backfilled
 	// Pull requests: the most recently updated first; after the backfill, until a page older than the last pass.
 	var pulls []dhPull
-	for page := 1; page <= 50; page++ {
+	for page := 1; ; page++ {
 		var ps []dhPull
 		if err := read(&ps, "pulls_closed_page", "page", strconv.Itoa(page)); err != nil {
 			return fail(err)
 		}
 		pulls = append(pulls, ps...)
-		if len(ps) < 100 || !backfill && st.PullsUpdated != "" && ps[len(ps)-1].UpdatedAt < st.PullsUpdated {
+		if len(ps) < 100 || !backfill && cleanupBackfillRecorded && st.PullsUpdated != "" && ps[len(ps)-1].UpdatedAt < st.PullsUpdated {
 			break
 		}
+	}
+	if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var merges []sessionMergeEvidence
+		for _, p := range pulls {
+			merges = appendSessionMerge(merges, ciProject, p.Head.Ref, p.Head.SHA, deref(p.MergedAt),
+				strings.EqualFold(p.Head.Repo.FullName, ciOwner+"/"+ciRepo))
+		}
+		if err := recordSessionMerges(q, merges); err != nil {
+			return err
+		}
+		if !cleanupBackfillRecorded {
+			return q.db().DeliveryCleanupBackfillPut(q.ctx())
+		}
+		return nil
+	}); err != nil {
+		return fail(err)
 	}
 	var rels []ghRelease
 	for page := 1; page <= 20; page++ {

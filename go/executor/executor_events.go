@@ -354,9 +354,7 @@ func workspaceSession(session, key string) string {
 func (e *executor) commandDir(session, key string) string {
 	dir := e.sessionDir(session)
 	if key != "" {
-		// Hash the untrusted key so it cannot escape the owned session directory.
-		sum := sha256.Sum256([]byte(key))
-		dir = filepath.Join(dir, "workspaces", fmt.Sprintf("%x", sum[:]))
+		dir = filepath.Join(dir, "workspaces", contract.WorkspaceDirectory(key))
 	}
 	return dir
 }
@@ -458,14 +456,29 @@ func stderrTail(dir, execution string, code *int64) *string {
 	if code == nil || *code == 0 {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(dir, execution+".stderr"))
-	if err != nil || len(b) == 0 {
-		// A pipeline script writes its stderr into the step's output (executor_launch.go startScript).
-		if b, err = os.ReadFile(filepath.Join(dir, "output", "script.stderr")); err != nil || len(b) == 0 {
+	read := func(parts ...string) []byte {
+		f, err := openInside(dir, parts)
+		if err != nil {
 			return nil
 		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			return nil
+		}
+		b := make([]byte, min(2000, st.Size()))
+		n, _ := f.ReadAt(b, st.Size()-int64(len(b)))
+		return b[:n]
 	}
-	t := tail(b[max(0, len(b)-2000):])
+	b := read(execution + ".stderr")
+	if len(b) == 0 {
+		// A pipeline script writes stderr into its step output.
+		b = read("output", "script.stderr")
+	}
+	if len(b) == 0 {
+		return nil
+	}
+	t := tail(b)
 	return &t
 }
 

@@ -48,7 +48,7 @@ UPDATE store SET state='unreachable' WHERE state<>'unreachable' AND (observed_at
 SELECT * FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1;
 
 -- name: ArtReservation :one
-SELECT state, execution_id FROM artifact WHERE id=$1;
+SELECT state, execution_id, content_hash, size FROM artifact WHERE id=$1;
 
 -- name: ArtLiveCopyStore :one
 SELECT store_id FROM artifact_copy WHERE artifact_id=$1 AND state IN ('pending','copying','verified') ORDER BY state LIMIT 1;

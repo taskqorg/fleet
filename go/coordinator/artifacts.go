@@ -749,10 +749,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		ps := int64(partSize)
 		if old.State == "pending" {
 			if rep, err := reopenPendingCopy(ctx, a, id, b.ExecutionId, q.hostID()); err != nil || rep != nil {
+				if rep != nil {
+					rep.Sha256, rep.Size = &old.ContentHash, &old.Size
+				}
 				return rep, err
 			}
 		}
-		out := contract.ArtifactReserveReply{ArtifactId: id, State: old.State, PartSize: &ps}
+		out := contract.ArtifactReserveReply{ArtifactId: id, State: old.State, PartSize: &ps, Sha256: &old.ContentHash, Size: &old.Size}
 		if sid, err := d.ArtLiveCopyStore(ctx, id); err == nil {
 			out.StoreId = &sid
 		}
@@ -875,7 +878,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			if err := settleWaiting(ctx, a, e.ID); err != nil {
 				return nil, err
 			}
-			return contract.ArtifactReserveReply{ArtifactId: id, State: "stored", StoreId: &at.ID}, nil
+			return contract.ArtifactReserveReply{ArtifactId: id, State: "stored", StoreId: &at.ID, Sha256: &hash, Size: &size}, nil
 		}
 	}
 	staging := newStagingKey(&Artifact{ID: id, ProjectID: e.ProjectID, Scope: scope, ContentHash: hash}, target.ID)
@@ -902,7 +905,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return nil, err
 	}
 	ps := int64(partSize)
-	return contract.ArtifactReserveReply{ArtifactId: id, State: "pending", StoreId: &target.ID, PartSize: &ps}, nil
+	return contract.ArtifactReserveReply{ArtifactId: id, State: "pending", StoreId: &target.ID, PartSize: &ps, Sha256: &hash, Size: &size}, nil
 }
 
 func (q *Request) hostID() string { return q.host.HostID }

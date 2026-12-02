@@ -1018,6 +1018,10 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		return false, err
 	}
 	dir := e.commandDir(sid, workspaceKey(l.command))
+	if !l.cleanupUnknown {
+		e.compactRunLogs(dir, execution)
+	}
+
 	// Project sessions run in their worktree, so the agent writes output/ there.
 	output := []string{"output"}
 	if st, err := os.Lstat(filepath.Join(dir, "worktree", "output")); err == nil && st.IsDir() {

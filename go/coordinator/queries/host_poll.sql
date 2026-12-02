@@ -32,7 +32,8 @@ SELECT 1 FROM execution WHERE id=$1 FOR UPDATE;
 SELECT id, kind, execution_id, status::text AS status, handed_out,
  coalesce(x.p->'readOnly', 'null'::jsonb)::jsonb AS read_only, coalesce(x.p->'branch', 'null'::jsonb)::jsonb AS branch,
  coalesce(x.p->'projectId', 'null'::jsonb)::jsonb AS payload_project_id, coalesce(x.p->>'workspaceKey', '')::text AS workspace_key,
- coalesce(jsonb_typeof(x.p->'attachments') = 'array' AND jsonb_array_length(x.p->'attachments') > 0, false)::boolean AS has_attachments
+ coalesce(jsonb_typeof(x.p->'attachments') = 'array' AND jsonb_array_length(x.p->'attachments') > 0, false)::boolean AS has_attachments,
+ coalesce(x.p->'retentionTeardown' = 'true'::jsonb, false)::boolean AS retention_teardown
 FROM command CROSS JOIN LATERAL (SELECT payload->'payload' AS p) x
 WHERE host_id= @host_id::text AND status='pending' AND (sqlc.narg(id)::text IS NULL OR id=sqlc.narg(id)) ORDER BY seq;
 

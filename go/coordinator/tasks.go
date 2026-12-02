@@ -345,6 +345,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
+		if err == nil && trigger != "accepted" {
+			err = deliveredTeardown(q, id)
+		}
 	case "resume", "release":
 		if err := wakePrimaryTaskPipelines(q, id); err != nil {
 			return "", err

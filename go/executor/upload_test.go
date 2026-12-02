@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"fleet/contract"
 )
 
 // Requirement: background renewal protects real transfer leases. An upload awaiting a reservation
@@ -459,5 +461,66 @@ func TestRefusedReserveReportsExecutionAndName(t *testing.T) {
 	json.Unmarshal([]byte(out), &req)
 	if route != "/api/hosts/artifacts/failed" || req.ExecutionId != "ex-1" || req.Name != "pages/p1.jpg" || !req.Refused {
 		t.Fatalf("report %s %s", route, out)
+	}
+}
+
+// A retry may see different local bytes after the original artifact is stored.
+// Only the store's reservation can identify the verified copy.
+func TestUploadRetentionProofUsesReservedBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+	if err := os.WriteFile(path, []byte("changed after reservation"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	for _, tc := range []struct {
+		name         string
+		includeProof bool
+	}{
+		{"original reservation", true}, {"legacy reservation", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != contract.RouteArtifactsReserve.Path {
+					t.Errorf("unexpected artifact route: %s", r.URL.Path)
+					w.WriteHeader(404)
+					return
+				}
+				reply := M{"artifactId": "already-stored", "state": "stored"}
+				if tc.includeProof {
+					reply["sha256"], reply["size"] = retainedFixtureDigest, 2
+				}
+				fmt.Fprint(w, enc(reply))
+			}))
+			defer server.Close()
+			body := transferJob{Path: path, Name: "result.json", ExecutionId: "run"}
+			id := newUUID()
+			if err := enqueue(db, id, "upload", body); err != nil {
+				t.Fatal(err)
+			}
+			got, f := runUpload(newTransferClient(server.URL, "invented", "fixture", nil), db, id, &body)
+			if f != nil {
+				t.Fatalf("upload retry: %+v", f)
+			}
+			if enc(got) != enc(M{"artifactId": "already-stored", "state": "stored"}) {
+				t.Fatalf("upload response changed: %v", got)
+			}
+			var raw string
+			if err := db.QueryRow("SELECT body FROM transfers WHERE id=?", id).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			reserved := readJob(raw)
+			if tc.includeProof {
+				if reserved.Digest != retainedFixtureDigest || reserved.Size == nil || *reserved.Size != 2 {
+					t.Fatal("journal retained the wrong bytes")
+				}
+			} else if reserved.Digest != "" || reserved.Size != nil {
+				t.Fatal("legacy reply presented a local digest as stored")
+			}
+		})
 	}
 }

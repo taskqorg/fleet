@@ -103,6 +103,26 @@ func (q *Queries) DeliveryCheckPut(ctx context.Context, arg DeliveryCheckPutPara
 	return err
 }
 
+const deliveryCleanupBackfillPut = `-- name: DeliveryCleanupBackfillPut :exec
+INSERT INTO delivery_snapshot(id, state) VALUES ('cleanup-merges-v1', '{}'::jsonb) ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) DeliveryCleanupBackfillPut(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deliveryCleanupBackfillPut)
+	return err
+}
+
+const deliveryCleanupBackfillRecorded = `-- name: DeliveryCleanupBackfillRecorded :one
+SELECT EXISTS(SELECT 1 FROM delivery_snapshot WHERE id = 'cleanup-merges-v1')
+`
+
+func (q *Queries) DeliveryCleanupBackfillRecorded(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryCleanupBackfillRecorded)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const deliveryHistoryState = `-- name: DeliveryHistoryState :one
 SELECT coalesce(backfilled_from, '')::text AS backfilled_from, backfilled, coalesce(through, '')::text AS through,
   coalesce(pulls_updated, '')::text AS pulls_updated, coalesce(installs_from, '')::text AS installs_from,
@@ -850,4 +870,24 @@ func (q *Queries) DeliveryUISeen(ctx context.Context) ([]DeliveryUISeenRow, erro
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordSessionMerges = `-- name: RecordSessionMerges :exec
+WITH incoming AS (
+  SELECT s.id, s.project_id, jsonb_object_agg(x.branch, jsonb_build_object('head', x.head, 'at', x.at)) AS merges
+  FROM jsonb_to_recordset($1::jsonb) AS x(project text, session text, branch text, head text, at timestamptz)
+  JOIN session s ON s.id = x.session AND s.project_id = x.project
+  WHERE s.tombstoned_at IS NULL AND
+    (s.payload->'cleanupMerge'->x.branch->>'at' IS NULL OR (s.payload->'cleanupMerge'->x.branch->>'at')::timestamptz < x.at)
+  GROUP BY s.id, s.project_id
+)
+UPDATE session s
+SET payload = jsonb_set(s.payload, '{cleanupMerge}', coalesce(s.payload->'cleanupMerge', '{}'::jsonb) || incoming.merges)
+FROM incoming WHERE s.id = incoming.id AND s.project_id = incoming.project_id
+`
+
+// Merge evidence only changes when a newer verified merge matches this project's session.
+func (q *Queries) RecordSessionMerges(ctx context.Context, merges []byte) error {
+	_, err := q.db.Exec(ctx, recordSessionMerges, merges)
+	return err
 }

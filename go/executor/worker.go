@@ -33,6 +33,7 @@ type workerSpec struct {
 	Session      string          `json:"session"`
 	DataDir      string          `json:"dataDir"`
 	Dir          string          `json:"dir"`
+	ProjectID    string          `json:"projectId,omitempty"`
 	Work         string          `json:"work"`
 	Root         string          `json:"root"`
 	InputDir     string          `json:"inputDir"`
@@ -445,7 +446,7 @@ func runWorker(args []string) error {
 		h.WireMCP(cmd, spec.Profile, servers, spec.Extra)
 		pp := spec.Profile
 		if spec.Harness == "codex" {
-			pp, err = codexLaunchProfile(cmd, spec.Dir, spec.Profile, spec.GitRoots)
+			pp, err = codexLaunchProfile(cmd, spec.DataDir, spec.ProjectID, spec.Profile, spec.GitRoots)
 			if err != nil {
 				sendReply(workerStartReply{Ok: false, FailReason: "Codex Go cache: " + err.Error()})
 				return err
@@ -1356,6 +1357,11 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		CleanupUnknown:                  ex.CleanupUnknown,
 		Resources:                       ex.Resources,
 		StderrTail:                      ex.StderrTail,
+	}
+	if ex.StdoutClosed && !ex.CleanupUnknown && !ex.ProcessesUnresolved && ex.Status != "unknown" {
+		if sid, err := workOf(l.command); err == nil {
+			e.compactRunLogs(e.commandDir(sid, workspaceKey(l.command)), execution)
+		}
 	}
 	if personalScriptJob(l.command) {
 		if err := e.finishPersonalScriptRun(execution, l, ex, closed); err != nil {
