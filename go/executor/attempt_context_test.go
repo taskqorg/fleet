@@ -66,6 +66,9 @@ func TestAttemptInstructionAssemblyAcrossHarnessShapes(t *testing.T) {
 			}
 			switch name {
 			case "codex":
+				if !strings.Contains(text, "view_image") || !strings.Contains(text, `find_spec("PIL")`) {
+					t.Fatal("Codex instructions lack the image viewer and Pillow availability check")
+				}
 				if strings.Contains(strings.Join(cmd.Args, "\x00"), "developer_instructions") {
 					t.Fatal("instructions in argv; only the protocol carries them")
 				}

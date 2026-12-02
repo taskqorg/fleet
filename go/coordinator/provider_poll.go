@@ -87,7 +87,9 @@ func providerPoll[T any](ctx context.Context, a *App, target providerPollTarget,
 	if err != nil {
 		return zero, fmt.Errorf("read provider poll backoff: %w", err)
 	}
-	if previous.RetryAt != nil && time.Now().Before(*previous.RetryAt) {
+	// Older coordinators backed off missing Telegram targets even though they
+	// were skips. Recheck those targets once under the current classification.
+	if previous.SkipReason == "" && previous.RetryAt != nil && time.Now().Before(*previous.RetryAt) {
 		return zero, &providerPollDeferred{providerPollReply{previous.Status, previous.SkipReason}, *previous.RetryAt}
 	}
 	value, reply, fetchErr := fetch()
@@ -105,24 +107,28 @@ func providerPoll[T any](ctx context.Context, a *App, target providerPollTarget,
 }
 
 func recordProviderPoll(ctx context.Context, a *App, id string, target providerPollTarget, previous db.ProviderPollBackoffGetRow, found bool, reply providerPollReply) (*time.Time, error) {
-	success := reply.status >= 200 && reply.status < 300
+	settled := reply.skipReason != "" || reply.status >= 200 && reply.status < 300
+	if settled && !found {
+		return nil, nil
+	}
 	next := db.ProviderPollBackoffPutParams{ID: id}
-	switch reply.status {
-	case 400, 403, 404:
-		next.Status, next.SkipReason, next.Streak = reply.status, reply.skipReason, 1
-		if previous.Status == reply.status && previous.SkipReason == reply.skipReason {
+	switch {
+	case settled:
+	case reply.status == 400 || reply.status == 403 || reply.status == 404:
+		next.Status, next.Streak = reply.status, 1
+		if previous.Status == reply.status && previous.SkipReason == "" {
 			next.Streak = min(previous.Streak+1, int16(len(providerPollDelays)+2))
 		}
 		if next.Streak >= 3 {
 			next.RetryAt = new(time.Now().Add(providerPollDelays[next.Streak-3]))
 		}
 	default:
-		if !found || !success && previous.Streak == 0 {
+		if !found || previous.Streak == 0 {
 			return nil, nil
 		}
 	}
 	err := a.store.Write(ctx, nil, []string{"problems:" + id}, func(q *Request) error {
-		if success {
+		if settled {
 			if err := q.db().ProviderPollBackoffDelete(q.ctx(), id); err != nil {
 				return err
 			}

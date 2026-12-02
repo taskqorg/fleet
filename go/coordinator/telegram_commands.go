@@ -282,7 +282,7 @@ func telegramMenu(ctx context.Context, a *App) error {
 	}
 	groups := map[int64]bool{}
 	for _, r := range rooms {
-		if r.Kind != "private" {
+		if r.Kind == "group" || r.Kind == "supergroup" {
 			groups[r.ChatID] = true
 		}
 	}
@@ -293,7 +293,7 @@ func telegramMenu(ctx context.Context, a *App) error {
 		}
 		lang := or(p.Language, "en")
 		// A person who never opened the bot's private chat has no chat for the scope: Telegram answers "chat not
-		// found". The defaults below still give them a menu, so the refusal is skipped, not retried every pass.
+		// found". The defaults below still give them a menu.
 		if _, err := telegramSetMenu(ctx, a, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}, ""); err != nil {
 			failures = append(failures, err)
 			var deferred *providerPollDeferred
@@ -314,39 +314,62 @@ func telegramMenu(ctx context.Context, a *App) error {
 	return errors.Join(append(failures, telegramMenuDefaults(ctx, a))...)
 }
 
+func telegramMenuTarget(scope tgScope, code string) providerPollTarget {
+	return providerPollTarget{
+		provider: "telegram", resource: fmt.Sprintf("command menu scope %s (language %q)", scope.Type, code),
+		route: telegramConn, endpoint: "set_my_commands", selector: string(jsonBytes(scope)),
+	}
+}
+
 // telegramSetMenu treats only Telegram's explicit missing-target replies as skips. A missing member
 // leaves other members of the group eligible, while a missing chat can be skipped for the whole pass.
 func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgScope, code string) (missingChat bool, err error) {
 	args := tgArgs{Commands: tgMenuCommands(kind, lang), Scope: scope, LanguageCode: code}
-	target := providerPollTarget{
-		provider: "telegram", resource: fmt.Sprintf("command menu scope %s (language %q)", scope.Type, code),
-		route: telegramConn, endpoint: "set_my_commands", selector: string(jsonBytes(scope)),
-	}
-	missingChat, err = providerPoll(ctx, a, target, func() (bool, providerPollReply, error) {
+	target := telegramMenuTarget(scope, code)
+	return providerPoll(ctx, a, target, func() (bool, providerPollReply, error) {
 		line := telegramCall(ctx, a, target.endpoint, args)
 		reply, err := tgParse(line)
 		observation := providerGatewayReply(line)
-		if line.Status == 400 && !reply.OK {
-			switch reply.Description {
-			case "Bad Request: chat not found":
-				if scope.Type == "chat" || scope.Type == "chat_member" {
-					observation.skipReason = "missing-chat"
-					return true, observation, nil
-				}
-			case "Bad Request: member not found", "Bad Request: user not found":
-				if scope.Type == "chat_member" {
-					observation.skipReason = "missing-member"
-					return false, observation, nil
-				}
+		if !reply.OK {
+			observation.skipReason = telegramMenuSkip(scope.Type, observation.status, reply.Description)
+			if observation.skipReason != "" {
+				return observation.skipReason == "missing-chat", observation, nil
 			}
 		}
 		return false, observation, err
 	})
-	var deferred *providerPollDeferred
-	if errors.As(err, &deferred) && deferred.skipReason == "missing-chat" {
-		missingChat = true
+}
+
+func telegramMenuSkip(scope string, status int16, description string) string {
+	if scope != "chat" && scope != "chat_member" {
+		return ""
 	}
-	return missingChat, err
+	switch status {
+	case 400:
+		switch description {
+		case "Bad Request: chat not found", "Bad Request: private chat not found",
+			"Bad Request: group chat was upgraded to a supergroup chat", "Bad Request: PEER_ID_INVALID":
+			return "missing-chat"
+		case "Bad Request: member not found", "Bad Request: user not found", "Bad Request: USER_ID_INVALID":
+			if scope == "chat_member" {
+				return "missing-member"
+			}
+		}
+	case 403:
+		switch description {
+		case "Forbidden: the group chat was deleted", "Forbidden: bot was kicked from the group chat",
+			"Forbidden: bot was kicked from the supergroup chat", "Forbidden: bot is not a member of the group chat",
+			"Forbidden: bot is not a member of the supergroup chat":
+			if scope == "chat_member" {
+				return "missing-chat"
+			}
+		case "Forbidden: user is deactivated":
+			if scope == "chat" {
+				return "missing-chat"
+			}
+		}
+	}
+	return ""
 }
 
 // tgScope: a BotCommandScope.

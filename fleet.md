@@ -222,9 +222,9 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
   Only the duty bot may ask the owner, with delivery, evidence, needed authority, options, consequences and recommendation. The question appears in the task, bot conversation, Needs you and authorized private Telegram.
   A confirmed head or run change, closure, resolution or relevant grant change withdraws it. One answer goes to the ordinary bot queue under current authority. An answer grants no credentials, CI run or policy bypass.
 - **Fencing.** Mutations carry `requestId`, retain `sourceExecutionId`, fence moved heads with `expectedHeadSha` and enforce review, CI and merge policy without admin bypass.
-- **Provider polling.** Three identical consecutive HTTP 400, 403 or 404 responses open one Problem per target for Delivery repository polls, shared Runners workflow lists and Telegram command menus.
+- **Provider polling.** Three identical consecutive HTTP 400, 403 or 404 failures open one Problem per target for Delivery repository polls, shared Runners workflow lists and Telegram command menus. An explicit Telegram menu reply that the scoped chat or member is unavailable settles that target as skipped.
   Persist cooldowns across coordinator restarts and skip provider calls until due. Probe on the first eligible poll after 1, 5, 15 and then 60 minutes for continued refusals.
-  A different response resets the streak. Success clears the Problem. Required Delivery reads retain last observed data and age while skipped.
+  A different response resets the streak. Success or an explicitly unavailable Telegram menu target clears the Problem. Required Delivery reads retain last observed data and age while skipped.
 - **Rebased branches.** `project-forge publish_draft` pushes normally. Explicit force-with-lease requires the expected remote commit and can update only the active session's granted `fleet/*` branch. The source head is implicit. The base branch and `main` are excluded.
 
 ### Agent execution
