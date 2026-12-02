@@ -128,6 +128,12 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 		if len(x.ArtifactIds) > 0 && json.Unmarshal(x.ArtifactIds, &artifactIDs) == nil && !slices.Contains(artifactIDs, "") {
 			question.ArtifactIds = artifactIDs
 		}
+		if machine := machineEnrollmentOf(x.Options); machine.MachineEnrollment != nil {
+			question.MachineEnrollment, question.Options = machine.MachineEnrollment, machine.Choices
+			if x.Answer != nil && x.AnsweredAt != nil {
+				question.MachineAnswer = &contract.SessionViewMachineAnswer{Answer: *x.Answer, At: x.AnsweredAt.UnixMilli()}
+			}
+		}
 		var authority deliveryAuthorityOptions
 		if json.Unmarshal(x.Options, &authority) == nil && authority.DeliveryAuthority {
 			question.Options, question.DeliveryAuthority = authority.Choices, ptr(true)

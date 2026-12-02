@@ -69,6 +69,16 @@ The supported deployment has one coordinator. Host credentials and request-entry
 - `managed-account` is global (holder clause); `pipeline-run` and `project-account` carry `project_id`.
 - **Held-row exception.** An operator works with a subscription they hold without the architect role: `account_list`, `account_create`, and any `account_*` operation whose `accountId` names a subscription they hold.
 
+#### Machine PM authority
+
+A [managed service grant](fleet-project-access.md#machine-service-access) creates a fleet-machine person with role `operator` or `viewer`. The Access guard supplies the verified Cloudflare common name and the coordinator resolves the active, exact roster binding. The machine is the recorded actor, with `owner: false`. System › Access owns managed machine enrollment and revocation.
+
+Named project grants admit only those projects. The machine operator's `project:*` grant includes all current and future projects while preserving projectless and administrative boundaries. Human operator grants keep their existing meaning.
+
+A machine operator reads scoped tasks, conversations, results and questions. It can create or edit tasks, take direction, pause, resume, hold, release and cancel them. It starts and messages its own task conversations using the project's roles. It may answer technical questions and request or accept eligible results. Machine-created tasks start held unless the caller explicitly releases or opts into work. The existing task lifecycle and project checks apply.
+
+Human-only questions, owner operations, design and product decisions, people, roster, settings, connections, keys and triggers of other identities are outside machine PM authority. The operation or decision returns the reason for refusal. Managed viewers read the approved scope. A revoked machine cannot authenticate or direct new work.
+
 ### 3. Hosts: records, secrets and trust
 
 - **Host record** (`go/coordinator/hosts.go`): document kind `host` `{id, name, holder, platform, roles, secretHash, intake, harnesses: {<name>: {allowed}}, createdAt}`, stored under id `host:<id>` (document ids are unique across kinds; `host-observation` uses the bare id). Config keeps only the coordinator's own host ID. The coordinator creates no host rows by itself.

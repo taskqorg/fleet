@@ -58,9 +58,11 @@ type serviceGrantRules struct {
 
 type serviceGrantPolicy struct {
 	serviceGrantRules
-	ID        string `json:"id"`
-	AccountID string `json:"account_id"`
-	Decision  string `json:"decision"`
+	ID         string `json:"id"`
+	AccountID  string `json:"account_id"`
+	Decision   string `json:"decision"`
+	Name       string `json:"name"`
+	Precedence int    `json:"precedence"`
 }
 
 type serviceGrantObservation struct {

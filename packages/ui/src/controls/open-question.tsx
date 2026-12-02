@@ -1,11 +1,11 @@
 // Open question: one open question answered in place, the same way on every screen (controls/decision-block.md#open-question,
 // OR-53). `answer.ts:useAnswer` owns the write state; `OpenQuestion` shows a `QuestionCard` and the answer's outcome under it.
-import { Show } from 'solid-js';
+import { onSettled, Show } from 'solid-js';
 import { AcceptanceEvidence } from './acceptance-evidence.tsx';
 import { ErrorBanner } from './primitives.tsx';
 import { QuestionCard } from './question-card.tsx';
 import { Markdown } from './thread.tsx';
-import { answerChoices, deliveryAuthorityContent, keyConnection, type Answers, type OpenQuestionRow } from '../answer.ts';
+import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, type Answers, type OpenQuestionRow } from '../answer.ts';
 
 /** The outcome of an answer written under a question that is not a card (a full decision block). */
 export function AnswerNote(p: { answers: Answers<unknown>; id: string }) {
@@ -18,9 +18,12 @@ export function AnswerNote(p: { answers: Answers<unknown>; id: string }) {
  */
 export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean }) {
   const authority = () => deliveryAuthorityContent(p.q);
-  const text = () => authority()
+  const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
+  const answered = () => p.answers.answered(p.q.id) ?? p.q.machineAnswer;
+  let resolution: HTMLParagraphElement | undefined;
+  const text = () => machine()?.title ?? (authority()
     ? (p.title?.split('\n\n', 1)[0] ?? authority()!.title)
-    : (p.title ?? p.q.text ?? p.q.question ?? '');
+    : (p.title ?? p.q.text ?? p.q.question ?? ''));
   return (
     <>
       <QuestionCard
@@ -31,18 +34,29 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         question={text()}
         choiceCard={p.q.choiceCard}
         context={
-          <Show when={p.q.kind === 'acceptance'} fallback={<Show when={authority()} keyed>{a => <Markdown text={a.evidence} />}</Show>}>
-            <div class="type-sm"><AcceptanceEvidence q={p.q} /></div>
-          </Show>
+          <Show when={machine()} fallback={
+            <Show when={p.q.kind === 'acceptance'} fallback={<Show when={authority()} keyed>{a => <Markdown text={a.evidence} />}</Show>}>
+              <div class="type-sm"><AcceptanceEvidence q={p.q} /></div>
+            </Show>
+          }>{m => <div class="qcard-decision">
+            <p><strong>{m().scope}</strong></p>
+            <p>{m().authority}</p>
+            <p>Fleet enrolls and renews access in Cloudflare for one year. Revocation blocks Fleet access immediately. Cloudflare cleanup follows.</p>
+            <p>{m().reason}</p>
+          </div>}</Show>
         }
-        choices={answerChoices(p.q)}
+        choices={answerChoices(p.q).filter(choice => !machine() || choice.label !== 'Request changes')}
         answering={p.answers.answering(p.q.id)}
-        answered={p.answers.answered(p.q.id)}
+        answered={answered()}
         onAnswer={a => void p.answers.send(p.q, a)}
-        onTypedAnswer={p.q.choiceCard ? note => void p.answers.send(p.q, 'Request changes', note) : undefined}
+        onTypedAnswer={(p.q.choiceCard || machine()) ? note => void p.answers.send(p.q, 'Request changes', note) : undefined}
         onSecret={keyConnection(p.q.options) ? v => void p.answers.addKey(p.q, v) : undefined}
         draftKey={'question:' + p.q.id}
       />
+      <Show when={machine() && answered()}>{a => {
+        onSettled(() => { if (p.answers.answered(p.q.id)) resolution?.focus({ preventScroll: true }); });
+        return <p ref={resolution} role="status" tabindex={-1}>{machineEnrollmentOutcome(a().answer)}</p>;
+      }}</Show>
       <AnswerNote answers={p.answers} id={p.q.id} />
     </>
   );

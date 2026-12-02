@@ -30,7 +30,7 @@ INSERT INTO person(email, name, roles, owner, loaded_at) VALUES (@email, @name, 
 ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name, roles = EXCLUDED.roles, owner = EXCLUDED.owner, loaded_at = now();
 
 -- name: PersonGrantsClear :exec
-DELETE FROM person_grant;
+DELETE FROM person_grant WHERE NOT (email = ANY (coalesce(@preserve::text[], ARRAY[]::text[])));
 
 -- name: PersonGrantInsert :exec
 INSERT INTO person_grant(email, object_kind, object_id) VALUES (@email, @object_kind, @object_id) ON CONFLICT DO NOTHING;

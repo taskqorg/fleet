@@ -227,6 +227,18 @@ func (v *AppsPingReply) Validate() error {
 
 type AppsPingRequest = map[string]json.RawMessage
 
+type MachineEnrollmentCard struct {
+	Authority string `json:"authority"`
+	Reason    string `json:"reason"`
+	Scope     string `json:"scope"`
+	Title     string `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MachineEnrollmentCard) Validate() error {
+	return nil
+}
+
 type ProjectAppAskReply = ProjectAppView
 
 type ProjectAppAskRequest struct {
@@ -632,16 +644,22 @@ func (v ServiceGrantAction) Valid() bool {
 type ServiceGrantAskReply = ServiceGrantStatusReply
 
 type ServiceGrantAskRequest struct {
-	Name      string `json:"name"`
-	ProjectId string `json:"projectId"`
-	Reason    string `json:"reason"`
-	RequestId string `json:"requestId"`
+	AllProjects *bool    `json:"allProjects,omitempty"`
+	Name        string   `json:"name"`
+	ProjectId   string   `json:"projectId"`
+	ProjectIds  []string `json:"projectIds,omitempty"`
+	Reason      string   `json:"reason"`
+	RequestId   string   `json:"requestId"`
+	Role        *string  `json:"role,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ServiceGrantAskRequest) Validate() error {
 	return nil
 }
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ServiceGrantAskRequest) Closed() bool { return true }
 
 type ServiceGrantEnrollReply = ServiceGrantStatusReply
 
@@ -694,14 +712,20 @@ func (v *ServiceGrantRenewal) Validate() error {
 	return nil
 }
 
+type ServiceGrantRevokeReply = ServiceGrantStatusReply
+
+type ServiceGrantRevokeRequest = ServiceGrantTakeRequest
+
 type ServiceGrantStatusReply struct {
 	AccountId                  *string              `json:"accountId,omitempty"`
+	AllProjects                *bool                `json:"allProjects,omitempty"`
 	Application                string               `json:"application"`
 	ApplicationId              *string              `json:"applicationId,omitempty"`
 	Audience                   string               `json:"audience"`
 	BindingProblem             *string              `json:"bindingProblem,omitempty"`
 	BindingReadiness           string               `json:"bindingReadiness"`
 	ClientId                   *string              `json:"clientId,omitempty"`
+	CredentialsAvailable       *bool                `json:"credentialsAvailable,omitempty"`
 	DurationHours              int64                `json:"durationHours"`
 	Enrollment                 string               `json:"enrollment"`
 	EnrollmentReference        *string              `json:"enrollmentReference,omitempty"`
@@ -713,6 +737,7 @@ type ServiceGrantStatusReply struct {
 	Paused                     bool                 `json:"paused"`
 	PolicyId                   *string              `json:"policyId,omitempty"`
 	ProjectId                  string               `json:"projectId"`
+	ProjectIds                 []string             `json:"projectIds,omitempty"`
 	ProviderLastSeenAt         *int64               `json:"providerLastSeenAt,omitempty"`
 	ProviderProblem            *string              `json:"providerProblem,omitempty"`
 	ProviderReadiness          string               `json:"providerReadiness"`
@@ -745,6 +770,28 @@ func (v *ServiceGrantStatusRequest) Validate() error {
 	return nil
 }
 
+type ServiceGrantTakeReply struct {
+	ClientId     string `json:"clientId"`
+	ClientSecret string `json:"clientSecret"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ServiceGrantTakeReply) Validate() error {
+	return nil
+}
+
+type ServiceGrantTakeRequest struct {
+	Name string `json:"name"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ServiceGrantTakeRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ServiceGrantTakeRequest) Closed() bool { return true }
+
 func init() {
 	for n, o := range map[string]Operation{
 		"apps_edge_setup":               {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Asks the owner (one approval card) to let Fleet create the Cloudflare service token fleet-apps and the Access application for fleet.ufobe.com/api/apps/* through the Cloudflare API, then probes it. requestId; rotate true refreshes the token's secret instead. Read the state with apps_edge_status.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"requestId\":{\"type\":\"string\"},\"rotate\":{\"type\":\"boolean\"}},\"required\":[\"requestId\"],\"type\":\"object\"}")},
@@ -760,10 +807,12 @@ func init() {
 		"project_create":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Create a project (requestId, id, content)", InputSchema: json.RawMessage("{\"properties\":{\"content\":{\"additionalProperties\":false,\"properties\":{\"contextFiles\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"settings\":{\"additionalProperties\":true,\"properties\":{\"agentSiteAccess\":{\"properties\":{\"defaultTargetId\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"web\",\"not_a_web_app\"],\"type\":\"string\"},\"targets\":{\"items\":{\"properties\":{\"authKind\":{\"enum\":[\"cloudflare_access\",\"verification_header\",\"none\"],\"type\":\"string\"},\"expectedIdentity\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"origin\":{\"type\":\"string\"},\"probe\":{\"properties\":{\"expectedStatus\":{\"type\":\"integer\"},\"identityField\":{\"type\":\"string\"},\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\"],\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\",\"method\",\"expectedStatus\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"scope\":{\"enum\":[\"verify_read_only\",\"operator\"],\"type\":\"string\"}},\"required\":[\"id\",\"origin\",\"scope\",\"roles\",\"authKind\",\"probe\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"}},\"required\":[\"mode\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"type\":\"object\"}},\"required\":[\"settings\",\"contextFiles\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"id\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"id\",\"content\"],\"type\":\"object\"}")},
 		"project_initial_access_revoke": {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revoke a project's initial access grants (projectId, baseAccessVersion)", InputSchema: json.RawMessage("{\"properties\":{\"baseAccessVersion\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"baseAccessVersion\"],\"type\":\"object\"}")},
 		"project_update":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "bound:project", Description: "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first", InputSchema: json.RawMessage("{\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"content\":{\"additionalProperties\":false,\"properties\":{\"contextFiles\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"settings\":{\"additionalProperties\":true,\"properties\":{\"agentSiteAccess\":{\"properties\":{\"defaultTargetId\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"web\",\"not_a_web_app\"],\"type\":\"string\"},\"targets\":{\"items\":{\"properties\":{\"authKind\":{\"enum\":[\"cloudflare_access\",\"verification_header\",\"none\"],\"type\":\"string\"},\"expectedIdentity\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"origin\":{\"type\":\"string\"},\"probe\":{\"properties\":{\"expectedStatus\":{\"type\":\"integer\"},\"identityField\":{\"type\":\"string\"},\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\"],\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\",\"method\",\"expectedStatus\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"scope\":{\"enum\":[\"verify_read_only\",\"operator\"],\"type\":\"string\"}},\"required\":[\"id\",\"origin\",\"scope\",\"roles\",\"authKind\",\"probe\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"}},\"required\":[\"mode\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"type\":\"object\"}},\"required\":[\"settings\",\"contextFiles\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"projectId\":{\"type\":\"string\"},\"repoSha\":{\"type\":[\"string\",\"null\"]},\"requestId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"projectId\",\"baseRevision\",\"content\"],\"type\":\"object\"}")},
-		"service_grant_ask":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "bound:project", Description: "Ask Fleet's owner for a one-year service token on the existing Fleet Cloudflare Access application, bound to viewer in one project. The fleet-machine- name, projectId and reason are explicit. Approval permits enrollment of that scope after trusted provider and credential installation.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"name\",\"requestId\",\"reason\"],\"type\":\"object\"}")},
+		"service_grant_ask":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "bound:project", Description: "Ask the owner to approve a one-year Fleet machine grant. projectId anchors the approval. Omit role and scope for the existing one-project viewer flow. Explicit viewer or operator with projectIds or allProjects requests Fleet provisioning.", InputSchema: json.RawMessage("{\"properties\":{\"allProjects\":{\"type\":\"boolean\"},\"name\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"role\":{\"enum\":[\"viewer\",\"operator\"],\"type\":\"string\"}},\"required\":[\"projectId\",\"name\",\"requestId\",\"reason\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"service_grant_enroll":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Enroll previously approved, operator-provisioned Cloudflare objects. Accepts only nonsecret IDs and an enrollment receipt reference. Fleet reconciles exact provider and roster bindings before adopting.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"applicationId\":{\"type\":\"string\"},\"enrollmentReference\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"policyId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"serviceTokenId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"name\",\"applicationId\",\"policyId\",\"serviceTokenId\",\"enrollmentReference\"],\"type\":\"object\"}")},
 		"service_grant_maintain":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Owner operation for an enrolled service grant. Actions check, renew, pause, resume, or close_unconfirmed. Renew requires a stable requestId. Close_unconfirmed requires the paused grant and the exact outstanding requestId after provider audit.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"check\",\"renew\",\"pause\",\"resume\",\"close_unconfirmed\"],\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"name\",\"action\"],\"type\":\"object\"}")},
+		"service_grant_revoke":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Fleet owner only. Remove a managed machine's Fleet access immediately and queue Cloudflare cleanup.", InputSchema: json.RawMessage("{\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"service_grant_status":          {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "project:projectId", Agent: "bound:project", Description: "Read a Fleet machine service grant by projectId and name. Includes approved scope, enrollment, separate Cloudflare, Fleet binding and authenticated service readiness, observation timestamps and the latest refresh attempt. Optional requestId reads a specific attempt.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"name\"],\"type\":\"object\"}")},
+		"service_grant_take":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Fleet owner only. Take a provisioned machine's Cloudflare credentials once for direct transfer to its designated secret store.", InputSchema: json.RawMessage("{\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 	} {
 		addOperation(n, o)
 	}

@@ -65,6 +65,9 @@ func profileForRole(settings rawObject, role string) bool {
 func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 	director := q.peopleSnapshot().person(t.DirectedBy)
 	if director == nil {
+		if serviceGrantName.MatchString(t.DirectedBy) {
+			return fail(403, "The machine task director is unavailable")
+		}
 		director = q.peopleSnapshot().person(ownerEmailOf(q.app))
 	}
 	text := autoStartText(t)

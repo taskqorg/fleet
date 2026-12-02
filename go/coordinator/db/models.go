@@ -1921,6 +1921,13 @@ type ServiceGrant struct {
 	Attempts            int32
 	NextAttemptAt       time.Time
 	LastError           *string
+	Role                string
+	ProjectIds          []string
+	AllProjects         bool
+	CredentialsTakenAt  *time.Time
+	RevokedAt           *time.Time
+	CleanedAt           *time.Time
+	ProvisionError      *string
 }
 
 type ServiceGrantRenewal struct {

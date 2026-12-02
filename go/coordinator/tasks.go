@@ -1119,6 +1119,10 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	if q.person != nil && q.person.MachineProjects != nil &&
+		cur.Kind != db.QuestionKindAgentQuestion && cur.Kind != db.QuestionKindAcceptance {
+		return nil, fail(403, "A machine operator can answer technical questions and eligible result offers only")
+	}
 	var stall workStallDecision
 	if err := lenientDecode(cur.Data, &stall); err != nil {
 		return nil, err
@@ -1144,7 +1148,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			if err != nil {
 				return nil, err
 			}
-			if taskRequiresHuman(t) && (q.agent != "" || q.person == nil) && by != deliveryActor {
+			if taskRequiresHuman(t) && (q.agent != "" || q.person == nil || q.person.machine()) && by != deliveryActor {
 				return nil, fail(403, "This result requires human acceptance")
 			}
 		}
@@ -1186,7 +1190,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err != nil {
 			return nil, err
 		}
-		if human && (q.agent != "" || q.person == nil || by == deliveryActor) {
+		if human && (q.agent != "" || q.person == nil || q.person.machine() || by == deliveryActor) {
 			return nil, fail(403, "This result requires human acceptance")
 		}
 		pending, err := q.db().TaskHasPendingWork(q.ctx(), cur.TaskID)
@@ -2110,7 +2114,7 @@ func init() {
 		}
 		id, err := createTask(q, newTask{ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title, ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority,
 			CompletionRequirements: r.CompletionRequirements, ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
-			DependsOn: deps, BlocksTaskID: deref(r.BlocksTaskId), Held: q.agent != "" || (r.Held != nil && *r.Held)})
+			DependsOn: deps, BlocksTaskID: deref(r.BlocksTaskId), Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held)})
 		if err != nil {
 			return contract.TaskDetail{}, err
 		}
@@ -2122,7 +2126,8 @@ func init() {
 		if !idOK(id) {
 			return none, fail(400, "Expected taskId")
 		}
-		if _, err := taskLoad(q, id); err != nil {
+		t, err := taskLoad(q, id)
+		if err != nil {
 			return none, err
 		}
 		if r.Action != nil {
@@ -2180,6 +2185,12 @@ func init() {
 		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil {
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
+			}
+			if q.person != nil && q.person.MachineProjects != nil {
+				// Field values remain in the task. The audit ties the edit to its machine actor.
+				if err := audit(q, "task:"+id, "edited", nil, true, auditExtra{ProjectID: t.ProjectID}); err != nil {
+					return none, err
+				}
 			}
 			if err := wakeTask(q, id); err != nil {
 				return none, err
@@ -2381,7 +2392,7 @@ func init() {
 				return none, err
 			}
 			note := strings.TrimSpace(*r.ReworkNote)
-			if answer != designRework || note == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil {
+			if answer != designRework || note == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil && (data.Approval == nil || data.Approval.Action != serviceGrantApproval) {
 				return none, fail(400, "A reworkNote must accompany Rework on a product or design choice and contain up to 4000 characters")
 			}
 			if row.State == db.QuestionStateAnswered && questionAnswerWithReworkNote(row) != designRework+"\n"+note {

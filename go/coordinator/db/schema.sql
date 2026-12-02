@@ -1427,7 +1427,14 @@ CREATE TABLE service_grant (
   "check_started_at" timestamp with time zone,
   "attempts" integer NOT NULL,
   "next_attempt_at" timestamp with time zone NOT NULL,
-  "last_error" text
+  "last_error" text,
+  "role" text NOT NULL,
+  "project_ids" text[],
+  "all_projects" boolean NOT NULL,
+  "credentials_taken_at" timestamp with time zone,
+  "revoked_at" timestamp with time zone,
+  "cleaned_at" timestamp with time zone,
+  "provision_error" text
 );
 CREATE TABLE service_grant_renewal (
   "grant_name" text NOT NULL,

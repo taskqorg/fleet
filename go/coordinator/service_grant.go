@@ -27,6 +27,8 @@ var serviceGrantName = regexp.MustCompile(`^fleet-machine-[a-z0-9][a-z0-9-]{0,47
 func init() {
 	op("service_grant_ask", serviceGrantAsk)
 	op("service_grant_enroll", serviceGrantEnroll)
+	op("service_grant_take", serviceGrantTake)
+	op("service_grant_revoke", serviceGrantRevoke)
 	op("service_grant_status", serviceGrantStatus)
 	op("service_grant_maintain", serviceGrantMaintain)
 	addProjectOps("service_grant_ask", "service_grant_status")
@@ -134,7 +136,7 @@ func serviceGrantVerifierReadiness(q *Request, g db.ServiceGrant, now time.Time,
 
 func serviceGrantViewOf(g db.ServiceGrant, now time.Time) contract.ServiceGrantStatusReply {
 	out := contract.ServiceGrantStatusReply{
-		ProjectId: g.ProjectID, Name: g.Name, Role: "viewer", Application: serviceGrantDomain, Audience: contract.FleetAccessAudience,
+		ProjectId: g.ProjectID, Name: g.Name, Role: firstString(g.Role, "viewer"), Application: serviceGrantDomain, Audience: contract.FleetAccessAudience,
 		DurationHours: int64(serviceGrantDuration / time.Hour), Enrollment: "awaiting_approval", Paused: g.Paused,
 		ProviderReadiness: "unknown", BindingReadiness: "unknown", ServiceReadiness: "unknown", QuestionId: g.QuestionID,
 		AccountId: g.AccountID, ApplicationId: g.ApplicationID, PolicyId: g.PolicyID,
@@ -142,7 +144,22 @@ func serviceGrantViewOf(g db.ServiceGrant, now time.Time) contract.ServiceGrantS
 		LastCheckedAt: msOfTime(g.CheckedAt), LastConfirmedExpiry: msOfTime(g.ExpiresAt), ProviderLastSeenAt: msOfTime(g.ProviderLastSeenAt),
 		ProviderProblem: nonEmpty(g.ProviderCheck), BindingProblem: nonEmpty(g.BindingCheck), ReconcileError: g.LastError,
 	}
+	if g.ProjectIds != nil {
+		out.ProjectIds, out.AllProjects = g.ProjectIds, &g.AllProjects
+		out.CredentialsAvailable = ptr(g.CredentialsTakenAt == nil && serviceGrantAdmits(g, now))
+		if g.ProvisionError != nil {
+			out.ReconcileError = g.ProvisionError
+		}
+	}
 	switch {
+	case g.CleanedAt != nil:
+		out.Enrollment = "revoked"
+	case g.RevokedAt != nil:
+		out.Enrollment = "revoking"
+	case g.ProvisionError != nil && g.AdoptedAt == nil:
+		out.Enrollment = "provisioning_failed"
+	case g.ProjectIds != nil && g.ApprovedAt != nil && g.AdoptedAt == nil:
+		out.Enrollment = "provisioning"
 	case g.DeclinedAt != nil:
 		out.Enrollment = "declined"
 	case g.AdoptedAt != nil:
@@ -152,7 +169,7 @@ func serviceGrantViewOf(g db.ServiceGrant, now time.Time) contract.ServiceGrantS
 	case g.ApprovedAt != nil:
 		out.Enrollment = "awaiting_operator_enrollment"
 	}
-	if g.TokenID == nil {
+	if g.TokenID == nil || g.RevokedAt != nil {
 		return out
 	}
 	out.NextCheckAt = msOfTime(&g.NextAttemptAt)
@@ -189,43 +206,80 @@ func serviceGrantAsk(q *Request, r *contract.ServiceGrantAskRequest) (contract.S
 	if _, err := projectSettingsByID(q, r.ProjectId); err != nil {
 		return out, err
 	}
+	role, ids, all, err := serviceGrantRequestedScope(q, r)
+	if err != nil {
+		return out, err
+	}
 	existing, err := q.db().ServiceGrantLock(q.ctx(), r.Name)
 	switch {
 	case err == nil && existing.ProjectID == r.ProjectId && existing.RequestID == r.RequestId:
+		if existing.Role != role || existing.AllProjects != all || (existing.ProjectIds == nil) != (ids == nil) ||
+			!slices.Equal(existing.ProjectIds, ids) {
+			return out, fail(409, "Request ID already names a different machine scope")
+		}
 		return serviceGrantView(q, existing, nil)
 	case err == nil:
-		return out, fail(409, "The machine name already has a Fleet grant request")
+		if ids == nil || existing.ProjectIds == nil || (existing.CleanedAt == nil && existing.DeclinedAt == nil) {
+			return out, fail(409, "The machine name already has a Fleet grant request")
+		}
 	case !errors.Is(err, pgx.ErrNoRows):
 		return out, err
+	}
+	if ids != nil && q.peopleSnapshot().person(r.Name) != nil {
+		return out, fail(409, "That machine name belongs to an existing Fleet person")
 	}
 
 	scope := approvalScope{RequestID: "service-grant:" + r.Name, Action: serviceGrantApproval, Risk: "radical",
 		What:  fmt.Sprintf("One-year service token %s for the Fleet viewer in project %s. %s", r.Name, r.ProjectId, strings.TrimSpace(r.Reason)),
 		Where: serviceGrantDomain, Rollback: "Pause Fleet renewal and have the trusted operator revoke the exact provider binding when access must end."}
+	options := jsonBytes([]string{approvalYes, approvalNo})
+	if ids != nil {
+		scope.RequestID += ":" + r.RequestId
+		card := machineGrantApproval(r.Name, role, ids, all, strings.TrimSpace(r.Reason))
+		scope.What = card.Title + "\n\n" + card.Scope + "\n\n" + card.Authority +
+			"\n\nFleet provisions a one-year Cloudflare credential after approval. " + card.Reason
+		scope.Rollback = "Revoke in System › Access. Fleet immediately blocks the identity and then removes its Cloudflare policy and token."
+		options = machineEnrollmentOptions(card)
+	}
 	ask := questionAsk{Kind: "operator_decision", ProjectID: r.ProjectId,
 		Text:    approvalText(scope, approverNames(approvers(q, r.ProjectId, serviceGrantApproval))),
 		AskedBy: ptr(actor(q, "operator")), RequestID: &scope.RequestID, DirectToOwner: true,
-		Options: jsonBytes([]string{approvalYes, approvalNo}), Data: jsonBytes(struct {
-			Approval approvalScope `json:"approval"`
-		}{scope})}
+		Options: options, Data: jsonBytes(struct {
+			Approval  approvalScope `json:"approval"`
+			HumanOnly bool          `json:"humanOnly,omitempty"`
+		}{scope, ids != nil})}
 	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
 		sid, err := q.db().ConnExecutionSession(q.ctx(), eid)
 		if err != nil {
 			return out, err
 		}
 		ask.ExecutionID, ask.SessionID = &eid, sid
+	} else if ids != nil {
+		ask.SessionID, err = machineGrantConversation(q, r.ProjectId)
+		if err != nil {
+			return out, err
+		}
 	}
 	qid, err := askQuestionAs(q, ask)
 	if err != nil {
 		return out, err
 	}
-	n, err := q.db().ServiceGrantAsk(q.ctx(), db.ServiceGrantAskParams{Name: r.Name, ProjectID: r.ProjectId,
-		RequestID: r.RequestId, QuestionID: &qid, AskedBy: *ask.AskedBy})
+	var n int64
+	if ids == nil {
+		n, err = q.db().ServiceGrantAsk(q.ctx(), db.ServiceGrantAskParams{Name: r.Name, ProjectID: r.ProjectId,
+			RequestID: r.RequestId, QuestionID: &qid, AskedBy: *ask.AskedBy})
+	} else {
+		n, err = q.db().ServiceGrantManagedAsk(q.ctx(), db.ServiceGrantManagedAskParams{Name: r.Name, ProjectID: r.ProjectId,
+			RequestID: r.RequestId, QuestionID: &qid, AskedBy: *ask.AskedBy, Role: role, ProjectIds: ids, AllProjects: all})
+	}
 	if err != nil {
 		return out, err
 	}
 	if n != 1 {
 		return out, fail(409, "The machine name already has a Fleet grant request")
+	}
+	if err := q.db().ServiceGrantChange(q.ctx(), r.Name); err != nil {
+		return out, err
 	}
 	g, err := serviceGrantRead(q, r.ProjectId, r.Name)
 	if err != nil {
@@ -238,8 +292,36 @@ func serviceGrantQuestionEnded(q *Request, id string, ev questionEvent) error {
 	if ev.To != "answered" && ev.To != "withdrawn" {
 		return nil
 	}
-	return q.db().ServiceGrantDecide(q.ctx(), db.ServiceGrantDecideParams{QuestionID: &id,
-		Approved: ev.To == "answered" && deref(ev.Answer) == approvalYes})
+	name, err := q.db().ServiceGrantDecision(q.ctx(), &id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	approved := ev.To == "answered" && deref(ev.Answer) == approvalYes
+	if name != "" && ev.To == "answered" {
+		if err := serviceGrantHumanOwner(q); err != nil {
+			return err
+		}
+		switch deref(ev.Answer) {
+		case "Approve enrollment":
+			approved = true
+		case "Decline", designRework:
+			approved = false
+		default:
+			return fail(400, "Choose Approve enrollment, Decline or Rework")
+		}
+	}
+	if err := q.db().ServiceGrantDecide(q.ctx(), db.ServiceGrantDecideParams{QuestionID: &id, Approved: approved}); err != nil {
+		return err
+	}
+	if name == "" {
+		return nil
+	}
+	if approved {
+		if err := serviceGrantQueueNow(q, name); err != nil {
+			return err
+		}
+	}
+	return q.db().ServiceGrantChange(q.ctx(), name)
 }
 
 func serviceGrantEnroll(q *Request, r *contract.ServiceGrantEnrollRequest) (contract.ServiceGrantEnrollReply, error) {
@@ -275,6 +357,9 @@ func serviceGrantEnroll(q *Request, r *contract.ServiceGrantEnrollRequest) (cont
 	}
 	if g.ApprovedAt == nil {
 		return out, fail(409, "The owner has not approved this machine grant")
+	}
+	if g.ProjectIds != nil {
+		return out, fail(409, "Fleet provisions this managed machine grant")
 	}
 	if g.TokenID != nil {
 		if deref(g.AccountID) == account && deref(g.ApplicationID) == r.ApplicationId && deref(g.PolicyID) == r.PolicyId &&
@@ -317,6 +402,9 @@ func serviceGrantMaintain(q *Request, r *contract.ServiceGrantMaintainRequest) (
 	}
 	if err != nil {
 		return out, err
+	}
+	if g.RevokedAt != nil {
+		return out, fail(409, "The machine grant is revoked")
 	}
 	if g.TokenID == nil {
 		return out, fail(409, "Enroll the approved provider objects first")
@@ -398,6 +486,11 @@ func serviceGrantMaintain(q *Request, r *contract.ServiceGrantMaintainRequest) (
 	if err != nil {
 		return out, err
 	}
+	if g.ProjectIds != nil {
+		if err := d.ServiceGrantChange(q.ctx(), g.Name); err != nil {
+			return out, err
+		}
+	}
 	return serviceGrantView(q, g, attemptID)
 }
 
@@ -417,6 +510,9 @@ func serviceGrantActive(q *Request, name string) (db.ServiceGrantRenewal, bool, 
 }
 
 func serviceGrantBinding(q *Request, g db.ServiceGrant, clientID string) (string, error) {
+	if g.ProjectIds != nil {
+		return serviceGrantManagedBinding(q, g, clientID)
+	}
 	p := q.app.peopleSnapshot().person(g.Name)
 	if p == nil {
 		return "The operator has not registered the machine viewer in Fleet", nil

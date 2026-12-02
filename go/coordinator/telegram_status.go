@@ -525,7 +525,8 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 				}
 			}
 			args := contract.QuestionsAnswerRequest{QuestionId: questionID, Answer: answer}
-			if at.replied && (questionData.DesignOffer != nil || questionData.ProductChoice != nil) {
+			if at.replied && (questionData.DesignOffer != nil || questionData.ProductChoice != nil ||
+				questionData.Approval != nil && questionData.Approval.Action == serviceGrantApproval && !isApprovalCard(qr.Options)) {
 				args.Answer, args.ReworkNote = designRework, &answer
 			}
 			pq.body = jsonBytes(args)

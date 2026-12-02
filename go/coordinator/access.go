@@ -116,6 +116,20 @@ func accessStatus(q *Request) (contract.AccessStatusReply, error) {
 			out.Counts.NeedYou++
 		}
 	}
+	if q.agent == "" && q.person != nil && q.person.Owner && !q.person.machine() {
+		grants, err := q.db().ServiceGrantList(q.ctx())
+		if err != nil {
+			return out, err
+		}
+		out.ManagesMachines = ptr(true)
+		out.MachineGrants = []contract.ServiceGrantStatusReply{}
+		for _, grant := range grants {
+			view := serviceGrantViewOf(grant, time.Now())
+			view.AccountId, view.ApplicationId, view.PolicyId, view.ServiceTokenId, view.ClientId = nil, nil, nil, nil, nil
+			view.EnrollmentReference = nil
+			out.MachineGrants = append(out.MachineGrants, view)
+		}
+	}
 	return out, nil
 }
 

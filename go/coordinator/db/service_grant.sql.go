@@ -121,6 +121,25 @@ func (q *Queries) ServiceGrantBootstrap(ctx context.Context, arg ServiceGrantBoo
 	return err
 }
 
+const serviceGrantChange = `-- name: ServiceGrantChange :exec
+WITH c AS (INSERT INTO change(kind,id,op,project_id) SELECT 'access-grant',name,'U',project_id FROM service_grant WHERE name=$1)
+SELECT fleet_enqueue_wake('fleet_change','')
+`
+
+func (q *Queries) ServiceGrantChange(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, serviceGrantChange, id)
+	return err
+}
+
+const serviceGrantCleaned = `-- name: ServiceGrantCleaned :exec
+UPDATE service_grant SET cleaned_at=now(), provision_error=NULL WHERE name=$1
+`
+
+func (q *Queries) ServiceGrantCleaned(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, serviceGrantCleaned, name)
+	return err
+}
+
 const serviceGrantDecide = `-- name: ServiceGrantDecide :exec
 UPDATE service_grant SET approved_at=CASE WHEN $2::boolean THEN now() END,
  declined_at=CASE WHEN NOT $2::boolean THEN now() END
@@ -135,6 +154,17 @@ type ServiceGrantDecideParams struct {
 func (q *Queries) ServiceGrantDecide(ctx context.Context, arg ServiceGrantDecideParams) error {
 	_, err := q.db.Exec(ctx, serviceGrantDecide, arg.QuestionID, arg.Approved)
 	return err
+}
+
+const serviceGrantDecision = `-- name: ServiceGrantDecision :one
+SELECT name FROM service_grant WHERE question_id=$1 AND project_ids IS NOT NULL
+`
+
+func (q *Queries) ServiceGrantDecision(ctx context.Context, questionID *string) (string, error) {
+	row := q.db.QueryRow(ctx, serviceGrantDecision, questionID)
+	var name string
+	err := row.Scan(&name)
+	return name, err
 }
 
 const serviceGrantDispatchRenewal = `-- name: ServiceGrantDispatchRenewal :exec
@@ -161,9 +191,19 @@ func (q *Queries) ServiceGrantDispatchRenewal(ctx context.Context, arg ServiceGr
 	return err
 }
 
+const serviceGrantDropPerson = `-- name: ServiceGrantDropPerson :exec
+DELETE FROM person WHERE email=$1 AND NOT owner
+`
+
+func (q *Queries) ServiceGrantDropPerson(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, serviceGrantDropPerson, email)
+	return err
+}
+
 const serviceGrantDue = `-- name: ServiceGrantDue :many
 SELECT name, attempts, check_sequence FROM service_grant
-WHERE approved_at IS NOT NULL AND token_id IS NOT NULL AND next_attempt_at<=$1::timestamptz
+WHERE approved_at IS NOT NULL AND cleaned_at IS NULL AND next_attempt_at<=$1::timestamptz
+  AND (token_id IS NOT NULL OR project_ids IS NOT NULL)
 ORDER BY next_attempt_at LIMIT $2::int
 `
 
@@ -257,7 +297,7 @@ func (q *Queries) ServiceGrantFinishRenewal(ctx context.Context, arg ServiceGran
 }
 
 const serviceGrantGet = `-- name: ServiceGrantGet :one
-SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error FROM service_grant WHERE name=$1 AND project_id=$2
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant WHERE name=$1 AND project_id=$2
 `
 
 type ServiceGrantGetParams struct {
@@ -294,6 +334,13 @@ func (q *Queries) ServiceGrantGet(ctx context.Context, arg ServiceGrantGetParams
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.LastError,
+		&i.Role,
+		&i.ProjectIds,
+		&i.AllProjects,
+		&i.CredentialsTakenAt,
+		&i.RevokedAt,
+		&i.CleanedAt,
+		&i.ProvisionError,
 	)
 	return i, err
 }
@@ -328,7 +375,8 @@ func (q *Queries) ServiceGrantGetRenewal(ctx context.Context, arg ServiceGrantGe
 }
 
 const serviceGrantLatestRenewal = `-- name: ServiceGrantLatestRenewal :one
-SELECT grant_name, request_id, requested_by, requested_at, baseline_expires_at, baseline_secret_version, dispatched_at, acknowledged_expiry, verified_expiry, completed_at, result, detail FROM service_grant_renewal WHERE grant_name=$1 ORDER BY requested_at DESC LIMIT 1
+SELECT r.grant_name, r.request_id, r.requested_by, r.requested_at, r.baseline_expires_at, r.baseline_secret_version, r.dispatched_at, r.acknowledged_expiry, r.verified_expiry, r.completed_at, r.result, r.detail FROM service_grant_renewal r JOIN service_grant g ON g.name=r.grant_name
+WHERE r.grant_name=$1 AND r.requested_at >= g.approved_at ORDER BY r.requested_at DESC LIMIT 1
 `
 
 func (q *Queries) ServiceGrantLatestRenewal(ctx context.Context, grantName string) (ServiceGrantRenewal, error) {
@@ -351,8 +399,65 @@ func (q *Queries) ServiceGrantLatestRenewal(ctx context.Context, grantName strin
 	return i, err
 }
 
+const serviceGrantList = `-- name: ServiceGrantList :many
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant ORDER BY name
+`
+
+func (q *Queries) ServiceGrantList(ctx context.Context) ([]ServiceGrant, error) {
+	rows, err := q.db.Query(ctx, serviceGrantList)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ServiceGrant
+	for rows.Next() {
+		var i ServiceGrant
+		if err := rows.Scan(
+			&i.Name,
+			&i.ProjectID,
+			&i.RequestID,
+			&i.QuestionID,
+			&i.AskedBy,
+			&i.ApprovedAt,
+			&i.DeclinedAt,
+			&i.AccountID,
+			&i.EnrollmentReference,
+			&i.ApplicationID,
+			&i.PolicyID,
+			&i.TokenID,
+			&i.ClientID,
+			&i.AdoptedAt,
+			&i.Paused,
+			&i.CheckedAt,
+			&i.ProviderCheck,
+			&i.BindingCheck,
+			&i.ExpiresAt,
+			&i.ProviderLastSeenAt,
+			&i.CheckSequence,
+			&i.CheckStartedAt,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.Role,
+			&i.ProjectIds,
+			&i.AllProjects,
+			&i.CredentialsTakenAt,
+			&i.RevokedAt,
+			&i.CleanedAt,
+			&i.ProvisionError,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const serviceGrantLock = `-- name: ServiceGrantLock :one
-SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error FROM service_grant WHERE name=$1 FOR UPDATE
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant WHERE name=$1 FOR UPDATE
 `
 
 func (q *Queries) ServiceGrantLock(ctx context.Context, name string) (ServiceGrant, error) {
@@ -384,6 +489,133 @@ func (q *Queries) ServiceGrantLock(ctx context.Context, name string) (ServiceGra
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.LastError,
+		&i.Role,
+		&i.ProjectIds,
+		&i.AllProjects,
+		&i.CredentialsTakenAt,
+		&i.RevokedAt,
+		&i.CleanedAt,
+		&i.ProvisionError,
+	)
+	return i, err
+}
+
+const serviceGrantManagedAsk = `-- name: ServiceGrantManagedAsk :execrows
+INSERT INTO service_grant(name, project_id, request_id, question_id, asked_by, role, project_ids, all_projects)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+ON CONFLICT(name) DO UPDATE SET project_id=EXCLUDED.project_id, request_id=EXCLUDED.request_id,
+ question_id=EXCLUDED.question_id, asked_by=EXCLUDED.asked_by, role=EXCLUDED.role,
+ project_ids=EXCLUDED.project_ids, all_projects=EXCLUDED.all_projects, approved_at=NULL, declined_at=NULL,
+ account_id=NULL, application_id=NULL, token_id=NULL, policy_id=NULL, client_id=NULL,
+ credentials_taken_at=NULL, revoked_at=NULL, cleaned_at=NULL, expires_at=NULL, provider_last_seen_at=NULL,
+ adopted_at=NULL, paused=false, checked_at=NULL, check_started_at=NULL, provider_check=NULL, binding_check=NULL,
+ provision_error=NULL
+WHERE service_grant.project_ids IS NOT NULL AND (service_grant.cleaned_at IS NOT NULL OR service_grant.declined_at IS NOT NULL)
+`
+
+type ServiceGrantManagedAskParams struct {
+	Name        string
+	ProjectID   string
+	RequestID   string
+	QuestionID  *string
+	AskedBy     string
+	Role        string
+	ProjectIds  []string
+	AllProjects bool
+}
+
+func (q *Queries) ServiceGrantManagedAsk(ctx context.Context, arg ServiceGrantManagedAskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, serviceGrantManagedAsk,
+		arg.Name,
+		arg.ProjectID,
+		arg.RequestID,
+		arg.QuestionID,
+		arg.AskedBy,
+		arg.Role,
+		arg.ProjectIds,
+		arg.AllProjects,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const serviceGrantManagedClient = `-- name: ServiceGrantManagedClient :one
+SELECT name FROM service_grant WHERE client_id=$1 AND project_ids IS NOT NULL
+`
+
+func (q *Queries) ServiceGrantManagedClient(ctx context.Context, clientID *string) (string, error) {
+	row := q.db.QueryRow(ctx, serviceGrantManagedClient, clientID)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
+const serviceGrantManagedNames = `-- name: ServiceGrantManagedNames :many
+SELECT name FROM service_grant WHERE project_ids IS NOT NULL AND adopted_at IS NOT NULL AND revoked_at IS NULL
+`
+
+func (q *Queries) ServiceGrantManagedNames(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, serviceGrantManagedNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const serviceGrantManagedPerson = `-- name: ServiceGrantManagedPerson :one
+SELECT name, project_id, request_id, question_id, asked_by, approved_at, declined_at, account_id, enrollment_reference, application_id, policy_id, token_id, client_id, adopted_at, paused, checked_at, provider_check, binding_check, expires_at, provider_last_seen_at, check_sequence, check_started_at, attempts, next_attempt_at, last_error, role, project_ids, all_projects, credentials_taken_at, revoked_at, cleaned_at, provision_error FROM service_grant WHERE name=$1 AND project_ids IS NOT NULL
+`
+
+func (q *Queries) ServiceGrantManagedPerson(ctx context.Context, name string) (ServiceGrant, error) {
+	row := q.db.QueryRow(ctx, serviceGrantManagedPerson, name)
+	var i ServiceGrant
+	err := row.Scan(
+		&i.Name,
+		&i.ProjectID,
+		&i.RequestID,
+		&i.QuestionID,
+		&i.AskedBy,
+		&i.ApprovedAt,
+		&i.DeclinedAt,
+		&i.AccountID,
+		&i.EnrollmentReference,
+		&i.ApplicationID,
+		&i.PolicyID,
+		&i.TokenID,
+		&i.ClientID,
+		&i.AdoptedAt,
+		&i.Paused,
+		&i.CheckedAt,
+		&i.ProviderCheck,
+		&i.BindingCheck,
+		&i.ExpiresAt,
+		&i.ProviderLastSeenAt,
+		&i.CheckSequence,
+		&i.CheckStartedAt,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LastError,
+		&i.Role,
+		&i.ProjectIds,
+		&i.AllProjects,
+		&i.CredentialsTakenAt,
+		&i.RevokedAt,
+		&i.CleanedAt,
+		&i.ProvisionError,
 	)
 	return i, err
 }
@@ -422,6 +654,24 @@ func (q *Queries) ServiceGrantObserve(ctx context.Context, arg ServiceGrantObser
 	return err
 }
 
+const serviceGrantPMConversation = `-- name: ServiceGrantPMConversation :one
+SELECT id FROM session WHERE project_id=$1 AND archived_at IS NULL AND tombstoned_at IS NULL
+  AND (payload->>'role'='pm' OR payload->'agentConfig'->>'id'=$2::text)
+ORDER BY created_at DESC LIMIT 1
+`
+
+type ServiceGrantPMConversationParams struct {
+	ProjectID *string
+	Profile   string
+}
+
+func (q *Queries) ServiceGrantPMConversation(ctx context.Context, arg ServiceGrantPMConversationParams) (string, error) {
+	row := q.db.QueryRow(ctx, serviceGrantPMConversation, arg.ProjectID, arg.Profile)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const serviceGrantPause = `-- name: ServiceGrantPause :exec
 UPDATE service_grant SET paused=$2 WHERE name=$1
 `
@@ -433,6 +683,58 @@ type ServiceGrantPauseParams struct {
 
 func (q *Queries) ServiceGrantPause(ctx context.Context, arg ServiceGrantPauseParams) error {
 	_, err := q.db.Exec(ctx, serviceGrantPause, arg.Name, arg.Paused)
+	return err
+}
+
+const serviceGrantProjectIDs = `-- name: ServiceGrantProjectIDs :many
+SELECT id FROM definition WHERE kind='project' AND head > 0 AND retired_at IS NULL ORDER BY id
+`
+
+func (q *Queries) ServiceGrantProjectIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, serviceGrantProjectIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const serviceGrantProvisioned = `-- name: ServiceGrantProvisioned :exec
+UPDATE service_grant SET account_id=$2, application_id=$3, token_id=$4, policy_id=$5, client_id=$6,
+  provision_error=$7 WHERE name=$1
+`
+
+type ServiceGrantProvisionedParams struct {
+	Name           string
+	AccountID      *string
+	ApplicationID  *string
+	TokenID        *string
+	PolicyID       *string
+	ClientID       *string
+	ProvisionError *string
+}
+
+func (q *Queries) ServiceGrantProvisioned(ctx context.Context, arg ServiceGrantProvisionedParams) error {
+	_, err := q.db.Exec(ctx, serviceGrantProvisioned,
+		arg.Name,
+		arg.AccountID,
+		arg.ApplicationID,
+		arg.TokenID,
+		arg.PolicyID,
+		arg.ClientID,
+		arg.ProvisionError,
+	)
 	return err
 }
 
@@ -449,5 +751,33 @@ type ServiceGrantRequestRenewalParams struct {
 
 func (q *Queries) ServiceGrantRequestRenewal(ctx context.Context, arg ServiceGrantRequestRenewalParams) error {
 	_, err := q.db.Exec(ctx, serviceGrantRequestRenewal, arg.GrantName, arg.RequestID, arg.RequestedBy)
+	return err
+}
+
+const serviceGrantRevoke = `-- name: ServiceGrantRevoke :exec
+UPDATE service_grant SET revoked_at=now(), paused=true WHERE name=$1
+`
+
+func (q *Queries) ServiceGrantRevoke(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, serviceGrantRevoke, name)
+	return err
+}
+
+const serviceGrantRevokeRunTokens = `-- name: ServiceGrantRevokeRunTokens :exec
+UPDATE run_token SET revoked_at=coalesce(revoked_at,now()), director_access_revoked_at=now(), updated_at=now()
+WHERE directed_by=$1 AND director_access_revoked_at IS NULL
+`
+
+func (q *Queries) ServiceGrantRevokeRunTokens(ctx context.Context, directedBy *string) error {
+	_, err := q.db.Exec(ctx, serviceGrantRevokeRunTokens, directedBy)
+	return err
+}
+
+const serviceGrantTaken = `-- name: ServiceGrantTaken :exec
+UPDATE service_grant SET credentials_taken_at=now() WHERE name=$1
+`
+
+func (q *Queries) ServiceGrantTaken(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, serviceGrantTaken, name)
 	return err
 }

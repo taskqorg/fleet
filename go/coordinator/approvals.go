@@ -86,7 +86,7 @@ func approvers(q *Request, projectID, action string) []*Person {
 		switch {
 		case p.Owner:
 			out = append(out, p)
-		case action == serviceGrantApproval:
+		case action == serviceGrantApproval || p.MachineProjects != nil:
 		case hasNamed && slices.Contains(named, p.Email):
 			out = append(out, p)
 		case hasNamed || slices.Contains(approvalOwnerOnly, action) || fullAccess(p):

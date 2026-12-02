@@ -327,6 +327,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if err != nil {
 		return none, err
 	}
+	if source != "wake" {
+		if err := machineTaskConversation(q, s); err != nil {
+			return none, err
+		}
+	}
 	var conversation agentSession
 	if r.Composer != nil {
 		conversation, err = sessionByID(q, r.Composer.ConversationId)

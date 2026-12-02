@@ -156,7 +156,7 @@ function Session(props: SessionProps) {
   const runError = () => s()?.error ?? undefined;
   const state = () => s()?.state ?? 'idle';
   const life = () => lifeOfSession(state());
-  const openQs = createMemo(() => (view()?.questions ?? []).filter(q => !answers.answered(q.id)));
+  const openQs = createMemo(() => (view()?.questions ?? []).filter(q => q.machineEnrollment || !answers.answered(q.id)));
   // A question's choices: the stored record may not carry them; its thread block does.
   const blockOptions = createMemo(() => new Map((thread.win?.blocks ?? []).flatMap(b => (b.kind === 'question' ? [[b.questionId, b.options] as const] : []))));
   const optionsOf = (q: { id: string; options?: string[] }) => (q.options?.length ? q.options : blockOptions().get(q.id));
@@ -513,7 +513,7 @@ function Session(props: SessionProps) {
 
             {/* The open question, pinned above the transcript (OR-53); a failed run asks to retry (UR-63). */}
             {/* Keyed by question: a live reread updates the card in place (its typed answer and focus stay). */}
-            <div class="sv-questions" tabindex={0} aria-label="Open questions">
+            <div class="sv-questions" tabindex={0} aria-label="Questions">
               <For each={openQs()} keyed={q => q.id}>
                 {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()) }} answers={answers} showImages />}
               </For>

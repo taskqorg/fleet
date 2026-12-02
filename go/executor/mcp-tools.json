@@ -855,7 +855,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Read this project's Cloudflare machine service grant, including its confirmed expiry and renewal result. Supply name and optionally the renewal requestId.",
+    "description": "Read a Cloudflare machine service grant anchored to this project, including its role, scope, confirmed expiry and renewal result. Supply name and optionally the renewal requestId.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -880,7 +880,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Ask the owner for a one-year machine service grant for this project. The request covers the existing Fleet Access application and a viewer in this project only. Reuse requestId on retry.",
+    "description": "Ask the Fleet owner for a one-year machine grant on the existing Fleet Access application. Omit role and scope for the existing one-project viewer flow. Set role to viewer or operator and choose named projectIds or allProjects for Fleet-managed enrollment. Reuse requestId on retry.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -898,6 +898,17 @@
         },
         "reason": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["viewer", "operator"]
+        },
+        "projectIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "allProjects": {
+          "type": "boolean"
         }
       }
     }
