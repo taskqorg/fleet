@@ -84,9 +84,17 @@ func compactTextPayload(q *Request, kind string, command bool, project, executio
 	}
 	var err error
 	if len(bodies) > 0 {
-		err = q.db().PayloadContentPut(q.ctx(), db.PayloadContentPutParams{Scope: payloadScope(project, execution), Bodies: jsonBytes(bodies)})
+		params := db.PayloadContentPutParams{Scope: payloadScope(project, execution), Bodies: jsonBytes(bodies)}
+		err = putPayloadContent(q, params)
 	}
 	return jsonBytes(root), jsonBytes(refs), err
+}
+
+func putPayloadContent(q *Request, params db.PayloadContentPutParams) error {
+	if timing, _ := q.baseCtx().Value(payloadStorageTimingKey{}).(*payloadStorageTiming); timing != nil {
+		defer timing.contentPut.start()()
+	}
+	return q.db().PayloadContentPut(q.ctx(), params)
 }
 
 type addPayloadRef func([]string, string, json.RawMessage) json.RawMessage
