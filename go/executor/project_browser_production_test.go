@@ -507,7 +507,7 @@ async function authenticated(url, headers) {
 }
 require('node:child_process').spawn = (_exe,args) => {
   const directory = args.find(x=>x.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-  fs.writeFileSync(path.join(directory,'DevToolsActivePort'),'1\n/devtools/browser/fixture');
+  fs.writeFileSync(path.join(directory,'DevToolsActivePort'),'1\n/devtools/browser/11111111-2222-4333-8444-555555555555');
   const child = new EventEmitter();
   child.exitCode = null;
   child.kill = () => {

@@ -416,20 +416,35 @@ async function open(production = false) {
   launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profileDir,'about:blank'],{stdio:'ignore',...(owned?{argv0:'fleet-browser-chromium'}:{})});
   launched.on('error',()=>failClosed('launch'));
   const endpointFile=path.join(profileDir,'DevToolsActivePort');
+  const child=launched;
   let watcher;
+  let stop;
+  let endpoint;
   try {
-    await bounded(new Promise((resolve,reject)=>{
-      const check=()=>{if(fs.existsSync(endpointFile))resolve();};
+    endpoint=await bounded(new Promise((resolve,reject)=>{
+      stop=()=>reject(Error('browser-launch-failed'));
+      const check=()=>{
+        try {
+          // Creation can be observed before Chromium has written the full port and browser UUID.
+          const value=fs.readFileSync(endpointFile,'utf8');
+          const match=/^([1-9]\d{0,4})\n(\/devtools\/browser\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(value);
+          if(match && Number(match[1])<=65535)resolve(match.slice(1));
+        } catch(error) {
+          if(error.code!=='ENOENT') reject(error);
+        }
+      };
       watcher=fs.watch(profileDir,check);
-      watcher.once('error',()=>reject(Error('browser-launch-failed')));
-      launched.once('exit',()=>reject(Error('browser-launch-failed')));
-      launched.once('error',()=>reject(Error('browser-launch-failed')));
+      watcher.once('error',stop);
+      child.once('exit',stop);
+      child.once('error',stop);
       check();
     }));
   } finally {
     watcher?.close();
+    child.off('exit',stop);
+    child.off('error',stop);
   }
-  const [port,socketPath]=fs.readFileSync(endpointFile,'utf8').trim().split('\n');
+  const [port,socketPath]=endpoint;
   browser=await bounded(chromium.connectOverCDP('http://127.0.0.1:'+port));
   context=browser.contexts()[0];
   const socket=control=new WebSocket('ws://127.0.0.1:'+port+socketPath);
