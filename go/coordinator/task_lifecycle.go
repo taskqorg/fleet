@@ -908,11 +908,12 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 				return err
 			}
 			if !verified {
-				_, err := q.db().TaskDeliveryVerificationGet(q.ctx(), proof.VerificationKey)
-				if errors.Is(err, pgx.ErrNoRows) && proof.VerificationKey == deliveryCheckKey(t.ID, requirement, pr) {
-					resolved = append(resolved, decision.ID)
-				} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
+				if err != nil {
 					return err
+				}
+				if len(attempts) == 0 && proof.VerificationKey == deliveryCheckKey(t.ID, requirement, pr) {
+					resolved = append(resolved, decision.ID)
 				}
 				continue
 			}

@@ -455,6 +455,17 @@ func (q *Queries) ProblemIsOpen(ctx context.Context, cause string) (bool, error)
 	return exists, err
 }
 
+const problemLatestSeqForCause = `-- name: ProblemLatestSeqForCause :one
+SELECT seq FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) ProblemLatestSeqForCause(ctx context.Context, cause string) (int64, error) {
+	row := q.db.QueryRow(ctx, problemLatestSeqForCause, cause)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const problemMissed = `-- name: ProblemMissed :exec
 UPDATE problem SET misses = $1, text = coalesce($2, text), data = coalesce($3::jsonb, data)
 WHERE id = $4 AND (misses <> $1 OR text <> $2::text OR data <> $3::jsonb)

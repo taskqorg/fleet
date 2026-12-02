@@ -1599,7 +1599,8 @@ CREATE TABLE task_delivery_verification (
   "task_id" text NOT NULL,
   "project_id" text,
   "execution_id" text NOT NULL,
-  "deadline" timestamp with time zone NOT NULL
+  "deadline" timestamp with time zone NOT NULL,
+  "attempt" integer NOT NULL
 );
 CREATE TABLE task_dependency (
   "task_id" text NOT NULL,

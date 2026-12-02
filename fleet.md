@@ -121,27 +121,27 @@ Acceptance offers go to people, including on bot-managed tasks. Each shows the r
 
 An operator may reject an open offer after its result loses eligibility. The rejection applies to the offered result.
 
-Fleet reconciles a missing result against eligible deliveries, answers and pending work before continuing the task session.
+Before continuing a task session, Fleet reconciles missing results against eligible deliveries, answers and pending work. [Post-release verification](docs/designs/fleet-system-management.md#post-release-verification) bounds reconciliation.
 
 Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
 
-Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet refreshes it in place and records the replacement when it withdraws a legacy card.
+Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet updates it and records it when withdrawing a legacy card.
 
-The project duty bot can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on tasks it does not manage. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects. See [task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner).
+[Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
-Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share eligibility for acceptances, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
+Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share eligibility for acceptance, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
 
-When confirmed native account/session binding failure prevents a later turn from starting after the task's exact PR is verified installed, Fleet withdraws its generated fail-only card with an audit record. Residual work goes to one deduplicated technical Problem without automatic replay.
+Fleet withdraws its generated fail-only card with an audit record if a confirmed native account/session binding failure prevents a later turn from starting after verified installation of the task's exact PR. One deduplicated technical Problem tracks residual work without automatic replay.
 
 Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
 
-Task details flag a missing completion report for the latest confirmed successful task-bound agent run. The note clears on continuation, an explicit offer or valid completion evidence.
+Task details flag the latest confirmed successful task-bound agent run if its completion report is missing. Continuation, an explicit offer or valid completion evidence clears it.
 
-Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
+Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with the facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
-[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work and returns bot acceptances to people. Each stall card offers eligible retry, diagnosis and cancellation actions.
+Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation actions.
 
-Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
+Reconciliation withdraws open ancillary execution offers with an audit record, even during an open handoff question. The handoff and recorded answers retain their authority.
 
 #### YouTrack project handoff
 
