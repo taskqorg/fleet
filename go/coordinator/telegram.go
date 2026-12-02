@@ -321,6 +321,10 @@ func telegramPoll(ctx context.Context, a *App) error {
 	if err := json.Unmarshal(r.Result, &raws); err != nil || len(raws) == 0 {
 		return nil
 	}
+	if !a.updateDrain.Enter(false) {
+		return nil // Telegram retains these updates until the next committed offset.
+	}
+	defer a.updateDrain.Leave()
 	return telegramRecordUpdates(ctx, a, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
 		return gatewayCall(ctx, token, telegramConn, "answer_callback_query", args, true)
 	})

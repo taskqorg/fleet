@@ -150,6 +150,7 @@ The three independent fixed-header reads use one ordered batch under the same pr
 
 ## Side Effects
 
+- The private update drain fences dispatch and new pipeline claims while it waits on occupied host slots, active HTTP handlers and Telegram callback work. See [self-update](../../docs/designs/fleet-self-update.md#33-restarts).
 - Starts a loopback HTTP server, PostgreSQL listener and periodic passes through [`startAll`](./registry.go); writes telemetry through [`startTelemetry`](./telemetry.go).
 - [`telemetry_summary`](./telemetry.go) reads local writer-loss diagnostics for full-access callers before querying ClickHouse. The aggregate drop count keeps its existing visibility.
 - Mutates PostgreSQL state, emits `fleet_change` notifications, and may queue host commands. [`afterCommit` and `afterRollback`](./tx.go) delay registered outside effects until a transaction commits or rolls back.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,3 +186,14 @@ func selftest([]string) error {
 }
 
 func sameStr(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+
+// updateIdle reads one journal snapshot, including terminal receipts which
+// still need delivery. Best-effort telemetry cannot hold the drain.
+func (e *executor) updateIdle(ctx context.Context) (bool, error) {
+	var busy bool
+	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands WHERE terminal=0)
+		OR EXISTS(SELECT 1 FROM launches)
+		OR EXISTS(SELECT 1 FROM outbox WHERE route<>?)
+		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, contract.RouteSpans.Path).Scan(&busy)
+	return !busy, err
+}

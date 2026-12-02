@@ -371,6 +371,13 @@ func kitCohorts(claims []*kitClaim, size int) [][]*kitClaim {
 
 // one runs one claim's step and, if it fails, writes its failure.
 func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitClaim) (stepErr, bookErr error) {
+	switch q.Name {
+	case "pipeline", "telegram-intake", "telegram-send", "telegram-reply":
+		if !k.a.updateDrain.Enter(q.Name == "pipeline") {
+			return nil, nil
+		}
+		defer k.a.updateDrain.Leave()
+	}
 	err := k.step(ctx, q, now, c)
 	if err == nil || errors.Is(err, errKitSkip) || ctx.Err() != nil {
 		return nil, nil

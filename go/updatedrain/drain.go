@@ -1,0 +1,219 @@
+// Package updatedrain coordinates a local, bounded pre-activation drain.
+package updatedrain
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"fleet/errtrack"
+)
+
+const (
+	grace = 30 * time.Second
+	lease = 2 * time.Minute
+)
+
+type Gate struct {
+	mu       sync.Mutex
+	draining bool
+	sealed   bool
+	active   int
+	revision uint64
+}
+
+// Enter tracks an operation through its completion. Work which consumes a new
+// slot is fenced immediately. Follow-up work can enter until quiescence.
+func (g *Gate) Enter(newWork bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sealed || (newWork && g.draining) {
+		return false
+	}
+	g.active++
+	g.revision++
+	return true
+}
+
+func (g *Gate) Leave() {
+	g.mu.Lock()
+	g.active--
+	g.mu.Unlock()
+}
+
+func (g *Gate) Draining() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.draining
+}
+
+func (g *Gate) quiesce(ctx context.Context, idle func(context.Context) (bool, error)) (bool, error) {
+	g.mu.Lock()
+	revision, active := g.revision, g.active
+	g.mu.Unlock()
+	if active != 0 {
+		return false, nil
+	}
+	clear, err := idle(ctx)
+	if err != nil || !clear {
+		return false, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.sealed = g.revision == revision
+	return g.sealed, nil
+}
+
+func socketPath(home, part string) string {
+	return filepath.Join(home, ".fleet-update", part+".sock")
+}
+
+// Listen uses a service-private directory. Only the service user and the
+// privileged updater can request a drain.
+func Listen(ctx context.Context, part string, gate *Gate, idle func(context.Context) (bool, error)) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	path := socketPath(home, part)
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if !dir.IsDir() || dir.Mode().Perm() != 0o700 {
+		return errors.New("drain socket requires a private directory")
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+		conn, err := net.DialTimeout("unix", path, time.Second)
+		if err == nil {
+			conn.Close()
+			return errors.New("drain socket already has a listener")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	context.AfterFunc(ctx, func() { _ = ln.Close() })
+	errtrack.Go("update.drain.listener", func() {
+		defer ln.Close()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("%s: drain socket: %v", part, err)
+				}
+				return
+			}
+			gate.serve(ctx, conn, idle)
+		}
+	})
+	return nil
+}
+
+func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Context) (bool, error)) {
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(parent, lease)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	errtrack.Go("update.drain.lease", func() {
+		var b [1]byte
+		_, _ = conn.Read(b[:])
+		cancel()
+	})
+
+	g.mu.Lock()
+	g.draining = true
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.draining, g.sealed = false, false
+		g.mu.Unlock()
+	}()
+	if _, err := io.WriteString(conn, "draining\n"); err != nil {
+		return
+	}
+
+	wait, stopWait := context.WithTimeout(ctx, grace)
+	defer stopWait()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	result := "timeout\n"
+	var checkErr error
+	for wait.Err() == nil {
+		ok, err := g.quiesce(wait, idle)
+		if err != nil && wait.Err() == nil {
+			checkErr = err
+		}
+		if ok {
+			result = "ready\n"
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-wait.Done():
+		}
+	}
+	if result == "timeout\n" && checkErr != nil {
+		log.Printf("update drain: readiness check: %v", checkErr)
+	}
+	if _, err := io.WriteString(conn, result); err == nil {
+		<-ctx.Done()
+	}
+}
+
+// Begin waits for readiness while keeping the admission fence leased. A
+// missing listener is possible on a first upgrade or a stopped service.
+func Begin(home, part string) (release func(), err error) {
+	conn, err := net.DialTimeout("unix", socketPath(home, part), time.Second)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		log.Printf("%s: update drain unavailable, service stopped or release does not support draining", part)
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
+	r := bufio.NewReaderSize(conn, 32)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if ack, err := r.ReadSlice('\n'); err != nil || string(ack) != "draining\n" {
+		return nil, fmt.Errorf("update drain fence not acknowledged (read error: %v)", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(grace + time.Second))
+	result, err := r.ReadSlice('\n')
+	if err != nil {
+		return nil, fmt.Errorf("update drain result unavailable: %w", err)
+	}
+	switch string(result) {
+	case "ready\n":
+		log.Printf("%s: update drain completed", part)
+	case "timeout\n":
+		log.Printf("%s: update drain grace expired after %s", part, grace)
+	default:
+		return nil, errors.New("invalid update drain result")
+	}
+	return func() { _ = conn.Close() }, nil
+}

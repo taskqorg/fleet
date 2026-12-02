@@ -189,7 +189,7 @@ The release `gate` job classifies the batch (`deploy/release-urgency.sh`): all c
   * `contracts/host-protocol.schema.json` or `contracts/host-files.schema.json` changed (a host protocol change).
 * **Normal** otherwise.
 
-The class matters only for the host part. The coordinator side on PDS18 installs every native release at once, as before: its restart takes seconds and drains nothing. Later, a model may suggest the `release:now` label from the pull request text when these rules are unsure; it never decides ship or hold.
+The class matters only for the host part. The coordinator side on PDS18 installs every native release after the [local drain](fleet-self-update.md#33-restarts). Later, a model may suggest the `release:now` label from the pull request text when these rules are unsure; it never decides ship or hold.
 
 ### When a host is offered a release
 
@@ -199,25 +199,15 @@ The coordinator offers a target in each poll reply, as before ([self-update sect
 2. `R` carries no `executor.changedIn` (built before pacing): offer `R`.
 3. `v` is not older than `R`'s `changedIn`: offer nothing. `H` runs the current host part; this release does not touch it. State `current`.
 4. `v` is older than `urgentIn`: offer `R`. Class `immediate`, state `offered`.
-5. `H` reports a drain episode in its poll: keep offering `R`, so an episode is never withdrawn half way. State `offered`.
-6. `H` is idle: its poll lists no active execution. Offer `R`. State `offered`.
-7. `H`'s local time is inside the daily window: offer `R`, even while `H` is busy. State `offered`.
-8. Otherwise offer nothing. Class `normal`, state `deferred`, until `H` is idle or the window opens.
+5. Otherwise offer `R`. Class `normal`, state `offered`.
 
-The daily window is `03:00-05:00` in the host's local time. The coordinator setting `FLEET_UPDATE_WINDOW` (`HH:MM-HH:MM`) changes it for every host. The executor sends its UTC offset in each poll (`utcOffsetMinutes`); an executor that sends none is treated as UTC.
-
-Once offered, the release installs as before: the executor drains, `fleet-update` installs once the executor is drained, and the bounded drain (10 minutes fenced, then 30 minutes open, [self-update section 3.3](fleet-self-update.md#33-restarts)) caps how long a busy host refuses new starts. The per-host `autoUpdate` hold still wins over every rule above.
-
-`fleet-update` installs only what it is offered:
-
-* The PDS18 executor follows the coordinator's offer to it (the target in its `update.json`), not the coordinator side's version. A web or coordinator release leaves it running.
-* For an executor part, `fleet-update` takes the activity lease before it downloads. While the executor is not drained, nothing is downloaded and the result is `pending`. (Before, PDS18's updater downloaded the release every 10 seconds while its executor drained.)
+The PDS18 executor follows the target in its own `update.json`, so a release with an unchanged executor part leaves the executor running. Once the staged release is ready, `fleet-update` requests the [bounded local drain](fleet-self-update.md#33-restarts). The host's `autoUpdate` hold still applies.
 
 ### What is shown
 
-* `hosts_list` adds `pacing` to each host row: `release` (the coordinator's release), `state` (`current`, `offered`, `deferred`), `class` (`immediate`, `normal`) and `reason` in words, such as "executor unchanged since 1.261126.4" or "waits for idle or 03:00-05:00 local".
+* `hosts_list` adds `pacing` to each host row: `release` (the coordinator's release), `state` (`current`, `offered`), `class` (`immediate`, `normal`) and `reason` in words, such as "executor unchanged since 1.261126.4" or "zero-downtime update offered".
 * `version-behind` is raised only when the host is older than `previous` and also older than `changedIn`: a host that skipped web and coordinator releases is not behind.
-* The landing watcher (`scripts/watch-landing.sh`) counts a host whose pacing state is `current` as landed: the release does not change it. A `deferred` host is still waited for, so a worker whose live check needs its executor change on every host now labels the pull request `release:now`.
+* The landing watcher (`scripts/watch-landing.sh`) counts a host whose pacing state is `current` as landed: the release does not change it.
 
 ### Delivery evidence
 
@@ -230,12 +220,10 @@ For a native release, the required executor version defaults to the release vers
 
 ### Compatibility
 
-* `utcOffsetMinutes` is an optional poll field; `pacing` an added `hosts_list` field. An older executor sends no offset (UTC window) and ignores nothing new.
+* `utcOffsetMinutes` is an optional poll field; `pacing` an added `hosts_list` field. The current release offer does not depend on the offset.
 * An older `fleet-update pds18` still follows the coordinator side's version. While it is not offered a target it records `pending` and installs nothing; the first healthy PDS18 install of this release replaces it (`/opt/fleet/update/fleet-update`).
-* An older executor that reports no drain is fenced only when it is offered a release (`hostDrain`), so a deferred host takes work.
 
 ### What this removes
 
 * Executors draining for releases that change only the web app, the coordinator or documents.
-* The updater chasing releases: a busy host with a normal change is not offered each new release; it installs once, when idle or in the window.
 * `FLEET_RELEASE_PAUSE` for pacing. The variable stays to stop all releasing in an emergency.

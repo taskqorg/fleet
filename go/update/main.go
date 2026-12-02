@@ -164,7 +164,7 @@ func (u *updater) runExecutor() error {
 		return err
 	}
 	defer r.Close()
-	p := &part{r: r, name: "executor", root: root, stage: root, dataDir: executorDataDir(), selfExec: true, bins: []string{"fleet-executor", "fleet-update"},
+	p := &part{r: r, name: "executor", root: root, stage: root, dataDir: executorDataDir(), drainHome: home, selfExec: true, bins: []string{"fleet-executor", "fleet-update"},
 		restart: command(restart...), executorSignal: signal, st: st}
 	var in signalFile
 	if !readUpdateSignal(signal, &in) {
@@ -228,10 +228,15 @@ func (u *updater) runPDS18() error {
 	defer execR.Close()
 	pruneDumps("/backup/fleet/pre-deploy", coordR, &st.Coordinator)
 	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
-		bins:    []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"},
-		restart: command("systemctl", "--user", "-M", "fleet@", "restart", "fleet", "fleet-gateway", "fleet-access-guard"),
-		health:  u.coordinatorHealth, st: &st.Coordinator}
-	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: filepath.Dir(filepath.Dir(execSignal)), selfExec: true, bins: []string{"fleet-executor"},
+		bins: []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"}, drainHome: "/home/fleet",
+		restart: func() error {
+			if err := command("systemctl", "--user", "-M", "fleet@", "restart", "fleet")(); err != nil {
+				return err
+			}
+			return command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard")()
+		},
+		health: u.coordinatorHealth, st: &st.Coordinator}
+	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: filepath.Dir(filepath.Dir(execSignal)), drainHome: "/home/fleet-agent", selfExec: true, bins: []string{"fleet-executor"},
 		restart:        command("systemctl", "--user", "-M", "fleet-agent@", "restart", "fleet-executor"),
 		executorSignal: execSignal, st: &st.Executor}
 	// The host's autoUpdate holds its executor only. The coordinator side (coordinator, gateway, guard, UI) serves every
