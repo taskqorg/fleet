@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -9,15 +8,15 @@ import (
 )
 
 func TestTelegramRussianChoiceSummary(t *testing.T) {
-	card := telegramCardSummary("ru", "\u00a0  Сравниваем два варианта.\nВторая строка.")
+	card := telegramCardSummary("ru", "\u00a0  Сравниваем два варианта.\nВторая строка. ")
 	rich := tgRichFormatted(db.TelegramOutbox{ID: "qp:test", Text: card}, time.Time{}).Markdown
 	for _, tc := range []struct{ name, got, want string }{
-		{"rich", rich, "**Суть**\u00a0  \nСравниваем"},
-		{"HTML", tgHTML(card), "<b>Суть</b>\u00a0\nСравниваем"},
-		{"plain", tgPlain(card), "Суть\u00a0\nСравниваем"},
+		{"rich", rich, "**Суть**\u00a0  \nСравниваем два варианта.  \nВторая строка. "},
+		{"HTML", tgHTML(card), "<b>Суть</b>\u00a0\nСравниваем два варианта.\nВторая строка. "},
+		{"plain", tgPlain(card), "Суть\u00a0\nСравниваем два варианта.\nВторая строка. "},
 	} {
-		if !strings.HasPrefix(tc.got, tc.want) {
-			t.Errorf("%s summary = %q, want prefix %q", tc.name, tc.got, tc.want)
+		if tc.got != tc.want {
+			t.Errorf("%s summary = %q, want %q", tc.name, tc.got, tc.want)
 		}
 	}
 }

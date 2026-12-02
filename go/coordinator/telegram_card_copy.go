@@ -99,7 +99,7 @@ func telegramCardSection(lang, key, body string) string {
 }
 
 func telegramCardSummary(lang, body string) string {
-	section := telegramCardSection(lang, "decisionHeadingSummary", strings.TrimSpace(body))
+	section := telegramCardSection(lang, "decisionHeadingSummary", strings.TrimLeftFunc(body, unicode.IsSpace))
 	if lang == "ru" {
 		// Telegram previews can omit the line break. Keep the word boundary on the heading line.
 		section = strings.Replace(section, "\n", "\u00a0\n", 1)
