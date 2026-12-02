@@ -3834,6 +3834,18 @@ func (v *StartPayload) Validate() error {
 	return nil
 }
 
+type StartupPollRequest struct {
+	HostId string `json:"hostId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *StartupPollRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*StartupPollRequest) Closed() bool { return true }
+
 // SteerCommand: kind steer: text into the running turn
 type SteerCommand struct {
 	ExecutionId string        `json:"executionId"`
@@ -4209,6 +4221,7 @@ var (
 	RouteForgeReview             = HostRoute[ForgeReviewRequest, ForgeReviewReply]{Path: "/api/hosts/forge/review", Long: true, Plain: false}
 	RouteInventory               = HostRoute[HostInventoryRequest, HostInventoryReply]{Path: "/api/hosts/inventory", Long: true, Plain: false}
 	RoutePoll                    = HostRoute[PollRequest, PollReply]{Path: "/api/hosts/poll", Long: true, Plain: true}
+	RoutePollStartup             = HostRoute[StartupPollRequest, PollReply]{Path: "/api/hosts/poll/startup", Long: true, Plain: false}
 	RouteProjectOperations       = HostRoute[ProjectReceipt, any]{Path: "/api/hosts/project-operations", Long: true, Plain: false}
 	RoutePublishingApp           = HostRoute[PublishingAppRequest, PublishingAppReply]{Path: "/api/hosts/publishing/app", Long: true, Plain: false}
 	RoutePublishingCiClaim       = HostRoute[PublishingCIClaim, OkReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
@@ -4240,6 +4253,7 @@ var HostRoutes = []string{
 	"/api/hosts/forge/review",
 	"/api/hosts/inventory",
 	"/api/hosts/poll",
+	"/api/hosts/poll/startup",
 	"/api/hosts/project-operations",
 	"/api/hosts/publishing/app",
 	"/api/hosts/publishing/ci-claim",

@@ -228,6 +228,8 @@ GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing co
 
 ### Agent execution
 
+An executor reports startup health after an authenticated poll from the candidate process. It can make that exchange while reconciling the previous process's journal and workers. Command delivery waits for reconciliation, and host inventory runs independently. The updater uses the existing health and rollback rules in [Self-update](docs/designs/fleet-self-update.md#34-health-and-rollback).
+
 Follow the [runtime boundary](docs/runtime-integration.md) and [harness contract](docs/designs/fleet-harness-contract.md). Preserve images, history, session controls and other supported harness capabilities.
 
 An agent configuration combines a harness, model and settings, instructions, skills, tools and environment requirements. Fleet prepares the harness configuration explicitly; personal host instructions, memory, tools, hooks and settings are not inherited.

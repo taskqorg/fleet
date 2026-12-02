@@ -524,7 +524,7 @@ func (e *executor) commandBody(id string, onlyOpen bool) (string, bool) {
 	return b, true
 }
 
-// reconcileProcesses runs at start, before any poll (K2-3). Detached run-workers holding worker.lock (or carrying
+// reconcileProcesses runs at start, before any command is accepted. Detached run-workers holding worker.lock (or carrying
 // an uncollected exit.json) reattach cleanly into e.live; any launch without an active or cleanly exited worker has
 // its surviving owned tree frozen and killed and its run files removed (K2-6).
 func (e *executor) reconcileProcesses() error {

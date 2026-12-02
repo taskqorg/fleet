@@ -4,6 +4,7 @@
   "routes": {
     "$comment": "Every host route (POST, host-secret auth): its request and reply $defs (no reply: not described here), long (no surrounding transaction) and decode (checked: required keys and Validate, unknown keys refused when the request is closed; plain: decoded only). go/gen writes contract.Route<Name> descriptors; the coordinator registers each with hostRoute, the executor sends through them.",
     "/api/hosts/poll": {"$comment": "older hosts omit required fields (gitConnections); the open parts (stores, update) are also read as sent", "request": "PollRequest", "reply": "PollReply", "long": true, "decode": "plain"},
+    "/api/hosts/poll/startup": {"$comment": "authenticated executor startup poll; reports no capabilities and returns no commands", "request": "StartupPollRequest", "reply": "PollReply", "long": true, "decode": "checked"},
     "/api/hosts/receipts": {"request": "Receipt", "reply": "ReceiptReply", "long": true, "decode": "checked"},
     "/api/hosts/accounts/report": {"$comment": "answers the account operation's record", "request": "AccountReceipt", "long": true, "decode": "checked"},
     "/api/hosts/project-operations": {"$comment": "answers the project operation's record", "request": "ProjectReceipt", "long": true, "decode": "checked"},
@@ -405,6 +406,14 @@
           "$ref": "#/$defs/AccountCatalogue"
         }
       }
+    },
+    "StartupPollRequest": {
+      "type": "object",
+      "required": ["hostId"],
+      "properties": {
+        "hostId": {"type": "string"}
+      },
+      "unevaluatedProperties": false
     },
     "PollRequest": {
       "type": "object",
