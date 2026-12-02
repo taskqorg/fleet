@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -239,7 +240,7 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 		return none, fail(403, "CI recovery source belongs to another director")
 	}
 	// A provider PR is a single budget even when the repository is bound to more than one Fleet project.
-	roundKey := sha256Text(fmt.Sprintf("%s/%s#%d@%s", payload.Target.Host, strings.ToLower(payload.Target.Repo), r.Number, r.ExpectedHeadSha))
+	roundKey := ciRecoveryRoundKey(payload.Target.Host, payload.Target.Repo, strconv.FormatInt(r.Number, 10), r.ExpectedHeadSha)
 	key := newID()
 	payload.Reason = r.Reason
 	payload.Target.RequestId, payload.Target.Number, payload.Target.ExpectedHeadSha = r.RequestId, &r.Number, &r.ExpectedHeadSha
@@ -279,6 +280,10 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 		}
 	}
 	return reply, nil
+}
+
+func ciRecoveryRoundKey(host, repo, number, head string) string {
+	return sha256Text(host + "/" + strings.ToLower(repo) + "#" + number + "@" + head)
 }
 
 func ciRecoveryRead(q *Request, key string) (contract.PublishingRerunFailedReply, error) {

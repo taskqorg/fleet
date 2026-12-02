@@ -268,7 +268,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
       let policy;
       try { policy = loadPolicy(); }
       catch (err) {
-        if (err.code === 'ENOENT') throw new DesignBlocked('Protected normal-route impact policy is absent');
+        if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent');
         throw new VerificationWait('The protected route policy could not be loaded');
       }
       evidence.policy = policy.hash;
@@ -287,7 +287,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           pathsToCases[path] = row.cases;
         }
       }
-      if (unmapped.length) throw new DesignBlocked('Protected impact has no matching content mapping for ' + unmapped[0]);
+      if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0]);
       return { ...event, paths: pathsToCases, policy };
     },
     async measure(event, git, policy, selected, evidence, readOriginal) {

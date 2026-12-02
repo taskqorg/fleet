@@ -232,7 +232,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 			return fail(409, "A task lifecycle wake is pending")
 		}
 	}
-	if action != "offer" {
+	if action != "offer" && kind != prCIRecovery {
 		stages, err := taskDeliveryStages(q, []string{t.ID})
 		if err != nil {
 			return err
