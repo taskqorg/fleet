@@ -526,7 +526,7 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 }
 
 func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string) (*agentExecution, error) {
-	input := fmt.Sprintf("Fleet recovery for task %s. Resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Recovery turn %d of %d.",
+	input := fmt.Sprintf("Fleet recovery for task %s. Inspect the last execution and its report, resolve any transient blocker within current grants, and resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Recovery turn %d of %d.",
 		firstString(deref(t.Code), t.Title), r.Turns+1, recoveryLimit)
 	continued, err := submitTaskContinuation(q, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input)
 	if err != nil || continued == nil {

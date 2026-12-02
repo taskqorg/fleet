@@ -816,7 +816,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if (cause == "run_failed" || cause == "worker_incomplete") && latest.Kind == db.ExecutionKindAgentRun &&
 		latest.Observation == db.ObservationConfirmed {
-		return true, recordTaskStallSignal(q, task.ID, time.Now())
+		return true, recordTaskStallSignal(q, task.ID, time.Now(), false)
 	}
 	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
 }

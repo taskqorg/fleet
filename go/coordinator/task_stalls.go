@@ -239,18 +239,28 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if err != nil || row.State != db.QuestionStateOpen {
+	if err != nil {
 		return err
 	}
 	var d workStallDecision
 	if err := lenientDecode(row.Data, &d); err != nil {
 		return err
 	}
-	if !d.StallEscalation || d.Key != nil || deref(row.AskedBy) != "fleet" {
+	passive := len(d.Actions) > 0 && d.Actions[0] == "wait"
+	if !d.StallEscalation || deref(row.AskedBy) != "fleet" || d.Key != nil && !passive {
 		return nil
 	}
-	if err := questionsWithdraw(q, []string{row.ID}); err != nil {
-		return err
+	switch row.State {
+	case db.QuestionStateOpen:
+		if err := questionsWithdraw(q, []string{row.ID}); err != nil {
+			return err
+		}
+	case db.QuestionStateWithdrawn:
+		if !passive {
+			return nil
+		}
+	default:
+		return nil
 	}
 	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true}); err != nil {
 		return err
@@ -289,7 +299,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 		}
 		active[s.TaskID] = true
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
-			return recordTaskStallSignal(q, s.TaskID, now)
+			return recordTaskStallSignal(q, s.TaskID, now, true)
 		}))
 	}
 	if system {
@@ -305,7 +315,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	return failed
 }
 
-func recordTaskStallSignal(q *Request, taskID string, now time.Time) error {
+func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptRecovery bool) error {
 	current, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: &taskID})
 	if err != nil || len(current) == 0 {
 		return err
@@ -313,11 +323,59 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time) error {
 	s := current[0]
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
 	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
-	return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, workStallEvidence{
+	evidence := workStallEvidence{
 		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
 		QuestionID: s.QuestionID, OwnerOnly: s.QuestionID != "" && firstString(s.QuestionHolder, ownerEmail(q)) == ownerEmail(q),
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
-	})
+	}
+	// Compatibility settlement may already hold execution locks. The audit
+	// owns automatic admission and takes the session lock first.
+	if attemptRecovery && s.StallKind == "blocked" {
+		retried, err := tryWorkStallRecovery(q, evidence, s.Since.Time)
+		if err != nil || retried {
+			return err
+		}
+	}
+	return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
+}
+
+func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Time) (bool, error) {
+	t, err := taskLoad(q, evidence.TaskID)
+	if err != nil {
+		return false, err
+	}
+	key := evidence.stallKey(t, since)
+	e, err := executionMaybe(q, key.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	if e == nil || e.SessionID == "" {
+		return false, nil
+	}
+	if err := kitLock(q, "session:"+e.SessionID); err != nil {
+		return false, err
+	}
+	t, err = currentWorkStall(q, key)
+	if err != nil {
+		return false, stallRetryRefusal(err)
+	}
+	latest, err := stallRetryLatest(q, t, key)
+	if err != nil {
+		return false, stallRetryRefusal(err)
+	}
+	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind)
+	if err != nil {
+		return false, stallRetryRefusal(err)
+	}
+	return true, clearSupersededTaskRecovery(q, t.ID)
+}
+
+func stallRetryRefusal(err error) error {
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code == 409 {
+		return nil
+	}
+	return err
 }
 
 func recordSystemWorkStall(q *Request, now time.Time, open []db.OpenWorkStallsRow) error {
@@ -371,10 +429,8 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		return repairLegacyStallCard(q, p)
 	}
 	if *p.StallStage == "owner" {
-		if previous.StallKind == "system" && p.WakeReason != nil {
-			return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, "owner-recheck")
-		}
-		return nil
+		_, err := askWorkStallDecision(q, p, "")
+		return err
 	}
 	passEnded := previous.PassObservation == "confirmed" &&
 		slices.Contains([]string{"succeeded", "failed", "cancelled"}, previous.PassState)

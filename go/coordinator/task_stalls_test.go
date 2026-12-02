@@ -10,8 +10,8 @@ import (
 	"fleet/coordinator/db"
 )
 
-// A blocked start reaches only its manager's pass, then HAL0, then the
-// verified private inbox. Replaying an audit cannot duplicate the question.
+// A blocked start gets one automatic continuation without verified progress,
+// then goes to its manager, HAL0 and the private inbox with executable actions.
 func TestWorkStallEscalationReplay(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	headers := e.ownerHeaders()
@@ -67,6 +67,18 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE id=$1`, *p.StallPassID)
 	}
 	pass(0)
+	pass(0)
+	var automatic string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM task_recovery WHERE task_id=$1 AND turns=1`, id).Scan(&automatic); err != nil || automatic == run {
+		t.Fatalf("missing automatic continuation: %q (%v)", automatic, err)
+	}
+	var stalls int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND data->>'taskId'=$1`, id).Scan(&stalls); err != nil || stalls != 0 {
+		t.Fatalf("automatic continuation left %d open Problems (%v)", stalls, err)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed',observation='confirmed',started_at=NULL,ended_at=now(),
+	  data=data||jsonb_build_object('report',jsonb_build_object('outcome','failed','summary',$2::text)) WHERE id=$1`, automatic, reason)
+	pass(0)
 	select {
 	case <-e.app.taskStallWake:
 	default:
@@ -85,19 +97,26 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	complete(problem("system", hal0))
 	pass(3 * time.Minute)
 	owner := problem("owner", "")
+	legacyWait := deref(owner.QuestionID)
+	const wait = "Продолжить ждать"
+	lifecycleSQL(t, e, `UPDATE question SET options=jsonb_build_array($2::text), data=data||'{"stallActions":["wait"]}',
+		state='answered',answer=$2,answered_at=now(),answered_by=$3 WHERE id=$1`, legacyWait, wait, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=NULL WHERE id=$1`, owner.ID)
 	pass(4 * time.Minute)
-	if owner.QuestionID == nil || deref(problem("owner", "").QuestionID) != *owner.QuestionID {
-		t.Fatal("the owner escalation was lost or duplicated")
+	owner = problem("owner", "")
+	pass(4 * time.Minute)
+	if owner.QuestionID == nil || *owner.QuestionID == legacyWait || deref(problem("owner", "").QuestionID) != *owner.QuestionID {
+		t.Fatal("the legacy wait did not yield exactly one actionable owner escalation")
 	}
 	var card string
 	var options []byte
-	const wait = "Продолжить ждать"
 	const retry = "Повторить запуск"
+	const diagnose = "Диагностировать и починить причину"
 	const cancel = "Отменить задачу"
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text,options FROM question WHERE state='open'
 	 AND addressed_to=$1 AND id=$2`, testOwnerEmail, *owner.QuestionID).Scan(&card, &options); err != nil ||
 		card != code+" Verify the workspace. Не удалось запустить исполнителя." ||
-		!slices.Equal(tgChoices(options), []string{wait, retry, cancel}) {
+		!slices.Equal(tgChoices(options), []string{retry, diagnose, cancel}) {
 		t.Fatalf("owner inbox text=%q options=%s: %v", card, options, err)
 	}
 	// Verify the FLT-82 check against the private outbox, including the web
@@ -138,7 +157,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	var pending, text, markup string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,text,payload FROM telegram_outbox WHERE id=$1 AND chat_id=$2`, outboxID, chat).Scan(&pending, &text, &markup); err != nil ||
 		pending != "pending" || !strings.Contains(text, card) || strings.Contains(text, "SHA-256") ||
-		!strings.Contains(markup, retry) || !strings.Contains(markup, "qp:"+*owner.QuestionID+":") {
+		!strings.Contains(markup, retry) || !strings.Contains(markup, diagnose) || !strings.Contains(markup, cancel) ||
+		!strings.Contains(markup, "qp:"+*owner.QuestionID+":") {
 		t.Fatalf("failed stall card did not retry with actionable copy: %q %q %q (%v)", pending, text, markup, err)
 	}
 	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',sent_at=now(),telegram_message_id=26 WHERE id=$1`, outboxID)
@@ -147,11 +167,12 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	checkDeliveryProblem("closed")
 	qid := *owner.QuestionID
 	for range 2 {
-		e.opInto(t, "question_answer", doc{"questionId": qid, "answer": wait}, headers, &doc{})
+		e.opInto(t, "question_answer", doc{"questionId": qid, "answer": diagnose}, headers, &doc{})
 	}
-	var state string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, id).Scan(&state); err != nil || state != "in_progress" {
-		t.Fatalf("keep waiting changed the task: %q (%v)", state, err)
+	var diagnoses int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message m JOIN execution x ON x.id=m.execution_id
+		WHERE m.request_id=$1 AND x.bot_id=$2 AND m.text LIKE '%diagnosis and repair%'`, "stall-diagnose:"+qid, hal0).Scan(&diagnoses); err != nil || diagnoses != 1 {
+		t.Fatalf("diagnose admitted %d duty turns (%v)", diagnoses, err)
 	}
 	closeAndEscalate := func() {
 		t.Helper()
@@ -195,14 +216,15 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		e.opInto(t, "question_answer", doc{"questionId": qid, "answer": retry}, headers, &doc{})
 	}
 	var admitted int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message WHERE session_id=$1 AND request_id LIKE 'recover:%'`, sid).Scan(&admitted); err != nil || admitted != 1 {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message WHERE session_id=$1 AND request_id LIKE 'recover:%'`, sid).Scan(&admitted); err != nil || admitted != 2 {
 		t.Fatalf("retry admitted %d task continuations (%v)", admitted, err)
 	}
 
 	lifecycleSQL(t, e, `UPDATE execution SET state='failed',observation='confirmed',ended_at=now()
-	  WHERE id=(SELECT execution_id FROM message WHERE session_id=$1 AND request_id LIKE 'recover:%')`, sid)
+	  WHERE id=(SELECT execution_id FROM task_recovery WHERE task_id=$1)`, id)
 	qid = newFailure()
 	e.opInto(t, "question_answer", doc{"questionId": qid, "answer": cancel}, headers, &doc{})
+	var state string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, id).Scan(&state); err != nil || state != "cancelled" {
 		t.Fatalf("cancel did not cancel the task: %q (%v)", state, err)
 	}
