@@ -56,7 +56,7 @@
       "errors": [400, 404],
       "auth": "person",
       "agent": "tool",
-      "description": "Inspect project publishing capabilities per bound repository: detected provider (github or gitlab), host, repository slug, branch/integration policy, eligible hosts, provider facts readiness and publication support."
+      "description": "Inspect publishing capabilities per bound repository, including provider, host, repository slug, branch and integration policy, eligible hosts, provider facts readiness and publication support. In agent MCP, an explicit projectId must be in the session focus, or match the checkout project when no focus is set. If omitted, a single-project focus or the checkout project with no focus supplies the default. With several projects in focus, pass projectId to select one. If Fleet returns 403 Project outside the session focus, use focus_set with the projectIds you want to keep in focus, including the already-granted target, then retry. Director grants still apply."
     },
     "publishing_status": {
       "read": true,
@@ -64,7 +64,7 @@
       "auth": "person",
       "agent": "tool",
       "changes": ["delivery:delivery-state:"],
-      "description": "Read unified publishing status across visible projects (GitHub pull requests and GitLab merge requests, including self-hosted GitLab): lifecycle stage, checks, review state, merge readiness, releases, host landing and project capabilities."
+      "description": "Read GitHub and GitLab publishing status, including self-hosted GitLab. See lifecycle stage, checks, review state, merge readiness, releases, host landing and project capabilities. In agent MCP, an explicit projectId and every ID in projectIds must be in the session focus, or match the checkout project when no focus is set. For a status overview, omit the project filters and sessionId/executionId selectors to use the bounded focus or checkout default. With focus set to \"*\", director grants determine which projects are visible. If Fleet returns 403 Project outside the session focus, use focus_set with the projectIds you want to keep in focus, including the already-granted target, then retry. Director grants still apply."
     },
     "publishing_publish_draft": {
       "read": false,
