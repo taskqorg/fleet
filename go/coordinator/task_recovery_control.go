@@ -170,7 +170,11 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
 		return "", err
 	}
-	if err := audit(q, "task:"+t.ID, "superseded_by", nil, map[string]any{"taskId": source.ID, "delivery": pr},
+	evidence := struct {
+		TaskID   string           `json:"taskId"`
+		Delivery deliveryMergedPR `json:"delivery"`
+	}{source.ID, pr}
+	if err := audit(q, "task:"+t.ID, "superseded_by", nil, evidence,
 		auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
 		return "", err
 	}
