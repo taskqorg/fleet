@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -222,4 +223,86 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	if got := wait(claim(first, "c6")); got != "Waiting for the Fleet owner's design selection" {
 		t.Fatalf("a replacement offer revived the outranked unsealed selection: %q", got)
 	}
+}
+
+// T-FLT-351: accepting a standalone draft releases the design wait without offering the designer's result.
+func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "standalone-draft-project", "id": "fleet", "content": doc{
+		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented standalone draft fixture."}},
+	}}, e.ownerHeaders(), &project)
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Implement the selected draft", "projectId": "fleet"}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
+
+	session, designer := newID(), newID()
+	lifecycleSQL(t, e, "INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", session, task.Id, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,profile_id,started_at,ended_at,data)
+		VALUES ($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4,now(),now(),'{"report":{"outcome":"succeeded","summary":"Prepared design previews"}}')`,
+		designer, task.Id, session, designProfileID)
+	preview := newID()
+	lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state)
+		VALUES ($1,'fleet',$2,$3,'prod',$4,9,'image/png','draft.png','stored')`, preview, task.Id, designer, strings.Repeat("a", 64))
+
+	const option = "draft"
+	choice := &contract.ProductChoice{
+		Decision: ptr("Use this layout?"), OnSilence: ptr("Implementation waits for a decision."),
+		Options: []string{option},
+		OptionDetails: map[string]contract.ProductChoiceOption{
+			option: {Label: ptr("Accept this layout"), Effect: ptr("Build the proposed layout."), ImageArtifactIds: []string{preview}},
+		},
+		UnsealedArtifacts: map[string][]string{option: {preview}},
+	}
+	pmSession, pmRun := newID(), newID()
+	lifecycleSQL(t, e, "INSERT INTO session (id,project_id,directed_by) VALUES ($1,'fleet',$2)", pmSession, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,session_id,started_at,ended_at)
+		VALUES ($1,'agent_run','succeeded','confirmed','fleet',$2,now(),now())`, pmRun, pmSession)
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	request := scopedRequest(e.ctx, e.app, owner)
+	request.agent = "execution:" + pmRun
+	asked, err := e.app.runOp(request, "question_ask", jsonBytes(contract.QuestionAskRequest{
+		ProjectId: "fleet", TaskId: &task.Id, RequestId: "standalone-draft", Text: "Use this layout?", Choice: choice,
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	questionID := asked.(contract.QuestionAskReply).Id
+
+	var answered doc
+	e.opInto(t, "questions_answer", doc{"questionId": questionID, "answer": option}, e.ownerHeaders(), &answered)
+	var selection contract.DesignUnsealedSelectReply
+	e.opInto(t, "design_unsealed_get", doc{"taskId": task.Id}, e.ownerHeaders(), &selection)
+	if selection.State != "selected" || len(selection.Artifacts) != 1 || selection.Artifacts[0].ArtifactId != preview {
+		t.Fatalf("draft selection was not recorded: %+v", selection)
+	}
+	checkAwaitingImplementation := func() {
+		t.Helper()
+		var state string
+		var offers int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, (SELECT count(*) FROM question WHERE task_id=$1 AND kind='acceptance')
+			FROM task WHERE id=$1`, task.Id).Scan(&state, &offers); err != nil {
+			t.Fatal(err)
+		}
+		if state != "in_progress" || offers != 0 {
+			t.Fatalf("after draft acceptance, task state = %s, final acceptance offers = %d", state, offers)
+		}
+	}
+	checkAwaitingImplementation()
+	now := time.Now().Add(time.Second)
+	checkWake := func(id, want string) {
+		t.Helper()
+		runLifecycleWake(t, e, id, now)
+		var disposition *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT disposition FROM task_wake WHERE id=$1", id).Scan(&disposition); err != nil {
+			t.Fatal(err)
+		}
+		if deref(disposition) != want {
+			t.Fatalf("wake %s = %q, want %q", id, deref(disposition), want)
+		}
+	}
+	checkWake("reply:"+questionID, "ordinary message admitted")
+	checkWake("task:"+task.Id, "awaiting implementation")
+	checkAwaitingImplementation()
 }
