@@ -30,7 +30,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 	}}, h, &project)
 
 	models := map[string]string{
-		"codex": "gpt-6.2-sol", "antigravity": "gemini-3.8-flash-low",
+		"codex": "gpt-6.2-sol", "antigravity": "gemini-4-hydrogen-low",
 	}
 	for harness, model := range models {
 		host := harness + "-test-host"

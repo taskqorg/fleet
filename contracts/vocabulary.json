@@ -31,7 +31,7 @@
   "harnesses": [
     {"id": "codex", "model": "gpt-6.1-sol", "label": "Codex", "icon": "openai", "login": "codex login --device-auth", "loginArgv": ["login", "--device-auth"], "assets": true},
     {"id": "claude", "model": "sonnet", "label": "Claude", "icon": "claude", "login": "claude auth login --claudeai", "loginArgv": ["auth", "login", "--claudeai"], "assets": true},
-    {"id": "antigravity", "model": "gemini-3.8-flash-low", "label": "Antigravity", "icon": "antigravity", "login": "agy acp --login (may replace the shared native principal; explicit review required)", "loginArgv": ["acp", "--login"], "assets": true},
+    {"id": "antigravity", "model": "gemini-4-hydrogen-low", "label": "Antigravity", "icon": "antigravity", "login": "agy acp --login (may replace the shared native principal; explicit review required)", "loginArgv": ["acp", "--login"], "assets": true},
     {"id": "acp", "label": "ACP agent", "icon": "bot", "login": "the bound agent's own login command", "loginArgv": null, "assets": false}
   ],
   "views": ["tasks", "conversations", "hosts", "overview", "results", "projects", "delivery"],

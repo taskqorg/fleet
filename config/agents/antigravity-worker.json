@@ -18,7 +18,7 @@
       "id": "design-rules"
     }
   ],
-  "model": "gemini-3.8-flash-low",
+  "model": "gemini-4-hydrogen-low",
   "settings": {
     "includeDefaultCustomizations": false,
     "mode": "accept-edits",
