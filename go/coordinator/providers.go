@@ -1006,8 +1006,9 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "The combined commit status of a ref (the access check reads main's).",
-    "inputSchema": {"type": "object", "required": ["owner", "repo", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "ref": {"type": "string"}}},
+    "description": "Read GitHub's combined commit status (the access check reads main). GitHub HTTP 404 is returned as provider-404.",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "ref": {"type": "string", "description": "Raw ref in this repository: full commit SHA, branch (heads/main or heads/automation/tool-pins), or tag (tags/v1.0.0)."}}},
+    "pathSegmentFields": ["ref"],
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}
    },
    "status_create": {
@@ -1032,8 +1033,9 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "The combined commit status of a ref, newest status of each context first.",
-    "inputSchema": {"type": "object", "required": ["owner", "repo", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "ref": {"type": "string"}}},
+    "description": "Read GitHub's combined commit status in owner/repo. A commit without statuses is pending. GitHub HTTP 404 is returned as provider-404 and can mean a missing or stale ref, wrong repository, or insufficient visibility. An invalid or missing path field returns Fleet's bad-request.",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "ref": {"type": "string", "description": "Raw ref in this repository: full commit SHA (for a PR, use head.sha from pull_get), branch (heads/main or heads/automation/tool-pins), or tag (tags/v1.0.0). Fleet encodes slashes."}}},
+    "pathSegmentFields": ["ref"],
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}
    },
    "pull_get": {

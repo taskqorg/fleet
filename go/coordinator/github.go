@@ -11,6 +11,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +127,26 @@ func githubConnectionOf(q *Request, owner string) (name string, c *apiConnection
 	return "github", c, keyed, err
 }
 
+// githubToolPath fills the catalogue path for public reads and cache keys.
+func githubToolPath(tool string, args map[string]string) (string, error) {
+	spec := gatewayProviders["github"].Tools[tool]
+	if spec.Path == "" {
+		return "", fmt.Errorf("github has no tool %s", tool)
+	}
+	pairs := []string{}
+	for k, v := range args {
+		if slices.Contains(spec.PathSegmentFields, k) {
+			v = url.PathEscape(v)
+		}
+		pairs = append(pairs, "{"+k+"}", v)
+	}
+	path := strings.NewReplacer(pairs...).Replace(spec.Path)
+	if strings.Contains(path, "{") {
+		return "", fmt.Errorf("github %s: a path field is missing", tool)
+	}
+	return path, nil
+}
+
 // githubRead: the reply body of tool with args (the path fields, e.g. owner and repo) for project's access check. A
 // reply younger than 30 s (keyed) or 5 min (public) is served from the cache. keyed says which way it went.
 func githubRead(ctx context.Context, a *App, project, tool string, args map[string]string) (body []byte, keyed bool, err error) {
@@ -137,17 +159,9 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	}); err != nil {
 		return nil, false, fmt.Errorf("github connection of %s: %w", args["owner"], err)
 	}
-	path := gatewayProviders["github"].Tools[tool].Path
-	if path == "" {
-		return nil, keyed, fmt.Errorf("github has no tool %s", tool)
-	}
-	pairs := []string{}
-	for k, v := range args {
-		pairs = append(pairs, "{"+k+"}", v)
-	}
-	path = strings.NewReplacer(pairs...).Replace(path)
-	if strings.Contains(path, "{") {
-		return nil, keyed, fmt.Errorf("github %s: a path field is missing", tool)
+	path, err := githubToolPath(tool, args)
+	if err != nil {
+		return nil, keyed, err
 	}
 	ttl := 30 * time.Second
 	if !keyed {
@@ -221,17 +235,9 @@ func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map
 	if !keyed {
 		return nil, fmt.Errorf("no github key on connection %s", connection)
 	}
-	path := gatewayProviders["github"].Tools[tool].Path
-	if path == "" {
-		return nil, fmt.Errorf("github has no tool %s", tool)
-	}
-	pairs := []string{}
-	for k, v := range args {
-		pairs = append(pairs, "{"+k+"}", v)
-	}
-	path = strings.NewReplacer(pairs...).Replace(path)
-	if strings.Contains(path, "{") {
-		return nil, fmt.Errorf("github %s: a path field is missing", tool)
+	path, err := githubToolPath(tool, args)
+	if err != nil {
+		return nil, err
 	}
 	return githubOnce(ctx, "key "+connection+" "+project+" "+path, 30*time.Second, func() ([]byte, error) {
 		return readForgeGateway(ctx, a, "github", connection, project, tool, args)

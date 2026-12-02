@@ -29,6 +29,7 @@
       "coordinatorRequires": {"type": "string", "$comment": "Callable only with a project-scoped coordinator token when the named tool is granted. Never advertised to connection clients."},
       "forbiddenIsCall": {"$comment": "A 403 from this tool refuses the call, not the key (a YouTrack write the account may not do); it is not recorded as a key problem. Reads leave it unset, so a key that lost access still shows.", "type": "boolean"},
       "pathPatterns": {"$comment": "Pattern per {field} of path; a value that does not match is refused before a key is attached. A field without a pattern takes letters, digits, - and _. A value after the path's ? is query-escaped.", "type": "object", "additionalProperties": {"type": "string"}},
+      "pathSegmentFields": {"$comment": "Path fields escaped as single URL segments after validation. Query fields use query escaping.", "type": "array", "items": {"type": "string"}},
       "adoptMatch": {"$comment": "Primary submitted identity field required for uncertain job adoption; absent returned input stays unknown.", "type": "string"},
       "adoptFields": {"$comment": "Additional submitted fields that must be returned unchanged to adopt a job.", "type": "array", "items": {"type": "string"}},
       "usageField": {"$comment": "Dotted reply field holding the usage amount (Tavily usage.credits); absent: usage.<unit>. A model tool declares usageFields instead.", "type": "string"},
