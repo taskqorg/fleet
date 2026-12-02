@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -172,6 +173,8 @@ type workerDonePayload struct {
 	Report    *contract.WorkerReport `json:"report,omitempty"`
 }
 
+var workerConnectionTool = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
+
 func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneReply, error) {
 	var none contract.WorkerDoneReply
 	eid := b.ExecutionId
@@ -200,6 +203,11 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if outcome != "succeeded" && outcome != "failed" {
 		return reject("invalid_outcome", "worker_done requires outcome=succeeded or outcome=failed.")
 	}
+	if blocked := b.BlockedConnection; blocked != nil &&
+		(outcome != "failed" || !connName.MatchString(blocked.Connection) ||
+			blocked.Tool != nil && !workerConnectionTool.MatchString(*blocked.Tool)) {
+		return reject("invalid_blocked_connection", "blockedConnection requires a failed outcome and a connection name, with an optional tool name.")
+	}
 	es, err := agentExecutions(q, e.SessionID)
 	if err != nil {
 		return none, err
@@ -208,7 +216,9 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		return reject("stale_dispatch", fmt.Sprintf("Execution %s is superseded by %s.", eid, latest.ID))
 	}
 	if r := e.Report; r != nil {
-		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) && deref(r.LiveCheck) == deref(b.LiveCheck) && valueOr(r.LiveCheckGap) == valueOr(b.LiveCheckGap) {
+		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) &&
+			deref(r.LiveCheck) == deref(b.LiveCheck) && valueOr(r.LiveCheckGap) == valueOr(b.LiveCheckGap) &&
+			sameBlockedConnection(r.BlockedConnection, b.BlockedConnection) {
 			report, yes := *r, true
 			return contract.WorkerDoneReply{Action: "accepted", ExecutionId: eid, Report: &report, Duplicate: &yes}, nil
 		}
@@ -230,7 +240,10 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	} else if b.LiveCheck != nil && (outcome != "succeeded" || deref(summary) == "" || !validDigest(*b.LiveCheck)) {
 		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")
 	}
-	report := contract.WorkerReport{Outcome: outcome, Summary: summary, At: nowMs(), LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap}
+	report := contract.WorkerReport{
+		Outcome: outcome, Summary: summary, At: nowMs(),
+		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection,
+	}
 	e.Report = &report
 	if err := executionPut(q, &e); err != nil {
 		return none, err
@@ -262,6 +275,13 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	}
 	id, at := newID(), nowMs()
 	return record(contract.WorkerDoneReply{Id: &id, ExecutionId: eid, Action: "accepted", Report: &report, At: &at})
+}
+
+func sameBlockedConnection(a, b *contract.WorkerBlockedConnection) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Connection == b.Connection && deref(a.Tool) == deref(b.Tool)
 }
 
 // agentTable: an operation the coordinator binds to the calling session for a host agent (agent: bound:session in

@@ -262,7 +262,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		if err != nil {
 			return mintedSpecs{}, err
 		}
-		if c != nil && c.Intake == "all" && (connAllowedFor(*c, run) || accessTokenAllowed(q, *c, run)) && coordinatorOnlyAllowed(name, run) {
+		if c != nil && c.Intake == "all" && runConnectionAllowed(q, *c, run) {
 			granted = append(granted, *c)
 		}
 	}
@@ -296,6 +296,10 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		}
 	}
 	return mintedSpecs{mintGrant: mintGrant{Refused: refused, Connections: specs}, names: names, fileDownloads: fileDownloads}, nil
+}
+
+func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {
+	return (connAllowedFor(c, run) || accessTokenAllowed(q, c, run)) && coordinatorOnlyAllowed(c.Name, run)
 }
 
 func revokeTokens(q *Request, executionID string) error {

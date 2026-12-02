@@ -328,6 +328,18 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		QuestionID: s.QuestionID, OwnerOnly: s.QuestionID != "" && firstString(s.QuestionHolder, ownerEmail(q)) == ownerEmail(q),
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
 	}
+	if s.StallKind == "blocked" {
+		run, err := executionMaybe(q, s.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if reason, err := taskRecoveryConnectionBlock(q, s.TaskID, run, nil); err != nil {
+			return err
+		} else if reason != "" {
+			evidence.OwnerOnly, evidence.Reason = true, reason
+			return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
+		}
+	}
 	// Compatibility settlement may already hold execution locks. The audit
 	// owns automatic admission and takes the session lock first.
 	if attemptRecovery && s.StallKind == "blocked" {

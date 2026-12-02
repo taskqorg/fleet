@@ -125,6 +125,8 @@ Before continuing a task session, Fleet reconciles missing results against eligi
 
 Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
 
+Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Escalate confirmed gaps to the owner with the project and missing connection or tool. Cross-project diagnosis requires its own read grant.
+
 Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet updates it and records it when withdrawing a legacy card.
 
 [Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
