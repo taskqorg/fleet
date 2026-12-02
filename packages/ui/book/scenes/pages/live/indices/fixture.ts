@@ -8,15 +8,11 @@ export const observed: LiveIndicesData = {
 };
 
 // Option A replay. Flow is retained telemetry. Stage and spend samples are invented.
-const median = (values: number[], percentile = .5) =>
-  values.toSorted((a, b) => a - b)[Math.ceil(values.length * percentile) - 1];
 const leadStats = (rows: number[][]) => {
-  const totals = rows.map(row => row.reduce((a, b) => a + b, 0));
-  return {
-    queuedMs: median(rows.map(row => row[0])), agentMs: median(rows.map(row => row[1])),
-    humanMs: median(rows.map(row => row[2])), deliveryMs: median(rows.map(row => row[3])),
-    p50Ms: median(totals), p90Ms: median(totals, .9),
-  };
+  const ranked = rows.map(([queuedMs, agentMs, humanMs, deliveryMs]) => ({
+    queuedMs, agentMs, humanMs, deliveryMs, p50Ms: queuedMs + agentMs + humanMs + deliveryMs,
+  })).sort((a, b) => a.p50Ms - b.p50Ms);
+  return {...ranked[Math.floor((ranked.length - 1) / 2)], p90Ms: ranked[Math.ceil(ranked.length * .9) - 1].p50Ms};
 };
 observed.lead = [];
 observed.waste = [];
@@ -31,7 +27,7 @@ for (const [i, {from}] of observed.flow.entries()) {
       8 + n * 19 % 49].map(minutes => minutes * 60_000);
   });
   if (count) observed.lead.push({
-    from, lead: leadStats(samples), cycle: leadStats(samples.map(([a, b, , d]) => [a, b, 0, d])),
+    from, sampleCount: count, lead: leadStats(samples), cycle: leadStats(samples.map(([a, b, , d]) => [a, b, 0, d])),
     firstPass: firstPasses / count,
   });
   const cents = (value: number) => Math.round(value * 100) / 100;

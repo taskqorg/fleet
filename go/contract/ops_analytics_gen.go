@@ -552,10 +552,11 @@ func (v *LiveFlowReason) Validate() error {
 }
 
 type LiveLeadPoint struct {
-	Cycle     *LiveLeadStats `json:"cycle,omitempty"`
-	FirstPass *float64       `json:"firstPass"`
-	From      string         `json:"from"`
-	Lead      *LiveLeadStats `json:"lead,omitempty"`
+	Cycle       *LiveLeadStats `json:"cycle,omitempty"`
+	FirstPass   *float64       `json:"firstPass"`
+	From        string         `json:"from"`
+	Lead        *LiveLeadStats `json:"lead,omitempty"`
+	SampleCount *int64         `json:"sampleCount,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -588,6 +589,7 @@ func (v *LiveLeadStats) Validate() error {
 }
 
 type LiveWastePoint struct {
+	ConfirmedReleases     *int64   `json:"confirmedReleases,omitempty"`
 	DeliveredUsd          *float64 `json:"deliveredUsd"`
 	FailedUsd             *float64 `json:"failedUsd"`
 	From                  string   `json:"from"`
