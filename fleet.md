@@ -99,23 +99,23 @@ A task may have multiple executions for creation, review and rework. Later execu
 
 Created tasks continue without an open PM session; closing a session window does not cancel the task. An agent finishing does not establish task acceptance.
 
-Acceptance selects an eligible result under project and task rules. Operators can inspect and intervene. Agent auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results without a PR requirement auto-accept without a card.
+Project and task rules govern acceptance. Operators can inspect and intervene. Auto-accepting an agent result requires confirmed execution and report success. Eligible bot-created or bot-managed results without a PR requirement complete without a card.
 
-Task acceptance selects primary task work. A worker that a director starts for the task from outside it is primary. Work started inside the task, an invoked pipeline or a step cannot stand in for its parent task result. When the pipeline itself is the primary task work, its confirmed successful run supplies its verified canonical result artifact.
+Acceptance selects primary work. A director starts a primary worker from outside the task. A confirmed successful primary pipeline supplies its verified canonical artifact. Work started within the task, a pipeline invocation and a step cannot replace the parent task result.
 
-The task director or Fleet owner can start a stored pipeline as primary work through `pipeline_run_create` with the task and its project. A rerun of that primary pipeline retains the task. Work admission checks the task's state, blocking questions, dependencies and pending work.
+The task director or Fleet owner starts a stored primary pipeline with `pipeline_run_create`, naming the task and project. Reruns retain the task. Admission checks task state, blocking questions, dependencies and pending work.
 
 An exact task-linked delivery supplies a result once the [required stage](docs/designs/fleet-host-updates.md#delivery-evidence), live check and artifacts are verified, with no contradictory report or pending work. Human acceptance policy applies to both result sources.
 
 With automatic delivery acceptance enabled, known PR results wait for delivery. `fleet:delivery` completes the eligible current result without a question or PilotQ card. Failed post-install checks go to delivery recovery.
 
-For an ordinary agent result, an explicit acceptance request can also offer a confirmed successful execution whose work report was not filed, unless incomplete work was reported.
+An explicit offer of an ordinary agent result may select a confirmed successful execution without a work report. A report of incomplete work blocks the offer.
 
-Required artifacts must be stored for that execution and the acceptance identifies the retained artifacts it offers. Active or queued continuation supersedes a pending acceptance. An operator may explicitly select an eligible earlier result after work ends, or supply an external result for a task without a Fleet execution.
+An offer names its retained artifacts. Required artifacts must be stored for the execution. Active or queued continuation supersedes a pending offer. After work ends, an operator may select an eligible earlier result. An operator may supply an external result for a task without a Fleet execution.
 
-Delivery reconciliation preserves an open, explicitly selected earlier-result offer while its execution, artifacts and required delivery evidence remain eligible. The offer still requires an explicit answer.
+An open, explicitly selected earlier-result offer survives delivery reconciliation while its execution, artifacts and required delivery evidence remain eligible. It requires an explicit answer.
 
-When a later confirmed successful agent turn has no work report, exact verified delivery can be offered with the earlier confirmed successful work report and its eligible artifacts. The offer identifies that earlier execution and requires an explicit answer.
+If a later confirmed successful agent turn has no work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. The offer names the earlier execution and requires an explicit answer.
 
 Acceptance offers go to people, including on bot-managed tasks. Each shows the result summary and available checks, with references to its task, selected artifacts and observed pull request and release. Missing evidence stays unknown.
 
