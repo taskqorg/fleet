@@ -161,7 +161,7 @@ func openAIPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, []st
 	}
 	gaps := []string{"Long-context rates and 30m/12h cache-write rates require per-request context and retention data"}
 	var rates []contract.PriceRefreshChange
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.1-sol"} {
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"} {
 		modelRates, modelGaps := readTokenRow(rows[model], model, 10, []int{0, 1, 2}, usdMillion)
 		rates, gaps = append(rates, modelRates...), append(gaps, modelGaps...)
 	}
@@ -176,7 +176,11 @@ func anthropicPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, [
 	}
 	gaps := []string{"5m/1h cache-write rates require retention data"}
 	var rates []contract.PriceRefreshChange
-	for _, model := range []struct{ id, label string }{{"claude-sonnet-5-5", "Claude Sonnet 5.5"}, {"claude-opus-5-5", "Claude Opus 5.5"}} {
+	for _, model := range []struct{ id, label string }{
+		{"claude-sonnet-5-5", "Claude Sonnet 5.5"},
+		{"claude-opus-5-5", "Claude Opus 5.5"},
+		{"claude-haiku-4-5-20251001", "Claude Haiku 4.5"},
+	} {
 		modelRates, modelGaps := readTokenRow(rows[model.label], model.id, 5, []int{0, 4, 3}, anthropicMillion)
 		rates, gaps = append(rates, modelRates...), append(gaps, modelGaps...)
 	}

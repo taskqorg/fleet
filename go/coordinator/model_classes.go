@@ -2,15 +2,53 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 
 	"fleet/contract"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // modelClassBinding retains the provenance of the fixed profile now stored on the session.
 type modelClassBinding struct {
-	Class   contract.DefinitionRef `json:"class"`
-	Profile contract.DefinitionRef `json:"profile"`
+	Class   contract.DefinitionRef  `json:"class"`
+	Profile contract.DefinitionRef  `json:"profile"`
+	Routine *contract.DefinitionRef `json:"routine,omitempty"`
+}
+
+const codingRoutineClass = "coding-routine"
+
+func routineTaskTitle(title string) bool {
+	scope, outcome, ok := strings.Cut(title, ":")
+	if !ok || strings.TrimSpace(outcome) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "routine rebase", "docs only", "docs-only", "docs", "simple ci fix", "initial triage":
+		return true
+	}
+	return false
+}
+
+func taskRoutineClass(q *Request, id string) (*contract.DefinitionRef, error) {
+	task, err := q.db().TaskGet(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || !routineTaskTitle(task.Title) {
+		return nil, err
+	}
+	_, ref, err := readModelClass(q, codingRoutineClass, 0)
+	if err != nil {
+		var he *HTTPError
+		if asHTTP(err, &he) && he.Code == 404 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &ref, nil
 }
 
 func readModelClass(q *Request, id string, revision int64) (contract.ModelClassDefinition, contract.DefinitionRef, error) {
@@ -46,6 +84,23 @@ func (k *dispatchContext) directorSettings(q *Request, email string) (contract.P
 	return ps, err
 }
 
+func pinnedModelClass(q *Request, ref contract.DefinitionRef) (contract.ModelClassDefinition, error) {
+	class, actual, err := readModelClass(q, ref.Id, ref.Revision)
+	if err == nil && actual.ContentSha != ref.ContentSha {
+		err = fail(409, "Model class revision differs from the queued definition")
+	}
+	return class, err
+}
+
+func modelClassRefOf(refs []contract.DefinitionRef, id string) *contract.DefinitionRef {
+	for _, ref := range refs {
+		if ref.Kind == contract.DefinitionKindModelClass && ref.Id == id {
+			return &ref
+		}
+	}
+	return nil
+}
+
 // rankCandidates resolves classes only for starts without a bound pair. Fixed and already-bound starts reuse the
 // established ranking, including native account and host preference for continuations.
 func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
@@ -59,22 +114,22 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	}
 	var refs []contract.DefinitionRef
 	_ = json.Unmarshal(e.rest["definitions"], &refs)
-	index := slices.IndexFunc(refs, func(r contract.DefinitionRef) bool {
-		return r.Kind == contract.DefinitionKindModelClass && r.Id == p.ModelClass
-	})
-	if index < 0 {
+	ref := modelClassRefOf(refs, p.ModelClass)
+	if ref == nil {
 		return []*candidate{{Skipped: "Model class revision is missing", Cause: "placement:model-class:" + p.ModelClass}}, nil
 	}
-	class, ref, err := readModelClass(q, p.ModelClass, refs[index].Revision)
+	class, err := pinnedModelClass(q, *ref)
+	if routineRef := modelClassRefOf(refs, codingRoutineClass); err == nil && p.ModelClass == "coding" && routineRef != nil {
+		var routine contract.ModelClassDefinition
+		routine, err = pinnedModelClass(q, *routineRef)
+		class.Candidates = append(routine.Candidates, class.Candidates...)
+	}
 	if err != nil {
 		var he *HTTPError
 		if asHTTP(err, &he) && he.Code < 500 {
 			return []*candidate{{Skipped: he.Msg, Cause: "placement:model-class:" + p.ModelClass}}, nil
 		}
 		return nil, err
-	}
-	if ref.ContentSha != refs[index].ContentSha {
-		return []*candidate{{Skipped: "Model class revision differs from the queued definition", Cause: "placement:model-class:" + p.ModelClass}}, nil
 	}
 	ps, err := k.directorSettings(q, deref(e.DirectedBy))
 	if err != nil {
@@ -114,7 +169,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		profile := json.RawMessage(jsonBytes(resolved))
 		for _, c := range ranked {
-			c.Effort, c.modelClassRef, c.modelProfile = model.Effort, &ref, profile
+			c.Effort, c.modelClassRef, c.modelProfile = model.Effort, ref, profile
 		}
 		out = append(out, ranked...)
 	}
@@ -159,6 +214,9 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 		return fail(409, "Source profile revision is missing")
 	}
 	s.ModelBinding = &modelClassBinding{Class: *c.modelClassRef, Profile: refs[index]}
+	if p.ModelClass == "coding" {
+		s.ModelBinding.Routine = modelClassRefOf(refs, codingRoutineClass)
+	}
 	s.AgentConfig, e.AgentConfig = c.modelProfile, c.modelProfile
 	e.rest["profileSha256"] = jsonBytes(frameHash(jsonValue(e.AgentConfig)))
 	return dispatchSessionPut(q, &s)

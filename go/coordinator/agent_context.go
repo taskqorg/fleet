@@ -95,7 +95,9 @@ func retainSessionModel(q *Request, s *agentSession, source json.RawMessage) err
 		return err
 	}
 	s.AgentConfig = jsonBytes(profile)
-	s.ModelBinding = &modelClassBinding{Class: s.ModelBinding.Class, Profile: ref}
+	binding := *s.ModelBinding
+	binding.Profile = ref
+	s.ModelBinding = &binding
 	return nil
 }
 

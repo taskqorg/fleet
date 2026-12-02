@@ -160,6 +160,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		var refs []contract.DefinitionRef
 		if s.ModelBinding != nil {
 			refs = []contract.DefinitionRef{s.ModelBinding.Profile, s.ModelBinding.Class}
+			if s.ModelBinding.Routine != nil {
+				refs = append(refs, *s.ModelBinding.Routine)
+			}
 		} else {
 			ref, err := definitionRef(q, "agent", ac.ID, jsonValue(s.AgentConfig))
 			if err != nil {
@@ -173,6 +176,15 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 				return none, err
 			}
 			refs = append(refs, classRef)
+			if len(es) == 0 && s.TaskID != "" && ac.ID == "coding-worker" && ac.ModelClass == "coding" {
+				routine, err := taskRoutineClass(q, s.TaskID)
+				if err != nil {
+					return none, err
+				}
+				if routine != nil {
+					refs = append(refs, *routine)
+				}
+			}
 			e.Dispatch.Harness, e.Model, e.Effort = "", "", nil
 		}
 		e.Definitions = jsonBytes(refs)
