@@ -24,7 +24,7 @@ No bar spans the whole window (OR-24).
 
 At phone width (760 px and below) the toggle hides, the section actions, the focus chip and the indicator keep their icons (the indicator its count), and the title gives way first: nothing scrolls sideways.
 
-**Questions and Talk / New.** Questions opens from the rail and the phone More menu. Returning to a launch from More reopens the menu and restores focus to that item. Global Talk / New opens the Conversations work area from ordinary workspaces. The shell keeps displaced work panes under the current browser history entry, with their controls inactive until return. The active pane alone supplies shell actions, status and side-panel controls. Viewer-only Live and Wall keep their existing controls.
+**Questions and Talk / New.** Questions opens from the rail and the phone More menu. Back and Close restore the saved More menu item after reopening the menu. The history return owns focus for that item because opening Questions removes its original button. Global Talk / New opens the Conversations work area from ordinary workspaces. The shell keeps displaced work panes under the current browser history entry, with their controls inactive until return. The active pane alone supplies shell actions, status and side-panel controls. Viewer-only Live and Wall keep their existing controls.
 
 **Wall mode.** `AppShell.wall` (`data-wall`) hides the navigation, the bottom bar and the shell header, so the page fills the screen: [Live](../pages/live.md) on a TV at `/live?wall`. A viewer (Wall viewer in [people access](../../designs/fleet-people-access.md#wall-viewer)) gets a navigation of Live alone, no focus chip and no search.
 
