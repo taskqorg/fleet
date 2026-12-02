@@ -196,6 +196,27 @@ func (e *hostWakeEntry) wake() {
 
 func init() {
 	hostRouteObserved(contract.RoutePoll, pollObserved, func(q *Request, b *contract.PollRequest) (contract.PollReply, error) { return q.app.pollOnce(q, b) })
+	hostRoute(contract.RoutePollStartup, startupPoll)
+}
+
+// startupPoll checks the live host record even when authentication was cached. A startup probe
+// leaves the command queue, host observations, and ordinary poll errors to the normal poll.
+func startupPoll(q *Request, b *contract.StartupPollRequest) (contract.PollReply, error) {
+	host := hostOf(q)
+	if b.HostId != host {
+		return contract.PollReply{}, fail(403, "Host rejected")
+	}
+	err := q.app.store.Read(q.ctx(), nil, func(rq *Request) error {
+		h, err := hostRecordByID(rq, host)
+		if err == nil && (h == nil || h.removed()) {
+			return fail(410, "host-removed")
+		}
+		return err
+	})
+	if err != nil {
+		return contract.PollReply{}, err
+	}
+	return contract.PollReply{Commands: []contract.Command{}, AutoUpdate: ptr(autoUpdateOf(q.host))}, nil
 }
 
 func (a *App) hostWakeEntryFor(hostID string) *hostWakeEntry {

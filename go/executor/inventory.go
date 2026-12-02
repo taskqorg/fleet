@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/executor/supervise"
 	"fleet/obs"
 )
 
@@ -106,8 +108,14 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 			for _, w := range ws {
 				if _, err := os.Lstat(filepath.Join(w, "output")); err == nil {
 					e.output = true
-					status, err := hardenedGit("-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=normal").Output()
-					only = only || string(status) == "?? output/\x00"
+					cmd := hardenedGit("-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+					var status bytes.Buffer
+					cmd.Stdout = &status
+					proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 5 * time.Second, KillLeftovers: true})
+					if err == nil {
+						err = proc.Wait()
+					}
+					only = only || status.String() == "?? output/\x00"
 					read = read && err == nil
 				} else if !os.IsNotExist(err) {
 					read = false

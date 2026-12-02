@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"fleet/executor/supervise"
 )
 
 // identity is the start-time identity of a process (processIdentity per platform); a variable so a check can make
@@ -22,12 +26,15 @@ type proc struct {
 
 // processes is one ps snapshot: pid, parent and state.
 func processes() ([]proc, error) {
-	out, err := exec.Command("/bin/ps", "-ww", "-axo", "pid=,ppid=,stat=,rss=,time=,args=").Output()
-	if err != nil {
+	var out bytes.Buffer
+	cmd := exec.Command("/bin/ps", "-ww", "-axo", "pid=,ppid=,stat=,rss=,time=,args=")
+	cmd.Stdout = &out
+	child, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 5 * time.Second, KillLeftovers: true})
+	if err != nil || child.Wait() != nil {
 		return nil, errors.New("process snapshot failed")
 	}
 	var ps []proc
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range strings.Split(out.String(), "\n") {
 		f := strings.Fields(l)
 		if len(f) < 3 {
 			continue

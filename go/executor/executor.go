@@ -105,6 +105,7 @@ const exchangeQuiet = 30 * time.Second
 
 var errHostRemoved = errors.New("host removed")
 var errSelfExec = errors.New("executor self-exec ready")
+var errStartupPollUnsupported = errors.New("coordinator has no startup poll route")
 
 // The generated envelope owns wire fields. Raw command bodies retain all journal identity fields,
 // including extensions from older coordinators, until the internal command runner is migrated.
@@ -268,8 +269,25 @@ func runExecutor() error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	errtrack.Go("signals", func() { <-sig; shutdown.Store(true); cancelStop() })
-	if err := e.reconcile(); err != nil {
-		return err
+	reconciled := make(chan struct{})
+	startupPoll := make(chan error, 1)
+	errtrack.Go("poll.startup", func() { startupPoll <- e.pollStartup(reconciled) })
+	// The command loop still owns the journal and process state. Only the
+	// authenticated, command-free startup exchange can run during recovery.
+	_, span := obs.Start(stopCtx, "host.startup.reconcile", obs.KindCheck)
+	reconcileErr := e.reconcile()
+	span.End(reconcileErr)
+	close(reconciled)
+	if reconcileErr != nil {
+		cancelStop()
+	}
+	startupErr := <-startupPoll
+	if reconcileErr != nil {
+		return reconcileErr
+	}
+	if errors.Is(startupErr, errHostRemoved) {
+		e.stopRemovedHost()
+		return nil
 	}
 	e.startSweep() // after reconcile: the journal's launches are the runs that may still need their session directory
 	status("working", "")
@@ -312,16 +330,7 @@ func runExecutor() error {
 		if errors.Is(err, errHostRemoved) {
 			// The owner removed this host (fleet-system-management.md, Hosts): stop polling and exit 0, so the unit's
 			// Restart=on-failure does not start it again.
-			fmt.Fprintln(os.Stderr, "executor: this host was removed from Fleet; stopping its runs")
-			for _, l := range e.live {
-				if l.worker != nil {
-					_ = workerStop(l.worker.sock, "")
-				} else {
-					l.cleanup()
-					<-l.exited
-				}
-			}
-			status("done", "")
+			e.stopRemovedHost()
 			return nil
 		} else if err != nil {
 			if shutdown.Load() {
@@ -347,6 +356,47 @@ func runExecutor() error {
 			status("working", "")
 		}
 		time.Sleep(tickEvery)
+	}
+}
+
+func (e *executor) stopRemovedHost() {
+	fmt.Fprintln(os.Stderr, "executor: this host was removed from Fleet; stopping its runs")
+	for _, l := range e.live {
+		if l.worker != nil {
+			_ = workerStop(l.worker.sock, "")
+		} else {
+			l.cleanup()
+			<-l.exited
+		}
+	}
+	status("done", "")
+}
+
+// One startup poll may be in flight. A failed attempt can retry while the
+// journal is recovering. Each request has the short poll timeout.
+func (e *executor) pollStartup(reconciled <-chan struct{}) error {
+	ctx := e.baseCtx()
+	route := contract.RoutePollStartup.Path
+	body := contract.StartupPollRequest{HostId: e.host}
+	for {
+		if !edgeWait(route) {
+			_, _, err := e.sendCommandPoll(ctx, route, 0, body, nil, true)
+			switch {
+			case err == nil || errors.Is(err, errHostRemoved):
+				return err
+			case errors.Is(err, errStartupPollUnsupported):
+				// An older coordinator still gets the first ordinary poll without a hold.
+				e.firstPollSent.Store(false)
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-reconciled:
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
 }
 
@@ -455,11 +505,15 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 			payload = json.RawMessage(wire)
 		}
 	}
+	return e.sendCommandPoll(ctx, pollRoute, wait, payload, diagnostic, flush)
+}
+
+func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.Duration, payload any, diagnostic *pendingInventoryDiagnostic, flush bool) (*pollReply, *updateSignal, error) {
 	var a answer
 	var pollOutcome string
 	first := e.firstPollSent.CompareAndSwap(false, true)
 	if first {
-		// Startup preparation and a full coordinator hold can outlast the updater's probe window.
+		// A full coordinator hold can outlast the updater's probe window.
 		wait = 0
 	}
 	if first && e.startedAt != 0 {
@@ -470,11 +524,16 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		}()
 	}
 	if wait > 0 {
-		a = sendPoll(ctx, e.url, e.token, pollRoute+"?wait="+wait.String(), payload)
+		a = sendPoll(ctx, e.url, e.token, route+"?wait="+wait.String(), payload)
 	} else {
-		a = sendWithClient(ctx, outboxClient, e.url, e.token, pollRoute, pollRoute, payload)
+		a = sendWithClient(ctx, outboxClient, e.url, e.token, route, route, payload)
 	}
 	pollOutcome = commandPollOutcome(a)
+	startup := route == contract.RoutePollStartup.Path
+	if startup && a.status == 404 {
+		pollOutcome = "unsupported"
+		return nil, nil, errStartupPollUnsupported
+	}
 	if a.status == 410 && strings.Contains(a.text, "host-removed") {
 		pollOutcome = "host-removed"
 		return nil, nil, errHostRemoved
@@ -497,6 +556,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	if a.kind == answerOK {
 		var err error
 		reply, err = decodePoll(a.value)
+		if err == nil && startup && (reply.Commands == nil || len(reply.Commands) != 0) {
+			err = errors.New("startup poll reply must contain an empty command list")
+		}
 		if err != nil {
 			pollOutcome = "invalid-reply"
 			a.kind, a.text = answerRetry, "invalid poll reply: "+err.Error()
@@ -514,12 +576,18 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 			}
 		}
 	}
+	var signalErr error
 	if flush {
-		if err := writeUpdateSignal(e.root, sig); err != nil {
-			fmt.Fprintln(os.Stderr, "executor: update.json:", err)
-		}
+		signalErr = writeUpdateSignal(e.root, sig)
 	}
 	signalMu.Unlock()
+	if signalErr != nil {
+		fmt.Fprintln(os.Stderr, "executor: update.json:", signalErr)
+		if startup {
+			pollOutcome = "signal-write-failed"
+			return nil, nil, signalErr
+		}
+	}
 	_, err := answerValue(a)
 	if flush {
 		return reply, nil, err
