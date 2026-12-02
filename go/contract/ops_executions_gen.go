@@ -1421,11 +1421,13 @@ func (v *HostDiagnosisRequest) Validate() error {
 
 type HostDiskCapacity struct {
 	At               int64                   `json:"at"`
+	BaselineTraceId  *string                 `json:"baselineTraceId,omitempty"`
 	BurnBytesPerHour *float64                `json:"burnBytesPerHour,omitempty"`
 	FreeBytes        float64                 `json:"freeBytes"`
 	HoursToFull      *float64                `json:"hoursToFull,omitempty"`
 	Points           []HostDiskCapacityPoint `json:"points"`
 	Stale            bool                    `json:"stale"`
+	TraceId          *string                 `json:"traceId,omitempty"`
 	Warning          *HostDiskCapacityLevel  `json:"warning,omitempty"`
 }
 

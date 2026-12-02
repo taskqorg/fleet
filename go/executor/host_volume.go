@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -33,9 +35,15 @@ $file = [IO.Path]::Combine($base, $name)
 $volume = @(Get-Volume -FilePath $file)
 if ($volume.Length -ne 1 -or $null -eq $volume[0].SizeRemaining) { exit 1 }
 [Console]::WriteLine(([string]$volume[0].SizeRemaining) + ' ' + ([string]$volume[0].Size))
+[Console]::WriteLine([string]$volume[0].UniqueId)
 `
 
 func readHostVolume(root string) (free, total *float64) {
+	free, total, _ = readHostDisk(root)
+	return free, total
+}
+
+func readHostDisk(root string) (free, total *float64, source string) {
 	if platform() == string(contract.PlatformWin32) {
 		distro := envOr("FLEET_WSL_DISTRO_NAME", os.Getenv("WSL_DISTRO_NAME"))
 		powershell, err := exec.LookPath("powershell.exe")
@@ -49,15 +57,23 @@ func readHostVolume(root string) (free, total *float64) {
 		cmd.Stdout = &out
 		proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 4 * time.Second, KillLeftovers: true})
 		if err != nil || proc.Wait() != nil {
-			return nil, nil
+			return nil, nil, ""
 		}
-		return parseWindowsVolume(out.String())
+		sizes, id, _ := strings.Cut(out.String(), "\n")
+		free, total = parseWindowsVolume(sizes)
+		if id := strings.ToLower(strings.TrimSpace(id)); id != "" && free != nil {
+			source = fmt.Sprintf("wsl-volume:%x", sha256.Sum256([]byte(id)))
+		}
+		return free, total, source
 	}
 	var fs unix.Statfs_t
 	if unix.Statfs(root, &fs) != nil || fs.Blocks == 0 {
-		return nil, nil
+		return nil, nil, ""
 	}
-	return new(float64(fs.Bavail) * float64(fs.Bsize)), new(float64(fs.Blocks) * float64(fs.Bsize))
+	if fs.Fsid != (unix.Fsid{}) {
+		source = fmt.Sprintf("statfs:%x", sha256.Sum256([]byte(fmt.Sprint(fs.Fsid))))
+	}
+	return new(float64(fs.Bavail) * float64(fs.Bsize)), new(float64(fs.Blocks) * float64(fs.Bsize)), source
 }
 
 func parseWindowsVolume(output string) (*float64, *float64) {

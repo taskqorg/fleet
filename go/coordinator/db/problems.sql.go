@@ -456,16 +456,18 @@ func (q *Queries) ProblemIsOpen(ctx context.Context, cause string) (bool, error)
 }
 
 const problemMissed = `-- name: ProblemMissed :exec
-UPDATE problem SET misses = $1 WHERE id = $2
+UPDATE problem SET misses = $1, text = coalesce($2, text)
+WHERE id = $3 AND (misses <> $1 OR text <> $2::text)
 `
 
 type ProblemMissedParams struct {
 	Misses int32
+	Text   *string
 	ID     string
 }
 
 func (q *Queries) ProblemMissed(ctx context.Context, arg ProblemMissedParams) error {
-	_, err := q.db.Exec(ctx, problemMissed, arg.Misses, arg.ID)
+	_, err := q.db.Exec(ctx, problemMissed, arg.Misses, arg.Text, arg.ID)
 	return err
 }
 

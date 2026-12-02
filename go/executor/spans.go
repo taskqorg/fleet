@@ -306,8 +306,11 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		hb.Set("fleet.top", topAttr(pressure.Top))
 	}
 	memoryActivity.sample(hb)
-	if free, _ := readHostVolume(root); free != nil {
+	if free, _, source := readHostDisk(root); free != nil {
 		hb.DiskFree = free
+		if source != "" {
+			hb.Set("fleet.disk.source", source)
+		}
 	} else {
 		hb.Set("missing.disk_free", "unreadable")
 	}

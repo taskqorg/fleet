@@ -30,7 +30,8 @@ WHERE id = @id;
 UPDATE problem SET misses = 0, seen_at = now(), text = coalesce(sqlc.narg(text), text) WHERE id = @id;
 
 -- name: ProblemMissed :exec
-UPDATE problem SET misses = @misses WHERE id = @id;
+UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text)
+WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text);
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text

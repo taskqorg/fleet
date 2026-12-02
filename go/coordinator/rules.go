@@ -133,7 +133,7 @@ func rulesPass(ctx context.Context, a *App) error {
 		ps = append(ps, p)
 	}
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSyncExcept(q, "rules", ps, func(cause string) bool {
+		return problemsSyncExcept(q, "rules", ps, func(cause string) (bool, *string) {
 			return holdDiskCapacityProblem(cause, active, diskReadings)
 		})
 	}); err != nil {

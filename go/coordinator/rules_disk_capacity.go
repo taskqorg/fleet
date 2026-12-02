@@ -28,9 +28,9 @@ var (
 )
 
 type diskHeartbeat struct {
-	HostID, TraceID string
-	At              int64
-	Free            float64
+	HostID, TraceID, Source string
+	At                      int64
+	Free                    float64
 }
 
 // diskCapacityByHost consumes ordered samples, newest first per host. Hourly points cover the 24 hours up to now.
@@ -41,15 +41,21 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 	for len(rows) > 0 {
 		current := rows[0]
 		reading := contract.HostDiskCapacity{At: current.At, FreeBytes: current.Free,
-			Stale: now-current.At >= diskFreshMs, Points: make([]contract.HostDiskCapacityPoint, diskHistoryHours)}
+			TraceId: ptr(current.TraceID),
+			Stale:   now-current.At >= diskFreshMs, Points: make([]contract.HostDiskCapacityPoint, diskHistoryHours)}
 		var baseline diskHeartbeat
 		best := diskHourMs/4 + 1
+		comparable := current.Source != ""
 		for len(rows) > 0 && rows[0].HostID == current.HostID {
 			point := rows[0]
 			rows = rows[1:]
 			bucket := diskHistoryHours - 1 - int((now-point.At)/diskHourMs)
 			if reading.Points[bucket].FreeBytes == nil {
 				reading.Points[bucket].FreeBytes = ptr(point.Free)
+			}
+			comparable = comparable && point.Source == current.Source
+			if !comparable {
+				continue
 			}
 			delta := current.At - point.At - diskHourMs
 			if delta < 0 {
@@ -64,6 +70,7 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 				rate := (baseline.Free - current.Free) * float64(diskHourMs) / float64(current.At-baseline.At)
 				if !math.IsInf(rate, 0) {
 					reading.BurnBytesPerHour = ptr(rate)
+					reading.BaselineTraceId = ptr(baseline.TraceID)
 					if rate > 0 {
 						if hours := current.Free / rate; !math.IsInf(hours, 0) {
 							reading.HoursToFull = ptr(hours)
@@ -109,17 +116,23 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 }
 
 // An absent finding is a clean pass only when the host's current bytes and depletion rate were both observed.
-func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[string]contract.HostDiskCapacity) bool {
+func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[string]contract.HostDiskCapacity) (bool, *string) {
 	host, ok := strings.CutPrefix(cause, "problem:host:")
 	if !ok {
-		return false
+		return false, nil
 	}
 	host, ok = strings.CutSuffix(host, ":"+diskCapacityRule)
 	if !ok || !active[host] {
-		return false
+		return false, nil
 	}
-	r := readings[host]
-	return r.Stale || r.BurnBytesPerHour == nil
+	r, found := readings[host]
+	if !found || r.Stale {
+		return true, ptr(fmt.Sprintf("Disk capacity on %s. Current free space and forecast are unavailable.", host))
+	}
+	if r.BurnBytesPerHour == nil {
+		return true, ptr(fmt.Sprintf("Disk capacity on %s. The Fleet data volume has %.3g GB available. Forecast unavailable.", host, r.FreeBytes/1e9))
+	}
+	return false, nil
 }
 
 func addHostDiskCapacity(reply *contract.HostsListReply) {
@@ -134,6 +147,7 @@ func addHostDiskCapacity(reply *contract.HostsListReply) {
 		}
 		if !ok || reply.ServerNow-r.At >= diskFreshMs {
 			r.Stale, r.BurnBytesPerHour, r.HoursToFull, r.Warning = true, nil, nil, nil
+			r.BaselineTraceId = nil
 		}
 		h.DiskCapacity = &r
 	}
