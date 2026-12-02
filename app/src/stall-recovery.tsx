@@ -76,28 +76,40 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
   const state = history.state ?? {};
   const { stallReturn, ...rest } = state as { stallReturn?: StallReturn };
   if (stallReturn) history.replaceState(rest, '');
-  const returning = stallReturn?.generation === accessGeneration() ? stallReturn : undefined;
-  let restored = false;
-  let cancelRestore: (() => void) | undefined;
-  onCleanup(() => cancelRestore?.());
+  if (!stallReturn || stallReturn.generation !== accessGeneration()) return false;
+  const returning = stallReturn;
+  const rowReturn = returning.key.startsWith('row:');
+  const input = new AbortController();
+  let frame: number | undefined;
+  let layout: ResizeObserver | undefined;
+  let rows: MutationObserver | undefined;
+  let focused: HTMLElement | null = null;
+  const cancel = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    layout?.disconnect();
+    rows?.disconnect();
+    input.abort();
+  };
+  const stop = (event: Event) => { if (event.type !== 'focusin' || event.target !== focused) cancel(); };
+  for (const event of ['pointerdown', 'wheel', 'keydown', 'focusin']) {
+    document.addEventListener(event, stop, { passive: true, capture: true, signal: input.signal });
+  }
+  const focus = (target: HTMLElement | null) => {
+    focused = target;
+    target?.focus({ preventScroll: true });
+  };
+  onCleanup(cancel);
   createEffect(() => [scope(), ready(), accessGeneration()] as const, ([effectiveScope, loaded, generation]) => {
-    if (!returning) return;
     if (generation !== returning.generation || (effectiveScope !== null && effectiveScope !== returning.scope)) {
-      restored = true;
-      cancelRestore?.();
+      cancel();
       return;
     }
-    if (!loaded || restored || effectiveScope === null) return;
-    restored = true;
-    let observer: ResizeObserver | undefined;
-    let rows: MutationObserver | undefined;
-    const input = new AbortController();
-    const cancel = () => { observer?.disconnect(); rows?.disconnect(); input.abort(); };
-    const frame = requestAnimationFrame(() => {
+    if (!loaded || frame !== undefined || input.signal.aborted || effectiveScope === null) return;
+    frame = requestAnimationFrame(() => {
       const page = root();
       const scroller = scrollPane(page);
-      if (!scroller) return;
-      let opener: HTMLElement | null | undefined;
+      if (!scroller) { cancel(); return; }
+      let opener: HTMLElement | null = null;
       const restore = () => {
         if (!opener?.isConnected) return;
         const relative = opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
@@ -109,33 +121,33 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
         if (opener?.isConnected) return;
         const anchor = [...page.querySelectorAll<HTMLElement>('[data-stall-return]')]
           .find(node => node.dataset.stallReturn === returning.key);
-        opener = anchor?.matches('button') ? anchor : anchor?.querySelector('button');
-        restore();
-        opener?.focus({ preventScroll: true });
+        opener = anchor?.matches('button') ? anchor : anchor?.querySelector('button') ?? null;
+        if (opener) {
+          restore();
+          focus(opener);
+          return;
+        }
+        const fallback = rowReturn
+          ? page.querySelector<HTMLElement>('[aria-label="In work"] .live-open') ?? page.querySelector<HTMLElement>('.li-window-day')
+          : page.querySelector<HTMLElement>('.recovery-open');
+        if (fallback && focused === fallback) return;
+        scroller.scrollTop = returning.scroll;
+        if (rowReturn) fallback?.scrollIntoView({ block: 'nearest' });
+        focus(fallback);
       };
       restoreOpener();
-      if (!opener) {
-        scroller.scrollTop = returning.scroll;
-        page.querySelector<HTMLElement>('.recovery-open')?.focus({ preventScroll: true });
-      }
       // Live can replace the stalled opener with the active row after its separate task read settles.
-      const rowReturn = returning.key.startsWith('row:');
       if (rowReturn) {
         rows = new MutationObserver(restoreOpener);
         rows.observe(page.querySelector('.live-side') ?? page, { childList: true, subtree: true });
-      } else if (!opener) return;
-      const stop = (event: Event) => { if (event.target !== opener || event.type !== 'focusin') cancel(); };
-      const options = { passive: true, capture: true, signal: input.signal };
-      for (const event of ['pointerdown', 'wheel', 'keydown']) scroller.addEventListener(event, stop, options);
-      (rowReturn ? document : scroller).addEventListener('focusin', stop, options);
-      observer = new ResizeObserver(restore);
-      observer.observe(page);
-      observer.observe(scroller);
-      for (const section of page.querySelectorAll('.recovery, .live-main')) observer.observe(section);
+      } else if (!opener) { cancel(); return; }
+      layout = new ResizeObserver(restore);
+      layout.observe(page);
+      layout.observe(scroller);
+      for (const section of page.querySelectorAll('.recovery, .live-main')) layout.observe(section);
     });
-    cancelRestore = () => { cancelAnimationFrame(frame); cancel(); };
   });
-  return !!returning;
+  return true;
 }
 
 async function readOutcome(decisionId: string, answer: string): Promise<RecoveryResult> {
