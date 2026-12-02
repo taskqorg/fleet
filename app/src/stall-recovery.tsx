@@ -78,23 +78,26 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
   if (stallReturn) history.replaceState(rest, '');
   const returning = stallReturn?.generation === accessGeneration() ? stallReturn : undefined;
   let restored = false;
-  createEffect(() => [scope(), ready()] as const, ([effectiveScope, loaded]) => {
-    if (!returning || restored || effectiveScope === null) return;
-    if (effectiveScope !== returning.scope) {
+  let cancelRestore: (() => void) | undefined;
+  onCleanup(() => cancelRestore?.());
+  createEffect(() => [scope(), ready(), accessGeneration()] as const, ([effectiveScope, loaded, generation]) => {
+    if (!returning) return;
+    if (generation !== returning.generation || (effectiveScope !== null && effectiveScope !== returning.scope)) {
       restored = true;
+      cancelRestore?.();
       return;
     }
-    if (!loaded) return;
+    if (!loaded || restored || effectiveScope === null) return;
+    restored = true;
     let observer: ResizeObserver | undefined;
+    let rows: MutationObserver | undefined;
     const input = new AbortController();
+    const cancel = () => { observer?.disconnect(); rows?.disconnect(); input.abort(); };
     const frame = requestAnimationFrame(() => {
       const page = root();
       const scroller = scrollPane(page);
       if (!scroller) return;
-      restored = true;
-      const anchor = [...page.querySelectorAll<HTMLElement>('[data-stall-return]')]
-        .find(node => node.dataset.stallReturn === returning.key);
-      const opener = anchor?.matches('button') ? anchor : anchor?.querySelector('button');
+      let opener: HTMLElement | null | undefined;
       const restore = () => {
         if (!opener?.isConnected) return;
         const relative = opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
@@ -102,24 +105,35 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
         const top = Math.max(0, Math.min(maximumTop, returning.offset));
         scroller.scrollTop += relative - top;
       };
+      const restoreOpener = () => {
+        if (opener?.isConnected) return;
+        const anchor = [...page.querySelectorAll<HTMLElement>('[data-stall-return]')]
+          .find(node => node.dataset.stallReturn === returning.key);
+        opener = anchor?.matches('button') ? anchor : anchor?.querySelector('button');
+        restore();
+        opener?.focus({ preventScroll: true });
+      };
+      restoreOpener();
       if (!opener) {
         scroller.scrollTop = returning.scroll;
         page.querySelector<HTMLElement>('.recovery-open')?.focus({ preventScroll: true });
-        return;
       }
-      restore();
-      opener.focus({ preventScroll: true });
-      const cancel = () => { observer?.disconnect(); input.abort(); };
+      // Live can replace the stalled opener with the active row after its separate task read settles.
+      const rowReturn = returning.key.startsWith('row:');
+      if (rowReturn) {
+        rows = new MutationObserver(restoreOpener);
+        rows.observe(page.querySelector('.live-side') ?? page, { childList: true, subtree: true });
+      } else if (!opener) return;
       const stop = (event: Event) => { if (event.target !== opener || event.type !== 'focusin') cancel(); };
-      for (const event of ['pointerdown', 'wheel', 'keydown', 'focusin']) {
-        scroller.addEventListener(event, stop, { passive: true, capture: true, signal: input.signal });
-      }
+      const options = { passive: true, capture: true, signal: input.signal };
+      for (const event of ['pointerdown', 'wheel', 'keydown']) scroller.addEventListener(event, stop, options);
+      (rowReturn ? document : scroller).addEventListener('focusin', stop, options);
       observer = new ResizeObserver(restore);
       observer.observe(page);
       observer.observe(scroller);
       for (const section of page.querySelectorAll('.recovery, .live-main')) observer.observe(section);
     });
-    return () => { cancelAnimationFrame(frame); observer?.disconnect(); input.abort(); };
+    cancelRestore = () => { cancelAnimationFrame(frame); cancel(); };
   });
   return !!returning;
 }

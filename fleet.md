@@ -123,7 +123,7 @@ Operators may reject an open offer after its result loses eligibility. Reject on
 
 Before continuing a task session, [reconcile](docs/designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 
-Fleet and duty share two recovery turns per 90 minutes before escalating eligible failures. The second requires independently verified progress. Owner retry renews the budget once per decision.
+Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
 
 Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Tell the owner the project and missing connection or tool for confirmed gaps. Cross-project diagnosis needs its own read grant.
 

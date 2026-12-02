@@ -501,7 +501,7 @@ export function Live(props: { wall: boolean }) {
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
                     title={row().title} stale={stale()} returnKey={path()}
-                    stallReturnKey={stall() ? 'row:' + (row().code ?? row().id) : undefined}
+                    stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : opener => {
                       const id = row().code ?? row().id;
                       if (stall()) openStallRow(id, opener, recovery.scope());
