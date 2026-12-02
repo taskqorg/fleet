@@ -4,6 +4,7 @@ WITH signals AS (
     coalesce(e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
     coalesce(q.holder,'')::text AS question_holder,
     coalesce(e.recovery_kind,'')::text AS recovery_kind,
+    coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
          WHEN e.id IS NOT NULL THEN 'blocked'
          ELSE '' END::text AS stall_kind,
@@ -17,6 +18,9 @@ WITH signals AS (
         CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
              WHEN ex.state='failed' THEN 'The last worker execution failed'
              ELSE 'The worker reported that the task is incomplete' END) AS summary,
+      CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'start'
+           WHEN ex.state='failed' THEN 'failed'
+           ELSE 'incomplete' END::text AS blocker,
       CASE WHEN ex.data->'report'->>'outcome'='failed' THEN 'worker_incomplete' ELSE 'run_failed' END::text AS recovery_kind,
       CASE WHEN jsonb_typeof(ex.data->'report'->'at')='number'
         THEN to_timestamp((ex.data->'report'->>'at')::double precision / 1000)
@@ -38,6 +42,7 @@ WITH signals AS (
   ) q ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
+    AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
 )
 SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;
 
@@ -106,3 +111,17 @@ SELECT (EXISTS (
     AND e.state='succeeded' AND e.observation='confirmed' AND e.ended_at > sqlc.arg(since)::timestamptz
     AND (e.data->'report'->>'outcome') IS DISTINCT FROM 'failed'
 ))::boolean;
+
+-- name: WorkStallDecisionSeen :one
+-- Old cards had no source key. Their task code or linked Problem and creation
+-- time are the evidence available for matching them to the current stall.
+SELECT EXISTS (
+  SELECT 1 FROM question q
+  WHERE q.data ? 'stallEscalation' AND q.id <> @exclude_id::text
+  AND (q.data->'stallKey' = @stall_key::jsonb OR (
+    NOT (q.data ? 'stallKey') AND q.state <> 'open'
+    AND (q.data->>'problemId' = @problem_id::text
+      OR (@task_code::text <> '' AND q.data->>'stallTaskCode' = @task_code::text))
+    AND q.asked_at >= @since::timestamptz
+  ))
+)::boolean;

@@ -76,11 +76,11 @@ func telegramLocalizeAnsweredDecisions(q *Request) error {
 		return err
 	}
 	for _, card := range cards {
-		row, _, holder, err := telegramPrivateDecision(q, card.ID, true)
+		row, data, holder, err := telegramPrivateDecision(q, card.ID, true)
 		if err != nil {
 			return err
 		}
-		if holder == nil {
+		if holder == nil || data.Escalation == "work-stall" {
 			continue
 		}
 		tp, err := q.db().TelegramPersonByUser(q.ctx(), card.ChatID)

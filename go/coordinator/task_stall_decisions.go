@@ -1,0 +1,325 @@
+package main
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func stallDecisionContext(q *Request, p db.Problem, exclude string) (workStallEvidence, db.Task, workStallDecision, bool, error) {
+	var e workStallEvidence
+	var t db.Task
+	d := workStallDecision{ProblemID: p.ID, StallEscalation: true}
+	if err := lenientDecode(p.Data, &e); err != nil {
+		return e, t, d, false, err
+	}
+	if e.TaskID != "" {
+		var err error
+		t, err = taskLoad(q, e.TaskID)
+		if err != nil {
+			return e, t, d, false, err
+		}
+		d.TaskCode = deref(t.Code)
+	}
+	key := e.stallKey(t, *p.StallSince)
+	if e.Kind == "system" {
+		key.SystemIncident, key.SystemEpisode = p.ID, p.Reopened
+	}
+	d.Key = &key
+	seen, err := q.db().WorkStallDecisionSeen(q.ctx(), db.WorkStallDecisionSeenParams{
+		ExcludeID: exclude, StallKey: jsonBytes(d.Key), ProblemID: p.ID, TaskCode: d.TaskCode,
+		Since: tsOf(new(stallLegacySince(*p.StallSince, t))),
+	})
+	return e, t, d, seen, err
+}
+
+func stallLegacySince(since time.Time, t db.Task) time.Time {
+	if t.StateAt.After(since) {
+		return t.StateAt
+	}
+	return since
+}
+
+func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, error) {
+	e, t, d, seen, err := stallDecisionContext(q, p, supersedes)
+	if err != nil || seen {
+		return "", err
+	}
+	owner := ownerEmail(q)
+	if owner == "" {
+		return "", errors.New("work stall: Fleet owner is unavailable")
+	}
+	lang := "en"
+	tp, err := q.db().TelegramPersonGet(q.ctx(), owner)
+	if err == nil {
+		lang = tp.Language
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+
+	d.Actions = []string{"wait"}
+	if e.TaskID != "" {
+		_, err := stallRetryLatest(q, t, *d.Key)
+		if err != nil {
+			var refusal *HTTPError
+			if !errors.As(err, &refusal) || refusal.Code != 409 {
+				return "", err
+			}
+		} else {
+			d.Actions = append(d.Actions, "retry")
+		}
+		d.Actions = append(d.Actions, "cancel")
+	} else if bot, err := problemOwner(q, ""); err != nil {
+		return "", err
+	} else if bot != nil {
+		d.Actions = append(d.Actions, "recheck")
+	}
+
+	var options []string
+	for _, action := range d.Actions {
+		options = append(options, say(lang, "stall_"+action, ""))
+	}
+	d.Escalation = "work-stall"
+	text := workStallCardText(e, t, lang)
+	if e.QuestionID != "" {
+		source, err := q.db().TaskQuestion(q.ctx(), e.QuestionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		if source.Code != nil {
+			text = say(lang, "stall_question_ref", stallTaskName(t)+" · "+*source.Code)
+		}
+	}
+	qid, err := askQuestionAs(q, questionAsk{
+		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
+		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: qid}); err != nil {
+		return "", err
+	}
+	_, err = linkProblemEscalation(q, p.ID, qid)
+	return qid, err
+}
+
+func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
+	switch e.Kind {
+	case "system":
+		return say(lang, "stall_system", "")
+	case "question", "idle":
+		return say(lang, "stall_"+e.Kind, stallTaskName(t))
+	}
+	return say(lang, "stall_"+firstString(e.Blocker, "failed"), stallTaskName(t))
+}
+
+func stallTaskName(t db.Task) string {
+	return strings.TrimSpace(deref(t.Code) + " " + t.Title)
+}
+
+func stallRetryLatest(q *Request, t db.Task, key workStallKey) (db.TaskAcceptanceExecutionRow, error) {
+	var latest db.TaskAcceptanceExecutionRow
+	if key.ExecutionID == "" || key.Kind == "question" {
+		return latest, fail(409, "This stall has no worker turn to retry")
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && latest.ID != key.ExecutionID {
+		return latest, fail(409, "The worker turn is no longer current")
+	}
+	if err != nil {
+		return latest, err
+	}
+	if err := recoveryControlReady(q, t, latest, key.recoveryKind(), "retry"); err != nil {
+		return latest, err
+	}
+	s, err := taskRecoveryRetrySession(q, t, latest, key.recoveryKind(), false)
+	if err != nil {
+		return latest, err
+	}
+	if busy, err := taskSessionBusy(q, s.ID); err != nil {
+		return latest, err
+	} else if busy {
+		return latest, fail(409, "The task session is busy")
+	}
+	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return latest, nil
+	}
+	if err != nil {
+		return latest, err
+	}
+	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
+	if err != nil {
+		return latest, err
+	}
+	if stop := recoveryStopReason(time.Now(), r, progress); stop != "" {
+		return latest, fail(409, stop)
+	}
+	return latest, nil
+}
+
+func (k workStallKey) recoveryKind() string {
+	switch {
+	case k.Kind == "idle":
+		return "stalled"
+	case k.Blocker == "incomplete":
+		return "worker_incomplete"
+	default:
+		return "run_failed"
+	}
+}
+
+// The answer transaction records and applies a choice together. Retries of an
+// already committed answer return its record without executing the action again.
+func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answer string) error {
+	i := slices.Index(tgChoices(row.Options), answer)
+	if i < 0 || i >= len(d.Actions) {
+		return fail(400, "Choose one of the listed stall actions")
+	}
+	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	if err != nil {
+		return err
+	}
+	if p.State != "open" || p.StallSince == nil || deref(p.QuestionID) != row.ID {
+		return fail(409, "The stall has changed")
+	}
+	action := d.Actions[i]
+	if action == "retry" {
+		e, err := executionMaybe(q, d.Key.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if e == nil || e.SessionID == "" {
+			return fail(409, "The worker turn no longer has a session")
+		}
+		if err := kitLock(q, "session:"+e.SessionID); err != nil {
+			return err
+		}
+	}
+	t, err := currentWorkStall(q, p, *d.Key)
+	if err != nil {
+		return err
+	}
+	switch action {
+	case "wait":
+		return nil
+	case "cancel":
+		return cancelTask(q, t.ID)
+	case "retry":
+		latest, err := stallRetryLatest(q, t, *d.Key)
+		if err != nil {
+			return err
+		}
+		_, err = retryTaskRecovery(q, t, latest, d.Key.recoveryKind())
+		return err
+	case "recheck":
+		bot, err := problemOwner(q, "")
+		if err != nil {
+			return err
+		}
+		if bot == nil {
+			return fail(409, "System duty is unavailable")
+		}
+		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
+			ID: p.ID, OwnerBotID: bot, Text: p.Text, Data: p.Data,
+		}); err != nil {
+			return err
+		}
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("working"), WakeOwner: true}); err != nil {
+			return err
+		}
+		if q.app != nil {
+			afterCommit(q, q.app.wakeTaskStalls)
+			afterCommit(q, q.app.wakeBots)
+		}
+		return nil
+	}
+	return fail(409, "The stall action is unavailable")
+}
+
+func currentWorkStall(q *Request, p db.Problem, key workStallKey) (db.Task, error) {
+	var t db.Task
+	now := time.Now()
+	stale := fail(409, "The stall has changed")
+	if key.Kind == "system" {
+		active, err := q.db().SystemWorkStall(q.ctx(), tsOf(new(now.Add(-time.Hour))))
+		if err == nil && (!active || p.ID != key.SystemIncident || p.Reopened != key.SystemEpisode) {
+			err = stale
+		}
+		return t, err
+	}
+	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), key.TaskID); err != nil {
+		return t, err
+	}
+	t, err := taskLoad(q, key.TaskID)
+	if err != nil {
+		return t, err
+	}
+	if t.HeldBy != nil || string(t.State) != key.State || deref(t.WaitReason) != key.WaitReason {
+		return t, stale
+	}
+	signals, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: &t.ID})
+	if err != nil {
+		return t, err
+	}
+	if key.Kind == "idle" {
+		if len(signals) != 0 {
+			return t, stale
+		}
+		cutoff := now.Add(-taskIdleInterval())
+		ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{
+			IdleBefore: tsOf(&cutoff), TaskID: &t.ID, IncludeOpenStall: true,
+		})
+		if err != nil {
+			return t, err
+		}
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return t, err
+		}
+		if len(ids) == 0 || latest.ID != key.ExecutionID || idleStallSince(t, latest, taskIdleInterval()).UnixMicro() != key.IdleSince {
+			return t, stale
+		}
+		stages, err := taskDeliveryStages(q, []string{t.ID})
+		if err != nil {
+			return t, err
+		}
+		if deliveryInFlight(stages[t.ID]) {
+			return t, stale
+		}
+	} else {
+		if len(signals) == 0 {
+			return t, stale
+		}
+		s := signals[0]
+		current := workStallEvidence{TaskID: t.ID, ExecutionID: s.ExecutionID, QuestionID: s.QuestionID, Kind: s.StallKind, Blocker: s.Blocker}
+		if current.stallKey(t, s.Since.Time) != key {
+			return t, stale
+		}
+	}
+	return t, nil
+}
+
+func init() {
+	for name, words := range map[string][2]string{
+		"stall_start":        {"%s. The worker failed to start.", "%s. Не удалось запустить исполнителя."},
+		"stall_failed":       {"%s. The last worker run failed.", "%s. Последний запуск исполнителя завершился ошибкой."},
+		"stall_incomplete":   {"%s. The worker stopped before finishing the task.", "%s. Исполнитель остановился, не завершив задачу."},
+		"stall_idle":         {"%s. The task is open and no work has progressed.", "%s. Задача открыта, но работа не продвигается."},
+		"stall_question":     {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},
+		"stall_question_ref": {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
+		"stall_system":       {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},
+		"stall_wait":         {"Keep waiting", "Продолжить ждать"},
+		"stall_retry":        {"Retry task", "Повторить запуск"},
+		"stall_cancel":       {"Cancel task", "Отменить задачу"},
+		"stall_recheck":      {"Ask HAL0 to check again", "Попросить HAL0 проверить ещё раз"},
+	} {
+		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
+	}
+}
