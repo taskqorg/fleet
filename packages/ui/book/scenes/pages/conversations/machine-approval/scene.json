@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/session.md",
+  "route": "/conversations",
+  "states": {
+    "default": "/conversations/machine-approval",
+    "answered": "/conversations/machine-approval-answered",
+    "declined": "/conversations/machine-approval-declined",
+    "rework": "/conversations/machine-approval-rework"
+  },
+  "landmark": "[data-ui=question-card]"
+}

@@ -61,8 +61,11 @@ func machineTaskConversation(q *Request, s agentSession) error {
 	if q.person == nil || q.person.MachineProjects == nil {
 		return nil
 	}
-	if s.TaskID == "" || s.DirectedBy != q.person.Email {
-		return fail(403, "A machine operator directs only its own task conversations")
+	if s.TaskID == "" {
+		return fail(403, "A machine operator messages only task conversations")
+	}
+	if s.DirectedBy != q.person.Email {
+		return fail(403, "Start a task conversation as this machine identity to direct a new turn")
 	}
 	return machineTaskDirector(q, s.TaskID)
 }

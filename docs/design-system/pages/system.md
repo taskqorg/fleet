@@ -73,3 +73,5 @@ Checked against the [product map](../product-map.md) rows for System.
 ## Design board
 
 Canvas [screens/system.bl](../board/screens/system.bl): idle readiness, a host open, Spend, phone. Canvas [screens/people.bl](../board/screens/people.bl): a person's Telegram, not linked and linked, at 1440 and 390.
+
+Private design preview: [Machine Access](../../../packages/ui/book/scenes/pages/system/machine-access).

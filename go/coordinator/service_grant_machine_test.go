@@ -71,6 +71,8 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 			result = policy
 		case fmt.Sprintf("DELETE /apps/%s/policies/%v", appID, policy["id"]):
 			policy = nil
+		case fmt.Sprintf("GET /apps/%s/policies/%v", appID, policy["id"]):
+			result = policy
 		case "GET /service_tokens":
 			result = []doc{}
 			if token != nil && !hideToken {
@@ -249,15 +251,28 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 			t.Fatal("task CRUD started an execution or lost its update")
 		}
 	}
-	// A take moves the existing conversation and preserves its history. The machine cannot message it beforehand.
+	// A take moves task direction. Each principal keeps its own conversation and native context.
 	var inherited contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": "machine-future-one", "title": "Invented takeover", "held": false}, owner, &inherited)
 	inheritedStart := expect("session_start", doc{"projectId": "machine-future-one", "taskId": inherited.Id,
 		"role": "worker", "requestId": "machine-takeover-base"}, owner, 200)
 	inheritedMessage := doc{"sessionId": inheritedStart["sessionId"], "text": "Continue the invented task.", "requestId": "machine-takeover-turn"}
 	expect("message_send", inheritedMessage, machine, 403)
+	nextStart := doc{"projectId": "machine-future-one", "taskId": inherited.Id, "role": "worker", "requestId": "machine-takeover-session"}
+	expect("session_start", nextStart, machine, 403)
 	expect("task_take", doc{"taskId": inherited.Id}, machine, 200)
-	expect("message_send", inheritedMessage, machine, 200)
+	expect("message_send", inheritedMessage, machine, 403)
+	next := expect("session_start", nextStart, machine, 200)
+	if next["sessionId"] == inheritedStart["sessionId"] {
+		t.Fatal("taking task direction reused another principal's conversation")
+	}
+	inheritedMessage["sessionId"] = next["sessionId"]
+	if sent := expect("message_send", inheritedMessage, machine, 200); sent["directedBy"] != name {
+		t.Fatal("taken-over task ran under the previous director")
+	}
+	expect("task_take", doc{"taskId": inherited.Id}, owner, 200)
+	inheritedMessage["requestId"] = "machine-takeover-reclaimed"
+	expect("message_send", inheritedMessage, machine, 403)
 
 	project := "machine-future-one"
 	var work contract.TaskDetail
@@ -344,7 +359,29 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	if token == nil || policy == nil {
 		t.Error("Fleet revocation waited for Cloudflare")
 	}
+	savedTag := token["tags"]
+	token["tags"] = doc{}
+	hidePolicy = true
 	mu.Unlock()
+	apply()
+	if problem := deref(status().ReconcileError); !strings.Contains(problem, "prove ownership of the Cloudflare token") {
+		t.Fatalf("cleanup accepted a token without its exact tag: %s", problem)
+	}
+	mu.Lock()
+	token["tags"] = savedTag
+	savedPolicyName := policy["name"]
+	policy["name"] = "invented-unrelated-policy"
+	mu.Unlock()
+	lifecycleSQL(t, e, "UPDATE service_grant SET next_attempt_at=now() WHERE name=$1", name)
+	apply()
+	if problem := deref(status().ReconcileError); !strings.Contains(problem, "prove ownership of the Cloudflare policy") {
+		t.Fatalf("cleanup accepted a pinned policy with a different binding: %s", problem)
+	}
+	mu.Lock()
+	policy["name"] = savedPolicyName
+	hidePolicy = false
+	mu.Unlock()
+	lifecycleSQL(t, e, "UPDATE service_grant SET next_attempt_at=now() WHERE name=$1", name)
 	apply()
 	if status().Enrollment != "revoked" {
 		t.Fatal("provider cleanup was not confirmed")
@@ -371,6 +408,14 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 
 	expect("service_grant_revoke", doc{"name": name}, owner, 200)
 	apply()
+	// A coordinator stop after reserving the job, before reaching its dispatch fence, can be cleaned.
+	approve(ask("interrupted-before-create", "operator", nil))
+	lifecycleSQL(t, e, "UPDATE service_grant SET check_sequence=check_sequence+1, check_started_at=now(), next_attempt_at=now() WHERE name=$1", name)
+	expect("service_grant_revoke", doc{"name": name}, owner, 200)
+	apply()
+	if status().Enrollment != "revoked" {
+		t.Fatal("an interrupted reservation prevented cleanup without an attempted provider create")
+	}
 	for _, stage := range []string{"token", "policy"} {
 		mu.Lock()
 		uncertain = stage

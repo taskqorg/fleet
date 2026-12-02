@@ -579,15 +579,7 @@ func takeTask(q *Request, id, taker, from string) error {
 	if err := q.db().TaskSetDirector(q.ctx(), db.TaskSetDirectorParams{ID: id, DirectedBy: &taker, TakenFrom: strPtr(firstString(deref(t.DirectedBy), from))}); err != nil {
 		return err
 	}
-	if err := q.db().TaskExecutionsSetDirector(q.ctx(), db.TaskExecutionsSetDirectorParams{TaskID: &id, DirectedBy: &taker}); err != nil {
-		return err
-	}
-	if serviceGrantName.MatchString(taker) || serviceGrantName.MatchString(deref(t.DirectedBy)) {
-		return q.db().TaskSessionsSetDirector(q.ctx(), db.TaskSessionsSetDirectorParams{
-			TaskID: &id, ProjectID: t.ProjectID, DirectedBy: &taker, PreviousDirector: t.DirectedBy,
-		})
-	}
-	return nil
+	return q.db().TaskExecutionsSetDirector(q.ctx(), db.TaskExecutionsSetDirectorParams{TaskID: &id, DirectedBy: &taker})
 }
 
 // questionAsk: a new question. ProjectID and TaskID "" are none (TaskID is then its execution's); Options is JSON or
