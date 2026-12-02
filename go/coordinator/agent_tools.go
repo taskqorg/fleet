@@ -830,8 +830,39 @@ func agentAccountArg(raw json.RawMessage) string {
 	return fmt.Sprint(jsonValue(raw))
 }
 
-// agentBoundArguments: host-run agents act only on their own session (or one they created); lists never default to all
-// sessions. a: the tool's arguments as sent, an open object that goes on to the named operation.
+// taskSessionRecoveryAllowed checks delegated status and continuation access within the director's project grants.
+func taskSessionRecoveryAllowed(q *Request, s agentSession, caller string) (bool, error) {
+	if s.TaskID == "" || s.ProjectID == "" || !mayAccessProjectID(q.person, s.ProjectID) {
+		return false, nil
+	}
+	owned, err := q.db().TaskHasOwnedOpenProblem(q.ctx(), db.TaskHasOwnedOpenProblemParams{
+		TaskID: s.TaskID, ProjectID: s.ProjectID, BotID: caller,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || owned {
+		return owned, err
+	}
+	duties, err := problemDuties(q)
+	if err != nil {
+		return false, err
+	}
+	if projectProblemDuty(duties, s.ProjectID) == caller {
+		return true, nil
+	}
+	bot, err := readBotFull(q, caller)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil || bot.ProjectId != s.ProjectID {
+		return false, err
+	}
+	settings := projectSettingsOf(q, s.ProjectID)
+	return settings != nil && bot.Settings.ProfileId == firstString(presetSettingsOf(settings).Roles["pm"], "pm"), nil
+}
+
+// agentBoundArguments binds host tools to their authorized sessions. Lists never default to all sessions.
 func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, executionID string) (map[string]json.RawMessage, error) {
 	if a == nil {
 		a = map[string]json.RawMessage{}
@@ -859,6 +890,7 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		}
 		return p, nil
 	}
+	recoveryProject := ""
 	mine := func(sid string) error {
 		if sid == own && sid != "" {
 			return nil
@@ -889,11 +921,22 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 					if managed {
 						return nil
 					}
+					delivery, _ := jsonText(a["delivery"])
+					if name == "execution_status" || (name == "message_send" && delivery != "steer" && !jsonGiven(a["setup"])) {
+						allowed, err := taskSessionRecoveryAllowed(q, s, caller)
+						if err != nil {
+							return err
+						}
+						if allowed {
+							recoveryProject = s.ProjectID
+							return nil
+						}
+					}
 				}
 			}
 		}
 		if name == "execution_status" {
-			return fail(403, "Session belongs to another agent. Use your own session, a session you started, or a session owned by your bot or attached to a task it manages. For a visible execution outside that scope, use executions_list if available.")
+			return fail(403, "Session belongs to another agent. Use your own session, a session you started, a session owned by your bot, or a task session your bot is authorized to manage or recover. For a visible execution outside that scope, use executions_list if available.")
 		}
 		return fail(403, "Session belongs to another agent")
 	}
@@ -921,7 +964,11 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		if len(es) == 0 {
 			return nil, fail(404, "No execution")
 		}
-		a["executionId"] = jsonBytes(es[len(es)-1].ID)
+		latest := es[len(es)-1]
+		if recoveryProject != "" && latest.ProjectID != recoveryProject {
+			return nil, fail(403, "Execution belongs to another project")
+		}
+		a["executionId"] = jsonBytes(latest.ID)
 		delete(a, "sessionId")
 	case name == "execution_status" && jsonGiven(a["executionId"]):
 		// A readiness check the caller started (project_readiness: a host job with no session); else the caller's own run.
