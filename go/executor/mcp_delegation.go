@@ -466,6 +466,20 @@ func retryableReadError() M {
 	return mcpText(M{"error": "Fleet read could not complete. Retry the read.", "retryable": true}, &yes)
 }
 
+func pendingToolReply(name, key string, lookup bool) M {
+	// Agent-gap reporting uses these prefixes to distinguish original calls from local lookups.
+	instruction := "Outcome unknown; use agent_tool_result with this requestKey."
+	if lookup {
+		instruction = "Outcome unknown; inspect this request again."
+	}
+	if name == "telemetry_trace" || name == "telemetry_findings" {
+		instruction += " The original telemetry read is still pending."
+	} else {
+		instruction += " Do not repeat the mutation."
+	}
+	return mcpText(M{"status": "pending", "requestKey": key, "instruction": instruction}, &yes)
+}
+
 func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 	if !truth(q) {
 		q = M{}
@@ -499,10 +513,11 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			return mcpText(M{"error": "Request belongs to another execution"}, &yes), nil
 		}
 		if raw.String == "" {
-			if contract.Operations[stored.operation()].Read {
+			operation := stored.operation()
+			if contract.Operations[operation].Read {
 				return retryableReadError(), nil
 			}
-			return mcpText(M{"status": "pending", "requestKey": key, "instruction": "Outcome unknown; inspect this request again. Do not repeat the mutation."}, &yes), nil
+			return pendingToolReply(operation, key, true), nil
 		}
 		result, err := readReply(raw.String)
 		if err != nil {
@@ -643,7 +658,7 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 		if read {
 			return retryableReadError(), nil
 		}
-		return mcpText(M{"status": "pending", "requestKey": key, "instruction": "Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation."}, &yes), nil
+		return pendingToolReply(name, key, false), nil
 	}
 	if agent {
 		if r.Keys.Result.Set {

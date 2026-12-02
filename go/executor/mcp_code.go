@@ -1087,7 +1087,7 @@ func mcpValue(r any) (any, *codeCallError) {
 	}
 	if result.IsError {
 		if reply.Status == "pending" {
-			// An unconfirmed mutation: unknown, read later with fleet.agent_tool_result({requestKey}), never repeated.
+			// Preserve the pending guidance and original request key supplied by Fleet.
 			return nil, callError("unknown", "pending", v)
 		}
 		return nil, callError("error", "tool-error", v)
