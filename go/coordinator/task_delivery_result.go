@@ -333,7 +333,11 @@ func installedDeliveryBeforeBindingFailure(t db.Task, run db.TaskAcceptanceExecu
 		return false
 	}
 	req, err := taskAcceptancePolicy(t)
-	if err != nil || req.Branch != "" && req.Branch != pr.Branch {
+	return err == nil && taskSelectsRetainedDelivery(t, req, pr, policy)
+}
+
+func taskSelectsRetainedDelivery(t db.Task, req taskCompletionReq, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
+	if req.Branch != "" && req.Branch != pr.Branch {
 		return false
 	}
 	// The retained row already correlates the PR to the task. Recheck explicit
@@ -554,40 +558,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if !verified {
-		key := deliveryCheckKey(t.ID, requirement, pr)
-		if proof.VerificationKey != key {
-			return "live check policy changed", time.Time{}, deliveredTaskDecision(q, t, e, "The required live check changed after the delivery was recorded.")
-		}
-		if _, err := q.db().TaskDeliveryVerificationGet(q.ctx(), key); err == nil {
-			return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e,
-				"The delivery verification turn ended without an affirmative live check for the delivered target.")
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return "", time.Time{}, err
-		}
-		var sessionID *string
-		if e != nil {
-			sessionID = strPtr(e.SessionID)
-		}
-		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
-			return "technical recovery blocked", time.Time{}, err
-		}
-		input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Record an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. Report failure if the check fails.",
-			firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
-		continued, err := admitTaskContinuation(q, t, e, "verify-delivery:"+key, input)
-		if err != nil {
-			var conflict *HTTPError
-			if errors.As(err, &conflict) && conflict.Code < 500 {
-				return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
-			}
-			return "", time.Time{}, err
-		}
-		if continued == nil {
-			return "", now.Add(5 * time.Second), nil
-		}
-		err = q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
-			VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: continued.ID, Deadline: now.Add(recoveryWindow),
-		})
-		return "", now.Add(5 * time.Second), err
+		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
@@ -603,6 +574,168 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		})
 	}
 	return "delivery rejected", time.Time{}, deliveredTaskDecision(q, t, e, "The delivered result was previously rejected.")
+}
+
+const deliveryCheckWindow = 45 * time.Minute
+
+func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string) (string, time.Time, error) {
+	key := deliveryCheckKey(t.ID, requirement, pr)
+	if proof.VerificationKey != key {
+		return "live check policy changed", time.Time{}, deliveredTaskDecision(q, t, e, "The required live check changed after the delivery was recorded.")
+	}
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	if !deliveryRepositoryAllowed(policy, pr) {
+		return "delivery repository changed", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery repository is no longer allowed for the project.")
+	}
+	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	_, landedAtErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	installed := strings.EqualFold(pr.Repo, githubPublicRepo) && pr.Stage == string(contract.DeliveryStageInstalled) &&
+		pr.ReleaseCovered && !pr.RollbackConfirmed && len(pr.InstalledOn) > 0 && pr.Number > 0 && landedAtErr == nil &&
+		validCommitSHA(pr.ReleaseTarget) && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
+	recover := func(reason string) (string, time.Time, error) {
+		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason)
+	}
+	var sessionID *string
+	if e != nil {
+		sessionID = strPtr(e.SessionID)
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
+		return "technical recovery blocked", time.Time{}, err
+	}
+	deadline := now.Add(recoveryWindow)
+	if installed {
+		deadline = proof.StageSince.Add(2 * deliveryCheckWindow)
+	}
+	if !now.Before(deadline) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
+		if installed {
+			completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts)
+			if err != nil || completed {
+				return "delivered with verification gap", time.Time{}, err
+			}
+		}
+		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
+	}
+	if installed {
+		if attemptDeadline := now.Add(deliveryCheckWindow); attemptDeadline.Before(deadline) {
+			deadline = attemptDeadline
+		}
+	}
+	input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. If missing evidence prevented verification, use outcome failed, the same liveCheck key, liveCheckGap missing_fixture, expired_observation_window, or unavailable_evidence, and explain what prevented the check. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.",
+		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
+	requestID := "verify-delivery:" + key
+	if len(attempts) == 1 {
+		requestID += ":retry"
+	}
+	continued, err := admitTaskContinuation(q, t, e, requestID, input)
+	if err != nil {
+		var conflict *HTTPError
+		if errors.As(err, &conflict) && conflict.Code < 500 {
+			if len(attempts) == 1 && reportedDeliveryGap(e, key) {
+				return "", proof.StageSince.Add(2 * deliveryCheckWindow), nil
+			}
+			return recover(conflict.Msg)
+		}
+		return "", time.Time{}, err
+	}
+	if continued == nil {
+		return "", now.Add(5 * time.Second), nil
+	}
+	err = q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+		VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: continued.ID,
+		Deadline: deadline, Attempt: int32(len(attempts) + 1),
+	})
+	return "", now.Add(5 * time.Second), err
+}
+
+func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr deliveryMergedPR, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification) (bool, error) {
+	req, err := taskAcceptancePolicy(t)
+	if err != nil || taskRequiresHuman(t) || !policy.autoAccept || req.AutoAccept != nil && !*req.AutoAccept ||
+		t.HeldBy != nil || !taskSelectsRetainedDelivery(t, req, pr, policy) || len(attempts) == 0 ||
+		latest == nil || latest.ID != attempts[len(attempts)-1].ExecutionID {
+		return false, nil
+	}
+	var gap *agentExecution
+	ids := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		ids = append(ids, attempt.ExecutionID)
+		run := latest
+		if attempt.ExecutionID != latest.ID {
+			var err error
+			run, err = executionMaybe(q, attempt.ExecutionID)
+			if err != nil || run == nil {
+				return false, err
+			}
+		}
+		if reportedDeliveryGap(run, key) {
+			gap = run
+		} else if !(run.Observation == "confirmed" && run.Report == nil && run.AutomaticStop == "deadline" && run.terminal()) {
+			return false, nil
+		}
+	}
+	if gap == nil {
+		return false, nil
+	}
+	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(offers) != 0 {
+		return false, err
+	}
+	selected, err := acceptanceResult(q, t.ID, true, false, true)
+	var conflict *HTTPError
+	if errors.As(err, &conflict) && conflict.Code == 409 {
+		return false, nil
+	}
+	if err != nil || slices.Contains(ids, selected.id) {
+		return false, err
+	}
+	rejected, err := deliveryRejectedEarlier(q, t.ID, selected.id, pr)
+	if err != nil || rejected {
+		return false, err
+	}
+	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
+		TaskID: &t.ID, ResultID: selected.id, AttemptIds: ids,
+	})
+	if err != nil || newer {
+		return false, err
+	}
+	if _, err := settleTask(q, t.ID, ""); err != nil {
+		return false, err
+	}
+	if err := acceptTaskResult(q, t.ID, deliveryActor, selected.artifacts); err != nil {
+		return false, err
+	}
+	problemID, err := problemRaiseID(q, "delivery-verification-gap", Problem{
+		Cause: deliveryGapCause(t.ID), ProjectID: deref(t.ProjectID),
+		Text: fmt.Sprintf("%s completed as delivered with a verification gap. PR #%d was installed in %s. %s",
+			firstString(deref(t.Code), t.Title), pr.Number, pr.Release, deref(gap.Report.Summary)),
+		Data: struct {
+			TaskID      string                `json:"taskId"`
+			TaskCode    string                `json:"taskCode"`
+			ExecutionID string                `json:"executionId"`
+			Delivery    deliveryMergedPR      `json:"delivery"`
+			LiveCheck   string                `json:"liveCheck"`
+			Gap         contract.LiveCheckGap `json:"liveCheckGap"`
+		}{t.ID, deref(t.Code), gap.ID, pr, key, *gap.Report.LiveCheckGap},
+	})
+	if err != nil {
+		return false, err
+	}
+	p, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil {
+		return false, err
+	}
+	return true, audit(q, t.ID, "delivery_reconciled", nil, pr, auditExtra{
+		ProjectID: t.ProjectID, Reason: "Delivered with verification gap · " + problemCode(p.Seq),
+	})
+}
+
+func deliveryGapCause(taskID string) string { return "delivery-verification-gap:" + taskID }
+
+func reportedDeliveryGap(e *agentExecution, key string) bool {
+	return e.Observation == "confirmed" && e.terminal() && e.Report != nil && e.Report.Outcome == "failed" &&
+		deref(e.Report.LiveCheck) == key && strings.TrimSpace(deref(e.Report.Summary)) != "" &&
+		valueOr(e.Report.LiveCheckGap).Valid()
 }
 
 func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string) error {

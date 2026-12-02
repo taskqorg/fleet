@@ -27,7 +27,12 @@ WITH signals AS (
         ELSE coalesce(ex.ended_at,ex.updated_at) END AS reported_at,
       ex.observation = 'confirmed' AND
         (ex.state = 'failed' OR
-          (ex.state IN ('succeeded','cancelled') AND ex.data->'report'->>'outcome' = 'failed')) AS blocked
+          (ex.state IN ('succeeded','cancelled') AND ex.data->'report'->>'outcome' = 'failed'))
+        AND NOT EXISTS (
+          SELECT 1 FROM task_delivery_verification v
+          JOIN task_delivery_result p ON p.task_id=v.task_id AND p.verification_key=v.verification_key
+          WHERE v.execution_id=ex.id AND p.proof->>'delivered'='true'
+        ) AS blocked
     FROM execution ex
     WHERE ex.task_id=t.id AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
     ORDER BY ex.seq DESC LIMIT 1

@@ -802,6 +802,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		}
 		return true, errors.Join(closeTaskRecoveryKind(q, id, "result"), closeTaskRecoveryKind(q, id, recoveryContinuationBlocked), closeTaskRecoveryKind(q, id, "missing_result"))
 	}
+	// The delivery reducer owns the retry and final Problem for its verification turns.
+	if owned, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID); err != nil || owned {
+		return false, err
+	}
 	if latest.AutomaticStop == "deadline" {
 		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1827,6 +1831,15 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	if missingReport {
 		d.CompletionReportMissing = ptr(true)
+	}
+	if t.State == db.TaskStateCompleted && deref(t.AcceptedBy) == deliveryActor {
+		seq, err := q.db().ProblemLatestSeqForCause(q.ctx(), deliveryGapCause(id))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if err == nil {
+			d.DeliveryGapProblem = ptr(problemCode(seq))
+		}
 	}
 	// A completed task presents its explicitly accepted collection in selection
 	// order. Missing/hidden/unretained selections cannot turn a later diagnostic

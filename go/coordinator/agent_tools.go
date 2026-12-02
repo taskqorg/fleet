@@ -208,7 +208,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		return reject("stale_dispatch", fmt.Sprintf("Execution %s is superseded by %s.", eid, latest.ID))
 	}
 	if r := e.Report; r != nil {
-		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) && deref(r.LiveCheck) == deref(b.LiveCheck) {
+		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) && deref(r.LiveCheck) == deref(b.LiveCheck) && valueOr(r.LiveCheckGap) == valueOr(b.LiveCheckGap) {
 			report, yes := *r, true
 			return contract.WorkerDoneReply{Action: "accepted", ExecutionId: eid, Report: &report, Duplicate: &yes}, nil
 		}
@@ -223,10 +223,14 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return reject("native_identity_conflict", "Reported native session differs from the captured one.")
 		}
 	}
-	if b.LiveCheck != nil && (outcome != "succeeded" || deref(summary) == "" || !validDigest(*b.LiveCheck)) {
+	if b.LiveCheckGap != nil {
+		if outcome != "failed" || strings.TrimSpace(deref(summary)) == "" || !validDigest(deref(b.LiveCheck)) {
+			return reject("invalid_live_check", "A live-check gap needs a failed outcome, an evidence summary and the exact check key.")
+		}
+	} else if b.LiveCheck != nil && (outcome != "succeeded" || deref(summary) == "" || !validDigest(*b.LiveCheck)) {
 		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")
 	}
-	report := contract.WorkerReport{Outcome: outcome, Summary: summary, At: nowMs(), LiveCheck: b.LiveCheck}
+	report := contract.WorkerReport{Outcome: outcome, Summary: summary, At: nowMs(), LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap}
 	e.Report = &report
 	if err := executionPut(q, &e); err != nil {
 		return none, err

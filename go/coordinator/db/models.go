@@ -2075,6 +2075,7 @@ type TaskDeliveryVerification struct {
 	ProjectID       *string
 	ExecutionID     string
 	Deadline        time.Time
+	Attempt         int32
 }
 
 type TaskDependency struct {

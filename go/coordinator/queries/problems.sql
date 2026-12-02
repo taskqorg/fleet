@@ -227,3 +227,6 @@ ORDER BY seq;
 SELECT p.* FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
 ORDER BY p.seq;
+
+-- name: ProblemLatestSeqForCause :one
+SELECT seq FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1;

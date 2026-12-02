@@ -140,11 +140,18 @@ WHERE (task_delivery_result.proof IS DISTINCT FROM excluded.proof
 SELECT * FROM task_delivery_result WHERE task_id=$1;
 
 -- name: TaskDeliveryVerificationAdmit :exec
-INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
-VALUES ($1,$2,$3,$4,$5);
+INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+VALUES ($1,$2,$3,$4,$5,$6);
 
--- name: TaskDeliveryVerificationGet :one
-SELECT * FROM task_delivery_verification WHERE verification_key=$1;
+-- name: TaskDeliveryVerificationAttempts :many
+SELECT * FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt;
+
+-- name: TaskDeliveryVerificationOwnsExecution :one
+SELECT EXISTS (
+ SELECT 1 FROM task_delivery_verification v
+ JOIN task_delivery_result p ON p.task_id=v.task_id AND p.verification_key=v.verification_key
+ WHERE v.execution_id=$1 AND p.proof->>'delivered'='true'
+)::boolean;
 
 -- name: TaskDeliveryOwnedChecks :many
 SELECT v.execution_id, v.deadline, v.verification_key FROM task_delivery_verification v
@@ -373,3 +380,17 @@ WHERE id=sqlc.arg(id) AND state='open' AND kind='acceptance' AND addressed_to=sq
 -- name: TaskBotAcceptance :one
 SELECT id,project_id,execution_id,data,asked_by,addressed_to FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'
  AND addressed_to LIKE 'bot:%' AND tombstoned_at IS NULL ORDER BY seq LIMIT 1;
+
+-- name: TaskDeliveryGapHasNewerWork :one
+-- The selected success must be the last primary work apart from these exact verification turns.
+SELECT EXISTS (
+ SELECT 1 FROM execution x
+ WHERE x.task_id=sqlc.arg(task_id) AND x.seq>(SELECT base.seq FROM execution base WHERE base.id=sqlc.arg(result_id))
+ AND x.tombstoned_at IS NULL AND NOT (x.id=ANY(sqlc.arg(attempt_ids)::text[]))
+ AND (x.kind='pipeline_run' AND x.parent_execution_id IS NULL OR x.kind='agent_run' AND (
+  x.parent_execution_id IS NULL OR (x.delegation IS NULL AND EXISTS (
+   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run'
+    AND up.task_id IS DISTINCT FROM x.task_id
+  ))
+ ))
+)::boolean;

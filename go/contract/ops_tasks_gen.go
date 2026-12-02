@@ -2971,6 +2971,7 @@ type TaskDetail struct {
 	Cost                    []CostFigure          `json:"cost"`
 	CreatedAt               string                `json:"createdAt"`
 	CreatedBy               *string               `json:"createdBy"`
+	DeliveryGapProblem      *string               `json:"deliveryGapProblem,omitempty"`
 	DeliveryMethod          json.RawMessage       `json:"deliveryMethod"`
 	Dependencies            []TaskDependency      `json:"dependencies"`
 	DirectedBy              *string               `json:"directedBy"`

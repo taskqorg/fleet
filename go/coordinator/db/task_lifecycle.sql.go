@@ -216,6 +216,34 @@ func (q *Queries) TaskBotAcceptancesInPass(ctx context.Context, id string) ([]Ta
 	return items, nil
 }
 
+const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
+SELECT EXISTS (
+ SELECT 1 FROM execution x
+ WHERE x.task_id=$1 AND x.seq>(SELECT base.seq FROM execution base WHERE base.id=$2)
+ AND x.tombstoned_at IS NULL AND NOT (x.id=ANY($3::text[]))
+ AND (x.kind='pipeline_run' AND x.parent_execution_id IS NULL OR x.kind='agent_run' AND (
+  x.parent_execution_id IS NULL OR (x.delegation IS NULL AND EXISTS (
+   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run'
+    AND up.task_id IS DISTINCT FROM x.task_id
+  ))
+ ))
+)::boolean
+`
+
+type TaskDeliveryGapHasNewerWorkParams struct {
+	TaskID     *string
+	ResultID   string
+	AttemptIds []string
+}
+
+// The selected success must be the last primary work apart from these exact verification turns.
+func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliveryGapHasNewerWorkParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryGapHasNewerWork, arg.TaskID, arg.ResultID, arg.AttemptIds)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskDeliveryOwnedChecks = `-- name: TaskDeliveryOwnedChecks :many
 SELECT v.execution_id, v.deadline, v.verification_key FROM task_delivery_verification v
 JOIN execution e ON e.id=v.execution_id WHERE v.task_id=$1 AND e.state IN ('preparing','running','waiting')
@@ -299,8 +327,8 @@ func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProo
 }
 
 const taskDeliveryVerificationAdmit = `-- name: TaskDeliveryVerificationAdmit :exec
-INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
-VALUES ($1,$2,$3,$4,$5)
+INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+VALUES ($1,$2,$3,$4,$5,$6)
 `
 
 type TaskDeliveryVerificationAdmitParams struct {
@@ -309,6 +337,7 @@ type TaskDeliveryVerificationAdmitParams struct {
 	ProjectID       *string
 	ExecutionID     string
 	Deadline        time.Time
+	Attempt         int32
 }
 
 func (q *Queries) TaskDeliveryVerificationAdmit(ctx context.Context, arg TaskDeliveryVerificationAdmitParams) error {
@@ -318,25 +347,55 @@ func (q *Queries) TaskDeliveryVerificationAdmit(ctx context.Context, arg TaskDel
 		arg.ProjectID,
 		arg.ExecutionID,
 		arg.Deadline,
+		arg.Attempt,
 	)
 	return err
 }
 
-const taskDeliveryVerificationGet = `-- name: TaskDeliveryVerificationGet :one
-SELECT verification_key, task_id, project_id, execution_id, deadline FROM task_delivery_verification WHERE verification_key=$1
+const taskDeliveryVerificationAttempts = `-- name: TaskDeliveryVerificationAttempts :many
+SELECT verification_key, task_id, project_id, execution_id, deadline, attempt FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt
 `
 
-func (q *Queries) TaskDeliveryVerificationGet(ctx context.Context, verificationKey string) (TaskDeliveryVerification, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryVerificationGet, verificationKey)
-	var i TaskDeliveryVerification
-	err := row.Scan(
-		&i.VerificationKey,
-		&i.TaskID,
-		&i.ProjectID,
-		&i.ExecutionID,
-		&i.Deadline,
-	)
-	return i, err
+func (q *Queries) TaskDeliveryVerificationAttempts(ctx context.Context, verificationKey string) ([]TaskDeliveryVerification, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryVerificationAttempts, verificationKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskDeliveryVerification
+	for rows.Next() {
+		var i TaskDeliveryVerification
+		if err := rows.Scan(
+			&i.VerificationKey,
+			&i.TaskID,
+			&i.ProjectID,
+			&i.ExecutionID,
+			&i.Deadline,
+			&i.Attempt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskDeliveryVerificationOwnsExecution = `-- name: TaskDeliveryVerificationOwnsExecution :one
+SELECT EXISTS (
+ SELECT 1 FROM task_delivery_verification v
+ JOIN task_delivery_result p ON p.task_id=v.task_id AND p.verification_key=v.verification_key
+ WHERE v.execution_id=$1 AND p.proof->>'delivered'='true'
+)::boolean
+`
+
+func (q *Queries) TaskDeliveryVerificationOwnsExecution(ctx context.Context, executionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerificationOwnsExecution, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskDeliveryVerified = `-- name: TaskDeliveryVerified :one
