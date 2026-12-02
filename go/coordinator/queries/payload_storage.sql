@@ -19,9 +19,10 @@ UPDATE command SET payload= @payload::jsonb, payload_refs= @refs::jsonb
   AND session_id IS NOT DISTINCT FROM sqlc.narg(session_id)::text;
 
 -- name: PayloadEventsPending :many
+-- Keep the selector as an index equality in custom plans, including for false.
 SELECT * FROM event WHERE NOT delta AND frame_digest IS NULL
  AND type IN ('item.completed', 'limit_reading', 'usage.observation', 'thread.started', 'preparation')
- AND (type IN ('thread.started', 'preparation')) = @text_only::boolean
+ AND (type IN ('thread.started', 'preparation')) = (SELECT @text_only::boolean)
  AND (type NOT IN ('limit_reading', 'usage.observation') OR updated_at < now() - interval '72 hours')
  ORDER BY seq LIMIT @batch_size;
 
