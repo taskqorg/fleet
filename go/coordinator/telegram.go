@@ -1578,10 +1578,21 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		var sent struct {
 			MessageID int64             `json:"message_id"`
 			Photo     []json.RawMessage `json:"photo"`
+			Caption   string            `json:"caption"`
 		}
 		_ = json.Unmarshal(r.Result, &sent)
 		if o.Kind == "photo" && (sent.MessageID == 0 || len(sent.Photo) == 0) {
 			return settle("unknown", nil, ptr("no photo acknowledgment"))
+		}
+		if o.Kind == "photo" {
+			if sent.Caption == "" || sent.Caption != clip(o.Text, 300) {
+				return settle("sent", &sent.MessageID, ptr("photo caption not acknowledged"))
+			}
+			if err := q.db().TelegramPhotoRecordCaption(q.ctx(), db.TelegramPhotoRecordCaptionParams{
+				ID: o.ID, Caption: sent.Caption,
+			}); err != nil {
+				return err
+			}
 		}
 		if strings.HasPrefix(deref(o.Error), telegramSendInFlight) && sent.MessageID == 0 {
 			return settle("unknown", nil, ptr("no decision card acknowledgment"))
@@ -1637,9 +1648,8 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		// After this many tries it fails with its cause (telegram_status.delivery shows it) and the chat moves on.
 		return settle("failed", nil, &cause)
 	case fenced:
-		return q.db().TelegramOutboxRetryConfirmed(q.ctx(), db.TelegramOutboxRetryConfirmedParams{
-			ID: o.ID, NextAttemptAt: now.Add(kitOf(q.app).backoff(int(o.Attempts))),
-		})
+		claim := kitClaim{Key: o.ID, Attempts: int(o.Attempts), Guard: []any{o.Attempts}}
+		return kitOf(q.app).recordFailure(q, kitQueueNamed("telegram-send"), now, &claim, err)
 	}
 	return err
 }
@@ -1666,17 +1676,23 @@ func telegramRichRefused(q *Request, o db.TelegramOutbox) error {
 		parts = chunks(o.Text, telegramChunk)
 	}
 	payload := o.Payload
+	compactEdit := o.Kind == "edit" && len([]rune(tgPlain(o.Text))) > telegramChunk &&
+		(strings.HasPrefix(o.ID, "qrepair:") || strings.HasPrefix(o.ID, "qcopy:") ||
+			strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qmedia:"))
+	compactCard := false
 	if len(parts) > 1 && telegramPrivateCardID(o.ID) {
 		_, ref, _ := strings.Cut(o.ID, ":")
 		id, _, _ := strings.Cut(ref, ":")
-		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qalbum:"+id); err == nil {
-			// Keep the same single actionable message when rich formatting is unavailable.
-			// Album links can use the keyboard too, so HTML and plain text retain the exact targets.
-			body, buttons := telegramMediaCardFallback(o.Text, o.Payload)
-			parts, payload = []string{body}, buttons
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		_, err := q.db().TelegramOutboxGet(q.ctx(), "qalbum:"+id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		compactCard = err == nil
+	}
+	if compactEdit || compactCard {
+		// Keep one actionable original or edit. Frame links can use the keyboard in every text format.
+		body, buttons := telegramMediaCardFallback(o.Text, o.Payload)
+		parts, payload = []string{body}, buttons
 	}
 	if len(parts) > 1 {
 		payload = nil

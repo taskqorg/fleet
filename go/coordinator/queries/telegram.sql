@@ -167,6 +167,10 @@ FROM telegram_outbox
 WHERE starts_with(id, 'qphoto:' || sqlc.arg(question_id)::text || ':')
   AND kind='photo' AND chat_id=sqlc.arg(chat_id) AND reply_to=sqlc.arg(reply_to);
 
+-- name: TelegramPhotoRecordCaption :exec
+UPDATE telegram_outbox SET payload = jsonb_build_object('artifactId', payload #>> '{}', 'caption', @caption::text)
+WHERE id = @id AND state='pending' AND jsonb_typeof(payload)='string';
+
 -- name: TelegramDecisionMediaPrepare :exec
 UPDATE telegram_outbox SET text = @text, payload = @payload WHERE id = @id AND state='pending';
 
@@ -182,10 +186,6 @@ WHERE id = $1 AND state = 'pending' AND NOT starts_with(coalesce(error, ''), 'se
 
 -- name: TelegramOutboxRestoreFormat :exec
 UPDATE telegram_outbox SET error = sqlc.narg(format_error)
-WHERE id = @id AND state = 'pending';
-
--- name: TelegramOutboxRetryConfirmed :exec
-UPDATE telegram_outbox SET attempts = attempts + 1, next_attempt_at = @next_attempt_at, last_error = 'telegram_send_failed'
 WHERE id = @id AND state = 'pending';
 
 -- name: TelegramPrivateMediaPairDrop :exec

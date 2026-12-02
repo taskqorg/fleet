@@ -475,6 +475,15 @@ func (k *workKit) restart(ctx context.Context, name, key string, locks []string,
 // fail writes one failure of c: one guarded statement in its own transaction, so it records nothing once the guard
 // is gone (the step committed after all, or the item changed).
 func (k *workKit) fail(ctx context.Context, q *kitQueue, now time.Time, c *kitClaim, cause error) error {
+	err := k.tx(ctx, func(r *Request) error { return k.recordFailure(r, q, now, c, cause) })
+	if err != nil {
+		return fmt.Errorf("work %s failure of %s not recorded: %w", q.Name, c.Key, err)
+	}
+	return nil
+}
+
+// recordFailure also lets a completed call commit its confirmed refusal and the retry together.
+func (k *workKit) recordFailure(r *Request, q *kitQueue, now time.Time, c *kitClaim, cause error) error {
 	rt := q.Retry
 	next := now.Add(k.backoff(c.Attempts))
 	args := append([]any{c.Key, c.Attempts + 1, next, rt.Class(cause)}, c.Guard...)
@@ -483,17 +492,11 @@ func (k *workKit) fail(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 	if rt.Upsert {
 		sql = `INSERT INTO ` + rt.Table + `(` + rt.Key + `,attempts,next_attempt_at,last_error) VALUES($1,$2,$3,$4) ON CONFLICT(` + rt.Key + `) DO UPDATE SET ` + set + ` WHERE ` + rt.Guard
 	}
-	err := k.tx(ctx, func(r *Request) error {
-		if err := exec(r, sql, args...); err != nil {
-			return err
-		}
-		if rt.OnFail != nil {
-			return rt.OnFail(r, c, cause)
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("work %s failure of %s not recorded: %w", q.Name, c.Key, err)
+	if err := exec(r, sql, args...); err != nil {
+		return err
+	}
+	if rt.OnFail != nil {
+		return rt.OnFail(r, c, cause)
 	}
 	return nil
 }

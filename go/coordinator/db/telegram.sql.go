@@ -778,21 +778,6 @@ func (q *Queries) TelegramOutboxRestoreFormat(ctx context.Context, arg TelegramO
 	return err
 }
 
-const telegramOutboxRetryConfirmed = `-- name: TelegramOutboxRetryConfirmed :exec
-UPDATE telegram_outbox SET attempts = attempts + 1, next_attempt_at = $1, last_error = 'telegram_send_failed'
-WHERE id = $2 AND state = 'pending'
-`
-
-type TelegramOutboxRetryConfirmedParams struct {
-	NextAttemptAt time.Time
-	ID            string
-}
-
-func (q *Queries) TelegramOutboxRetryConfirmed(ctx context.Context, arg TelegramOutboxRetryConfirmedParams) error {
-	_, err := q.db.Exec(ctx, telegramOutboxRetryConfirmed, arg.NextAttemptAt, arg.ID)
-	return err
-}
-
 const telegramOutboxSettle = `-- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = $1, telegram_message_id = $2, sent_at = clock_timestamp(),
   error = $3
@@ -997,6 +982,21 @@ type TelegramPersonUnlinkUserParams struct {
 // A Telegram user belongs to one person: linking it to another person unlinks it here first.
 func (q *Queries) TelegramPersonUnlinkUser(ctx context.Context, arg TelegramPersonUnlinkUserParams) error {
 	_, err := q.db.Exec(ctx, telegramPersonUnlinkUser, arg.TelegramUserID, arg.Email)
+	return err
+}
+
+const telegramPhotoRecordCaption = `-- name: TelegramPhotoRecordCaption :exec
+UPDATE telegram_outbox SET payload = jsonb_build_object('artifactId', payload #>> '{}', 'caption', $1::text)
+WHERE id = $2 AND state='pending' AND jsonb_typeof(payload)='string'
+`
+
+type TelegramPhotoRecordCaptionParams struct {
+	Caption string
+	ID      string
+}
+
+func (q *Queries) TelegramPhotoRecordCaption(ctx context.Context, arg TelegramPhotoRecordCaptionParams) error {
+	_, err := q.db.Exec(ctx, telegramPhotoRecordCaption, arg.Caption, arg.ID)
 	return err
 }
 

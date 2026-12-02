@@ -183,9 +183,13 @@ func telegramDecisionDeliveredLinks(q *Request, questionID string, chatID, messa
 		if photo.State == "pending" {
 			complete = false
 		}
-		var id string
-		if photo.State == "sent" && photo.TelegramMessageID != nil && json.Unmarshal(photo.Payload, &id) == nil {
-			frame := telegramDecisionFrame{ID: id, Label: photo.Text}
+		var acknowledged struct {
+			ArtifactID string `json:"artifactId"`
+			Caption    string `json:"caption"`
+		}
+		if photo.State == "sent" && photo.TelegramMessageID != nil && json.Unmarshal(photo.Payload, &acknowledged) == nil &&
+			acknowledged.ArtifactID != "" && acknowledged.Caption != "" && acknowledged.Caption == clip(photo.Text, 300) {
+			frame := telegramDecisionFrame{ID: acknowledged.ArtifactID, Label: photo.Text}
 			// Match the caption's frame in both localized links and cards queued before this change.
 			for _, lang := range []string{"", "en", "ru"} {
 				delivered[telegramDecisionFrameLink(frame, lang)] = true
@@ -315,7 +319,32 @@ func telegramMediaCardFallback(text string, payload []byte) (string, []byte) {
 			kept = append(kept, line)
 		}
 	}
-	return strings.Join(kept, "\n"), jsonBytes(keys)
+	return telegramFitMediaCard(kept), jsonBytes(keys)
+}
+
+func telegramFitMediaCard(lines []string) string {
+	body := strings.Join(lines, "\n")
+	size := len([]rune(tgPlain(body)))
+	if size <= telegramChunk {
+		return body
+	}
+	// Long wait lists have a full copy behind the question link. Keep as many complete codes as fit in the preview.
+	for i, line := range lines {
+		if strings.HasPrefix(line, say("en", "decisionWaiting", "")) || strings.HasPrefix(line, say("ru", "decisionWaiting", "")) {
+			available := len([]rune(line)) - (size - telegramChunk)
+			lines[i] = ""
+			if available > 0 {
+				lines[i] = telegramCardExcerpt(line, available)
+			}
+			break
+		}
+	}
+	body = strings.Join(lines, "\n")
+	if len([]rune(tgPlain(body))) > telegramChunk {
+		// Older offers can contain unbounded context. Keep a word-safe preview with the original actions and links.
+		return telegramCardExcerpt(tgPlain(body), telegramChunk)
+	}
+	return body
 }
 
 func telegramQueueDecisionMedia(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, chat int64, lang string) error {
