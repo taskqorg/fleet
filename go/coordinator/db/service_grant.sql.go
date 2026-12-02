@@ -122,7 +122,7 @@ func (q *Queries) ServiceGrantBootstrap(ctx context.Context, arg ServiceGrantBoo
 }
 
 const serviceGrantChange = `-- name: ServiceGrantChange :exec
-WITH c AS (INSERT INTO change(kind,id,op,project_id) SELECT 'access-grant',name,'U',project_id FROM service_grant WHERE name=$1)
+WITH c AS (INSERT INTO change(kind,id,op,project_id) SELECT 'access-grant','machine:'||name,'U',project_id FROM service_grant WHERE name=$1)
 SELECT fleet_enqueue_wake('fleet_change','')
 `
 

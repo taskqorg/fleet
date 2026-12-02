@@ -114,7 +114,7 @@ SELECT name FROM service_grant WHERE project_ids IS NOT NULL AND adopted_at IS N
 SELECT id FROM definition WHERE kind='project' AND head > 0 AND retired_at IS NULL ORDER BY id;
 
 -- name: ServiceGrantChange :exec
-WITH c AS (INSERT INTO change(kind,id,op,project_id) SELECT 'access-grant',name,'U',project_id FROM service_grant WHERE name=sqlc.arg(id))
+WITH c AS (INSERT INTO change(kind,id,op,project_id) SELECT 'access-grant','machine:'||name,'U',project_id FROM service_grant WHERE name=sqlc.arg(id))
 SELECT fleet_enqueue_wake('fleet_change','');
 
 -- name: ServiceGrantDropPerson :exec

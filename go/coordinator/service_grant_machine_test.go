@@ -183,6 +183,9 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 		t.Fatalf("enrollment did not independently verify provider and Fleet binding: %s/%s/%s",
 			admitted.Enrollment, admitted.ProviderReadiness, admitted.BindingReadiness)
 	}
+	if !slices.Contains(contract.Touches("access-grant", "machine:"+name), "access_status") {
+		t.Fatal("machine grant changes do not refresh System Access")
+	}
 	var access contract.AccessStatusReply
 	e.opInto(t, "access_status", doc{}, owner, &access)
 	if !slices.ContainsFunc(access.MachineGrants, func(g contract.ServiceGrantStatusReply) bool {
