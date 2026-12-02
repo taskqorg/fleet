@@ -195,37 +195,29 @@ Neither pause nor cancellation rolls back completed external effects. Rollback r
 
 #### Project publishing
 
-GitHub PRs and GitLab MRs, including self-hosted GitLab, share the Publishing contract (`project-publishing` / `publishing_*`).
+GitHub PRs and GitLab MRs, including self-hosted GitLab, share `project-publishing` and `publishing_*`.
 
-- **Separate lifecycle stages:** publish draft (push branch and open or reuse draft PR/MR), record review (verify exact-SHA evidence), mark ready, request or cancel merge, release, host landing.
-- **Access:** managed runs use local Git for source work, granted provider connections for repository facts, and scoped publishing tools for delivery. Report unavailable grants and operations. Publication requires host capability, a project repo/profile grant and the active execution branch. Credentials stay in host mediators, outside harnesses and tool results.
-- **Branch status:** `project-publishing/status` and `project-forge delivery/status` return the provider, host, repository, request kind and branch with `state: "UNPUBLISHED"` and `published: false` on confirmed absence.
-  Existing requests retain status facts and exact-head comparison. An unpublished reply echoes optional `expectedHeadSha` with `headMatchesExpected: false`. Provider, authorization and malformed-response failures return errors.
-  GitHub keeps its branch PR view, including closed and merged PRs. An empty all-state list scoped to repository owner and head branch confirms absence. GitLab checks open MRs by source branch, then all states for that branch if empty.
-- **Fleet identity:** the repository-only `taskqorg-fleet-publisher` App on PDS18 publishes `github.com/taskqorg/fleet`. Readiness and status identify the App and repository. Publication requires readiness.
-  The coordinator authorizes scoped operations. The publisher verifies the installation, renews its token, requires the systemd-owned Unix listener at startup and checks Linux peer UID on each request. The design approval issuer and CI recovery grants are separate.
-  Remote Fleet drafts relay a verified Git pack from a granted source host to ready PDS18. The owning execution or a later turn in the same task session and workspace can resume the exact-head request. See [remote publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing).
-- **Failed-job logs:** both MCP servers offer read-only `ci_logs` by provider job ID and the exact live head SHA of the granted execution branch. The failed job must match the bound repository, branch and SHA. The job ID pins the attempt. Include the workflow attempt number when supplied.
-  Return failed step or stage metadata, error windows and job tail within 16 KiB of JSON. Flag omissions, unavailable sources and incomplete scans. Label an incomplete scan's end.
-  Redact credentials before selecting windows, including matches spanning reads or cut by the scan. Expose only classified provider errors.
-- **PR-head CI recovery.** Projects opt in through the owner-granted `integration.ciRerun` policy. It names one repository, the exact blob of a non-deployment workflow, its required jobs and eligible worker profiles. The pilot covers Fleet’s GitHub `ci.yml` and jobs `go` and `app`.
-  A worker with evidence of a transient failure requests `project-publishing rerun_failed` with the PR, exact head, run, observed attempt and reason.
-  The coordinator journals the request and gives an eligible host a single dispatch claim per repository, PR and exact head. The source execution stays active through that claim. It rechecks active task, execution, actor and policy before granting the claim. An ambiguous POST permits readback only. A definite rate-limit rejection permits a fresh check when due.
-  Provider attempts and failed-job IDs stay in the journal. Readback follows the immutable run if the PR moves or closes and checks the required jobs in the replacement attempt.
-  Read `ci_recovery` without contacting the provider. On a second red result or unconfirmed outcome, Fleet submits the evidence to the worker's session when the task still allows work.
-  Merge-group runs use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
-- **CI and delivery blockers.** Workers report persistent access, diagnostic or provider blockers through
-  [`publishing_report_blocker`](contracts/ops-publishing.schema.json) from their active task-bound write worktree.
-  Fleet routes one open Problem per delivery target and cause, and unconfirmed recovery readback, to the
-  configured Problems duty. Known code and test failures return to the worker.
-  Only the Problem's duty bot may request an owner decision, with the affected delivery, evidence, authority
-  needed, options, consequences and recommendation. The same question appears in the task, bot conversation,
-  Needs you and authorized private Telegram. A confirmed head or run change, closure, resolution or relevant
-  grant change withdraws the question. One answer returns to the bot's ordinary conversation queue under current
-  authority. An answer does not grant credentials, run CI, or bypass publishing policy.
-- **Policy and fencing:** mutations carry `requestId`, preserve `sourceExecutionId` provenance, fence against moved heads via `expectedHeadSha`, and enforce project review, CI and merge policy without admin bypass.
-- **Provider polling.** For recurring GitHub and GitLab repository Delivery reads, including the workflow lists shared with Runners, and for Telegram command menu publication, three consecutive identical provider HTTP 400, 403 or 404 replies for the same target open one Problem. Skip provider calls during cooldown and retry on the first eligible poll after 1, 5, 15 and then 60 minutes for continued identical replies. Persist cooldowns across coordinator restarts. A different provider response resets the streak. A successful probe clears the Problem. If a required Delivery read is skipped, retain the repository's last observed data and its age.
-- **Rebased task branches:** `project-forge publish_draft` defaults to a regular push. An explicit force-with-lease names the expected remote commit and may update only the active session's granted `fleet/*` branch. Its source head is implicit. The base branch and `main` are excluded.
+- **Stages.** Push and open or reuse a draft, verify exact-SHA review, mark ready, request or cancel merge, release and observe host landing.
+- **Access.** Managed runs use local Git for source, granted connections for forge facts and scoped publishing tools for delivery. Report missing grants or operations. Publishing requires host capability, a repo/profile grant and the active execution branch. Credentials stay in host mediators.
+- **Branch status.** Both adapters report provider, host, repo, request kind and branch. Confirmed absence returns `state: "UNPUBLISHED"` and `published: false`. Existing requests retain status and compare exact heads. On absence, echo supplied `expectedHeadSha` with `headMatchesExpected: false`. Provider, authorization and malformed-response failures return errors.
+  GitHub includes closed and merged PRs. An empty all-state list for the repository owner and head branch confirms absence. GitLab reads open MRs by source branch, then all states if empty.
+- **Fleet identity.** The repository-only `taskqorg-fleet-publisher` App on PDS18 publishes `github.com/taskqorg/fleet`. Status and readiness identify App and repo. Publishing requires readiness.
+  The coordinator scopes operations. The publisher verifies its installation, renews its token, requires a systemd-owned Unix listener at startup and checks Linux peer UID on each request. Design approval and CI recovery use separate grants.
+  A granted source host relays a verified Git pack to ready PDS18. The owning execution or a later turn in the same task session and workspace can resume the exact-head request. See [remote publishing](docs/designs/fleet-delivery-pipeline.md#remote-fleet-publishing).
+- **Failed-job logs.** Both MCP servers offer read-only `ci_logs` by provider job ID and exact live head SHA of the granted execution branch. The failed job must match repository, branch and SHA. The job ID pins the attempt. Include the workflow attempt number when supplied.
+  Return failed step or stage metadata, error windows and tail within 16 KiB of JSON. Flag omissions, unavailable sources and incomplete scans, including where the scan ends. Redact credentials spanning or cut by reads before selecting windows. Expose only classified provider errors.
+- **PR-head CI recovery.** Owner-granted `integration.ciRerun` names one repo, the exact blob of a non-deployment workflow, required jobs and worker profiles. Fleet pilots this on GitHub `ci.yml` jobs `go` and `app`.
+  A worker with transient-failure evidence requests `rerun_failed` with PR, exact head, run, observed attempt and reason. The coordinator journals the request and grants one eligible host a dispatch claim per repo, PR and head. It rechecks active task, execution, actor and policy. The source execution stays active through the claim.
+  An ambiguous POST permits readback only. A confirmed rate limit permits recheck when due. Journal attempts and failed job IDs. Readback follows the immutable run after PR movement or closure and checks required jobs in the replacement attempt.
+  `ci_recovery` reads the ledger without contacting the provider. A second red or unconfirmed result goes to the worker's session while the task allows work. Merge groups use [clean re-entry](docs/designs/fleet-delivery-pipeline.md#3-flaky-tests).
+- **CI and delivery blockers.** Workers use [`publishing_report_blocker`](contracts/ops-publishing.schema.json) for persistent access, diagnostic or provider blockers from an active task-bound write worktree. One open Problem per delivery target and cause, and unconfirmed recovery readback, go to Problems duty. Known code and test failures go to the worker.
+  Only the duty bot may ask the owner, with delivery, evidence, needed authority, options, consequences and recommendation. The question appears in the task, bot conversation, Needs you and authorized private Telegram.
+  A confirmed head or run change, closure, resolution or relevant grant change withdraws it. One answer goes to the ordinary bot queue under current authority. An answer grants no credentials, CI run or policy bypass.
+- **Fencing.** Mutations carry `requestId`, retain `sourceExecutionId`, fence moved heads with `expectedHeadSha` and enforce review, CI and merge policy without admin bypass.
+- **Provider polling.** Three identical consecutive HTTP 400, 403 or 404 responses open one Problem per target for Delivery repository polls, shared Runners workflow lists and Telegram command menus.
+  Persist cooldowns across coordinator restarts and skip provider calls until due. Probe on the first eligible poll after 1, 5, 15 and then 60 minutes for continued refusals.
+  A different response resets the streak. Success clears the Problem. Required Delivery reads retain last observed data and age while skipped.
+- **Rebased branches.** `project-forge publish_draft` pushes normally. Explicit force-with-lease requires the expected remote commit and can update only the active session's granted `fleet/*` branch. The source head is implicit. The base branch and `main` are excluded.
 
 ### Agent execution
 
