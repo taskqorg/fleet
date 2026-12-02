@@ -429,7 +429,7 @@ func TestMinorUIFastTrack(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented minor UI fixture."}},
 	}}, e.ownerHeaders(), &project)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui", "liveCheck": "Verify the corrected label", "requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui", "requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
 	id, sid, designer := newID(), newID(), newID()
 	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", sid, task.Id, testOwnerEmail)
 	addRun := func(id string, data doc) {
@@ -500,18 +500,36 @@ func TestMinorUIFastTrack(t *testing.T) {
 		Branch: "fleet/" + sid, HeadSHA: head, MergeSHA: strings.Repeat("b", 40), MergedAt: landed, DeliveredAt: landed,
 		Delivered: true, Stage: "installed", Release: "v1.261202.1", ReleaseCovered: true,
 		ReleaseTarget: strings.Repeat("b", 40), InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261202.1"}}}
-	assertStatus(write(func(q *Request) error {
-		if err := audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{"sourceExecutionId": id,
-			"commandId": "invented-publish", "baseBranch": "main", "provider": "github", "host": "github.com",
-			"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": head}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
-			return err
+	recordPublication := func(candidate string) {
+		t.Helper()
+		assertStatus(write(func(q *Request) error {
+			return audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{"sourceExecutionId": id,
+				"commandId": "invented-publish", "baseBranch": "main", "provider": "github", "host": "github.com",
+				"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": candidate}, auditExtra{ProjectID: ptr("fleet")})
+		}), 0)
+	}
+	ordinaryResult := func(q *Request) error {
+		result, err := eligibleTaskResult(q, task.Id, false, false, false, nil)
+		if err == nil && (result.id != id || result.delivery == nil || result.delivery.HeadSHA != head) {
+			t.Fatalf("ordinary acceptance did not bind the implementation to the current publication: %+v", result)
 		}
+		return err
+	}
+	recordPublication(head)
+	assertStatus(write(ordinaryResult), 409)
+	assertStatus(write(func(q *Request) error {
 		t, err := taskLoad(q, task.Id)
 		if err != nil {
 			return err
 		}
 		return retainTaskDelivery(q, t, pr)
 	}), 0)
+	assertStatus(write(ordinaryResult), 0)
+	recordPublication(strings.Repeat("c", 40))
+	assertStatus(write(ordinaryResult), 409) // An earlier retained release cannot verify a newer draft.
+	recordPublication(head)
+	exec(`UPDATE task SET completion_requirements=completion_requirements || '{"liveCheck":"Verify the corrected label"}'::jsonb WHERE id=$1`, task.Id)
+
 	assertStatus(write(func(q *Request) error {
 		_, err := reconcileTaskDelivery(q, task.Id, pr)
 		return err

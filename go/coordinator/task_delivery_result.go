@@ -459,9 +459,22 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	if err != nil {
 		return taskAcceptanceResult{}, err
 	}
-	if requirement != "" || delivery != nil {
+	visual := needsDesignSelection(t) || minorUITask(t)
+	if requirement != "" || delivery != nil || visual {
 		proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if visual {
+				_, publicationErr := q.db().TaskLatestVisualPublication(q.ctx(), &t.ID)
+				if publicationErr == nil {
+					return taskAcceptanceResult{}, fail(409, "Visual task is waiting for verified delivery of its published head")
+				}
+				if !errors.Is(publicationErr, pgx.ErrNoRows) {
+					return taskAcceptanceResult{}, publicationErr
+				}
+				if requirement == "" && delivery == nil {
+					return acceptanceResult(q, taskID, earlier, pending, requireReport)
+				}
+			}
 			if delivery == nil && !requireReport && landingCheckLine(deref(t.ExpectedOutcome)) == "" {
 				return acceptanceResult(q, taskID, earlier, pending, false)
 			}
@@ -492,7 +505,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		if !verified {
 			return taskAcceptanceResult{}, fail(409, "Task is waiting for the required live check")
 		}
-		if needsDesignSelection(t) || minorUITask(t) {
+		if visual {
 			return visualDeliveredResult(q, t, pr, pending)
 		}
 	}
@@ -520,30 +533,26 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if designStageExecution(latest) || idleExecutionNeedsDecision(latest) {
 		return none, fail(409, "The latest turn cannot supply implementation or delivery evidence")
 	}
-	sources, err := q.db().DesignVerifierPublishingSources(q.ctx(), db.DesignVerifierPublishingSourcesParams{
-		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA, PublishedOnly: true,
-	})
+	publication, err := q.db().TaskLatestVisualPublication(q.ctx(), &t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil &&
+		(publication.Number != fmt.Sprint(pr.Number) || publication.Branch != pr.Branch || publication.Head != pr.HeadSHA) {
+		return none, fail(409, "The retained delivery is not the task's current published head")
+	}
 	if err != nil {
 		return none, err
 	}
-	for _, source := range sources {
-		if source.Task != t.ID {
-			continue
-		}
-		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &source.Execution})
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return none, err
-		}
-		result, err := acceptanceExecutionResult(q, t, run, !deliverySuppliesResult(t, pr), pr.HeadSHA)
-		var conflict *HTTPError
-		if err == nil || !errors.As(err, &conflict) || conflict.Code != 409 {
-			return result, err
-		}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publication.Execution})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, fail(409, "No eligible implementation published the exact delivered head")
 	}
-	return none, fail(409, "No eligible implementation published the exact delivered head")
+	if err != nil {
+		return none, err
+	}
+	result, err := acceptanceExecutionResult(q, t, run, !deliverySuppliesResult(t, pr), pr.HeadSHA)
+	if err == nil {
+		result.delivery = &pr
+	}
+	return result, err
 }
 
 func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
@@ -586,7 +595,11 @@ func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pen
 		}
 		return selected, err
 	}
-	return eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
+	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
+	if err == nil && selected.delivery != nil && data.Delivery == nil {
+		return taskAcceptanceResult{}, fail(409, "The offer predates the task's verified delivery")
+	}
+	return selected, err
 }
 
 func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult) (string, time.Time, error) {
@@ -879,6 +892,9 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		}
 		var selected taskAcceptanceResult
 		if needsDesignSelection(t) || minorUITask(t) {
+			if data.Delivery == nil {
+				continue
+			}
 			selected, err = eligibleTaskResult(q, t.ID, data.EarlierResult, pending, false, &pr)
 		} else if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
 			selected, err = eligibleOfferedTaskResult(q, t.ID, data, pending, deliveryActor)

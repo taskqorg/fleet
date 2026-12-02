@@ -893,6 +893,7 @@ type taskAcceptanceResult struct {
 	id        string
 	artifacts []string
 	required  []string
+	delivery  *deliveryMergedPR
 }
 
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
@@ -1050,6 +1051,9 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	selected, err := eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", delivery)
 	if err != nil {
 		return "", err
+	}
+	if selected.delivery != nil {
+		delivery = selected.delivery
 	}
 	ids := append([]string{}, selected.artifacts...)
 	if artifactIDs != nil {

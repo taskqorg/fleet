@@ -19,7 +19,7 @@ type designBuildWait struct{ reason string }
 func (w *designBuildWait) Error() string { return w.reason }
 
 const minorUIImpact = "minor-ui"
-const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before-<head>.png, ui-after-<head>.png and ui-regression-<head>.md in this execution for the full candidate commit SHA. Capture the same route and state on base and candidate, run the regression tests on the candidate, and record the revisions, screenshots, commands and passing results in the report."
+const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before-<head>.png, ui-after-<head>.png and ui-regression-<head>.md in this execution for the full candidate commit SHA. Capture a before and after pair for every affected state. Use the same route, state, fixture, viewport and theme on base and candidate. Run the regression tests on the candidate and record the revisions, screenshots, commands and passing results in the report."
 
 func designImpactOf(requirements json.RawMessage) string {
 	var r struct {
