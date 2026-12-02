@@ -1512,6 +1512,9 @@ func tgRichFormatted(o db.TelegramOutbox, now time.Time) *tgRichMessage {
 		// retains the requested empty line without changing the stored HTML and plain fallback source.
 		md = strings.ReplaceAll(md, "\n\n**", "  \n\u00a0  \n**")
 	}
+	if strings.HasPrefix(o.ID, "qlog:") || strings.HasPrefix(o.ID, "qend:") {
+		md = strings.ReplaceAll(md, "\n\n✓ ", "  \n\u00a0  \n✓ ")
+	}
 	return &tgRichMessage{Markdown: md}
 }
 
