@@ -19,6 +19,21 @@ type productChoiceData struct {
 	Choice *contract.ProductChoice `json:"productChoice"`
 }
 
+var legacyManualDraftSelection = regexp.MustCompile(`(?i)To select the draft, use the signed-in owner operation \x60?design_unsealed_select\x60? with taskId \S+ and artifactIds \[[^\]]*\]\.\s*`)
+var draftSelectionToolName = regexp.MustCompile(`(?i)\x60?\bdesign_unsealed_select\b\x60?`)
+var legacyFleetReference = strings.NewReplacer("[ссылка в Fleet](", "[Открыть в Fleet](", "[Fleet reference](", "[Open in Fleet](",
+	"[ссылка в Fleet]", "", "[Fleet reference]", "")
+
+func decisionCardCopy(s string) string {
+	s = legacyManualDraftSelection.ReplaceAllString(s, "")
+	s = draftSelectionToolName.ReplaceAllString(s, "draft approval")
+	return legacyFleetReference.Replace(s)
+}
+
+func standaloneUnsealedChoice(c *contract.ProductChoice) bool {
+	return c != nil && len(c.Options) == 1 && len(c.UnsealedArtifacts) != 0
+}
+
 func checkQuestionRecommendation(rec *contract.QuestionRecommendation, options []string) error {
 	if rec != nil && (!slices.Contains(options, rec.Option) || strings.TrimSpace(rec.Reason) == "") {
 		return fail(400, "Set recommendation.option to an offered value and give a recommendation.reason")
@@ -57,6 +72,9 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	}
 	if err := checkQuestionRecommendation(choice.Recommendation, choice.Options); err != nil {
 		return "", err
+	}
+	if standaloneUnsealedChoice(choice) && !hasProductChoiceDetails(choice) {
+		return "", fail(400, "Set the standalone draft's decision, option details and consequence of waiting")
 	}
 	if err := validateProductChoiceDetails(q, ask.ProjectID, choice); err != nil {
 		return "", err
@@ -156,7 +174,7 @@ func choiceCopyKey(s string) string {
 
 func choiceReworkLabel(s string) bool {
 	switch choiceCopyKey(s) {
-	case "rework", "request changes", "request a revised draft", "на доработку", "запросить изменения", "запросить новый макет":
+	case "rework", "request changes", "request a revised draft", "на доработку", "запросить изменения", "запросить новый макет", "запросить доработку":
 		return true
 	}
 	return false
@@ -178,8 +196,8 @@ func validateProductChoiceDetails(q *Request, project string, c *contract.Produc
 	if !deliveryDecisionLine(deref(c.OnSilence), 240) {
 		return fail(400, "Set choice.onSilence to one plain line of up to 240 characters")
 	}
-	if len(c.Options) < 2 || len(c.Options) > 5 {
-		return fail(400, "Give a structured choice two to five values in choice.options")
+	if len(c.Options) > 5 || len(c.Options) < 2 && !standaloneUnsealedChoice(c) {
+		return fail(400, "Give a structured choice two to five values, or one for a standalone unsealed design")
 	}
 	if c.Recommendation != nil && !deliveryDecisionLine(c.Recommendation.Reason, 240) {
 		return fail(400, "Set choice.recommendation.reason to one plain line of up to 240 characters")
@@ -202,6 +220,9 @@ func validateProductChoiceDetails(q *Request, project string, c *contract.Produc
 		}
 		if len(option.ImageArtifactIds) != len(unique(option.ImageArtifactIds)) {
 			return fail(400, "Name each image once in "+field+".imageArtifactIds")
+		}
+		if standaloneUnsealedChoice(c) && len(option.ImageArtifactIds) == 0 {
+			return fail(400, "Attach the standalone draft previews in "+field+".imageArtifactIds")
 		}
 		for i, id := range option.ImageArtifactIds {
 			a, err := q.db().DesignOfferArtifact(q.ctx(), id)
@@ -248,7 +269,19 @@ func (d telegramDecisionData) productChoiceCard(lang string) *contract.ProductCh
 			item.Label = firstString(copy.Label, item.Label)
 			item.Effect = firstString(copy.Effect, item.Effect)
 		}
+		if standaloneUnsealedChoice(c) {
+			item.Label = say(lang, "decisionAcceptDraft", "")
+		}
+		item.Label = decisionCardCopy(item.Label)
+		item.Effect = decisionCardCopy(item.Effect)
 		card.Options = append(card.Options, item)
+	}
+	card.Decision = decisionCardCopy(card.Decision)
+	card.OnSilence = decisionCardCopy(card.OnSilence)
+	if card.Recommendation != nil {
+		rec := *card.Recommendation
+		rec.Reason = decisionCardCopy(rec.Reason)
+		card.Recommendation = &rec
 	}
 	if card.Recommendation != nil {
 		if i := slices.IndexFunc(card.Options, func(o contract.ProductChoiceCardOption) bool { return o.Value == card.Recommendation.Option }); i > 0 {
@@ -266,12 +299,22 @@ func productChoiceForWeb(q *Request, raw []byte) (*contract.ProductChoiceCard, e
 		return nil, nil
 	}
 	lang := ""
-	if q.person != nil && data.InboxPresentation != nil {
+	standalone := standaloneUnsealedChoice(data.ProductChoice)
+	if q.person != nil && (data.InboxPresentation != nil || standalone) {
 		person, err := q.db().TelegramPersonGet(q.ctx(), q.person.Email)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 		lang = person.Language
 	}
-	return data.productChoiceCard(lang), nil
+	card := data.productChoiceCard(lang)
+	if standalone {
+		card.Options = append(card.Options, standaloneDraftRework(lang))
+	}
+	return card, nil
+}
+
+func standaloneDraftRework(lang string) contract.ProductChoiceCardOption {
+	return contract.ProductChoiceCardOption{Value: designRework, Label: say(lang, "decisionDraftRework", ""),
+		Effect: say(lang, "effectDraftRework", "")}
 }

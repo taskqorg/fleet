@@ -1394,7 +1394,7 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 			return nil, err
 		}
 		out = append(out, contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
-			SessionId: r.SessionID, Text: r.Text, Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
+			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), AddressedTo: strPtr(r.AddressedTo)})
 	}
 	return out, nil

@@ -336,7 +336,7 @@ func telegramRoomAnswerLabel(choice, lang string) string {
 	if choice == approvalYes || choice == approvalNo {
 		choice = say(lang, "btn"+strings.ReplaceAll(choice, " ", ""), "")
 	}
-	return clip(choice, 30)
+	return clip(decisionCardCopy(choice), 30)
 }
 
 func telegramQuestionMessage(q *Request, id, questionID, kind, text, lang string, chat, thread int64, workID, sessionID string, replyTo *int64) error {
@@ -353,6 +353,7 @@ func telegramRoomQuestionPayload(q *Request, id, questionID, kind, text, lang st
 		defer func() { stage.record(start, err) }()
 	}
 	rows := [][]map[string]string{}
+	text = decisionCardCopy(text)
 	body, err := telegramQuestionBody(q, questionID, text, lang)
 	if err != nil {
 		return db.TelegramOutboxAddParams{}, err

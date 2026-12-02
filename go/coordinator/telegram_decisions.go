@@ -243,6 +243,7 @@ func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, dat
 }
 
 func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (string, tgMarkup, error) {
+	row.Text = decisionCardCopy(row.Text)
 	task := deref(row.TaskCode)
 	ref := strings.Trim(strings.Join(unique([]string{deref(row.Code), task}), " · "), " ·")
 	if card := data.productChoiceCard(lang); kind == "choice" && card != nil {
@@ -514,7 +515,8 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 		summarySection = telegramCardSummary(lang, summary)
 	}
 	lines := []string{summarySection}
-	if card.Unsealed != nil && *card.Unsealed {
+	unsealed := card.Unsealed != nil && *card.Unsealed
+	if unsealed {
 		lines = append(lines, say(lang, "decisionUnsealed", ""))
 	}
 	options := slices.Clone(card.Options)
@@ -524,7 +526,11 @@ func telegramStructuredChoice(card *contract.ProductChoiceCard, presentation *co
 			label = firstString(presentation.Options[designRework].Label, label)
 			effect = firstString(presentation.Options[designRework].Effect, effect)
 		}
-		options = append(options, contract.ProductChoiceCardOption{Value: designRework, Label: label, Effect: effect})
+		rework := contract.ProductChoiceCardOption{Value: designRework, Label: label, Effect: effect}
+		if unsealed && len(card.Options) == 1 {
+			rework = standaloneDraftRework(lang)
+		}
+		options = append(options, rework)
 	}
 	var effects []string
 	buttons := make([]map[string]string, 0, len(options))
@@ -649,6 +655,8 @@ func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDe
 		if card != nil {
 			if i := slices.IndexFunc(card.Options, func(o contract.ProductChoiceCardOption) bool { return o.Value == choice }); i >= 0 {
 				label = card.Options[i].Label
+			} else if choice == designRework && standaloneUnsealedChoice(data.ProductChoice) {
+				label = standaloneDraftRework(lang).Label
 			}
 		}
 		labels = append(labels, label)
@@ -829,7 +837,7 @@ func telegramUsableRoomCard(o db.TelegramOutbox, row db.TelegramPrivateDecisions
 		}
 		return len(buttons) > 0
 	}
-	if strings.TrimSpace(row.Text) == "" || !strings.Contains(o.Text, row.Text) {
+	if copy := decisionCardCopy(row.Text); strings.TrimSpace(copy) == "" || !strings.Contains(o.Text, copy) {
 		return false
 	}
 	choices := tgChoices(row.Options)
@@ -949,7 +957,6 @@ func init() {
 		"decisionOptionNumber":        {"Option %s", "Вариант %s"},
 		"decisionPersonActor":         {"Fleet user", "Пользователь Fleet"},
 		"decisionAgentActor":          {"Fleet agent", "Агент Fleet"},
-		"decisionInternalRef":         {"[Fleet reference]", "[ссылка в Fleet]"},
 		"decisionWaiting":             {"Waiting: %s", "Ожидают: %s"},
 		"decisionWait":                {"Without an answer, this decision stays open.", "Без ответа решение останется открытым."},
 		"decisionWaitAct":             {"The request stays open until the action is completed in Fleet.", "Запрос останется открытым до выполнения действия в Fleet."},
@@ -969,6 +976,9 @@ func init() {
 		"effectDecline":               {"decline the requested authorization", "отказать в разрешении"},
 		"effectAuthority":             {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
 		"decisionUnsealed":            {"Unsealed design draft", "Незапечатанный черновик дизайна"},
+		"decisionAcceptDraft":         {"Accept draft", "Принять черновик"},
+		"decisionDraftRework":         {"Request changes", "Запросить доработку"},
+		"effectDraftRework":           {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},
 		"effectChoice":                {"record this choice in Fleet", "зафиксировать этот выбор в Fleet"},
 	} {
 		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]

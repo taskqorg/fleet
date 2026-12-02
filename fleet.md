@@ -494,23 +494,25 @@ At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unk
 
 `design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
 
+A standalone unsealed card may offer one draft with retained desktop and mobile previews. The Fleet owner accepts it or requests changes in Web or Telegram. Acceptance records its artifacts for writer admission. Cards use action labels and working evidence links.
+
 The designer's isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
 
 Designer tool discovery omits queue and handoff reads. The host agent endpoint returns `403 Operation is outside the Fleet designer grant` for either call before session binding.
 
 Every change passes `scripts/check.sh` (`pnpm run check`), the same in CI and locally ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 
-Its `go` part: `go generate` leaves no diff, `go vet`, the four binaries built with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic, the schema drift checks) and the smoke `node tests/trial/run.ts` (the coordinator binary on a fresh database, 11 checks over HTTP and SSE). Its `app` part: typecheck and bundle, the app unit tests.
+The `go` part runs `go generate` (no diff), `go vet`, four builds with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic and schema drift), and `node tests/trial/run.ts` (11 coordinator binary checks over HTTP and SSE on a fresh database). The `app` part typechecks, bundles and runs unit tests.
 
-The `go` part needs the PostgreSQL server programs on `PATH` or under `/usr/lib/postgresql`: the smoke and the schema drift checks start the machine's test server.
+Smoke and schema drift checks start PostgreSQL test servers from `PATH` or `/usr/lib/postgresql`.
 
-CI runs the two parts as the required jobs `go` and `app` on every pull request and merge group, about a minute each, with no test selection and no race build. The release builds the archives, runs the Linux selftests and the migration check after the merge.
+CI requires `go` and `app` on every PR and merge group, about a minute each, with no test selection or race build. After merge, release builds archives and runs Linux selftests and the migration check.
 
 `pnpm run build` runs `app:build` (typecheck and bundle) and `go:build` (the four Go binaries in `go/bin/`).
 
-A behavior change proves itself on the deployed site: its task names the live check (`Landing: wait — live check: <what>`) and the worker runs it on `https://fleet.ufobe.com` after the release lands.
+For behavior changes, the task names the check (`Landing: wait — live check: <what>`) and the worker runs it on `https://fleet.ufobe.com` after landing.
 
-A worker adds a test only when its task asks for one; without such a task it adds none, of any kind. A requested test is a design rule, pure logic or one more smoke step, and keeps the check within its minute. A test that failed once and passed on the same head is deleted in the next change. This project rule takes precedence over the specq testing rule.
+Workers add tests only if the task asks. Use a design rule, pure logic test or smoke step within the check's minute. Delete tests that fail and then pass on the same head in the next change. This rule overrides specq testing.
 
 ## Linked detail
 

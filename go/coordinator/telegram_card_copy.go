@@ -130,8 +130,9 @@ func telegramCardTime(at time.Time, lang, zone string) string {
 }
 
 func telegramCardText(text, lang string) string {
+	text = decisionCardCopy(text)
 	clean := func(text string) string {
-		text = telegramInternalRef.ReplaceAllString(text, say(lang, "decisionInternalRef", ""))
+		text = telegramInternalRef.ReplaceAllString(text, "")
 		return telegramISODate.ReplaceAllStringFunc(text, func(value string) string {
 			at, err := time.Parse(time.RFC3339, value)
 			if err != nil {
