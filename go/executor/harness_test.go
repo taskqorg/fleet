@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fleet/contract"
@@ -581,10 +583,12 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := filepath.Join(dir, "go-cache")
+	project := "fixture-project"
+	sum := sha256.Sum256([]byte(project))
+	cache := filepath.Join(dir, "go-cache", hex.EncodeToString(sum[:]))
 	cmd := newCmd("/bin/echo", dir)
 	readOnly := M{"readOnly": true}
-	if _, err := codexLaunchProfile(cmd, dir, readOnly, nil); err != nil || len(cmd.Env) != 0 {
+	if _, err := codexLaunchProfile(cmd, dir, project, readOnly, nil); err != nil || len(cmd.Env) != 0 {
 		t.Fatalf("read-only launch changed the environment: %v, %v", cmd.Env, err)
 	}
 	if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
@@ -597,7 +601,7 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 			gitRoots = []any{filepath.Join(dir, "project.git")}
 		}
 		input := M{"gitNetwork": gitNetwork}
-		profile, err := codexLaunchProfile(cmd, dir, input, gitRoots)
+		profile, err := codexLaunchProfile(cmd, dir, project, input, gitRoots)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,13 +623,23 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 		policy := M{"type": "workspaceWrite", "writableRoots": wantRoots, "networkAccess": gitNetwork}
 		eq(t, jAt(s.turnRequest(), "params", "sandboxPolicy"), enc(policy))
 	}
+	second := newCmd("/bin/echo", t.TempDir())
+	own, err := codexLaunchProfile(second, dir, project, M{}, nil)
+	if err != nil || !slices.Contains(jArr(own, "writableRoots"), any(cache)) {
+		t.Fatalf("another session of the same project did not reuse the cache: %v", err)
+	}
+	other, err := codexLaunchProfile(second, dir, "other-project", M{}, nil)
+	if err != nil || slices.Contains(jArr(other, "writableRoots"), any(cache)) {
+		t.Fatalf("another project reused the first project's cache: %v", err)
+	}
+
 	if err := os.Remove(cache); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(t.TempDir(), cache); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, M{}, nil); err == nil {
+	if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, project, M{}, nil); err == nil {
 		t.Fatal("accepted a cache symlink as a writable root")
 	}
 }

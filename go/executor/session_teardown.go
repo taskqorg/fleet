@@ -1,0 +1,288 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"fleet/contract"
+	"fleet/obs"
+	"golang.org/x/sys/unix"
+)
+
+func (e *executor) teardownSession(cmd contract.Command, cid, session string) contract.Teardown {
+	if cmd.Teardown == nil || cmd.Teardown.Payload == nil {
+		return refusedTeardown("cleanup-context-unknown")
+	}
+	p := cmd.Teardown.Payload
+	if p.RetentionTeardown == nil || !*p.RetentionTeardown {
+		return refusedTeardown("legacy-teardown-unverified")
+	}
+	if block := e.sessionCleanupBlockExcept(session, cid); block != "" {
+		return refusedTeardown(string(block))
+	}
+	key := workspaceKey(cmd)
+	dir := e.commandDir(session, key)
+	if !e.insideDirs(dir) {
+		return refusedTeardown("no-worktree")
+	}
+	w := filepath.Join(dir, "worktree")
+	if p.BotConversation != nil && *p.BotConversation {
+		if err := cleanupWorkspaceFiles(dir, true); err != nil {
+			return refusedTeardown("teardown-failed")
+		}
+		return refusedTeardown("bot-retained")
+	}
+	if !exists(filepath.Join(w, ".git")) {
+		if len(worktreesIn(dir)) == 0 && !hasWorktree(dir) {
+			if err := cleanupWorkspaceFiles(dir, false); err != nil {
+				return refusedTeardown("teardown-failed")
+			}
+		}
+		return refusedTeardown("no-worktree")
+	}
+	project, err := projectContext(p.Project)
+	if err != nil {
+		return refusedTeardown("cleanup-context-unknown")
+	}
+	repo, hasRepo := repoPath(typedRaw[*string](p.Rest["workingDirectory"]), project, e.host)
+	if !hasRepo {
+		return refusedTeardown("worktree-ownership-unknown")
+	}
+	top, err := teardownGit(repo, "rev-parse", "--show-toplevel")
+	allowed := projectRootsFor(project, e.host)
+	if err != nil || overlaps(top, e.forbidden()) || !withinProjectRoots(top, allowed) {
+		return refusedTeardown("worktree-ownership-unknown")
+	}
+	roots, err := nativeGitRoots(top, w)
+	if err != nil {
+		return refusedTeardown("worktree-ownership-unknown")
+	}
+	for _, root := range roots {
+		path := root.(string)
+		if overlaps(path, e.forbidden()) || !withinProjectRoots(path, allowed) {
+			return refusedTeardown("worktree-ownership-unknown")
+		}
+	}
+	if p.Branch == nil || *p.Branch {
+		branch, err := teardownGit(w, "symbolic-ref", "--quiet", "HEAD")
+		if err != nil || branch != "refs/heads/"+sessionBranch(project, workspaceSession(session, key)) {
+			return refusedTeardown("worktree-branch-unknown")
+		}
+	}
+
+	var proof []contract.TeardownOutput
+	if p.OutputsStored != nil && *p.OutputsStored {
+		proof = p.OutputProof
+	}
+	data := teardownWith(dir, workspaceSession(session, key), top, project, teardownOptions{
+		deleteBranch:   p.DeleteBranch != nil && *p.DeleteBranch,
+		detached:       p.Branch != nil && !*p.Branch,
+		preserveSource: p.PreserveSource != nil && *p.PreserveSource, outputProof: proof, mergedHead: str0(p.MergedHead), refSession: session,
+	})
+	if str0(data.Reason) == "unpushed" {
+		data.MergedHead = p.MergedHead
+	}
+	if data.Removed && cleanupWorkspaceFiles(dir, false) != nil {
+		data.Reason = new("teardown-failed")
+	}
+	return data
+}
+
+func withinProjectRoots(path string, roots []string) bool {
+	for _, root := range roots {
+		if under(path, root) {
+			return true
+		}
+	}
+	return false
+}
+
+var sessionLogSuffixes = []string{".stderr", ".native.jsonl", ".protocol-out.jsonl", ".mcp"}
+
+func cleanupWorkspaceFiles(dir string, bot bool) error {
+	err := removeTree(filepath.Join(dir, "go-cache"))
+	if bot {
+		if egm := filepath.Join(dir, ".egm"); realDirectory(egm) {
+			err = errors.Join(err, removeTree(filepath.Join(egm, "connected")))
+		}
+		w := filepath.Join(dir, "worktree")
+		// Deleting beneath a symlinked worktree or .egm could touch another
+		// session or the owner checkout. Only walk real directories here.
+		egm := filepath.Join(w, ".egm")
+		if realDirectory(w) && realDirectory(egm) {
+			err = errors.Join(err, removeTree(filepath.Join(egm, "connected")))
+		}
+	} else {
+		err = errors.Join(err, removeTree(filepath.Join(dir, "input")))
+	}
+	entries, readErr := os.ReadDir(dir)
+	for _, entry := range entries {
+		if isSessionLog(entry.Name()) {
+			err = errors.Join(err, removeTree(filepath.Join(dir, entry.Name())))
+		}
+	}
+	return errors.Join(err, readErr)
+}
+
+func realDirectory(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
+}
+
+func isSessionLog(name string) bool {
+	for _, suffix := range sessionLogSuffixes {
+		if id, ok := strings.CutSuffix(name, suffix); ok && inventorySessionID.MatchString(id) {
+			return true
+		}
+	}
+	return false
+}
+
+const runStderrTailBytes = 1_000_000
+
+func (e *executor) compactRunLogs(dir, execution string) {
+	if !e.insideDirs(dir) {
+		return
+	}
+	err := removeIfPresent(filepath.Join(dir, execution+".native.jsonl"))
+	err = errors.Join(err, removeIfPresent(filepath.Join(dir, execution+".protocol-out.jsonl")))
+	err = errors.Join(err, retainStderrTail(dir, execution+".stderr"))
+	if err != nil {
+		_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
+		span.Set("fleet.cleanup.trigger", "confirmed-run-logs")
+		span.End(fmt.Errorf("run log cleanup failed"))
+	}
+}
+
+func removeIfPresent(path string) error {
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func retainStderrTail(dir, name string) error {
+	path := filepath.Join(dir, name)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("run stderr is unreadable")
+	}
+	if info.Size() <= runStderrTailBytes {
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".stderr-tail-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.CopyN(tmp, io.NewSectionReader(file, info.Size()-runStderrTailBytes, runStderrTailBytes), runStderrTailBytes)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// The journal's successful artifact replies bind the exact bytes spooled for
+// a run. A legacy reply without a digest leaves its local output protected.
+func (e *executor) proveSweepOutputs(path string) error {
+	session := strings.TrimPrefix(filepath.Base(path), ".sweep-")
+	bot, _, err := e.sessionBotStatus(session)
+	if err != nil {
+		return err
+	}
+	dirs, err := sessionWorkspaceDirs(path)
+	if err != nil {
+		return err
+	}
+	if bot {
+		for _, dir := range dirs {
+			if err := cleanupWorkspaceFiles(dir, true); err != nil {
+				return err
+			}
+		}
+		return errors.New("bot conversation directory")
+	}
+	var proof []contract.TeardownOutput
+	loaded := false
+	for _, dir := range dirs {
+		if _, err := os.Lstat(filepath.Join(dir, "output")); os.IsNotExist(err) {
+			continue
+		}
+		if !loaded {
+			proof, err = e.journaledOutputProof(session)
+			if err != nil {
+				return err
+			}
+			loaded = true
+		}
+		if err := verifyOutputFiles(dir, proof); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sessionWorkspaceDirs(path string) ([]string, error) {
+	dirs := []string{path}
+	workspaceRoot := filepath.Join(path, "workspaces")
+	if info, err := os.Lstat(workspaceRoot); err == nil && !info.IsDir() {
+		return nil, errors.New("workspace root is not a real directory")
+	}
+	workspaces, err := os.ReadDir(workspaceRoot)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, entry := range workspaces {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(path, "workspaces", entry.Name()))
+		}
+	}
+	return dirs, nil
+}
+
+func (e *executor) sessionBotStatus(session string) (bot, known bool, err error) {
+	err = e.db.QueryRow(`SELECT coalesce(max(json_extract(body,'$.payload.botConversation')),0),
+        count(json_extract(body,'$.payload.botConversation')) > 0 FROM commands
+        WHERE coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId')) = ?
+          AND json_type(body,'$.payload.botConversation') IN ('true','false')`, session).Scan(&bot, &known)
+	return
+}
+
+func (e *executor) journaledOutputProof(session string) ([]contract.TeardownOutput, error) {
+	rows, err := e.db.Query(`SELECT json_extract(t.body,'$.name'), json_extract(t.body,'$.size'),
+		json_extract(t.body,'$.sha256')
+		FROM transfers t
+		WHERE t.kind='upload' AND t.state='done' AND json_extract(t.response,'$.state')='stored'
+		  AND length(json_extract(t.body,'$.sha256')) = 64
+		  AND json_extract(t.body,'$.executionId') IN (
+		    SELECT json_extract(c.body,'$.executionId') FROM commands c
+		    WHERE coalesce(nullif(json_extract(c.body,'$.sessionId'),''),json_extract(c.body,'$.executionId'))=?
+		  )`, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var proof []contract.TeardownOutput
+	for rows.Next() {
+		var p contract.TeardownOutput
+		if err := rows.Scan(&p.Name, &p.Size, &p.Sha256); err != nil {
+			return nil, err
+		}
+		proof = append(proof, p)
+	}
+	return proof, rows.Err()
+}

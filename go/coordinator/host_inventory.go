@@ -28,10 +28,13 @@ func init() {
 // rule compares between two inventories.
 type inventorySummary struct {
 	contract.HostDiskReading
-	Leftovers []string         `json:"leftovers,omitempty"` // teardown or unknown in this inventory
-	Repeated  int64            `json:"repeated"`            // of them, also leftovers in the previous inventory
-	Kept      int64            `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
-	Personal  map[string]int64 `json:"personal,omitempty"`  // personal projects: worktrees still holding output/
+	Leftovers           []string         `json:"leftovers,omitempty"` // teardown or unknown in this inventory
+	Repeated            int64            `json:"repeated"`            // of them, also leftovers in the previous inventory
+	Kept                int64            `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
+	Deferred            int64            `json:"deferred"`
+	TerminalKeep        *int64           `json:"terminalKeep,omitempty"`
+	OutputOnlyLeftovers *int64           `json:"outputOnlyLeftovers,omitempty"`
+	Personal            map[string]int64 `json:"personal,omitempty"` // personal projects: worktrees still holding output/
 }
 
 // inventoryVerdict: what the coordinator answers for one session of the batch.
@@ -39,8 +42,10 @@ type inventoryVerdict int
 
 const (
 	inventoryKeep inventoryVerdict = iota
+	inventoryDeferred
 	inventoryTeardown
 	inventoryUnknown
+	inventoryRetained
 	inventoryKept // settled, but an earlier teardown kept it (keepWhen): left alone, counted
 )
 
@@ -49,12 +54,12 @@ func classifyInventory(r db.InventorySessionsRow) inventoryVerdict {
 	switch {
 	case !r.Known:
 		return inventoryUnknown
-	case r.Live || r.Busy || r.Asking || r.Uploading:
+	case r.Live:
 		return inventoryKeep
-	case !(r.Archived || r.Pipeline || r.Accepted):
-		return inventoryKeep
-	case r.Torn:
-		return inventoryKept
+	case r.Busy || r.Asking || r.Uploading:
+		return inventoryDeferred
+	case !(r.Archived || r.Pipeline || r.Accepted || r.TaskTerminal || r.Bot || string(r.Merges) != "{}" && len(r.Merges) > 0):
+		return inventoryRetained
 	}
 	return inventoryTeardown
 }
@@ -65,50 +70,29 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	ids := make([]string, 0, len(b.Sessions))
 	bytes := map[string]float64{}
 	output := map[string]bool{}
+	outputOnly := map[string]*bool{}
+	workspaces := map[string][]string{}
+	measuredAll := b.RetentionTeardown != nil && *b.RetentionTeardown && b.Disk != nil && b.Disk.SessionGoCacheCount != nil
 	for _, s := range b.Sessions {
 		if s.Id == "" || len(ids) >= 5000 {
+			measuredAll = false
 			continue
 		}
-		ids = append(ids, s.Id)
-		bytes[s.Id] = s.Bytes
+		if _, duplicate := bytes[s.Id]; !duplicate {
+			ids = append(ids, s.Id)
+		} else {
+			// Both roots can temporarily contain this session. The executor
+			// reports the legacy root last and will use it until it is swept.
+			measuredAll = false
+		}
+		bytes[s.Id] += s.Bytes
 		output[s.Id] = s.Output != nil && *s.Output
-	}
-	var rows []db.InventorySessionsRow
-	if err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
-		var err error
-		rows, err = q.db().InventorySessions(q.ctx(), ids)
-		return err
-	}); err != nil {
-		return out, err
+		outputOnly[s.Id] = s.OutputOnly
+		workspaces[s.Id] = s.Workspaces
 	}
 	summary := inventorySummary{HostDiskReading: contract.HostDiskReading{Projects: []contract.HostDiskProject{}}}
 	if b.Disk != nil {
 		summary.Disk = *b.Disk
-	}
-	merged := mergedSessionIDs()
-	for i := range rows {
-		rows[i].Accepted = rows[i].Accepted || merged[rows[i].ID] // delivered: its task accepted or its pull request merged
-	}
-	projects := map[string]*contract.HostDiskProject{}
-	var queue []db.InventorySessionsRow
-	for _, r := range rows {
-		p := projects[r.ProjectID]
-		if p == nil {
-			p = &contract.HostDiskProject{ProjectId: r.ProjectID}
-			projects[r.ProjectID] = p
-		}
-		p.Bytes += bytes[r.ID]
-		p.Worktrees++
-		switch classifyInventory(r) {
-		case inventoryUnknown:
-			out.Unknown = append(out.Unknown, r.ID)
-		case inventoryTeardown:
-			queue = append(queue, r)
-		case inventoryKept:
-			summary.Kept++
-		default:
-			out.Keep++
-		}
 	}
 	var at, saved int64
 	var windows bool
@@ -125,20 +109,56 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		}
 		at = max(nowMs(), int64(prev.At)+1)
 		summary.At = float64(at)
-		for _, r := range queue {
-			verdict, err := inventoryTeardownOf(q, host, r)
+		rows, err := q.db().InventorySessions(q.ctx(), ids)
+		if err != nil {
+			return err
+		}
+		projects := map[string]*contract.HostDiskProject{}
+		var terminalKeep, outputOnlyLeftovers int64
+		outputOnlyComplete := measuredAll
+		for _, r := range rows {
+			p := projects[r.ProjectID]
+			if p == nil {
+				p = &contract.HostDiskProject{ProjectId: r.ProjectID}
+				projects[r.ProjectID] = p
+			}
+			p.Bytes += bytes[r.ID]
+			p.Worktrees++
+			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID])
 			if err != nil {
 				return err
+			}
+			if verdict == inventoryKeep && r.AllTerminal {
+				terminalKeep++
+			}
+			if !r.Live && !r.Bot && verdict != inventoryRetained {
+				switch result := outputOnly[r.ID]; {
+				case result == nil:
+					outputOnlyComplete = false
+				case *result:
+					outputOnlyLeftovers++
+				}
 			}
 			switch verdict {
 			case inventoryTeardown:
 				out.Teardown = append(out.Teardown, r.ID)
+			case inventoryKept:
+				summary.Kept++
 			case inventoryUnknown:
 				out.Unknown = append(out.Unknown, r.ID)
-			default:
+			case inventoryKeep:
 				out.Keep++
+			case inventoryDeferred:
+				summary.Deferred++
 			}
 		}
+		if measuredAll {
+			summary.TerminalKeep = &terminalKeep
+		}
+		if outputOnlyComplete {
+			summary.OutputOnlyLeftovers = &outputOnlyLeftovers
+		}
+		out.Deferred = &summary.Deferred
 		summary.Keep, summary.Teardown, summary.Unknown = out.Keep, int64(len(out.Teardown)), int64(len(out.Unknown))
 		for _, id := range append(slices.Clone(out.Teardown), out.Unknown...) {
 			summary.Leftovers = append(summary.Leftovers, id)
@@ -186,6 +206,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			out.RetainDiagnostic = ptr(true)
 		}
 	}
+	if b.RetentionTeardown == nil || !*b.RetentionTeardown {
+		// Old executors blindly discard output on orphan cleanup.
+		out.Unknown = []string{}
+	}
 	return out, err
 }
 
@@ -226,29 +250,78 @@ func recordInventoryDiagnostic(q *Request, host string, b *contract.PollRequest)
 	return &sample.InventoryAt
 }
 
-// inventoryTeardownOf queues the teardown of a settled session. An unresolvable workspace on the owning host
-// stays kept so orphan cleanup cannot apply different project settings to it.
-func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow) (inventoryVerdict, error) {
+// inventoryTeardownOf uses the most recent launch for each workspace the
+// reporting host still holds. The delivery path visits the same launch set.
+func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string) (inventoryVerdict, error) {
+	if verdict := classifyInventory(r); verdict != inventoryTeardown {
+		return verdict, nil
+	}
 	s, err := sessionByID(q, r.ID)
 	if err != nil {
-		return inventoryKeep, err
-	}
-	if pending, err := teardownPending(q, r.ID); err != nil || len(pending) > 0 {
 		return inventoryKeep, err
 	}
 	es, err := agentExecutions(q, r.ID)
 	if err != nil {
 		return inventoryKeep, err
 	}
-	last := lastOnHost(es)
-	if last == nil || deref(last.HostID) != host {
-		return inventoryUnknown, nil
+	var candidates []*agentExecution
+	var ids []string
+	seen := map[[2]string]bool{}
+	for i := len(es) - 1; i >= 0; i-- {
+		run := &es[i]
+		runHost := deref(run.HostID)
+		if runHost == "" || host != "" && runHost != host {
+			continue
+		}
+		var workspace string
+		if run.Dispatch != nil {
+			workspace = deref(run.Dispatch.WorkspaceKey)
+		}
+		dir := contract.WorkspaceDirectory(workspace)
+		key := [2]string{runHost, dir}
+		if seen[key] || workspaceDirs != nil && !slices.Contains(workspaceDirs, dir) {
+			continue
+		}
+		seen[key] = true
+		candidates = append(candidates, run)
+		ids = append(ids, run.ID)
 	}
-	t, err := teardownCommandWith(q, s, *last, teardownFlags{deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline})
-	if _, queued := t.(agentCommand); queued {
-		return inventoryTeardown, err
+	if len(ids) == 0 {
+		return inventoryKept, nil
 	}
-	return inventoryKeep, err
+	kept, err := q.db().KeptTeardownWorkspaces(q.ctx(), ids)
+	if err != nil {
+		return inventoryKeep, err
+	}
+	var merges map[string]sessionMergeEvidence
+	if err := json.Unmarshal(r.Merges, &merges); err != nil {
+		return inventoryKeep, err
+	}
+	verdict := inventoryKept
+	if r.Bot {
+		verdict = inventoryRetained
+	}
+	previous := make(map[string]db.KeptTeardownWorkspacesRow, len(kept))
+	for _, result := range kept {
+		previous[result.RunID] = result
+	}
+	for _, last := range candidates {
+		result := previous[last.ID]
+		if result.Reason == "teardown-failed" || result.Reason == "bot-retained" {
+			continue
+		}
+		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{
+			preserveSource: true, deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline,
+			merges: merges, mergeRequired: !(r.Accepted || r.Archived || r.Pipeline || r.TaskTerminal || r.Bot), priorKeep: result,
+		})
+		if err != nil {
+			return inventoryKeep, err
+		}
+		if _, queued := cmd.(agentCommand); queued {
+			verdict = inventoryTeardown
+		}
+	}
+	return verdict, nil
 }
 
 // projectPersonal: the project's settings say data: personal (fleet-project-access.md#personal-data).

@@ -23,7 +23,8 @@ SELECT d.code, (SELECT state FROM fleet_conversation_state(d.id))::text AS state
 
 -- name: TaskSessionIDs :many
 -- The sessions a task's executions ran in (deliveredTeardown).
-SELECT DISTINCT session_id::text FROM execution WHERE task_id = @task_id AND session_id IS NOT NULL;
+SELECT e.session_id::text FROM execution e WHERE e.task_id = sqlc.narg(task_id) AND e.session_id IS NOT NULL
+UNION SELECT s.id::text FROM session s WHERE s.task_id = sqlc.narg(task_id);
 
 -- name: SessionDelegations :many
 -- The delegations a session takes part in, as parent or child (sessionGet).
@@ -54,7 +55,11 @@ VALUES (@id, sqlc.narg(project_id), sqlc.narg(task_id), sqlc.narg(host_id), sqlc
  sqlc.narg(created_by_session_id), sqlc.narg(source_session_id), sqlc.narg(pipeline_run_id),
  sqlc.narg(bot_id), sqlc.narg(created_at), sqlc.narg(archived_at), sqlc.narg(title), sqlc.narg(title_by), sqlc.narg(title_call),
  sqlc.narg(title_attempt_at), @title_attempts, sqlc.narg(title_unknown_call), @payload)
-ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
+ON CONFLICT(id) DO UPDATE SET
+ payload=(excluded.payload - 'cleanupMerge') ||
+   CASE WHEN session.project_id IS NOT DISTINCT FROM excluded.project_id AND session.payload ? 'cleanupMerge'
+     THEN jsonb_build_object('cleanupMerge', session.payload->'cleanupMerge') ELSE '{}'::jsonb END,
+ updated_at=now(),
  project_id=excluded.project_id,
  task_id=excluded.task_id,
  host_id=excluded.host_id,

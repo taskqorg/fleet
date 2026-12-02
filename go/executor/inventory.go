@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -22,25 +21,32 @@ import (
 
 // inventoryEntry: one session directory with a worktree, as measured.
 type inventoryEntry struct {
-	root, id  string
-	legacy    bool
-	worktrees []string // the worktree directories in it (worktree, workspaces/*/worktree)
-	bytes     int64
-	changed   time.Time
-	output    bool
+	root, id   string
+	legacy     bool
+	worktrees  []string // the worktree directories in it (worktree, workspaces/*/worktree)
+	bytes      int64
+	changed    time.Time
+	output     bool
+	outputOnly *bool
 }
 
 // worktreesIn: the worktree directories of a session directory (its own and its workspaces'); set-aside copies
 // (worktree-stale-*) are not worktrees git knows, so they are left to teardown's removeStale.
 func worktreesIn(p string) []string {
 	var out []string
-	if exists(filepath.Join(p, "worktree", ".git")) {
-		out = append(out, filepath.Join(p, "worktree"))
-	}
-	ws, _ := filepath.Glob(filepath.Join(p, "workspaces", "*", "worktree"))
-	for _, w := range ws {
-		if exists(filepath.Join(w, ".git")) {
+	add := func(w string) {
+		if realDirectory(w) && exists(filepath.Join(w, ".git")) {
 			out = append(out, w)
+		}
+	}
+	add(filepath.Join(p, "worktree"))
+	root := filepath.Join(p, "workspaces")
+	if realDirectory(root) {
+		dirs, _ := os.ReadDir(root)
+		for _, entry := range dirs {
+			if entry.IsDir() {
+				add(filepath.Join(root, entry.Name(), "worktree"))
+			}
 		}
 	}
 	return out
@@ -51,22 +57,29 @@ func worktreesIn(p string) []string {
 func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventoryEntry, contract.HostDisk) {
 	var entries []inventoryEntry
 	var worktreeBytes, otherBytes float64
-	var worktreeCount, otherCount int64
+	var worktreeCount, otherCount, oldNoWorktree int64
+	now := time.Now()
+	var buckets sessionDiskBuckets
+	complete := true
 	for i, root := range roots {
 		list, err := os.ReadDir(root)
 		if err != nil {
+			if i == 0 || !os.IsNotExist(err) {
+				complete = false
+			}
 			if diagnostic != nil && (i == 0 || !os.IsNotExist(err)) {
 				diagnostic.incomplete = true
 			}
 			continue
 		}
 		for _, en := range list {
-			if strings.HasPrefix(en.Name(), ".") {
+			if strings.HasPrefix(en.Name(), ".") && !strings.HasPrefix(en.Name(), ".sweep-") {
 				continue
 			}
 			p := filepath.Join(root, en.Name())
 			st, err := os.Lstat(p)
 			if err != nil {
+				complete = false
 				if diagnostic != nil {
 					diagnostic.incomplete = true
 				}
@@ -75,20 +88,33 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 			if !st.IsDir() {
 				continue
 			}
-			size, complete := measureTree(p)
+			size, measured := measureTreeFiles(p, buckets.add)
+			complete = complete && measured
 			ws := worktreesIn(p)
-			diagnostic.measured(p, i > 0, size, len(ws) > 0, complete)
+			diagnostic.measured(p, i > 0, size, len(ws) > 0, measured)
+			newest, _ := recent(p, st, 2)
 			if len(ws) == 0 {
+				if now.Sub(newest) > 2*time.Hour {
+					oldNoWorktree++
+				}
 				otherBytes += float64(size)
 				otherCount++
 				continue
 			}
-			newest, _ := recent(p, st, 2)
 			e := inventoryEntry{root: root, id: en.Name(), legacy: i > 0, worktrees: ws, bytes: size, changed: newest}
+			only, read := false, true
 			for _, w := range ws {
-				if st, err := os.Lstat(filepath.Join(w, "output")); err == nil && st.IsDir() {
+				if _, err := os.Lstat(filepath.Join(w, "output")); err == nil {
 					e.output = true
+					status, err := hardenedGit("-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=normal").Output()
+					only = only || string(status) == "?? output/\x00"
+					read = read && err == nil
+				} else if !os.IsNotExist(err) {
+					read = false
 				}
+			}
+			if read {
+				e.outputOnly = &only
 			}
 			entries = append(entries, e)
 			worktreeBytes += float64(size)
@@ -96,13 +122,55 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 		}
 	}
 	d := contract.HostDisk{SessionsWorktree: &worktreeBytes, SessionsWorktreeCount: &worktreeCount, SessionsOther: &otherBytes, SessionsOtherCount: &otherCount}
+	if complete {
+		d.SessionGoCacheCount, d.SessionsWithoutWorktreeOlderThanTwoHours = &buckets.cacheDirs, &oldNoWorktree
+		d.SessionsGoCache, d.SessionsLogs = &buckets.cache, &buckets.logs
+		d.SessionsWorktreeFiles, d.SessionsEgm, d.SessionsInput = &buckets.work, &buckets.egm, &buckets.input
+	}
 	return entries, d
+}
+
+type sessionDiskBuckets struct {
+	cache, logs, work, egm, input float64
+	cacheDirs                     int64
+}
+
+func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	if len(parts) >= 3 && parts[0] == "workspaces" {
+		parts = parts[2:]
+	}
+	if dir {
+		if len(parts) == 1 && parts[0] == "go-cache" {
+			b.cacheDirs++
+		}
+		return
+	}
+	bytes := float64(size)
+	switch {
+	case parts[0] == "go-cache":
+		b.cache += bytes
+	case parts[0] == "input":
+		b.input += bytes
+	case parts[0] == ".egm" || len(parts) >= 2 && strings.HasPrefix(parts[0], "worktree") && parts[1] == ".egm":
+		b.egm += bytes
+	case isSessionLog(parts[0]):
+		b.logs += bytes
+	case strings.HasPrefix(parts[0], "worktree"):
+		b.work += bytes
+	}
 }
 
 // measureData: the executor's own data directory and releases root, added to a disk reading.
 func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 	f := func(v int64) *float64 { x := float64(v); return &x }
 	d.RunTmp = f(treeSize(filepath.Join(root, "run-tmp")))
+	cache := filepath.Join(root, "go-cache")
+	if n, complete := measureTree(cache); complete {
+		d.ProjectGoCache = f(n)
+	} else if _, err := os.Lstat(cache); os.IsNotExist(err) {
+		d.ProjectGoCache = f(0)
+	}
 	d.Candidates = f(treeSize(filepath.Join(root, "candidates")))
 	d.Spool = f(treeSize(filepath.Join(root, "spool")) + treeSize(filepath.Join(root, "spans")))
 	var journal int64
@@ -133,10 +201,7 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 		}
 		d.TmpOwned = f(n)
 	}
-	var fs syscall.Statfs_t
-	if syscall.Statfs(root, &fs) == nil {
-		d.Free, d.Total = f(int64(fs.Bavail)*int64(fs.Bsize)), f(int64(fs.Blocks)*int64(fs.Bsize))
-	}
+	d.Free, d.Total = readHostVolume(root)
 }
 
 // diskSpan writes the host.disk check span: every reading as fleet.disk.<name> plus the largest sessions by project
@@ -176,10 +241,17 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	if e.url == "" {
 		return cleanupLedger{}
 	}
-	req := contract.HostInventoryRequest{Sessions: make([]contract.HostInventorySession, 0, len(entries)), Disk: &disk}
+	req := contract.HostInventoryRequest{Sessions: make([]contract.HostInventorySession, 0, len(entries)), Disk: &disk, RetentionTeardown: new(true)}
 	for _, en := range entries {
-		out := en.output
-		req.Sessions = append(req.Sessions, contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), ChangedAt: float64(en.changed.UnixMilli()), Output: &out})
+		workspaces := make([]string, 0, len(en.worktrees))
+		for _, worktree := range en.worktrees {
+			key := ""
+			if worktree != filepath.Join(en.root, en.id, "worktree") {
+				key = filepath.Base(filepath.Dir(worktree))
+			}
+			workspaces = append(workspaces, key)
+		}
+		req.Sessions = append(req.Sessions, contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), ChangedAt: float64(en.changed.UnixMilli()), Output: &en.output, OutputOnly: en.outputOnly, Workspaces: workspaces})
 	}
 	ctx, cancel := context.WithTimeout(e.baseCtx(), time.Minute)
 	defer cancel()
@@ -222,6 +294,7 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 		if !unknown[en.id] {
 			continue
 		}
+		e.cleanupMu.Lock()
 		block := e.sessionCleanupBlock(en.id)
 		candidate := contract.InventoryCandidate{Root: contract.InventoryRootEffective}
 		if en.legacy {
@@ -238,12 +311,13 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 			candidate.Outcome = block
 			if block == "" {
 				var removed cleanupLedger
-				removed, candidate.Outcome = teardownUnknown(w, en.id)
+				removed, candidate.Outcome = e.teardownUnknown(w, en.id)
 				c.add(removed)
 			}
 			report.Candidates = append(report.Candidates, candidate)
 			diagnostic.reconciled(filepath.Join(en.root, en.id), candidate.Layout, candidate.Outcome)
 		}
+		e.cleanupMu.Unlock()
 	}
 	if valid && reply.RetainDiagnostic != nil && *reply.RetainDiagnostic && reply.InventoryAt != nil {
 		e.retainInventoryDiagnostic(diagnostic, *reply.InventoryAt)
@@ -252,9 +326,9 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 }
 
 // teardownUnknown: the worktree of a session the coordinator has no live row for goes through teardown with the
-// default keepWhen; its outputs go first, since no session can collect them any more. The branch goes only when merged
+// default keepWhen. Bot and ownership evidence come from the owning journal. The branch goes only when merged
 // (git branch -d).
-func teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcome) {
+func (e *executor) teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcome) {
 	var c cleanupLedger
 	common, err := hardenedGit("-C", w, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
@@ -262,13 +336,29 @@ func teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcom
 	}
 	top := filepath.Dir(strings.TrimSpace(string(common)))
 	dir := filepath.Dir(w)
+	bot, known, err := e.sessionBotStatus(session)
+	if err != nil {
+		return c, contract.InventoryOutcomeJournalReadError
+	}
+	if !known || !e.insideDirs(dir) {
+		return c, contract.InventoryOutcomeOwnershipUnverified
+	}
+	if bot {
+		if err := cleanupWorkspaceFiles(dir, true); err != nil {
+			return c, contract.InventoryOutcomeTeardownFailed
+		}
+		return c, contract.InventoryOutcomeBotRetained
+	}
 	name := session
 	if filepath.Base(filepath.Dir(dir)) == "workspaces" { // a workspace's worktree: its branch names the workspace session
 		name = session + "-" + filepath.Base(dir)
 	}
 	size := treeSize(w)
-	t, outcome := teardownWithOutcome(dir, name, top, contract.ProjectContext{}, teardownOptions{dropOutput: true})
+	t, outcome := teardownWithOutcome(dir, name, top, contract.ProjectContext{}, teardownOptions{})
 	if t.Removed {
+		if cleanupWorkspaceFiles(dir, false) != nil {
+			return c, contract.InventoryOutcomeTeardownFailed
+		}
 		c.dirs++
 		c.bytes += size
 	}

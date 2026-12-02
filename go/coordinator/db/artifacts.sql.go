@@ -890,18 +890,25 @@ func (q *Queries) ArtReadableStores(ctx context.Context, artifactID string) ([]s
 }
 
 const artReservation = `-- name: ArtReservation :one
-SELECT state, execution_id FROM artifact WHERE id=$1
+SELECT state, execution_id, content_hash, size FROM artifact WHERE id=$1
 `
 
 type ArtReservationRow struct {
 	State       string
 	ExecutionID *string
+	ContentHash string
+	Size        int64
 }
 
 func (q *Queries) ArtReservation(ctx context.Context, id string) (ArtReservationRow, error) {
 	row := q.db.QueryRow(ctx, artReservation, id)
 	var i ArtReservationRow
-	err := row.Scan(&i.State, &i.ExecutionID)
+	err := row.Scan(
+		&i.State,
+		&i.ExecutionID,
+		&i.ContentHash,
+		&i.Size,
+	)
 	return i, err
 }
 

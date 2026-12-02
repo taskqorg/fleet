@@ -543,7 +543,7 @@
     },
     "InventoryRoot": {"type": "string", "enum": ["effective", "legacy"]},
     "InventoryLayout": {"type": "string", "enum": ["direct", "workspace"]},
-    "InventoryOutcome": {"type": "string", "enum": ["busy-launch", "busy-command", "busy-launch-and-command", "journal-read-error", "git-common-dir-error", "uncommitted", "git-status-error", "unpushed", "git-reachability-error", "teardown-failed", "no-worktree", "worktree-remove-failed", "removed"]},
+    "InventoryOutcome": {"type": "string", "enum": ["busy-launch", "busy-command", "busy-launch-and-command", "journal-read-error", "git-common-dir-error", "ownership-unverified", "bot-retained", "uncommitted", "git-status-error", "unpushed", "git-reachability-error", "teardown-failed", "no-worktree", "worktree-remove-failed", "removed"]},
     "InventoryDiagnostic": {
       "type": "object",
       "unevaluatedProperties": false,
@@ -610,6 +610,8 @@
         "memTotal": { "type": "number", "minimum": 0 },
         "swapUsed": { "type": "number", "minimum": 0 },
         "swapTotal": { "type": "number", "minimum": 0 },
+        "diskFree": { "type": "number", "minimum": 0 },
+        "diskTotal": { "type": "number", "minimum": 0 },
         "memCompressed": { "$comment": "macOS compressor bytes", "type": "number", "minimum": 0 },
         "tmpUsed": { "$comment": "/tmp bytes used when it is tmpfs (Linux)", "type": "number", "minimum": 0 },
         "tmpTotal": { "type": "number", "minimum": 0 },
@@ -625,7 +627,8 @@
       "required": ["sessions"],
       "properties": {
         "sessions": { "type": "array", "items": { "$ref": "#/$defs/HostInventorySession" } },
-        "disk": { "$ref": "#/$defs/HostDisk" }
+        "disk": { "$ref": "#/$defs/HostDisk" },
+        "retentionTeardown": { "type": "boolean" }
       }
     },
     "HostInventorySession": {
@@ -635,7 +638,9 @@
         "id": { "$comment": "the session directory's name: the session id", "type": "string" },
         "bytes": { "type": "number", "minimum": 0 },
         "changedAt": { "$comment": "ms since epoch of the newest change within two levels", "type": "number" },
-        "output": { "$comment": "a worktree of it holds output/", "type": "boolean" }
+        "output": { "$comment": "a worktree of it holds output/", "type": "boolean" },
+        "outputOnly": { "$comment": "a worktree's only Git status entry is untracked output/", "type": "boolean" },
+        "workspaces": { "$comment": "owned workspace directory digests, empty string means direct worktree", "type": "array", "items": { "type": "string" } }
       }
     },
     "HostInventoryReply": {
@@ -645,6 +650,7 @@
         "inventoryAt": { "$comment": "timestamp in ms of the coordinator's saved inventory, absent on older coordinators", "type": "integer" },
         "retainDiagnostic": {"type": "boolean"},
         "keep": { "type": "integer" },
+        "deferred": { "$comment": "settled execution state with a pending command, question or artifact", "type": "integer" },
         "teardown": { "$comment": "sessions whose teardown the coordinator queued; the host gets the commands on its next poll", "type": "array", "items": { "type": "string" } },
         "unknown": { "$comment": "sessions the coordinator has no live row for: the host tears their worktrees down itself", "type": "array", "items": { "type": "string" } }
       }
@@ -657,6 +663,14 @@
         "sessionsWorktreeCount": { "type": "integer", "minimum": 0 },
         "sessionsOther": { "type": "number", "minimum": 0 },
         "sessionsOtherCount": { "type": "integer", "minimum": 0 },
+        "sessionsGoCache": { "type": "number", "minimum": 0 },
+        "sessionGoCacheCount": { "type": "integer", "minimum": 0 },
+        "sessionsWithoutWorktreeOlderThanTwoHours": { "type": "integer", "minimum": 0 },
+        "projectGoCache": { "type": "number", "minimum": 0 },
+        "sessionsLogs": { "type": "number", "minimum": 0 },
+        "sessionsWorktreeFiles": { "type": "number", "minimum": 0 },
+        "sessionsEgm": { "type": "number", "minimum": 0 },
+        "sessionsInput": { "type": "number", "minimum": 0 },
         "runTmp": { "type": "number", "minimum": 0 },
         "tmpOwned": { "type": "number", "minimum": 0 },
         "releases": { "type": "number", "minimum": 0 },
@@ -932,7 +946,7 @@
     "Capability": {
       "$comment": "A capability a host reports in its poll (PollRequest.capabilities, strings so older and newer names pass). Besides these: tool:<name> (a coding tool on PATH, tool:browser), forge:<owner>/<repo> (a forge connection), ffmpeg:<version>. contract.MissingCapability is the one gate on them.",
       "type": "string",
-      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "agent-site-access-v1"]
+      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "agent-site-access-v1", "retention-teardown-v1"]
     },
     "Receipt": {
       "$comment": "Execution status receipt; delegation and account envelopes have their own generated types.",
@@ -1160,6 +1174,7 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "botConversation": { "type": "boolean" },
         "observeNativeSpawn": {
           "$comment": "Omit for legacy receipts. False opts into typed E2BIG. True also requests launch generation and successful spawn evidence for a trigger.",
           "type": "boolean"
@@ -1365,6 +1380,14 @@
           "$comment": "teardown only: the work was delivered (its task accepted), so the local branch is deleted with git branch -D",
           "type": "boolean"
         },
+        "retentionTeardown": { "$comment": "Requires an executor that verifies local file results and preserves recoverable source", "type": "boolean" },
+        "botConversation": { "type": "boolean" },
+        "preserveSource": { "type": "boolean" },
+        "mergedHead": { "type": "string" },
+        "outputProof": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TeardownOutput" }
+        },
         "outputsStored": {
           "$comment": "teardown only: every artifact of the session is stored, so worktree/output goes before the keepWhen checks",
           "type": "boolean"
@@ -1375,6 +1398,15 @@
         }
       },
       "$comment": "readiness, base-updated and teardown: the project context plus kind-specific fields"
+    },
+    "TeardownOutput": {
+      "type": "object",
+      "required": ["name", "size", "sha256"],
+      "properties": {
+        "name": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string" }
+      }
     },
     "ProjectContext": {
       "$comment": "The project a command carries as payload.project: the project's frozen settings (docs/configuration.md, coordinator projectSettings) plus profileIds. The payload types keep it an open object; the executor decodes it as this type once per command.",
@@ -2400,6 +2432,8 @@
         "teardown": {
           "$ref": "#/$defs/ProjectScriptResult"
         },
+        "keptRef": { "type": "string" },
+        "mergedHead": { "type": "string" },
         "branchDeleted": {
           "type": "boolean"
         }
@@ -2599,6 +2633,8 @@
         "storeId": {
           "type": "string"
         },
+        "sha256": { "$comment": "content hash of the reservation, including a retry of an existing id", "type": "string" },
+        "size": { "type": "integer", "minimum": 0 },
         "partSize": {
           "type": "integer"
         }

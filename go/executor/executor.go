@@ -49,6 +49,8 @@ type executor struct {
 	inventorySend atomic.Pointer[pendingInventoryDiagnostic]
 	startedAt     int64 // UTC microseconds, stable for this process image, including after an in-place exec
 	firstPollSent atomic.Bool
+	cleanupMu     sync.Mutex // guards sweep checks against accepting a command
+	diskPressured bool       // guarded by loadMu
 	loadMu        sync.Mutex
 	loadMemAt     time.Time
 	loadMemFree   float64
@@ -395,9 +397,18 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 		e.loadMemFree, e.loadMemTotal, e.loadMemOK = free, total, ok
 		e.loadPressure = contract.HostLoad{}
 		hostPressure(&e.loadPressure)
+		if e.root != "" {
+			e.loadPressure.DiskFree, e.loadPressure.DiskTotal = e.placementDisk(
+				func() (*float64, *float64) { return readHostVolume(e.root) },
+				func() {
+					e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
+				},
+			)
+		}
 	}
 	free, total, ok := e.loadMemFree, e.loadMemTotal, e.loadMemOK
 	p := e.loadPressure
+	out.DiskFree, out.DiskTotal = p.DiskFree, p.DiskTotal
 	out.SwapUsed, out.SwapTotal, out.MemCompressed, out.TmpUsed, out.TmpTotal, out.Top = p.SwapUsed, p.SwapTotal, p.MemCompressed, p.TmpUsed, p.TmpTotal, p.Top
 	e.loadMu.Unlock()
 	if ok && total > 0 && free >= 0 {

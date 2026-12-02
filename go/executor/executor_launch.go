@@ -70,13 +70,16 @@ func (e *executor) run(c M) error {
 		}
 		return nil
 	}
-	if err := e.inTx(func() error {
+	e.cleanupMu.Lock()
+	acceptErr := e.inTx(func() error {
 		if _, err := e.ex.Exec("INSERT INTO commands(id,body) VALUES(?,?)", cid, body); err != nil {
 			return err
 		}
 		return e.receipt(cmd, "accepted", "")
-	}); err != nil {
-		return err
+	})
+	e.cleanupMu.Unlock()
+	if acceptErr != nil {
+		return acceptErr
 	}
 	payload := c["payload"]
 	switch kind {
@@ -165,53 +168,9 @@ func (e *executor) run(c M) error {
 		}
 		return e.finish(cmd, okStatus(ok), "")
 	case contract.CommandKindTeardown:
-		// Session finish: teardown script, keep on dirty/teardown failure, safe branch delete. Lookup only: never create a
-		// worktree; the session dir must be a real dir under the executor or session roots. A payload that does not fit
-		// its type deletes no branch.
-		var tp contract.ProjectPayload
-		if typedErr == nil && cmd.Teardown.Payload != nil {
-			tp = *cmd.Teardown.Payload
-		} else if typedErr != nil {
-			// The payload does not fit: its project and working directory still locate the worktree; branch and
-			// deleteBranch are left unset, so no branch is deleted.
-			loose := typed[struct {
-				Project jsonValue `json:"project"`
-				Rest    struct {
-					WorkingDirectory jsonValue `json:"workingDirectory"`
-				}
-			}](c["payload"])
-			if m, ok := loose.Project.V.(M); ok {
-				tp.Project = map[string]json.RawMessage{}
-				for k, v := range m {
-					tp.Project[k] = json.RawMessage(enc(v))
-				}
-			}
-			if wd, ok := loose.Rest.WorkingDirectory.V.(string); ok {
-				tp.Rest = map[string]json.RawMessage{"workingDirectory": json.RawMessage(enc(wd))}
-			}
-		}
-		key := workspaceKey(cmd)
-		dir := e.commandDir(session, key)
-		data := refusedTeardown("no-worktree")
-		if project, err := projectContext(tp.Project); err != nil {
-			data = refusedTeardown(err.Error())
-		} else if e.insideDirs(dir) && exists(filepath.Join(dir, "worktree", ".git")) {
-			wd := typedRaw[*string](tp.Rest["workingDirectory"])
-			repo, hasRepo := repoPath(wd, project, e.host)
-			_, top, created, ok, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, false)
-			switch {
-			case err != nil:
-				data = refusedTeardown(err.Error())
-			case ok && !created:
-				personal := projectPersonal(tp.Project)
-				data = teardownWith(dir, workspaceSession(session, key), top, project, teardownOptions{
-					deleteBranch: tp.DeleteBranch != nil && *tp.DeleteBranch, detached: tp.Branch != nil && !*tp.Branch,
-					dropOutput:        (tp.OutputsStored != nil && *tp.OutputsStored) || personal,
-					ignoreUncommitted: personal && tp.Step != nil && *tp.Step})
-			}
-		}
+		data := e.teardownSession(cmd, cid, session)
 		reason := str0(data.Reason)
-		ok := data.Removed || reason == "uncommitted" || reason == "unpushed" || reason == "no-worktree"
+		ok := data.Removed && reason == "" || reason == "bot-retained" || reason == "uncommitted" || reason == "unpushed" || reason == "no-worktree"
 		// The teardown command reuses the last execution, whose seq 0.. are taken by its turn: use a fresh seq.
 		if err := e.event(cmd, uint64(nowMs()), contract.FleetEventTypeTeardown, data); err != nil {
 			return err
@@ -756,6 +715,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		Session:      session,
 		DataDir:      e.root,
 		Dir:          dir,
+		ProjectID:    str0(sp.ProjectId),
 		Work:         work,
 		Root:         root,
 		InputDir:     inputDir,
@@ -800,25 +760,29 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	return e.receiptWithSpawn(c, "started", native, l.nativeSpawn)
 }
 
-// codexLaunchProfile gives writable native turns a Go cache beside the worktree.
-func codexLaunchProfile(cmd *exec.Cmd, dir string, p M, gitRoots []any) (M, error) {
+// codexLaunchProfile gives writable Codex turns the host project cache.
+func codexLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any) (M, error) {
 	if jIsTrue(p, "readOnly") {
 		return p, nil
 	}
-	dir, err := canon(dir)
+	root, err := canon(root)
 	if err != nil {
 		return nil, err
 	}
-	cache := filepath.Join(dir, "go-cache")
-	if err := os.Mkdir(cache, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
-	}
-	st, err := os.Lstat(cache)
-	if err != nil {
-		return nil, err
-	}
-	if !st.IsDir() || st.Mode().Perm() != 0o700 || owner(st) != os.Geteuid() {
-		return nil, errors.New("Go cache must be a real private directory owned by the executor user")
+	parent := filepath.Join(root, "go-cache")
+	sum := sha256.Sum256([]byte(project))
+	cache := filepath.Join(parent, hex.EncodeToString(sum[:]))
+	for _, path := range []string{parent, cache} {
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		st, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsDir() || st.Mode().Perm() != 0o700 || owner(st) != os.Geteuid() {
+			return nil, errors.New("Go cache must be a real private directory owned by the executor user")
+		}
 	}
 	setEnv(cmd, "GOCACHE", filepath.Join(cache, "build"))
 	setEnv(cmd, "GOMODCACHE", filepath.Join(cache, "modules"))

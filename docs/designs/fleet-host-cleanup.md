@@ -69,7 +69,7 @@ Each run gets `TMPDIR=<executor data dir>/run-tmp/<execution>`, mode 0700, creat
 
 ### 3. `/tmp` sweep on a dedicated user
 
-With `FLEET_TMP_SWEEP=owned` in `executor.env`, the executor removes top-level entries of `/tmp` that its user owns and that were last modified more than `FLEET_TMP_SWEEP_AGE_HOURS` (default 24) ago. It runs this sweep at start and every hour, in the same pass as the session sweep (section 9). Only pds18 sets it: there the executor runs as the dedicated user `fleet-agent`, so everything that user owns is Fleet's.
+With `FLEET_TMP_SWEEP=owned` in `executor.env`, the executor removes top-level entries of `/tmp` that its user owns and that were last modified more than `FLEET_TMP_SWEEP_AGE_HOURS` (default 1) ago. It runs this sweep at start and every hour, in the same pass as the session sweep (section 9). Only pds18 sets it: there the executor runs as the dedicated user `fleet-agent`, so everything that user owns is Fleet's.
 
 ### 4. `mcp connection` lifetime
 
@@ -112,36 +112,46 @@ Audit of 2026-11-25: owner-mac `~/releases` 1.3 GB and its sessions root 1399 di
 
 *   **Releases.** `fleet-update` already prunes each releases root to `current` and `previous` and `harnesses/` to the CLIs those two name ([self-update](fleet-self-update.md)); that is most of each root, and rollback needs it. The leftovers were the `fleet-<sha12>-<os>-<arch>` directories of the layout before self-update (5 to 7 per root, 24 to 47 MB each, about 1 GB on the four roots), which nothing links to. The same prune now removes them.
 *   **Session directories.** On owner-mac 1334 of the 1399 held no worktree (3.5 GB: per-session Go caches, raw native logs, inputs); 65 held one (1.3 GB). The hourly pass of section 3 runs on every host (not only with `FLEET_TMP_SWEEP`) and removes a directory under `FLEET_SESSIONS_ROOT` (and the legacy `<data>/sessions`) when all hold:
-    *   no `worktree*` entry in it or under `workspaces/*`: a worktree, or a copy set aside by `setAsideStale`, stays until teardown on delivery or archive removes it under `keepWhen` ([system management](fleet-system-management.md));
-    *   nothing in it changed within two levels for `FLEET_TMP_SWEEP_AGE_HOURS` (24), and it holds no socket;
+    *   no `worktree*` entry in it or under `workspaces/*`: a worktree or set-aside copy stays until teardown verifies ownership and recovery ([system management](fleet-system-management.md));
+    *   nothing in it changed within two levels for `FLEET_TMP_SWEEP_AGE_HOURS` (1 hour by default), and it holds no socket;
     *   the journal holds no open command, launch or personal script staging hold for that directory. This check comes last. The directory is then renamed to `.sweep-<session>` before removal, so a command accepted after the check prepares into a fresh directory.
 
-    What goes is rebuilt by the next turn: per-run logs were already sent, inputs are fetched per run, caches refill. Native transcripts live in the native home, outside the session directory. The pass is one more source in the `host.cleanup` span (`trigger: sweep`).
+    The executor provisions one private Go cache per host and project for writable Codex turns. New runs do not create session-local Go caches. The hourly sweep reclaims idle legacy caches even where a worktree must stay. At confirmed run end, discard the raw `native.jsonl` and `protocol-out.jsonl` logs and retain the final 1 MB of stderr. Unresolved runs retain their local evidence.
+
+    Where a session directory still contains output, verified transfer receipts must cover its current bytes before the age sweep can remove it. Legacy receipts without byte digests leave that output in place. What goes is rebuilt by the next turn: per-run logs were already sent, inputs are fetched per run, caches refill. Native transcripts live in the native home, outside the session directory. The pass is one more source in the `host.cleanup` span (`trigger: sweep`).
 
 ### 10. Worktree lifecycle for every run kind
 
 Audit of 2026-11-26: 502 worktree directories held 24 GB of the 26.6 GB in the three sessions roots. Teardown came only from task acceptance and archive, so pipeline step sessions (279 of `fleet`, 29 of `dam` with personal results), project chats without a task (88) and sessions with no row any more (about 85, from before the v3 schema) kept theirs. Each step's `output/` is untracked, so `keepWhen: uncommitted` would have kept them even after a teardown.
 
-A session is **settled** when it has no live or unconfirmed execution, no pending command, no open question, and every artifact of its executions is stored or failed. A settled session's worktree goes on these triggers (teardown command, `keepWhen` still applies):
+A session is **settled** when it has no execution in `preparing`, `running` or `waiting`, no pending command, no open question, and every artifact of its executions is stored or failed. A terminal execution's unconfirmed observation records uncertainty about its outcome. It does not by itself establish live work. Both delivery and inventory use the same eligibility check. The executor's journal protects unresolved processes and pending commands at removal time.
+
+A settled session qualifies for teardown on these triggers:
 
 | Run kind | Trigger |
 |---|---|
-| Task session | the task is accepted (built), or the pull request of the session's branch (`<branchPrefix>/<session>`) is merged, seen by the delivery pass that already polls merges ([system management](fleet-system-management.md#worktree-on-delivery)); `deleteBranch: true` |
+| Task session | the task is accepted, done, failed or cancelled, or the pull request of its session branch is confirmed merged. Acceptance and confirmed merge authorize forced branch deletion. |
+| Bot conversation | when settled, remove only legacy session caches, run logs and `.egm/connected`. Keep the worktree and its conversation state. |
 | Pipeline step session | the step's execution has ended; no turn continues a step, so nothing waits for delivery; `deleteBranch: true` |
 | Session archived | archive (built), including the Idle archive below |
 | Project chat without task | Idle archive: no turn, message or execution for `sessions.idleArchiveDays` (default 7, owner decision 2026-11-26), no live execution and no open question; the session is archived as `session_archive` does it, by Fleet (`actor.kind = system`), and unarchive brings it back |
 
-**Outputs are not work.** A teardown removes `worktree/output` before the `keepWhen` checks: the coordinator sends it only when every artifact of the session is stored, so the results are in the store. For a project with `data: personal` ([project access](fleet-project-access.md#personal-data)) the run's `output/` and its fetched inputs are removed at run end, after the upload is queued, whatever the upload's outcome: a failed upload is a `personal-output` problem, not a copy left on disk. A `personal` project's step worktree goes at step end even when `keepWhen` would keep it for `uncommitted`, since steps write no tracked work.
+**Retained outputs.** Delivery and inventory carry the same verified output state. Before removing untracked `worktree/output`, match each local file to a retained artifact by relative path, size and SHA-256. Treat missing, changed or unreadable bytes as a keep with a reason. Retry legacy uncommitted keeps through the ordinary teardown command when retention evidence and workspace ownership are available. For a project with `data: personal` ([project access](fleet-project-access.md#personal-data)) the run's `output/` and its fetched inputs are removed at run end, after the upload is queued, whatever the upload's outcome: a failed upload is a `personal-output` problem, not a copy left on disk. A `personal` project's step worktree goes at step end even when `keepWhen` would keep it for `uncommitted`, since steps write no tracked work.
 
 A sessionless script job uses the data class from the pipeline's project snapshot. Once the job's exit is confirmed and its outputs are queued from independent spool copies, the executor removes the job's `input/` and `output/`. An unconfirmed exit or incomplete output collection keeps staging under a journal hold that survives launch release and the sweep. An interrupted preparation with no launch can remove staged inputs. Cleanup evidence records the outcome without file contents.
+
+Before a settled non-bot worktree with source changes is removed, save its working tree and staging area under `refs/fleet-kept/<session>` in the owning repository and verify the ref and its content. The ref tree contains working files and untracked source, its first parent is the original HEAD, and its second parent holds the staged tree. Later snapshots keep the earlier ref in their ancestry. Preserve the worktree if source recovery cannot be verified. When teardown removes a worktree, also remove its legacy local Go cache, staged input and run logs.
 
 ### 11. Inventory reconcile
 
 The hourly pass of section 9 also lists every session directory that still holds a worktree and sends the list in one request, `POST /api/hosts/inventory` (`{sessions: [{id, bytes, changedAt}]}`; a few hundred rows a day per host). The coordinator answers in the same response, from one query over the batch:
 
-*   **keep:** the session exists and is not settled, or a teardown for it is pending.
+*   **keep:** a live execution prevents teardown.
+*   **deferred:** a pending command, open question or pending artifact protects an otherwise terminal session. The inventory counts it separately from live work.
 *   **teardown:** the session is settled and one of the section 10 triggers holds; the coordinator queues the teardown command as on delivery, and the host gets it on its next poll.
-*   **unknown:** no session row, or a tombstoned one. The executor tears the worktree down itself through the same path (teardown script, `keepWhen`); what `keepWhen` keeps stays, with its reason in the ledger.
+*   **unknown:** no session row, or a tombstoned one. The executor uses the journal and registered Git checkout to establish ownership. It keeps bot worktrees and files whose ownership or recovery evidence is missing.
+
+Sessions without a cleanup trigger, bot worktrees already cleaned, and worktrees with an observed teardown keep reason stay in place. The coordinator retains confirmed merges by project, session and branch beyond the delivery display window. Fleet rebuilds historical merge evidence from its paginated delivery history. Other repositories retain the merges observed by their delivery pass. Forcing deletion of a merged branch requires the original workspace branch and a local HEAD covered by the recorded merge head. The inventory routes each workspace to the host and launch settings that own it.
 
 There is no per-worktree round trip. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
 
@@ -160,6 +170,9 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 | Attribute | What |
 |---|---|
 | `fleet.disk.sessions_worktree`, `fleet.disk.sessions_other` | bytes of session directories with and without a worktree; `_count` for each |
+| `fleet.disk.sessions_go_cache`, `fleet.disk.sessions_logs`, `fleet.disk.sessions_worktree_files`, `fleet.disk.sessions_egm`, `fleet.disk.sessions_input` | session bytes by kind, counted once in the session totals |
+| `fleet.disk.project_go_cache` | bytes of the shared project Go caches outside session directories |
+| `fleet.disk.session_go_cache_count`, `fleet.disk.sessions_without_worktree_older_than_two_hours` | counted directories in a complete session census |
 | `fleet.disk.projects` | bytes per project of worktree sessions, `project:MB` list, largest first |
 | `fleet.disk.run_tmp`, `fleet.disk.tmp_owned` | per-run temporary directories; `/tmp` entries of the executor's own user (dedicated user only) |
 | `fleet.disk.releases`, `fleet.disk.harnesses` | releases root without and with `harnesses/` |
@@ -170,7 +183,7 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 
 ### Disk capacity
 
-The host heartbeat records bytes available to the executor on its data filesystem. This is also the monitored volume for exhaustion. A separate artifact or system volume needs its own reading. The inventory describes Fleet-owned files.
+The host heartbeat records bytes available to the executor on its data filesystem. A Windows executor running in WSL reads the Windows volume containing its distribution's `ext4.vhdx`. The executor uses the WSL distribution name, with `FLEET_WSL_DISTRO_NAME` available for a service that needs an explicit binding. An unresolved volume or failed reading is unknown. Below either 30 GB available or 5% of capacity by default, the executor runs an urgent guarded sweep and reads the volume again before reporting disk overload for placement. This is also the monitored volume for exhaustion. A separate artifact or system volume needs its own reading. The inventory describes Fleet-owned files.
 
 The rules pass reads the past 24 hours of valid executor heartbeats from ClickHouse. `hosts_list.diskCapacity` serves the same snapshot, with the latest reading in each one-hour bucket and a gap for any empty bucket. The burn rate is the loss in available bytes per hour between the latest reading and the reading closest to one hour earlier within 45 to 75 minutes. Time to full divides latest available bytes by a positive burn rate. Zero available bytes means full. A reading older than three minutes or an unavailable collection makes the current forecast unknown. Flat or rising free space has no projected exhaustion.
 
@@ -192,7 +205,7 @@ Each is a row of the [rules pass](fleet-telemetry.md#6-rules); every number is a
 | `disk-growth` | a host's Fleet bytes (sum of section 12) grew by more than `rules.diskGrowth.share` (0.5) and more than `rules.diskGrowth.bytes` (5 GB) over 24 hours | `problem:host:<id>:disk-growth` |
 | `leftovers` | the latest inventory of a host has worktrees answered `teardown` or `unknown` in two inventories in a row, or `keep` for a settled session over `rules.leftovers.hours` (24); value: count and bytes | `problem:host:<id>:leftovers` |
 | `personal-output` | a `personal` project's run ended with an upload that failed, or the inventory finds a `personal` project worktree with an `output/`. The script upload check uses the last day of observed failures | `problem:project:<id>:personal-output` |
-| `cleanup-failing` | a teardown answered `teardown-failed`, or the same directory failed removal in two passes | `problem:host:<id>:cleanup-failing` |
+| `cleanup-failing` | a teardown reports an operation failure or unverified output, source or workspace ownership, or the same directory failed removal in two passes | `problem:host:<id>:cleanup-failing` |
 | `orphan` | as designed in [telemetry](fleet-telemetry.md#6-rules) | `problem:execution:<id>:orphans` |
 | `run-frequency` | executions started by one pipeline, trigger or bot within an hour above `rules.runFrequency.factor` (5) times its 7-day hourly median and above `rules.runFrequency.min` (50) | `problem:frequency:<subject>` |
 
@@ -200,7 +213,7 @@ Each is a row of the [rules pass](fleet-telemetry.md#6-rules); every number is a
 
 The rule compares the earliest and latest `host.disk` rows within 25 hours and requires the earliest to be at least 20 hours old. It selects each row as a unit and orders ties by trace and span ID. The finding carries `diskGrowth.baseline` and `diskGrowth.current` with trace ID, span ID, start time, and the reported byte categories and session directory counts. Exemplar links list the current trace first and the baseline second.
 
-The problem saves this pair when it opens or reopens, independent of span retention. Sum the nine Fleet byte categories at each endpoint and subtract the baseline sum from the current sum to obtain the reported delta. An absent category remains absent in the evidence and contributes zero in the rule's sum. Directory counts, volume capacity and free space are outside the sum. Daily maxima describe trends. Historical per-directory sizes, eligibility and sweep outcomes require their own observations.
+The problem saves this pair when it opens or reopens, independent of span retention. Sum the Fleet byte categories, including shared project caches and counting each session total once, at each endpoint and subtract the baseline sum from the current sum to obtain the reported delta. An absent category remains absent in the evidence and contributes zero in the rule's sum. Directory counts, volume capacity and free space are outside the sum. Daily maxima describe trends. Historical per-directory sizes, eligibility and sweep outcomes require their own observations.
 
 ## Alternatives Considered
 
@@ -217,5 +230,5 @@ The problem saves this pair when it opens or reopens, independent of span retent
 *   A run that starts `nohup sleep 1000 &` and `setsid sleep 1000` leaves no `sleep` after it ends (executor test).
 *   A cleanup pass on the three hosts finds no Fleet leftovers.
 *   `hosts_list` on prod shows swap and top consumers for every host.
-*   After a release with section 9, each releases root holds only `current`, `previous` and `harnesses/`, and each sessions root holds only directories with a worktree or changed within a day.
-*   After a release with sections 10 to 13, an inventory on each host answers no `unknown` and no `teardown` older than a day, no `dam` worktree holds an `output/`, `hosts_list` shows `disk` for every host, and the six rules are in `telemetry_findings`.
+*   After a release with section 9, each releases root holds only `current`, `previous` and `harnesses/`, and each sessions root holds only worktrees, recently changed directories and directories whose protections are reported.
+*   After a release with sections 10 to 13, an inventory on each host answers no `unknown` and no `teardown` older than a day, no `dam` worktree holds an `output/`, `hosts_list` shows `disk` for every host, and the six rules are in `telemetry_findings`. Once the release is confirmed on all required hosts, observe 48 hours of normal load. Record fresh per-host counts of session-local Go caches, directories without a worktree older than two hours, settled output-only leftovers and keep verdicts whose executions are all terminal. A missing sample remains unknown.

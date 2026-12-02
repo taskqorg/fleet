@@ -397,7 +397,11 @@ VALUES ($1, $2, $3, $4, $5, $6,
  $10, $11, $12,
  $13, $14, $15, $16, $17, $18,
  $19, $20, $21, $22)
-ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
+ON CONFLICT(id) DO UPDATE SET
+ payload=(excluded.payload - 'cleanupMerge') ||
+   CASE WHEN session.project_id IS NOT DISTINCT FROM excluded.project_id AND session.payload ? 'cleanupMerge'
+     THEN jsonb_build_object('cleanupMerge', session.payload->'cleanupMerge') ELSE '{}'::jsonb END,
+ updated_at=now(),
  project_id=excluded.project_id,
  task_id=excluded.task_id,
  host_id=excluded.host_id,
@@ -526,7 +530,8 @@ func (q *Queries) SessionsByStartRequest(ctx context.Context, startRequest strin
 }
 
 const taskSessionIDs = `-- name: TaskSessionIDs :many
-SELECT DISTINCT session_id::text FROM execution WHERE task_id = $1 AND session_id IS NOT NULL
+SELECT e.session_id::text FROM execution e WHERE e.task_id = $1 AND e.session_id IS NOT NULL
+UNION SELECT s.id::text FROM session s WHERE s.task_id = $1
 `
 
 // The sessions a task's executions ran in (deliveredTeardown).
@@ -538,11 +543,11 @@ func (q *Queries) TaskSessionIDs(ctx context.Context, taskID *string) ([]string,
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var session_id string
-		if err := rows.Scan(&session_id); err != nil {
+		var e_session_id string
+		if err := rows.Scan(&e_session_id); err != nil {
 			return nil, err
 		}
-		items = append(items, session_id)
+		items = append(items, e_session_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

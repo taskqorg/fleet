@@ -45,8 +45,10 @@ type hostLoadObservation struct {
 	MemCompressed *float64                `json:"memCompressed,omitempty"`
 	TmpUsed       *float64                `json:"tmpUsed,omitempty"`
 	TmpTotal      *float64                `json:"tmpTotal,omitempty"`
-	Top           []contract.HostConsumer `json:"top,omitempty"`      // largest first; from a heartbeat span: pid 0
-	DiskFree      *float64                `json:"diskFree,omitempty"` // heartbeat spans only; a poll's load keeps the last one
+	Top           []contract.HostConsumer `json:"top,omitempty"` // largest first; from a heartbeat span: pid 0
+	DiskFree      *float64                `json:"diskFree,omitempty"`
+	DiskTotal     *float64                `json:"diskTotal,omitempty"`
+	DiskSampleAt  int64                   `json:"diskSampleAt,omitempty"`
 	UpdatedAt     int64                   `json:"updatedAt,omitempty"`
 }
 
@@ -65,7 +67,8 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 		TmpUsed:       l.TmpUsed,
 		TmpTotal:      l.TmpTotal,
 		Top:           l.Top,
-		UpdatedAt:     now,
+		DiskFree:      l.DiskFree, DiskTotal: l.DiskTotal, DiskSampleAt: now,
+		UpdatedAt: now,
 	}
 }
 
@@ -82,6 +85,8 @@ func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) str
 	}
 	var why string
 	switch {
+	case (load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs) && contract.HostDiskLow(load.DiskFree, load.DiskTotal):
+		why = fmt.Sprintf("free disk %.1f GB (%.1f%%)", *load.DiskFree/1e9, 100*(*load.DiskFree)/(*load.DiskTotal))
 	case load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > float64(*load.Cpus):
 		why = fmt.Sprintf("load %.2f on %d cores", *load.Load1, *load.Cpus)
 	case load.MemTotal != nil && *load.MemTotal > 0 && load.MemFree != nil && *load.MemFree < ruleMemFreeShare*(*load.MemTotal):
@@ -344,8 +349,15 @@ func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, overloade
 	prevKnown := hb.load != nil
 	prevOverloaded := hb.overloaded
 	cp := *load
-	if cp.DiskFree == nil && hb.load != nil {
-		cp.DiskFree = hb.load.DiskFree
+	if hb.load != nil {
+		if onlyIfNewer && hb.load.DiskTotal != nil && cp.UpdatedAt-hb.load.DiskSampleAt < hostLoadStaleMs {
+			// The post-sweep poll is authoritative for placement. The
+			// independent heartbeat may have sampled before the sweep.
+			cp.DiskFree, cp.DiskTotal, cp.DiskSampleAt = hb.load.DiskFree, hb.load.DiskTotal, hb.load.DiskSampleAt
+			overloaded = hostOverloadReason(hostID, &cp, cp.UpdatedAt) != ""
+		} else if cp.DiskFree == nil && !onlyIfNewer && hb.load.DiskTotal == nil && cp.UpdatedAt-hb.load.UpdatedAt < hostLoadStaleMs {
+			cp.DiskFree = hb.load.DiskFree
+		}
 	}
 	hb.load = &cp
 	hb.overloaded = overloaded
@@ -495,7 +507,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			readOnly, _ := jsonBool(row.ReadOnly)
 			branch, isBool := jsonBool(row.Branch)
 			if _, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
-				Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments}); missing {
+				RetentionTeardown: row.RetentionTeardown, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments}); missing {
 				continue
 			}
 			var permit *contract.DesignCapturePermit

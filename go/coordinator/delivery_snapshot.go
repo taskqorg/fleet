@@ -38,6 +38,7 @@ type deliverySnapPR struct {
 	SnapDelivered    bool   `json:"delivered"`
 	SnapGitLabOpened string `json:"gitLabOpenedAt,omitempty"`
 	SnapGitLabTarget string `json:"gitLabTarget,omitempty"`
+	SnapOwnedHead    bool   `json:"ownedHead,omitempty"`
 	SnapGitLabSource int64  `json:"gitLabSource,omitempty"`
 }
 
@@ -47,7 +48,7 @@ func snapshotOf(s deliveryState) deliverySnapshot {
 		prs := []deliverySnapPR{}
 		for _, pr := range r.delivered {
 			prs = append(prs, deliverySnapPR{deliveryMergedPR: pr, SnapBody: pr.Body, SnapDelivered: pr.Delivered,
-				SnapGitLabOpened: pr.gitLabOpenedAt, SnapGitLabTarget: pr.gitLabTarget, SnapGitLabSource: pr.gitLabSource})
+				SnapGitLabOpened: pr.gitLabOpenedAt, SnapGitLabTarget: pr.gitLabTarget, SnapGitLabSource: pr.gitLabSource, SnapOwnedHead: pr.ownedHead})
 		}
 		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, Landing: r.landing, Problem: r.problem, Delivered: prs}
 	}
@@ -60,7 +61,7 @@ func (s deliverySnapshot) state() deliveryState {
 		prs := []deliveryMergedPR{}
 		for _, p := range r.Delivered {
 			pr := p.deliveryMergedPR
-			pr.Body, pr.Delivered = p.SnapBody, p.SnapDelivered
+			pr.Body, pr.Delivered, pr.ownedHead = p.SnapBody, p.SnapDelivered, p.SnapOwnedHead
 			pr.gitLabOpenedAt, pr.gitLabTarget, pr.gitLabSource = p.SnapGitLabOpened, p.SnapGitLabTarget, p.SnapGitLabSource
 			prs = append(prs, pr)
 		}
@@ -99,6 +100,17 @@ func deliveryRestore(ctx context.Context, a *App) {
 // deliverySave: the pass stores its state after every pass.
 func deliverySave(q *Request, s deliveryState) error {
 	if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshotOf(s))); err != nil {
+		return err
+	}
+	var merges []sessionMergeEvidence
+	for _, repo := range s.repos {
+		for _, pr := range repo.delivered {
+			for _, project := range repo.projects {
+				merges = appendSessionMerge(merges, project, pr.Branch, pr.HeadSHA, pr.MergedAt, pr.ownedHead)
+			}
+		}
+	}
+	if err := recordSessionMerges(q, merges); err != nil {
 		return err
 	}
 	return observeTaskDeliveries(q, s.repos)

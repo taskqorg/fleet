@@ -72,6 +72,7 @@ type deliveryMergedPR struct {
 	gitLabOpenedAt    string
 	gitLabTarget      string
 	gitLabSource      int64
+	ownedHead         bool
 }
 
 var (
@@ -567,25 +568,6 @@ func deliveryPass(ctx context.Context, a *App) error {
 	return nil
 }
 
-// mergedSessionIDs: the sessions whose branch (<branchPrefix>/<session>) has a merged pull request in the delivery
-// pass's latest snapshot; the inventory tears their worktrees down (fleet-system-management.md#worktree-on-delivery).
-func mergedSessionIDs() map[string]bool {
-	deliveryMu.Lock()
-	defer deliveryMu.Unlock()
-	out := map[string]bool{}
-	for _, r := range deliveryLast.repos {
-		for _, pr := range r.delivered {
-			if pr.MergedAt == "" {
-				continue
-			}
-			if i := strings.LastIndexByte(pr.Branch, '/'); i >= 0 && len(pr.Branch)-i-1 == 36 {
-				out[pr.Branch[i+1:]] = true
-			}
-		}
-	}
-	return out
-}
-
 // snapshotDeliveredPRs returns the latest cached delivered pull requests without reading GitHub.
 func snapshotDeliveredPRs() []deliveryMergedPR {
 	deliveryMu.Lock()
@@ -775,15 +757,16 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 		}
 		m := *p.MergedAt
 		dm := deliveryMergedPR{
-			Repo:     repo,
-			Number:   p.Number,
-			Title:    p.Title,
-			Body:     p.Body,
-			URL:      p.URL,
-			Branch:   p.Head.Ref,
-			HeadSHA:  p.Head.SHA,
-			MergeSHA: p.MergeSHA,
-			MergedAt: m,
+			Repo:      repo,
+			Number:    p.Number,
+			Title:     p.Title,
+			Body:      p.Body,
+			URL:       p.URL,
+			Branch:    p.Head.Ref,
+			HeadSHA:   p.Head.SHA,
+			MergeSHA:  p.MergeSHA,
+			MergedAt:  m,
+			ownedHead: strings.EqualFold(p.Head.Repo.FullName, repo),
 		}
 		// Fleet releases and installs only its own repository: in another one (an external project's repository, whose v*
 		// tags no Fleet host installs) and in one without releases a merge is the last stage, listed for a day like Installed.
@@ -910,6 +893,7 @@ type glMR struct {
 	SHA                       string        `json:"sha"`
 	SourceBranch              string        `json:"source_branch"`
 	SourceProjectID           int64         `json:"source_project_id"`
+	TargetProjectID           int64         `json:"target_project_id"`
 	TargetBranch              string        `json:"target_branch"`
 	MergeWhenPipelineSucceeds bool          `json:"merge_when_pipeline_succeeds"`
 	HeadPipeline              *glMRPipeline `json:"head_pipeline"`
@@ -1033,6 +1017,7 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			gitLabOpenedAt: m.CreatedAt,
 			gitLabTarget:   m.TargetBranch,
 			gitLabSource:   m.SourceProjectID,
+			ownedHead:      m.SourceProjectID > 0 && m.SourceProjectID == m.TargetProjectID,
 		})
 	}
 	return items, delivered

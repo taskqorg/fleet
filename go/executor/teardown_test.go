@@ -146,15 +146,18 @@ func TestWorktreeSetsAsideStaleDirectory(t *testing.T) {
 	if len(kept) != 1 {
 		t.Fatalf("the stale files were not kept aside: %v", kept)
 	}
-	// An accepted task's teardown (deleteBranch) removes the set-aside copy with the worktree.
-	teardown(dir, "s1", top, proj(M{}), true, false)
-	if left, _ := filepath.Glob(filepath.Join(dir, "worktree.stale-*")); len(left) != 0 {
-		t.Fatalf("stale copy left after acceptance: %v", left)
-	}
-	// A detached conversation keeps no work: its release removes a set-aside copy too.
-	os.MkdirAll(filepath.Join(dir, "worktree.stale-1"), 0o700)
-	teardown(dir, "s2", top, proj(M{}), false, true)
-	if left, _ := filepath.Glob(filepath.Join(dir, "worktree.stale-*")); len(left) != 0 {
-		t.Fatalf("stale copy left after a detached teardown: %v", left)
+	// FLT-89 requires recovery evidence before deleting the only known
+	// copy, including after task acceptance and for branchless sessions.
+	for _, options := range []teardownOptions{
+		{deleteBranch: true, preserveSource: true, refSession: "s1"},
+		{detached: true, preserveSource: true, refSession: "s1"},
+	} {
+		result := teardownWith(dir, "s1", top, proj(M{}), options)
+		if result.Removed || str0(result.Reason) != "stale-worktree-unverified" {
+			t.Fatalf("unverified stale copy was eligible: %+v", result)
+		}
+		if b, err := os.ReadFile(kept[0]); err != nil || string(b) != "only copy" {
+			t.Fatalf("unproven source was changed: %v", err)
+		}
 	}
 }

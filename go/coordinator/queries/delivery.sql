@@ -162,3 +162,23 @@ INSERT INTO delivery_snapshot(id, state) VALUES ('last', @state) ON CONFLICT (id
 
 -- name: DeliverySnapshotGet :one
 SELECT state FROM delivery_snapshot WHERE id = 'last';
+
+-- name: RecordSessionMerges :exec
+-- Merge evidence only changes when a newer verified merge matches this project's session.
+WITH incoming AS (
+  SELECT s.id, s.project_id, jsonb_object_agg(x.branch, jsonb_build_object('head', x.head, 'at', x.at)) AS merges
+  FROM jsonb_to_recordset(@merges::jsonb) AS x(project text, session text, branch text, head text, at timestamptz)
+  JOIN session s ON s.id = x.session AND s.project_id = x.project
+  WHERE s.tombstoned_at IS NULL AND
+    (s.payload->'cleanupMerge'->x.branch->>'at' IS NULL OR (s.payload->'cleanupMerge'->x.branch->>'at')::timestamptz < x.at)
+  GROUP BY s.id, s.project_id
+)
+UPDATE session s
+SET payload = jsonb_set(s.payload, '{cleanupMerge}', coalesce(s.payload->'cleanupMerge', '{}'::jsonb) || incoming.merges)
+FROM incoming WHERE s.id = incoming.id AND s.project_id = incoming.project_id;
+
+-- name: DeliveryCleanupBackfillRecorded :one
+SELECT EXISTS(SELECT 1 FROM delivery_snapshot WHERE id = 'cleanup-merges-v1');
+
+-- name: DeliveryCleanupBackfillPut :exec
+INSERT INTO delivery_snapshot(id, state) VALUES ('cleanup-merges-v1', '{}'::jsonb) ON CONFLICT DO NOTHING;

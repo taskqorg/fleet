@@ -430,11 +430,12 @@ func teardown(dir, session, top string, project contract.ProjectContext, deleteB
 	return teardownWith(dir, session, top, project, teardownOptions{deleteBranch: deleteBranch, detached: detached})
 }
 
-// teardownOptions: how a teardown treats the worktree (docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind).
-// dropOutput: the run's results are stored (or nothing can collect them any more), so worktree/output goes before the
-// keepWhen checks. ignoreUncommitted: a personal project's pipeline step, which writes no tracked work.
+// teardownOptions carries retention evidence for settled worktrees. Other callers preserve dirty worktrees.
 type teardownOptions struct {
-	deleteBranch, detached, dropOutput, ignoreUncommitted bool
+	deleteBranch, detached, preserveSource bool
+	outputProof                            []contract.TeardownOutput
+	mergedHead                             string
+	refSession                             string
 }
 
 func teardownWith(dir, session, top string, project contract.ProjectContext, opt teardownOptions) contract.Teardown {
@@ -445,27 +446,20 @@ func teardownWith(dir, session, top string, project contract.ProjectContext, opt
 func teardownWithOutcome(dir, session, top string, project contract.ProjectContext, opt teardownOptions) (contract.Teardown, contract.InventoryOutcome) {
 	deleteBranch, detached := opt.deleteBranch, opt.detached
 	keep := keepReasons(project)
-	if opt.ignoreUncommitted {
-		delete(keep, "uncommitted")
-	}
 	w := filepath.Join(dir, "worktree")
-	if opt.dropOutput {
-		// Only untracked results: a repository that tracks files under output/ keeps them.
-		if st, err := os.Lstat(filepath.Join(w, "output")); err == nil && st.IsDir() {
-			if tracked, err := hardenedGit("-C", w, "ls-files", "--", "output").Output(); err == nil && len(tracked) == 0 {
-				_ = removeTree(filepath.Join(w, "output"))
-			}
-		}
-	}
-	removeProjectEnv(session) // the dev environment is disposable; env_exec starts it again for a kept worktree
-	// Copies set aside by setAsideStale go when the task was accepted, or when the session never had a branch of its own
-	// (a detached conversation keeps no work). A cancelled or failed task's copy stays: it may be the only copy of its work.
-	if deleteBranch || detached {
-		removeStale(w)
-	}
 	if !exists(filepath.Join(w, ".git")) {
 		return refusedTeardown("no-worktree"), contract.InventoryOutcomeNoWorktree
 	}
+	if !ownsTeardownWorktree(top, w) {
+		return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+	}
+	if err := removeRetainedOutput(w, opt.outputProof); err != nil {
+		return refusedTeardown("output-unverified"), contract.InventoryOutcomeUncommitted
+	}
+	if stale, _ := filepath.Glob(w + ".stale-*"); len(stale) > 0 {
+		return refusedTeardown("stale-worktree-unverified"), contract.InventoryOutcomeUncommitted
+	}
+	removeProjectEnv(session)
 	out := contract.Teardown{}
 	if project.Scripts != nil && project.Scripts.Teardown != nil {
 		t := projectScript("teardown", *project.Scripts.Teardown, top, w, session)
@@ -486,20 +480,25 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 			}
 		}
 	}
-	args := []string{"-C", w, "status", "--porcelain", "--", "."}
+	args := []string{"-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", "."}
 	for _, r := range links {
-		args = append(args, ":(exclude)"+r)
+		args = append(args, ":(exclude,literal)"+r)
 	}
 	o, err := hardenedGit(args...).Output()
-	if keep["uncommitted"] && (err != nil || len(o) > 0) {
+	if err != nil {
+		out.Reason = new("source-unverified")
+		return out, contract.InventoryOutcomeGitStatusError
+	}
+	if len(o) > 0 && !opt.preserveSource {
 		out.Reason = new("uncommitted")
-		if err != nil {
-			return out, contract.InventoryOutcomeGitStatusError
-		}
 		return out, contract.InventoryOutcomeUncommitted
 	}
+	if opt.mergedHead != "" && !detached {
+		// The merge can authorize branch deletion only across the exact history it covered.
+		deleteBranch = deleteBranch || hardenedGit("-C", w, "merge-base", "--is-ancestor", "HEAD", opt.mergedHead).Run() == nil
+	}
 	// Delivered work (deleteBranch: the task was accepted) is not unpushed even when its squash-merged remote branch
-	// was deleted and pruned; uncommitted changes still keep the worktree.
+	// was deleted and pruned. The source snapshot below protects later working changes.
 	if keep["unpushed"] && !deleteBranch {
 		// Commits on no remote-tracking branch (session branches are created --no-track, so there is no @{u} to ask). A
 		// detached worktree (a session with no branch) also started from the checkout's own branches: what they hold is not
@@ -518,11 +517,27 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 			return out, contract.InventoryOutcomeUnpushed
 		}
 	}
+	// Project teardown scripts may produce new output. Apply the same
+	// retention proof before the worktree can be removed.
+	if err := removeRetainedOutput(w, opt.outputProof); err != nil {
+		out.Reason = new("output-unverified")
+		return out, contract.InventoryOutcomeUncommitted
+	}
+	args = []string{"-C", top, "worktree", "remove"}
+	if len(o) > 0 {
+		ref, err := keepWorktreeSource(dir, w, opt.refSession, o)
+		if err != nil {
+			out.Reason = new("source-unverified")
+			return out, contract.InventoryOutcomeUncommitted
+		}
+		out.KeptRef = &ref
+		args = append(args, "--force")
+	}
 	for _, r := range links {
 		os.Remove(filepath.Join(w, r))
 	}
 	makeTreeWritable(w)
-	removed := hardenedGit("-C", top, "worktree", "remove", w).Run() == nil
+	removed := hardenedGit(append(args, w)...).Run() == nil
 	out.Removed = removed
 	if !removed {
 		out.Reason = new("worktree-remove-failed")

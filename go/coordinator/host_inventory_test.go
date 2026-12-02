@@ -20,14 +20,16 @@ func TestClassifyInventory(t *testing.T) {
 		want inventoryVerdict
 	}{
 		{"no row", db.InventorySessionsRow{}, inventoryUnknown},
-		{"open chat", db.InventorySessionsRow{Known: true}, inventoryKeep},
+		{"open chat", db.InventorySessionsRow{Known: true}, inventoryRetained},
 		{"pipeline step ended", db.InventorySessionsRow{Known: true, Pipeline: true}, inventoryTeardown},
-		{"pipeline step uploading", db.InventorySessionsRow{Known: true, Pipeline: true, Uploading: true}, inventoryKeep},
+		{"pipeline step uploading", db.InventorySessionsRow{Known: true, Pipeline: true, Uploading: true}, inventoryDeferred},
 		{"archived, live run", db.InventorySessionsRow{Known: true, Archived: true, Live: true}, inventoryKeep},
-		{"delivered, question open", db.InventorySessionsRow{Known: true, Accepted: true, Asking: true}, inventoryKeep},
-		{"delivered, command pending", db.InventorySessionsRow{Known: true, Accepted: true, Busy: true}, inventoryKeep},
+		{"delivered, question open", db.InventorySessionsRow{Known: true, Accepted: true, Asking: true}, inventoryDeferred},
+		{"delivered, command pending", db.InventorySessionsRow{Known: true, Accepted: true, Busy: true}, inventoryDeferred},
 		{"delivered", db.InventorySessionsRow{Known: true, Accepted: true}, inventoryTeardown},
-		{"archived, kept by keepWhen", db.InventorySessionsRow{Known: true, Archived: true, Torn: true}, inventoryKept},
+		{"terminal task", db.InventorySessionsRow{Known: true, TaskTerminal: true}, inventoryTeardown},
+		{"persisted merge", db.InventorySessionsRow{Known: true, Merges: []byte(`{"fleet/example":{"head":"head"}}`)}, inventoryTeardown},
+		{"settled bot", db.InventorySessionsRow{Known: true, Bot: true}, inventoryTeardown},
 	} {
 		if got := classifyInventory(c.row); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
@@ -129,4 +131,143 @@ func TestWindowsInventoryDiagnosticRetention(t *testing.T) {
 		got[0].Directories[0].Key != got[1].Directories[0].Key {
 		t.Fatalf("retained comparison = %+v", got)
 	}
+}
+
+// Match the task delivery and inventory paths through real PostgreSQL, including
+// a historical uncommitted keep whose bytes now have a verified stored copy.
+func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "cleanup-fixture"
+	h := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	const store = "cleanup-store"
+	lifecycleSQL(t, e, "INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ($1,$2,'fleet','http://127.0.0.1','reachable')", store, host)
+	for _, tc := range []struct {
+		name, state, runState  string
+		busy, accepted, stored bool
+	}{
+		{name: "accepted", state: "completed", runState: "failed", accepted: true, stored: true},
+		{name: "failed", state: "failed", runState: "failed", stored: true},
+		{name: "cancelled", state: "cancelled", runState: "cancelled"},
+		{name: "done", state: "completed", runState: "succeeded"},
+		{name: "live-unconfirmed", state: "failed", runState: "running"},
+		{name: "terminal-command-pending", state: "failed", runState: "failed", busy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, tc.runState)
+			lifecycleSQL(t, e, "UPDATE task SET state=$2::task_state,accepted_at=CASE WHEN $3 THEN now() END WHERE id=$1", task, tc.state, tc.accepted)
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2,observation='unconfirmed' WHERE id=$1", run, host)
+			if tc.busy {
+				lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,session_id,host_id,kind,status) VALUES($1,$2,$3,$4,'stop','pending')", newID(), run, sid, host)
+			}
+			if tc.stored {
+				art := newID()
+				lifecycleSQL(t, e, "INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state) VALUES($1,'prod',$2,5,'text/plain','result.txt',$3,$4,'stored')", art, sha256hex([]byte("bytes")), run, task)
+				lifecycleSQL(t, e, "INSERT INTO artifact_copy(artifact_id,store_id,state,verified_at) VALUES($1,$2,'verified',now())", art, store)
+				lifecycleSQL(t, e, "INSERT INTO event(id,execution_id,session_id,type,event_seq,payload) VALUES($1,$2,$3,'teardown',99,jsonb_build_object('data',jsonb_build_object('reason','uncommitted')))", newID(), run, sid)
+			}
+			if tc.accepted {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return deliveredTeardown(q, task) }); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				code, reply := e.callJSON(t, "POST", "/api/hosts/inventory", contract.HostInventoryRequest{
+					RetentionTeardown: ptr(true),
+					Sessions:          []contract.HostInventorySession{{Id: sid, Workspaces: []string{""}, OutputOnly: ptr(tc.stored)}},
+				}, h)
+				if code != 200 {
+					t.Fatalf("inventory = %d %v", code, reply)
+				}
+				if tc.busy && (reply["deferred"] != float64(1) || reply["keep"] != float64(0)) {
+					t.Fatalf("pending command was not deferred: %v", reply)
+				}
+			}
+			var count int
+			var payload []byte
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*), coalesce(jsonb_agg(payload->'payload'),'[]'::jsonb) FROM command WHERE session_id=$1 AND kind='teardown'", sid).Scan(&count, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if tc.runState == "running" || tc.busy {
+				if count != 0 {
+					t.Fatalf("queued teardown for active work: %s", payload)
+				}
+				return
+			}
+			var cmds []contract.ProjectPayload
+			if err := json.Unmarshal(payload, &cmds); err != nil || count != 1 || len(cmds) != 1 {
+				t.Fatalf("queued=%d payload=%s err=%v", count, payload, err)
+			}
+			p := cmds[0]
+			if (p.OutputsStored != nil && *p.OutputsStored) != tc.stored || tc.stored && (len(p.OutputProof) != 1 || p.OutputProof[0].Sha256 != sha256hex([]byte("bytes"))) {
+				t.Fatalf("retention proof = %s", payload)
+			}
+			if (p.DeleteBranch != nil && *p.DeleteBranch) != tc.accepted || p.RetentionTeardown == nil || !*p.RetentionTeardown {
+				t.Fatalf("unsafe branch/grant flag = %s", payload)
+			}
+		})
+	}
+}
+
+// A later snapshot, session update, or a pull request of a fork must not make
+// a previously observed same-repository merge disappear or switch projects.
+func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "fleet"
+	const host = "cleanup-merge-fixture"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "failed")
+	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2,project_id=$3,data=$4::jsonb WHERE id=$1", run, host, project, jsonBytes(doc{
+		"dispatch":          doc{"projectId": project},
+		"workspaceSnapshot": doc{"projectId": project, "project": doc{}, "workingDirectory": "/invented/checkout"},
+	}))
+	lifecycleSQL(t, e, "INSERT INTO event(id,execution_id,session_id,type,event_seq,payload) VALUES($1,$2,$3,'teardown',99,jsonb_build_object('data',jsonb_build_object('reason','unpushed')))", newID(), run, sid)
+	sha := strings.Repeat("a", 40)
+	pr := deliveryMergedPR{Branch: "fleet/" + sid, HeadSHA: sha, MergedAt: "2026-11-27T12:00:00Z", ownedHead: true}
+	err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := deliverySave(q, deliveryState{repos: map[string]*deliveryRepo{"fleet": {projects: []string{project}, delivered: []deliveryMergedPR{pr}}}}); err != nil {
+			return err
+		}
+		if err := deliverySave(q, deliveryState{repos: map[string]*deliveryRepo{}}); err != nil {
+			return err
+		}
+		s, err := sessionByID(q, sid)
+		if err != nil {
+			return err
+		}
+		return sessionPut(q, &s)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().InventorySessions(q.ctx(), []string{sid})
+		if err != nil {
+			return err
+		}
+		var proof map[string]sessionMergeEvidence
+		if err := json.Unmarshal(rows[0].Merges, &proof); err != nil {
+			return err
+		}
+		if proof[pr.Branch].Head != sha {
+			t.Fatalf("observed merge lost after delivery window: %s", rows[0].Merges)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, reply := e.callJSON(t, "POST", "/api/hosts/inventory", contract.HostInventoryRequest{
+		RetentionTeardown: ptr(true),
+		Sessions:          []contract.HostInventorySession{{Id: sid, Workspaces: []string{""}, OutputOnly: ptr(false)}},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("inventory = %d %v", code, reply)
+	}
+	var mergedHead string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT payload#>>'{payload,mergedHead}' FROM command WHERE session_id=$1 AND kind='teardown'", sid).Scan(&mergedHead); err != nil || mergedHead != sha {
+		t.Fatalf("previous unpushed keep wasn't retried with recovered merge: %q %v", mergedHead, err)
+	}
+
 }

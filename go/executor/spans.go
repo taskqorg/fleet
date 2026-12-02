@@ -19,8 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/obs"
@@ -308,10 +306,8 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		hb.Set("fleet.top", topAttr(pressure.Top))
 	}
 	memoryActivity.sample(hb)
-	var st unix.Statfs_t
-	if unix.Statfs(root, &st) == nil {
-		d := float64(st.Bavail) * float64(st.Bsize)
-		hb.DiskFree = &d
+	if free, _ := readHostVolume(root); free != nil {
+		hb.DiskFree = free
 	} else {
 		hb.Set("missing.disk_free", "unreadable")
 	}
