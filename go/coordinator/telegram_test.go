@@ -270,6 +270,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		return result.Id
 	}
 	id := ask("tg-choose", "tg-choice-task")
+	exec(`UPDATE question SET data=data||'{"humanOnly":true}'::jsonb WHERE id=$1`, id)
 	exec(`INSERT INTO question(id,kind,project_id,text,options,addressed_to) VALUES
 	 ('tg-bot-question','operator_decision','hello-world','Bot decision','["A","B"]','bot:fixture')`)
 	settings := func(patch doc) contract.PersonSettings {
