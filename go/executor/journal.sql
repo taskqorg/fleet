@@ -36,3 +36,8 @@ ALTER TABLE outbox ADD COLUMN tool_queued_behind INTEGER;
 ALTER TABLE launches ADD COLUMN script_outputs TEXT;
 -- The sweep must keep personal staging whose outputs were not fully queued or whose exit is unconfirmed.
 ALTER TABLE commands ADD COLUMN script_staging_held INTEGER NOT NULL DEFAULT 0;
+
+-- version 7
+-- Keep frequent transfer and heartbeat reads off the retained terminal rows.
+CREATE INDEX transfers_open_by_created ON transfers(created_at) WHERE state IN ('queued','running');
+CREATE INDEX commands_open ON commands(terminal) WHERE terminal=0;
