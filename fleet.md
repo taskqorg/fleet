@@ -173,13 +173,13 @@ Fleet retains at most one task per YouTrack instance and immutable issue ID. Eve
 | Failed | Execution ended without the required result; automatic continuation has stopped. |
 | Cancelled | A decision ended further work on the task. |
 
-Show each wait's reason and release condition. Missing executors, environments, access or capacity before launch keep the task queued with the missing prerequisite visible.
+Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 
-An answered agent question or execution-authored operator decision has a durable wake for the asking session.
+Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest worker or PM when the task is idle. Recovery and delivery decisions use their own paths.
 
-An active turn can acknowledge the answer by reading it. Otherwise the wake admits at most one ordinary `reply:<question-id>` message when the session is safe to continue.
+An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe.
 
-A pause defers admission until resume. Closed tasks fence admission, and an unavailable session or revoked authority requires a recovery decision for linked open work.
+Pause defers admission until resume. Closed tasks fence admission. An unavailable session or revoked authority requires a recovery decision for linked open work.
 
 A blocker created with explicit inverse dependency intent atomically links to the named open task in the same project, under the directing actor’s authority and with a cycle check.
 

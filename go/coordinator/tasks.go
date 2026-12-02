@@ -769,6 +769,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil || pending {
 		return false, err
 	}
+	if reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &id, SessionID: latest.SessionID}); err != nil || reply {
+		return false, err
+	}
 	if bindingFailure {
 		return false, reportDeliveredBindingFailure(q, task, latest, proof)
 	}
@@ -1172,8 +1175,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 				return nil, fail(403, "This result requires human acceptance")
 			}
 		}
-		if !authority && !autoStall && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
-			if err := continueQuestionAsker(q, cur); err != nil {
+		if !authority && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+			if err := wakeQuestionReply(q, cur); err != nil {
 				return nil, err
 			}
 		}
@@ -1288,8 +1291,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err := continueDeliveryAuthority(q, cur, delivery, answer); err != nil {
 			return nil, err
 		}
-	} else if !autoStall && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
-		if err := continueQuestionAsker(q, cur); err != nil {
+	} else if !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+		if err := wakeQuestionReply(q, cur); err != nil {
 			return nil, err
 		}
 	}

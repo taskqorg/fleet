@@ -211,12 +211,30 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
-	sid := deref(question.SessionID)
+	sid, runID := questionAskerSession(question), deref(question.ExecutionID)
+	taskID := deref(question.TaskID)
+	fallback := sid == ""
+	var runDirector string
+	if fallback {
+		target, err := q.db().TaskWakeReplyTarget(q.ctx(), db.TaskWakeReplyTargetParams{TaskID: taskID, RequestID: w.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "no task worker or PM session", time.Time{}, nil
+		}
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		sid, runID = target.SessionID, target.ExecutionID
+		runDirector = deref(target.DirectedBy)
+	}
 	if err := kitLock(q, "session:"+sid); err != nil {
 		return "", time.Time{}, err
 	}
 	answer := questionAnswerWithReworkNote(question)
-	receipt, conflict, err := questionReplyReceipt(q, sid, w.ID, questionReplyText(question.ID, question.Text, answer))
+	text := questionReplyText(question.ID, question.Text, answer)
+	if fallback {
+		text = fmt.Sprintf("Fleet answer to task question %s (%q):\n%s", deref(question.Code), question.Text, answer)
+	}
+	receipt, conflict, err := questionReplyReceipt(q, sid, w.ID, text)
 	if err != nil || receipt != "" {
 		return receipt, time.Time{}, err
 	}
@@ -224,7 +242,6 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	taskID := deref(question.TaskID)
 	if s != nil {
 		// A side conversation may have asked on the task's behalf. It resumes in that conversation.
 		taskID = firstString(taskID, s.DeliveryID, s.TaskID)
@@ -244,31 +261,35 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if reason, err := waitReason(q, taskID); err != nil || reason != "" {
 			return "", now.Add(5 * time.Second), err
 		}
+		if fallback || (s != nil && firstString(s.DeliveryID, s.TaskID) != taskID) {
+			pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID)
+			if err != nil || pending {
+				return "", now.Add(5 * time.Second), err
+			}
+		}
 	}
 	if conflict {
-		return "reply receipt needs recovery", time.Time{}, taskRecoveryProblem(q, t, deref(question.ExecutionID), sid,
+		return "reply receipt needs recovery", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
 			"The answer is retained, but an incompatible or cancelled message occupies its delivery receipt.", "reply")
 	}
 	if s == nil || !taskSessionAuthorized(q, s) ||
 		(t.ID != "" && deref(t.ProjectID) != s.ProjectID) ||
 		firstString(deref(question.ProjectID), s.ProjectID) != s.ProjectID ||
 		firstString(s.DeliveryID, s.TaskID, taskID) != taskID {
-		return "asking session requires recovery", time.Time{}, taskRecoveryProblem(q, t, deref(question.ExecutionID), sid,
-			"The answer is retained, but the asking session is unavailable or its authority changed.", "reply")
+		return "asking session requires recovery", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
+			"The answer is retained, but the reply session is unavailable or its authority changed.", "reply")
 	}
-	asking, err := executionMaybe(q, deref(question.ExecutionID))
+	asking, err := executionMaybe(q, runID)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if asking == nil || asking.SessionID != sid {
-		return "asking execution unavailable", time.Time{}, taskRecoveryProblem(q, t, deref(question.ExecutionID), sid,
-			"The answer is retained, but Fleet cannot prove ownership of the asking execution.", "reply")
+	if fallback && asking != nil {
+		asking.DirectedBy = runDirector
 	}
-	if taskID != "" && firstString(s.DeliveryID, s.TaskID) != taskID {
-		pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID)
-		if err != nil || pending {
-			return "", now.Add(5 * time.Second), err
-		}
+	if asking == nil || asking.SessionID != sid ||
+		(fallback && (asking.ProjectID != s.ProjectID || !continuationSameDirector(q, asking, s))) {
+		return "asking execution unavailable", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
+			"The answer is retained, but Fleet cannot prove ownership of the previous execution.", "reply")
 	}
 	if asking.unconfirmed() && !now.Before(w.CreatedAt.Add(recoveryWindow)) {
 		return "asking turn ownership requires recovery", time.Time{}, taskRecoveryProblem(q, t, asking.ID, sid,
@@ -278,7 +299,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil || busy || !asking.terminal() || asking.unconfirmed() {
 		return "", now.Add(5 * time.Second), err
 	}
-	_, err = submitQuestionReply(q, sid, question.ID, question.Text, answer)
+	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text}, "wake")
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && he.Code < 500 {

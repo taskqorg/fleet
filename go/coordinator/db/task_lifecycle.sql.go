@@ -1004,7 +1004,7 @@ SELECT 'reply:'||qq.id,'reply',qq.id,coalesce(qq.task_id,s.task_id),coalesce(qq.
 FROM question qq LEFT JOIN session s ON s.id=qq.session_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.id=$1 AND qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
- AND qq.session_id IS NOT NULL AND qq.asked_by='execution:'||qq.execution_id
+ AND (qq.task_id IS NOT NULL OR (qq.session_id IS NOT NULL AND qq.asked_by='execution:'||qq.execution_id))
 ON CONFLICT (id) DO NOTHING
 `
 
@@ -1014,16 +1014,21 @@ func (q *Queries) TaskWakeAnswer(ctx context.Context, id string) error {
 }
 
 const taskWakeAuditAnswers = `-- name: TaskWakeAuditAnswers :many
-SELECT qq.id FROM question qq JOIN session s ON s.id=qq.session_id
+SELECT qq.id FROM question qq LEFT JOIN session s ON s.id=qq.session_id AND qq.asked_by='execution:'||qq.execution_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
- AND qq.asked_by='execution:'||qq.execution_id
+ AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation'])
+ AND qq.data->>'idle' IS DISTINCT FROM 'true'
  AND (t.state IN ('queued','in_progress','waiting','paused')
-  OR (qq.task_id IS NULL AND s.task_id IS NULL
+  OR (s.id IS NOT NULL AND qq.task_id IS NULL AND s.task_id IS NULL
    AND qq.execution_id=(SELECT e.id FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1)))
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='reply:'||qq.id)
  AND NOT EXISTS (SELECT 1 FROM execution newer JOIN execution asker ON asker.id=qq.execution_id
-  WHERE newer.session_id=qq.session_id AND newer.kind='agent_run' AND newer.seq>asker.seq)
+  WHERE newer.session_id=s.id AND newer.kind='agent_run' AND newer.seq>asker.seq)
+ AND (s.id IS NOT NULL OR NOT EXISTS (
+  SELECT 1 FROM execution newer WHERE newer.task_id=t.id AND newer.kind='agent_run'
+   AND newer.started_at>qq.answered_at AND newer.tombstoned_at IS NULL
+ ))
 ORDER BY qq.answered_at,qq.id LIMIT $1
 `
 
@@ -1318,4 +1323,40 @@ UPDATE task_wake SET disposition='read by asking session' WHERE id=$1 AND kind='
 func (q *Queries) TaskWakeReadAnswer(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, taskWakeReadAnswer, id)
 	return err
+}
+
+const taskWakeReplyTarget = `-- name: TaskWakeReplyTarget :one
+SELECT s.id AS session_id, last_run.id AS execution_id, last_run.directed_by
+FROM session s
+JOIN LATERAL (
+ SELECT e.id,e.seq,e.directed_by FROM execution e
+ WHERE e.task_id=s.task_id AND e.session_id=s.id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ ORDER BY e.seq DESC LIMIT 1
+) last_run ON true
+WHERE s.task_id=$1::text AND s.tombstoned_at IS NULL
+ AND coalesce(nullif(s.payload->>'role',''),s.payload->'agentConfig'->>'id') IN ('worker','pm')
+ORDER BY (
+ EXISTS (SELECT 1 FROM message m WHERE m.session_id=s.id AND m.request_id=$2::text)
+ OR EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.request_id=$2::text)
+) DESC, last_run.seq DESC
+LIMIT 1
+`
+
+type TaskWakeReplyTargetParams struct {
+	TaskID    string
+	RequestID string
+}
+
+type TaskWakeReplyTargetRow struct {
+	SessionID   string
+	ExecutionID string
+	DirectedBy  *string
+}
+
+// An existing receipt keeps its original destination even if a newer session has since run.
+func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTargetParams) (TaskWakeReplyTargetRow, error) {
+	row := q.db.QueryRow(ctx, taskWakeReplyTarget, arg.TaskID, arg.RequestID)
+	var i TaskWakeReplyTargetRow
+	err := row.Scan(&i.SessionID, &i.ExecutionID, &i.DirectedBy)
+	return i, err
 }
