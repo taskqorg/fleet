@@ -118,6 +118,27 @@ func TestProjectToolSchemas(t *testing.T) {
 	}
 }
 
+// Risk: native discovery omits the readiness ID or shadows the ownership and grant recovery guidance.
+func TestStatusToolDiscovery(t *testing.T) {
+	ctx := M{"projectId": "p1", "hostId": "h", "commandId": "c", "executionId": "e"}
+	listed := mcpTools(ctx)["tools"].([]any)
+	for _, name := range []string{"execution_status", "service_grant_status"} {
+		idx := slices.IndexFunc(listed, func(tool any) bool { return jStr(tool, "name") == name })
+		if idx < 0 {
+			t.Fatalf("%s is missing from tools/list", name)
+		}
+		if got := jStr(listed[idx], "description"); got != contract.Operations[name].Description {
+			t.Errorf("%s shadows the contract description: %q", name, got)
+		}
+		if name == "execution_status" {
+			got := enc(jAt(listed[idx], "inputSchema"))
+			if want := string(contract.Operations[name].AgentSchema()); got != want {
+				t.Errorf("%s must publish the host-agent schema: got %s, want %s", name, got, want)
+			}
+		}
+	}
+}
+
 // T-FLT-143: coding workers should be able to route a blocker without the
 // optional director operations list or a working project-publishing mediator.
 func TestPublishingBlockerInDefaultFleetTools(t *testing.T) {

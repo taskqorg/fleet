@@ -221,6 +221,7 @@ func main() {
 			Read, Long, View         bool
 			Errors                   []int
 			Auth, Agent, Description string
+			AgentRequest             string
 			Changes                  []string
 		} `json:"operations"`
 		Planned map[string]any             `json:"planned"`
@@ -376,6 +377,17 @@ func main() {
 			}
 			if len(o.Changes) > 0 {
 				changes += fmt.Sprintf(", Changes: %#v", o.Changes)
+			}
+			if o.AgentRequest != "" {
+				def := root.Defs[o.AgentRequest]
+				if def == nil || !strings.HasPrefix(o.Agent, "bound:") {
+					fail("operation %s: agentRequest must name a local definition for a bound operation", n)
+				}
+				rawAgent, err := json.Marshal(toolSchema(os.Args[1], map[string]any(def)))
+				if err != nil {
+					fail("%v", err)
+				}
+				changes += fmt.Sprintf(", AgentInputSchema: json.RawMessage(%q)", string(rawAgent))
 			}
 			fmt.Fprintf(&b, "\t\t%q: {Read: %v, Long: %v, Errors: %#v, Auth: %q, Agent: %q, Description: %q%s, InputSchema: json.RawMessage(%q)},\n", n, o.Read, o.Long, o.Errors, o.Auth, o.Agent, o.Description, changes, string(raw))
 		}

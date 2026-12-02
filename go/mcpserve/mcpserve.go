@@ -21,9 +21,10 @@ var ErrUnknownMethod = errors.New("mcpserve: unknown method")
 // Server: one MCP server. Tools names the operations tools/list publishes (each described by its contract entry);
 // Call runs one tools/call and decides itself which names it accepts. Its error is the server's reply.
 type Server struct {
-	Name  string
-	Tools []string
-	Call  func(name string, arguments json.RawMessage) (any, error)
+	Name       string
+	Tools      []string
+	AgentBound bool
+	Call       func(name string, arguments json.RawMessage) (any, error)
 }
 
 // Request: a JSON-RPC request; Params names the tool and its arguments for tools/call.
@@ -70,7 +71,7 @@ func (s Server) Handle(body []byte) (any, error) {
 	case "initialize":
 		return Reply{"2.0", r.ID, Initialize(r.Params.ProtocolVersion, s.Name, "1", "")}, nil
 	case "tools/list":
-		return Reply{"2.0", r.ID, map[string]any{"tools": List(s.Tools)}}, nil
+		return Reply{"2.0", r.ID, map[string]any{"tools": List(s.Tools, s.AgentBound)}}, nil
 	case "tools/call":
 		out, err := s.Call(r.Params.Name, r.Params.Arguments)
 		if err != nil {
@@ -103,12 +104,16 @@ func Result(id any, out any) Reply {
 	return Reply{"2.0", id, map[string]any{"content": []content{{"text", string(text)}}}}
 }
 
-// List: the tools of the named operations, sorted by name, each with its contract description and input schema.
-func List(names []string) []Tool {
+// List: the tools of the named operations, sorted by name, using the host-agent schema when the caller binds arguments.
+func List(names []string, agentBound bool) []Tool {
 	out := make([]Tool, 0, len(names))
 	for _, n := range names {
 		o := contract.Operations[n]
-		out = append(out, Tool{Name: n, Description: o.Description, InputSchema: o.InputSchema})
+		input := o.InputSchema
+		if agentBound {
+			input = o.AgentSchema()
+		}
+		out = append(out, Tool{Name: n, Description: o.Description, InputSchema: input})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

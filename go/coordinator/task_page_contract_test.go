@@ -22,7 +22,7 @@ func TestTaskPageToolContract(t *testing.T) {
 	decode := func(name string) schema {
 		t.Helper()
 		var out schema
-		if err := json.Unmarshal(mcpserve.List([]string{name})[0].InputSchema, &out); err != nil {
+		if err := json.Unmarshal(mcpserve.List([]string{name}, false)[0].InputSchema, &out); err != nil {
 			t.Fatal(err)
 		}
 		return out

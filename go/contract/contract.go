@@ -54,6 +54,16 @@ type Operation struct {
 	// sends names the operations it touches (Change.touches), so the app rereads without predicates of its own.
 	Changes     []string
 	InputSchema json.RawMessage
+	// AgentInputSchema describes the optional pre-binding request shape for host-agent discovery.
+	AgentInputSchema json.RawMessage
+}
+
+// AgentSchema is the request advertised to a host agent before argument binding.
+func (o Operation) AgentSchema() json.RawMessage {
+	if len(o.AgentInputSchema) > 0 {
+		return o.AgentInputSchema
+	}
+	return o.InputSchema
 }
 
 // touchIndex: each change kind's declared (id prefix, operation) pairs, built once from Operations on first use (every

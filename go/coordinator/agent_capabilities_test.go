@@ -21,6 +21,8 @@ func TestCapabilityInstruction(t *testing.T) {
 		"Git connections (deploy keys) on hosts: owner-mac: cs-gitlab, pipe-read; pds18-native: none.",
 		"says nothing about GitLab",
 		"Name a file as `path:line` relative to the repository root",
+		"Read sessionless readiness jobs by executionId from project_readiness.",
+		"For service_grant_status, copy the exact name from the grant or service_grant_ask reply.",
 		"names what you tried",
 	} {
 		if !strings.Contains(got, want) {

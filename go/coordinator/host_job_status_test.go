@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -12,17 +15,45 @@ import (
 func TestSessionlessHostJobStatus(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		h := "h1"
-		x := agentExecution{ID: "rx", ExecutionID: "rx", HostID: &h, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker"}
-		if err := executionPut(q, &x); err != nil {
-			return err
+		for _, id := range []string{"caller-session", "other-session"} {
+			if err := sessionPut(q, &agentSession{ID: id}); err != nil {
+				return err
+			}
 		}
-		rep, err := executionStatus(q, &contract.ExecutionStatusRequest{ExecutionId: "rx"})
+		h := "h1"
+		for _, x := range []agentExecution{
+			{ID: "caller-run", ExecutionID: "caller-run", SessionID: "caller-session", State: "running", CreatedAt: nowMs()},
+			{ID: "rx", ExecutionID: "rx", HostID: &h, ReadinessOfSessionID: "caller-session", State: "preparing", CreatedAt: nowMs(), Actor: "program-worker"},
+		} {
+			if err := executionPut(q, &x); err != nil {
+				return err
+			}
+		}
+		bound, err := agentBoundArguments(q, "execution_status", map[string]json.RawMessage{"executionId": jsonBytes("rx")}, "caller-run")
 		if err != nil {
 			return err
 		}
-		if rep.SessionId != nil {
-			t.Fatalf("a host job has no session, got %v", *rep.SessionId)
+		id, _ := jsonText(bound["executionId"])
+		rep, err := executionStatus(q, &contract.ExecutionStatusRequest{ExecutionId: id})
+		if err != nil {
+			return err
+		}
+		if rep.ExecutionId != "rx" || rep.SessionId != nil {
+			t.Fatalf("expected the sessionless readiness job, got %+v", rep)
+		}
+		for _, tc := range []struct {
+			session string
+			code    int
+			hint    string
+		}{
+			{"rx", 404, "pass executionId"},
+			{"other-session", 403, "executions_list"},
+		} {
+			_, err := agentBoundArguments(q, "execution_status", map[string]json.RawMessage{"sessionId": jsonBytes(tc.session)}, "caller-run")
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) || httpErr.Code != tc.code || !strings.Contains(httpErr.Msg, tc.hint) {
+				t.Errorf("sessionId %q: expected HTTP %d with %q, got %v", tc.session, tc.code, tc.hint, err)
+			}
 		}
 		return rep.Validate()
 	}); err != nil {

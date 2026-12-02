@@ -562,7 +562,7 @@ func init() {
 					return err
 				}
 				var handleErr error
-				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer), Call: func(name string, raw json.RawMessage) (any, error) {
+				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer), AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
 					if agentTable(name) {
 						bound, rc, err := prepareTable(q, name, raw)
 						if err != nil {
@@ -868,6 +868,9 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 				}
 			}
 		}
+		if name == "execution_status" {
+			return fail(403, "Session belongs to another agent. Use your own session, a session you started, or a session owned by your bot or attached to a task it manages. For a visible execution outside that scope, use executions_list if available.")
+		}
 		return fail(403, "Session belongs to another agent")
 	}
 	sessionArg, _ := jsonText(a["sessionId"])
@@ -878,6 +881,9 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		s, err := sessionMaybe(q, sessionArg)
 		if err != nil {
 			return nil, err
+		}
+		if s == nil && sessionArg != "" {
+			return nil, fail(404, "Session not found. Use a conversation ID for sessionId. For a readiness host job started from this session, pass executionId instead.")
 		}
 		if s == nil || s.ReadinessOfSessionID != own {
 			if err := mine(sessionArg); err != nil {
@@ -1026,7 +1032,7 @@ type agentOperation struct {
 // executor's tool list of a profile with fleetOperations (its MCP server forwards them to /api/hosts/agent-tools).
 func fleetOperations(p *Person) []agentOperation {
 	out := []agentOperation{}
-	for _, t := range mcpserve.List(agentTools(p, false)) { // the agent table too: the executor's own list predates focus_set and watch_*
+	for _, t := range mcpserve.List(agentTools(p, false), true) { // the agent table too: the executor's own list predates focus_set and watch_*
 		out = append(out, agentOperation{Name: t.Name, InputSchema: t.InputSchema, Description: t.Description})
 	}
 	return out
