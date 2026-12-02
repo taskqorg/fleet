@@ -547,7 +547,7 @@
   },
   {
     "name": "session_start",
-    "description": "Start a new Fleet session in your project: requestId, preset (an id from session_presets) or role (pm|worker|reviewer from the project roles) or profileId, optional reviewer auto|claude|codex in the Fleet reviewer role or Review preset, optional access read|write and branch true|false (override the preset; write needs a branch), text (first turn), setup run|skip. You are woken with a message when it finishes.",
+    "description": "Start a new Fleet session in your project with requestId, optional text (first turn), and setup run|skip. Check session_presets for an available preset and project_context for mapped roles before choosing preset, role, or a profileId mapped to a granted project role. For standard Fleet Review, use the review preset with reviewerPicker or the reviewer role mapped to claude-reviewer in the Fleet project. Use a detached read-only checkout (access: read, branch: false, or omit both); leave siteTargetId and profileId unset. Only this standard route accepts reviewer: auto|claude|codex. Other presets may allow access and branch overrides. Ordinary write work needs a branch. For a Held task, use task_release only with the directing person's authorization and preserve explicit holds. After release, check whether Fleet already started the task before starting a worker. You are woken with a message when the session finishes.",
     "inputSchema": {
       "type": "object",
       "properties": {
