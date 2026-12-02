@@ -581,6 +581,44 @@ func (q *Queries) Executions(ctx context.Context, sessionID *string) ([]Executio
 	return items, nil
 }
 
+const pMRolloverBoundary = `-- name: PMRolloverBoundary :one
+SELECT next.seq
+FROM execution next
+WHERE next.id = $1::text AND next.session_id = $2::text
+  AND EXISTS (
+    SELECT 1 FROM execution e
+    LEFT JOIN execution_totals t ON $3::bigint > 0 AND t.execution_id = e.id
+    WHERE e.session_id = next.session_id AND e.seq >= $4::bigint AND e.seq < next.seq
+      AND e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+    HAVING count(*) >= $5::bigint
+       OR ($3::bigint > 0
+           AND sum(coalesce(t.tokens_input, 0)::numeric + coalesce(t.tokens_cache_read, 0)) >= $3)
+  )
+`
+
+type PMRolloverBoundaryParams struct {
+	ExecutionID string
+	SessionID   string
+	InputLimit  int64
+	SinceSeq    int64
+	TurnLimit   int64
+}
+
+// The next turn's sequence is also the first sequence of a new rollover interval.
+// Missing usage cannot trigger the token threshold. Started turns still count.
+func (q *Queries) PMRolloverBoundary(ctx context.Context, arg PMRolloverBoundaryParams) (int64, error) {
+	row := q.db.QueryRow(ctx, pMRolloverBoundary,
+		arg.ExecutionID,
+		arg.SessionID,
+		arg.InputLimit,
+		arg.SinceSeq,
+		arg.TurnLimit,
+	)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const sessionBotID = `-- name: SessionBotID :one
 SELECT coalesce(bot_id, '')::text FROM session WHERE id=$1
 `

@@ -491,7 +491,9 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 // records the thread it was asked to resume even when the harness refused it.
 func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
 	sid := s.ID
-	x, err := q.db().BotAccountLastDispatch(q.ctx(), db.BotAccountLastDispatchParams{SessionID: &sid, ID: e.ID, Binding: binding})
+	x, err := q.db().BotAccountLastDispatch(q.ctx(), db.BotAccountLastDispatchParams{
+		SessionID: &sid, ID: e.ID, Binding: binding, SinceSeq: s.PMRolloverSeq,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, nil
 	} else if err != nil {

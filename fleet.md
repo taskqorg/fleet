@@ -257,23 +257,25 @@ Host-agent reads of queued messages and context handoffs default to the calling 
 
 #### Persistent bots
 
-A bot is a saved operator with a director, allowed projects, a Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Bot settings and memory grant no new authority. Use the profile and current project grants for placement, runtime, native tools and Code Mode. Pin the settings revision, memory revision and execution project for each turn.
+A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
 
-Give the memory body to a fresh native thread once, in its instructions. A resumed Codex thread whose run has `bot_get` gets instructions that no memory save changes, with a pointer to `bot_get`, and the current memory revision after its request. Any other resumed run keeps the body in its instructions.
+Give a fresh native thread the memory body once in its instructions. A resumed Codex run with `bot_get` gets stable instructions pointing to that operation and the current memory revision after its request. Other resumed runs keep the body in their instructions.
 
-Save bot memory with `baseRevision` set to the `bot.memoryRevision` read with the memory being edited. An identical save at the current or immediately preceding revision returns the current memory. Otherwise a stale base or an intervening save returns `409 Bot memory changed. Reload before saving`.
+Set `baseRevision` to the `bot.memoryRevision` read with the edited memory. Identical saves at the current or immediately preceding revision return current memory. Otherwise a stale base or intervening save returns `409 Bot memory changed. Reload before saving`.
 
-On conflict, call `bot_get` again, reconcile the intended edits with the latest `bot.memory`, and save the reconciled text using the latest `bot.memoryRevision`.
+On conflict, call `bot_get`, reconcile edits with current `bot.memory` and save using its latest `bot.memoryRevision`.
 
-A bot's work is its conversations, one per subject (a task, question, pull request, host or trigger). Each uses the standard input queue, sender provenance, transcript, questions and execution links. Keep managed tasks in Fleet with their own histories.
+Bots work in one conversation per subject (task, question, pull request, host or trigger), with the standard queue, sender provenance, transcript, questions and execution links. Managed tasks retain their own Fleet histories.
 
-Continue the native session when project, workspace, host, profile and account are compatible. Otherwise use the retained handoff with context scoped to the execution project. Recheck authority before launching queued work and before returning historical context or usage.
+Resume the native thread when project, workspace, host, profile and account are compatible. Otherwise use a retained handoff scoped to the execution project. Recheck authority before launching queued work or returning historical context or usage.
 
-When only the account changes, resume that account's own native thread of the conversation with the turns since its last run, when that run succeeded on the thread. Any other case gets the handoff bounded to the last 12 turns.
+[PM conversations roll over](docs/execution-continuity.md#pm-rollover) between turns at a configurable turn or input-token threshold. A fresh native session gets a compact project-scoped handoff. The conversation, queue, workspace and history carry forward.
 
-Run now, scheduled wakes and new Needs you entries use the same execution flow. Retain the cause and deduplication identity of each wake. Each conversation runs one turn at a time; a bot's conversations run in parallel, with no per-bot limit. Persist the schedule and wake state across coordinator restarts.
+On an account-only change, resume the account's thread for this conversation if its latest run succeeded on that thread. Include the turns since that run. Other handoffs carry at most the last 12 turns.
 
-Pause blocks future wakes. Stop separately requests cancellation through the execution lifecycle and reports the observed outcome. Keep quiet wakes and skipped, queued, failed and unconfirmed work inspectable in Runs.
+Run now, scheduled wakes and new Needs you entries share one flow. Retain wake cause and deduplication identity. Run one turn per conversation and parallel conversations with no per-bot limit. Persist wake and schedule state across coordinator restarts.
+
+Pause blocks future wakes. Stop requests lifecycle cancellation and reports the observed outcome. Runs shows quiet wakes and skipped, queued, failed and unconfirmed work.
 
 A running native agent turn that its host still reports active opens one Problem and receives an
 automatic stop after `FLEET_NATIVE_INACTIVITY_MS` without native events. The coordinator uses retained
@@ -288,7 +290,7 @@ cause an automatic wake, including wakes already queued. A successful native lau
 Problem resets the sequence. Scheduled, explicit and independent change wakes remain eligible.
 A bot's inactivity or launch Problem does not automatically wake the affected bot through Problems duty.
 
-Show active, waiting and historical managed tasks, bot runs, triggers, questions and errors in Web. Reuse Fleet analytics for all-time and period totals by bot and recorded execution project, including wall time, active time, tokens and costs with source execution links.
+Web shows active, waiting and historical managed tasks, bot runs, triggers, questions and errors. Fleet analytics provides lifetime and period wall time, active time, tokens and cost by bot and recorded execution project, with execution links.
 
 Bots → Automations manages independently named, versioned manual, daily and Needs you triggers. Each automation supplies its own instructions, runs in the bot's granted project, and inherits its Fleet profile and tools under current grants.
 

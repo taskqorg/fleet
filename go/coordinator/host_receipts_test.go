@@ -279,6 +279,13 @@ func TestAccountChangeStartsFreshNative(t *testing.T) {
 		if text := deref(payload.Text); strings.Contains(text, "Fleet context handoff (") != (wantHandoff != "") || !strings.Contains(text, "Fleet context handoff ("+wantHandoff+")") && wantHandoff != "" {
 			t.Fatalf("account %s: want handoff %q, got %q", account, wantHandoff, text)
 		}
+		if wantHandoff == pmRolloverStrategy {
+			text := deref(payload.Text)
+			handoff, request, ok := strings.Cut(text, "\n\nCurrent request:\n")
+			if !ok || request != "next for "+account || len([]rune(handoff)) > hostMoveRunes || payload.Fork != nil {
+				t.Fatalf("rollover launch did not carry one current request and a compact handoff: %q", text)
+			}
+		}
 		statuses := []contract.ReceiptStatus{contract.ReceiptStatusStarted, contract.ReceiptStatusCompleted}
 		if reports == "" { // the executor refuses the launch: the account's binding marker for this session is gone
 			refused := contract.HostEvents{HostId: host, ExecutionId: command.ExecutionID, Events: []contract.HostEvent{{
@@ -332,6 +339,28 @@ func TestAccountChangeStartsFreshNative(t *testing.T) {
 	teardown("torn-down", `{"removed":true}`)
 	turn("b", "", "native_reset", "thread-b3")
 	turn("b", "thread-b3", "", "thread-b3") // the new worktree's thread resumes
+
+	// A PM rotates even when its host and account stay the same.
+	t.Setenv("FLEET_PM_ROLLOVER_TURNS", "2")
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE session SET payload = payload ||
+		'{"role":"pm"}'::jsonb WHERE id = 'accounts'`); err != nil {
+		t.Fatal(err)
+	}
+	turn("b", "", pmRolloverStrategy, "thread-b4")
+	turn("b", "thread-b4", "", "thread-b4") // below the fresh threshold
+	turn("b", "", pmRolloverStrategy, "")   // the rollover launch fails to bind a thread
+	turn("b", "", pmRolloverStrategy, "thread-b5")
+	turn("b", "thread-b5", "", "thread-b5")
+
+	// Recorded input usage can rotate earlier than the turn threshold. A cache read is still model input.
+	t.Setenv("FLEET_PM_ROLLOVER_TURNS", "100")
+	t.Setenv("FLEET_PM_ROLLOVER_INPUT_TOKENS", "100")
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO execution_totals (execution_id, tokens_input, tokens_cache_read)
+		SELECT id, 20, 80 FROM execution WHERE session_id = 'accounts' AND started_at IS NOT NULL ORDER BY seq DESC LIMIT 1
+		ON CONFLICT (execution_id) DO UPDATE SET tokens_input = 20, tokens_cache_read = 80`); err != nil {
+		t.Fatal(err)
+	}
+	turn("b", "", pmRolloverStrategy, "thread-b6")
 }
 
 // Requirement: a bounded handoff (native_reset at ingest, host_move and account_change at dispatch) reads the reply

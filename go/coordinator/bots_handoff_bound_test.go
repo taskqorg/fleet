@@ -87,4 +87,29 @@ func TestBotCompatibilityHandoffIsBounded(t *testing.T) {
 		strings.Contains(moved.Text, "reply of "+id(first-1)) {
 		t.Fatalf("host change handoff is not bounded to the last %d turns:\n%s", hostMoveTurns, moved.Text)
 	}
+
+	// Once a PM rolls over, changing back to account a must not revive its retired native thread.
+	t.Setenv("FLEET_PM_ROLLOVER_TURNS", "1")
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		s, err := dispatchSessionByID(q, session)
+		if err != nil {
+			return err
+		}
+		run := &dispatchExecution{ID: "bot-run-next", HostID: ptr("pds")}
+		d := dispatchSpec{ProjectID: ptr("fleet"), Harness: "codex"}
+		s.NativeSessionID = ptr("thread-b")
+		if err := stagePMRollover(q, run, &s, d, "pm", nil); err != nil {
+			return err
+		}
+		if s.PMRolloverSeq == 0 || s.NativeSessionID != nil {
+			t.Fatal("the role-less PM profile did not rotate")
+		}
+		native, _, err := botAccountThread(q, run, &s, "a", "pds", "", d, []agentTurn{{executionID: id(0)}})
+		if native != "" {
+			t.Errorf("account a resumed retired native thread %q", native)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
