@@ -775,6 +775,12 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if !needsDecision && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || designStageExecution(latest)) {
 		return false, nil
 	}
+	if !needsDecision && deliveryPolicyForProject(q, deref(task.ProjectID)).autoAccept {
+		awaitsDelivery, err := taskAwaitsDelivery(q, task)
+		if err != nil || awaitsDelivery {
+			return false, err
+		}
+	}
 	if !needsDecision && (state == "in_progress" || state == "waiting") {
 		open = slices.DeleteFunc(open, func(offer db.TaskOpenAcceptancesRow) bool {
 			return slices.Contains(superseded, offer.ID)
@@ -2502,15 +2508,16 @@ type deliveryProjectPolicy struct {
 }
 
 type taskCompletionReq struct {
-	RequireHumanAcceptance *bool  `json:"requireHumanAcceptance"`
-	ManualAcceptance       *bool  `json:"manualAcceptance"`
-	AutoAccept             *bool  `json:"autoAccept"`
-	Acceptance             string `json:"acceptance"`
-	PrNumber               *int64 `json:"prNumber"`
-	PullRequest            any    `json:"pullRequest"`
-	PrURL                  string `json:"prUrl"`
-	Branch                 string `json:"branch"`
-	LiveCheck              any    `json:"liveCheck"`
+	RequireHumanAcceptance  *bool  `json:"requireHumanAcceptance"`
+	RequiresHumanAcceptance *bool  `json:"requiresHumanAcceptance"`
+	ManualAcceptance        *bool  `json:"manualAcceptance"`
+	AutoAccept              *bool  `json:"autoAccept"`
+	Acceptance              string `json:"acceptance"`
+	PrNumber                *int64 `json:"prNumber"`
+	PullRequest             any    `json:"pullRequest"`
+	PrURL                   string `json:"prUrl"`
+	Branch                  string `json:"branch"`
+	LiveCheck               any    `json:"liveCheck"`
 }
 
 type taskDeliveryMatch struct {

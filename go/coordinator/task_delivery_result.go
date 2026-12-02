@@ -151,7 +151,7 @@ func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 
 func taskRequiresHuman(t db.Task) bool {
 	req, err := taskAcceptancePolicy(t)
-	return err != nil || isTrue(req.RequireHumanAcceptance) || isTrue(req.ManualAcceptance) ||
+	return err != nil || isTrue(req.RequireHumanAcceptance) || isTrue(req.RequiresHumanAcceptance) || isTrue(req.ManualAcceptance) ||
 		strings.EqualFold(strings.TrimSpace(req.Acceptance), "human") || strings.EqualFold(strings.TrimSpace(req.Acceptance), "manual")
 }
 
@@ -160,6 +160,29 @@ var (
 	prDestinationPattern         = regexp.MustCompile(`(?i)\b(?:pull requests?|prs?|merge requests?|mrs?)\b`)
 	optionalPRDestinationPattern = regexp.MustCompile(`(?i)\b(?:any|optional|no|without) (?:reviewed )?(?:fleet )?(?:pull requests?|prs?|merge requests?|mrs?)\b`)
 )
+
+func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
+	destination := deref(t.ResultDestination)
+	return req.PrNumber != nil || req.PullRequest != nil || req.PrURL != "" || req.Branch != "" ||
+		len(explicitPRRefs(destination)) != 0 || strings.Contains(destination, "/-/merge_requests/") ||
+		prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(destination, ""))
+}
+
+func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
+	req, _ := taskAcceptancePolicy(t)
+	if taskRequiresPR(t, req) || landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) {
+		return true, nil
+	}
+	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
+		return err == nil, err
+	}
+	stages, err := taskDeliveryStages(q, []string{t.ID})
+	if err != nil || stages[t.ID] != "" {
+		return stages[t.ID] != "", err
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
+	return len(refs) != 0, err
+}
 
 func canAutoAcceptNonPRBotResult(t db.Task, run db.TaskAcceptanceExecutionRow, botID string, projectAutoAccept bool) bool {
 	if botID == "" || !projectAutoAccept || run.Kind != db.ExecutionKindAgentRun ||
@@ -171,11 +194,8 @@ func canAutoAcceptNonPRBotResult(t db.Task, run db.TaskAcceptanceExecutionRow, b
 		return false
 	}
 	check, err := taskLiveCheck(t)
-	destination := deref(t.ResultDestination)
 	return err == nil && check == "" && !landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) &&
-		req.PrNumber == nil && req.PullRequest == nil && req.PrURL == "" && req.Branch == "" &&
-		len(explicitPRRefs(destination)) == 0 && !strings.Contains(destination, "/-/merge_requests/") &&
-		!prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(destination, ""))
+		!taskRequiresPR(t, req)
 }
 
 // A confirmed report can complete bot work directly, before any inbox question exists.
@@ -195,17 +215,6 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 			return false, nil
 		}
 		legacy = append(legacy, offer.ID)
-	}
-	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	stages, err := taskDeliveryStages(q, []string{t.ID})
-	if err != nil || stages[t.ID] != "" {
-		return false, err
-	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
-	if err != nil || len(refs) != 0 {
-		return false, err
 	}
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
 	if err != nil || reply {
@@ -496,7 +505,7 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	}
 	for key := range requirements {
 		switch key {
-		case "requireHumanAcceptance", "manualAcceptance", "autoAccept", "acceptance", "prNumber",
+		case "requireHumanAcceptance", "requiresHumanAcceptance", "manualAcceptance", "autoAccept", "acceptance", "prNumber",
 			"pullRequest", "prUrl", "branch", "liveCheck", "artifacts":
 		default:
 			return false
@@ -735,34 +744,44 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if _, err := settleTask(q, taskID, ""); err != nil {
 		return false, err
 	}
+	req, policyErr := taskAcceptancePolicy(t)
+	if !earlier && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
+		(req.AutoAccept == nil || *req.AutoAccept) {
+		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
+		if err != nil {
+			return false, err
+		}
+		legacy := make([]string, 0, len(open))
+		for _, offer := range open {
+			legacy = append(legacy, offer.ID)
+		}
+		if err := questionsWithdraw(q, legacy); err != nil {
+			return false, err
+		}
+		if err := acceptTaskResult(q, taskID, deliveryActor, selected.artifacts); err != nil {
+			return false, err
+		}
+		return true, audit(q, taskID, "delivery_reconciled", nil, pr, auditExtra{ProjectID: t.ProjectID, Reason: "auto_accepted"})
+	}
 	offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s", pr.Number, pr.Repo, t.Title)
 	if pr.Release != "" {
 		offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s", pr.Number, pr.Repo, pr.Release, t.Title)
 	}
-	qid, err := requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier}, nil, &offerText, deliveryActor, &pr)
+	_, err = requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier}, nil, &offerText, deliveryActor, &pr)
 	if err != nil {
 		return false, err
 	}
-	req, policyErr := taskAcceptancePolicy(t)
-	autoAccept := !earlier && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
-		(req.AutoAccept == nil || *req.AutoAccept)
-	if !autoAccept {
-		if t.State == db.TaskStateQueued {
-			current, err := taskLoad(q, taskID)
-			if err != nil {
-				return false, err
-			}
-			if current.State == db.TaskStateQueued {
-				_, err = taskTransition(q, taskID, "blocked", awaitingResult)
-				return err == nil, err
-			}
+	if t.State == db.TaskStateQueued {
+		current, err := taskLoad(q, taskID)
+		if err != nil {
+			return false, err
 		}
-		return true, nil
+		if current.State == db.TaskStateQueued {
+			_, err = taskTransition(q, taskID, "blocked", awaitingResult)
+			return err == nil, err
+		}
 	}
-	if _, err := answerQuestion(q, qid, "accepted", deliveryActor, nil); err != nil {
-		return false, err
-	}
-	return true, audit(q, taskID, "delivery_reconciled", nil, pr, auditExtra{ProjectID: t.ProjectID, Reason: "auto_accepted"})
+	return true, nil
 }
 
 // A reportless successful tail turn cannot replace an earlier eligible work

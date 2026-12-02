@@ -12,9 +12,8 @@ import (
 	"fleet/coordinator/db"
 )
 
-// Requirement: delivered results reach acceptance from the same wait and question
-// created by worker_done or an explicit acceptance request. Policy, live evidence,
-// and a rejection of the result still control whether Fleet can answer.
+// Requirement: verified delivery completes eligible results without creating a question or PilotQ card.
+// Human policy, required live evidence, earlier offers and prior rejections still control acceptance.
 func TestDeliveredTaskAcceptance(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	headers := e.ownerHeaders()
@@ -24,6 +23,10 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const chat int64 = 918369 // invented
+	exec(t, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'en')`, testOwnerEmail, chat)
+	exec(t, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
+	e.opInto(t, "person_settings_set", doc{"telegramNotify": doc{"acceptance": "instant"}}, headers, &contract.PersonSettings{})
 	for id, auto := range map[string]any{"delivery-auto": nil, "delivery-manual": false} {
 		var created map[string]any
 		e.opInto(t, "project_create", map[string]any{"id": id, "requestId": id, "content": map[string]any{
@@ -36,13 +39,16 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 
 	landedAt := time.Now().UTC().Truncate(time.Second)
 	for i, tc := range []struct {
-		name, requirements                                                                              string
-		projectManual, liveCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
+		name, requirements                                                                                                        string
+		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 	}{
 		{name: "worker report", requirements: "{}"},
+		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
 		{name: "post-delivery verification", requirements: "{}", liveCheck: true},
+		{name: "failed post-install verification", requirements: "{}", liveCheck: true, failedCheck: true},
 		{name: "project opt-out", requirements: "{}", projectManual: true},
 		{name: "human required", requirements: `{"requireHumanAcceptance":true}`},
+		{name: "explicit requiresHumanAcceptance flag", requirements: `{"requiresHumanAcceptance":true}`, missingReport: true},
 		{name: "human required with malformed unrelated metadata", requirements: `{"requireHumanAcceptance":true,"branch":[]}`},
 
 		{name: "prior rejection", requirements: "{}", rejected: true},
@@ -67,10 +73,23 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			if tc.liveCheck {
 				expected += "\nLanding: wait — live check: verify on production."
 			}
+			destination := pr.URL
+			if tc.forgeLinked {
+				destination = ""
+			}
 			exec(t, `INSERT INTO task (id,project_id,title,state,expected_outcome,completion_requirements,result_destination)
-				VALUES ($1,$2,$3,'in_progress',$4,$5,$6)`, id, project, tc.name, expected, tc.requirements, pr.URL)
+				VALUES ($1,$2,$3,'in_progress',$4,$5,$6)`, id, project, tc.name, expected, tc.requirements, destination)
 			sid := "session-" + id
 			exec(t, `INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,$2,$3,$4)`, sid, project, id, testOwnerEmail)
+			if tc.forgeLinked {
+				pr.Branch = "fleet/" + sid
+				if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+					return audit(q, "forge:"+pr.Branch, "code-review", nil,
+						doc{"taskId": id, "repo": pr.Repo, "branch": pr.Branch, "headSha": pr.HeadSHA}, auditExtra{ProjectID: &project})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			report := func(eid string, end time.Time, reportOutcome string, liveKey string) {
 				t.Helper()
 				exec(t, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,data,directed_by)
@@ -137,16 +156,41 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 				return count
 			}
+			assertPilotQCards := func(want int) {
+				t.Helper()
+				if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+					return telegramPrivateDecisions(q, time.Now())
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var count int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox o JOIN question q ON o.id='qp:'||q.id
+					WHERE q.task_id=$1 AND q.kind='acceptance' AND o.chat_id=$2`, id, chat).Scan(&count); err != nil || count != want {
+					t.Fatalf("PilotQ acceptance cards = %d, want %d, err = %v", count, want, err)
+				}
+			}
 			outcome := "succeeded"
 			if tc.missingReport {
 				outcome = ""
 			}
 			report("run-"+id, landedAt.Add(-time.Second), outcome, "")
+			var retainedArtifact string
+			if tc.forgeLinked {
+				retainedArtifact = newID()
+				exec(t, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state)
+					VALUES($1,'prod',$2,5,'text/plain','verification.txt',$3,$4,$5,'stored')`,
+					retainedArtifact, sha256hex([]byte("proof")), "run-"+id, id, project)
+			}
 			var original contract.QuestionRow
-			if tc.existingOffer {
+			if tc.existingOffer || tc.rejected {
 				original = offer()
-			} else if !tc.missingReport && !tc.liveCheck {
+			} else if tc.projectManual {
 				original = open()
+			} else {
+				assertPilotQCards(0)
+				if count := questionCount(); count != 0 {
+					t.Fatalf("worker report opened %d acceptance questions before delivery", count)
+				}
 			}
 			if tc.rejected {
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -173,9 +217,19 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			retain(pr)
 			unknown := pr
 			unknown.Delivered, unknown.ReleaseCovered, unknown.InstalledOn = false, false, nil
+			if tc.name == "worker report" {
+				installing := unknown
+				installing.Stage = "installing"
+				retain(installing)
+				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+				assertPilotQCards(0)
+				if task := get(); task.State == "completed" || questionCount() != 0 {
+					t.Fatalf("unverified install moved task to %s with %d open questions", task.State, questionCount())
+				}
+			}
+			retain(pr)
 			retain(unknown) // An observer gap cannot revoke the prior exact installation.
 			var earlierArtifact, legacyDecision string
 			if tc.liveCheck {
@@ -185,6 +239,19 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					return err
 				}); err != nil {
 					t.Fatal(err)
+				}
+				if tc.failedCheck {
+					checkRun := "check-" + id
+					report(checkRun, landedAt.Add(2*time.Second), "failed", "")
+					exec(t, `INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline)
+						VALUES ($1,$2,$3,$4,now())`, proof.VerificationKey, id, project, checkRun)
+					runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+					assertPilotQCards(0)
+					if task := get(); task.State == "completed" || questionCount() != 0 {
+						t.Fatalf("failed live check moved task to %s with %d open questions", task.State, questionCount())
+					}
+					assertTaskRecoveryProblem(t, e, id, "delivery", "without an affirmative live check")
+					return
 				}
 				// Use the exact retained target. A later watch turn may end without a report.
 				report("verified-"+id, landedAt.Add(2*time.Second), "succeeded", proof.VerificationKey)
@@ -260,20 +327,21 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				if got := open(); original.Id != "" && got.Id != original.Id {
 					t.Fatalf("reconciliation replaced the same result offer: %s, want %s", got.Id, original.Id)
 				}
+				assertPilotQCards(1)
 				return
 			}
-			if task := get(); task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
+			task := get()
+			if task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
 				t.Fatalf("task state = %s, acceptedBy = %q", task.State, deref(task.AcceptedBy))
 			}
-			if original.Id != "" {
-				var state, answer, answeredBy string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,coalesce(answer,''),coalesce(answered_by,'')
-					FROM question WHERE id=$1`, original.Id).Scan(&state, &answer, &answeredBy); err != nil {
-					t.Fatal(err)
-				}
-				if state != "answered" || answer != "accepted" || answeredBy != deliveryActor {
-					t.Fatalf("original question: state=%s answer=%q answeredBy=%q", state, answer, answeredBy)
-				}
+			if retainedArtifact != "" && !slices.Contains(task.AcceptedArtifactIds, retainedArtifact) {
+				t.Fatalf("auto-acceptance lost the stored result artifact: %v", task.AcceptedArtifactIds)
+			}
+			assertPilotQCards(0)
+			var count int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question
+				WHERE task_id=$1 AND kind='acceptance' AND NOT (id=$2 AND state='withdrawn')`, id, original.Id).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("delivery created or left %d acceptance questions, err = %v", count, err)
 			}
 			var audits int
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='delivery_reconciled'

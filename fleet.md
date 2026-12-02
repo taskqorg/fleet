@@ -107,6 +107,8 @@ The task director or Fleet owner can start a stored pipeline as primary work thr
 
 An exact task-linked delivery can supply a result independently when its required delivery stage, live check and artifacts are verified and there is no contradictory report or pending work. [Fleet release evidence](docs/designs/fleet-host-updates.md#delivery-evidence) defines how native and UI releases qualify. Human acceptance policy applies to both result sources.
 
+When project policy enables automatic delivery acceptance, worker reports for known PR deliveries wait for delivery reconciliation. `fleet:delivery` completes the eligible current result directly, without opening an acceptance question or sending a PilotQ card. Fleet repository delivery requires a merge through the CI-protected queue and verified landing on the required targets. Explicit human acceptance and project or task opt-outs retain a human offer. Failed post-install verification enters delivery recovery, where the duty bot escalates decisions that require a person.
+
 For an ordinary agent result, an explicit acceptance request can also offer a confirmed successful execution whose work report was not filed, unless incomplete work was reported.
 
 Required artifacts must be stored for that execution and the acceptance identifies the retained artifacts it offers. Active or queued continuation supersedes a pending acceptance. An operator may explicitly select an eligible earlier result after work ends, or supply an external result for a task without a Fleet execution.
