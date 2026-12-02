@@ -437,6 +437,11 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
+  .lr-in .stall-reason {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .stall-since {
     flex: none;
     white-space: nowrap;
