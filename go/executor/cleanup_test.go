@@ -64,25 +64,48 @@ func TestSweepTmp(t *testing.T) {
 func TestSweepSessions(t *testing.T) {
 	root := t.TempDir()
 	old := time.Now().Add(-48 * time.Hour)
-	for _, d := range []string{"done/input", "fresh", "busy", "wt/worktree", "aside/worktree.stale-1", "ws/workspaces/k/worktree"} {
+	for _, d := range []string{"done/input", "fresh", "busy", "wt/worktree", "aside/worktree.stale-1", "ws/workspaces/k/worktree", "collision", ".sweep-collision/protected"} {
 		os.MkdirAll(filepath.Join(root, d), 0o700)
 	}
 	os.WriteFile(filepath.Join(root, "done/input/f"), []byte("12345"), 0o600)
 	os.MkdirAll(filepath.Join(root, "done/go-cache/x"), 0o700)
 	os.Chmod(filepath.Join(root, "done/go-cache/x"), 0o500) // read-only, as a Go module cache is
 	filepath.Walk(root, func(p string, _ os.FileInfo, _ error) error {
-		if !strings.HasPrefix(p, filepath.Join(root, "fresh")) {
+		if !strings.HasPrefix(p, filepath.Join(root, "fresh")) && !strings.HasPrefix(p, filepath.Join(root, ".sweep-collision")) {
 			os.Chtimes(p, old, old)
 		}
 		return nil
 	})
-	c := sweepSessions([]string{root, filepath.Join(root, "missing")}, func(s string) bool { return s == "busy" }, 24*time.Hour, time.Now())
+	diagnostic := &inventoryDiagnostic{host: "windows-fixture", secret: []byte("invented-fixture-key")}
+	roots := []string{root, filepath.Join(root, "missing")}
+	c := sweepSessions(roots, func(s string) contract.InventoryOutcome {
+		if s == "busy" {
+			return contract.InventoryOutcomeBusyLaunch
+		}
+		return ""
+	}, 24*time.Hour, time.Now(), diagnostic)
 	if c.dirs != 1 || c.bytes != 5 {
 		t.Fatalf("%+v", c)
 	}
 	for d, want := range map[string]bool{"done": false, "fresh": true, "busy": true, "wt": true, "aside": true, "ws": true} {
 		if _, err := os.Stat(filepath.Join(root, d)); (err == nil) != want {
 			t.Fatal(d, err)
+		}
+	}
+	takeInventory(roots, diagnostic)
+	outcomes := make(map[string]contract.InventorySweepOutcome)
+	for _, r := range diagnostic.sample.Sweep {
+		outcomes[r.Key] = r.Outcome
+	}
+	removed := diagnostic.key(filepath.Join(root, "done"))
+	failed := diagnostic.key(filepath.Join(root, "collision"))
+	if diagnostic.incomplete || outcomes[removed] != contract.InventorySweepOutcomeRemoved ||
+		outcomes[failed] != contract.InventorySweepOutcomeRenameFailed {
+		t.Fatalf("ordinary sweep evidence: %+v", diagnostic.sample.Sweep)
+	}
+	for _, d := range diagnostic.sample.Directories {
+		if d.Key == removed {
+			t.Fatal("removed directory still in post-sweep census")
 		}
 	}
 }

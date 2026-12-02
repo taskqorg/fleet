@@ -508,7 +508,8 @@
         "diagnosis": {
           "$comment": "the executor's report for host_diagnose, sent once after a poll reply with diagnose true; absent otherwise and on older hosts",
           "$ref": "#/$defs/HostDiagnosis"
-        }
+        },
+        "inventoryDiagnostic": {"$comment": "Optional InventoryDiagnostic, decoded independently of the ordinary poll."}
       }
     },
     "HostDiagnosis": {"type": "object", "required": ["at", "logTail", "outbox", "outboxFailed", "transfersFailed", "commands"], "$comment": "What a person used to read on the host (docs/designs/fleet-system-management.md#hosts, host_diagnose): built by the executor (diagnose.go), credentials redacted.", "properties": {"at": {"$comment": "when the executor built it, ms", "type": "integer"}, "pid": {"type": "integer"}, "startedAt": {"$comment": "when this executor process started, ms", "type": "integer"}, "logPath": {"$comment": "the log file the tail is from", "type": "string"}, "logTail": {"$comment": "the last lines of the executor log, oldest first, each with its UTC time", "type": "array", "items": {"type": "string"}}, "outbox": {"$ref": "#/$defs/DiagnosisOutbox"}, "outboxFailed": {"$comment": "the outbox rows the coordinator refused in the last day (journal outbox_failed), newest first, at most 20", "type": "array", "items": {"$ref": "#/$defs/DiagnosisOutboxFailed"}}, "transfersFailed": {"$comment": "artifact transfers that failed in the last day, newest first", "type": "array", "items": {"$ref": "#/$defs/DiagnosisTransfer"}}, "commands": {"$comment": "commands in the journal that are not settled, oldest first", "type": "array", "items": {"$ref": "#/$defs/DiagnosisCommand"}}, "inventory": {"$ref": "#/$defs/DiagnosisInventory"}, "firstExecutorProbe": {"$ref": "#/$defs/ExecutorProbeEvidence"}}},
@@ -543,6 +544,48 @@
     "InventoryRoot": {"type": "string", "enum": ["effective", "legacy"]},
     "InventoryLayout": {"type": "string", "enum": ["direct", "workspace"]},
     "InventoryOutcome": {"type": "string", "enum": ["busy-launch", "busy-command", "busy-launch-and-command", "journal-read-error", "git-common-dir-error", "uncommitted", "git-status-error", "unpushed", "git-reachability-error", "teardown-failed", "no-worktree", "worktree-remove-failed", "removed"]},
+    "InventoryDiagnostic": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["inventoryAt", "directories", "sweep", "reconciled"],
+      "properties": {
+        "inventoryAt": {"type": "integer", "minimum": 1},
+        "directories": {"type": "array", "items": {"$ref": "#/$defs/InventoryDirectory"}},
+        "sweep": {"type": "array", "items": {"$ref": "#/$defs/InventorySweepReceipt"}},
+        "reconciled": {"type": "array", "items": {"$ref": "#/$defs/InventoryReconcileReceipt"}}
+      }
+    },
+    "InventoryDirectory": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["key", "root", "bytes", "worktree"],
+      "properties": {
+        "key": {"type": "string", "$comment": "Lowercase hexadecimal HMAC-SHA-256."},
+        "root": {"$ref": "#/$defs/InventoryRoot"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "worktree": {"type": "boolean"}
+      }
+    },
+    "InventorySweepReceipt": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["key", "outcome"],
+      "properties": {
+        "key": {"type": "string", "$comment": "Lowercase hexadecimal HMAC-SHA-256."},
+        "outcome": {"$ref": "#/$defs/InventorySweepOutcome"}
+      }
+    },
+    "InventorySweepOutcome": {"type": "string", "enum": ["worktree-like", "protected", "recent", "busy", "journal-read-error", "rename-failed", "remove-failed", "removed"]},
+    "InventoryReconcileReceipt": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["key", "layout", "outcome"],
+      "properties": {
+        "key": {"type": "string", "$comment": "Lowercase hexadecimal HMAC-SHA-256."},
+        "layout": {"$ref": "#/$defs/InventoryLayout"},
+        "outcome": {"$ref": "#/$defs/InventoryOutcome"}
+      }
+    },
     "DrainReport": {
       "type": "object",
       "required": ["target", "since", "fenced", "waitsFor"],
@@ -600,6 +643,7 @@
       "required": ["keep", "teardown", "unknown"],
       "properties": {
         "inventoryAt": { "$comment": "timestamp in ms of the coordinator's saved inventory, absent on older coordinators", "type": "integer" },
+        "retainDiagnostic": {"type": "boolean"},
         "keep": { "type": "integer" },
         "teardown": { "$comment": "sessions whose teardown the coordinator queued; the host gets the commands on its next poll", "type": "array", "items": { "type": "string" } },
         "unknown": { "$comment": "sessions the coordinator has no live row for: the host tears their worktrees down itself", "type": "array", "items": { "type": "string" } }
@@ -772,7 +816,8 @@
         "diagnose": {
           "$comment": "true when host_diagnose asked for a report since the host's latest one: the executor sends PollRequest.diagnosis in its next poll",
           "type": "boolean"
-        }
+        },
+        "inventoryDiagnosticAck": {"$comment": "Inventory timestamp consumed by this poll, including replays and superseded samples.", "type": "integer"}
       }
     },
     "Command": {

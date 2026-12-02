@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -79,8 +81,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	}); err != nil {
 		return out, err
 	}
-	at := nowMs()
-	summary := inventorySummary{HostDiskReading: contract.HostDiskReading{At: float64(at), Projects: []contract.HostDiskProject{}}}
+	summary := inventorySummary{HostDiskReading: contract.HostDiskReading{Projects: []contract.HostDiskProject{}}}
 	if b.Disk != nil {
 		summary.Disk = *b.Disk
 	}
@@ -109,16 +110,21 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			out.Keep++
 		}
 	}
-	var saved int64
+	var at, saved int64
+	var windows bool
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
 		var prev inventorySummary
 		if r, err := q.db().HostObservationOf(q.ctx(), host); err == nil {
 			var p struct {
-				Inventory inventorySummary `json:"inventory"`
+				Inventory inventorySummary  `json:"inventory"`
+				Platform  contract.Platform `json:"platform"`
 			}
 			json.Unmarshal(r.Payload, &p)
 			prev = p.Inventory
+			windows = p.Platform == contract.PlatformWin32
 		}
+		at = max(nowMs(), int64(prev.At)+1)
+		summary.At = float64(at)
 		for _, r := range queue {
 			verdict, err := inventoryTeardownOf(q, host, r)
 			if err != nil {
@@ -176,8 +182,48 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	})
 	if err == nil && saved > 0 {
 		out.InventoryAt = &at
+		if windows {
+			out.RetainDiagnostic = ptr(true)
+		}
 	}
 	return out, err
+}
+
+var inventoryDiagnosticKey = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Decode the optional projection independently so malformed evidence cannot hold up a host's commands.
+func recordInventoryDiagnostic(q *Request, host string, b *contract.PollRequest) *int64 {
+	if b.Platform != contract.PlatformWin32 || len(b.InventoryDiagnostic) == 0 {
+		return nil
+	}
+	sample, err := decodeValid[contract.InventoryDiagnostic](b.InventoryDiagnostic, true)
+	if err != nil || sample.InventoryAt <= 0 {
+		return nil
+	}
+	for _, d := range sample.Directories {
+		if d.Bytes < 0 || !inventoryDiagnosticKey.MatchString(d.Key) {
+			return nil
+		}
+	}
+	for _, r := range sample.Sweep {
+		if !inventoryDiagnosticKey.MatchString(r.Key) {
+			return nil
+		}
+	}
+	for _, r := range sample.Reconciled {
+		if !inventoryDiagnosticKey.MatchString(r.Key) {
+			return nil
+		}
+	}
+	if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + host}, func(q *Request) error {
+		return q.db().HostInventoryDiagnosticSet(q.ctx(), db.HostInventoryDiagnosticSetParams{
+			ID: host, InventoryAt: sample.InventoryAt, Snapshot: jsonBytes(sample),
+		})
+	}); err != nil {
+		log.Print("host inventory diagnostic storage failed")
+		return nil
+	}
+	return &sample.InventoryAt
 }
 
 // inventoryTeardownOf queues the teardown of a settled session. An unresolvable workspace on the owning host

@@ -10,6 +10,29 @@ import (
 	"time"
 )
 
+const hostInventoryDiagnosticSet = `-- name: HostInventoryDiagnosticSet :exec
+UPDATE host_observation
+SET payload = jsonb_set(payload, '{inventoryDiagnostics}',
+  jsonb_build_array($1::jsonb) ||
+    CASE WHEN payload #> '{inventoryDiagnostics,0}' IS NULL THEN '[]'::jsonb
+         ELSE jsonb_build_array(payload #> '{inventoryDiagnostics,0}') END)
+WHERE id = $2::text AND payload->>'platform' = 'win32'
+  AND payload #> '{inventory,at}' = to_jsonb($3::bigint)
+  AND (payload #> '{inventoryDiagnostics,0,inventoryAt}') IS DISTINCT FROM to_jsonb($3::bigint)
+`
+
+type HostInventoryDiagnosticSetParams struct {
+	Snapshot    []byte
+	ID          string
+	InventoryAt int64
+}
+
+// A replay, superseded sample or non-Windows host cannot advance the pair.
+func (q *Queries) HostInventoryDiagnosticSet(ctx context.Context, arg HostInventoryDiagnosticSetParams) error {
+	_, err := q.db.Exec(ctx, hostInventoryDiagnosticSet, arg.Snapshot, arg.ID, arg.InventoryAt)
+	return err
+}
+
 const hostInventorySet = `-- name: HostInventorySet :execrows
 UPDATE host_observation SET payload = payload || jsonb_build_object('inventory', $1::jsonb) WHERE id = $2::text
 `

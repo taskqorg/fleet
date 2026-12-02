@@ -46,6 +46,7 @@ type executor struct {
 	browserHealth productionBrowserHealth
 	siteHealth    siteAccessHealth
 	lastInventory atomic.Pointer[contract.DiagnosisInventory]
+	inventorySend atomic.Pointer[pendingInventoryDiagnostic]
 	startedAt     int64 // UTC microseconds, stable for this process image, including after an in-place exec
 	firstPollSent atomic.Bool
 	loadMu        sync.Mutex
@@ -435,6 +436,14 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		body.Diagnosis.Inventory = e.lastInventory.Load()
 		body.Diagnosis.FirstExecutorProbe = update.FirstExecutorProbe
 	}
+	var payload any = body
+	diagnostic := e.inventorySend.Load()
+	if diagnostic != nil && platformID == contract.PlatformWin32 {
+		body.InventoryDiagnostic = diagnostic.body
+		if wire := enc(body); len(wire) <= maxRequestBytes {
+			payload = json.RawMessage(wire)
+		}
+	}
 	var a answer
 	var pollOutcome string
 	first := e.firstPollSent.CompareAndSwap(false, true)
@@ -450,9 +459,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		}()
 	}
 	if wait > 0 {
-		a = sendPoll(ctx, e.url, e.token, pollRoute+"?wait="+wait.String(), body)
+		a = sendPoll(ctx, e.url, e.token, pollRoute+"?wait="+wait.String(), payload)
 	} else {
-		a = sendWithClient(ctx, outboxClient, e.url, e.token, pollRoute, pollRoute, body)
+		a = sendWithClient(ctx, outboxClient, e.url, e.token, pollRoute, pollRoute, payload)
 	}
 	pollOutcome = commandPollOutcome(a)
 	if a.status == 410 && strings.Contains(a.text, "host-removed") {
@@ -482,6 +491,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 			a.kind, a.text = answerRetry, "invalid poll reply: "+err.Error()
 			sig.PollOk, sig.PollError = pollFields(a)
 		} else {
+			if diagnostic != nil && reply.InventoryDiagnosticAck != nil && *reply.InventoryDiagnosticAck == diagnostic.at {
+				e.inventorySend.CompareAndSwap(diagnostic, nil)
+			}
 			sig.Target = reply.Target
 			if reply.Diagnose != nil && *reply.Diagnose {
 				diagnoseNext.Store(true) // host_diagnose: the next poll carries the report

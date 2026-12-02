@@ -48,7 +48,12 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 		t.Fatal("stored outputs kept the worktree", str0(r.Reason))
 	}
 	unknown := add("unknown")
-	entries, disk := takeInventory([]string{filepath.Join(root, "sessions")})
+	key, err := inventorySecret(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := &inventoryDiagnostic{host: "windows-fixture", secret: key}
+	entries, disk := takeInventory([]string{filepath.Join(root, "sessions")}, diagnostic)
 	if len(entries) != 2 || *disk.SessionsWorktreeCount != 2 || !entries[0].output {
 		t.Fatal("inventory", len(entries), *disk.SessionsWorktreeCount)
 	}
@@ -72,7 +77,7 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 	entries = append(entries, inventoryEntry{id: brokenID, root: filepath.Join(root, "legacy"), legacy: true, worktrees: []string{broken}})
 	e := &executor{db: db}
 	a := answer{kind: answerOK, value: json.RawMessage(`{"keep":1,"teardown":[],"unknown":["unknown","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"],"inventoryAt":456}`)}
-	report, c := e.reconcileInventory(123, entries, a)
+	report, c := e.reconcileInventory(123, entries, a, diagnostic)
 	if err := report.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,11 +100,33 @@ func TestTeardownDropsStoredOutput(t *testing.T) {
 		got.Layout != contract.InventoryLayoutWorkspace || got.Root != contract.InventoryRootLegacy || str0(got.SessionId) != brokenID {
 		t.Fatalf("broken workspace: %+v", got)
 	}
+	reloaded, err := inventorySecret(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := &inventoryDiagnostic{host: diagnostic.host, secret: reloaded}
+	otherHost := &inventoryDiagnostic{host: "other-fixture", secret: reloaded}
+	if k := diagnostic.key(unknown); k != next.key(unknown) || k == otherHost.key(unknown) {
+		t.Fatal("diagnostic keys must survive a restart and stay host-scoped")
+	}
+	if diagnostic.incomplete || len(diagnostic.sample.Directories) != 3 ||
+		len(diagnostic.sample.Reconciled) != 3 ||
+		diagnostic.sample.Reconciled[1].Key != diagnostic.key(unknown) ||
+		diagnostic.sample.Reconciled[1].Outcome != contract.InventoryOutcomeRemoved ||
+		diagnostic.sample.Reconciled[2].Outcome != contract.InventoryOutcomeGitCommonDirError {
+		t.Fatalf("invalid projected outcome: %+v", diagnostic.sample)
+	}
+	if wire := enc(diagnostic.sample); strings.Contains(wire, root) || strings.Contains(wire, id) {
+		t.Fatal("diagnostic exposed a directory path or session identifier")
+	}
 }
 
 // Failed scheduled exchanges expose a class even when no candidate can be evaluated.
 func TestInventoryResponseFailure(t *testing.T) {
 	e := &executor{}
+	last := &pendingInventoryDiagnostic{at: 122}
+	e.inventorySend.Store(last)
+	d := &inventoryDiagnostic{}
 	const rawDetail = "/fixture/private/path"
 	for _, tc := range []struct {
 		answer answer
@@ -110,13 +137,21 @@ func TestInventoryResponseFailure(t *testing.T) {
 		{answer{kind: answerOK, value: json.RawMessage(`{"unknown":false}`)}, contract.InventoryResponseDecodeFailed},
 		{answer{kind: answerOK, value: json.RawMessage(`null`)}, contract.InventoryResponseDecodeFailed},
 	} {
-		report, c := e.reconcileInventory(123, nil, tc.answer)
+		report, c := e.reconcileInventory(123, nil, tc.answer, d)
 		if report.Response != tc.want || report.InventoryAt != nil || len(report.Candidates) != 0 || c.dirs != 0 {
 			t.Fatalf("failed inventory: %+v, %+v", report, c)
+		}
+		if e.inventorySend.Load() != last {
+			t.Fatal("failed inventory replaced pending evidence")
 		}
 		if b, err := json.Marshal(report); err != nil || strings.Contains(string(b), rawDetail) {
 			t.Fatal("failed inventory must expose only classified fields")
 		}
+	}
+	d.incomplete = true
+	e.retainInventoryDiagnostic(d, 123)
+	if e.inventorySend.Load() != last {
+		t.Fatal("incomplete census replaced pending evidence")
 	}
 }
 

@@ -1172,6 +1172,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
 		return contract.PollReply{}, err
 	}
+	inventoryDiagnosticAck := recordInventoryDiagnostic(q, host, b)
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
 	var err error
@@ -1218,7 +1219,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 		}
 	}
 replyNow:
-	reply := contract.PollReply{Commands: out, Target: pace.target, AutoUpdate: ptr(autoUpdateOf(q.host))}
+	reply := contract.PollReply{Commands: out, Target: pace.target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
 	if pollWantsDiagnosis(q, host) {
 		reply.Diagnose = ptr(true)
 	}
