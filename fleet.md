@@ -95,15 +95,15 @@ Own work from task creation to an accepted result:
 
 The queue advances automatically when dependencies, a suitable executor and environment, granted access and resource limits permit. Human decisions or project rules may require a pause.
 
-A task may have multiple executions for creation, review and rework. Later executions preserve earlier results and checks. Task attempt counts include only task-bound agent turns (`agent_run`).
+A task can have creation, review and rework executions. Later executions preserve earlier results and checks. Only task-bound agent runs (`agent_run`) count as attempts.
 
-Created tasks continue without an open PM session; closing a session window does not cancel the task. An agent finishing does not establish task acceptance.
+Tasks run without an open PM session and survive its window closing. Agent completion alone cannot establish task acceptance.
 
-Project and task rules govern acceptance. Operators can inspect and intervene. Auto-accepting an agent result requires confirmed execution and report success. Eligible bot-created or bot-managed results without a PR requirement complete without a card.
+Project and task rules govern acceptance. Operators can inspect and intervene. Auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results without a PR requirement complete without a card.
 
-Acceptance selects primary work. A director starts a primary worker from outside the task. A confirmed successful primary pipeline supplies its verified canonical artifact. Work started within the task, a pipeline invocation and a step cannot replace the parent task result.
+Acceptance selects primary work. A director starts a primary worker outside the task. A confirmed successful primary pipeline supplies its verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result.
 
-The task director or Fleet owner starts a stored primary pipeline with `pipeline_run_create`, naming the task and project. Reruns retain the task. Admission checks task state, blocking questions, dependencies and pending work.
+The task director or Fleet owner starts a stored primary pipeline via `pipeline_run_create` with task and project. Reruns retain the task. Admission checks task state, blocking questions, dependencies and pending work.
 
 An exact task-linked delivery supplies a result once the [required stage](docs/designs/fleet-host-updates.md#delivery-evidence), live check and artifacts are verified, with no contradictory report or pending work. Human acceptance policy applies to both result sources.
 
@@ -111,41 +111,41 @@ With automatic delivery acceptance enabled, known PR results wait for delivery. 
 
 An explicit offer of an ordinary agent result may select a confirmed successful execution without a work report. A report of incomplete work blocks the offer.
 
-An offer names its retained artifacts. Required artifacts must be stored for the execution. Active or queued continuation supersedes a pending offer. After work ends, an operator may select an eligible earlier result. An operator may supply an external result for a task without a Fleet execution.
+Offers name retained artifacts and require the execution's mandatory artifacts to be stored. Active or queued continuation supersedes a pending offer. After work ends, an operator can select an eligible earlier result. Operators can supply an external result for a task without a Fleet execution.
 
-An open, explicitly selected earlier-result offer survives delivery reconciliation while its execution, artifacts and required delivery evidence remain eligible. It requires an explicit answer.
+An open offer for an explicitly selected earlier result survives delivery reconciliation while its execution, artifacts and required delivery evidence stay eligible. Require an explicit answer.
 
 If a later confirmed successful agent turn has no work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. The offer names the earlier execution and requires an explicit answer.
 
-Acceptance offers go to people, including on bot-managed tasks. Each shows the result summary and available checks, with references to its task, selected artifacts and observed pull request and release. Missing evidence stays unknown.
+Send acceptance offers to people, including for bot-managed tasks. Show the result summary, available checks, task, selected artifacts and observed PR and release. Missing evidence stays unknown.
 
-An operator may reject an open offer after its result loses eligibility. The rejection applies to the offered result.
+An operator may reject an open offer after its result loses eligibility. Reject only the offered result.
 
-Before continuing a task session, Fleet reconciles missing results against eligible deliveries, answers and pending work. [Post-release verification](docs/designs/fleet-system-management.md#post-release-verification) bounds reconciliation.
+Before continuing a task session, [reconcile](docs/designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 
 Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
 
 Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Escalate confirmed gaps to the owner with the project and missing connection or tool. Cross-project diagnosis requires its own read grant.
 
-Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet updates it and records it when withdrawing a legacy card.
+Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Keep it current and record it when withdrawing a legacy card.
 
-[Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer an eligible result for human acceptance or fail idle work with a reason, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
+[Project duty](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results for human acceptance or fail idle work with a reason, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
-An open linked Problem's owner bot, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Session, task and scoped Problem share a project. Global Problem work codes apply in the bot's project. System fallback alone grants no access.
+An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Global Problem work codes apply in the bot's project. System fallback grants no session access on its own.
 
-Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share eligibility for acceptance, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
+Home, Needs you and [Telegram](docs/designs/fleet-telegram.md#private-decision-inbox) share acceptance eligibility, [choices](docs/design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
 
-Fleet withdraws its generated fail-only card with an audit record if a confirmed native account/session binding failure prevents a later turn from starting after verified installation of the task's exact PR. One deduplicated technical Problem tracks residual work without automatic replay.
+If a confirmed native account/session binding failure blocks a later turn after verified installation of the task's exact PR, Fleet audits and withdraws its generated fail-only card. One technical Problem tracks remaining work without automatic replay.
 
 Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
 
-Task details flag the latest confirmed successful task-bound agent run if its completion report is missing. Continuation, an explicit offer or valid completion evidence clears it.
+Task details flag a missing completion report on the latest confirmed successful task-bound agent run. Continuation, an explicit offer or valid completion evidence clears it.
 
-Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with the facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
+Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with the facts. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
 Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation actions.
 
-Reconciliation withdraws open ancillary execution offers with an audit record, even during an open handoff question. The handoff and recorded answers retain their authority.
+Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.
 
 #### YouTrack project handoff
 
