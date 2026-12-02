@@ -274,7 +274,8 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	var obs hostPollObservationPayload
 	if json.Unmarshal(row.Payload, &obs) != nil || obs.Capabilities == nil ||
-		!publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) {
+		!publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) ||
+		(b.HostId == projectpublisher.Executor && !publishingAppLoginAvailable(obs.ForgeLogins)) {
 		return g, fail(409, "Host has no verified repository App route")
 	}
 	if b.HostId != projectpublisher.Executor || relay {
@@ -454,8 +455,12 @@ func appBranchExecution(q *Request, prefix, branch string) (agentExecution, erro
 func publishingAppHostReady(q *Request, online []publishingHostView) bool {
 	return slices.ContainsFunc(online, func(h publishingHostView) bool {
 		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, "fleet") &&
-			publishingAppExecutorReady(h.caps)
+			publishingAppExecutorReady(h.caps) && publishingAppLoginAvailable(h.forgeLogins)
 	})
+}
+
+func publishingAppLoginAvailable(logins *[]contract.ForgeLogin) bool {
+	return publishingForgeLoginRank(logins, projectpublisher.Mode, projectpublisher.Host) < publishingLoginFailed
 }
 
 func publishingAppExecutorReady(caps []string) bool {

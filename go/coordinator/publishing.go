@@ -199,8 +199,12 @@ func hostHasProjectPublishingCapability(caps []string, settings runSettings, hos
 	return false
 }
 
+func publishingRemoteAppSource(hostID string, ref contract.RepoRef) bool {
+	return hostID != projectpublisher.Executor && projectpublisher.Required(ref)
+}
+
 func publishingHostHasRoute(caps []string, ref contract.RepoRef, hostID string, appReady bool) bool {
-	if projectpublisher.Required(ref) && hostID != projectpublisher.Executor {
+	if publishingRemoteAppSource(hostID, ref) {
 		return appReady && contract.HasCapability(caps, projectpublisher.SourceCapability) &&
 			contract.HasCapability(caps, string(contract.CapabilityArtifactStore))
 	}
@@ -249,21 +253,48 @@ func publishingOnlineHosts(q *Request) ([]publishingHostView, error) {
 	return out, nil
 }
 
-// publishingHostForgeRank scores a host for forge publishing on ref: 0 when it reports ok: true for (provider, host),
-// 1 when no login check was reported yet, and 2 when it explicitly reports ok: false.
-func publishingHostForgeRank(h publishingHostView, ref contract.RepoRef) int {
-	if h.forgeLogins == nil {
-		return 1
-	}
-	for _, l := range *h.forgeLogins {
-		if strings.EqualFold(l.Provider, ref.Provider) && strings.EqualFold(l.Host, ref.Host) {
+const (
+	publishingLoginVerified = iota
+	publishingLoginUnknown
+	publishingLoginFailed
+)
+
+func publishingForgeLoginRank(logins *[]contract.ForgeLogin, provider, host string) int {
+	for _, l := range valueOr(logins) {
+		if strings.EqualFold(l.Provider, provider) && strings.EqualFold(l.Host, host) {
 			if l.Ok {
-				return 0
+				return publishingLoginVerified
 			}
-			return 2
+			return publishingLoginFailed
 		}
 	}
-	return 1
+	return publishingLoginUnknown
+}
+
+func publishingMediatorRank(h publishingHostView, ref contract.RepoRef) int {
+	provider := ref.Provider
+	if projectpublisher.Required(ref) {
+		provider = projectpublisher.Mode
+	}
+	return publishingForgeLoginRank(h.forgeLogins, provider, ref.Host)
+}
+
+func selectPublishingMediator(online []publishingHostView, ref contract.RepoRef, eligible func(publishingHostView) bool) string {
+	app := projectpublisher.Required(ref)
+	target, bestRank := "", publishingLoginFailed
+	for _, h := range online {
+		if (app && h.id != projectpublisher.Executor) || !eligible(h) || !hostCapsHaveRepo(h.caps, ref) {
+			continue
+		}
+		rank := publishingMediatorRank(h, ref)
+		if rank < bestRank {
+			target, bestRank = h.id, rank
+			if rank == publishingLoginVerified {
+				break
+			}
+		}
+	}
+	return target
 }
 
 func hostHolderAllowsProject(q *Request, holder, projectID string) bool {
@@ -352,7 +383,9 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 			if ciPolicy != nil && publishingCIHost(h, ref, r.ID, s.Environments) {
 				ciHosts = append(ciHosts, h.id)
 			}
-			if (!projectpublisher.Required(ref) || projectID == "fleet") && publishingHostHasRoute(h.caps, ref, h.id, appReady) {
+			if publishingHostHasRoute(h.caps, ref, h.id, appReady) &&
+				(!projectpublisher.Required(ref) || projectID == "fleet") &&
+				(publishingRemoteAppSource(h.id, ref) || publishingMediatorRank(h, ref) < publishingLoginFailed) {
 				eligible = append(eligible, h.id)
 			}
 		}
@@ -367,7 +400,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 		} else if !forgeEnabled {
 			reason = ptr("project execution.forge is disabled")
 		} else {
-			reason = ptr("no online eligible host reports publishing capability for " + ref.Host + "/" + ref.Slug)
+			reason = ptr("no online eligible host has an available publishing connection for " + ref.Host + "/" + ref.Slug)
 		}
 		if len(ciHosts) != 0 {
 			actions = append(actions, "rerun_failed")
@@ -1097,45 +1130,20 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	if app && (projectID != "fleet" || (requireHost != "" && requireHost != projectpublisher.Executor)) {
 		return "", "", "", fail(409, "Repository GitHub App publishing requires an eligible PDS18 execution")
 	}
-	bestRank := 3
-	for _, h := range online {
-		if app && h.id != projectpublisher.Executor {
-			continue
-		}
-		if p.excludeHosts[h.id] {
-			continue
-		}
-		if requireHost != "" && h.id != requireHost {
-			continue
-		}
-		if len(envHosts) > 0 && !envHosts[h.id] {
-			continue
-		}
-		if !hostHolderAllowsProject(q, h.holder, projectID) {
-			continue
-		}
-		if hostCapsHaveRepo(h.caps, chosenRef) {
-			rank := publishingHostForgeRank(h, chosenRef)
-			if app {
-				rank = 0
-			}
-			if rank < bestRank {
-				targetHost = h.id
-				bestRank = rank
-				if rank == 0 {
-					break
-				}
-			}
-		}
-	}
+	targetHost = selectPublishingMediator(online, chosenRef, func(h publishingHostView) bool {
+		return !p.excludeHosts[h.id] &&
+			(requireHost == "" || h.id == requireHost) &&
+			(len(envHosts) == 0 || envHosts[h.id]) &&
+			hostHolderAllowsProject(q, h.holder, projectID)
+	})
 	if targetHost == "" {
 		if deref(p.hostID) != "" && !p.requireLocalHost {
 			return "", "", "", fail(409, "Requested host "+requireHost+" is not online and eligible for publishing "+chosenRef.Slug)
 		}
 		if requireHost != "" {
-			return "", "", "", fail(409, "Source execution host lacks publishing capability for "+chosenRef.Slug)
+			return "", "", "", fail(409, "Source execution host is not online and eligible for publishing "+chosenRef.Slug)
 		}
-		return "", "", "", fail(409, "No online eligible host with publishing capability for "+chosenRef.Slug)
+		return "", "", "", fail(409, "No online eligible host has an available publishing connection for "+chosenRef.Slug)
 	}
 
 	defBranch := chosen.DefaultBranch
