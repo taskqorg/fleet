@@ -774,7 +774,12 @@ func TestDesignTransitions(t *testing.T) {
 	check("experiment", experimentTransitions, enum(`state text NOT NULL DEFAULT 'draft' CHECK \(state IN \(([^)]*)\)\)`), nil, "draft")
 	check("host", hostTransitions, enum(`state text NOT NULL DEFAULT 'active' CHECK \(state IN \(('active', 'removed')\)\)`), func(s string) bool { return s == "removed" }, "active")
 	check("agent gap finding", agentGapFindingTransitions, enum(`ADD CONSTRAINT agent_gap_finding_state_check CHECK \(state IN \(([^)]*)\)\)`), nil, "open")
-	check("connection key", connectionKeyTransitions, enum(`state text NOT NULL DEFAULT 'active' CHECK \(state IN \(('active', 'disabled', 'retired')\)\)`), nil, "active")
+	check("connection key", connectionKeyTransitions, enum(`ADD CONSTRAINT connection_key_state_check CHECK \(state IN \(([^)]*)\)\)`), nil, "active")
+	for _, move := range [][2]string{{"active", "draining"}, {"draining", "active"}, {"draining", "retired"}} {
+		if !slices.Contains(connectionKeyTransitions[move[0]], move[1]) {
+			t.Errorf("connection key: required rotation path %s -> %s is missing", move[0], move[1])
+		}
+	}
 	check("artifact copy", artifactCopyTransitions, enum(`CREATE TABLE artifact_copy\([\s\S]*?CHECK \(state IN \(([^)]*)\)\)`), func(s string) bool { return s == "deleted" }, "pending", "copying", "verified")
 	check("store", storeTransitions, enum(`CREATE TABLE store\([\s\S]*?CHECK \(state IN \(([^)]*)\)\)`), func(s string) bool { return s == "unreachable" }, "reachable", "unreachable")
 	check("access grant", accessGrantTransitions, enum(`CREATE TABLE access_grant \([\s\S]*?CHECK \(state IN \(([^)]*)\)\)`), nil, "asked")
