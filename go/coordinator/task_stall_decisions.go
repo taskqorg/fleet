@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +63,10 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		return "", err
 	}
 
-	d.Actions = []string{"wait"}
+	bot, err := stallDiagnosticBot(q, p)
+	if err != nil {
+		return "", err
+	}
 	if e.TaskID != "" {
 		_, err := stallRetryLatest(q, t, *d.Key)
 		if err != nil {
@@ -73,11 +77,15 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		} else {
 			d.Actions = append(d.Actions, "retry")
 		}
+	}
+	if bot != nil {
+		d.Actions = append(d.Actions, "diagnose")
+	}
+	if e.TaskID != "" {
 		d.Actions = append(d.Actions, "cancel")
-	} else if bot, err := problemOwner(q, ""); err != nil {
-		return "", err
-	} else if bot != nil {
-		d.Actions = append(d.Actions, "recheck")
+	}
+	if len(d.Actions) == 0 {
+		return "", nil
 	}
 
 	var options []string
@@ -138,6 +146,13 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey) (db.TaskAcceptanc
 	if err := recoveryControlReady(q, t, latest, key.recoveryKind(), "retry"); err != nil {
 		return latest, err
 	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return latest, err
+	}
+	if proof.TaskID != "" {
+		return latest, fail(409, "The task already has delivery evidence to reconcile")
+	}
 	s, err := taskRecoveryRetrySession(q, t, latest, key.recoveryKind(), false)
 	if err != nil {
 		return latest, err
@@ -147,21 +162,29 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey) (db.TaskAcceptanc
 	} else if busy {
 		return latest, fail(409, "The task session is busy")
 	}
-	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return latest, nil
-	}
-	if err != nil {
-		return latest, err
-	}
-	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
-	if err != nil {
-		return latest, err
-	}
-	if stop := recoveryStopReason(time.Now(), r, progress); stop != "" {
-		return latest, fail(409, stop)
-	}
 	return latest, nil
+}
+
+func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
+	id, err := problemOwner(q, deref(p.ProjectID))
+	if err != nil || id == nil {
+		return nil, err
+	}
+	bot, err := readBotFull(q, *id)
+	if errors.Is(err, errNotFound) || err == nil && bot.Paused {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := botAuthorityCheck(q, &bot); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &bot, nil
 }
 
 func (k workStallKey) recoveryKind() string {
@@ -186,7 +209,8 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 	if err != nil {
 		return err
 	}
-	if p.State != "open" || p.StallSince == nil || deref(p.QuestionID) != row.ID {
+	if p.State != "open" || p.StallSince == nil || deref(p.QuestionID) != row.ID ||
+		d.Key.Kind == "system" && (p.ID != d.Key.SystemIncident || p.Reopened != d.Key.SystemEpisode) {
 		return fail(409, "The stall has changed")
 	}
 	action := d.Actions[i]
@@ -202,13 +226,11 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 			return err
 		}
 	}
-	t, err := currentWorkStall(q, p, *d.Key)
+	t, err := currentWorkStall(q, *d.Key)
 	if err != nil {
 		return err
 	}
 	switch action {
-	case "wait":
-		return nil
 	case "cancel":
 		return cancelTask(q, t.ID)
 	case "retry":
@@ -216,40 +238,47 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		if err != nil {
 			return err
 		}
+		if err := authorizeTaskResultRetry(q, t.ID); err != nil {
+			return err
+		}
 		_, err = retryTaskRecovery(q, t, latest, d.Key.recoveryKind())
 		return err
-	case "recheck":
-		bot, err := problemOwner(q, "")
+	case "diagnose", "recheck":
+		bot, err := stallDiagnosticBot(q, p)
 		if err != nil {
 			return err
 		}
 		if bot == nil {
-			return fail(409, "System duty is unavailable")
+			return fail(409, "The Problems duty bot is unavailable")
 		}
 		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
-			ID: p.ID, OwnerBotID: bot, Text: p.Text, Data: p.Data,
+			ID: p.ID, OwnerBotID: &bot.Id, Text: p.Text, Data: p.Data,
 		}); err != nil {
 			return err
 		}
-		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("working"), WakeOwner: true}); err != nil {
+		input := fmt.Sprintf("The Fleet owner requested diagnosis and repair for %s. Inspect its retained task, execution and delivery evidence. Resolve the cause within existing grants, then use problem_recover if the task is eligible. Read back uncertain effects before any retry. Record the observed result on the Problem.", problemCode(p.Seq))
+		_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
+			Cause: "work-stall", DedupKey: "stall-diagnose:" + row.ID, Text: input,
+			SentBy: director(q), Source: "problem", Thread: problemSubject(p.ID), CheckPause: true,
+		})
+		if err != nil {
 			return err
 		}
-		if q.app != nil {
-			afterCommit(q, q.app.wakeTaskStalls)
-			afterCommit(q, q.app.wakeBots)
+		if !admitted {
+			return fail(409, "The diagnosis could not be queued")
 		}
-		return nil
+		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("working")})
 	}
 	return fail(409, "The stall action is unavailable")
 }
 
-func currentWorkStall(q *Request, p db.Problem, key workStallKey) (db.Task, error) {
+func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
 	var t db.Task
 	now := time.Now()
 	stale := fail(409, "The stall has changed")
 	if key.Kind == "system" {
 		active, err := q.db().SystemWorkStall(q.ctx(), tsOf(new(now.Add(-time.Hour))))
-		if err == nil && (!active || p.ID != key.SystemIncident || p.Reopened != key.SystemEpisode) {
+		if err == nil && !active {
 			err = stale
 		}
 		return t, err
@@ -315,10 +344,9 @@ func init() {
 		"stall_question":     {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},
 		"stall_question_ref": {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
 		"stall_system":       {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},
-		"stall_wait":         {"Keep waiting", "Продолжить ждать"},
 		"stall_retry":        {"Retry task", "Повторить запуск"},
+		"stall_diagnose":     {"Diagnose and fix the cause", "Диагностировать и починить причину"},
 		"stall_cancel":       {"Cancel task", "Отменить задачу"},
-		"stall_recheck":      {"Ask HAL0 to check again", "Попросить HAL0 проверить ещё раз"},
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
 	}

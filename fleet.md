@@ -121,7 +121,7 @@ An operator may reject an open offer after its result loses eligibility. The rej
 
 Fleet reconciles a missing result against eligible deliveries, answers and pending work before continuing the task session.
 
-Recovery allows two turns in 90 minutes and requires independently verified progress for the second. Duty retries share that budget. A legacy retry answer can renew it once. Replays keep that renewal.
+Fleet and duty share two recovery turns in 90 minutes before escalating eligible failures. The second needs independently verified progress. An owner retry renews the budget once per decision.
 
 Missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations open one Problem per task and cause. Fleet refreshes it in place and records the replacement when it withdraws a legacy card.
 
@@ -137,7 +137,7 @@ Task details flag a missing completion report for the latest confirmed successfu
 
 Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with their facts. The reducer uses existing queues and retains dispositions. An auditor restores missing wakes.
 
-[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work, routes stalls and returns bot acceptances to people. Owners get one localized, actionable card per stall.
+[Task recovery](docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) wakes work and returns bot acceptances to people. Each stall card offers eligible retry, diagnosis and cancellation actions.
 
 Reconciliation withdraws open offers for ancillary executions with an audit record, including when a handoff question is open. The handoff and recorded answers retain their authority.
 

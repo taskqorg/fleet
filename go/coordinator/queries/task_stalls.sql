@@ -26,7 +26,8 @@ WITH signals AS (
         THEN to_timestamp((ex.data->'report'->>'at')::double precision / 1000)
         ELSE coalesce(ex.ended_at,ex.updated_at) END AS reported_at,
       ex.observation = 'confirmed' AND
-        (ex.state = 'failed' OR ex.data->'report'->>'outcome' = 'failed') AS blocked
+        (ex.state = 'failed' OR
+          (ex.state IN ('succeeded','cancelled') AND ex.data->'report'->>'outcome' = 'failed')) AS blocked
     FROM execution ex
     WHERE ex.task_id=t.id AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
     ORDER BY ex.seq DESC LIMIT 1
@@ -118,6 +119,8 @@ SELECT (EXISTS (
 SELECT EXISTS (
   SELECT 1 FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> @exclude_id::text
+  AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
+    AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
   AND (q.data->'stallKey' = @stall_key::jsonb OR (
     NOT (q.data ? 'stallKey') AND q.state <> 'open'
     AND (q.data->>'problemId' = @problem_id::text
