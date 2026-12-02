@@ -80,9 +80,8 @@ Own work from task creation to an accepted result:
 
 - Task: identity, project, expected outcome, dependencies, completion requirements and result destination.
 - Execution: agent and environment assignment, state and execution history.
-- Questions: retain context with the related work, route to an authorized person or agent and deliver the answer to the relevant execution. Show the addressee and waiting reason; follow [communication rules](docs/system-operations.md#agent-communication).
-  A `humanOnly` answer requires the authorized person in their own Fleet session or linked Telegram account and records that person.
-  Refuse agents and machine callers, including delegated callers, without changing the question, audit history or waiting work. Direct them to the person's own Fleet session or the Telegram button.
+- Questions retain work context, show addressee and wait reason, reach authorized actors, and return answers to the relevant execution ([communication](docs/system-operations.md#agent-communication)).
+  Require and record the authorized person for `humanOnly`. Refuse even delegated agents, offering the person's Fleet session or linked Telegram button. Preserve the question, audit and waiting work.
 - Results: retain accessible materials and checks linked to their task and execution. Projects choose repositories, file or object storage, or external systems as destinations; Fleet need not store every artifact itself.
 - Raw result responses use the artifact's stored media type, including declared charset and other MIME parameters.
   The same media type applies to full and partial content without changing the bytes or access rules.
