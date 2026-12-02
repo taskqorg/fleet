@@ -143,7 +143,7 @@ Task details flag a missing completion report on the latest confirmed successful
 
 Question settlements, dependency changes, confirmed turn closures and delivery observations commit PostgreSQL wakes with the facts. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
-Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation actions.
+Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation actions. On Home and normal Live, an addressed owner can select current task stall decisions and apply an eligible action in one step. Bulk recovery uses the individual answer authority and reports each task’s outcome. Confirmation names the exact cancellation targets.
 
 Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.
 

@@ -6,6 +6,7 @@
 import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
+import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
   Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
@@ -13,7 +14,7 @@ import {
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
 import { useOp, useView } from '../store.ts';
-import { prefs, scopeIds, noProject } from '../prefs.ts';
+import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
@@ -126,6 +127,9 @@ export function Live(props: { wall: boolean }) {
   onCleanup(() => document.removeEventListener('visibilitychange', refreshHour));
 
   let view!: HTMLDivElement;
+  const recovery = useRecoveryPage(scopeIds);
+  const stallReturn = useStallReturn(() => view, () => !!stalls.data && !stalls.restored && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);
+
   const nav = window.navigation;
   const entry = nav?.currentEntry;
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
@@ -387,7 +391,7 @@ export function Live(props: { wall: boolean }) {
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
   const returnReads = [indices, hostsOp, runnersOp, openTasks, doneTasks, projectsOp, deliveryOp, ciOp, recent, stalls];
-  createEffect(() => returning && !props.wall ? returnReads.flatMap(read => [read.data, read.error, read.restored]) : null, reads => {
+  createEffect(() => returning && !props.wall && !stallReturn ? returnReads.flatMap(read => [read.data, read.error, read.restored]) : null, reads => {
     if (!reads || !restoring || !returning || !(hostsOp.data || hostsOp.error) || !(indices.data || indices.error)) return;
     // Late reads can add the opener or extend the scroll range after the charts render.
     const frame = requestAnimationFrame(() => {
@@ -482,16 +486,27 @@ export function Live(props: { wall: boolean }) {
               </ul>
             </section>
           </Show>
-          <Show when={work().length}>
+          <Show when={work().length || (!props.wall && recovery.state().value.open)}>
             <section aria-label="In work">
               {head('In work', work().length, '/tasks')}
+              <Show when={!props.wall}>
+                <RecoveryPanel rows={stalls.data?.recovery ?? []}
+                  ready={prefsRead.value && stalls.state === 'current' && !stalls.error && !stalls.restored} reload={stalls.reload}
+                  page={recovery} />
+              </Show>
               <ul class="live-list">
                 <For each={feed(work())} keyed={t => t.id}>{row => {
                   const task = () => row().task;
                   const stall = () => row().stall;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
-                    title={row().title} stale={stale()} onOpen={open(path())} returnKey={path()}
+                    title={row().title} stale={stale()} returnKey={path()}
+                    stallReturnKey={stall() ? 'row:' + (row().code ?? row().id) : undefined}
+                    onOpen={props.wall ? undefined : opener => {
+                      const id = row().code ?? row().id;
+                      if (stall()) openStallRow(id, opener, recovery.scope());
+                      else go(path());
+                    }}
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}

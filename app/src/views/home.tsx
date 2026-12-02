@@ -15,6 +15,7 @@ import { formatView } from '../../../packages/view-url/view-url.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { op, useAlive } from '../api.ts';
 import { useAnswers } from '../answers.ts';
+import { RecoveryPanel, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import { useOp, useView } from '../store.ts';
 import { scopeIds, prefsRead, prefs } from '../prefs.ts';
 import type { SessionRow, QuestionRow, HomeBlocker } from '../../../contracts/generated/ops.ts';
@@ -252,6 +253,9 @@ function HomePage() {
   // Answers in place (OR-53, OpenQuestion): the chosen label is busy until the write returns; then the card shows the
   // answered line until the question leaves the read, and the next open question of that session takes its place.
   const answers = useAnswers();
+  const recovery = useRecoveryPage(scope);
+  useStallReturn(() => page!, () => !!view.data && !view.restored, () => prefsRead.value ? recovery.scope() : null);
+
 
   // Wake: busy until the bot's run shows in the read; a refusal shows its reason and Retry.
   const [waking, setWaking] = createSignal<Record<string, { state: 'waking' | 'failed'; reason?: string; at: number }>>({});
@@ -448,11 +452,16 @@ function HomePage() {
         <Match when={true}>
           <For each={grouped()} keyed={g => g.id}>
             {g => (
-              <Show when={g().cards.length > 0}>
+              <Show when={g().cards.length > 0 || (g().id === 'waiting' && recovery.state().value.open)}>
                 <section class="home-group" aria-label={g().label}>
                   <GroupHeader icon={g().icon} tone={g().tone} label={g().label} count={g().cards.length} open={!closed().includes(g().id)}
                     onToggle={() => setClosed(c => (c.includes(g().id) ? c.filter(x => x !== g().id) : [...c, g().id]))} />
                   <Show when={!closed().includes(g().id)}>
+                    <Show when={g().id === 'waiting'}>
+                      <RecoveryPanel rows={(view.data?.recovery ?? []).filter(item => !answers.answered(item.decisionId))}
+                        ready={view.state === 'current' && !view.error && !view.restored} reload={view.reload}
+                        page={recovery} />
+                    </Show>
                     <div class="home-cards">
                       <For each={shown(g())} keyed={c => c.key}>{c => renderCard(c)}</For>
                     </div>

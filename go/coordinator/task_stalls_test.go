@@ -119,6 +119,59 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		!slices.Equal(tgChoices(options), []string{retry, diagnose, cancel}) {
 		t.Fatalf("owner inbox text=%q options=%s: %v", card, options, err)
 	}
+	// Both views project only the addressed card's typed actions, even when its answers are localized.
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, headers, &live)
+	wantRecovery := []contract.WorkStallChoice{
+		{Action: "retry", Answer: retry}, {Action: "diagnose", Answer: diagnose}, {Action: "cancel", Answer: cancel},
+	}
+	findRecovery := func(rows []contract.WorkStallRecovery) contract.WorkStallRecovery {
+		for _, row := range rows {
+			if row.DecisionId == *owner.QuestionID {
+				return row
+			}
+		}
+		return contract.WorkStallRecovery{}
+	}
+	var home contract.HomeViewReply
+	e.opInto(t, "home_view", doc{"projectIds": []string{"specq"}}, headers, &home)
+	for _, rows := range [][]contract.WorkStallRecovery{live.Recovery, home.Recovery} {
+		item := findRecovery(rows)
+		if item.TaskCode != code || item.Title != "Verify the workspace" || !slices.Equal(item.Choices, wantRecovery) {
+			t.Fatalf("wrong recovery choices: %+v", item)
+		}
+	}
+	live = contract.WorkStallsViewReply{}
+	e.opInto(t, "work_stalls_view", doc{"excludeProjectIds": []string{"specq"}}, headers, &live)
+	if len(live.Recovery) != 0 {
+		t.Fatalf("ignored project leaked recovery actions: %+v", live.Recovery)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET options=jsonb_build_array($2::text,$3::text),
+		data=data||'{"stallActions":["diagnose","cancel"]}' WHERE id=$1`, *owner.QuestionID, diagnose, cancel)
+	live = contract.WorkStallsViewReply{}
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, headers, &live)
+	if item := findRecovery(live.Recovery); !slices.Equal(item.Choices, wantRecovery[1:]) {
+		t.Fatalf("unavailable retry leaked into recovery actions: %+v", item)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET options=$2::jsonb,
+		data=data||'{"stallActions":["retry","diagnose","cancel"]}' WHERE id=$1`, *owner.QuestionID, options)
+	operator := e.ownerHeaders()
+	operator["X-Fleet-Person"] = "agents@trial.test"
+	live = contract.WorkStallsViewReply{}
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, operator, &live)
+	if len(live.Stalls) == 0 || len(live.Recovery) != 0 {
+		t.Fatalf("operator should see the stall without recovery authority: %+v", live)
+	}
+	status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": *owner.QuestionID, "answer": diagnose}, operator)
+	if status != 403 && status != 404 {
+		t.Fatalf("non-owner answer returned %d", status)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET addressed_to=NULL WHERE id=$1`, *owner.QuestionID)
+	home = contract.HomeViewReply{}
+	e.opInto(t, "home_view", doc{"projectIds": []string{"specq"}}, headers, &home)
+	if len(home.Recovery) != 0 {
+		t.Fatalf("unaddressed decision leaked recovery actions: %+v", home.Recovery)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, *owner.QuestionID, testOwnerEmail)
 	// Verify the FLT-82 check against the private outbox, including the web
 	// fallback during an outage, a confirmed rejection, retry and acknowledgement.
 	previousOrigin := browserOrigin
@@ -166,8 +219,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	checkDelivery()
 	checkDeliveryProblem("closed")
 	qid := *owner.QuestionID
-	for range 2 {
-		e.opInto(t, "question_answer", doc{"questionId": qid, "answer": diagnose}, headers, &doc{})
+	for _, op := range []string{"questions_answer", "question_answer"} {
+		e.opInto(t, op, doc{"questionId": qid, "answer": diagnose}, headers, &doc{})
 	}
 	var diagnoses int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message m JOIN execution x ON x.id=m.execution_id
