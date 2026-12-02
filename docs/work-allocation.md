@@ -19,7 +19,7 @@ What people must be able to do, in the owner's words where possible. Each line n
 | B9 | **Change it by voice.** HAL0 applies every change the screen can make, says what it moved, and can undo it. | Not built. Agents can call `hosts_update` and `account_update`. |
 | B10 | **Explain.** Every queued run shows why it waits; every started run shows why it went where it went. | Built: `route_decision`, `waitReason` and `waitDetail`. |
 | B11 | **Accounts are understandable.** "Only 2 real Codex accounts, yet Fleet shows several": one screen says which real accounts exist, on which hosts each is logged in and whether that login works, the rules in plain words for which account a task takes, and the picks as they happen, with controls. | Not built. Each `managed_account` record has one host binding and no field naming the real provider identity: prod has five codex records for two real accounts, so picking a subscription picks a host, readings split per record, and the "two personal subscriptions of one holder" warning fires on every decision. |
-| B12 | **A conversation stays where it lives.** A conversation (bot or session) continues on the host and login that hold its native session. It moves only when forced: the host is gone or updating past the hold, the login is not ready, or the account is out or exhausted. Every move is visible with its reason. | Not built. `rankCandidates` loops subscriptions first and hosts second, so a momentary skip of the first subscription moves the turn to another host: HAL0 conversation C-FLT-592 moved host 45 times in 14 hours on 2026-11-25, each move a new native thread plus a growing handoff. |
+| B12 | **A conversation stays where it lives.** Each harness used by a conversation has its own home host and login. A continuation on that harness tries its home first and moves only on a forcing condition or an explicit choice. | Built in dispatch. A harness with no history in the conversation is placed as new work. |
 
 Constraints that hold for all of them:
 
@@ -84,12 +84,12 @@ For each subscription period with a reading, `expectedUnused = left − projecte
 ## Placement and selection
 
 1. Resolve task requirements, explicit choices, project rules, access and balance state.
-   **A continuation goes home first (B12).** For a run that continues a conversation, the candidate (the session's harness and model, its last login, that login's host) is tried before any other. It loses only when forced: the host is removed, offline past the hold or updating past `continuationHostWait`, the login is not ready, or the account is out, rejected or over `switchPct`. A momentary skip such as a full or overloaded host makes the run wait for its home within the same hold, not move. Preferences, `spare` and ordering apply to new conversations and to forced moves only. A move records `route_decision` with the forcing reason and shows in the conversation as one line ("moved from owner-mac to pds18: owner-mac updating").
+   **A continuation goes home first (B12).** For a run that continues a conversation, the candidate for the selected harness and model on that harness's last host and login is tried first. A harness without a home uses new-work placement. It loses only when forced: the host is removed, offline past the hold or updating past `continuationHostWait`, the login is not ready, or the account is out, rejected or over `switchPct`. A full or overloaded home makes the continuation wait. An offline or updating home has a 15-minute hold. Preferences, `spare` and ordering apply to new conversations and to forced moves only. A move records its forcing reason in `route_decision` and in the balance read when the previous route is visible to the caller. The conversation move line is pending.
 2. Find eligible candidates `(harness, model, subscription, host)`. Requirements filter: trust and grants, the project's `only` lists, intake `out`, host harness `allowed`, readiness, capabilities, `switchPct`, online, overload, cap and budgets (the existing order in `rankCandidates`, `go/coordinator/dispatch.go`). An alternate harness must come from the profile's model class and meet its requirements, not merely be installed.
 3. Order the eligible candidates:
    1. Harness and model: `prefer` first, then `default`, then `avoid`; ties keep the model class order. An avoid on either dimension takes precedence, then a prefer on either dimension.
    2. Subscription: `prefer` first, then `default`, then `avoid`; ties keep today's order (the director's own, take-rule ones, the project's `subscriptions[]`, `soonest_reset` when the director set it).
-   3. Host: today's order (explicit, the session's last host, the coordinator, creation order).
+   3. Host: honor an explicit host. Otherwise, within the same harness, model and subscription preference rank, prefer the lowest active agent run count divided by effective host slots. Keep coordinator and registration order on ties, and retain the existing positions of hosts whose effective slot count is unknown. Spare hosts remain last for new work and forced moves.
 4. Start the first candidate that can start now. Reevaluate queued work when availability, load or balance state changes. Record the candidates, skips and winner in `route_decision`; with no candidate, the execution waits with the first skip as its reason.
 
 Placement requests a [native quota probe](designs/fleet-people-access.md#limit-history-pool-and-projection) when a blocking reading reaches the configured age or its reported reset.
@@ -132,7 +132,7 @@ The built `balance_set` path accepts only `field: preference` on `item: {kind: "
 
 The `balance_view` agent read uses existing routing accounts and observed host bindings. Model-class rows follow definition visibility and use the same preference order as dispatch. The read returns the effective preference and provenance of any active harness or model setting.
 
-The Balance block, broader `balance_set` controls including dry-run and expiry writeback, `balance_undo`, project-only lists, subscription preferences, real-account grouping and the full B12 continuation hold remain pending.
+The Balance block, broader `balance_set` controls including dry-run and expiry writeback, `balance_undo`, project-only lists, subscription preferences, real-account grouping and the B12 conversation move line remain pending.
 
 ## Running work and disconnection
 

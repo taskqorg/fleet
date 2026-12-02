@@ -300,20 +300,22 @@ func (s *agentSession) profile() (agentProfile, bool) { return profileOf(s.Agent
 
 // agentDispatch: an execution's dispatch record: where and how it starts (dispatch.go reads it as dispatchSpec).
 type agentDispatch struct {
-	Reviewer         string          `json:"reviewer,omitempty"`
-	Harness          string          `json:"harness"`
-	ProjectID        *string         `json:"projectId"`
-	WorkingDirectory *string         `json:"workingDirectory"`
-	WorkspaceKey     *string         `json:"workspaceKey"`
-	Account          *string         `json:"account"`
-	Access           *string         `json:"access"`
-	Branch           *bool           `json:"branch"`
-	Host             *string         `json:"host"`
-	Last             *string         `json:"last"`
-	LastAccount      *string         `json:"lastAccount,omitempty"`
-	NativeStale      bool            `json:"nativeStale,omitempty"`
-	Input            string          `json:"input"`
-	Payload          json.RawMessage `json:"payload"`
+	Reviewer         string                 `json:"reviewer,omitempty"`
+	Harness          string                 `json:"harness"`
+	ProjectID        *string                `json:"projectId"`
+	WorkingDirectory *string                `json:"workingDirectory"`
+	WorkspaceKey     *string                `json:"workspaceKey"`
+	Account          *string                `json:"account"`
+	Access           *string                `json:"access"`
+	Branch           *bool                  `json:"branch"`
+	Host             *string                `json:"host"`
+	Last             *string                `json:"last"`
+	LastAccount      *string                `json:"lastAccount,omitempty"`
+	LastBinding      *string                `json:"lastBinding,omitempty"`
+	Homes            map[string]harnessHome `json:"homes,omitempty"`
+	NativeStale      bool                   `json:"nativeStale,omitempty"`
+	Input            string                 `json:"input"`
+	Payload          json.RawMessage        `json:"payload"`
 	rest             recordRest
 }
 

@@ -214,7 +214,7 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		cfg, _ := profileOf(profile)
 		trial, spec := *e, *e.Dispatch
 		trial.Dispatch, trial.AgentConfig, trial.Model = &spec, profile, cfg.Model
-		spec.Harness = cfg.Harness
+		spec.selectHarness(cfg.Harness)
 		ranked, err := a.rankCandidates(q, &trial, k)
 		if err != nil {
 			return nil, err
@@ -308,7 +308,8 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 		}
 		payload["skills"] = jsonBytes(skills)
 		spec := *e.Dispatch
-		spec.Harness, spec.Reviewer, spec.Payload = profile.Harness, "", jsonBytes(payload)
+		spec.selectHarness(profile.Harness)
+		spec.Reviewer, spec.Payload = "", jsonBytes(payload)
 		e.Dispatch = &spec
 		e.AgentConfig, e.Model, e.Effort = selected.reviewProfile, profile.Model, profile.Effort
 		if e.rest == nil {

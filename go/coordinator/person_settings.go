@@ -575,28 +575,6 @@ func checkPrefs(q *Request, r *contract.PersonSettingsSetRequest) error {
 // soonestReset (section 8): ready candidates sorted by the earliest weekly resetsAt among those with weekly left above 0,
 // so limit about to reset is used first; the others keep their order after them. Skipped candidates are untouched.
 func soonestReset(cs []*candidate, readings map[string][]Reading, aliases map[string]string) {
-	key := func(c *candidate) float64 {
-		best := -1.0
-		var id string
-		if c.Subscription != nil {
-			id = c.Subscription.ID
-		}
-		list := readings[quotaAccountID(id, aliases)]
-		for _, r := range list {
-			if r.Period == "weekly" && r.State == "known" && r.Pct != nil && *r.Pct >= 100 {
-				return -1 // the overall weekly limit is used up: a per-model window does not make it soon
-			}
-		}
-		for _, r := range list {
-			if r.State != "known" || r.ResetsAt == nil || r.Pct == nil || *r.Pct >= 100 || !(r.Period == "weekly" || strings.HasPrefix(r.Period, "weekly-")) {
-				continue
-			}
-			if best < 0 || *r.ResetsAt < best {
-				best = *r.ResetsAt
-			}
-		}
-		return best
-	}
 	var ready []*candidate
 	var idx []int
 	for i, c := range cs {
@@ -605,12 +583,35 @@ func soonestReset(cs []*candidate, readings map[string][]Reading, aliases map[st
 		}
 	}
 	sort.SliceStable(ready, func(i, j int) bool {
-		ka, kb := key(ready[i]), key(ready[j])
+		ka, kb := candidateResetAt(ready[i], readings, aliases), candidateResetAt(ready[j], readings, aliases)
 		return ka >= 0 && (kb < 0 || ka < kb)
 	})
 	for n, i := range idx {
 		cs[i] = ready[n]
 	}
+}
+
+func candidateResetAt(c *candidate, readings map[string][]Reading, aliases map[string]string) float64 {
+	best := -1.0
+	var id string
+	if c.Subscription != nil {
+		id = c.Subscription.ID
+	}
+	list := readings[quotaAccountID(id, aliases)]
+	for _, r := range list {
+		if r.Period == "weekly" && r.State == "known" && r.Pct != nil && *r.Pct >= 100 {
+			return -1 // the overall weekly limit is used up: a per-model window does not make it soon
+		}
+	}
+	for _, r := range list {
+		if r.State != "known" || r.ResetsAt == nil || r.Pct == nil || *r.Pct >= 100 || !(r.Period == "weekly" || strings.HasPrefix(r.Period, "weekly-")) {
+			continue
+		}
+		if best < 0 || *r.ResetsAt < best {
+			best = *r.ResetsAt
+		}
+	}
+	return best
 }
 
 // knownZone: empty (unknown) or a zone name time.LoadLocation loads; "Local" (the coordinator's own zone) is refused.

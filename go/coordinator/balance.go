@@ -427,8 +427,8 @@ func balancePlacementOrder(order contract.DispatchOrder) []string {
 	lines := []string{
 		"A new run uses its fixed harness and model or its model class. Your active harness and model preferences order that class before dispatch applies the run's requirements.",
 		"Eligible subscriptions follow the director's accounts and then the project take rules, with the project's subscription list used within each group.",
-		"An explicit host or subscription choice constrains dispatch. Other hosts are tried in last-host, coordinator, then registration order, with spare hosts last.",
-		"A continuation first tries its last host and subscription when eligible.",
+		"An explicit host or subscription choice constrains dispatch. Equally preferred routes use the least loaded eligible host, with spare hosts last.",
+		"A continuation first tries its home host and login for the selected harness.",
 	}
 	if order == contract.DispatchOrderSoonestReset {
 		lines[1] += " Your soonest-reset order then puts eligible subscriptions with a sooner reset first."
@@ -443,7 +443,10 @@ func balanceRecentPicks(q *Request, project *string, hosts, subscriptions []stri
 	}
 	out := []contract.BalancePick{}
 	for _, row := range rows {
-		var winner candidate
+		var winner struct {
+			candidate
+			Move *placementMove `json:"move"`
+		}
 		if err := json.Unmarshal(row.Winner, &winner); err != nil {
 			return nil, err
 		}
@@ -453,6 +456,13 @@ func balanceRecentPicks(q *Request, project *string, hosts, subscriptions []stri
 		}
 		if winner.Subscription != nil {
 			pick.SubscriptionId = &winner.Subscription.ID
+		}
+		if move := winner.Move; move != nil {
+			if slices.Contains(hosts, move.Host) && (move.Account == nil || slices.Contains(subscriptions, *move.Account)) {
+				pick.PreviousHostId, pick.PreviousSubscriptionId, pick.Reason = &move.Host, move.Account, &move.Reason
+			}
+			out = append(out, pick)
+			continue
 		}
 		var dispatch dispatchSpec
 		if err := lenientDecode(row.Dispatch, &dispatch); err != nil {

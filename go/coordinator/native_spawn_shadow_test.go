@@ -204,9 +204,20 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 	receipt(afterSuccess)
 	check(afterSuccess, "would_hold_failed", first.ExecutionId, "failed")
 
-	// The existing availability policy can independently select the alternate for this same trigger.
+	// FLT-80 holds an overloaded home. Removing it lets the same trigger select the alternate
+	// independently of the retained E2BIG observation.
 	e.app.recordHostLoad(primary, &hostLoadObservation{UpdatedAt: nowMs(), Cpus: ptr(int64(1)), Load1: ptr(2.0)}, true, false)
 	fire(sid, "alternate")
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var homeWait string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.data->>'waitDetail' FROM execution e JOIN message m
+	 ON m.execution_id=e.id WHERE m.request_id=$1 AND e.host_id IS NULL AND e.state='preparing'`,
+		"trigger:"+trigger.ID+":alternate").Scan(&homeWait); err != nil || !strings.Contains(homeWait, "is overloaded") {
+		t.Fatalf("continuation wait = %q, %v", homeWait, err)
+	}
+	lifecycleSQL(t, e, `UPDATE host SET state='removed' WHERE host_id=$1`, primary)
 	b = dispatch("alternate", alternate)
 	b.Status = contract.ReceiptStatusStarted
 	b.NativeSpawn = &contract.NativeSpawnEvidence{Stage: contract.NativeSpawnStageNativeProcessSpawn, Generation: &gen}

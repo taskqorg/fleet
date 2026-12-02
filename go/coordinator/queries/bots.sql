@@ -163,7 +163,8 @@ SELECT id,
        coalesce(data->'workspaceSnapshot'->'project', '{}'::jsonb)::jsonb AS workspace_project,
        coalesce(data->'effectiveAccount'->>'binding', '')::text AS account_binding
 FROM execution
-WHERE session_id = $1 AND id <> $2 AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
+WHERE session_id = @session_id AND id <> @id AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
+  AND (@home_harness::text = '' OR coalesce(nullif(harness, ''), data->'dispatch'->>'harness', 'codex') = @home_harness)
 ORDER BY seq DESC
 LIMIT 1;
 

@@ -329,13 +329,15 @@ SELECT id,
        coalesce(data->'effectiveAccount'->>'binding', '')::text AS account_binding
 FROM execution
 WHERE session_id = $1 AND id <> $2 AND tombstoned_at IS NULL AND kind = 'agent_run' AND host_id IS NOT NULL
+  AND ($3::text = '' OR coalesce(nullif(harness, ''), data->'dispatch'->>'harness', 'codex') = $3)
 ORDER BY seq DESC
 LIMIT 1
 `
 
 type BotLastSessionDispatchParams struct {
-	SessionID *string
-	ID        string
+	SessionID   *string
+	ID          string
+	HomeHarness string
 }
 
 type BotLastSessionDispatchRow struct {
@@ -351,7 +353,7 @@ type BotLastSessionDispatchRow struct {
 }
 
 func (q *Queries) BotLastSessionDispatch(ctx context.Context, arg BotLastSessionDispatchParams) (BotLastSessionDispatchRow, error) {
-	row := q.db.QueryRow(ctx, botLastSessionDispatch, arg.SessionID, arg.ID)
+	row := q.db.QueryRow(ctx, botLastSessionDispatch, arg.SessionID, arg.ID, arg.HomeHarness)
 	var i BotLastSessionDispatchRow
 	err := row.Scan(
 		&i.ID,

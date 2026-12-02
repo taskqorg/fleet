@@ -21,19 +21,21 @@ func TestExecutionTurnsMatchWholeRecords(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO session (id) VALUES ('turns'), ('other')`)
+	kinds := map[string]string{}
 	run := func(id, kind, session string, project, host *string, data string) {
 		t.Helper()
+		kinds[id] = kind
 		exec(`INSERT INTO execution (id,kind,state,session_id,project_id,host_id,config_ref,data) VALUES ($1,$2::execution_kind,'succeeded',$3,$4,$5,'{}',$6::jsonb)`,
 			id, kind, session, project, host, data)
 	}
 	run("t1", "agent_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":1,"effectiveAccount":{"accountId":"acc-1","binding":"b1"},"agentConfig":{"id":"p","harness":"claude"}}`)
-	run("t2", "agent_run", "turns", nil, ptr("mac"), `{"startedAt":2,"dispatch":{"projectId":"dam"},"agentConfig":{"id":"p"}}`)
+	run("t2", "agent_run", "turns", nil, ptr("mac"), `{"startedAt":2,"dispatch":{"projectId":"dam","harness":"antigravity"},"agentConfig":{"id":"p"}}`)
 	run("t3", "agent_run", "turns", ptr("fleet"), ptr("mac"), `{"startedAt":null,"effectiveAccount":{"accountId":"acc-2"}}`) // placed, never started
 	run("t4", "host_job", "turns", ptr("fleet"), ptr("windows"), `{"startedAt":4,"actor":"program-worker"}`)
-	run("t7", "agent_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":5,"agentConfig":{"harness":5},"effectiveAccount":{"accountId":7},"dispatch":{"projectId":null}}`) // wrong-typed fields read as absent
-	run("t5", "agent_run", "turns", ptr("fleet"), nil, `{}`)                                                                                                                  // queued
-	run("t6", "tool_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":6}`)                                                                                               // not a turn
-	run("o1", "agent_run", "other", ptr("fleet"), ptr("pds"), `{"startedAt":7}`)                                                                                              // another conversation
+	run("t7", "agent_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":5,"agentConfig":{"harness":5},"effectiveAccount":{"accountId":7,"binding":4},"dispatch":{"projectId":null,"harness":true}}`) // wrong-typed fields read as absent
+	run("t5", "agent_run", "turns", ptr("fleet"), nil, `{}`)                                                                                                                                             // queued
+	run("t6", "tool_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":6}`)                                                                                                                          // not a turn
+	run("o1", "agent_run", "other", ptr("fleet"), ptr("pds"), `{"startedAt":7}`)                                                                                                                         // another conversation
 
 	var rows []db.ExecutionTurnsOfSessionRow
 	var whole []agentExecution
@@ -55,9 +57,15 @@ func TestExecutionTurnsMatchWholeRecords(t *testing.T) {
 	}
 	for i, w := range whole {
 		r := rows[i]
-		want := db.ExecutionTurnsOfSessionRow{ID: w.ID, State: w.State, Observation: db.Observation(w.Observation), ProjectID: w.ProjectID, HostID: deref(w.HostID),
-			DispatchProjectID: w.dispatchProject(), Harness: turnHarness(w.AgentConfig), Started: jsonGiven(w.StartedAt), Actor: w.Actor,
-			EffectiveAccountID: effectiveAccountID(w.EffectiveAccount)}
+		var harness string
+		if w.Dispatch != nil {
+			harness = w.Dispatch.Harness
+		}
+		account := agentView[struct{ Binding string }](w.EffectiveAccount)
+		want := db.ExecutionTurnsOfSessionRow{ID: w.ID, Kind: kinds[w.ID], State: w.State, Observation: db.Observation(w.Observation),
+			ProjectID: w.ProjectID, HostID: deref(w.HostID), DispatchProjectID: w.dispatchProject(), Harness: turnHarness(w.AgentConfig),
+			DispatchHarness: harness, Started: jsonGiven(w.StartedAt), Actor: w.Actor,
+			EffectiveAccountID: effectiveAccountID(w.EffectiveAccount), EffectiveBinding: account.Binding}
 		if r != want {
 			t.Fatalf("turn %d: narrow %+v, whole record %+v", i, r, want)
 		}

@@ -99,25 +99,12 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
-	// The runs' routing fields only (ExecutionTurnsOfSession): this runs under DISPATCH and the session's lock.
 	es, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
 	if err != nil {
 		return none, err
 	}
-	// If a different host started a turn without reporting a replacement
-	// identity, the old native history cannot contain that turn.
-	last, lastAccount := "", ""
-	nativeHost, nativeStale := "", false
-	native := s.NativeSessions[s.continuationKey()]
-	for _, e := range es {
-		if h := e.HostID; h != "" && e.Started && e.Actor != "program-worker" {
-			last, lastAccount = h, e.EffectiveAccountID
-			if s.NativeSessionID != "" && native.NativeSessionID == s.NativeSessionID && native.ExecutionID == e.ID {
-				nativeHost = h
-			}
-			nativeStale = nativeStale || nativeHost != "" && nativeHost != h
-		}
-	}
+	homes := conversationHomes(s, es)
+	home := homes[s.harness()]
 	if host == "" {
 		host = s.HostID
 	}
@@ -147,8 +134,8 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
-			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: agentOpt(last), LastAccount: agentOpt(lastAccount),
-			NativeStale: nativeStale, Input: input, Payload: payloadRaw}}
+			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
+			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw}}
 	if s.ReviewPending && s.ProjectID == fleetReviewProject && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
 		if s.ReviewChoice == reviewAuto {

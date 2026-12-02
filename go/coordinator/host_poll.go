@@ -1037,7 +1037,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 	stores := rawAny(open.Stores)
 	now := nowMs()
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
-	obs.Version = b.Version
+	obs.Version, obs.Drain = b.Version, b.Drain
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
 	if siteAccessSupported {
 		obs.BrowserTargets = sanitizeBrowserTargets(b.BrowserTargets, b.ActiveExecutions, now)

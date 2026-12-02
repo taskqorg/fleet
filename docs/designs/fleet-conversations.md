@@ -100,7 +100,7 @@ Built: `session_start {subject, projects}` (a subject titles the conversation; a
 
 The data is small (about 1,400 sessions and 10,000 runs), so each step rewrites it in place. The dispatcher is drained before steps that move native sessions.
 
-1. **Park by host and account.** Dispatch prefers the last account as well as the last host, and changes the account only when the account cannot serve. HAL0's 45 handoffs were all account rotations.
+1. **Keep a home per harness.** Dispatch retains each harness’s own host and login under [work allocation](../work-allocation.md#placement-and-selection).
 2. **Subjects and host jobs.** Trigger changes use subject keys: a host job without a task becomes `host:<id>`, never `execution:<id>`. Every subject kind gets a stored title. A host job no longer creates a hidden session. Migration `20261125T1959Z_legacy_host_command_sessions` deleted the old ones once (owner, 2026-11-26) with their events, commands and messages; their runs, costs and artifacts stay with `session_id` null, and the counts are an `audit_log` row (`legacy:20261125T1959Z_legacy_host_command_sessions`). Since the executor runs a command without `sessionId` under its `executionId` (fleet#1078), a host job (readiness, account inspection, artifact copy and verify, pipeline script, publishing, connection removal) has no session; a readiness check's caller reads it with `execution_status {executionId}`.
 3. **Conversation fields.** Built. Only `subject` is stored (migration 117). The rest is derived from existing columns, so nothing is backfilled (`sql_builder.go` `sessionModelCols`):
    - `listed` is `pipeline_run_id IS NULL`, so the pipeline and Lab agent-step sessions (about 427) are hidden conversations.
