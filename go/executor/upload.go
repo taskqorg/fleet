@@ -795,11 +795,15 @@ func spawnTransfers(journal string, c *transferClient, after afterJob) error {
 	return nil
 }
 
+func nextTransfer(db *sql.DB, lane string, now int64) *sql.Row {
+	return db.QueryRow("SELECT id,kind,body,attempts FROM transfers WHERE state IN ('queued','running') AND "+lane+" AND next_at<=? ORDER BY created_at LIMIT 1", now)
+}
+
 func transferWork(db *sql.DB, c *transferClient, lane string, after afterJob) {
 	for {
 		var id, kind, bodyText string
 		var attempts int64
-		err := db.QueryRow("SELECT id,kind,body,attempts FROM transfers WHERE state IN ('queued','running') AND "+lane+" AND next_at<=? ORDER BY created_at LIMIT 1", nowMs()).Scan(&id, &kind, &bodyText, &attempts)
+		err := nextTransfer(db, lane, nowMs()).Scan(&id, &kind, &bodyText, &attempts)
 		if err == nil {
 			_, err = db.Exec("UPDATE transfers SET state='running' WHERE id=?", id)
 		}
