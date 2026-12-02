@@ -14,6 +14,64 @@ import (
 	"fleet/obs"
 )
 
+// Risk: a pending long read is called a mutation or loses its same-command receipt in MCP or Code Mode.
+func TestAgentToolPendingGuidance(t *testing.T) {
+	const telemetryPending = "Telemetry read pending. Use agent_tool_result with this requestKey to retrieve the original result."
+	for _, tc := range []struct {
+		name, initial, lookup string
+	}{
+		{"telemetry_trace", telemetryPending, telemetryPending},
+		{"telemetry_findings", telemetryPending, telemetryPending},
+		{"task_create", "Outcome unknown; use agent_tool_result with this requestKey. Do not repeat the mutation.", "Outcome unknown; inspect this request again. Do not repeat the mutation."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := journal(t)
+			defer db.Close()
+			const key = "command:agent:original"
+			call := M{"method": "tools/call", "params": M{"name": tc.name, "arguments": M{}}}
+			request := contract.AgentToolsRequest{CommandId: "command", ExecutionId: optStr("execution"), AgentToolKey: optStr(key), Request: json.RawMessage(enc(call))}
+			if err := journalOnce(db, key, enc(request), contract.RouteAgentTools.Path, "execution"); err != nil {
+				t.Fatal(err)
+			}
+			lookup := func(execution string) any {
+				t.Helper()
+				result, err := delegationCall("agent_tool_result", M{"requestKey": key}, M{"commandId": "command", "executionId": execution}, db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			checkPending := func(result any, instruction string) {
+				t.Helper()
+				want := M{"status": "pending", "requestKey": key, "instruction": instruction}
+				if jAt(result, "isError") != true || jStr(jArr(result, "content")[0], "text") != enc(want) {
+					t.Fatalf("MCP pending reply: %v", result)
+				}
+				if _, failure := mcpValue(result); failure == nil || failure.Outcome != "unknown" || failure.Code != "pending" || enc(failure.Output) != enc(want) {
+					t.Fatalf("Code Mode pending reply: %+v", failure)
+				}
+			}
+			checkPending(pendingToolReply(tc.name, key, false), tc.initial)
+			checkPending(lookup("execution"), tc.lookup)
+			original := mcpText(M{"original": tc.name}, &no)
+			if _, err := db.Exec("UPDATE delegation_requests SET response=? WHERE id=?", enc(M{"result": original}), key); err != nil {
+				t.Fatal(err)
+			}
+			if got := lookup("execution"); enc(got) != enc(original) {
+				t.Fatalf("same-key lookup lost the late receipt: %v", got)
+			} else if value, failure := mcpValue(got); failure != nil || jStr(value, "original") != tc.name {
+				t.Fatalf("Code Mode lost the late receipt: %v, %+v", value, failure)
+			}
+			if denied := lookup("foreign"); jAt(denied, "isError") != true || !strings.Contains(enc(denied), "another execution") {
+				t.Fatalf("foreign receipt was not denied: %v", denied)
+			}
+			if rows := count(db, "outbox"); rows != 1 {
+				t.Fatalf("receipt lookup changed outbox rows: %d", rows)
+			}
+		})
+	}
+}
+
 // Fleet R3/R5: a delayed read must be retryable and a delayed write must remain recoverable within its execution.
 func TestProjectToolPendingRecovery(t *testing.T) {
 	for _, name := range []string{"project_context", "account_list", "pipeline_run"} {
