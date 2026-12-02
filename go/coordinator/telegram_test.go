@@ -507,6 +507,51 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 	})
 }
 
+func TestTelegramStructuredChoiceKeyboard(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		stack  bool
+	}{
+		{"short labels", []string{"Да", "Нет", "Позже"}, false},
+		{"Cyrillic at the rune threshold", []string{"абвгдежзийклмно", "Нет"}, false},
+		{"one long label", []string{"абвгдежзийклмноп", "Нет"}, true},
+		{"row at the width budget", []string{"0123456789", "0123456789", "0123456789"}, false},
+		{"row over the width budget", []string{"Запустить", "Отложить", "Обсудить ещё"}, true},
+		{"reported long labels", []string{"Два подписанных релиза", "Переключение вручную", "Land high-volume reduction"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := &contract.ProductChoiceCard{
+				Decision:       "Что выбрать?",
+				Recommendation: &contract.QuestionRecommendation{Option: "1"},
+			}
+			var choices []string
+			for i, label := range tc.labels {
+				value := fmt.Sprint(i)
+				choices = append(choices, value)
+				card.Options = append(card.Options, contract.ProductChoiceCardOption{Value: value, Label: label})
+			}
+			order := []int{1, 0}
+			if len(choices) == 3 {
+				order = append(order, 2)
+			}
+			var want [][]map[string]string
+			for _, i := range order {
+				button := map[string]string{"text": tc.labels[i], "callback_data": fmt.Sprintf("qp:test:%d", i)}
+				if tc.stack || len(want) == 0 {
+					want = append(want, []map[string]string{button})
+				} else {
+					want[0] = append(want[0], button)
+				}
+			}
+			_, rows := telegramStructuredChoice(card, nil, choices, "ru", "qp:test:", true, nil, "")
+			if got := string(jsonBytes(rows)); got != string(jsonBytes(want)) {
+				t.Errorf("keyboard = %s, want %s", got, jsonBytes(want))
+			}
+		})
+	}
+}
+
 // FLT-85: the asking agent's effects and retained previews survive localization;
 // the recommended design and the one rework action keep their stored answer values.
 func TestTelegramStructuredDraftChoice(t *testing.T) {
@@ -610,12 +655,12 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		}
 		wantValues := []string{"1", "0", "2"}
 		wantLabels := []string{"Верх страницы", "Боковая панель", "Вернуть на доработку"}
-		if len(keys.InlineKeyboard) != 2 || len(keys.InlineKeyboard[0]) != len(wantValues) {
-			t.Fatalf("expected one shared action row and one Fleet link: %+v", keys)
+		if len(keys.InlineKeyboard) != len(wantValues)+1 {
+			t.Fatalf("expected one row per action and one Fleet link: %+v", keys)
 		}
-		for i, action := range keys.InlineKeyboard[0] {
-			if action["callback_data"] != "qp:"+result.Id+":"+wantValues[i] || action["text"] != wantLabels[i] {
-				t.Fatalf("unexpected action %d: %+v", i, action)
+		for i, row := range keys.InlineKeyboard[:len(wantValues)] {
+			if len(row) != 1 || row[0]["callback_data"] != "qp:"+result.Id+":"+wantValues[i] || row[0]["text"] != wantLabels[i] {
+				t.Fatalf("unexpected action row %d: %+v", i, row)
 			}
 		}
 		if strings.Contains(body, "Show the warning") || strings.Contains(body, say("ru", "effectChoice", "")) {
@@ -631,7 +676,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		card := data.productChoiceCard("ru")
 		card.Recommendation = &contract.QuestionRecommendation{Option: designRework, Reason: "Нужен новый макет."}
 		reworkBody, rework := telegramStructuredChoice(card, copy, tgChoices(row.Options), "ru", "q:", true, nil, "")
-		if len(rework) != 1 || len(rework[0]) != 3 || rework[0][0]["callback_data"] != "q:2" ||
+		if len(rework) != 3 || len(rework[0]) != 1 || rework[0][0]["callback_data"] != "q:2" ||
 			strings.Index(reworkBody, "• Вернуть на доработку") > strings.Index(reworkBody, "• Верх страницы") {
 			t.Fatalf("recommended rework lost its order or stable value: %s, %v", reworkBody, rework)
 		}
@@ -652,7 +697,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		// Simulate a preview extractor that discards line breaks and formatting.
 		_, after, ok := strings.Cut(markup.text, "Суть")
 		flat := strings.NewReplacer("</b>", "", "**", "", "\n", "").Replace(after)
-		if !ok || !strings.HasPrefix(strings.TrimLeft(flat, " "), "\u00a0Где") {
+		if !ok || !strings.HasPrefix(strings.ReplaceAll(flat, " ", ""), "\u00a0Где") {
 			t.Fatalf("summary words join in the flattened preview: %q", flat)
 		}
 	}
