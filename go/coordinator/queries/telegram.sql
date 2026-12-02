@@ -559,6 +559,17 @@ WHERE id = @id AND state = 'failed' AND chat_id = @chat_id AND telegram_message_
  AND sent_at < clock_timestamp() - interval '5 minutes'
 RETURNING id;
 
+-- name: TelegramPollBinding :one
+-- Only a sole active key can prove which bot will receive the next menu call.
+SELECT count(*) > 0 AS ready,
+       coalesce(string_agg(k.id, ',' ORDER BY k.id), '')::text AS key_set,
+       CASE WHEN count(*) = 1 THEN coalesce(min(k.fingerprint), '') ELSE '' END::text AS fingerprint
+FROM connection_key k JOIN api_connection c ON c.id = 'connection:' || k.connection_id
+WHERE k.connection_id = 'telegram' AND k.state = 'active' AND c.payload->>'intake' = 'all';
+
+-- name: TelegramMenuGroupKnown :one
+SELECT EXISTS (SELECT 1 FROM telegram_room WHERE chat_id = $1 AND kind IN ('group', 'supergroup'));
+
 -- name: TelegramMenuMissingList :many
 SELECT * FROM telegram_menu_missing WHERE bot_id = $1;
 

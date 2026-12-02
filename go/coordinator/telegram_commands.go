@@ -269,12 +269,17 @@ func tgMenuCommands(kind, lang string) []map[string]string {
 	return commands
 }
 
+type tgMenuBot struct {
+	id  int64
+	key string
+}
+
 // telegramMenu sets the bot's command menu from the registry: for private chats and for groups, in each language
 // Fleet speaks (English also as the default for other languages). Telegram picks those by the app's language, so each
 // linked person also gets their Fleet language's menu in their private chat and, as a member, in every group room
 // Fleet knows (owner-tester: a Russian person with an English app saw English). Once per coordinator start, after
 // getMe, and again after a link or language change.
-func telegramMenu(ctx context.Context, a *App, botID int64) error {
+func telegramMenu(ctx context.Context, a *App, bot tgMenuBot) error {
 	var people []db.TelegramPerson
 	var rooms []db.TelegramRoom
 	var missingRows []db.TelegramMenuMissing
@@ -285,7 +290,7 @@ func telegramMenu(ctx context.Context, a *App, botID int64) error {
 		if rooms, err = q.db().TelegramRoomList(q.ctx()); err != nil {
 			return err
 		}
-		missingRows, err = q.db().TelegramMenuMissingList(q.ctx(), botID)
+		missingRows, err = q.db().TelegramMenuMissingList(q.ctx(), bot.id)
 		return err
 	}); err != nil {
 		return err
@@ -295,7 +300,7 @@ func telegramMenu(ctx context.Context, a *App, botID int64) error {
 		missing[row.ChatID] = row
 	}
 
-	groups := map[int64]bool{}
+	groups := map[int64]struct{}{}
 	skippedPrivate, skippedGroups := 0, 0
 	defer func() {
 		if span := obs.From(ctx); span != nil && span.Name == "pass.telegram-poll" {
@@ -304,16 +309,8 @@ func telegramMenu(ctx context.Context, a *App, botID int64) error {
 		}
 	}()
 	for _, r := range rooms {
-		if r.Kind != "group" && r.Kind != "supergroup" {
-			continue
-		}
-		if _, seen := groups[r.ChatID]; seen {
-			continue
-		}
-		skip := missing[r.ChatID].Confirmed
-		groups[r.ChatID] = skip
-		if skip {
-			skippedGroups++
+		if telegramGroup(r.Kind) {
+			groups[r.ChatID] = struct{}{}
 		}
 	}
 	var failures []error
@@ -327,18 +324,20 @@ func telegramMenu(ctx context.Context, a *App, botID int64) error {
 		private := missing[p.TelegramUserID]
 		if private.Confirmed && private.LinkedAt != nil && private.LinkedAt.Equal(p.LinkedAt) {
 			skippedPrivate++
-		} else if _, err := telegramSetChatMenu(ctx, a, botID, private, &p.LinkedAt, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}); err != nil {
+		} else if _, err := telegramSetChatMenu(ctx, a, bot, private, &p.LinkedAt, "private", lang, tgScope{Type: "chat", ChatID: p.TelegramUserID}); err != nil {
 			failures = append(failures, err)
 			var deferred *providerPollDeferred
 			if !errors.As(err, &deferred) {
 				return errors.Join(failures...)
 			}
 		}
-		for g, skipped := range groups {
-			if skipped {
+		for g := range groups {
+			if missing[g].Confirmed {
+				skippedGroups++
+				delete(groups, g)
 				continue
 			}
-			result, err := telegramSetChatMenu(ctx, a, botID, missing[g], nil, "group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID})
+			result, err := telegramSetChatMenu(ctx, a, bot, missing[g], nil, "group", lang, tgScope{Type: "chat_member", ChatID: g, UserID: p.TelegramUserID})
 			if result.available {
 				delete(missing, g)
 			}
@@ -355,20 +354,23 @@ func telegramMenu(ctx context.Context, a *App, botID int64) error {
 
 // Only the exact chat-not-found reply contributes durable evidence. A first miss
 // leaves the chat eligible. Another missing member never confirms a missing chat.
-func telegramSetChatMenu(ctx context.Context, a *App, botID int64, previous db.TelegramMenuMissing, linkedAt *time.Time, kind, lang string, scope tgScope) (tgMenuResult, error) {
+func telegramSetChatMenu(ctx context.Context, a *App, bot tgMenuBot, previous db.TelegramMenuMissing, linkedAt *time.Time, kind, lang string, scope tgScope) (tgMenuResult, error) {
 	result, callErr := telegramSetMenu(ctx, a, kind, lang, scope, "")
-	if botID == 0 || (result.notFoundAt.IsZero() && (!result.available || previous.ChatID == 0)) {
+	if bot.id == 0 || bot.key != result.key {
+		return result, callErr
+	}
+	if result.notFoundAt.IsZero() && (!result.available || previous.ChatID == 0) {
 		return result, callErr
 	}
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 		if result.available {
 			_, err := q.db().TelegramMenuMissingClear(q.ctx(), db.TelegramMenuMissingClearParams{
-				BotID: botID, ChatID: scope.ChatID, BeforeAt: time.Now(),
+				BotID: bot.id, ChatID: scope.ChatID, BeforeAt: time.Now(),
 			})
 			return err
 		}
 		return q.db().TelegramMenuMissingRecord(q.ctx(), db.TelegramMenuMissingRecordParams{
-			BotID: botID, ChatID: scope.ChatID, LinkedAt: linkedAt, RejectedAt: result.notFoundAt,
+			BotID: bot.id, ChatID: scope.ChatID, LinkedAt: linkedAt, RejectedAt: result.notFoundAt,
 		})
 	})
 	if err != nil {
@@ -381,6 +383,7 @@ type tgMenuResult struct {
 	missingChat bool
 	available   bool
 	notFoundAt  time.Time
+	key         string
 }
 
 func telegramMenuTarget(scope tgScope, code string) providerPollTarget {
@@ -401,7 +404,7 @@ func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgSco
 		reply, err := tgParse(line)
 		observation := providerGatewayReply(line)
 		if err == nil {
-			return tgMenuResult{available: true}, observation, nil
+			return tgMenuResult{available: true, key: deref(line.KeyFingerprint)}, observation, nil
 		}
 		if observation.status < 400 || observation.status >= 600 {
 			return tgMenuResult{}, observation, errors.New("telegram: command menu call failed")
@@ -413,7 +416,7 @@ func telegramSetMenu(ctx context.Context, a *App, kind, lang string, scope tgSco
 		}
 		telegramMenuRejection(ctx, startedAt, scope.Type, observation.status, reason)
 		if observation.skipReason != "" {
-			result := tgMenuResult{missingChat: observation.skipReason == "missing-chat"}
+			result := tgMenuResult{missingChat: observation.skipReason == "missing-chat", key: deref(line.KeyFingerprint)}
 			if result.missingChat && reason == "chat-not-found" {
 				result.notFoundAt = startedAt
 			}

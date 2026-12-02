@@ -25,6 +25,9 @@ var providerCode = regexp.MustCompile(`^provider-\d+$`)
 // GatewayAdmissionHeader carries the gateway's Unix millisecond timestamp for an admitted Telegram poll.
 const GatewayAdmissionHeader = "X-Fleet-Gateway-Admitted-Ms"
 
+// GatewayTelegramKeyHeader identifies the key used on coordinator-only Telegram poll and menu replies.
+const GatewayTelegramKeyHeader = "X-Fleet-Telegram-Key-Fingerprint"
+
 // GatewayTarget is where and as whom a call goes: the gateway URL, the bearer, extra headers (Cloudflare Access on
 // https) and whether the tool may be repeated (it decides how an answer from the edge, not the gateway, reads).
 type GatewayTarget struct {
@@ -248,6 +251,11 @@ func send(ctx context.Context, t GatewayTarget, connection, tool string, open fu
 		}
 	}
 	x.line.CallId, x.line.Status = res.Header.Get("x-fleet-call-id"), int64(res.StatusCode)
+	if connection == "telegram" && x.line.CallId != "" {
+		if key := res.Header.Get(GatewayTelegramKeyHeader); key != "" {
+			x.line.KeyFingerprint = &key
+		}
+	}
 	// A 5xx without the gateway's call id came from the edge (Cloudflare, Caddy): whether the gateway got and sent the
 	// call is open, unless the tool may be repeated or the request never left whole.
 	if res.StatusCode >= 500 && x.line.CallId == "" {

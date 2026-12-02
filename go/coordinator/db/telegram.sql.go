@@ -456,6 +456,17 @@ func (q *Queries) TelegramMediaAccepted(ctx context.Context, arg TelegramMediaAc
 	return err
 }
 
+const telegramMenuGroupKnown = `-- name: TelegramMenuGroupKnown :one
+SELECT EXISTS (SELECT 1 FROM telegram_room WHERE chat_id = $1 AND kind IN ('group', 'supergroup'))
+`
+
+func (q *Queries) TelegramMenuGroupKnown(ctx context.Context, chatID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, telegramMenuGroupKnown, chatID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const telegramMenuMissingClear = `-- name: TelegramMenuMissingClear :execrows
 DELETE FROM telegram_menu_missing WHERE bot_id = $1 AND chat_id = $2
   AND rejected_at < $3
@@ -1081,6 +1092,28 @@ type TelegramPhotoRecordCaptionParams struct {
 func (q *Queries) TelegramPhotoRecordCaption(ctx context.Context, arg TelegramPhotoRecordCaptionParams) error {
 	_, err := q.db.Exec(ctx, telegramPhotoRecordCaption, arg.Caption, arg.ID)
 	return err
+}
+
+const telegramPollBinding = `-- name: TelegramPollBinding :one
+SELECT count(*) > 0 AS ready,
+       coalesce(string_agg(k.id, ',' ORDER BY k.id), '')::text AS key_set,
+       CASE WHEN count(*) = 1 THEN coalesce(min(k.fingerprint), '') ELSE '' END::text AS fingerprint
+FROM connection_key k JOIN api_connection c ON c.id = 'connection:' || k.connection_id
+WHERE k.connection_id = 'telegram' AND k.state = 'active' AND c.payload->>'intake' = 'all'
+`
+
+type TelegramPollBindingRow struct {
+	Ready       bool
+	KeySet      string
+	Fingerprint string
+}
+
+// Only a sole active key can prove which bot will receive the next menu call.
+func (q *Queries) TelegramPollBinding(ctx context.Context) (TelegramPollBindingRow, error) {
+	row := q.db.QueryRow(ctx, telegramPollBinding)
+	var i TelegramPollBindingRow
+	err := row.Scan(&i.Ready, &i.KeySet, &i.Fingerprint)
+	return i, err
 }
 
 const telegramPrivateCardDrop = `-- name: TelegramPrivateCardDrop :exec

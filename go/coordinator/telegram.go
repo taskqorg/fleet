@@ -186,6 +186,8 @@ var telegramHealth struct {
 	polledAt     int64
 	pollError    string
 	botID        int64
+	botKey       string
+	menuKeySet   string
 	botUsername  string
 	readsGroups  bool
 	menuSet      bool // the command menu is set (telegramMenu), once per start
@@ -224,6 +226,19 @@ var telegramReady = func(ctx context.Context, a *App) (bool, error) {
 	return ok, err
 }
 
+// telegramPollBinding observes the database side of Telegram's gateway binding.
+var telegramPollBinding = func(ctx context.Context, a *App) (db.TelegramPollBindingRow, error) {
+	var binding db.TelegramPollBindingRow
+	if gatewayURL() == "" {
+		return binding, nil
+	}
+	err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		binding, err = q.db().TelegramPollBinding(q.ctx())
+		return err
+	})
+	return binding, err
+}
+
 // tgReply: Telegram's answer envelope.
 type tgReply struct {
 	OK          bool            `json:"ok"`
@@ -256,16 +271,18 @@ func tgParse(line contract.CallLine) (tgReply, error) {
 // before the next poll confirms them.
 func telegramPoll(ctx context.Context, a *App) error {
 	_, readiness := telegramPollStage(ctx, "readiness")
-	ready, err := telegramReady(ctx, a)
+	binding, err := telegramPollBinding(ctx, a)
 	readiness.End(err)
-	if err != nil || !ready {
+	if err != nil || !binding.Ready {
 		return err
 	}
 	telegramHealth.Lock()
-	botID := telegramHealth.botID
+	bot := tgMenuBot{id: telegramHealth.botID, key: telegramHealth.botKey}
+	bindingChanged := telegramHealth.menuKeySet != binding.KeySet
 	telegramHealth.Unlock()
-	if botID == 0 {
-		r, err := tgParse(telegramCall(ctx, a, "get_me", struct{}{}))
+	if bot.id == 0 || bindingChanged || (binding.Fingerprint != "" && bot.key != "" && bot.key != binding.Fingerprint) {
+		line := telegramCall(ctx, a, "get_me", struct{}{})
+		r, err := tgParse(line)
 		if err != nil {
 			telegramNote(err.Error())
 			return nil // a refused token shows on System › Access and in telegram_status; the next pass tries again
@@ -273,16 +290,25 @@ func telegramPoll(ctx context.Context, a *App) error {
 		var me tgUser
 		_ = json.Unmarshal(r.Result, &me)
 		telegramHealth.Lock()
-		botID = me.ID
-		telegramHealth.botID, telegramHealth.botUsername, telegramHealth.readsGroups = botID, me.Username, me.ReadsGroups
+		bot = tgMenuBot{id: me.ID, key: deref(line.KeyFingerprint)}
+		telegramHealth.botID, telegramHealth.botKey = bot.id, bot.key
+		telegramHealth.botUsername, telegramHealth.readsGroups = me.Username, me.ReadsGroups
+		telegramHealth.menuSet = false
+		telegramHealth.menuKeySet = binding.KeySet
 		telegramHealth.Unlock()
+	}
+	// A rotating snapshot, multiple active keys, or an older gateway can leave
+	// the bot for subsequent calls uncertain. Use ordinary menu eligibility.
+	menuBot := bot
+	if binding.Fingerprint == "" || binding.Fingerprint != bot.key {
+		menuBot = tgMenuBot{}
 	}
 	telegramHealth.Lock()
 	menu, retryAt, revision := telegramHealth.menuSet, telegramHealth.menuRetryAt, telegramHealth.menuRevision
 	telegramHealth.Unlock()
 	if !menu && !time.Now().Before(retryAt) {
 		// The menu follows the registry of this build; a refusal is logged and tried again later, never stopping intake.
-		err := telegramMenu(ctx, a, botID)
+		err := telegramMenu(ctx, a, menuBot)
 		if err != nil {
 			slog.Warn("telegram command menu not set", "err", err.Error())
 		}
@@ -320,13 +346,21 @@ func telegramPoll(ctx context.Context, a *App) error {
 		return nil
 	}
 	defer release()
-	r, err := tgParse(gatewayCall(ctx, token, telegramConn, "get_updates", args, true))
+	line := gatewayCall(ctx, token, telegramConn, "get_updates", args, true)
+	r, err := tgParse(line)
 	receivedAt := time.Now()
 	if err != nil {
 		telegramNote(err.Error())
 		return nil
 	}
 	telegramNote("")
+	if key := deref(line.KeyFingerprint); binding.Fingerprint != "" && key != "" && key != bot.key {
+		// The replying gateway switched since getMe or has begun proving its key.
+		// Read the identity again before the next menu pass.
+		telegramHealth.Lock()
+		telegramHealth.botID = 0
+		telegramHealth.Unlock()
+	}
 	var raws []json.RawMessage
 	if err := json.Unmarshal(r.Result, &raws); err != nil || len(raws) == 0 {
 		return nil
@@ -335,20 +369,21 @@ func telegramPoll(ctx context.Context, a *App) error {
 		return nil // Telegram retains these updates until the next committed offset.
 	}
 	defer a.updateDrain.Leave()
-	return telegramRecordUpdates(ctx, a, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
+	var observedBot int64
+	if menuBot.key != "" && menuBot.key == deref(line.KeyFingerprint) {
+		observedBot = menuBot.id
+	}
+	return telegramRecordUpdates(ctx, a, observedBot, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
 		return gatewayCall(ctx, token, telegramConn, "answer_callback_query", args, true)
 	})
 }
 
-func telegramRecordUpdates(ctx context.Context, a *App, receivedAt time.Time, raws []json.RawMessage, acknowledge func(context.Context, tgArgs) contract.CallLine) error {
+func telegramRecordUpdates(ctx context.Context, a *App, botID int64, receivedAt time.Time, raws []json.RawMessage, acknowledge func(context.Context, tgArgs) contract.CallLine) error {
 	type tap struct {
 		id string
 		cb *tgCallback
 	}
 	var taps []tap
-	telegramHealth.Lock()
-	botID := telegramHealth.botID
-	telegramHealth.Unlock()
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 		taps = taps[:0] // a transaction retry rebuilds the list from the committed inserts
 		for _, raw := range raws {
@@ -511,7 +546,7 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 	if p == nil {
 		return telegramDone(q, row.ID, "no-person", "")
 	}
-	room, err := q.db().TelegramRoomUpsert(q.ctx(), db.TelegramRoomUpsertParams{ID: telegramRoomID(m.Chat.ID, m.thread()), ChatID: m.Chat.ID,
+	room, err := telegramRoomUpsert(q, db.TelegramRoomUpsertParams{ID: telegramRoomID(m.Chat.ID, m.thread()), ChatID: m.Chat.ID,
 		ThreadID: m.thread(), Kind: m.Chat.Type, Title: roomTitle(m), ChatTitle: m.Chat.Title})
 	if err != nil {
 		return err
@@ -594,6 +629,24 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramDeliver(q, c, &row, room, m, tp, p, t)
 	}
 	return telegramConduct(q, c, &row, room, m, tp, p)
+}
+
+// A chat gets one set of member menus, regardless of how many topics Fleet knows.
+func telegramGroup(kind string) bool {
+	return kind == "group" || kind == "supergroup"
+}
+
+func telegramRoomUpsert(q *Request, params db.TelegramRoomUpsertParams) (db.TelegramRoom, error) {
+	if telegramGroup(params.Kind) {
+		known, err := q.db().TelegramMenuGroupKnown(q.ctx(), params.ChatID)
+		if err != nil {
+			return db.TelegramRoom{}, err
+		}
+		if !known {
+			afterCommit(q, func() { telegramMenuStale(false) })
+		}
+	}
+	return q.db().TelegramRoomUpsert(q.ctx(), params)
 }
 
 func roomTitle(m *tgMessage) string {
@@ -2184,7 +2237,7 @@ func telegramRoomSet(q *Request, r *contract.TelegramRoomSetRequest) (contract.T
 				kind = "supergroup"
 			}
 		}
-		room, err := q.db().TelegramRoomUpsert(q.ctx(), db.TelegramRoomUpsertParams{ID: telegramRoomID(*r.ChatId, thread), ChatID: *r.ChatId,
+		room, err := telegramRoomUpsert(q, db.TelegramRoomUpsertParams{ID: telegramRoomID(*r.ChatId, thread), ChatID: *r.ChatId,
 			ThreadID: thread, Kind: kind, Title: deref(r.Title)})
 		if err != nil {
 			return contract.TelegramRoomSetReply{}, err

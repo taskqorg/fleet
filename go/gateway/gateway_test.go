@@ -1855,6 +1855,59 @@ func TestGateway401InsufficientScopePreservesKey(t *testing.T) {
 	expect(t, field(lastMerge, "keyProblem", "status"), float64(401), "keyProblem records 401")
 }
 
+// Menu unavailability evidence uses the actual key on both successful and rejected coordinator calls.
+func TestTelegramPollReplyKey(t *testing.T) {
+	const key = "invented-telegram-poll-key"
+	const ordinary = "invented-telegram-ordinary-run"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/setMyCommands") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"ok":false,"description":"Bad Request: chat not found"}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	}))
+	defer provider.Close()
+	gw := newFixture(t, provider.URL, "invented-unused-key")
+	dir := filepath.Join(gw.dir, "keys", "telegram")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fp(key)), []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap := testSnapshot(provider.URL, nil, []string{testToken, ordinary}, "all")
+	tools := map[string]any{}
+	for tool, path := range map[string]string{"get_me": "/getMe", "get_updates": "/getUpdates", "set_my_commands": "/setMyCommands"} {
+		tools[tool] = map[string]any{"method": "POST", "path": path}
+	}
+	snap["providers"] = map[string]any{"telegram": map[string]any{"baseUrl": provider.URL, "keyPath": "/bot", "tools": tools}}
+	// The fixture uses the gateway's existing key store and read-token authentication.
+	snap["connections"] = map[string]any{"telegram": map[string]any{"provider": "telegram",
+		"tools": []string{"get_me", "get_updates", "set_my_commands"}, "intake": "all", "keys": []map[string]any{{"id": fp(key), "state": "active"}}}}
+	tokens := snap["tokens"].([]map[string]any)
+	for _, token := range tokens {
+		token["connections"] = []string{"telegram"}
+	}
+	tokens[0]["systemActor"], tokens[0]["projectId"] = "coordinator", ""
+	gw.write(snap)
+	gw.adoptWritten()
+	for tool, status := range map[string]int64{"get_me": 200, "get_updates": 200, "set_my_commands": 400} {
+		for _, token := range []string{testToken, ordinary} {
+			line := contract.GatewayCall(context.Background(), contract.GatewayTarget{URL: "http://" + gw.address, Token: token},
+				"telegram", tool, []byte(`{}`))
+			expect(t, line.Status, status, tool)
+			if token == testToken {
+				if line.KeyFingerprint == nil || *line.KeyFingerprint != fp(key) {
+					t.Errorf("%s: coordinator reply lacks the actual key fingerprint", tool)
+				}
+			} else if line.KeyFingerprint != nil {
+				t.Errorf("%s: ordinary reply exposed the key fingerprint", tool)
+			}
+		}
+	}
+}
+
 // A private decision photo has an exact caption and bytes, and cannot be sent by a run token.
 func TestTelegramPhotoUpload(t *testing.T) {
 	const key = "invented-telegram-key"
