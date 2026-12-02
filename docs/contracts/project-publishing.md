@@ -9,6 +9,7 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
   Prefer verified identity and forge connections. Skip failed connections.
 - **Branch status.** Report provider, host, repo, request kind, branch and status. Compare exact heads. For confirmed absence return `state: "UNPUBLISHED"`, `published: false` and, when supplied, `expectedHeadSha` with `headMatchesExpected: false`. Return provider, authorization and malformed-response errors.
   GitHub checks all PR states for repo owner and head branch. GitLab checks open MRs by source branch, then all states if empty. An empty all-state list confirms absence.
+  A provider merge receipt for the same repository, request, branch and exact head preserves the installed stage and release observed by Delivery.
 - **Fleet identity.** PDS18 requires a ready private `taskqorg-fleet-publisher` App for `taskqorg/fleet` alone. The [operator procedure](../../deploy/infrastructure/README.md#fleet-publishing-identity) pins the IDs and baseline grant.
   Accept exactly baseline or baseline plus Workflows write. Check both token scopes for exact equality. Only the repo token can add Workflows write. Readiness reports verified scope and identity.
   The coordinator scopes operations. The publisher requires systemd socket activation, renews tokens and checks Linux peer UID per request. Design and CI recovery use separate grants. [Remote publishing](../designs/fleet-delivery-pipeline.md#remote-fleet-publishing).

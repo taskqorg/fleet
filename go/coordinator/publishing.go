@@ -657,6 +657,9 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 		}
 		if idx, ok := indexByKey[key]; ok {
 			existing := items[idx]
+			if keepsInstalledDelivery(existing, rec) {
+				mergedItem.Stage, mergedItem.Release, mergedItem.Since = existing.Stage, existing.Release, existing.Since
+			}
 			if mergedItem.Title == "" {
 				mergedItem.Title = existing.Title
 			}
@@ -726,6 +729,15 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 		})
 	}
 	return base, items, recs, nil
+}
+
+// A provider merge receipt has no release or installation evidence of its own.
+func keepsInstalledDelivery(item contract.DeliveryItem, rec contract.PublishingRecord) bool {
+	return item.Stage == contract.DeliveryStageInstalled && deref(item.Release) != "" &&
+		rec.Stage == string(contract.DeliveryStageMerged) && item.ProjectId == rec.ProjectId &&
+		strings.EqualFold(item.Repo, rec.Repo) && item.Number == rec.Number &&
+		deref(item.Branch) != "" && deref(item.Branch) == deref(rec.Branch) &&
+		validCommitSHA(deref(item.HeadSha)) && deref(item.HeadSha) == deref(rec.HeadSha)
 }
 
 func publishingRecordToContract(b *contract.PublishingHostRecord, now string) contract.PublishingRecord {
