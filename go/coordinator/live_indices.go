@@ -69,6 +69,12 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			"Step price requires a current price per turn for every profile in the baseline basket.",
 		},
 	}
+	if isTrue(r.Triad) {
+		out.Lead, out.Waste, err = liveTriad(q, from, to, r.ProjectId)
+		if err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 

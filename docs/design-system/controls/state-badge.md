@@ -17,7 +17,7 @@
 | Session | Waiting | Failed | Preparing, Running | Done | Idle, Stopped |
 | Host | | Offline | | Online | |
 
-**Wait reasons.** Why an open task is not moving, wherever it is counted or coloured (the Live [Flow chart](../pages/live.md#flow-and-cost-per-result) first). The tone says who acts next:
+**Wait reasons.** Why an open task is not moving, wherever it is counted or coloured (the Live [Flow chart](../pages/live.md#hourly-charts) first). The tone says who acts next:
 
 | Reason | Tone | Who acts next |
 |---|---|---|

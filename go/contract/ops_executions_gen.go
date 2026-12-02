@@ -496,6 +496,7 @@ type DeliveryPr struct {
 	Number               int64                   `json:"number"`
 	Opened               string                  `json:"opened"`
 	PrCiDone             *string                 `json:"prCiDone,omitempty"`
+	PrCiRetried          *bool                   `json:"prCiRetried,omitempty"`
 	QueueRemovals        int64                   `json:"queueRemovals"`
 	QueueRuns            int64                   `json:"queueRuns"`
 	Release              *string                 `json:"release,omitempty"`

@@ -179,3 +179,141 @@ SELECT date_bin('1 hour', at, 'epoch'::pg_catalog.timestamptz)::pg_catalog.times
        count(*) FILTER (WHERE NOT bot)::bigint AS completed_tasks,
        count(*) FILTER (WHERE bot)::bigint AS served_bot_requests
 FROM results GROUP BY 1 ORDER BY 1;
+
+-- name: LiveLeadTasks :many
+WITH candidates AS (
+    SELECT t.id, t.created_at,
+           (r.payload->>'uiOnSite')::pg_catalog.timestamptz AS landed,
+           (p.payload->>'opened')::pg_catalog.timestamptz AS opened,
+           p.number, p.payload, p.last_error,
+           d.proof->>'headSha' AS head_sha
+    FROM task_delivery_result d JOIN task t ON t.id = d.task_id
+    JOIN delivery_pr p ON p.number = (d.proof->>'number')::bigint AND p.payload->>'url' = d.proof->>'url'
+        AND p.payload->>'mergeSha' = d.proof->>'mergeSha'
+    JOIN delivery_release r ON r.tag = d.proof->>'release'
+    WHERE t.tombstoned_at IS NULL AND p.tombstoned_at IS NULL AND r.tombstoned_at IS NULL
+      AND d.proof->>'delivered' = 'true' AND d.proof->>'releaseCovered' = 'true'
+      AND d.proof->>'releaseTarget' = r.payload->>'target'
+      AND (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id)::text)
+      AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+      AND (r.payload->>'uiOnSite')::pg_catalog.timestamptz >= sqlc.arg(win_from)::pg_catalog.timestamptz
+      AND (r.payload->>'uiOnSite')::pg_catalog.timestamptz < sqlc.arg(win_to)::pg_catalog.timestamptz
+), task_intervals AS (
+    SELECT c.*,
+           tstzrange(c.created_at, c.landed, '[)') AS lifetime,
+           tstzmultirange(tstzrange(greatest(c.created_at, c.opened), c.landed, '[)')) AS delivery,
+           coalesce(w.during, '{}'::tstzmultirange) AS human,
+           coalesce(a.during, '{}'::tstzmultirange) AS agent,
+           coalesce(w.rework OR a.retry, w.rework, a.retry, false) AS rework,
+           coalesce(a.success AND NOT a.unconfirmed, false) AS confirmed_attempt
+    FROM candidates c
+    LEFT JOIN LATERAL (
+        SELECT range_agg(tstzrange(q.asked_at, wait_end, '[)'))
+                   FILTER (WHERE human_wait AND (wait_end IS NULL OR wait_end > q.asked_at)) AS during,
+               bool_or(q.kind = 'acceptance' AND q.answer = 'rejected' AND q.answered_at < c.landed) AS rework
+        FROM (
+            SELECT q.*,
+                   CASE WHEN q.state <> 'open' THEN coalesce(q.answered_at, q.updated_at) END AS wait_end,
+                   ((q.kind IN ('acceptance','operator_decision') AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
+                     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)
+                    OR (q.kind = 'agent_question' AND position('@' IN q.addressed_to) > 0))
+                   AND NOT (q.data ? 'designUnsealedSelection') AS human_wait
+            FROM question q
+            WHERE q.task_id = c.id AND q.tombstoned_at IS NULL AND q.asked_at < c.landed
+        ) q
+    ) w ON true
+    LEFT JOIN LATERAL (
+        SELECT range_agg(tstzrange(e.started_at, e.ended_at, '[)'))
+                   FILTER (WHERE e.observation = 'confirmed' AND e.ended_at > e.started_at) AS during,
+               bool_or(e.observation = 'confirmed' AND e.state IN ('failed','cancelled')) AS retry,
+               bool_or(e.observation = 'confirmed' AND e.state = 'succeeded') AS success,
+               bool_or(e.observation IS DISTINCT FROM 'confirmed') AS unconfirmed
+        FROM execution e LEFT JOIN session s ON s.id = e.session_id
+        WHERE (e.task_id = c.id OR s.task_id = c.id) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+          AND coalesce(e.started_at, e.ended_at, e.updated_at) < c.landed
+    ) a ON true
+    WHERE c.landed > c.created_at AND c.opened <= c.landed
+), partitioned AS (
+    SELECT i.*, i.human * tstzmultirange(i.lifetime) AS wait_part,
+           (i.agent - i.human) * tstzmultirange(i.lifetime) AS agent_part,
+           i.delivery - (i.human + i.agent) AS delivery_part
+    FROM task_intervals i
+)
+SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
+       (extract(epoch FROM (i.landed - i.created_at))*1000)::float8 AS total_ms,
+       coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.wait_part) x), 0)::float8 AS human_ms,
+       coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.agent_part) x), 0)::float8 AS agent_ms,
+       coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.delivery_part) x), 0)::float8 AS delivery_ms,
+       (CASE
+          WHEN i.rework OR i.payload->>'prCiRetried' = 'true'
+            OR EXISTS (SELECT 1 FROM task_dependency d WHERE d.task_id=i.id AND d.kind='revision_of')
+            OR (i.payload->>'flakes')::int > 0 OR (i.payload->>'queueRuns')::int > 1
+            OR (i.payload->>'queueRemovals')::int > 0
+            OR EXISTS (SELECT 1 FROM delivery_run r WHERE (r.payload->>'pr')::bigint = i.number
+                       AND (r.payload->>'attempt')::int > 1 AND r.tombstoned_at IS NULL)
+            OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.number = i.number AND r.repo = 'taskqorg/fleet'
+                       AND r.head_sha = i.head_sha AND r.dispatched AND r.tombstoned_at IS NULL)
+          THEN 'retry'
+          WHEN i.confirmed_attempt AND i.last_error IS NULL AND i.payload ? 'prCiDone'
+            AND i.payload->>'prCiRetried' = 'false' AND i.payload ? 'mqCiDone' AND (i.payload->>'queueRuns')::int = 1
+          THEN 'first'
+          ELSE 'unknown'
+        END)::text AS attempt
+FROM partitioned i
+ORDER BY 1;
+
+-- name: LiveWasteSpend :many
+WITH relevant AS MATERIALIZED (
+    SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id,
+           coalesce(s.task_id,e.task_id) AS task_id,
+           (CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END) AS usd,
+           (sp.cost_unpriced = 0 AND NOT sp.stale AND sp.payload IS NULL AND sp.cost_currency = 'USD'
+             AND sp.cost_value IS NOT NULL) AS priced
+    FROM execution e
+    LEFT JOIN session s ON s.id=e.session_id
+    LEFT JOIN execution_spend sp ON sp.execution_id=e.id
+    WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+      AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+      AND (e.ended_at > sqlc.arg(win_from)::pg_catalog.timestamptz
+           OR e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
+           OR (e.ended_at IS NULL AND (e.state = 'running' OR e.observation <> 'confirmed')))
+      AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+), rated AS (
+    SELECT e.*, CASE
+        WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
+        WHEN e.state IN ('failed','cancelled')
+          OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.source_execution_id=e.id
+                     AND r.dispatched AND r.tombstoned_at IS NULL)
+          OR EXISTS (SELECT 1 FROM question q WHERE q.execution_id=e.id AND q.kind='acceptance'
+                     AND q.answer='rejected' AND q.tombstoned_at IS NULL)
+          THEN 'failed'
+        WHEN e.project_id = 'fleet' AND d.proof->>'delivered' = 'true'
+          AND d.proof->>'releaseCovered' = 'true'
+          AND r.payload->>'uiOnSite' IS NOT NULL AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+          AND e.ended_at <= (r.payload->>'uiOnSite')::pg_catalog.timestamptz
+          THEN 'delivered'
+        WHEN t.state IN ('completed','failed','cancelled') THEN 'unattributed'
+        ELSE 'progress'
+      END::text AS category
+    FROM relevant e
+    LEFT JOIN task t ON t.id=e.task_id
+    LEFT JOIN task_delivery_result d ON d.task_id=e.task_id
+    LEFT JOIN delivery_release r ON r.tag=d.proof->>'release' AND r.payload->>'target'=d.proof->>'releaseTarget'
+        AND r.tombstoned_at IS NULL
+), buckets AS (
+    SELECT hour_at, r.category,
+           CASE WHEN r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
+           (r.priced IS NOT TRUE OR r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
+              OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
+    FROM rated r
+    CROSS JOIN LATERAL generate_series(
+        greatest(sqlc.arg(win_from)::pg_catalog.timestamptz, date_bin('1 hour', r.started_at, 'epoch'::pg_catalog.timestamptz)),
+        least(sqlc.arg(win_to)::pg_catalog.timestamptz - interval '1 hour',
+              date_bin('1 hour', greatest(r.started_at, coalesce(r.ended_at, sqlc.arg(win_to)::pg_catalog.timestamptz)
+                          - interval '1 microsecond'), 'epoch'::pg_catalog.timestamptz)),
+        interval '1 hour') hour_at
+)
+SELECT hour_at::pg_catalog.timestamptz AS hour_at, category,
+       coalesce(sum(known),0)::float8 AS usd, count(known)::bigint AS known_runs,
+       count(*) FILTER (WHERE incomplete)::bigint AS incomplete_runs
+FROM buckets GROUP BY 1,2 ORDER BY 1,2;

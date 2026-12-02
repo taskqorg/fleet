@@ -3,7 +3,8 @@
   "spec": "docs/design-system/pages/live.md",
   "route": "/live",
   "states": {
-    "default": "/live/indices"
+    "default": "/live/indices",
+    "wall": "/live/indices-wall"
   },
-  "landmark": ".li article"
+  "landmark": ".li"
 }

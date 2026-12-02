@@ -530,6 +530,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 				byNum[prs[i].Number] = &prs[i]
 			}
 		}
+		if r.HeadSha != p.Head.SHA {
+			r.PrCiDone, r.PrCiRetried = nil, nil
+		}
 		r.Title, r.Url, r.HeadSha, r.MergeSha, r.Opened, r.Merged = p.Title, p.URL, p.Head.SHA, p.MergeSHA, p.CreatedAt, *p.MergedAt
 		if p.User.Login != "" {
 			r.Author = ptr(p.User.Login)
@@ -562,7 +565,8 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	}
 	for c := range slices.Chunk(look, dhBatch) {
 		type ci struct {
-			Runs []dhRun `json:"workflow_runs"`
+			Total *int64  `json:"total_count"`
+			Runs  []dhRun `json:"workflow_runs"`
 		}
 		got, errs := dhParallel(len(c), func(k int) (ci, error) {
 			var r ci
@@ -589,6 +593,14 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			delete(st.CiRetry, num)
 			delete(st.CiError, num)
 			tried[num] = now.Format(time.RFC3339)
+			runs := got[k].Runs
+			retried := len(runs) > 1 || slices.ContainsFunc(runs, func(run dhRun) bool { return run.Attempt > 1 })
+			if retried {
+				p.PrCiRetried = ptr(true)
+			} else if len(runs) == 1 && runs[0].Attempt == 1 && got[k].Total != nil && *got[k].Total == 1 {
+				p.PrCiRetried = ptr(false)
+			}
+
 			for _, x := range got[k].Runs {
 				if x.Conclusion != nil && *x.Conclusion == "success" && (p.PrCiDone == nil || x.UpdatedAt < *p.PrCiDone) {
 					p.PrCiDone = ptr(x.UpdatedAt)

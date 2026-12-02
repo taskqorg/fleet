@@ -14,7 +14,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
    * When stalls are present, the count of stalled tasks in focus.
    * The focus (OR-34) and the clock.
-2. **Flow and Cost per result.** The [linked hourly charts](#flow-and-cost-per-result) lead the left column on normal Live.
+2. **Hourly charts.** [Flow, Lead Time and Cost & Waste](#hourly-charts) lead the left column.
 3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
    * Agents working (busy slots of all slots)
    * Agent runs today (plus host jobs and tool calls)
@@ -78,7 +78,7 @@ Each line says why in words: who set it, when, until, what it moved. A subscript
 * **Stale or offline:** the last known picture stays, dimmed, with "Last update 2m ago" in the status bar; nothing pulses ([offline marker](../controls/offline-marker.md)).
 * **No hosts:** one tile that explains how to register a host, linking to System › Hosts.
 * **Phone (390 px):**
-  * Flow and Cost per result, then figures in two columns and one host band per screen width with slots stacked.
+  * The hourly charts, then figures in two columns and one host band per screen width with slots stacked.
   * The side column moves below the hosts.
 
 ## Inventory
@@ -138,16 +138,17 @@ Settled on 25 Nov ([FLT-47](https://youtrack.ufobe.com/issue/FLT-47)): CPU load 
 
 The rendered states are on the [design board](../README.md#design-board), canvas [screens/live.bl](../board/screens/live.bl): normal and "something breaks" in wall mode at 1920 px, then Live inside the app shell at 1440 px. Every part is an instance of a block on [blocks.bl](../board/blocks.bl) (see Blocks above). Totals were taken from the live Runners screen on 24 Nov; slot contents are illustrative. An approved state is rebuilt from `packages/ui` and the book (OR-13).
 
-## Flow and cost per result
+## Hourly charts
 
-On normal Live, the left column opens with Flow above Cost per result, before figures and host bands. The [book scene](../../../packages/ui/book/scenes/pages/live/indices/scene.json) uses the same composition and replays hours observed in production.
+Flow, Lead Time and Cost & Waste share one cursor and axis. Normal Live starts at 24 h and can switch to 7 d while keeping an hour that is still visible. Hover previews, leaving restores the kept hour, and click or touch keeps an hour. Arrow keys move by an hour, Page Up and Page Down by a day, Home to the first visible hour, and End, Escape or Latest to the latest complete hour. Back and reload restore the window, kept hour, Human wait setting, scroll and focus when available.
 
-Each card has a plot and a side list. The side list names each colour and carries the numbers of the inspected hour, so there is no separate legend and no detail row. In a narrow card the list moves below the plot. The rows of a side list are fixed for the window: inspecting an hour changes numbers and never adds or removes a row, so nothing on the page moves.
+- Flow keeps its share line, open-task stack, quiet wait tones and danger marks for hours without movement.
+- Lead Time shows independent stage medians for Queued, Agent work, Human wait and Delivery, with a thin total p90 line. The headline shows total p50. The Human wait row switches to Cycle Time, removing each task's human wait before calculating percentiles. First-pass rate uses tasks with a known classification. Hours without samples have gaps.
+- Cost & Waste stacks hourly spend by delivery attribution. Positive known spend with confirmed zero releases shows an amber marker and its side row. Unknown coverage names its reason. Unused quota stays in Balance.
+- Lead Time and Cost & Waste cap axes at p95 and mark clipped values. Side lists show true values and stack below their plots in a narrow column.
 
-* **Hour control.** The plot is the control: hover inspects an hour, a click or a touch drag keeps it, and both cards follow the same hour. On the keyboard the arrow keys move by one hour, Page Up and Page Down by one day, Home to the first hour, End and Escape to the latest complete hour. A Latest button shows beside the hour only while an hour is kept; its place is reserved. There is no slider.
-* **Flow.** The line is the share of open tasks that moved in the hour, on an axis that follows the data, at least 20%. Below it, bars count the open tasks of each hour on one scale for the whole window: moving tasks on the baseline, then the waiting groups in the order and tones of the [wait reasons](../controls/state-badge.md), with parked work on top. The side list runs in the same order from the top. An hour in which tasks were open and none moved has a danger mark under the line. When the window has such hours, the side list has a row that says for how many hours in a row no task moved.
-* **Cost per result.** The index compares a rolling 24-hour cost per result with a seven-day baseline of 100. The axis ends at the 95th percentile of the window, at least 150. Hours above it draw at the top with a mark, and the side list shows the real value. The side list shows the cost per result, the baseline, the results and the known spend of the 24 hours, and a cost factor (fixed-basket cost per turn, turns per result, bot spend share) only when some hour of the window has it. The coverage strip and its legend appear only when the window mixes coverage states.
-* **Axes.** The plots have no value labels on the left: the side list gives the numbers of the inspected hour, and the dashed line in Cost per result is the baseline of 100.
-* **Dates.** One label and one vertical line mark the start of each local day.
+Wall mode hides the app chrome, includes Human wait and keeps the charts static at the latest complete hour of a 24 h window. If the common read fails or is offline, keep any last confirmed hours and show their status. Retry on normal Live refreshes the common read.
 
-The view refreshes when a new hour completes and catches up when the tab becomes visible. Back and reload restore a kept hour that is still in the window, the scroll position and focus on the plot or link when it is still present. On read failure, Retry refreshes both charts. The rest of Live stays available. [Metric definitions](../../designs/fleet-analytics.md#live-work-indices).
+[Metric definitions](../../designs/fleet-analytics.md#live-work-indices).
+
+The [hourly charts scene](../../../packages/ui/book/scenes/pages/live/indices/scene.json) exercises the normal and wall chart variants with the Option A replay.
