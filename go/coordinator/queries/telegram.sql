@@ -161,6 +161,15 @@ SELECT o.id, o.attempts FROM (
 -- name: TelegramOutboxGet :one
 SELECT * FROM telegram_outbox WHERE id = $1;
 
+-- name: TelegramDecisionPhotoDeliveries :many
+SELECT state, telegram_message_id, text, payload
+FROM telegram_outbox
+WHERE starts_with(id, 'qphoto:' || sqlc.arg(question_id)::text || ':')
+  AND kind='photo' AND chat_id=sqlc.arg(chat_id) AND reply_to=sqlc.arg(reply_to);
+
+-- name: TelegramDecisionMediaEditPrepare :exec
+UPDATE telegram_outbox SET text = @text, payload = @payload WHERE id = @id AND state='pending';
+
 -- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = @state, telegram_message_id = sqlc.narg(telegram_message_id), sent_at = clock_timestamp(),
   error = sqlc.narg(error)
