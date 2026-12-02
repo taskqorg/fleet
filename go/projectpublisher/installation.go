@@ -28,11 +28,21 @@ import (
 	"golang.org/x/net/html"
 )
 
-const apiOrigin = "https://api.github.com"
+const (
+	apiOrigin               = "https://api.github.com"
+	publisherAppID          = 5963672
+	publisherInstallationID = 186749078
+)
 
-var permissions = map[string]string{
+var baselinePermissions = map[string]string{
 	"contents": "write", "pull_requests": "write", "statuses": "write", "checks": "read", "metadata": "read",
 }
+
+var workflowPermissions = func() map[string]string {
+	scope := maps.Clone(baselinePermissions)
+	scope["workflows"] = "write"
+	return scope
+}()
 
 type installation struct {
 	app, id int64
@@ -48,6 +58,7 @@ type installation struct {
 type token struct {
 	value             string
 	verified, expires time.Time
+	permissions       map[string]string
 }
 
 func githubClient() *http.Client {
@@ -186,7 +197,8 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 	}
 	if i.api(ctx, jwt, http.MethodGet, "/repos/"+Repo+"/installation", nil, &binding) != nil ||
 		binding.ID != i.id || binding.App != i.app || binding.Slug != Slug ||
-		binding.Selection != "selected" || binding.Suspended != nil || !maps.Equal(binding.Permissions, permissions) {
+		binding.Selection != "selected" || binding.Suspended != nil ||
+		(!maps.Equal(binding.Permissions, baselinePermissions) && !maps.Equal(binding.Permissions, workflowPermissions)) {
 		return token{}, errors.New("publisher-installation-binding-unverified")
 	}
 	// Inventory the installation's full accessible set, then mint the operational token with an explicit repo ID.
@@ -197,7 +209,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		Permissions map[string]string `json:"permissions"`
 	}
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", i.id)
-	mint := func(repositoryIDs []int64) bool {
+	mint := func(permissions map[string]string, repositoryIDs []int64) bool {
 		body := map[string]any{"permissions": permissions}
 		if len(repositoryIDs) != 0 {
 			body["repository_ids"] = repositoryIDs
@@ -207,7 +219,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 			issued.Value != "" && issued.Expires.After(now.Add(2*time.Minute)) &&
 			!issued.Expires.After(now.Add(time.Hour+time.Minute)) && maps.Equal(issued.Permissions, permissions)
 	}
-	if !mint(nil) {
+	if !mint(baselinePermissions, nil) {
 		return token{}, errors.New("publisher-installation-token-unverified")
 	}
 	inventory := issued.Value
@@ -221,10 +233,10 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		scope.Count != 1 || len(scope.Repositories) != 1 || !scope.Repositories[0].matches() {
 		return token{}, errors.New("publisher-repository-scope-unverified")
 	}
-	if !mint([]int64{RepoID}) {
+	if !mint(binding.Permissions, []int64{RepoID}) {
 		return token{}, errors.New("publisher-repository-token-unverified")
 	}
-	return token{value: issued.Value, verified: now.UTC(), expires: issued.Expires}, nil
+	return token{value: issued.Value, verified: now.UTC(), expires: issued.Expires, permissions: issued.Permissions}, nil
 }
 
 // privateApp requires the first-party GitHub landing page's exact private-app

@@ -51,6 +51,11 @@ func Serve() error {
 	}
 	defer l.Close()
 
+	app, _ := strconv.ParseInt(os.Getenv("FLEET_PUBLISHER_APP_ID"), 10, 64)
+	id, _ := strconv.ParseInt(os.Getenv("FLEET_PUBLISHER_INSTALLATION_ID"), 10, 64)
+	if app != publisherAppID || id != publisherInstallationID {
+		return errors.New("publisher App or installation ID does not match Fleet")
+	}
 	raw, err := readCredential()
 	if err != nil {
 		return err
@@ -59,11 +64,6 @@ func Serve() error {
 	clear(raw)
 	if err != nil {
 		return err
-	}
-	app, _ := strconv.ParseInt(os.Getenv("FLEET_PUBLISHER_APP_ID"), 10, 64)
-	id, _ := strconv.ParseInt(os.Getenv("FLEET_PUBLISHER_INSTALLATION_ID"), 10, 64)
-	if app <= 0 || id <= 0 {
-		return errors.New("publisher App and installation IDs required")
 	}
 	coordinator, err := accountUID("fleet")
 	if err != nil {
@@ -176,6 +176,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			v.Reason = err.Error()
 		} else {
 			v.Ready, v.VerifiedAt, v.ExpiresAt = true, &t.verified, &t.expires
+			v.Permissions = t.permissions
 		}
 		_ = json.NewEncoder(w).Encode(v)
 	case r.Method == http.MethodPost && r.URL.Path == "/operation" && uid == p.coordinator:

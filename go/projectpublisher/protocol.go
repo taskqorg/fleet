@@ -57,16 +57,17 @@ func PushAction(action string) bool {
 }
 
 type Readiness struct {
-	Mode           string     `json:"mode"`
-	Actor          string     `json:"actor"`
-	Repo           string     `json:"repo"`
-	RepositoryID   int64      `json:"repositoryId"`
-	AppID          int64      `json:"appId,omitempty"`
-	InstallationID int64      `json:"installationId,omitempty"`
-	Ready          bool       `json:"ready"`
-	Reason         string     `json:"reason,omitempty"`
-	VerifiedAt     *time.Time `json:"verifiedAt,omitempty"`
-	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
+	Mode           string            `json:"mode"`
+	Actor          string            `json:"actor"`
+	Repo           string            `json:"repo"`
+	RepositoryID   int64             `json:"repositoryId"`
+	AppID          int64             `json:"appId,omitempty"`
+	InstallationID int64             `json:"installationId,omitempty"`
+	Ready          bool              `json:"ready"`
+	Reason         string            `json:"reason,omitempty"`
+	VerifiedAt     *time.Time        `json:"verifiedAt,omitempty"`
+	ExpiresAt      *time.Time        `json:"expiresAt,omitempty"`
+	Permissions    map[string]string `json:"permissions,omitempty"`
 }
 
 func Identity() Readiness {

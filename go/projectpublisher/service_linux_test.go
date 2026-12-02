@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,7 +77,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	var ready, queued bool
 	var statusWrites, draftWrites int
 	var branchExists bool
-	permissionsJSON, _ := json.Marshal(permissions)
+	permissionsJSON := baselineFixture
 	repositoryJSON := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
 
 	installation := &installation{app: 123, id: 456, key: key, do: func(r *http.Request) (*http.Response, error) {
@@ -120,14 +121,16 @@ func TestPublishingAppAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 			value := fmt.Sprintf("invented-installation-token-%d", mints)
+			issuedScope := baselineFixture
 			if len(input.RepositoryIDs) > 0 {
 				if len(input.RepositoryIDs) != 1 || input.RepositoryIDs[0] != RepoID {
 					t.Fatal("operational token requires exact repo ID")
 				}
 				operational = value
+				issuedScope = permissionsJSON
 			}
 			return reply(fmt.Sprintf(`{"token":%q,"expires_at":%q,"permissions":%s}`,
-				value, time.Now().UTC().Add(time.Hour).Format(time.RFC3339), permissionsJSON)), nil
+				value, time.Now().UTC().Add(time.Hour).Format(time.RFC3339), issuedScope)), nil
 		case "GET /installation/repositories":
 			if bearer == "Bearer "+operational {
 				t.Fatal("expected proof of the complete installation scope")
@@ -254,6 +257,20 @@ func TestPublishingAppAPI(t *testing.T) {
 	if err := json.Unmarshal(serve(1, "/operation", op).Body.Bytes(), &ticket); err != nil || ticket.Ticket == "" {
 		t.Fatalf("draft got no scoped ticket: %v", err)
 	}
+	checkReadiness := func(wantScope string) {
+		t.Helper()
+		w := serve(2, "/readiness", op)
+		var got Readiness
+		var want map[string]string
+		if err := json.Unmarshal([]byte(wantScope), &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.Ready ||
+			got.VerifiedAt == nil || !maps.Equal(got.Permissions, want) {
+			t.Fatalf("readiness did not report the verified scope: %s, err=%v", w.Body, err)
+		}
+	}
+	checkReadiness(baselineFixture)
 	approved, ok := p.consume(ticket.Ticket)
 	if !ok || approved != op {
 		t.Fatal("draft ticket lost its operation binding")
@@ -336,11 +353,16 @@ func TestPublishingAppAPI(t *testing.T) {
 		t.Fatalf("merge queue request unconfirmed: %s", w.Body)
 	}
 	old := operational
+	permissionsJSON = workflowFixture
 	p.installation.cached.verified = time.Now().Add(-11 * time.Minute)
 	op.Action = "status"
 	if w := serve(1, "/operation", op); operational == old || mints != 4 || !strings.Contains(w.Body.String(), `"state":"QUEUED"`) {
 		t.Fatalf("status after forced rotation: %s", w.Body)
 	}
+	checkReadiness(workflowFixture)
+	permissionsJSON = baselineFixture
+	p.installation.invalidate(operational)
+	checkReadiness(baselineFixture)
 	recoveryTicket := p.issue(recovery)
 	unrelated := recovery
 	unrelated.Number, unrelated.Branch = 43, "fleet/invented-unrelated"
@@ -358,6 +380,14 @@ func TestPublishingAppAPI(t *testing.T) {
 	op.Action = "cancel_merge_request"
 	if w := serve(1, "/operation", op); queued || !strings.Contains(w.Body.String(), `"cancelled":true`) {
 		t.Fatalf("operator cancellation failed: %s", w.Body)
+	}
+	permissionsJSON = strings.TrimSuffix(workflowFixture, "}") + `,"actions":"write"}`
+	p.installation.invalidate(operational)
+	w = serve(2, "/readiness", op)
+	var refused Readiness
+	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil || refused.Ready ||
+		refused.Reason != "publisher-installation-binding-unverified" || refused.Permissions != nil || refused.VerifiedAt != nil {
+		t.Fatalf("unexpected grant did not clear readiness: %s, err=%v", w.Body, err)
 	}
 }
 
