@@ -1397,6 +1397,14 @@ func observeQuestionEligibility(q *Request, id string, blocked *[]string) *strin
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
 // runAnswerChecks and runAnswerAfter apply the Lab and budget rules of the question. The reply is the question's record.
 func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.RawMessage, error) {
+	var retrySession string
+	if answer == idleRetryResult {
+		var err error
+		retrySession, err = lockLegacyTaskResultRetry(q, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -1529,11 +1537,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	var retryTask db.Task
 	if cur.Kind == db.QuestionKindOperatorDecision && data.Idle {
 		switch {
-		case answer == idleRetryResult && data.TaskRecovery == "missing_result" &&
-			deref(cur.AskedBy) == "fleet" && slices.Contains(jsonStrings(cur.Options), answer):
-			if err := kitLock(q, DISPATCH); err != nil {
-				return nil, err
-			}
+		case answer == idleRetryResult && legacyTaskResultRetry(cur, data):
 			retryTask, err = taskRecoveryOperator(q, deref(cur.TaskID))
 			if err != nil {
 				return nil, err
@@ -1581,7 +1585,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		return nil, err
 	}
 	if retryTask.ID != "" {
-		if err := applyLegacyTaskResultRetry(q, retryTask, cur); err != nil {
+		if err := applyLegacyTaskResultRetry(q, retryTask, cur, retrySession); err != nil {
 			return nil, err
 		}
 	}

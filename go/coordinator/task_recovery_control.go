@@ -381,22 +381,78 @@ func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionR
 	return retryTaskRecoveryInSession(q, t, s)
 }
 
-func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question) error {
+func legacyTaskResultRetry(row db.Question, data questionData) bool {
+	return row.Kind == db.QuestionKindOperatorDecision && data.Idle && data.TaskRecovery == "missing_result" &&
+		deref(row.AskedBy) == "fleet" && slices.Contains(jsonStrings(row.Options), idleRetryResult)
+}
+
+func lockLegacyTaskResultRetry(q *Request, questionID string) (string, error) {
+	row, err := q.db().TaskQuestion(q.ctx(), questionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || row.State != db.QuestionStateOpen {
+		return "", err
+	}
+	var data questionData
+	if err := json.Unmarshal(row.Data, &data); err != nil || !legacyTaskResultRetry(row, data) {
+		return "", nil
+	}
+	t, err := taskRecoveryOperator(q, deref(row.TaskID))
+	if err != nil {
+		return "", err
+	}
+	if err := kitLock(q, DISPATCH); err != nil {
+		return "", err
+	}
+	link, err := q.db().TaskExecutionLink(q.ctx(), deref(row.ExecutionID))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var sid string
+	if deref(link.TaskID) == t.ID && deref(link.ProjectID) == deref(t.ProjectID) {
+		sid = deref(link.SessionID)
+	}
+	// A send locks its session and takes a share of its task before settling questions.
+	// Acquire these locks before locking the question row, even if another session sends to the task.
+	if sid != "" {
+		if err := kitLock(q, "session:"+sid); err != nil {
+			return "", err
+		}
+		if _, err := sessionLocked(q, sid); err != nil && !errors.Is(err, errNotFound) {
+			return "", err
+		}
+	}
+	_, err = q.db().TaskRecoveryTaskLock(q.ctx(), t.ID)
+	return sid, err
+}
+
+func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, lockedSession string) error {
 	// Renewing the budget can remove a deadline-stopped turn from latest-run selection.
 	// Resolve the decision's target first, then apply it in the answer transaction.
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.ID != deref(decision.ExecutionID) ||
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.ID != deref(decision.ExecutionID) || deref(latest.SessionID) != lockedSession ||
 		decision.SessionID != nil && deref(decision.SessionID) != deref(latest.SessionID)) {
 		return taskRecoveryProblem(q, t, latest.ID, "", "The retry decision no longer matches the task's latest execution.", recoveryContinuationBlocked)
 	}
 	if err != nil {
 		return err
 	}
-	if latest.Outcome == "succeeded" || designStageExecution(latest) {
-		// Reconcile a finished result or design-stage handoff through the normal task wake.
+	if designStageExecution(latest) {
+		return taskRecoveryProblem(q, t, latest.ID, "", "The previous run was a design run. Ask the designer to supply a proposal if the task has no design decision. An authorized selection is required before implementation.", recoveryContinuationBlocked)
+	}
+	if latest.Outcome == "succeeded" {
+		// The task wake reconciles a successful completion report and its result.
 		return nil
 	}
-	s, err := taskResultRetryReady(q, t, latest, "missing_result", true)
+	rejected, err := taskResultRejected(q, t.ID, latest.ID)
+	if err != nil {
+		return err
+	}
+	if rejected {
+		return taskRecoveryProblem(q, t, latest.ID, "", "The latest result was rejected. Inspect the recorded decision before offering an eligible result.", "result")
+	}
+	s, err := taskResultRetryReady(q, t, latest, "missing_result")
 	if err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {

@@ -191,11 +191,11 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey) (db.TaskAcceptanc
 	if err != nil {
 		return latest, err
 	}
-	_, err = taskResultRetryReady(q, t, latest, key.recoveryKind(), false)
+	_, err = taskResultRetryReady(q, t, latest, key.recoveryKind())
 	return latest, err
 }
 
-func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock bool) (*agentSession, error) {
+func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*agentSession, error) {
 	if err := recoveryControlReady(q, t, latest, kind, "retry"); err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if proof.TaskID != "" {
 		return nil, fail(409, "The task already has delivery evidence to reconcile")
 	}
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, lock)
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, false)
 	if err != nil {
 		return nil, err
 	}

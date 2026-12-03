@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -479,8 +480,127 @@ func TestLegacyTaskResultRetry(t *testing.T) {
 			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 			check()
 			if tc.archive {
-				assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "ask the duty bot to review the retained work")
+				assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "can close the idle task with a reason")
+				lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				check()
+				assertTaskRecoveryProblem(t, e, taskID, "missing_result", "offer an eligible result or close the idle task")
 			}
+		})
+	}
+}
+
+func TestLegacyResultRetryWaitsForConcurrentTaskMessage(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, separateSession := range []bool{false, true} {
+		t.Run(fmt.Sprintf("separate session %t", separateSession), func(t *testing.T) {
+			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data)
+				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','Retry the result?',
+				'["retry result","fail task"]','{"idle":true,"taskRecovery":"missing_result"}')`, questionID, taskID, sid, run)
+			sending := sid
+			if separateSession {
+				sending = newID()
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", sending, taskID, testOwnerEmail)
+			}
+			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			defer cancel()
+			operator := e.app.peopleSnapshot().person(testOwnerEmail)
+			answerDone := make(chan error, 1)
+			if err := e.appStore.Write(ctx, nil, []string{"session:" + sending}, func(q *Request) error {
+				if _, err := sessionLocked(q, sending); err != nil {
+					return err
+				}
+				if err := taskAllowsWork(q, taskID); err != nil {
+					return err
+				}
+				var pid int
+				if err := q.tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					return err
+				}
+				go func() {
+					err := e.appStore.Write(ctx, &Request{app: e.app, person: operator}, []string{GLOBAL}, func(q *Request) error {
+						_, err := answerQuestion(q, questionID, idleRetryResult, testOwnerEmail, nil)
+						return err
+					})
+					answerDone <- err
+				}()
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					var blocked bool
+					if err := e.ownerStore.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+						WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked); err != nil {
+						return err
+					}
+					if blocked {
+						break
+					}
+					select {
+					case <-ticker.C:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				var locked string
+				if err := q.tx.QueryRow(ctx, "SELECT id FROM question WHERE id=$1 FOR UPDATE NOWAIT", questionID).Scan(&locked); err != nil {
+					return fmt.Errorf("the retry locked the question before waiting for the send: %w", err)
+				}
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sending, RequestId: ptr("concurrent-message"), Text: ptr("Existing task work")}, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-answerDone; err != nil {
+				var conflict *HTTPError
+				if !errors.As(err, &conflict) || conflict.Code != 409 || conflict.Msg != "Question withdrawn" {
+					t.Fatal(err)
+				}
+			}
+			var runs, retries int
+			if err := e.ownerStore.pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM execution WHERE task_id=$1),
+				(SELECT count(*) FROM task_recovery WHERE task_id=$1)`, taskID).Scan(&runs, &retries); err != nil || runs != 2 || retries != 0 {
+				t.Fatalf("concurrent send: runs=%d retry budgets=%d error=%v", runs, retries, err)
+			}
+		})
+	}
+}
+
+func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct{ name, cause, reason string }{
+		{"rejected result", "result", "latest result was rejected"},
+		{"design handoff missing", recoveryContinuationBlocked, "Ask the designer to supply a proposal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			var project *string
+			if tc.cause == "result" {
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,answer,answered_at)
+					VALUES($1,'acceptance','answered',$2,$3,$4,'fleet','Offer the result','rejected',now())`, newID(), taskID, sid, run)
+			} else {
+				project = ptr("fleet")
+				lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", taskID, project)
+				lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+				lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,profile_id='codex-designer' WHERE id=$1", run, project)
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data,project_id)
+				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','Retry the result?',
+				'["retry result","fail task"]','{"idle":true,"taskRecovery":"missing_result"}',$5)`, questionID, taskID, sid, run, project)
+			e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": idleRetryResult}, e.ownerHeaders(), &contract.QuestionRow{})
+			var detail contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+			if len(detail.Executions) != 1 || detail.NextAction == nil ||
+				!strings.Contains(detail.NextAction.ReleaseCondition, tc.reason) {
+				t.Fatalf("retry did not preserve the original execution and reason: %+v", detail.NextAction)
+			}
+			assertTaskRecoveryProblem(t, e, taskID, tc.cause, tc.reason)
 		})
 	}
 }
