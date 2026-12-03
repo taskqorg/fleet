@@ -42,9 +42,13 @@ type accessGuide struct {
 	probe      string // the tool access_check calls; "" when the provider has none without arguments
 	probeArgs  json.RawMessage
 	balance    string // dotted field of the probe reply that holds the credit balance
+	project    string // default project scope for a new connection
 }
 
 var accessGuides = map[string]accessGuide{
+	"abuse-bot": {group: contract.AccessGroupService, label: "Abuse Bot",
+		project: "abuse-bot", probe: "identity_get", probeArgs: json.RawMessage(`{}`),
+		note: "Use an expiring Abuse Bot agent token scoped to diagnostics:read."},
 	"anthropic": {group: contract.AccessGroupModelKey, label: "Anthropic", keyURL: "https://console.anthropic.com/settings/keys",
 		billingURL: "https://console.anthropic.com/settings/billing", probe: "list_models", probeArgs: json.RawMessage(`{"limit":1}`),
 		note: "A key bills its Anthropic organization's credits, not a Claude subscription."},
@@ -769,9 +773,11 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 			return no, err
 		}
 		nc := v.(apiConnection)
-		nc.Access = connAccess{Projects: []string{"*"}}.stored() // the owner's own keys serve all work, as an import does
-		if err := apiConnectionPut(q, nc); err != nil {
-			return no, err
+		if len(nc.Access.Projects) == 0 {
+			nc.Access = connAccess{Projects: []string{"*"}}.stored() // the owner's unscoped keys serve all work
+			if err := apiConnectionPut(q, nc); err != nil {
+				return no, err
+			}
 		}
 		c, created = &nc, true
 	} else if c.Provider != provider {

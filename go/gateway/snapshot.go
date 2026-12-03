@@ -76,6 +76,16 @@ func parseSnapshot(data []byte) (*snapshot, error) {
 					return nil, fmt.Errorf("tool %s path pattern %s: %w", toolName, field, err)
 				}
 			}
+			if t.QueryPatterns != nil {
+				if t.Method != "GET" || t.File != nil {
+					return nil, fmt.Errorf("tool %s query patterns require a JSON GET", toolName)
+				}
+				for field, pattern := range *t.QueryPatterns {
+					if _, err := regexp.Compile(pattern); err != nil {
+						return nil, fmt.Errorf("tool %s query pattern %s: %w", toolName, field, err)
+					}
+				}
+			}
 			if t.File != nil {
 				switch {
 				case !t.File.Valid():

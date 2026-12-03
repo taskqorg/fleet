@@ -255,7 +255,7 @@ func secretFilesHolder(q *Request, holder, owner string) bool {
 	return p != nil && fullAccess(p)
 }
 
-// connSync: key files without a row are registered; a directory without a connection becomes one (owner-held, every project).
+// connSync registers key files and creates owner-held connections for new provider directories.
 func connSync(q *Request) error {
 	if secretDir() == "" {
 		return nil
@@ -283,7 +283,8 @@ func connSync(q *Request) error {
 			if _, known := gatewayProviders[name]; !known {
 				continue
 			}
-			nc := apiConnection{ID: "connection:" + name, Name: name, Provider: name, Holder: owner, Access: connAccess{Projects: []string{"*"}}.stored(),
+			project := firstString(accessGuides[name].project, "*")
+			nc := apiConnection{ID: "connection:" + name, Name: name, Provider: name, Holder: owner, Access: connAccess{Projects: []string{project}}.stored(),
 				Intake: "all", Tools: toolNames(name), Comment: "", CreatedAt: jsonBytes(nowMs())}
 			if err := apiConnectionPut(q, nc); err != nil {
 				return err

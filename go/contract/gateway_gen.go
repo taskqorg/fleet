@@ -449,6 +449,9 @@ func (v *GatewayProvider) Validate() error {
 	return nil
 }
 
+// GatewayQueryPatterns: For a JSON GET, allow only these optional query arguments after expanding the path. Values are scalars matched against the named patterns and query-escaped. An empty object allows only path arguments.
+type GatewayQueryPatterns = map[string]string
+
 type GatewayRunToken struct {
 	Connections   []string `json:"connections"`
 	DirectedBy    string   `json:"directedBy"`
@@ -510,6 +513,7 @@ type GatewayTool struct {
 	Path                string                     `json:"path"`
 	PathPatterns        map[string]string          `json:"pathPatterns,omitempty"`
 	PathSegmentFields   []string                   `json:"pathSegmentFields,omitempty"`
+	QueryPatterns       *GatewayQueryPatterns      `json:"queryPatterns,omitempty"`
 	ServiceActor        *string                    `json:"serviceActor,omitempty"`
 	TextReply           *bool                      `json:"textReply,omitempty"`
 	Unit                string                     `json:"unit"`
@@ -545,6 +549,11 @@ func (v *GatewayTool) Validate() error {
 	}
 	if v.FileFrom != nil {
 		if err := Check(v.FileFrom, "fileFrom"); err != nil {
+			return err
+		}
+	}
+	if v.QueryPatterns != nil {
+		if err := Check(v.QueryPatterns, "queryPatterns"); err != nil {
 			return err
 		}
 	}
