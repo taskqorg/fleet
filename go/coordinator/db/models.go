@@ -1260,6 +1260,7 @@ type Experiment struct {
 	Gate                 bool
 	Title                *string
 	RequestedByExecution *string
+	Code                 *string
 }
 
 type ExperimentNote struct {

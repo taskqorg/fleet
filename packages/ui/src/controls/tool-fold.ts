@@ -188,3 +188,8 @@ export function foldBlocks(blocks: Block[], executions: ReadonlyMap<string, stri
   }
   return rows;
 }
+
+/** Tool payloads can contain database identifiers in prose, arguments, output and errors. */
+export function displayToolText(text: string): string {
+  return text.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, 'identifier hidden');
+}

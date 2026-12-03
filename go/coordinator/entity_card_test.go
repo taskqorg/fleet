@@ -145,7 +145,7 @@ func TestEntityResultMetadata(t *testing.T) {
 	if code, _ := e.callJSON(t, http.MethodPost, "/api/ops/entity_card", image, outsider); code != http.StatusNotFound {
 		t.Errorf("outside the grant: entity_card = %d", code)
 	}
-	for _, id := range []string{"result-image", preview.ResultId} {
+	for _, id := range []string{"result-image", preview.ResultId, deref(card.Code)} {
 		path := "/api/results/" + id
 		if code, _ := e.callJSON(t, http.MethodGet, path, nil, member); code != http.StatusOK {
 			t.Errorf("member GET %s = %d", path, code)
@@ -171,5 +171,44 @@ func TestCardPreview(t *testing.T) {
 		if got != c.want {
 			t.Fatalf("%+v: %q", c, got)
 		}
+	}
+}
+
+// Lab list, detail, old codes and entity cards must agree on the same experiment.
+// A project member without the Lab role cannot discover it by code.
+func TestExperimentEntityCode(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const id = "12345678-1111-4111-8111-000000000002"
+	lifecycleSQL(t, e, `INSERT INTO experiment(id, project_id, kind, pipeline_id, variants)
+		VALUES ($1, 'desiign', 'single', 'example-pipeline', '[{"label":"Baseline"}]')`, id)
+	owner := e.ownerHeaders()
+	var experiment contract.LabExperimentGetReply
+	e.opInto(t, "lab_experiment_get", contract.LabExperimentGetRequest{ExperimentId: id}, owner, &experiment)
+	code := deref(experiment.Code)
+	if !strings.HasPrefix(code, "E-") {
+		t.Fatalf("experiment code = %q", code)
+	}
+	var list contract.LabExperimentsListReply
+	e.opInto(t, "lab_experiments_list", contract.LabExperimentsListRequest{}, owner, &list)
+	if len(list.Experiments) != 1 || deref(list.Experiments[0].Code) != code {
+		t.Fatalf("experiment list = %+v", list.Experiments)
+	}
+	var card contract.EntityCardReply
+	e.opInto(t, "entity_card", contract.EntityCardRequest{Code: &code}, owner, &card)
+	if card.Id != id || deref(card.Path) != "/lab/"+code {
+		t.Fatalf("experiment card = %+v", card)
+	}
+	var renamed contract.ProjectCodeSetReply
+	e.opInto(t, "project_code_set", contract.ProjectCodeSetRequest{ProjectId: "desiign", Code: "DSGN"}, owner, &renamed)
+	var resolved contract.EntityCode
+	e.opInto(t, "entity_resolve", contract.EntityResolveRequest{Code: strings.ToLower(code)}, owner, &resolved)
+	if resolved.Id != id || resolved.Type != "E" || !resolved.Superseded || !strings.HasPrefix(resolved.CurrentCode, "E-DSGN-") {
+		t.Fatalf("experiment alias = %+v", resolved)
+	}
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@trial.test"
+	status, body := e.callJSON(t, "POST", "/api/ops/entity_resolve", doc{"code": resolved.CurrentCode}, member)
+	if status != 404 {
+		t.Fatalf("experiment code visible without Lab role: %d %s", status, body)
 	}
 }

@@ -31,7 +31,7 @@ var cardReaders = map[contract.EntityKind]cardReader{
 
 // codeKinds: the D17 type letters the card resolves (spec rules, S-, are not entities).
 // A bot (B) has no card kind yet: entity_resolve resolves its code.
-var codeKinds = map[string]contract.EntityKind{"T": contract.EntityKindTask, "Q": contract.EntityKindQuestion, "C": contract.EntityKindConversation, "R": contract.EntityKindResult}
+var codeKinds = map[string]contract.EntityKind{"T": contract.EntityKindTask, "Q": contract.EntityKindQuestion, "C": contract.EntityKindConversation, "R": contract.EntityKindResult, "E": contract.EntityKindExperiment}
 
 func init() {
 	op("entity_card", func(q *Request, r *contract.EntityCardRequest) (contract.EntityCardReply, error) {
@@ -236,7 +236,7 @@ func cardTask(q *Request, id string) (*contract.EntityCardReply, error) {
 		priority = ""
 	}
 	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Code: optStr(deref(r.Code)), Title: r.Title, State: optStr(r.State), ProjectId: optStr(deref(r.ProjectID)),
-		Harness: optStr(r.Agent), At: optStr(cardTime(&r.UpdatedAt)), AtLabel: ptr("changed"), Path: itemPath("tasks", id),
+		Harness: optStr(r.Agent), At: optStr(cardTime(&r.UpdatedAt)), AtLabel: ptr("changed"), Path: itemPath("tasks", firstString(deref(r.Code), id)),
 		Facts: facts(fact("Waiting for", contract.EntityFactTypeText, wait), fact("Runs", contract.EntityFactTypeCount, count(r.Runs)),
 			fact("Open questions", contract.EntityFactTypeCount, count(r.OpenQuestions)), fact("Host", contract.EntityFactTypeCode, deref(r.Host)),
 			fact("Priority", contract.EntityFactTypeText, priority))}, nil
@@ -249,9 +249,9 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 	}
 	text := []rune(r.Text)
 	path := ptr("/overview")
-	if t := deref(r.TaskID); t != "" {
+	if t := deref(r.TaskCode); t != "" {
 		path = itemPath("tasks", t)
-	} else if s := deref(r.SessionID); s != "" {
+	} else if s := deref(r.SessionCode); s != "" {
 		path = itemPath("conversations", s)
 	}
 	answer := []rune(deref(r.Answer))
@@ -273,7 +273,7 @@ func cardConversation(q *Request, id string) (*contract.EntityCardReply, error) 
 	}
 	title := []rune(firstString(plainTitle(clip(r.FirstMessage, 400)), deref(r.Code), "Conversation"))
 	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Code: optStr(deref(r.Code)), Title: string(title[:min(200, len(title))]), State: optStr(r.State),
-		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(r.Harness), At: optStr(cardTime(at)), AtLabel: ptr("active"), Path: itemPath("conversations", id),
+		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(r.Harness), At: optStr(cardTime(at)), AtLabel: ptr("active"), Path: itemPath("conversations", firstString(deref(r.Code), id)),
 		Facts: facts(fact("Profile", contract.EntityFactTypeCode, r.Profile), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
 			fact("Runs", contract.EntityFactTypeCount, count(r.Runs)), fact("Open questions", contract.EntityFactTypeCount, count(r.OpenQuestions)))}, nil
 }
@@ -287,12 +287,12 @@ func cardExecution(q *Request, id string) (*contract.EntityCardReply, error) {
 	}
 	path := ptr("/runners")
 	switch {
-	case deref(r.SessionID) != "":
-		path = itemPath("conversations", *r.SessionID)
-	case deref(r.TaskID) != "":
-		path = itemPath("tasks", *r.TaskID)
-	case deref(r.ExperimentID) != "":
-		path = itemPath("lab", *r.ExperimentID)
+	case deref(r.SessionCode) != "":
+		path = itemPath("conversations", *r.SessionCode)
+	case deref(r.TaskCode) != "":
+		path = itemPath("tasks", *r.TaskCode)
+	case deref(r.ExperimentCode) != "":
+		path = itemPath("lab", *r.ExperimentCode)
 	}
 	secs := ""
 	if r.StartedAt != nil && r.EndedAt != nil {
@@ -396,8 +396,8 @@ func cardExperiment(q *Request, id string) (*contract.EntityCardReply, error) {
 	if r.At.Valid && !r.At.Time.Equal(r.CreatedAt) {
 		at, label = r.At.Time, "launched"
 	}
-	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Title: firstString(deref(r.Goal), r.PipelineID), State: optStr(r.State),
-		ProjectId: optStr(r.ProjectID), At: optStr(cardTime(&at)), AtLabel: ptr(label), Path: itemPath("lab", id),
+	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Code: r.Code, Title: firstString(deref(r.Goal), r.PipelineID), State: optStr(r.State),
+		ProjectId: optStr(r.ProjectID), At: optStr(cardTime(&at)), AtLabel: ptr(label), Path: itemPath("lab", firstString(deref(r.Code), id)),
 		Facts: facts(fact("Pipeline", contract.EntityFactTypeCode, r.PipelineID), fact("Trials", contract.EntityFactTypeCount, count(r.Trials)),
 			fact("Variants", contract.EntityFactTypeCount, count(r.Variants)), fact("Decision", contract.EntityFactTypeText, deref(r.Decision)))}, nil
 }

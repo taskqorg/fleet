@@ -824,7 +824,8 @@ CREATE TABLE experiment (
   "tombstoned_at" timestamp with time zone,
   "gate" boolean NOT NULL,
   "title" text,
-  "requested_by_execution" text
+  "requested_by_execution" text,
+  "code" text
 );
 CREATE TABLE experiment_note (
   "id" text NOT NULL,

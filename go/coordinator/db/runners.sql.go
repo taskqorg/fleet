@@ -53,6 +53,8 @@ SELECT r.host, r.caller, sum(r.calls)::bigint AS calls, sum(r.failed)::bigint AS
  coalesce((array_agg(r.session_id ORDER BY r.last_seq DESC))[1], '')::text AS session_id,
  coalesce((array_agg(r.task_id ORDER BY r.last_seq DESC))[1], '')::text AS task_id,
  coalesce((SELECT t.title FROM task t WHERE t.id = (array_agg(r.task_id ORDER BY r.last_seq DESC))[1]), '')::text AS title,
+ (SELECT t.code FROM task t WHERE t.id = (array_agg(r.task_id ORDER BY r.last_seq DESC))[1]) AS task_code,
+ (SELECT s.code FROM session s WHERE s.id = (array_agg(r.session_id ORDER BY r.last_seq DESC))[1]) AS session_code,
  coalesce((array_agg(r.parent_execution_id ORDER BY r.last_seq DESC))[1], '')::text AS parent_execution_id,
  coalesce(min(k.j::text), '[]')::jsonb AS costs
 FROM r LEFT JOIN costs k ON k.host = r.host AND k.caller = r.caller
@@ -72,6 +74,8 @@ type RunnerCallGroupsRow struct {
 	SessionID         string
 	TaskID            string
 	Title             string
+	TaskCode          *string
+	SessionCode       *string
 	ParentExecutionID string
 	Costs             []byte
 }
@@ -102,6 +106,8 @@ func (q *Queries) RunnerCallGroups(ctx context.Context, liveFrom pgtype.Timestam
 			&i.SessionID,
 			&i.TaskID,
 			&i.Title,
+			&i.TaskCode,
+			&i.SessionCode,
 			&i.ParentExecutionID,
 			&i.Costs,
 		); err != nil {
@@ -216,7 +222,7 @@ WITH pick AS MATERIALIZED (
   AND e.kind NOT IN ('pipeline_run','pipeline_step','tool_run')
  ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC LIMIT 500
 )
-SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce((SELECT t.title FROM task t WHERE t.id=e.task_id),'')::text AS title,(SELECT s.title FROM session s WHERE s.id=e.session_id) AS session_title,e.session_id,e.parent_execution_id,e.problem,
+SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
  (SELECT count(*) FROM execution a WHERE e.task_id IS NOT NULL AND a.task_id=e.task_id AND a.seq<=e.seq)::bigint AS attempt,
  e.ended_at,e.last_seen_at,x.wall_ms,x.cpu_ms,x.peak_memory_bytes,
  (coalesce(e.data->>'connection','')||'/'||coalesce(e.data->>'tool',''))::text AS subject,x.connection_cost,
@@ -224,6 +230,7 @@ SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.ta
  CASE WHEN coalesce(x.billing_basis,'') IN ('','unavailable') AND e.account_id IS NOT NULL THEN coalesce((SELECT m.is_api_conn FROM fleet_exec_conn_meta('',e.account_id) m),false) ELSE false END AS is_api_conn,
  x.tokens_input,x.tokens_output,x.tokens_cache_read,x.tokens_cache_write,coalesce(e.started_at,coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at
 FROM pick e LEFT JOIN execution_totals x ON x.execution_id=e.id
+LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
 ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC
 `
 
@@ -235,7 +242,9 @@ type RunnerRunsRow struct {
 	Harness           *string
 	TaskID            *string
 	Title             string
+	TaskCode          *string
 	SessionTitle      *string
+	SessionCode       *string
 	SessionID         *string
 	ParentExecutionID *string
 	Problem           *string
@@ -282,7 +291,9 @@ func (q *Queries) RunnerRuns(ctx context.Context) ([]RunnerRunsRow, error) {
 			&i.Harness,
 			&i.TaskID,
 			&i.Title,
+			&i.TaskCode,
 			&i.SessionTitle,
+			&i.SessionCode,
 			&i.SessionID,
 			&i.ParentExecutionID,
 			&i.Problem,

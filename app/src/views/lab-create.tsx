@@ -372,7 +372,7 @@ export function LabCreate(props: { onClose?: () => void } = {}) {
         try { await op('lab_experiment_action', { experimentId: id, action: 'launch' }); }
         catch (x) { persist({ draft, state: 'created', id, message: `Draft created; launch refused: ${message(x)} Read details again to open the draft and launch it there.` }); return; }
       }
-      if (live) go('/lab/' + encodeURIComponent(id));
+      if (live) go('/lab/' + encodeURIComponent(e.code ?? id));
     } catch (e) { if (isAccessCurrent(generation) && identity === k) persist({ draft, state: 'created', id, message: `Creation confirmed; details unavailable: ${message(e)}` }); }
   };
   const create = async (launch = false) => {

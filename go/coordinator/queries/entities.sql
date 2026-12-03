@@ -6,12 +6,13 @@
 
 -- name: EntResolveCodes :many
 -- The entities codes name: a current code, or an alias superseded by a rename, with the entity's current code.
-SELECT e.code, e.entity_id, e.type, coalesce(t.code,x.code,d.code,a.code,b.code)::text AS current FROM entity_code e
+SELECT e.code, e.entity_id, e.type, coalesce(t.code,x.code,d.code,a.code,b.code,l.code)::text AS current FROM entity_code e
  LEFT JOIN task t ON e.type='T' AND t.id=e.entity_id LEFT JOIN question x ON e.type='Q' AND x.id=e.entity_id
  LEFT JOIN session d ON e.type='C' AND d.id=e.entity_id
  LEFT JOIN artifact a ON e.type='R' AND a.id=e.entity_id LEFT JOIN bot b ON e.type='B' AND b.id=e.entity_id
- WHERE e.code=ANY(@codes::text[]) AND coalesce(t.code,x.code,d.code,a.code,b.code) IS NOT NULL
- AND (e.code=coalesce(t.code,x.code,d.code,a.code,b.code) OR e.superseded_by IS NOT NULL);
+ LEFT JOIN experiment l ON e.type='E' AND l.id=e.entity_id AND @lab_visible::bool
+ WHERE e.code=ANY(@codes::text[]) AND coalesce(t.code,x.code,d.code,a.code,b.code,l.code) IS NOT NULL
+ AND (e.code=coalesce(t.code,x.code,d.code,a.code,b.code,l.code) OR e.superseded_by IS NOT NULL);
 
 -- name: EntProjectLive :one
 SELECT EXISTS (SELECT 1 FROM definition WHERE kind='project' AND id=$1 AND retired_at IS NULL);
@@ -30,8 +31,8 @@ SELECT t.id, t.code, t.title, (CASE WHEN t.state='paused' AND t.pause_reason='he
  FROM task t LEFT JOIN task_derived d ON d.task_id=t.id WHERE t.id=$1;
 
 -- name: EntCardQuestion :one
-SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code
- FROM question x LEFT JOIN task t ON t.id=x.task_id WHERE x.id=$1;
+SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code, s.code AS session_code
+ FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id=$1;
 
 -- name: EntCardConversation :one
 -- One session with the sessions_list columns (sessions.go sessionBase), read for this session only.
@@ -47,8 +48,9 @@ SELECT d.id, d.code, d.project_id, coalesce(d.payload->'agentConfig'->>'id',''):
 
 -- name: EntCardExecution :one
 SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.project_id, e.task_id, e.session_id, e.experiment_id, e.host_id, e.harness, e.model, e.problem,
- e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code
- FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id WHERE e.id=$1;
+ e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code
+ FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
+ LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=$1;
 
 -- name: EntCardResult :one
 -- A result by its id or the id of the legacy record it replaced; preview_id is its newest stored preview (its thumbnail,
@@ -60,7 +62,7 @@ SELECT a.id, a.code, a.name, a.state, a.project_id, a.media_type, a.size, a.cont
  LIMIT 1;
 
 -- name: EntCardExperiment :one
-SELECT x.id, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x.created_at, coalesce(x.launched_at,x.created_at)::timestamptz AS at,
+SELECT x.id, x.code, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x.created_at, coalesce(x.launched_at,x.created_at)::timestamptz AS at,
  jsonb_array_length(x.variants)::bigint AS variants, (SELECT count(*) FROM execution e WHERE e.experiment_id=x.id AND e.kind='pipeline_run')::bigint AS trials
  FROM experiment x WHERE x.id=$1;
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { foldBlocks, toolChips, toolKind, callTarget } from '../../packages/ui/src/controls/tool-fold.ts';
+import { displayToolText, foldBlocks, toolChips, toolKind, callTarget } from '../../packages/ui/src/controls/tool-fold.ts';
 
 // Conversations v2 (owner pick c2): a step's calls show as chips per kind; HAL0's turns mixed shell, Fleet and artifact calls.
 test('tool kinds', () => {
@@ -38,4 +38,11 @@ test('quiet conversations keep Fleet Review placement and waits visible', () => 
   const wait = { ...b, reviewPending: true, waitDetail: 'Waiting for a reviewer. Eligible hosts are busy.' };
   const chosen = { ...b, state: 'running' as const, reviewNote: 'Auto chose Codex GPT-6.2 Sol.' };
   assert.deepEqual(foldBlocks([{ ...b, waitDetail: 'Ordinary wait' }, wait, chosen]), [wait, chosen]);
+});
+
+test('expanded tool text hides UUIDs embedded in JSON, errors and paths', () => {
+  const uuid = '12345678-1111-4111-8111-A00000000001';
+  assert.equal(displayToolText(JSON.stringify({ sessionId: uuid, related: [uuid, 'T-FLT-64'] })),
+    '{"sessionId":"identifier hidden","related":["identifier hidden","T-FLT-64"]}');
+  assert.equal(displayToolText(`Could not read result_${uuid}.json`), 'Could not read result_identifier hidden.json');
 });

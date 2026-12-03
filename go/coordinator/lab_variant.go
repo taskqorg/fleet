@@ -76,6 +76,7 @@ func labConfigDigestOf(pipeline string, overrides any) string {
 // are the row's columns.
 type labExperiment struct {
 	ID                 string          `json:"id"`
+	Code               *string         `json:"code"`
 	ProjectID          string          `json:"project_id"`
 	Kind               string          `json:"kind"`
 	PipelineID         string          `json:"pipeline_id"`
@@ -107,7 +108,7 @@ type labExperiment struct {
 
 // expOf: an experiment row with its JSON columns decoded.
 func expOf(e db.Experiment) (*labExperiment, error) {
-	x := &labExperiment{ID: e.ID, ProjectID: e.ProjectID, Kind: e.Kind, PipelineID: e.PipelineID, Repeats: int64(e.Repeats), PrimaryEvaluator: e.PrimaryEvaluator,
+	x := &labExperiment{ID: e.ID, Code: e.Code, ProjectID: e.ProjectID, Kind: e.Kind, PipelineID: e.PipelineID, Repeats: int64(e.Repeats), PrimaryEvaluator: e.PrimaryEvaluator,
 		Strategy: e.Strategy, State: e.State, StopReason: e.StopReason, CreatedAt: e.CreatedAt, Goal: e.Goal, Hypothesis: e.Hypothesis, DecisionRule: e.DecisionRule,
 		LabGroup: e.LabGroup, Decision: e.Decision, DecisionReason: e.DecisionReason, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt, LaunchedAt: e.LaunchedAt,
 		RequestedBy: e.RequestedBy, RequesterRemovedAt: e.RequesterRemovedAt, Gate: e.Gate, Title: e.Title, RequestedByExec: e.RequestedByExecution}

@@ -263,7 +263,10 @@ function ConversationsIdle(props: { page: ListPage<SessionRow>; filtered: boolea
                 // The title, then the outcome line: what the session said last.
                 const line = r.now ? `${titleOf(r)}: ${r.now}` : titleOf(r);
                 return (
-                  <a class="kv-row row-link" href={props.page.href({ focus: r.id })} onClick={e => { e.preventDefault(); open(r.id); }}>
+                  <a class="kv-row row-link" href={props.page.href({ focus: r.code ?? r.id })} onClick={e => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault(); open(r.code ?? r.id);
+                  }}>
                     <StateDot family="session" state={r.state} />
                     <span class="kv-line" data-tip={line}>{line}</span>
                     <EntityCode code={r.code} id={r.id} kind="conversation" form="code" />

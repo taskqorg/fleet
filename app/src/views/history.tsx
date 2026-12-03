@@ -75,17 +75,21 @@ const dayLabel = (t: number, now: number) => t >= dayStart(now) ? 'Today' : t >=
 
 /** The rows of a history list: state icon, sentence, actor and ×N, age rightmost; with days, a heading where the day
  *  changes; still (Live's wall) opens nothing. */
-export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; still?: boolean }) {
+export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; still?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
   const [, go] = useLocation();
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
   return <For each={p.entries}>{(e, i) => {
-    const to = historyPath(e, p.inside);
+    const to = () => {
+      if (!p.experimentCode || !e.experimentId) return historyPath(e, p.inside);
+      const code = p.experimentCode(e.experimentId);
+      return code ? `/lab/${encodeURIComponent(code)}` : null;
+    };
     const prev = i() > 0 ? p.entries[i() - 1] : null;
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={historyText(e)} onOpen={to && !p.still ? () => go(to) : undefined}
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={historyText(e)} onOpen={to() && !p.still ? () => { const href = to(); if (href) go(href); } : undefined}
         facts={<>
           {/* A harness shows as its mark in the work facts; a person, bot or system actor as a quiet name. */}
           <Show when={e.actor && !(e.actor in harnesses)}><span class="lr-fact muted">{shortActor(e.actor!)}</span></Show>
@@ -114,14 +118,14 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
 
 /** A section's newest entries for its empty detail pane, read by the section's own view (lab_view history); the heading
  *  opens the full scoped History. */
-export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: string }) {
+export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: string; experimentCode?: (id: string) => string | null | undefined }) {
   const [, go] = useLocation();
   return <Show when={(p.entries?.length ?? 0) > 0}>
     <section class="panel" aria-label="History" data-ui="history-preview">
       <header class="panel-h"><Icon name="history" /><h2>
         <a class="dsec-open" href={p.to} onClick={e => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go(p.to); } }}>History<Icon name="chevron-right" /></a>
       </h2></header>
-      <ul class="live-list"><HistoryRows entries={p.entries!} /></ul>
+      <ul class="live-list"><HistoryRows entries={p.entries!} experimentCode={p.experimentCode} /></ul>
     </section>
   </Show>;
 }

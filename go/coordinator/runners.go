@@ -18,6 +18,7 @@ import (
 
 // runnerRow: one execution as the Runners screen reads it (queries/runners.sql), or a group of tool calls.
 type runnerRow struct {
+	taskCode, sessionCode                                                      *string
 	id, kind, state                                                            string
 	hostID, harness, taskID, title, sessionTitle, sessionID, parentID, problem *string
 	callerRun, model, accountID, billingBasis                                  *string
@@ -210,7 +211,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		if r.Attempt > 0 {
 			attempt = ptr(r.Attempt)
 		}
-		runs = append(runs, runnerRow{attempt: attempt, id: r.ID, kind: r.Kind, state: r.State, hostID: r.HostID, harness: r.Harness, taskID: r.TaskID, title: optStr(r.Title), sessionTitle: nonEmpty(r.SessionTitle),
+		runs = append(runs, runnerRow{attempt: attempt, id: r.ID, kind: r.Kind, state: r.State, hostID: r.HostID, harness: r.Harness, taskID: r.TaskID, taskCode: r.TaskCode, sessionCode: r.SessionCode, title: optStr(r.Title), sessionTitle: nonEmpty(r.SessionTitle),
 			sessionID: r.SessionID, parentID: r.ParentExecutionID, problem: r.Problem, started: runnerMs(r.At), ended: runnerMs(r.EndedAt), seen: runnerMs(r.LastSeenAt),
 			wallMs: runnerF(r.WallMs), cpuMs: runnerF(r.CpuMs), peakMemoryBytes: runnerF(r.PeakMemoryBytes), tokens: runnerTokens(r.TokensInput, r.TokensOutput, r.TokensCacheRead, r.TokensCacheWrite),
 			subject: r.Subject, connectionCost: r.ConnectionCost, billingBasis: r.BillingBasis, model: r.Model, accountID: r.AccountID, isAPIConn: r.IsApiConn,
@@ -236,7 +237,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 			state = "failed"
 		}
 		r := runnerRow{id: "calls:" + g.Host + "/" + g.Caller, kind: "tool_run", state: state, hostID: optStr(g.Host), sessionID: optStr(g.SessionID),
-			taskID: optStr(g.TaskID), title: optStr(g.Title), parentID: optStr(g.ParentExecutionID), problem: optStr(g.Problem),
+			taskID: optStr(g.TaskID), taskCode: g.TaskCode, sessionCode: g.SessionCode, title: optStr(g.Title), parentID: optStr(g.ParentExecutionID), problem: optStr(g.Problem),
 			calls: &calls, failedCalls: &failed, grouped: true, usages: []usage{}, cost: callGroupCost(g.Costs)}
 		if g.StartedAt.Valid {
 			r.started = runnerMs(&g.StartedAt.Time)
@@ -254,7 +255,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 	for i := range runs {
 		r := &runs[i]
 		out.Runs = append(out.Runs, contract.RunnerRun{Id: r.id, Kind: r.kind, State: contract.ExecutionState(r.state), HostId: r.hostID, Harness: r.harness, Model: r.model,
-			TaskId: r.taskID, TaskTitle: r.title, SessionTitle: r.sessionTitle, SessionId: r.sessionID, Problem: r.problem, StartedAt: r.started, EndedAt: r.ended, LastSeenAt: r.seen,
+			TaskId: r.taskID, TaskCode: r.taskCode, SessionCode: r.sessionCode, TaskTitle: r.title, SessionTitle: r.sessionTitle, SessionId: r.sessionID, Problem: r.problem, StartedAt: r.started, EndedAt: r.ended, LastSeenAt: r.seen,
 			WallMs: r.wallMs, CpuMs: r.cpuMs, PeakMemoryBytes: r.peakMemoryBytes, Tokens: r.tokens, Calls: r.calls, FailedCalls: r.failedCalls,
 			ParentExecutionId: r.parentID, Attempt: r.attempt, Cost: r.runCost(prices)})
 	}

@@ -60,28 +60,30 @@ func (q *Queries) EntCardConversation(ctx context.Context, id string) (EntCardCo
 
 const entCardExecution = `-- name: EntCardExecution :one
 SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.project_id, e.task_id, e.session_id, e.experiment_id, e.host_id, e.harness, e.model, e.problem,
- e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code
- FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id WHERE e.id=$1
+ e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code
+ FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
+ LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=$1
 `
 
 type EntCardExecutionRow struct {
-	ID           string
-	Kind         string
-	State        string
-	ProjectID    *string
-	TaskID       *string
-	SessionID    *string
-	ExperimentID *string
-	HostID       *string
-	Harness      *string
-	Model        *string
-	Problem      *string
-	StartedAt    *time.Time
-	EndedAt      *time.Time
-	UpdatedAt    time.Time
-	TaskCode     *string
-	TaskTitle    *string
-	SessionCode  *string
+	ID             string
+	Kind           string
+	State          string
+	ProjectID      *string
+	TaskID         *string
+	SessionID      *string
+	ExperimentID   *string
+	HostID         *string
+	Harness        *string
+	Model          *string
+	Problem        *string
+	StartedAt      *time.Time
+	EndedAt        *time.Time
+	UpdatedAt      time.Time
+	TaskCode       *string
+	TaskTitle      *string
+	SessionCode    *string
+	ExperimentCode *string
 }
 
 func (q *Queries) EntCardExecution(ctx context.Context, id string) (EntCardExecutionRow, error) {
@@ -105,18 +107,20 @@ func (q *Queries) EntCardExecution(ctx context.Context, id string) (EntCardExecu
 		&i.TaskCode,
 		&i.TaskTitle,
 		&i.SessionCode,
+		&i.ExperimentCode,
 	)
 	return i, err
 }
 
 const entCardExperiment = `-- name: EntCardExperiment :one
-SELECT x.id, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x.created_at, coalesce(x.launched_at,x.created_at)::timestamptz AS at,
+SELECT x.id, x.code, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x.created_at, coalesce(x.launched_at,x.created_at)::timestamptz AS at,
  jsonb_array_length(x.variants)::bigint AS variants, (SELECT count(*) FROM execution e WHERE e.experiment_id=x.id AND e.kind='pipeline_run')::bigint AS trials
  FROM experiment x WHERE x.id=$1
 `
 
 type EntCardExperimentRow struct {
 	ID         string
+	Code       *string
 	State      string
 	ProjectID  string
 	PipelineID string
@@ -133,6 +137,7 @@ func (q *Queries) EntCardExperiment(ctx context.Context, id string) (EntCardExpe
 	var i EntCardExperimentRow
 	err := row.Scan(
 		&i.ID,
+		&i.Code,
 		&i.State,
 		&i.ProjectID,
 		&i.PipelineID,
@@ -173,23 +178,24 @@ func (q *Queries) EntCardProjectCounts(ctx context.Context, id string) (EntCardP
 }
 
 const entCardQuestion = `-- name: EntCardQuestion :one
-SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code
- FROM question x LEFT JOIN task t ON t.id=x.task_id WHERE x.id=$1
+SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code, s.code AS session_code
+ FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id=$1
 `
 
 type EntCardQuestionRow struct {
-	ID         string
-	Code       *string
-	Text       string
-	State      string
-	ProjectID  *string
-	TaskID     *string
-	SessionID  *string
-	AskedBy    *string
-	AskedAt    time.Time
-	AnsweredBy *string
-	Answer     *string
-	TaskCode   *string
+	ID          string
+	Code        *string
+	Text        string
+	State       string
+	ProjectID   *string
+	TaskID      *string
+	SessionID   *string
+	AskedBy     *string
+	AskedAt     time.Time
+	AnsweredBy  *string
+	Answer      *string
+	TaskCode    *string
+	SessionCode *string
 }
 
 func (q *Queries) EntCardQuestion(ctx context.Context, id string) (EntCardQuestionRow, error) {
@@ -208,6 +214,7 @@ func (q *Queries) EntCardQuestion(ctx context.Context, id string) (EntCardQuesti
 		&i.AnsweredBy,
 		&i.Answer,
 		&i.TaskCode,
+		&i.SessionCode,
 	)
 	return i, err
 }
@@ -527,13 +534,19 @@ func (q *Queries) EntProjectLive(ctx context.Context, id string) (bool, error) {
 
 const entResolveCodes = `-- name: EntResolveCodes :many
 
-SELECT e.code, e.entity_id, e.type, coalesce(t.code,x.code,d.code,a.code,b.code)::text AS current FROM entity_code e
+SELECT e.code, e.entity_id, e.type, coalesce(t.code,x.code,d.code,a.code,b.code,l.code)::text AS current FROM entity_code e
  LEFT JOIN task t ON e.type='T' AND t.id=e.entity_id LEFT JOIN question x ON e.type='Q' AND x.id=e.entity_id
  LEFT JOIN session d ON e.type='C' AND d.id=e.entity_id
  LEFT JOIN artifact a ON e.type='R' AND a.id=e.entity_id LEFT JOIN bot b ON e.type='B' AND b.id=e.entity_id
- WHERE e.code=ANY($1::text[]) AND coalesce(t.code,x.code,d.code,a.code,b.code) IS NOT NULL
- AND (e.code=coalesce(t.code,x.code,d.code,a.code,b.code) OR e.superseded_by IS NOT NULL)
+ LEFT JOIN experiment l ON e.type='E' AND l.id=e.entity_id AND $1::bool
+ WHERE e.code=ANY($2::text[]) AND coalesce(t.code,x.code,d.code,a.code,b.code,l.code) IS NOT NULL
+ AND (e.code=coalesce(t.code,x.code,d.code,a.code,b.code,l.code) OR e.superseded_by IS NOT NULL)
 `
+
+type EntResolveCodesParams struct {
+	LabVisible bool
+	Codes      []string
+}
 
 type EntResolveCodesRow struct {
 	Code     string
@@ -548,8 +561,8 @@ type EntResolveCodesRow struct {
 // many rows. Free-text words come as LIKE patterns (likePattern), each to be found in one of the text columns; field terms
 // (agent, host, project: contains; state: exact) are optional.
 // The entities codes name: a current code, or an alias superseded by a rename, with the entity's current code.
-func (q *Queries) EntResolveCodes(ctx context.Context, codes []string) ([]EntResolveCodesRow, error) {
-	rows, err := q.db.Query(ctx, entResolveCodes, codes)
+func (q *Queries) EntResolveCodes(ctx context.Context, arg EntResolveCodesParams) ([]EntResolveCodesRow, error) {
+	rows, err := q.db.Query(ctx, entResolveCodes, arg.LabVisible, arg.Codes)
 	if err != nil {
 		return nil, err
 	}

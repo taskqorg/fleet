@@ -456,7 +456,20 @@ func streamed(open func() (readCloser, error), media string, head func(http.Head
 }
 
 func stored(q *Request) (*Artifact, error) {
-	x, err := artifactRow(withTx(q), q.app, q.r.PathValue("id"))
+	id := q.r.PathValue("id")
+	code := strings.ToUpper(id)
+	if strings.HasPrefix(code, "R-") && codePattern.FindString(code) == code {
+		found, err := resolveCodes(q, []string{code})
+		if err != nil {
+			return nil, err
+		}
+		result, ok := found[code]
+		if !ok {
+			return nil, errNotFound
+		}
+		id = result.Id
+	}
+	x, err := artifactRow(withTx(q), q.app, id)
 	if err != nil {
 		return nil, err
 	}

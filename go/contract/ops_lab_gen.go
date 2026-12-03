@@ -666,6 +666,7 @@ type LabExperimentGetReply struct {
 	Agreement          LabAgreement      `json:"agreement"`
 	Budgets            []LabBudget       `json:"budgets"`
 	Cells              []LabCell         `json:"cells"`
+	Code               *string           `json:"code,omitempty"`
 	Comparison         []LabComparison   `json:"comparison"`
 	CreatedAt          string            `json:"createdAt"`
 	DecidedAt          *string           `json:"decidedAt"`
@@ -932,6 +933,7 @@ func (v *LabExperimentPromoteRequest) Validate() error {
 // LabExperimentRecord: An experiment's record (expView).
 type LabExperimentRecord struct {
 	Budgets            []LabBudget       `json:"budgets"`
+	Code               *string           `json:"code,omitempty"`
 	CreatedAt          string            `json:"createdAt"`
 	DecidedAt          *string           `json:"decidedAt"`
 	DecidedBy          *string           `json:"decidedBy"`

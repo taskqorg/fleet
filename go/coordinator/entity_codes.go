@@ -20,7 +20,7 @@ var projectCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,4}$`)
 // resolveCodes: the entities the codes name in the caller's scope (row-level security on entity_code and the entity's
 // table), by code; an unknown or forbidden code is absent, and callers report both alike.
 func resolveCodes(q *Request, codes []string) (map[string]contract.EntityCode, error) {
-	rs, err := q.db().EntResolveCodes(q.ctx(), codes)
+	rs, err := q.db().EntResolveCodes(q.ctx(), db.EntResolveCodesParams{Codes: codes, LabVisible: architect(q)})
 	out := map[string]contract.EntityCode{}
 	for _, r := range rs {
 		out[r.Code] = contract.EntityCode{Code: r.Code, Id: r.EntityID, Type: r.Type, CurrentCode: r.Current, Superseded: r.Current != r.Code}

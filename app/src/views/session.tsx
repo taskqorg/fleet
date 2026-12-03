@@ -3,17 +3,18 @@
 // tool calls folded into one line each (OR-52), questions as cards answered in place (OR-53), no metrics header, model
 // badge or cost (OR-54); the context panel is a side panel (side-panel.md): a column on the right, a sheet on a phone.
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
-import { currentUrl, useLocation, useTalkContext } from '../router.ts';
+import { currentUrl, useLocation, useSearch, useTalkContext } from '../router.ts';
 import { openStandaloneFromBotConversation, returnToBot } from '../bot-conversation-route.ts';
 import {
   Avatar, ProjectChip, StateDot, QuestionCard, OpenQuestion, Thread, ContextPanel, SidePanel, Composer, TimerChip, CommandPreview,
   Button, Icon, ActionMenu, SearchField, ProjectSetMenu, ErrorBanner, Skeleton, DropZone, InlineForm, TextField, DetailSection, Disclosure, KvRow,
-  EntityCode, EntityPicker, agentLabel, harnesses, writeClip, zone, life as lifeIn, statesOf, timeOf, plural, clock,
+  EntityCode, EntityPicker, useReferencedCode, agentLabel, harnesses, writeClip, zone, life as lifeIn, statesOf, timeOf, plural, clock,
   type VirtualListHandle, type CatalogueTreeNode, type IconName, type Harness, type ComposerChip, type Life, type AvatarMark,
   type Timer, type Member, type PlanStep, type Automation, type RelatedTask,
 } from '../../../packages/ui/src/index.ts';
 import { op, online, writeOnce, prepareSending, submissionKey, sendingId, authorizedDraftScope, createDraftPersistence, unknownOutcome, AccessChanged, OpError, useAlive, type Ops } from '../api.ts';
 import { decisionEligibility, useAnswers } from '../answers.ts';
+import { targetUrl } from '../routes.ts';
 import { workFault } from '../work-return.tsx';
 import { access } from '../access.ts';
 import { useAttachments } from '../uploads.ts';
@@ -85,7 +86,7 @@ export function SessionView(props: SessionProps) {
         </article>
       </Match>
       <Match when={sessionId()} keyed>
-        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} message={props.message} />}
+        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} message={props.message} routeItem={props.id} />}
       </Match>
     </Switch>
   );
@@ -94,14 +95,24 @@ export function SessionView(props: SessionProps) {
 /** How a conversation began (session_view head origin), in words. */
 const ORIGIN_WORDS: Record<string, string> = { person: 'a person', telegram: 'Telegram', trigger: 'a trigger', task: 'a task', bot: 'a bot', fork: 'a fork', pipeline: 'a pipeline', lab: 'Lab' };
 /** The subject as a link to its page where it has one (a task, a host), else its title. */
-function subjectLink(subject: string, title: string) {
-  const [kind, id] = [subject.slice(0, subject.indexOf(':')), subject.slice(subject.indexOf(':') + 1)];
-  const href = kind === 'task' ? `/tasks/${encodeURIComponent(id)}` : kind === 'host' ? `/hosts/${encodeURIComponent(id)}` : null;
-  return href ? <a class="chip" href={href}>{title}</a> : <span class="chip">{title}</span>;
+function SubjectLink(props: { subject: string; title: string }) {
+  const [, go] = useLocation();
+  const id = (kind: string) => props.subject.startsWith(kind + ':') ? props.subject.slice(kind.length + 1) : undefined;
+  const task = useReferencedCode('task', () => id('task'));
+  const host = () => id('host');
+  const href = () => task() ? targetUrl(`/tasks/${task()}`) : host() ? `/system/hosts/${encodeURIComponent(host()!)}` : undefined;
+  return <Show when={href()} fallback={<span class="chip">{props.title}</span>}>{path =>
+    <a class="chip" href={path()} onClick={e => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      go(path(), { retainSource: true, opener: e.currentTarget });
+    }}>{props.title}</a>
+  }</Show>;
 }
 
-function Session(props: SessionProps) {
+function Session(props: SessionProps & { routeItem: string }) {
   const [, go] = useLocation();
+  const routeSearch = useSearch();
   const alive = useAlive();
   // One read for the screen (session_view, docs/designs/fleet-conversations.md "Session view"): the head, the composer
   // target, open questions, threads, triggers, the context panel and the newest turns as summaries. quiet: a running
@@ -198,6 +209,10 @@ function Session(props: SessionProps) {
 
   // The URL a link to this session takes, in the frame it is open in.
   const here = (c: string) => `/${props.frame === 'home' ? 'home' : 'conversations'}/${encodeURIComponent(c)}`;
+  createEffect(() => [s()?.code, sDoc.restored, props.routeItem] as const, ([code, restored, item]) => {
+    if (!code || restored || code === item || props.frame === 'bot') return;
+    go(here(code) + (routeSearch() ? '?' + routeSearch() : '') + location.hash, { replace: true });
+  });
   // Home keeps its frame. Another conversation from the Library bot thread opens in the standalone frame.
   const openSession = (sid: string) => (props.frame === 'home' ? go(here(sid)) : go(nextUrl(currentUrl(), 'conversations', { focus: sid })));
 
@@ -273,7 +288,7 @@ function Session(props: SessionProps) {
     await (archived() ? op('session_unarchive', { sessionId: props.id, reason: 'Unarchived from the session view' }) : op('session_archive', { sessionId: props.id }));
     sDoc.reload();
   });
-  const copyLink = () => { const c = s()?.code; writeClip(location.origin + here(c ?? props.id)).catch(e => setFailure({ text: `Copy failed: ${errText(e)}` })); };
+  const copyLink = () => { const c = s()?.code; if (!c) return; writeClip(location.origin + here(c)).catch(e => setFailure({ text: `Copy failed: ${errText(e)}` })); };
 
   // Context panel (session_view context and triggers): plan, timers, automations, swarm, tasks. A side panel (side-panel.md):
   // open or closed and its width are the person's settings (session-context), the same for every session; at phone width it
@@ -306,10 +321,10 @@ function Session(props: SessionProps) {
   const swarm = createMemo<Member[]>(() => (ctx()?.swarm ?? []).flatMap(m => !m.sessionId ? [] : [{
     id: m.sessionId, name: [m.memberName, m.role].filter(Boolean).join(' · ') || m.sessionCode || 'Member', progress: progress(m.memberName),
     avatar: { letter: (m.memberName || m.role || '?').slice(0, 1).toUpperCase(), tone: lifeOfSession(String(m.state)) === 'done' ? 'success' : 'running' },
-    state: lifeOfSession(String(m.state)), href: here(m.sessionCode ?? m.sessionId),
+    state: lifeOfSession(String(m.state)), href: m.sessionCode ? here(m.sessionCode) : undefined,
   }]));
   const tasks = createMemo<RelatedTask[]>(() => (ctx()?.tasks ?? []).map(t => ({
-    id: t.id, code: t.code, title: t.title, state: lifeIn('task', t.state), href: `/tasks/${encodeURIComponent(t.id)}`,
+    id: t.id, code: t.code, title: t.title, state: lifeIn('task', t.state), href: t.code ? targetUrl(`/tasks/${encodeURIComponent(t.code)}`) : undefined,
   })));
   // Showing or hiding the column changes the transcript's width and so its wrapped rows: keep the row being read where it
   // was (a list at its newest row keeps following). The composer and its draft stay mounted.
@@ -471,7 +486,7 @@ function Session(props: SessionProps) {
                   ] : []),
                   { label: 'Details', icon: 'info', onClick: () => setPanel(p => (p === 'details' ? null : 'details')) },
                   { label: pins.has(props.id) ? 'Unpin' : 'Pin to navigation', icon: pins.has(props.id) ? 'pin-off' : 'pin', onClick: () => pins.toggle(props.id) },
-                  { label: 'Copy link', icon: 'link', onClick: copyLink },
+                  ...(s()?.code ? [{ label: 'Copy link', icon: 'link' as const, onClick: copyLink }] : []),
                   { label: 'Copy as markdown', icon: 'file-text', onClick: copyThread },
                   { label: 'Rename', icon: 'type', onClick: () => setPanel('rename') },
                   { label: 'Retry last message', icon: 'rotate-ccw', disabledReason: last()?.text || lastFiles().length ? undefined : 'no message yet', onClick: retryLast },
@@ -491,7 +506,7 @@ function Session(props: SessionProps) {
               <div class="sv-meta" data-ui="session-meta">
                 <span class="muted">Started by</span><span>{ORIGIN_WORDS[s()!.origin!] ?? s()!.origin}</span>
                 <Show when={s()?.subject}>
-                  {sub => <><span class="muted">·</span><span class="muted">About</span>{subjectLink(sub(), s()?.subjectTitle ?? sub())}</>}
+                  {sub => <><span class="muted">·</span><span class="muted">About</span><SubjectLink subject={sub()} title={s()?.subjectTitle || "Related work"} /></>}
                 </Show>
                 <span class="muted">·</span><span class="muted">Projects</span>
                 <ProjectSetMenu label="Conversation projects" value={s()?.projectIds ?? []} disabledReason={off() ? 'offline' : undefined}
@@ -573,6 +588,7 @@ function Session(props: SessionProps) {
                         pickFrom ??= k;
                       }}
                       showSession={'task' in key()}
+                      canonicalResults
                       onOpenResult={(r, opener) => go('/results/' + encodeURIComponent(r), { retainSource: true, opener })}
                       resultSrc={r => '/api/results/' + encodeURIComponent(r)}
                       loadToolCall={callId => op('tool_output', { callId }, { signal: alive })}

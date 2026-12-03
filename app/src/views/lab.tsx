@@ -2,11 +2,12 @@
 // roots (Use cases, Runs) under saved views in the control column; on /lab what waits for the person as question cards,
 // then the Model × Pipeline comparison (lab-matrix.tsx); UseCaseDetail, SuiteDetail, LabCreate and Experiment in the
 // work area via /lab/:id prefixes.
+import { useItemId } from '../codes.ts';
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { closeWork, useLocation, useSearch } from '../router.ts';
 import {
-  StateBadge, Button, CopyButton, EntityCode, Num, Totals, DetailSection, Disclosure, EvidenceLayout, CostFigures, TabBar, KvRow, DecisionBlock, AnswerNote, ProblemRow,
+  StateBadge, Button, CopyButton, EntityCode, useReferencedCode, Num, Totals, DetailSection, Disclosure, EvidenceLayout, CostFigures, TabBar, KvRow, DecisionBlock, AnswerNote, ProblemRow,
   RowCheck, VirtualList, Empty, OfflineMarker, Icon, ListDetail, DataTable, Choice, TextField,
   SearchField, CatalogueTree, ContextMenu, ErrorBanner, Skeleton, ROW2, percent, SettingField, StepList, msMeasured,
   type StepItem, type StateOf, type Basis, type CatalogueTreeNode, type MenuItem,
@@ -38,6 +39,7 @@ import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 const ms = (t: string | number | null | undefined) => timeOf(t, 0);
 const message = (x: unknown) => x instanceof Error ? x.message : String(x);
 const fixed = (x: number | null) => x === null ? '—' : x.toFixed(2);
+const experimentPath = (code: string) => `/lab/${encodeURIComponent(code)}`;
 const decodeSafe = (s: string): string => { try { return decodeURIComponent(s); } catch { return s; } };
 
 const TERMINAL_STATES = new Set<string>([...finishedStates.experiment, ...finishedStates.execution]);
@@ -119,6 +121,12 @@ export function Lab(props: { id?: string }) {
   const [, go] = useLocation();
   const search = useSearch();
   const route = createMemo(() => parseLabRoute(props.id));
+  const experimentItem = createMemo(() => {
+    const r = route();
+    return r.kind === 'experiment' ? r.experimentId : undefined;
+  });
+  const experimentId = useItemId(experimentItem);
+
 
   createEffect(
     () => [route().kind, search()] as const,
@@ -233,9 +241,14 @@ export function Lab(props: { id?: string }) {
   );
 
   const selectedExperimentId = createMemo(() => {
-    const r = route();
-    return r.kind === 'experiment' ? r.experimentId : null;
+    return experimentId() ?? null;
   });
+
+  const experimentById = createMemo(() => new Map(rawExperiments().map(e => [e.id, e])));
+  const openExperiment = (id: string) => {
+    const code = experimentById().get(id)?.code;
+    if (code) go(experimentPath(code));
+  };
 
   const runTreeNodes = createMemo<CatalogueTreeNode[]>(() => {
     const byProject = new Map<string, LabExperimentRecord[]>();
@@ -250,7 +263,7 @@ export function Lab(props: { id?: string }) {
         label: nameOf(e),
         sub: subtitle(e),
         state: { family: 'experiment', state: e.state, reason: e.stopReason ?? undefined },
-        href: `/lab/${encodeURIComponent(e.id)}`,
+        href: e.code ? experimentPath(e.code) : undefined,
         pinned: runPins.has(e.id),
         problem: waitsForMe(e),
         right: <>{waitsForMe(e) && <Icon name="bell" label="Undecided" />}<AgeChip t={ms(e.createdAt)} /></>,
@@ -319,7 +332,7 @@ export function Lab(props: { id?: string }) {
       go(`/lab/use-case:${encodeURIComponent(node.id)}`);
       return;
     }
-    go(`/lab/${encodeURIComponent(node.id)}`);
+    if (node.href) go(node.href);
   };
 
   const selectedTreeId = createMemo(() => {
@@ -329,7 +342,7 @@ export function Lab(props: { id?: string }) {
       : r.kind === 'suite' && r.suiteKey
         ? `${USE_CASE_COLLECTION_PREFIX}${r.suiteKey}`
         : r.kind === 'experiment'
-          ? r.experimentId
+          ? experimentId() ?? null
           : null;
   });
 
@@ -350,7 +363,7 @@ export function Lab(props: { id?: string }) {
     }
     const pinned = runPins.has(tm.node.id);
     return [
-      { label: 'Open', icon: actions.open, onClick: () => go(`/lab/${encodeURIComponent(tm.node.id)}`) },
+      ...(tm.node.href ? [{ label: 'Open', icon: actions.open, onClick: () => go(tm.node.href!) }] : []),
       { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? actions.unpin : actions.pin, onClick: () => runPins.toggle(tm.node.id) },
     ];
   });
@@ -438,7 +451,7 @@ export function Lab(props: { id?: string }) {
       error={leaderboard.error}
       onRetry={leaderboard.reload}
       projectOf={id => projectOfExperiment().get(id)}
-      onOpenExperiment={x => go(`/lab/${encodeURIComponent(x)}`)}
+      onOpenExperiment={x => openExperiment(x)}
       onRun={onRun}
       useCaseName={id => useCaseById().get(id)?.goal}
       onOpenUseCase={u => go(`/lab/use-case:${encodeURIComponent(u)}`)}
@@ -449,9 +462,9 @@ export function Lab(props: { id?: string }) {
   const idle = (
     <article class="detail" aria-label="Lab overview">
       <Waiting experiments={waitingExperiments()} entries={view.data?.leaderboard.entries ?? []} approvals={approvals()} openRatings={openRatings()} now={now}
-        onOpen={x => go(`/lab/${encodeURIComponent(x)}`)} onAll={() => pickView(VIEW_WAITING)} />
-      <WithBots items={view.data?.withBots ?? []} experiments={rawExperiments()} onOpen={x => go(`/lab/${encodeURIComponent(x)}`)} />
-      <HistoryPreview entries={view.data?.history} to="/history?section=lab" />
+        onOpen={x => openExperiment(x)} onAll={() => pickView(VIEW_WAITING)} />
+      <WithBots items={view.data?.withBots ?? []} experiments={rawExperiments()} onOpen={x => openExperiment(x)} />
+      <HistoryPreview entries={view.data?.history} to="/history?section=lab" experimentCode={id => experimentById().get(id)?.code} />
       {comparison('Best per use case')}
     </article>
   );
@@ -461,7 +474,7 @@ export function Lab(props: { id?: string }) {
     if (r.kind === 'new') return 'new';
     if (r.kind === 'use-case') return `use-case:${r.useCaseId}`;
     if (r.kind === 'suite') return `suite:${r.rawSuite}`;
-    if (r.kind === 'experiment') return r.experimentId;
+    if (r.kind === 'experiment') return experimentId() ?? r.experimentId;
     return undefined;
   });
 
@@ -502,8 +515,8 @@ export function Lab(props: { id?: string }) {
             />
           </Match>
           <Match when={route().kind === 'experiment'}>
-            <Show when={(route() as { kind: 'experiment'; experimentId: string }).experimentId} keyed>{eid => (
-              <Experiment id={eid} projectName={projectNameOf} onClose={() => closeWork('/lab')} />
+            <Show when={experimentId()} fallback={<Skeleton rows={4} />} keyed>{eid => (
+              <Experiment id={eid} item={experimentItem()!} projectName={projectNameOf} onClose={() => closeWork('/lab')} />
             )}</Show>
           </Match>
         </Switch>
@@ -569,7 +582,10 @@ function Waiting(props: {
               <For each={ev()}>{x => <li class="lab-ev"><EntryFacts e={x} label /></li>}</For>
             </ul>
           )}</Show>
-          <span class="muted"><EntityCode id={e.id} kind="experiment" /> · {subtitle(e)} · <a class="row-link" href={`/lab/${encodeURIComponent(e.id)}`} onClick={ev => { ev.preventDefault(); props.onOpen(e.id); }}>scores and decision gate</a></span>
+          <span class="muted"><EntityCode id={e.id} code={e.code} kind="experiment" /> · {subtitle(e)}<Show when={e.code}>{code => <> · <a class="row-link" href={experimentPath(code())} onClick={ev => {
+            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+            ev.preventDefault(); props.onOpen(e.id);
+          }}>scores and decision gate</a></>}</Show></span>
           <Show when={failed()?.id === e.id}><ProblemRow title="Decision not recorded" facts={failed()!.text} severity="failure" actions={[]} /></Show>
         </>}</For>
         <For each={props.approvals}>{r => <Rating r={r} now={props.now} />}</For>
@@ -751,6 +767,17 @@ function UseCaseCard(props: {
 }
 
 
+function LabFileLink(props: { id: string; name: string; preview?: boolean; download?: boolean }) {
+  const code = useReferencedCode('result', () => props.id);
+  const href = () => code() ? `/api/results/${encodeURIComponent(code()!)}${props.preview ? '/preview' : ''}` : undefined;
+  return (
+    <a class={props.download ? 'btn quiet icon-only' : 'id'} href={href()} target="_blank" rel="noopener"
+      aria-label={props.download ? props.name : undefined} data-tip={props.download ? 'Download' : undefined}>
+      {props.download ? <Icon name="external-link" /> : props.name}
+    </a>
+  );
+}
+
 // One rating or approval question with its blind outputs and keyboard answers.
 function Rating(props: { r: LabRating; now: number }) {
   const answers = useAnswers();
@@ -774,7 +801,7 @@ function Rating(props: { r: LabRating; now: number }) {
       <For each={props.r.items}>{i => (
         <div><b>{i.label}</b>{' '}
           <For each={i.files.filter(f => !f.path.endsWith('/output.json') || i.files.length === 1)}>{f => (
-            <a class="id" href={`/api/results/${f.artifactId}${/\.(html?|svg)$/i.test(f.path) ? '/preview' : ''}`} target="_blank" rel="noopener">{f.path.split('/').slice(1).join('/')}</a>
+            <LabFileLink id={f.artifactId} name={f.path.split('/').slice(1).join('/')} preview={/\.(html?|svg)$/i.test(f.path)} />
           )}</For>
         </div>
       )}</For>
@@ -883,7 +910,7 @@ const EXPERIMENT_TABS = [
   { id: 'assessment', label: 'Assessment' },
 ] as const;
 
-function Experiment(props: { id: string; projectName: (projectId: string) => string; onClose: () => void }) {
+function Experiment(props: { id: string; item: string; projectName: (projectId: string) => string; onClose: () => void }) {
   const [pollMs, setPollMs] = createSignal<number | undefined>(5000, { ownedWrite: true });
   const exp = useOp('lab_experiment_get', () => ({ experimentId: props.id }), { every: pollMs });
   const rated = useOp('lab_ratings_list', () => ({ experimentId: props.id }), { every: pollMs });
@@ -904,6 +931,10 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
   const [sel, setSel] = createSignal<string[]>([]);
   const [path, go] = useLocation();
   const search = useSearch();
+  createEffect(() => [props.item, exp.data?.code, exp.status, exp.restored] as const, ([item, code, status, restored]) => {
+    if (!code || restored || status === 403 || status === 404 || code === item) return;
+    go(experimentPath(code) + (search() ? '?' + search() : '') + location.hash, { replace: true });
+  });
   const query = createMemo(() => new URLSearchParams(search()));
   const tab = () => EXPERIMENT_TABS.find(t => t.id === query().get('tab'))?.id ?? 'compare';
   const planTrial = () => query().get('trial');
@@ -1072,7 +1103,7 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
           onClose={() => props.onClose()}
           state={<>
             <StateDot state={lifeOfExperiment(e())} reason={e().stopReason ?? undefined} />
-            <EntityCode id={e().id} kind="experiment" />
+            <EntityCode id={e().id} code={e().code} kind="experiment" />
             <Show when={liveStep()}>{st => <span class="mono" data-tip="The furthest running trial: its step and the step's name">{st()}</span>}</Show>
             <OfflineMarker state={exp.state} now={now} />
           </>}
@@ -1458,7 +1489,7 @@ function TrialPlan(props: {
         value={
           <span class="deps">
             <EntityCode id={cr().artifact.artifactId} kind="result" />
-            <a class="btn quiet icon-only" href={`/api/results/${encodeURIComponent(cr().artifact.artifactId)}`} target="_blank" rel="noopener" aria-label="Download canonical result" data-tip="Download"><Icon name="external-link" /></a>
+            <LabFileLink id={cr().artifact.artifactId} name="Download canonical result" download />
           </span>
         }
       />
@@ -1471,7 +1502,7 @@ function TrialPlan(props: {
         value={
           <span class="deps">
             <EntityCode id={assessment.artifactId} kind="result" />
-            <a class="btn quiet icon-only" href={`/api/results/${encodeURIComponent(assessment.artifactId)}`} target="_blank" rel="noopener" aria-label={`Download ${assessment.checkId} assessment`} data-tip="Download"><Icon name="external-link" /></a>
+            <LabFileLink id={assessment.artifactId} name={`Download ${assessment.checkId} assessment`} download />
           </span>
         }
       />

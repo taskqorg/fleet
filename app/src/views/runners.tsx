@@ -2,6 +2,7 @@
 // time strip with its time and resources. Cost is shown only on Spend (OR-54). Data: executions_runners.
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation } from '../router.ts';
+import { targetUrl } from '../routes.ts';
 import {
   AgeChip, Button, CostFigures, Empty, EntityCode, ErrorBanner, Fact, Icon, Num,
   OfflineMarker, ProblemRow, RowFacts, ShellStatus, Skeleton, StateBadge, TimeStrip, WorkFacts, age, cause, duration, harnesses, peerFence,
@@ -38,7 +39,7 @@ export function Runners(props: { onClose?: () => void } = {}) {
       work: peerFence(runs.filter(isActive).map(r => (now() - (r.startedAt ?? r.endedAt ?? now())) / 1000)),
     };
   });
-  const open = (r: RunnerRun) => r.taskId ? `/tasks/${r.taskId}` : r.sessionId ? `/conversations/${r.sessionId}` : null;
+  const open = (r: RunnerRun) => r.taskCode ? targetUrl(`/tasks/${r.taskCode}`) : !r.taskId && r.sessionCode ? `/conversations/${r.sessionCode}` : null;
 
   return (
     <Show when={runners.data} fallback={
@@ -84,7 +85,11 @@ export function Runners(props: { onClose?: () => void } = {}) {
                       <div role="row" class="vl-row static">
                         <span class="lead"><StateBadge family="execution" state={r.state} compact /></span>
                         <span class="tt">
-                          {href ? <a class="title row-link" href={href} onClick={e => { e.preventDefault(); go(href); }}>{title}</a> : <span class="title">{title}</span>}
+                          {href ? <a class="title row-link" href={href} onClick={e => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                            e.preventDefault();
+                            go(href, { retainSource: true, opener: e.currentTarget });
+                          }}>{title}</a> : <span class="title">{title}</span>}
                           {!conn && <EntityCode id={r.id} kind="execution" />}
                           {r.parentExecutionId && <EntityCode id={r.parentExecutionId} kind="execution" />}
                           {r.problem && <span class="chip t-danger" data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
