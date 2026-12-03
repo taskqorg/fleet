@@ -282,6 +282,9 @@ func connectionsKeyMove(q *Request, r *contract.ConnectionsKeyMoveRequest) (cont
 	if from.Name == to.Name || from.Provider != to.Provider {
 		return no, fail(409, "A key moves to another connection of the same provider")
 	}
+	if from.Provider == contract.ProjectHTTPProvider {
+		return no, fail(409, "Project HTTP keys stay bound to their connection")
+	}
 	k, err := connKeyMaybe(q, "key:"+r.Key)
 	if err != nil {
 		return no, err

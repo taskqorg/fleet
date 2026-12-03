@@ -52,11 +52,12 @@ func (q *Queries) APIConnectionByIDLocked(ctx context.Context, id string) (ApiCo
 	return i, err
 }
 
-const aPIConnectionPut = `-- name: APIConnectionPut :exec
+const aPIConnectionPut = `-- name: APIConnectionPut :execrows
 INSERT INTO api_connection(id, name, provider, holder, project_id, payload)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
- name=excluded.name, provider=excluded.provider, holder=excluded.holder, project_id=excluded.project_id
+ name=excluded.name, holder=excluded.holder, project_id=excluded.project_id
+WHERE api_connection.provider IS NOT DISTINCT FROM excluded.provider
 `
 
 type APIConnectionPutParams struct {
@@ -68,8 +69,9 @@ type APIConnectionPutParams struct {
 	Payload   []byte
 }
 
-func (q *Queries) APIConnectionPut(ctx context.Context, arg APIConnectionPutParams) error {
-	_, err := q.db.Exec(ctx, aPIConnectionPut,
+// Keep an existing name bound to its provider, including when an SSH grant or key import races enrollment.
+func (q *Queries) APIConnectionPut(ctx context.Context, arg APIConnectionPutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, aPIConnectionPut,
 		arg.ID,
 		arg.Name,
 		arg.Provider,
@@ -77,7 +79,10 @@ func (q *Queries) APIConnectionPut(ctx context.Context, arg APIConnectionPutPara
 		arg.ProjectID,
 		arg.Payload,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const aPIConnections = `-- name: APIConnections :many

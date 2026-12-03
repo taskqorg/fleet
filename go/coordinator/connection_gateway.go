@@ -59,6 +59,7 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 	if err != nil {
 		return snap, err
 	}
+	httpConnections := map[string]apiConnection{}
 	for _, c := range connections {
 		ks, err := connKeys(q, c.Name)
 		if err != nil {
@@ -66,7 +67,9 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		}
 		keys := []contract.GatewayKey{}
 		for _, k := range ks {
-			if k.State == "retired" {
+			// A retired HTTP key can still be in the gateway's cache. Its
+			// fingerprint scopes response redaction without making it usable.
+			if k.State == "retired" && c.Provider != contract.ProjectHTTPProvider {
 				continue
 			}
 			e := contract.GatewayKey{Id: strings.TrimPrefix(k.ID, "key:"), State: k.State}
@@ -94,6 +97,10 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 			tools = toolNames(telegramConn)
 		}
 		gc := contract.GatewayConnection{Provider: c.Provider, Tools: tools, Intake: c.Intake, Keys: keys, Blocked: bl}
+		if c.Provider == contract.ProjectHTTPProvider {
+			gc.Http = c.HTTP
+			httpConnections[c.Name] = c
+		}
 		if isAccessProvider(c.Provider) {
 			if gc.Access, err = accessGatewayAccess(q, c.Name); err != nil {
 				log.Printf("connection %s: access not published: %v", c.Name, err)
@@ -137,10 +144,13 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		if t.revoked() {
 			continue
 		}
-		conns, downloads := t.Connections, t.FileDownloads
-		if conns == nil {
-			conns = []string{}
+		conns := make([]string, 0, len(t.Connections))
+		for _, name := range t.Connections {
+			if c, ok := httpConnections[name]; !ok || connAllowedFor(c, mintRun{ProjectID: t.ProjectID}) {
+				conns = append(conns, name)
+			}
 		}
+		downloads := t.FileDownloads
 		if downloads == nil {
 			downloads = []string{}
 		}
@@ -280,7 +290,7 @@ func connSync(q *Request) error {
 			continue
 		}
 		if c == nil {
-			if _, known := gatewayProviders[name]; !known {
+			if _, known := gatewayProviders[name]; !known || name == contract.ProjectHTTPProvider {
 				continue
 			}
 			nc := apiConnection{ID: "connection:" + name, Name: name, Provider: name, Holder: owner, Access: connAccess{Projects: []string{"*"}}.stored(),

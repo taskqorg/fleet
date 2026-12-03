@@ -497,6 +497,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 				continue
 			}
 		}
+		if c.Provider == contract.ProjectHTTPProvider {
+			return g.projectHTTPAnswer(response, data, c, id, attemptedAt, b.uncertainOnServerError)
+		}
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
 		data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
@@ -690,6 +693,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		if _, ok := telegramPhotoCaption(args, true); !ok {
 			return refusal(400, "error", "bad-request", "a private chat, message ID and valid photo caption are required")
 		}
+	}
+	if q.c.Provider == contract.ProjectHTTPProvider {
+		return g.callProjectHTTP(r.Context(), q, args)
 	}
 	if q.p.Transport != nil {
 		return g.serveAccess(w, r.Context(), q, args, r.Header.Get("Accept"))

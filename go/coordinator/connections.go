@@ -61,30 +61,32 @@ func envMs(k string, d int) time.Duration {
 // apiConnection: a connection row (api_connection: the columns and the payload fields). Writers keep the typed record
 // shape (typed_records.go): columns first, then all remaining fields in payload.
 type apiConnection struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Provider  string          `json:"provider"`
-	Holder    string          `json:"holder,omitempty"`
-	ProjectID *string         `json:"projectId,omitempty"`
-	Access    connAccess      `json:"access"`
-	Intake    string          `json:"intake"`
-	Tools     []string        `json:"tools"`
-	Comment   string          `json:"comment"`
-	CreatedAt json.RawMessage `json:"createdAt,omitempty"`
-	UpdatedAt *int64          `json:"updatedAt,omitempty"`
-	Limits    json.RawMessage `json:"limits,omitempty"`
-	KeyPolicy json.RawMessage `json:"keyPolicy,omitempty"`
+	ID        string                      `json:"id"`
+	Name      string                      `json:"name"`
+	Provider  string                      `json:"provider"`
+	Holder    string                      `json:"holder,omitempty"`
+	ProjectID *string                     `json:"projectId,omitempty"`
+	Access    connAccess                  `json:"access"`
+	Intake    string                      `json:"intake"`
+	Tools     []string                    `json:"tools"`
+	Comment   string                      `json:"comment"`
+	CreatedAt json.RawMessage             `json:"createdAt,omitempty"`
+	UpdatedAt *int64                      `json:"updatedAt,omitempty"`
+	Limits    json.RawMessage             `json:"limits,omitempty"`
+	KeyPolicy json.RawMessage             `json:"keyPolicy,omitempty"`
+	HTTP      *contract.ProjectHTTPConfig `json:"http,omitempty"`
 }
 
 type apiConnectionPayload struct {
-	Access    connAccess      `json:"access"`
-	Intake    string          `json:"intake"`
-	Tools     []string        `json:"tools"`
-	Comment   string          `json:"comment"`
-	CreatedAt json.RawMessage `json:"createdAt,omitempty"`
-	UpdatedAt *int64          `json:"updatedAt,omitempty"`
-	Limits    json.RawMessage `json:"limits,omitempty"`
-	KeyPolicy json.RawMessage `json:"keyPolicy,omitempty"`
+	Access    connAccess                  `json:"access"`
+	Intake    string                      `json:"intake"`
+	Tools     []string                    `json:"tools"`
+	Comment   string                      `json:"comment"`
+	CreatedAt json.RawMessage             `json:"createdAt,omitempty"`
+	UpdatedAt *int64                      `json:"updatedAt,omitempty"`
+	Limits    json.RawMessage             `json:"limits,omitempty"`
+	KeyPolicy json.RawMessage             `json:"keyPolicy,omitempty"`
+	HTTP      *contract.ProjectHTTPConfig `json:"http,omitempty"`
 }
 
 func apiConnectionOf(r db.ApiConnection) (apiConnection, error) {
@@ -95,7 +97,7 @@ func apiConnectionOf(r db.ApiConnection) (apiConnection, error) {
 	return apiConnection{
 		ID: r.ID, Name: r.Name, Provider: deref(r.Provider), Holder: deref(r.Holder), ProjectID: r.ProjectID,
 		Access: p.Access, Intake: p.Intake, Tools: p.Tools, Comment: p.Comment,
-		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Limits: p.Limits, KeyPolicy: p.KeyPolicy,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Limits: p.Limits, KeyPolicy: p.KeyPolicy, HTTP: p.HTTP,
 	}, nil
 }
 
@@ -139,9 +141,9 @@ func apiConnectionPut(q *Request, c apiConnection) error {
 	}
 	p := apiConnectionPayload{
 		Access: c.Access, Intake: c.Intake, Tools: c.Tools, Comment: c.Comment,
-		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, Limits: c.Limits, KeyPolicy: c.KeyPolicy,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, Limits: c.Limits, KeyPolicy: c.KeyPolicy, HTTP: c.HTTP,
 	}
-	return q.db().APIConnectionPut(q.ctx(), db.APIConnectionPutParams{
+	rows, err := q.db().APIConnectionPut(q.ctx(), db.APIConnectionPutParams{
 		ID:        c.ID,
 		Name:      c.Name,
 		Provider:  strPtr(c.Provider),
@@ -149,6 +151,13 @@ func apiConnectionPut(q *Request, c apiConnection) error {
 		ProjectID: c.ProjectID,
 		Payload:   jsonBytes(p),
 	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return fail(409, "Connection name is already bound to another provider")
+	}
+	return nil
 }
 
 // limits: the stored file tool limits (§9); none is the zero value.

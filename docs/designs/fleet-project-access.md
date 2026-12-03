@@ -174,6 +174,14 @@ The owner chose option A (2026-11-26): `fleet-gateway` serves each ready grant a
   - `files_list {path}` lists a folder. `files_get {path}` streams one file to the run's input folder, as YouTrack attachments are streamed. `artifact_save` takes a file from the input folder as it is, so the agent passes it to a project pipeline (`pipeline_run` inputs) without copying personal files into its worktree. A path is the server's own path under a granted folder, or `/<folder>/...`; nothing else is reachable.
 - **Audit.** Every call's spool line carries `detail`: the SQL text and row count, or the listed or downloaded path.
 
+## Project HTTP access
+
+Enroll REST APIs using the [project-http connection policy](fleet-connections.md#project-http). The connection's
+`access.projects` names the projects whose runs can call it. The run's `project-access` request discovers these
+connections alongside the SSH-backed grants. Fleet checks the project at token minting and removes access from
+published tokens when the grant is removed. A token with no project, including a local agent's personal token,
+cannot use a project HTTP connection.
+
 ## Fleet's own database
 
 Fleet reads its own production PostgreSQL the same way, so no agent and no person runs `ssh pds18 psql` for a read.

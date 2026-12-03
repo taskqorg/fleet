@@ -160,11 +160,14 @@ func connGrantOf(c *apiConnection) (apiConnection, bool) {
 	if c == nil {
 		return apiConnection{}, false
 	}
-	return apiConnection{Holder: c.Holder, Access: c.Access}, true
+	return apiConnection{Holder: c.Holder, Access: c.Access, Provider: c.Provider}, true
 }
 
 func connAllowedFor(c apiConnection, r mintRun) bool {
 	a := c.Access
+	if c.Provider == contract.ProjectHTTPProvider {
+		return r.ProjectID != nil && *r.ProjectID != "" && *r.ProjectID != "*" && slices.Contains(a.Projects, *r.ProjectID)
+	}
 	has := func(list []string, v *string) bool { return v != nil && slices.Contains(list, *v) }
 	if len(a.People) == 0 && len(a.Projects) == 0 && len(a.Experiments) == 0 {
 		return r.DirectedBy != nil && c.Holder != "" && *r.DirectedBy == c.Holder

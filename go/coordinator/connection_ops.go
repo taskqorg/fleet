@@ -45,6 +45,7 @@ func init() {
 		out, err := connectionsSetAccess(q, r)
 		return replyAs[contract.ConnectionsSetAccessReply](out, err)
 	})
+	op("connections_set_http", connectionsSetHTTP)
 	op("connections_set_intake", func(q *Request, r *contract.ConnectionsSetIntakeRequest) (contract.ConnectionsSetIntakeReply, error) {
 		out, err := connectionsSetIntake(q, r)
 		return replyAs[contract.ConnectionsSetIntakeReply](out, err)
@@ -114,6 +115,19 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 	if _, known := gatewayProviders[provider]; !connName.MatchString(name) || !known {
 		return nil, fail(400, "Expected name and a known provider")
 	}
+	if provider == contract.ProjectHTTPProvider {
+		if !fullAccess(q.person) || q.agent != "" {
+			return nil, fail(403, "A full-access person must configure the HTTP destination")
+		}
+		if r.Http == nil {
+			return nil, fail(400, "project-http requires an http policy")
+		}
+		if err := r.Http.ValidatePolicy(); err != nil {
+			return nil, fail(400, err.Error())
+		}
+	} else if r.Http != nil {
+		return nil, fail(400, "http policy requires provider project-http")
+	}
 	if slices.Contains(contract.ExecutorMCPServers, name) {
 		return nil, fail(400, "Connection name "+name+" is an executor MCP server name")
 	}
@@ -134,7 +148,7 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 		comment = comment[:2000]
 	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: provider, Holder: holder, Access: connAccess{}.stored(),
-		Intake: "all", Tools: toolNames(provider), Comment: comment, CreatedAt: jsonBytes(nowMs())}
+		Intake: "all", Tools: toolNames(provider), Comment: comment, CreatedAt: jsonBytes(nowMs()), HTTP: r.Http}
 	if err := apiConnectionPut(q, c); err != nil {
 		return nil, err
 	}
@@ -251,6 +265,11 @@ func connectionsSetAccess(q *Request, r *contract.ConnectionsSetAccessRequest) (
 	if err != nil {
 		return nil, err
 	}
+	if c.Provider == contract.ProjectHTTPProvider {
+		if len(people) != 0 || len(r.Access.Experiments) != 0 || slices.Contains(projects, "*") || slices.Contains(projects, "") {
+			return nil, fail(400, "project-http access requires concrete project IDs only")
+		}
+	}
 	exps, err := idList(r.Access.Experiments, "experiments")
 	if err != nil {
 		return nil, err
@@ -266,6 +285,33 @@ func connectionsSetAccess(q *Request, r *contract.ConnectionsSetAccessRequest) (
 		}
 	}
 	return c, nil
+}
+
+func connectionsSetHTTP(q *Request, r *contract.ConnectionsSetHttpRequest) (contract.ConnectionsSetHttpReply, error) {
+	var no contract.ConnectionsSetHttpReply
+	if q.agent != "" {
+		return no, fail(403, "A full-access person must configure the HTTP destination")
+	}
+	c, err := connNamed(q, r.Connection)
+	if err != nil {
+		return no, err
+	}
+	if c.Provider != contract.ProjectHTTPProvider {
+		return no, fail(400, "http policy requires provider project-http")
+	}
+	if err := r.Http.ValidatePolicy(); err != nil {
+		return no, fail(400, err.Error())
+	}
+	if js(c.HTTP) != js(r.Http) {
+		if err := connChange(q, c, "http", c.HTTP, r.Http); err != nil {
+			return no, err
+		}
+		c.HTTP = &r.Http
+		if err := connUpdated(q, c); err != nil {
+			return no, err
+		}
+	}
+	return replyAs[contract.ConnectionsSetHttpReply](c, nil)
 }
 
 func connectionsSetIntake(q *Request, r *contract.ConnectionsSetIntakeRequest) (any, error) {

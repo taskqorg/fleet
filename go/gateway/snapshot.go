@@ -190,7 +190,7 @@ func readSnapshot(path string) ([]byte, *snapshot, error) {
 func (g *gateway) loadValues(s *snapshot) {
 	for name, c := range s.Connections {
 		for _, k := range c.Keys {
-			if _, ok := g.values.Load(k.Id); ok {
+			if _, ok := g.values.Load(k.Id); ok || k.State == "retired" {
 				continue
 			}
 			text, err := os.ReadFile(filepath.Join(g.config.KeysDir, name, k.Id))
@@ -198,6 +198,8 @@ func (g *gateway) loadValues(s *snapshot) {
 			switch {
 			case err != nil:
 				logf("key %s/%s: %v", name, k.Id, err)
+			case value == "":
+				logf("key file %s/%s is empty", name, k.Id)
 			// A file whose value does not match its fingerprint is never used under that name.
 			case sha(value)[:12] != k.Id:
 				logf("key file %s/%s does not match its fingerprint", name, k.Id)
@@ -218,18 +220,19 @@ func (g *gateway) value(id string) (string, bool) {
 
 // refresh adopts a newer valid snapshot; an invalid one is refused and the current one stays.
 func (g *gateway) refresh(force bool) {
+	// Serializing stat through adoption prevents an earlier read from restoring
+	// grants or keys removed by a concurrent refresh.
+	g.refreshLock.Lock()
+	defer g.refreshLock.Unlock()
 	info, err := os.Stat(g.config.Snapshot)
 	if err != nil {
 		return
 	}
-	g.seenLock.Lock()
 	// The coordinator replaces the file by rename, so a new file is a new inode even within one mtime tick.
 	if !force && g.seen != nil && os.SameFile(info, g.seen) && info.ModTime().Equal(g.seen.ModTime()) && info.Size() == g.seen.Size() {
-		g.seenLock.Unlock()
 		return
 	}
 	g.seen = info
-	g.seenLock.Unlock()
 	data, s, err := readSnapshot(g.config.Snapshot)
 	if err != nil {
 		g.rejected.Add(1)
