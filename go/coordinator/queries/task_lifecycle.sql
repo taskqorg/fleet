@@ -239,7 +239,7 @@ UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce(sqlc.ar
 -- name: TaskRecoveryProgress :many
 SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a LEFT JOIN execution e ON e.id=a.execution_id
 WHERE coalesce(a.task_id,e.task_id)=sqlc.arg(task_id) AND a.state='stored' AND a.role='original'
- AND a.name NOT LIKE 'mcp-lifecycle-%'
+ AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
 UNION
 SELECT 'review:'||(value->>'headSha') FROM audit_log
 WHERE field='code-review' AND value->>'taskId'=sqlc.arg(task_id) AND value->>'headSha'<>''

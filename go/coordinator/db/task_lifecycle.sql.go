@@ -808,7 +808,7 @@ func (q *Queries) TaskRecoveryProblemFind(ctx context.Context, taskID string) (T
 const taskRecoveryProgress = `-- name: TaskRecoveryProgress :many
 SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a LEFT JOIN execution e ON e.id=a.execution_id
 WHERE coalesce(a.task_id,e.task_id)=$1 AND a.state='stored' AND a.role='original'
- AND a.name NOT LIKE 'mcp-lifecycle-%'
+ AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
 UNION
 SELECT 'review:'||(value->>'headSha') FROM audit_log
 WHERE field='code-review' AND value->>'taskId'=$1 AND value->>'headSha'<>''

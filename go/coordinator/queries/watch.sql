@@ -50,7 +50,9 @@ SELECT EXISTS (
 );
 
 -- name: OpenQuestionTask :one
-SELECT coalesce(task_id, '')::text AS task_id FROM question WHERE id=$1 AND state='open';
+SELECT coalesce(task_id, '')::text AS task_id FROM question
+WHERE id=sqlc.arg(id) AND state='open'
+ AND (NOT sqlc.arg(bot_target)::boolean OR NOT (data ? 'blocker'));
 
 -- name: ExecutionWatchState :one
 -- A failed or unconfirmed run, as the Needs you list counts it: not dismissed, not cancelled or abandoned, and not a

@@ -8,6 +8,20 @@ SELECT project_id, code FROM project_code WHERE current;
 -- A project's operator decision by the asker's request id (question_ask is idempotent on it).
 SELECT * FROM question WHERE kind='operator_decision' AND project_id=sqlc.arg(project_id)::text AND request_id=sqlc.arg(request_id)::text;
 
+-- name: ProjectBlockerPMs :many
+SELECT b.id, CASE WHEN EXISTS (
+  SELECT 1 FROM bot_task bt WHERE bt.task_id=sqlc.arg(task_id)::text AND bt.bot_id=b.id
+   AND bt.link_kind IN ('created','managed') AND bt.tombstoned_at IS NULL
+) THEN 2 WHEN EXISTS (
+  SELECT 1 FROM youtrack_task yt JOIN youtrack_binding yb ON yb.id=yt.binding_id
+  WHERE yt.task_id=sqlc.arg(task_id)::text AND yt.project_id=b.project_id AND yt.tombstoned_at IS NULL
+   AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
+) THEN 1 ELSE 0 END::integer AS affinity
+FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
+WHERE b.project_id=sqlc.arg(project_id)::text AND r.profile_id=sqlc.arg(profile_id)::text AND b.tombstoned_at IS NULL
+ORDER BY affinity DESC,b.id
+LIMIT 2;
+
 -- name: ProjectsQuestionByID :many
 SELECT * FROM question WHERE id=sqlc.arg(id) AND kind IN ('operator_decision','secret') AND request_id IS NOT NULL;
 

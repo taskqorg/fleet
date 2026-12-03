@@ -738,9 +738,13 @@ func init() {
 		}
 		if len(found) > 0 {
 			d := projectQuestionOf(found[0])
-			var data productChoiceData
+			var data struct {
+				productChoiceData
+				Blocker string `json:"blocker"`
+			}
 			_ = json.Unmarshal(found[0].Data, &data)
 			if d.Text != r.Text || !reflect.DeepEqual(data.Choice, r.Choice) ||
+				data.Blocker != deref(r.Blocker) ||
 				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(found[0].AddressedTo) ||
 				r.TaskId != nil && *r.TaskId != deref(found[0].TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
@@ -768,7 +772,12 @@ func init() {
 				}
 			}
 		}
-		holder, err := configureProductChoice(q, r, &ask)
+		var holder string
+		if r.Blocker != nil {
+			holder, err = configureTaskBlocker(q, r, &ask)
+		} else {
+			holder, err = configureProductChoice(q, r, &ask)
+		}
 		if err != nil {
 			return v, err
 		}
@@ -780,7 +789,13 @@ func init() {
 				return v, err
 			}
 			row, err := q.db().TaskQuestion(q.ctx(), ask.ID)
-			v.Code, v.Choice = row.Code, r.Choice
+			if err != nil {
+				return v, err
+			}
+			v.Code, v.Choice, v.AddressedTo = row.Code, r.Choice, row.AddressedTo
+			if deref(r.Blocker) == "technical" {
+				err = wakeTaskBlockerPM(q, strings.TrimPrefix(holder, "bot:"), row)
+			}
 			return v, err
 		}
 		if parentBotID != "" {
@@ -1105,10 +1120,13 @@ func catalogueHead(q *Request) (rawObject, error) {
 func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	ms := func(t time.Time) int64 { return int64(math.Round(float64(t.UnixMicro()) / 1000)) }
 	v := contract.ProjectQuestion{Id: x.ID, ProjectId: deref(x.ProjectID), RequestId: deref(x.RequestID), Text: x.Text, State: string(x.State),
-		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy)}
+		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy), AddressedTo: x.AddressedTo}
 	var data productChoiceData
 	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {
 		v.Code, v.Choice = x.Code, data.Choice
+	}
+	if x.AddressedTo != nil {
+		v.Code = x.Code
 	}
 	if x.State == db.QuestionStateOpen {
 		v.State = "waiting"
