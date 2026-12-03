@@ -114,6 +114,8 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 				}
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,profile_id,started_at,ended_at)
 					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,'fleet','codex-designer',now(),now())`, newID(), taskID, sid)
+				// A restart can settle the wait reason before the audit finds the stale Problem.
+				settleStartupTasks(e.ctx, e.app)
 				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 					t.Fatal(err)
 				}

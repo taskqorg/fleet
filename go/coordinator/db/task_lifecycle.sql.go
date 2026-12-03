@@ -1246,7 +1246,7 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   )
   OR (
    ((
-    t.wait_reason='awaiting recovery' AND latest.state IN ('succeeded','failed','cancelled')
+    latest.state IN ('succeeded','failed','cancelled')
     AND EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':missing_result'
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
