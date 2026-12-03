@@ -38,11 +38,12 @@ func TestTelegramPhotoCardCaptionLimit(t *testing.T) {
 		t.Fatal("escaped entities counted against the visible limit")
 	}
 	const reminder = "Still waiting for your decision · T-1"
-	long := strings.Join([]string{"Q-T1 · Fleet", "Where is the warning?",
+	summary := strings.Repeat("This keeps the warning visible. ", 12) + "Where should it go?"
+	long := strings.Join([]string{"Q-T1 · Fleet", summary,
 		"1. Sidebar " + strings.Repeat("inventory ", 200), "2. Header " + strings.Repeat("visibility ", 200),
 		"Without a decision the release waits.", reminder}, "\n\n")
 	caption, mode := telegramFitPhotoCaption(long, true, false)
-	for _, mustKeep := range []string{"Where is the warning?", "1. Sidebar", "2. Header", "Without a decision the release waits.", reminder} {
+	for _, mustKeep := range []string{summary, "1. Sidebar", "2. Header", "Without a decision the release waits.", reminder} {
 		if !strings.Contains(caption, mustKeep) {
 			t.Fatalf("caption compaction lost %q", mustKeep)
 		}

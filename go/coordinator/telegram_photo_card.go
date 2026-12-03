@@ -360,8 +360,22 @@ func telegramFitPhotoCaption(body string, keepEnding, plain bool) (string, strin
 	}
 	budget := contract.TelegramCaptionLimit - contract.TelegramCaptionLength(header+ending, mode)
 	paragraphs := slices.DeleteFunc(strings.Split(rest, "\n\n"), func(p string) bool { return strings.TrimSpace(p) == "" })
-	// Share the space across the summary, option effects and waiting copy. Short paragraphs
-	// release their unused space so one long option cannot push later options out of the card.
+	var caption strings.Builder
+	caption.WriteString(header)
+	if len(paragraphs) != 0 {
+		summary := render(paragraphs[0])
+		size := contract.TelegramCaptionLength(summary, mode)
+		if size > budget-2 {
+			summary = telegramCaptionExcerpt(paragraphs[0], budget-2, mode)
+			size = contract.TelegramCaptionLength(summary, mode)
+		}
+		caption.WriteString("\n\n")
+		caption.WriteString(summary)
+		budget -= 2 + size
+		paragraphs = paragraphs[1:]
+	}
+	// Short option and waiting paragraphs release their unused share so one
+	// long effect cannot push later options out of the card.
 	paragraphs = paragraphs[:min(len(paragraphs), budget/3)]
 	budget -= 2 * len(paragraphs)
 	rendered := make([]string, len(paragraphs))
@@ -377,8 +391,6 @@ func telegramFitPhotoCaption(body string, keepEnding, plain bool) (string, strin
 		}
 		return used > budget
 	}) - 1
-	var caption strings.Builder
-	caption.WriteString(header)
 	for i, paragraph := range paragraphs {
 		caption.WriteString("\n\n")
 		if sizes[i] > share {
