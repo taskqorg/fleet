@@ -142,7 +142,7 @@ export function DecisionBlock(p: DecisionProps) {
 
 type ResultProps = {
   /** The name as people read it (fileLabel: no UUID or hash, OR-38); the stored file name stays the download name. */
-  name: string; type: string; size: number; source: JSX.Element; href?: string;
+  name: string; type: string; size: number; source?: JSX.Element; href?: string;
   /** The result's D17 code and id: the code shows beside the name, the id only as its copy tooltip (OR-38). */
   code?: string | null; id?: string; download?: string;
   copies: { where: string; state: StateOf<'copy'> }[];
@@ -154,7 +154,7 @@ export function ResultViewer(p: ResultProps) {
       <header class="rv-h">
         <Icon name="file-text" /><b class="nm">{p.name}</b>
         <Show when={p.code}>{c => <EntityCode code={c()} id={p.id} kind="result" />}</Show>
-        <span class="muted">{p.type} · {bytes(p.size).text} · {p.source}</span>
+        <span class="muted">{p.type} · {bytes(p.size).text}<Show when={p.source}> · {p.source}</Show></span>
         <For each={p.copies}>{c => <StateBadge family="copy" state={c.state} reason={c.where} compact />}</For>
         <span class="grow" />
         <TabBar label={`${p.name} views`} tabs={p.tabs.map(t => ({ id: t, label: t }))} value={p.tab} onChange={p.onTab} />

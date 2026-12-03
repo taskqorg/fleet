@@ -528,7 +528,7 @@ function Result(props: { id: string; onClose: () => void; onFilter: (field: stri
               <KvRow label="Producing run" value={run()} />
             </DetailSection>
             <ResultViewer name={label()} code={a().code} id={a().id} download={a().name} type={formatLabel(a().mediaType, a().name)} size={meta().size}
-              source={run()} href={canRead() ? src() : undefined} copies={[]} tabs={[]} tab={tab()} onTab={setTab}>
+              href={canRead() ? src() : undefined} copies={[]} tabs={[]} tab={tab()} onTab={setTab}>
               <Show when={canRead()} fallback={<Empty text={a().state === 'stored' ? 'No verified copy is currently available.' : `This result is ${states.artifact[a().state as StateOf<'artifact'>]?.label.toLowerCase() ?? 'unavailable'}.`}
                 action={<Button label="Check again" onClick={artOp.reload} />} />}>
                 <ArtifactView a={meta()} src={src()} fullscreenImage />

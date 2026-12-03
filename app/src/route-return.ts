@@ -22,6 +22,7 @@ export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapsh
   const menu = opener?.closest<HTMLElement>('.tab-menu [data-workspace]')?.dataset.workspace;
   let focus: string | undefined;
   if (rowSelector && opener?.classList.contains('row-link')) focus = rowSelector + ' .row-link';
+  else if (rowSelector && opener?.classList.contains('row-spend')) focus = rowSelector + ' .row-spend';
   else if (label && opener) focus = `${rowSelector ? rowSelector + " " : ""}${opener.tagName.toLowerCase()}[aria-label="${CSS.escape(label)}"]`;
   else if (opener instanceof HTMLAnchorElement && opener.getAttribute('href')) focus = `a[href="${CSS.escape(opener.getAttribute('href')!)}"]`;
   if (menu) focus = `[data-workspace="${CSS.escape(menu)}"]`;

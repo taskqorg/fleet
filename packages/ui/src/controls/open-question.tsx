@@ -22,6 +22,9 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
   const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
   const reworkOnly = () => p.q.answerEligibility === 'rework-only';
   const blocked = () => p.q.answerEligibility !== undefined && p.q.answerEligibility !== 'eligible' && !reworkOnly();
+  const blockedAnswers = () => reworkOnly()
+    ? p.q.choiceCard?.options.filter(option => option.value !== reworkAnswer(p.q.kind)).map(option => option.value)
+    : p.q.blockedAnswers;
   const answered = () => {
     const receipt = p.answers.answered(p.q.id);
     return receipt ? { ...receipt, by: actor(receipt.by) } : p.q.machineAnswer;
@@ -38,7 +41,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         artifactIds={p.q.artifactIds}
         showImages={p.showImages}
         readOnly={blocked()}
-        blockedAnswers={p.q.blockedAnswers}
+        blockedAnswers={blockedAnswers()}
         allowTyped={p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
         evidenceAfterAnswer={p.evidenceAfterAnswer}
         question={text()}
