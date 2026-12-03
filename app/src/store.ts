@@ -525,6 +525,10 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
     const task = c.kind === 'task' ? c.id : c.taskId;
     return typeof r.questionId === 'string' && typeof r.taskId === 'string' && task === r.taskId;
   }
+  if (name === 'session_view' && (c.kind === 'artifact' || c.kind === 'task')) {
+    const task = c.kind === 'task' ? c.id : c.taskId;
+    return !!task && Array.isArray(r.questionTasks) && r.questionTasks.includes(task);
+  }
   if (name === 'entity_card' && typeof r.kind === 'string') {
     if (typeof r.id !== 'string') return false;
     if (CARD_OWN[r.kind]) return CARD_OWN[r.kind](c, r.id);
@@ -656,8 +660,8 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
  * once per quiet ms), and never polls: a view has no `every`. A new screen adds a view operation to the contract and reads
  * it here; useOp stays for the reads of screens not moved yet and for one-off detail reads.
  */
-export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: { quiet?: MaybeAccessor<number | undefined> } = {}): OpRead<Ops[K]['reply']> {
-  return useOp(name, request, { quiet: opts.quiet });
+export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope'> = {}): OpRead<Ops[K]['reply']> {
+  return useOp(name, request, opts);
 }
 
 /** For tests: the stored list under key and a doc. */

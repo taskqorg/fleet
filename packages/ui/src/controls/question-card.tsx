@@ -21,6 +21,7 @@ export function QuestionCard(p: {
   answered?: { answer: string; at: number; by?: string };
   readOnly?: boolean;
   allowTyped?: boolean;
+  blockedAnswers?: readonly string[];
   evidenceAfterAnswer?: boolean;
   onAnswer?: (answer: string) => void;
   onTypedAnswer?: (answer: string) => void;
@@ -97,7 +98,8 @@ export function QuestionCard(p: {
                   label={c().label}
                   kind={c().primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
                   busy={p.answering === (c().value ?? c().label)}
-                  disabledReason={p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer' : undefined}
+                  disabledReason={p.blockedAnswers?.includes(c().value ?? c().label) ? 'This choice is unavailable'
+                    : p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer' : undefined}
                   onClick={() => send(c().value ?? c().label)}
                 />
               )}

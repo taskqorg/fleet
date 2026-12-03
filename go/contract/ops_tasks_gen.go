@@ -2094,6 +2094,7 @@ type QuestionRow struct {
 	ArtifactIds       json.RawMessage    `json:"artifactIds,omitempty"`
 	AskedAt           string             `json:"askedAt"`
 	AskedBy           *string            `json:"askedBy"`
+	BlockedAnswers    []string           `json:"blockedAnswers,omitempty"`
 	Cause             json.RawMessage    `json:"cause,omitempty"`
 	ChoiceCard        *ProductChoiceCard `json:"choiceCard,omitempty"`
 	Code              *string            `json:"code"`

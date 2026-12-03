@@ -119,7 +119,8 @@ function QuestionDetail(props: { id: string }) {
           </Switch>
           <AnswerNote answers={answers} id={row().id}
             readOnly={row().state !== 'open' || !['eligible', 'rework-only'].includes(row().answerEligibility ?? '') || !!read.error || read.restored}
-            retryOnly={row().answerEligibility === 'rework-only' ? reworkAnswer(row().kind) : undefined} />
+            retryOnly={row().answerEligibility === 'rework-only' ? reworkAnswer(row().kind) : undefined}
+            blockedAnswers={row().blockedAnswers} />
           <Show when={row().taskId || row().sessionId}><DetailSection title="Source">
             <Show when={row().taskId}>{task => <Button label="Open task" name="Open related task" icon="list" onClick={() => go('/tasks/' + encodeURIComponent(task()), { retainSource: true })} />}</Show>
             <Show when={row().sessionId}>{session =>

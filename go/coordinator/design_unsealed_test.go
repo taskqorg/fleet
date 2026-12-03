@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -269,6 +270,20 @@ func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
 		t.Fatal(err)
 	}
 	questionID := asked.(contract.QuestionAskReply).Id
+	checkChoices := func(want string, blocked []string) {
+		t.Helper()
+		var list contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"questionId": questionID}, e.ownerHeaders(), &list)
+		if len(list.Questions) != 1 || deref(list.Questions[0].AnswerEligibility) != want ||
+			!slices.Equal(list.Questions[0].BlockedAnswers, blocked) {
+			t.Fatalf("draft choices: %+v", list.Questions)
+		}
+	}
+	checkChoices("eligible", nil)
+	lifecycleSQL(t, e, "UPDATE artifact SET state='pending' WHERE id=$1", preview)
+	checkChoices("rework-only", []string{option})
+	lifecycleSQL(t, e, "UPDATE artifact SET state='stored' WHERE id=$1", preview)
+	checkChoices("eligible", nil)
 
 	var answered doc
 	e.opInto(t, "questions_answer", doc{"questionId": questionID, "answer": option}, e.ownerHeaders(), &answered)

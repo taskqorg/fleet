@@ -491,7 +491,7 @@ export type SpotlightProvider = { id: string; label: string; find: (q: string, s
 type SpotGroup = { id: string; label: string; items: SpotlightItem[]; out?: boolean };
 /** What the palette keeps while it is closed: the query, its results, the highlighted row and the recently opened items.
  *  The shell holds one per tab and access generation, in memory only. */
-export type SpotlightMemory = { q: string; found: SpotGroup[]; key?: string; recent: SpotlightItem[] };
+export type SpotlightMemory = { q: string; found: SpotGroup[]; key?: string; scrollTop?: number; recent: SpotlightItem[] };
 export const spotlightMemory = (): SpotlightMemory => ({ q: '', found: [], recent: [] });
 const RECENT = 6;
 
@@ -537,6 +537,7 @@ export function Spotlight(p: {
   let closed = false;
   let field: HTMLInputElement | undefined;
   let dialogRef: HTMLDialogElement | undefined;
+  let listEl: HTMLUListElement | undefined;
   let inputText = mem.q;
 
   // Guard against a late native `close` event from dialogRef.close() firing after a newer Spotlight opens while a lazy route transition holds unmount.
@@ -557,6 +558,10 @@ export function Spotlight(p: {
       if (d.open && field && !typed) {
         field.focus();
         field.select();
+        if (listEl && mem.scrollTop !== undefined) {
+          listEl.scrollTop = mem.scrollTop;
+          listEl.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+        }
       }
     });
     const close = () => notifyClose();
@@ -628,6 +633,7 @@ export function Spotlight(p: {
     // A recent item is a way back, not a live row: its state and age at the time it was opened would be stale.
     if (!i.more) mem.recent = [{ ...i, outside: false, action: undefined, state: undefined, at: undefined, snippet: undefined }, ...mem.recent.filter(x => x.key !== i.key)].slice(0, RECENT);
     mem.key = i.key;
+    mem.scrollTop = listEl?.scrollTop;
     opened = true;
     closed = true;
     i.run(field);
@@ -760,7 +766,7 @@ export function Spotlight(p: {
         <div class="spot-idle" onClick={() => field?.focus()}>{p.idle}</div>
       </Show>
       <Show when={flat().length > 0}>
-        <ul class="spot-list" id={list} role="listbox" aria-label={text() ? 'Results' : 'Recent'}>
+        <ul ref={el => { listEl = el; }} class="spot-list" id={list} role="listbox" aria-label={text() ? 'Results' : 'Recent'}>
           <For each={indexedGroups()}>
             {g => (
               <>

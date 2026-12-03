@@ -9,8 +9,8 @@ import { Markdown } from './thread.tsx';
 import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, reworkAnswer, type Answers, type OpenQuestionRow } from '../answer.ts';
 
 /** The outcome of an answer written under a question that is not a card (a full decision block). */
-export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean; retryOnly?: string }) {
-  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} onRetry={p.readOnly ? undefined : p.answers.retry(p.id, p.retryOnly)} />}</Show>;
+export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean; retryOnly?: string; blockedAnswers?: readonly string[] }) {
+  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} onRetry={p.readOnly ? undefined : p.answers.retry(p.id, p.retryOnly, p.blockedAnswers)} />}</Show>;
 }
 
 /**
@@ -38,6 +38,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         artifactIds={p.q.artifactIds}
         showImages={p.showImages}
         readOnly={blocked()}
+        blockedAnswers={p.q.blockedAnswers}
         allowTyped={p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
         evidenceAfterAnswer={p.evidenceAfterAnswer}
         question={text()}
@@ -76,7 +77,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
           : reworkOnly() ? (p.q.kind === 'acceptance' ? 'This result is unavailable for acceptance.' : 'The design evidence is unavailable for selection.')
           : p.q.answerEligibility === 'unavailable' ? 'This offer is no longer available.' : 'This decision is read-only for you.'}</p>
       </Show>
-      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked()} retryOnly={reworkOnly() ? reworkAnswer(p.q.kind) : undefined} /></Show>
+      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked()} retryOnly={reworkOnly() ? reworkAnswer(p.q.kind) : undefined} blockedAnswers={p.q.blockedAnswers} /></Show>
     </>
   );
 }

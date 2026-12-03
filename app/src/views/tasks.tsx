@@ -415,9 +415,6 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     const task = () => t()!;
     return (
       <>
-        <Show when={task().expectedOutcome || req().length > 0 || task().dependencies.length > 0}>
-          <OutcomeBlock outcome={task().expectedOutcome ?? ''} requirements={req()} inputs={[]} depends={task().dependencies.length ? dependsOn(task().dependencies) : undefined} />
-        </Show>
         <Show when={unconfirmed()}>
           <ProblemRow
             severity="warning"
@@ -431,7 +428,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             const authority = () => deliveryAuthorityContent(q());
             const answer = () => answers.answered(q().id);
             return (
-              <Show when={q().choiceCard || (q().answerEligibility && q().answerEligibility !== 'eligible')} fallback={<>
+              <Show when={q().choiceCard || q().blockedAnswers?.length || (q().answerEligibility && q().answerEligibility !== 'eligible')} fallback={<>
                 <DecisionBlock
                   question={authority()?.title ?? q().text}
                   questionId={q().id}
@@ -457,6 +454,15 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             );
           }}
         </For>
+        <Show when={result()}>{linked =>
+          <DetailSection title="Linked deliverable">
+            <EntityCode id={linked().artifactId ?? linked().id} kind="result" form="full"
+              title={fileLabel(linked().path ?? linked().name ?? '') || 'Result'} />
+          </DetailSection>
+        }</Show>
+        <Show when={task().expectedOutcome || req().length > 0 || task().dependencies.length > 0}>
+          <OutcomeBlock outcome={task().expectedOutcome ?? ''} requirements={req()} inputs={[]} depends={task().dependencies.length ? dependsOn(task().dependencies) : undefined} />
+        </Show>
         <Show when={causeOf(latestExecution()?.failure, latestExecution()?.problem)} keyed>
           {c => (
             <DetailSection title="Latest execution problem">

@@ -539,10 +539,11 @@ function Result(props: { id: string; onClose: () => void; onFilter: (field: stri
                 <For each={a().copies}>{c => <KvRow label={c.storeId} value={<Show when={copyState(c.state)} fallback={<span class="muted">Unknown</span>}>{state => <StateBadge family="copy" state={state()} />}</Show>} />}</For>
               </Show>
             </DetailSection>
-            <Show when={a().derivedFromArtifactId || a().previousArtifactId}><DetailSection title="Provenance">
+            <DetailSection title="Provenance">
+              <KvRow label="Role" value={({ original: 'Original', thumbnail: 'Thumbnail', poster: 'Poster', diagnostic: 'Diagnostic' } as Record<string, string>)[a().role] ?? 'Unknown'} />
               <Show when={a().derivedFromArtifactId}>{id => <KvRow label="Derived from" value={<EntityCode kind="result" id={id()} form="full" />} />}</Show>
               <Show when={a().previousArtifactId}>{id => <KvRow label="Previous result" value={<EntityCode kind="result" id={id()} form="full" />} />}</Show>
-            </DetailSection></Show>
+            </DetailSection>
           </>;
         }}</Match>
       </Switch>

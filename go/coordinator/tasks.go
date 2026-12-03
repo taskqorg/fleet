@@ -1158,7 +1158,7 @@ func answerableOffer(q *Request, row db.Question, data questionData, by string) 
 }
 
 // exactQuestionEligibility observes the current authority and acceptance offer. Submission rechecks both.
-func exactQuestionEligibility(q *Request, id string) (string, error) {
+func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string, error) {
 	row, err := q.db().TaskQuestion(q.ctx(), id)
 	if err != nil {
 		return "", err
@@ -1220,12 +1220,29 @@ func exactQuestionEligibility(q *Request, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var choiceData productChoiceData
+	if json.Unmarshal(row.Data, &choiceData) == nil && choiceData.Choice != nil && len(choiceData.Choice.UnsealedArtifacts) > 0 {
+		for _, answer := range choiceData.Choice.Options {
+			_, err := planUnsealedChoice(q, &contract.DesignUnsealedSelectRequest{
+				TaskId: deref(row.TaskID), ArtifactIds: choiceData.Choice.UnsealedArtifacts[answer],
+			}, false)
+			if err != nil {
+				if !errors.As(err, &denied) || denied.Code >= 500 {
+					return "", err
+				}
+				*blocked = append(*blocked, answer)
+			}
+		}
+		if len(*blocked) == len(choiceData.Choice.Options) {
+			return "rework-only", nil
+		}
+	}
 	return "eligible", nil
 }
 
 // A failed authority read leaves the question readable and leaves eligibility unknown.
-func observeQuestionEligibility(q *Request, id string) *string {
-	state, err := exactQuestionEligibility(q, id)
+func observeQuestionEligibility(q *Request, id string, blocked *[]string) *string {
+	state, err := exactQuestionEligibility(q, id, blocked)
 	if err != nil {
 		slog.Warn("question eligibility unavailable", "question", id, "error", err)
 		return ptr("unknown")
@@ -2007,7 +2024,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	for i := range d.Questions {
 		if d.Questions[i].State == "open" {
-			d.Questions[i].AnswerEligibility = observeQuestionEligibility(q, d.Questions[i].Id)
+			d.Questions[i].AnswerEligibility = observeQuestionEligibility(q, d.Questions[i].Id, &d.Questions[i].BlockedAnswers)
 		}
 	}
 	d.NextAction, err = taskNextAction(q, t, d)
@@ -2455,7 +2472,7 @@ func init() {
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
 			PeopleOnly: r.ForPeople != nil && *r.ForPeople}, r.ProjectIds, r.ExcludeProjectIds)
 		if err == nil && r.QuestionId != nil && len(qs) == 1 && qs[0].State == "open" {
-			qs[0].AnswerEligibility = observeQuestionEligibility(q, qs[0].Id)
+			qs[0].AnswerEligibility = observeQuestionEligibility(q, qs[0].Id, &qs[0].BlockedAnswers)
 		}
 		return contract.QuestionsListReply{Questions: qs}, err
 	})

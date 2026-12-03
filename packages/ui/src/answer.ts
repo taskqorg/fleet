@@ -13,7 +13,7 @@ export const keyConnection = (options: unknown): string | undefined => {
 export type QuestionChoice = { label: string; value?: string; primary?: boolean };
 
 /** A question as the reads carry it: `questions_list` and `session_get` rows (text) and thread blocks (question). */
-export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; answerEligibility?: string; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
+export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; answerEligibility?: string; blockedAnswers?: string[]; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
 
 /** Delivery decisions keep the same options on the task, the conversation and Telegram. */
 export function deliveryAuthorityChoices(options: unknown): string[] | undefined {
@@ -90,7 +90,7 @@ export type Answers<R = unknown> = {
   answered: (id: string) => { answer: string; at: number; by?: string; reply?: R } | undefined;
   /** What the person reads about the write: offline, outcome unknown (retrying), or the refusal. */
   note: (id: string) => string | undefined;
-  retry: (id: string, only?: string) => (() => Promise<void>) | undefined;
+  retry: (id: string, only?: string, blocked?: readonly string[]) => (() => Promise<void>) | undefined;
   /** Sends an answer; a refusal or an offline browser leaves the question open and sets `note`. */
   send: (q: OpenQuestionRow, answer: string, reworkNote?: string) => Promise<void>;
   /** Sends a requested key's value to its connection; it answers the question with the key's fingerprint only. */
@@ -127,9 +127,11 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
     }
   };
   return {
-    retry: (id, only) => {
+    retry: (id, only, blocked) => {
       const outcome = state()[id];
-      return only === undefined || only === outcome?.attempted ? outcome?.retry : undefined;
+      const attempted = outcome?.attempted;
+      if (attempted === undefined || blocked?.includes(attempted) || (only !== undefined && only !== attempted)) return undefined;
+      return outcome?.retry;
     },
     answering: id => state()[id]?.answering,
     answered: id => state()[id]?.answered,

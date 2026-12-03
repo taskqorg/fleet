@@ -75,13 +75,23 @@ func unsealedDesignInForce(q *Request, task string) (db.Question, bool, error) {
 
 // unsealedDesignArtifacts share-locks the named artifacts and answers them only while each is a stored artifact of task.
 func unsealedDesignArtifacts(q *Request, project, task string, ids []string) ([]contract.DesignUnsealedArtifact, bool, error) {
+	return readUnsealedDesignArtifacts(q, project, task, ids, true)
+}
+
+func readUnsealedDesignArtifacts(q *Request, project, task string, ids []string, lock bool) ([]contract.DesignUnsealedArtifact, bool, error) {
 	out := []contract.DesignUnsealedArtifact{}
 	for _, id := range ids {
-		a, err := q.db().DesignOfferArtifact(q.ctx(), id)
+		var a db.Artifact
+		var err error
+		if lock {
+			a, err = q.db().DesignOfferArtifact(q.ctx(), id)
+		} else {
+			a, err = q.db().ArtByID(q.ctx(), id)
+		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, false, err
 		}
-		if err != nil || id == "" || a.ID != id || a.DeletedAt != nil || deref(a.TaskID) != task || deref(a.ProjectID) != project || a.Size <= 0 || !validDesignHash(a.ContentHash) {
+		if err != nil || id == "" || a.ID != id || a.State != "stored" || a.DeletedAt != nil || deref(a.TaskID) != task || deref(a.ProjectID) != project || a.Size <= 0 || !validDesignHash(a.ContentHash) {
 			return nil, false, nil
 		}
 		out = append(out, contract.DesignUnsealedArtifact{ArtifactId: a.ID, Code: a.Code, Name: a.Name, Sha256: a.ContentHash})
@@ -221,83 +231,110 @@ func unsealedDesignQuestion(task db.Task, s *unsealedDesign) string {
 	return b.String()
 }
 
-func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (contract.DesignUnsealedSelectReply, error) {
-	var out contract.DesignUnsealedSelectReply
+type unsealedChoicePlan struct {
+	task      db.Task
+	selection unsealedDesign
+	replaced  any
+	previous  *db.Question
+}
+
+// planUnsealedChoice checks the same selection in a read snapshot or under the writer's locks.
+func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, lock bool) (unsealedChoicePlan, error) {
 	if !humanFleetOwner(q) {
-		return out, fail(403, "Only the Fleet owner can select an unsealed design draft")
+		return unsealedChoicePlan{}, fail(403, "Only the Fleet owner can select an unsealed design draft")
 	}
 	note := strings.TrimSpace(deref(r.Note))
 	ids := slices.Clone(r.ArtifactIds)
 	slices.Sort(ids)
 	if strings.TrimSpace(r.TaskId) == "" || len(r.ArtifactIds) < 1 || len(slices.Compact(ids)) != len(r.ArtifactIds) {
-		return out, fail(400, "Provide a task ID and at least one artifact ID, each named once")
+		return unsealedChoicePlan{}, fail(400, "Provide a task ID and at least one artifact ID, each named once")
 	}
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {
-		return out, err
+		return unsealedChoicePlan{}, err
 	}
 	if deref(t.ProjectID) != "fleet" {
-		return out, fail(400, "An unsealed design selection is a Fleet task decision")
+		return unsealedChoicePlan{}, fail(400, "An unsealed design selection is a Fleet task decision")
 	}
-	if err := activeDesignTask(q, t.ID, "fleet"); err != nil {
-		return out, err
+	var activeErr error
+	if lock {
+		activeErr = activeDesignTask(q, t.ID, "fleet")
+	} else {
+		activeErr = readActiveDesignTask(q, t.ID, "fleet")
+	}
+	if activeErr != nil {
+		return unsealedChoicePlan{}, activeErr
 	}
 	if t, err = taskLoad(q, t.ID); err != nil { // reread under the lifecycle lock
-		return out, err
+		return unsealedChoicePlan{}, err
 	}
 	if !needsDesignSelection(t) {
-		return out, fail(409, "An unsealed design selection needs a Fleet task declared visual or unknown")
+		return unsealedChoicePlan{}, fail(409, "An unsealed design selection needs a Fleet task declared visual or unknown")
 	}
 	sealed, err := q.db().LatestDesignOffer(q.ctx(), &t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return out, err
+		return unsealedChoicePlan{}, err
 	}
 	if err == nil && sealed.State == db.QuestionStateAnswered {
-		return out, fail(409, "The task's sealed design offer is already answered and takes precedence")
+		return unsealedChoicePlan{}, fail(409, "The task's sealed design offer is already answered and takes precedence")
 	}
 	var sealedRevision int64
 	if err == nil {
 		seal, err := designRecord(sealed)
 		if err != nil {
-			return out, err
+			return unsealedChoicePlan{}, err
 		}
 		if seal == nil {
-			return out, fail(409, "Previous design offer is unreadable")
+			return unsealedChoicePlan{}, fail(409, "Previous design offer is unreadable")
 		}
 		sealedRevision = int64(seal.Revision)
 	}
-	artifacts, ok, err := unsealedDesignArtifacts(q, "fleet", t.ID, r.ArtifactIds)
+	artifacts, ok, err := readUnsealedDesignArtifacts(q, "fleet", t.ID, r.ArtifactIds, lock)
 	if err != nil {
-		return out, err
+		return unsealedChoicePlan{}, err
 	}
 	if !ok {
-		return out, fail(409, "Each selected artifact must be a stored artifact of this task")
+		return unsealedChoicePlan{}, fail(409, "Each selected artifact must be a stored artifact of this task")
 	}
 	var replaced any
 	s := unsealedDesign{Unsealed: true, Revision: 1, SealedRevision: sealedRevision, Repository: fleetDesignRepository, Artifacts: artifacts, Note: note}
 	prior, inForce, err := unsealedDesignInForce(q, t.ID)
 	if err != nil {
-		return out, err
+		return unsealedChoicePlan{}, err
 	}
 	if prior.ID != "" {
 		p, err := unsealedDesignRecord(prior)
 		if err != nil {
-			return out, err
+			return unsealedChoicePlan{}, err
 		}
 		if p == nil {
-			return out, fail(409, "Previous unsealed design selection is unreadable")
+			return unsealedChoicePlan{}, fail(409, "Previous unsealed design selection is unreadable")
 		}
 		s.Revision = p.Revision
 		// A retry of the same choice by the same owner answers the record while it is still in force.
 		if inForce && deref(prior.AnsweredBy) == q.person.Email && sameUnsealedChoice(p, &s) {
-			return p.reply(prior, true), nil
+			return unsealedChoicePlan{previous: &prior, selection: *p}, nil
 		}
 		s.Revision++
 		replaced = *p
 		if err := unsealedWriterStopped(q, t.ID); err != nil {
-			return out, err
+			return unsealedChoicePlan{}, err
 		}
 	}
+	return unsealedChoicePlan{task: t, selection: s, replaced: replaced}, nil
+}
+
+func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (contract.DesignUnsealedSelectReply, error) {
+	var out contract.DesignUnsealedSelectReply
+	plan, err := planUnsealedChoice(q, r, true)
+	if err != nil {
+		return out, err
+	}
+	if plan.previous != nil {
+		return plan.selection.reply(*plan.previous, true), nil
+	}
+	t, s, replaced := plan.task, plan.selection, plan.replaced
+
 	owner := q.person.Email
 	// The decision is answered in the transaction that asks it: it never blocks the task, so the task is not settled.
 	id := newID()

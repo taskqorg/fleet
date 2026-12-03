@@ -108,7 +108,10 @@ function Session(props: SessionProps) {
   // session's execution changes many times a second; the view rereads at most once a second.
   // The conversation's pin (nav-rail.md, Pinned): the Conversations pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.conversations);
-  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), { quiet: 1000 });
+  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), {
+    quiet: 1000,
+    scope: (): Record<string, unknown> => ({ questionTasks: questionCards().map(q => q.taskId) }),
+  });
   const [verifiedTarget, setVerifiedTarget] = createSignal<string | null>(null, { ownedWrite: true });
   createEffect(() => [sDoc.data, sDoc.restored, props.id] as const, ([s, restored, id]) => { if (s && !restored) setVerifiedTarget(id); });
   const s = () => sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;
@@ -124,7 +127,7 @@ function Session(props: SessionProps) {
   const messageKey = () => /^\d+:\d+$/.test(props.message ?? '') ? props.message : undefined;
   const thread = useThread(() => openThread() ? { session: props.id } : null, messageKey);
   const key = createMemo<ThreadKey>(() => thread.win?.key ?? { session: props.id });
-  const answers = useAnswers();
+  const answers = useAnswers(sDoc.reload);
   const execStates = createMemo(() => new Map((view()?.executions.rows ?? []).map(e => [e.id, e.state])));
   // An answer given here shows in its place in the transcript at once (UR-58).
   const blocks = createMemo(() => {
