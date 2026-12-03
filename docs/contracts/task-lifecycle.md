@@ -27,6 +27,10 @@ With automatic delivery acceptance on, known PR results wait for delivery. `flee
 
 An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
 
+When a project explicitly sets `integration.autoAccept: true`, an eligible nonvisual `task_request_acceptance` call from an agent completes the task and returns an answered acceptance record. Fleet records the requesting actor, selected execution and accepted artifacts in the same transaction. Known PRs and required live checks still need verified delivery. An outstanding human-only or earlier-result offer and a prior rejection of the selected result retain their authority.
+
+The operation offers results to people when project auto-acceptance is disabled or unset, when the task requires visual or human acceptance, or when the task sets `autoAccept: false`. A direct operator request still opens an offer.
+
 Offers name retained artifacts and require all mandatory artifacts stored. Active or queued continuation supersedes pending offers. Operators can select eligible earlier results after work ends or supply external results for tasks without a Fleet execution.
 
 Offers for explicitly selected earlier results survive reconciliation while execution, artifacts and required delivery evidence stay eligible. They need an explicit answer.

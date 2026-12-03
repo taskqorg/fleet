@@ -1053,6 +1053,7 @@ type acceptTask struct {
 	ProjectID     *string
 	EarlierResult bool
 	HumanOnly     bool
+	AutoAccept    bool
 }
 
 // requestAcceptance asks the task's acceptance question with the given artifacts (default: its stored originals). An open
@@ -1066,7 +1067,12 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	if err != nil {
 		return "", err
 	}
-	selected, err := eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", delivery)
+	resultDelivery := delivery
+	if t.AutoAccept {
+		// An explicit offer selects its own result. Verified delivery is a gate and provenance for that result.
+		resultDelivery = nil
+	}
+	selected, err := eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", resultDelivery)
 	if err != nil {
 		return "", err
 	}
@@ -1091,6 +1097,17 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil {
 		return "", err
+	}
+	data := struct {
+		ArtifactIds   []string          `json:"artifactIds"`
+		EarlierResult bool              `json:"earlierResult,omitempty"`
+		HumanOnly     bool              `json:"humanOnly,omitempty"`
+		Delivery      *deliveryMergedPR `json:"delivery,omitempty"`
+	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, HumanOnly: t.HumanOnly, Delivery: delivery}
+	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
+		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
+	if t.AutoAccept && !t.HumanOnly {
+		return autoAcceptRequestedResult(q, t, ask, ids, open)
 	}
 	for _, question := range open {
 		var data questionData
@@ -1120,17 +1137,44 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 	}
-	data := struct {
-		ArtifactIds   []string          `json:"artifactIds"`
-		EarlierResult *bool             `json:"earlierResult"`
-		HumanOnly     bool              `json:"humanOnly,omitempty"`
-		Delivery      *deliveryMergedPR `json:"delivery,omitempty"`
-	}{ArtifactIds: ids, Delivery: delivery, HumanOnly: t.HumanOnly}
-	if t.EarlierResult {
-		data.EarlierResult = &t.EarlierResult
+	return askQuestionAs(q, ask)
+}
+
+func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow) (string, error) {
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
+	if err != nil {
+		return "", err
 	}
-	return askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
-		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)})
+	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == deref(ask.ExecutionID) }) {
+		return "", fail(409, "The selected result was previously rejected")
+	}
+	superseded := make([]string, 0, len(open))
+	for _, offer := range open {
+		var data questionData
+		if json.Unmarshal(offer.Data, &data) != nil || data.EarlierResult || data.HumanOnly {
+			return "", fail(409, "The outstanding acceptance offer requires an explicit answer")
+		}
+		superseded = append(superseded, offer.ID)
+	}
+	if err := questionsWithdraw(q, superseded); err != nil {
+		return "", err
+	}
+	// The offer and answer commit together, so inbox consumers only see the settled receipt.
+	id, err := askQuestionAs(q, ask)
+	if err != nil {
+		return "", err
+	}
+	moved, err := questionTransition(q, id, questionEvent{To: "answered", Answer: ptr("accepted"), AnsweredBy: ptr("fleet"), AnsweredNow: true})
+	if err != nil {
+		return "", err
+	}
+	if !moved {
+		return "", fail(409, "The acceptance offer could not be settled")
+	}
+	if err := acceptTaskResult(q, t.ID, "fleet", ids); err != nil {
+		return "", err
+	}
+	return id, audit(q, t.ID, "result_auto_accepted", nil, deref(ask.ExecutionID), auditExtra{ProjectID: t.ProjectID})
 }
 
 // questionData: the fields of a question's data the answer path reads.
@@ -2407,6 +2451,11 @@ func init() {
 		if !idOK(id) {
 			return none, fail(400, "Expected taskId")
 		}
+		if q.agent != "" {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				return none, err
+			}
+		}
 		t, err := taskLoad(q, id)
 		if err != nil {
 			return none, err
@@ -2430,7 +2479,21 @@ func init() {
 				return none, fail(409, "Task has an open blocking dependency")
 			}
 		}
-		qid, err := requestAcceptance(q, acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}, r.ArtifactIds, r.Text, actor(q, "operator"))
+		offer := acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}
+		var delivery *deliveryMergedPR
+		if q.agent != "" {
+			policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+			req, policyErr := taskAcceptancePolicy(t)
+			offer.AutoAccept = policy.autoAccept && policy.autoAcceptConfigured && policyErr == nil &&
+				!taskRequiresHuman(t) && !needsDesignSelection(t) && !minorUITask(t) && (req.AutoAccept == nil || *req.AutoAccept)
+			if offer.AutoAccept {
+				delivery, err = requestedAcceptanceDelivery(q, t, req, policy)
+				if err != nil {
+					return none, err
+				}
+			}
+		}
+		qid, err := requestAcceptanceWithDelivery(q, offer, r.ArtifactIds, r.Text, actor(q, "operator"), delivery)
 		if err != nil {
 			return none, err
 		}
@@ -2672,8 +2735,9 @@ var (
 )
 
 type deliveryProjectPolicy struct {
-	repos      map[string]bool
-	autoAccept bool
+	repos                map[string]bool
+	autoAccept           bool
+	autoAcceptConfigured bool
 }
 
 type taskCompletionReq struct {
@@ -2782,6 +2846,7 @@ func deliveryPolicyForProject(q *Request, projectID string) deliveryProjectPolic
 	out.autoAccept = settings.Integration.Mode == "pr" && settings.Integration.AutoMerge
 	if settings.Integration.AutoAccept != nil {
 		out.autoAccept = *settings.Integration.AutoAccept
+		out.autoAcceptConfigured = true
 	}
 	return out
 }
