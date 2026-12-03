@@ -704,6 +704,7 @@ func flush(db *sql.DB, url, token, host string) error {
 func (p *outboxPass) lane(rows []outboxRow) error {
 	db := p.db
 	single, read := false, false
+	nextTool := 0
 	for i := 0; i < len(rows); {
 		if p.stopped() {
 			p.mu.Lock()
@@ -774,7 +775,13 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				batch = append(batch, nx)
 			}
 		}
+		var firstEventID string
 		if r.route == contract.RouteEvents.Path {
+			if events := jArr(value, "events"); r.execution != "" && len(events) > 0 {
+				firstEventID = typed[struct {
+					ID string `json:"id"`
+				}](events[0]).ID
+			}
 			shrinkEvents(value, maxRequestBytes) // one event over the cap is cut, never refused whole (2026-11-25: 1-4 MB events lost)
 		}
 		ok, probe := mayAsk(db)
@@ -783,6 +790,21 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		ctx, span := toolDeliverySpan(db, r, value)
+		// The lane snapshot supplies the first waiting tool when it was already queued. Later arrivals
+		// are visible in the journal at response time, before the event rows leave the queue.
+		event := r.route == contract.RouteEvents.Path && r.execution != ""
+		var eventSpan *obs.Span
+		if event {
+			nextTool = max(nextTool, i+len(batch))
+			for nextTool < len(rows) {
+				tool := rows[nextTool]
+				if tool.loaded && tool.queuedAt.Valid {
+					ctx, eventSpan = eventDeliverySpan(db, tool, time.Now())
+					break
+				}
+				nextTool++
+			}
+		}
 		httpStart := time.Now()
 		cancel := func() {}
 		if !readDeadline.IsZero() {
@@ -793,9 +815,23 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 		}
 		a := sendWithClient(ctx, outboxDeliveryClient(r.boardWait), p.url, p.token, r.route, r.route, value)
+		httpElapsed := time.Since(httpStart)
 		cancel()
 		if span != nil {
-			observeToolAnswer(span, a, r.route, time.Since(httpStart))
+			observeToolAnswer(span, a, r.route, httpElapsed)
+		}
+		if event && eventSpan == nil {
+			eventSpan = lateEventDeliverySpan(db, r, batch[len(batch)-1].n, httpStart)
+		}
+		if eventSpan != nil {
+			eventSpan.Set("http.route", r.route)
+			eventSpan.Set("fleet.event_row", wakeName(fmt.Sprintf("event:%s:%d:%s", r.execution, r.n, firstEventID)))
+			eventSpan.Set("fleet.batch_rows", strconv.Itoa(len(batch)))
+			observeDeliveryAnswer(eventSpan, a, httpElapsed)
+		}
+		endEvent := func(disposition string, err error) {
+			eventSpan.Set("fleet.event_disposition", disposition)
+			eventSpan.End(err)
 		}
 		// A span batch the telemetry store refuses for now (429, 503) holds only its own lane, never the coordinator as a
 		// whole; it says nothing about the coordinator either, so a probe it was stays open for the next request.
@@ -824,10 +860,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 					p.stopErr = fmt.Errorf("%s: %s", r.route, a.text)
 				}
 				p.mu.Unlock()
+				endEvent("coordinator_hold", nil)
 				return nil
 			}
 			if len(batch) > 1 && a.timeout {
 				single = true // A large idempotent event batch may exceed the transport deadline; let individual rows progress.
+				endEvent("batch_timeout", nil)
 				continue
 			}
 			for _, b := range batch {
@@ -839,9 +877,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			}
 			p.mu.Unlock()
 			hold(false)
+			endEvent("row_backoff", nil)
 			return nil
 		case answerEdge:
 			hold(true)
+			endEvent("edge_hold", nil)
 			return nil
 		case answerReject:
 			// A rolled-back coordinator replies "Invalid body" when strict decoding rejects the extra field.
@@ -877,10 +917,17 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				}
 			} else if len(batch) > 1 {
 				single = true // retry this batch row by row so only the poisoned row is set aside
+				endEvent("batch_rejected", nil)
 				continue
 			} else {
 				if err := p.poisoned(r, value, a, reason); err != nil {
+					endEvent("dequeue_failed", err)
 					return err
+				}
+				if serverFailed {
+					endEvent("retry_expired", nil)
+				} else {
+					endEvent("set_aside", nil)
 				}
 				retryDone(r.n)
 				i++
@@ -935,9 +982,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		span.End(nil)
 		for _, b := range batch {
 			if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", b.n); err != nil {
+				endEvent("dequeue_failed", err)
 				return err
 			}
 		}
+		endEvent("dequeued", nil)
 	}
 	return nil
 }
