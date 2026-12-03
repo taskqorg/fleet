@@ -107,6 +107,9 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
+	if refused, err := taskRetryRefused(q, t.ID, latest.ID); err != nil || refused {
+		return "retry prerequisite", time.Time{}, err
+	}
 	if err := recoveryControlReady(q, t, latest, "problem_unblocked", "retry"); err != nil {
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code == 409 {

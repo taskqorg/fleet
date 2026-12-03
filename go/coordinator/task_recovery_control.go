@@ -311,6 +311,27 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return s, nil
 }
 
+func taskRecoveryDutyStatus(q *Request, projectID string) (string, error) {
+	owner, err := problemOwner(q, projectID)
+	if err != nil {
+		return "", err
+	}
+	if owner == nil {
+		return " Problems duty has no assigned bot. Ask a Fleet owner to assign duty for this task.", nil
+	}
+	bot, err := unscoped(q, func() (botFull, error) { return readBotFull(q, *owner) })
+	if err != nil {
+		return "", err
+	}
+	if !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), projectID) {
+		return " The configured duty bot's director lacks project access. Ask a Fleet owner to restore the grant or assign an eligible duty bot.", nil
+	}
+	if bot.Paused {
+		return " The configured duty bot is paused. Ask its director to resume it.", nil
+	}
+	return "", nil
+}
+
 // Check only external connection access that the worker identified as necessary for remaining work.
 // Use the same grant expansion and tool catalogue as dispatch, without minting a token.
 func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s *agentSession) (string, error) {
@@ -378,6 +399,103 @@ func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionR
 	if err != nil {
 		return nil, err
 	}
+	return retryTaskRecoveryInSession(q, t, s)
+}
+
+func legacyTaskResultRetry(row db.Question, data questionData) bool {
+	return row.Kind == db.QuestionKindOperatorDecision && data.Idle && data.TaskRecovery == "missing_result" &&
+		deref(row.AskedBy) == "fleet" && slices.Contains(jsonStrings(row.Options), idleRetryResult)
+}
+
+func lockLegacyTaskResultRetry(q *Request, questionID string) (string, error) {
+	row, err := q.db().TaskQuestion(q.ctx(), questionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || row.State != db.QuestionStateOpen {
+		return "", err
+	}
+	var data questionData
+	if err := json.Unmarshal(row.Data, &data); err != nil || !legacyTaskResultRetry(row, data) {
+		return "", nil
+	}
+	t, err := taskRecoveryOperator(q, deref(row.TaskID))
+	if err != nil {
+		return "", err
+	}
+	if err := kitLock(q, DISPATCH); err != nil {
+		return "", err
+	}
+	link, err := q.db().TaskExecutionLink(q.ctx(), deref(row.ExecutionID))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var sid string
+	if deref(link.TaskID) == t.ID && deref(link.ProjectID) == deref(t.ProjectID) {
+		sid = deref(link.SessionID)
+	}
+	// A send locks its session and takes a share of its task before settling questions.
+	// Acquire these locks before locking the question row, even if another session sends to the task.
+	if sid != "" {
+		if err := kitLock(q, "session:"+sid); err != nil {
+			return "", err
+		}
+		if _, err := sessionLocked(q, sid); err != nil && !errors.Is(err, errNotFound) {
+			return "", err
+		}
+	}
+	_, err = q.db().TaskRecoveryTaskLock(q.ctx(), t.ID)
+	return sid, err
+}
+
+func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, lockedSession string) error {
+	// Renewing the budget can remove a deadline-stopped turn from latest-run selection.
+	// Resolve the decision's target first, then apply it in the answer transaction.
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.ID != deref(decision.ExecutionID) || deref(latest.SessionID) != lockedSession ||
+		decision.SessionID != nil && deref(decision.SessionID) != deref(latest.SessionID)) {
+		return taskRecoveryProblem(q, t, latest.ID, "", "The retry decision no longer matches the task's latest execution.", recoveryRetryRefused)
+	}
+	if err != nil {
+		return err
+	}
+	if designStageExecution(latest) {
+		return taskRecoveryProblem(q, t, latest.ID, "", "The previous run was a design run. Ask the designer to supply a proposal if the task has no design decision. An authorized selection is required before implementation.", recoveryRetryRefused)
+	}
+	rejected, err := taskResultRejected(q, t.ID, latest.ID)
+	if err != nil {
+		return err
+	}
+	if rejected {
+		return taskRecoveryProblem(q, t, latest.ID, "", "The latest result was rejected. Inspect the recorded decision before offering an eligible result.", recoveryRetryRefused)
+	}
+	if latest.Outcome == "succeeded" {
+		// The task wake reconciles a successful completion report and its result.
+		return nil
+	}
+	s, err := taskResultRetryReady(q, t, latest, "missing_result")
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return taskRecoveryProblem(q, t, latest.ID, "", refusal.Msg, recoveryRetryRefused)
+		}
+		return err
+	}
+	if err := reauthorizeTaskRecovery(q, t); err != nil {
+		return err
+	}
+	if _, err := retryTaskRecoveryInSession(q, t, s); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return fail(refusal.Code, refusal.Msg+" Inspect the retained task session and resolve this prerequisite before retrying.")
+		}
+		return err
+	}
+	return errors.Join(closeTaskRecoveryKind(q, t.ID, "missing_result"),
+		closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked), closeTaskRecoveryKind(q, t.ID, recoveryRetryRefused))
+}
+
+func retryTaskRecoveryInSession(q *Request, t db.Task, s *agentSession) (*string, error) {
 	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err

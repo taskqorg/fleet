@@ -102,6 +102,9 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
 	cause, source := systemWorkStallCause, "work-stall"
 	if evidence.TaskID != "" {
+		if refused, err := taskRetryRefused(q, evidence.TaskID, evidence.ExecutionID); err != nil || refused {
+			return err
+		}
 		cause, source = taskRecoveryCause(evidence.TaskID, firstString(evidence.RecoveryKind, "stalled")), "task-recovery"
 	}
 	bot, err := problemOwner(q, "")
@@ -325,6 +328,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		return err
 	}
 	s := current[0]
+	if refused, err := taskRetryRefused(q, taskID, s.ExecutionID); err != nil || refused {
+		return err
+	}
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
 	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
 	evidence := workStallEvidence{
@@ -442,6 +448,11 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if e.ExecutionID != latest.ID || !p.StallSince.Equal(idleStallSince(t, latest, taskIdleInterval())) ||
 			e.Key != nil && *e.Key != e.stallKey(t, *p.StallSince) {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
+	}
+	if previous.TaskID != "" {
+		if refused, err := taskRetryRefused(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil || refused {
+			return err
 		}
 	}
 	if p.QuestionID != nil {

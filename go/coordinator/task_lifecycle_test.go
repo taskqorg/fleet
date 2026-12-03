@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -412,6 +413,307 @@ func TestTaskRecoveryLimits(t *testing.T) {
 	}
 }
 
+func TestLegacyTaskResultRetry(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "hello-world"
+	for _, tc := range []struct {
+		name    string
+		archive bool
+	}{
+		{name: "archived session", archive: true},
+		{name: "eligible same session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", taskID, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,
+				payload='{"workspaceKey":"invented-recovery-worktree"}' WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,deadline,turns,execution_id,project_id)
+				VALUES($1,now()-interval '1 minute',1,$2,$3)`, taskID, run, project)
+			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled',data='{"automaticStop":"deadline"}',project_id=$2 WHERE id=$1`, run, project)
+			if tc.archive {
+				lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data,project_id)
+				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','The recovery window ended.',
+				'["fail task","retry result"]','{"idle":true,"taskRecovery":"missing_result"}',$5)`, questionID, taskID, sid, run, project)
+
+			h := e.ownerHeaders()
+			for range 2 {
+				var answer contract.QuestionRow
+				e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": idleRetryResult}, h, &answer)
+				if answer.Id != questionID || answer.State != "answered" {
+					t.Fatalf("retry answer = %+v", answer)
+				}
+			}
+			wantExecutions, wantGeneration := 2, 2
+			if tc.archive {
+				wantExecutions, wantGeneration = 1, 1
+			}
+			check := func() {
+				t.Helper()
+				var questions, executions, matching, generation, turns int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM question WHERE task_id=r.task_id AND options ? 'retry result'),
+					(SELECT count(*) FROM execution WHERE task_id=r.task_id),
+					(SELECT count(*) FROM execution WHERE id=r.execution_id AND session_id=$2 AND directed_by=$3 AND project_id=$4
+					 AND (id=$5 OR data->'dispatch'->>'workspaceKey'='invented-recovery-worktree')),
+					r.generation,r.turns FROM task_recovery r WHERE r.task_id=$1`, taskID, sid, testOwnerEmail, project, run).
+					Scan(&questions, &executions, &matching, &generation, &turns); err != nil {
+					t.Fatal(err)
+				}
+				if questions != 1 || executions != wantExecutions || matching != 1 || generation != wantGeneration || turns != 1 {
+					t.Fatalf("questions=%d executions=%d matching=%d generation=%d turns=%d", questions, executions, matching, generation, turns)
+				}
+			}
+			check()
+			if tc.archive {
+				assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "missing or archived")
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
+				if detail.NextAction == nil || detail.NextAction.Kind != "reconcile" ||
+					!strings.Contains(detail.NextAction.ReleaseCondition, "missing or archived") || len(detail.Executions) != 1 {
+					t.Fatalf("missing concrete next action on the retained task: %+v", detail.NextAction)
+				}
+			}
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			check()
+			if tc.archive {
+				assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "An authorized task operator can cancel the idle task")
+				lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				check()
+				var current contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &current)
+				if current.NextAction == nil || current.NextAction.Owner != testOwnerEmail ||
+					!strings.Contains(current.NextAction.ReleaseCondition, "Problems duty has no assigned bot") {
+					t.Fatalf("want a task operator action and current duty status, got %+v", current.NextAction)
+				}
+				bot := newID()
+				e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0,
+					"settings": doc{"name": "Fixture duty", "purpose": "ops", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+						"duty": doc{"problems": doc{"projects": []string{project}}}}}, h, &doc{})
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &current)
+				if current.NextAction == nil || current.NextAction.Owner != testOwnerEmail ||
+					strings.Contains(current.NextAction.ReleaseCondition, "no assigned bot") {
+					t.Fatalf("assigned duty changed the operator action or left stale status: %+v", current.NextAction)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyResultRetryWaitsForConcurrentTaskMessage(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, separateSession := range []bool{false, true} {
+		t.Run(fmt.Sprintf("separate session %t", separateSession), func(t *testing.T) {
+			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data)
+				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','Retry the result?',
+				'["retry result","fail task"]','{"idle":true,"taskRecovery":"missing_result"}')`, questionID, taskID, sid, run)
+			sending := sid
+			if separateSession {
+				sending = newID()
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", sending, taskID, testOwnerEmail)
+			}
+			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			defer cancel()
+			operator := e.app.peopleSnapshot().person(testOwnerEmail)
+			answerDone := make(chan error, 1)
+			if err := e.appStore.Write(ctx, nil, []string{"session:" + sending}, func(q *Request) error {
+				if _, err := sessionLocked(q, sending); err != nil {
+					return err
+				}
+				if err := taskAllowsWork(q, taskID); err != nil {
+					return err
+				}
+				var pid int
+				if err := q.tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					return err
+				}
+				go func() {
+					err := e.appStore.Write(ctx, &Request{app: e.app, person: operator}, []string{GLOBAL}, func(q *Request) error {
+						_, err := answerQuestion(q, questionID, idleRetryResult, testOwnerEmail, nil)
+						return err
+					})
+					answerDone <- err
+				}()
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					var blocked bool
+					if err := e.ownerStore.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+						WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked); err != nil {
+						return err
+					}
+					if blocked {
+						break
+					}
+					select {
+					case <-ticker.C:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				var locked string
+				if err := q.tx.QueryRow(ctx, "SELECT id FROM question WHERE id=$1 FOR UPDATE NOWAIT", questionID).Scan(&locked); err != nil {
+					return fmt.Errorf("the retry locked the question before waiting for the send: %w", err)
+				}
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sending, RequestId: ptr("concurrent-message"), Text: ptr("Existing task work")}, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-answerDone; err != nil {
+				var conflict *HTTPError
+				if !errors.As(err, &conflict) || conflict.Code != 409 || conflict.Msg != "Question withdrawn" {
+					t.Fatal(err)
+				}
+			}
+			var runs, retries int
+			if err := e.ownerStore.pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM execution WHERE task_id=$1),
+				(SELECT count(*) FROM task_recovery WHERE task_id=$1)`, taskID).Scan(&runs, &retries); err != nil || runs != 2 || retries != 0 {
+				t.Fatalf("concurrent send: runs=%d retry budgets=%d error=%v", runs, retries, err)
+			}
+		})
+	}
+}
+
+func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct{ name, cause, reason string }{
+		{"rejected result", recoveryRetryRefused, "latest result was rejected"},
+		{"design handoff missing", recoveryRetryRefused, "Ask the designer to supply a proposal"},
+		{"pending session transition", recoveryRetryRefused, "A session transition is pending"},
+		{"stale retry decision", recoveryRetryRefused, "no longer matches the task's latest execution"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			var project *string
+			wantExecutions := 1
+			switch tc.name {
+			case "rejected result":
+				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,'prod',$2,5,'text/plain','retained-result.txt',$3,$4,'stored')`, newID(), sha256hex([]byte("bytes")), run, taskID)
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,answer,answered_at)
+					VALUES($1,'acceptance','answered',$2,$3,$4,'fleet','Offer the result','rejected',now())`, newID(), taskID, sid, run)
+			case "design handoff missing":
+				project = ptr("fleet")
+				lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", taskID, project)
+				lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+				lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,profile_id='codex-designer' WHERE id=$1", run, project)
+			case "pending session transition":
+				lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_build_object('pendingTransition',
+					jsonb_build_object('sessionId',id,'workingDirectory','invented-other-worktree')) WHERE id=$1`, sid)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					now := time.Now()
+					id, err := problemRaiseID(q, "task-recovery", Problem{
+						Cause: taskRecoveryCause(taskID, "run_failed"), Text: "Fixture stall", Unowned: true,
+						Data: workStallEvidence{TaskID: taskID, ExecutionID: run, Kind: "blocked", Blocker: "failed", OwnerOnly: true},
+					})
+					if err != nil {
+						return err
+					}
+					return q.db().WorkStallStage(q.ctx(), db.WorkStallStageParams{
+						ID: id, Stage: "owner", Since: tsOf(new(now.Add(-time.Minute))),
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "stale retry decision":
+				newSession := newID()
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", newSession, taskID, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 minute',now())`, newID(), taskID, newSession, testOwnerEmail)
+				wantExecutions = 2
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data,project_id)
+				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','Retry the result?',
+				'["retry result","fail task"]','{"idle":true,"taskRecovery":"missing_result"}',$5)`, questionID, taskID, sid, run, project)
+			e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": idleRetryResult}, e.ownerHeaders(), &contract.QuestionRow{})
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			if tc.name == "pending session transition" {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					task, err := taskLoad(q, taskID)
+					if err != nil {
+						return err
+					}
+					x, err := getExecution(q, run)
+					if err != nil {
+						return err
+					}
+					now := time.Now()
+					disposition, _, err := reconcileDeliveryCheck(q, now, task, &x, db.TaskDeliveryResult{}, deliveryMergedPR{}, "fixture")
+					if err != nil || disposition != "retry prerequisite" {
+						return fmt.Errorf("delivery recovery: %s, %v", disposition, err)
+					}
+					p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, recoveryRetryRefused))
+					if err != nil {
+						return err
+					}
+					w := db.TaskWake{ID: fmt.Sprintf("problem-task:%s:%d:%s", p.ID, p.Reopened, taskID), SourceID: p.ID, TaskID: &taskID}
+					disposition, _, err = deliverProblemWake(q, now, w)
+					if err != nil || disposition != "retry prerequisite" {
+						return fmt.Errorf("Problem wake: %s, %v", disposition, err)
+					}
+					stalls, err := q.db().OpenWorkStalls(q.ctx())
+					if err != nil {
+						return err
+					}
+					for _, stall := range stalls {
+						if stall.TaskID == taskID {
+							if err := advanceWorkStall(q, now, stall, true, false); err != nil {
+								return err
+							}
+							item, err := q.db().ProblemGet(q.ctx(), stall.ID)
+							if err != nil || item.State != "open" || item.QuestionID != nil {
+								return fmt.Errorf("refused retry escalated the stall: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							}
+							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
+								return err
+							}
+							item, err = q.db().ProblemGet(q.ctx(), stall.ID)
+							if err != nil || item.State != "closed" {
+								return fmt.Errorf("obsolete stall cleanup was skipped: state=%s error=%v", item.State, err)
+							}
+							return nil
+						}
+					}
+					return errors.New("missing seeded stall")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// The stall auditor also sees this execution after its transition prerequisite clears.
+				lifecycleSQL(t, e, "UPDATE session SET payload='{}' WHERE id=$1", sid)
+				lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE id=$1", run)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return recordTaskStallSignal(q, taskID, time.Now(), true)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var detail contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+			if len(detail.Executions) != wantExecutions || detail.NextAction == nil ||
+				!strings.Contains(detail.NextAction.ReleaseCondition, tc.reason) {
+				t.Fatalf("retry did not preserve the original execution and reason: %+v", detail.NextAction)
+			}
+			assertTaskRecoveryProblem(t, e, taskID, tc.cause, tc.reason)
+			if tc.name == "rejected result" && strings.Contains(detail.NextAction.ReleaseCondition, "retained result is eligible") {
+				t.Fatalf("rejected result shown as eligible: %+v", detail.NextAction)
+			}
+		})
+	}
+}
+
 func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, sid, run, artifactID := newID(), newID(), newID(), newID()
@@ -461,22 +763,21 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	answer(retry.Id, idleRetryResult)
 	reconcile()
 	// A blocked continuation is one Problem per task: replays update it and ask the owner nothing.
-	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "different directing actors")
+	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "different directing actors")
 	reconcile()
-	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "retained result is eligible"); got != problem {
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "retained result is eligible"); got != problem {
 		t.Fatalf("replay replaced Problem %s with %s", problem, got)
 	}
 	var asked int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data->>'taskRecovery'=$2`,
-		taskID, recoveryContinuationBlocked).Scan(&asked); err != nil || asked != 0 {
+		taskID, recoveryRetryRefused).Scan(&asked); err != nil || asked != 0 {
 		t.Fatalf("blocked continuation asked %d owner questions, %v", asked, err)
 	}
-	// The Problem follows the task's state: a new reason rewrites it in place, and it closes once a later run
-	// settles another way.
+	// The refusal retains the original reason after another session change. A later run supersedes it.
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
 	reconcile()
-	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "missing or archived"); got != problem {
-		t.Fatalf("a new reason replaced Problem %s with %s", problem, got)
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "different directing actors"); got != problem {
+		t.Fatalf("a later wake replaced the refusal %s with %s", problem, got)
 	}
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
 	later := newID()
@@ -486,7 +787,7 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	reconcile()
 	var open int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
-		taskRecoveryCause(taskID, recoveryContinuationBlocked)).Scan(&open); err != nil || open != 0 {
+		taskRecoveryCause(taskID, recoveryRetryRefused)).Scan(&open); err != nil || open != 0 {
 		t.Fatalf("a Problem about an earlier run stayed open: %d, %v", open, err)
 	}
 	lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", later)
@@ -545,8 +846,8 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only the three seeded compatibility cards were created.
-	if generation != 2 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
-		t.Fatalf("want one renewed budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
+	if generation != 1 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
+		t.Fatalf("want the original budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
 			generation, turns, runs, decisions, acceptedAt)
 	}
 }

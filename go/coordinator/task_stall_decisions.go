@@ -191,26 +191,31 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey) (db.TaskAcceptanc
 	if err != nil {
 		return latest, err
 	}
-	if err := recoveryControlReady(q, t, latest, key.recoveryKind(), "retry"); err != nil {
-		return latest, err
+	_, err = taskResultRetryReady(q, t, latest, key.recoveryKind())
+	return latest, err
+}
+
+func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*agentSession, error) {
+	if err := recoveryControlReady(q, t, latest, kind, "retry"); err != nil {
+		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return latest, err
+		return nil, err
 	}
 	if proof.TaskID != "" {
-		return latest, fail(409, "The task already has delivery evidence to reconcile")
+		return nil, fail(409, "The task already has delivery evidence to reconcile")
 	}
-	s, err := taskRecoveryRetrySession(q, t, latest, key.recoveryKind(), false)
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, false)
 	if err != nil {
-		return latest, err
+		return nil, err
 	}
 	if busy, err := taskSessionBusy(q, s.ID); err != nil {
-		return latest, err
+		return nil, err
 	} else if busy {
-		return latest, fail(409, "The task session is busy")
+		return nil, fail(409, "The task session is busy")
 	}
-	return latest, nil
+	return s, nil
 }
 
 func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {

@@ -1397,6 +1397,14 @@ func observeQuestionEligibility(q *Request, id string, blocked *[]string) *strin
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
 // runAnswerChecks and runAnswerAfter apply the Lab and budget rules of the question. The reply is the question's record.
 func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.RawMessage, error) {
+	var retrySession string
+	if answer == idleRetryResult {
+		var err error
+		retrySession, err = lockLegacyTaskResultRetry(q, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -1526,11 +1534,16 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			data.ArtifactIds = ids
 		}
 	}
+	var retryTask db.Task
 	if cur.Kind == db.QuestionKindOperatorDecision && data.Idle {
 		switch {
-		case answer == idleRetryResult && data.TaskRecovery == "missing_result":
-			if err := authorizeTaskResultRetry(q, deref(cur.TaskID)); err != nil {
+		case answer == idleRetryResult && legacyTaskResultRetry(cur, data):
+			retryTask, err = taskRecoveryOperator(q, deref(cur.TaskID))
+			if err != nil {
 				return nil, err
+			}
+			if deref(cur.ProjectID) != deref(retryTask.ProjectID) {
+				return nil, fail(409, "The retry decision no longer belongs to the task's project. Inspect the task's current recovery controls.")
 			}
 		case answer == idleOfferRetainedResult && data.TaskRecovery == recoveryContinuationBlocked &&
 			slices.Contains(jsonStrings(cur.Options), answer):
@@ -1570,6 +1583,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if err := runAnswerAfter(q, id); err != nil {
 		return nil, err
+	}
+	if retryTask.ID != "" {
+		if err := applyLegacyTaskResultRetry(q, retryTask, cur, retrySession); err != nil {
+			return nil, err
+		}
 	}
 	if authority {
 		if err := continueDeliveryAuthority(q, cur, delivery, answer); err != nil {
