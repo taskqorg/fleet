@@ -155,19 +155,33 @@ func marshalRest(named any, rest map[string]json.RawMessage) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// unmarshalRest: an open object into its named fields, the keys they do not name into rest.
+// unmarshalRest: an open object into its exact named fields. Every other key
+// belongs to rest, including alternate spellings of a named field.
 func unmarshalRest(b []byte, named any, rest *map[string]json.RawMessage) error {
-	if err := json.Unmarshal(b, named); err != nil {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(b, &m) != nil {
-		return nil
-	}
+	fields := map[string]json.RawMessage{}
 	t := reflect.TypeOf(named).Elem()
 	for i := 0; i < t.NumField(); i++ {
 		tag, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		delete(m, tag)
+		if tag == "-" || tag == "" {
+			continue
+		}
+		if v, ok := m[tag]; ok {
+			fields[tag] = v
+			delete(m, tag)
+		}
+	}
+	if len(fields) > 0 {
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, named); err != nil {
+			return err
+		}
 	}
 	if len(m) > 0 {
 		*rest = m

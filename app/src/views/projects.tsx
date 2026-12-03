@@ -430,6 +430,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const dataClass = () => str(settings().data) || undefined;
   const worktree = () => { const value = settings().worktree; return isRec(value) ? str(value.envMode) : ''; };
   const retention = createMemo(() => retentionRules(settings().artifact_rules));
+  const usage = createMemo(() => resourceTotals(doc.data?.resources, { hideUnavailable: true }));
   const close = () => { props.onName(''); closeWork(setupPath()); };
   const edit = (section: string) => (
     <Show when={doc.data?.canEdit}>
@@ -510,8 +511,8 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
               <DetailSection title="Resources">
                 <ConfigurationFacts rows={[
                   { label: 'Work placement', value: worktree() || 'Shared worktree default' },
-                  { label: 'Usage', value: <Show when={doc.data?.resources} fallback="Usage observation unavailable">
-                    {r => <Totals items={resourceTotals(r(), { hideUnavailable: true })} compact />}
+                  { label: 'Usage', value: <Show when={current() && usage().length} fallback={current() ? 'Usage observation unavailable' : 'Usage observation is stale'}>
+                    <Totals items={usage()} compact />
                   </Show> },
                 ]} />
               </DetailSection>

@@ -77,7 +77,7 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 		settings["contextFiles"] = []string{}
 		return doc{"settings": settings, "contextFiles": []doc{}}
 	}
-	first := jsonBytes(bundle(doc{"description": "Initial repository revision"}))
+	first := jsonBytes(bundle(doc{"description": "Initial repository revision", "AgentSiteAccess": "authored note"}))
 	release := func(raw []byte) {
 		t.Helper()
 		snapshot := append(files[:len(files):len(files)], definitionFile{
@@ -90,6 +90,19 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 		}
 	}
 	release(first)
+	var initial contract.ProjectContextReply
+	e.opInto(t, "project_context", doc{"projectId": project}, owner, &initial)
+	if initial.Content.Settings.AgentSiteAccess != nil || rawText(initial.Content.Settings.Rest["AgentSiteAccess"]) != "authored note" {
+		t.Fatal("legacy read did not preserve the authored note as an untyped setting")
+	}
+	enabled := resourceReadsEnabled
+	resourceReadsEnabled = true
+	t.Cleanup(func() { resourceReadsEnabled = enabled })
+	var detail contract.ProjectDetailReply
+	e.opInto(t, "project_detail", doc{"projectId": project}, owner, &detail)
+	if detail.Content.Settings.AgentSiteAccess != nil || rawText(detail.Content.Settings.Rest["AgentSiteAccess"]) != "authored note" {
+		t.Fatal("prepared read did not preserve the authored note as an untyped setting")
+	}
 	authoredUsage := emptyResourceSummary()
 	authoredUsage.Executions = 42
 	var saved projectWriteResult
@@ -97,7 +110,7 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 		"projectId": project, "requestId": "edit-setup-write-fence", "baseRevision": 1, "baseRepoSha": gitBlobSha(first),
 		"content": bundle(doc{
 			"description": "Stored draft rules", "reposha": gitBlobSha(first), "ReViSiOn": "authored",
-			"Content": "authored content", "Resources": "authored usage", "resources": authoredUsage,
+			"Content": "authored content", "Resources": "authored usage", "resources": authoredUsage, "AgentSiteAccess": "authored note",
 		}),
 	}, owner, &saved)
 
@@ -114,7 +127,7 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 		t.Fatalf("Setup recovery read the wrong revision, repository SHA, state, or source: %+v", context)
 	}
 	if rawText(context.Description) != "Stored draft rules" || !slices.Contains(context.UnknownKeys, "Content") ||
-		!slices.Contains(context.UnknownKeys, "Resources") {
+		!slices.Contains(context.UnknownKeys, "Resources") || rawText(context.Content.Settings.Rest["AgentSiteAccess"]) != "authored note" {
 		t.Fatalf("Setup did not retain the authored bundle and legacy description: %+v", context)
 	}
 	if context.Resources == nil || context.Resources.Executions != 0 {
