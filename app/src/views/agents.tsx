@@ -471,12 +471,8 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
         />
       )}</Show>
 
-      <Show when={changesOp.error || takeable().length > 0 || notInRepo().length > 0}>
+      <Show when={takeable().length > 0 || notInRepo().length > 0}>
         <DetailSection title="Needs a look">
-          <Show when={changesOp.error}>{err => (
-            <ProblemRow severity="failure" title="Changes could not be read" facts={err()}
-              actions={[{ label: 'Retry', icon: actions.retry, primary: true, onClick: () => void changesOp.reload() }]} />
-          )}</Show>
           <Show when={takeable().length > 0}>
             <ProblemRow
               severity="warning"
@@ -499,12 +495,8 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
         </DetailSection>
       </Show>
 
-      <Show when={recentRecs.error || (recentRecs.data?.changes.length ?? 0) > 0}>
+      <Show when={(recentRecs.data?.changes.length ?? 0) > 0}>
         <DetailSection title={`Recommendations this week · ${recentRecs.data?.changes.length ?? 0}`}>
-          <Show when={recentRecs.error}>{err => (
-            <ProblemRow severity="failure" title="Recommendations could not be read" facts={err()}
-              actions={[{ label: 'Retry', icon: actions.retry, primary: true, onClick: () => void recentRecs.reload() }]} />
-          )}</Show>
           <ul class="live-list" aria-label="Recommendations this week">
             <For each={recentRecs.data?.changes ?? []}>{c => {
               const name = c.methodName ?? c.methodId;
