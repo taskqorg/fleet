@@ -748,7 +748,7 @@ function BotSettingsForm(props: {
         if (kind === 'settings') settingsDraft.rebase(observed.settings, observed.revision,
           reapplyConfigurationEdits(submittedSettings, settings(), observed.settings));
         else memoryDraft.rebase(observed.memory ?? '', observed.memoryRevision, memory());
-        setStatus('Confirmed readback for the submitted value. Your newer edits are still here.');
+        setStatus('Your newer edits are still here.');
         return;
       }
       if (kind === 'settings') settingsDraft.clear();

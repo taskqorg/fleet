@@ -293,7 +293,8 @@ export function ProjectEditor(props: {
   const freshRetentionBase = () => {
     const current = doc();
     const saved = current.data;
-    return conflict() && saved && saved.revision !== revision() && !current.error && !current.stale && current.state === 'current' ? saved : null;
+    const changed = saved && (saved.revision !== revision() || (saved.repoSha ?? null) !== repoSha());
+    return conflict() && changed && !current.error && !current.stale && current.state === 'current' ? saved : null;
   };
   const rebaseRetention = (saved: Detail) => {
     const rules = editedRules();

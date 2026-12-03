@@ -36,6 +36,20 @@ function triggerOf(s: Settings, passMs: number): Ops['trigger_save']['request'][
   return { ...base, when: 'every', everyMs: passMs, ifChanged: s.event === 'all' ? ['question', 'execution'] : [s.event] };
 }
 
+/** Keep settings the editor does not present, including daily change filters, on an in-place edit. */
+function triggerPatch(s: Settings, base: Settings, passMs: number): Ops['trigger_save']['request']['settings'] {
+  const next = triggerOf(s, passMs);
+  if (s.kind !== base.kind) return next;
+  return {
+    ...(s.name !== base.name ? { name: next.name } : {}),
+    ...(s.instructions !== base.instructions ? { text: next.text } : {}),
+    ...(s.enabled !== base.enabled ? { enabled: next.enabled } : {}),
+    ...(s.scheduleTime !== base.scheduleTime ? { dailyTime: next.dailyTime } : {}),
+    ...(s.scheduleZone !== base.scheduleZone ? { dailyZone: next.dailyZone } : {}),
+    ...(s.event !== base.event ? { ifChanged: next.ifChanged } : {}),
+  };
+}
+
 const [lastReadback, setLastReadback] = createSignal<{ botId: string; id: string; revision: number }>();
 onClear.add(() => setLastReadback(undefined));
 const automationReadback = (botId: string) => lastReadback()?.botId === botId ? lastReadback() : undefined;
@@ -282,9 +296,12 @@ function AutomationEditor(props: {
 
     setBusy(true);
     try {
+      const input = { ...s, name, scheduleTime, scheduleZone };
+      const changes = submitted.revision === 0 ? triggerOf(input, props.passMs)
+        : triggerPatch(input, submitted.base.settings, props.passMs);
       const { trigger } = await writeOnce('trigger_save', {
         id, baseRevision: submitted.revision, botId: props.bot.id,
-        settings: triggerOf({ ...s, name, scheduleTime, scheduleZone }, props.passMs),
+        settings: changes,
       }, () => setNote('Confirming save…'), { signal });
       setNote('Checking the saved revision…');
       const { triggers } = await props.readBack();
@@ -294,7 +311,7 @@ function AutomationEditor(props: {
         if (!sameSettings(settings(), s)) {
           const saved = { id, settings: settingsOf(observed) };
           draft.rebase(saved, observed.revision, { id, settings: reapplyConfigurationEdits(s, settings(), saved.settings) });
-          setNote('Confirmed readback for the submitted value. Your newer edits are still here.');
+          setNote('Your newer edits are still here.');
         } else {
           draft.clear();
           props.onSaved(observed);
