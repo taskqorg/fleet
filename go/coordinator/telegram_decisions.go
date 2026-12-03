@@ -261,11 +261,16 @@ func telegramPrivateDecisionCard(q *Request, id string, row db.TelegramPrivateDe
 	if err != nil {
 		return err
 	}
-	if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: body,
-		SessionID: row.SessionID, Payload: jsonBytes(keys)}); err != nil {
+	frames, err := telegramCardFrames(q, row, data, lang)
+	if err != nil {
 		return err
 	}
-	return telegramQueueDecisionMedia(q, id, row, data, chat, lang)
+	entry := db.TelegramOutboxAddParams{ID: id, ChatID: chat, Kind: "text", Text: body, SessionID: row.SessionID, Payload: jsonBytes(keys)}
+	if len(frames) > 0 {
+		entry.Kind = "photo"
+		entry.Payload = jsonBytes(telegramPhotoCardPayload{tgMarkup: keys, Frames: frames})
+	}
+	return telegramOutbox(q, entry)
 }
 
 func telegramDecisionContent(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, open bool) (_ string, _ tgMarkup, err error) {
@@ -760,11 +765,11 @@ func telegramDecisionWaiting(row db.TelegramPrivateDecisionsRow, person *Person)
 }
 
 func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now time.Time) (bool, error) {
-	row, data, p, err := telegramPrivateDecision(q, id, o.Kind == "photo")
+	row, data, p, err := telegramPrivateDecision(q, id, o.Kind == "photo" && !telegramPrivateCardID(o.ID))
 	if err != nil || p == nil {
 		return false, err
 	}
-	if (o.Kind == "text" || strings.HasPrefix(o.ID, "qalbum:")) && !telegramPrivateRoute(row, data) {
+	if (o.Kind == "text" || telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qalbum:")) && !telegramPrivateRoute(row, data) {
 		return false, nil
 	}
 	p, err = resolveAccessTx(q.ctx(), q.tx, p.Email)
@@ -778,7 +783,7 @@ func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now 
 	if err != nil {
 		return false, err
 	}
-	if strings.HasPrefix(o.ID, "qrepair:") {
+	if strings.HasPrefix(o.ID, "qrepair:") || strings.HasPrefix(o.ID, "qframe:") {
 		return true, nil
 	}
 	settings, err := personSettings(q, p.Email)

@@ -13,9 +13,10 @@ PilotQ uses one presentation contract for acceptance, choice and design selectio
 ## Buttons and previews
 
 - Each option's button uses the same number and the form `1 · <label>`. Taps use the stored answer value. Stack long labels one per row and share a row for short options that fit. Put `Результат ↗` and `Открыть в Fleet ↗` together on the bottom row when both are available.
-- Approved preview images reply below the private card. Prefix each photo caption and corresponding fallback link with its option number followed by ` · `. Keep unavailable frames linked by name and keep technical draft files behind the question link.
+- A private design-preview question with one available image uses that photo as the card. With multiple images, use a numbered overview collage and put the overview and frame buttons above the decision buttons. A frame button shows the original image in the same message and keeps its caption and actions. Keep unavailable frames linked by name and technical draft files behind the question link. When no photo is available, send the text card with its fallback links.
+- Fit photo captions within Telegram’s 1024-character limit after HTML parsing. Preserve the question header, key summary and Fleet navigation when compacting.
 - A Fleet-only action retains its action link. A free-text question keeps its reply instruction.
 
 ## Answered and withdrawn cards
 
-Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice buttons. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. Use the recorded display name or role and the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.
+Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice and frame buttons. On photo cards, edit the caption and keyboard in place. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. Use the recorded display name or role and the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.

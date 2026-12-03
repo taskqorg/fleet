@@ -463,7 +463,7 @@ func telegramRecordUpdates(ctx context.Context, a *App, botID int64, receivedAt 
 }
 
 func telegramPrivateCallback(cb *tgCallback) bool {
-	return cb != nil && cb.ID != "" && strings.HasPrefix(cb.Data, "qp:")
+	return cb != nil && cb.ID != "" && (strings.HasPrefix(cb.Data, "qp:") || strings.HasPrefix(cb.Data, "qf:"))
 }
 
 func telegramCallbackOutbox(updateID string, cb *tgCallback) db.TelegramOutboxAddParams {
@@ -981,6 +981,9 @@ func telegramTap(q *Request, now time.Time, c *kitClaim, row *db.TelegramUpdate,
 	if len(parts) == 3 && parts[0] == "notify" {
 		return telegramNotifyTap(q, c, row, cb, parts[1:])
 	}
+	if len(parts) == 3 && parts[0] == "qf" {
+		return telegramFrameTap(q, row.ID, cb, parts[1], parts[2])
+	}
 	if len(parts) == 3 && (parts[0] == "q" || parts[0] == "qp") {
 		return telegramQuestionTap(q, c, row, cb, parts[1], parts[2], parts[0] == "qp")
 	}
@@ -1488,12 +1491,21 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramSendDecisionMedia(q, now, c, o)
 	}
 	if line, ok := c.Result.(contract.CallLine); ok {
-		return telegramSent(q, now, o, line)
+		return telegramSent(q, now, o, line, false)
 	}
-	if o.Kind == "photo" {
+	if result, ok := c.Result.(telegramPhotoEditResult); ok {
+		return telegramSent(q, now, o, result.line, true)
+	}
+	photoCard := o.Kind == "photo" && telegramPrivateCardID(o.ID)
+	_, ref, _ := strings.Cut(o.ID, ":")
+	questionID, _, _ := strings.Cut(ref, ":")
+	if _, ok := c.Result.(telegramPhotoCardResult); ok && photoCard {
+		return telegramSendPhotoCard(q, now, c, o, questionID)
+	}
+	if o.Kind == "photo" && !photoCard {
 		return telegramDecisionPhoto(q, now, c, o)
 	}
-	fence := o.Kind == "text" && telegramPrivateCardID(o.ID)
+	fence := photoCard || o.Kind == "text" && telegramPrivateCardID(o.ID)
 	if fence && strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
 			ID: o.ID, State: "unknown", Error: ptr("decision card reply unavailable after interruption"),
@@ -1503,9 +1515,9 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 	}
 	mediaEdit := strings.HasPrefix(o.ID, "qmedia:")
-	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qrepair:") || mediaEdit {
-		_, ref, _ := strings.Cut(o.ID, ":")
-		id, _, _ := strings.Cut(ref, ":")
+	frameEdit := strings.HasPrefix(o.ID, "qframe:")
+	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qrepair:") || mediaEdit || frameEdit {
+		id := questionID
 		allowed, err := telegramPrivateSendAllowed(q, o, id, now)
 		if err != nil {
 			return err
@@ -1517,6 +1529,12 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 				})
 			}
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+		if photoCard {
+			return telegramSendPhotoCard(q, now, c, o, id)
+		}
+		if frameEdit {
+			return telegramSendFrameEdit(q, c, o, id)
 		}
 		if fence {
 			if err := telegramPrepareAlbumCard(q, &o, id); err != nil {
@@ -1562,6 +1580,15 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 				return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: "failed", Error: ptr("no status message")})
 			}
 			args.MessageID = sm.TelegramMessageID
+		}
+		if telegramDecisionCardOutbox(o.ID) || strings.HasPrefix(o.ID, "qb:") {
+			original, err := telegramPhotoCardOriginal(q, o.ChatID, args.MessageID)
+			if err != nil {
+				return err
+			}
+			if original.Kind == "photo" {
+				return telegramEditPhotoCaption(q, c, o, original)
+			}
 		}
 		if rich := tgRichFormatted(o, now); rich != nil {
 			args.RichMessage = rich
@@ -1789,11 +1816,12 @@ type tgMarkup struct {
 // telegramSent records one send. A refused message (HTTP 4xx) fails for good, a flood limit waits its retry_after, a
 // send whose outcome is unknown is never repeated (a second copy is worse than a gap, pilotq L11); a refusal before
 // Telegram (no key, gateway down) retries through the kit.
-func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine) error {
+func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine, photoEdit bool) error {
+	legacyPhoto := o.Kind == "photo" && !telegramPrivateCardID(o.ID)
 	r, err := tgParse(line)
 	settle := func(state string, id *int64, cause *string) error {
 		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause})
-		if err != nil || o.Kind != "photo" {
+		if err != nil || !legacyPhoto {
 			return err
 		}
 		_, ref, _ := strings.Cut(o.ID, ":")
@@ -1807,10 +1835,10 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 			Caption   string            `json:"caption"`
 		}
 		_ = json.Unmarshal(r.Result, &sent)
-		if o.Kind == "photo" && (sent.MessageID == 0 || len(sent.Photo) == 0) {
+		if legacyPhoto && (sent.MessageID == 0 || len(sent.Photo) == 0) {
 			return settle("unknown", nil, ptr("no photo acknowledgment"))
 		}
-		if o.Kind == "photo" {
+		if legacyPhoto {
 			if sent.Caption == "" || sent.Caption != clip(o.Text, 300) {
 				return settle("sent", &sent.MessageID, ptr("photo caption not acknowledged"))
 			}
@@ -1850,7 +1878,7 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		return kitSchedule(q, "telegram-send", o.ID, now.Add(time.Duration(r.Parameters.RetryAfter)*time.Second))
 	case o.Kind == "edit" && strings.Contains(r.Description, "message is not modified"):
 		return settle("sent", o.EditMessageID, nil)
-	case (code == "http-400" || code == "http-404" || code == "unknown-tool" || code == "not-granted") && o.Error == nil && (o.Kind == "text" || o.Kind == "edit"):
+	case (code == "http-400" || code == "http-404" || code == "unknown-tool" || code == "not-granted") && !photoEdit && o.Error == nil && (o.Kind == "text" || o.Kind == "edit"):
 		// unknown-tool, not-granted: the gateway refused the rich tool itself (a connection without send_rich_message);
 		// the HTML form uses tools every connection has, so a chat never waits on a tool grant.
 		// Telegram refused the rich message (its Markdown, or an app or chat without rich messages): the HTML form, in
@@ -1867,7 +1895,7 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 		return kitSchedule(q, "telegram-send", o.ID, now)
 	case line.Outcome == contract.CallOutcomeUnknown && (o.Kind == "text" || o.Kind == "photo"):
 		return settle("unknown", nil, &cause)
-	case o.Kind == "photo" || strings.HasPrefix(code, "http-4"):
+	case legacyPhoto || code == "decision-frame-unavailable" || strings.HasPrefix(code, "http-4"):
 		return settle("failed", nil, &cause)
 	case o.Attempts >= telegramSendAttempts:
 		// A chat's items leave one at a time: an item that keeps failing before Telegram would hold every later one.

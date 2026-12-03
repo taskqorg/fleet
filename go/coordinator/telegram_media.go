@@ -408,20 +408,20 @@ func telegramFitMediaCard(lines []string) string {
 	return body
 }
 
-func telegramQueueDecisionMedia(q *Request, cardID string, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, chat int64, lang string) error {
+func telegramCardFrames(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) ([]telegramDecisionFrame, error) {
 	if data.ProductChoice == nil && data.DesignOffer == nil {
-		return nil
+		return nil, nil
 	}
 	byOption, err := telegramDecisionFrames(q, row, data, lang)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var frames []telegramDecisionFrame
 	for _, option := range tgChoices(row.Options) {
 		frames = append(frames, byOption[option]...)
 	}
 	if len(frames) == 0 {
-		return nil
+		return nil, nil
 	}
 	slices.SortStableFunc(frames, func(a, b telegramDecisionFrame) int {
 		switch {
@@ -433,10 +433,7 @@ func telegramQueueDecisionMedia(q *Request, cardID string, row db.TelegramPrivat
 			return 1
 		}
 	})
-	return telegramOutbox(q, db.TelegramOutboxAddParams{
-		ID: "qalbum:" + row.ID, ChatID: chat, Kind: "photo",
-		Payload: jsonBytes(telegramDecisionMediaPayload{CardID: cardID, Frames: frames}),
-	})
+	return frames, nil
 }
 
 type telegramDecisionMediaPayload struct {

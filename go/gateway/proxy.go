@@ -593,8 +593,10 @@ func (g *gateway) resolve(q *request) {
 		}
 	}
 	q.t, q.offered = q.p.Tools[q.tool]
-	if isTelegramMediaGroup(q) {
-		q.offered = q.offered && known && contains(c.Tools, "send_photo")
+	if isTelegramMediaGroup(q) || isTelegramPhotoEdit(q) || isTelegramCaptionEdit(q) {
+		// PilotQ uses a global coordinator token for private delivery.
+		q.offered = q.offered && known && contains(c.Tools, "send_photo") && q.run != nil &&
+			q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
 	} else if q.t.CoordinatorRequires != nil {
 		q.offered = q.offered && known && q.run != nil && q.run.SystemActor != nil && q.t.ServiceActor != nil &&
 			*q.run.SystemActor == *q.t.ServiceActor && q.run.ProjectId != "" && q.run.DirectedBy == "" &&
@@ -632,6 +634,11 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	var args map[string]json.RawMessage
 	if readErr != nil || json.Unmarshal(raw, &args) != nil || args == nil {
 		return refusal(400, "error", "bad-request", "the body must be a JSON object of at most 1 MiB")
+	}
+	if isTelegramCaptionEdit(q) {
+		if _, ok := telegramPhotoCaption(args, true); !ok {
+			return refusal(400, "error", "bad-request", "a private chat, message ID and valid photo caption are required")
+		}
 	}
 	if q.p.Transport != nil {
 		return g.serveAccess(w, r.Context(), q, args, r.Header.Get("Accept"))
@@ -968,17 +975,46 @@ func (g *gateway) serveUpload(w http.ResponseWriter, r *http.Request, q *request
 type uploadMetadata struct {
 	pathArgs              map[string]json.RawMessage
 	name, mediaType, sha  string
-	photo                 *telegramPhotoFields
+	photo                 *contract.TelegramPhotoCaption
+	photoEdit             bool
 	mediaChat, mediaReply int64
-}
-
-type telegramPhotoFields struct {
-	chat, message int64
-	caption       string
 }
 
 func isTelegramPhoto(q *request) bool {
 	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "send_photo" && q.t.Path == "/sendPhoto"
+}
+
+func isTelegramPhotoEdit(q *request) bool {
+	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "edit_message_media" && q.t.Path == "/editMessageMedia"
+}
+
+func isTelegramCaptionEdit(q *request) bool {
+	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "edit_message_caption" && q.t.Path == "/editMessageCaption"
+}
+
+func telegramPhotoCaption(args map[string]json.RawMessage, edit bool) (contract.TelegramPhotoCaption, bool) {
+	var c contract.TelegramPhotoCaption
+	if json.Unmarshal(args["chat_id"], &c.ChatID) != nil || c.ChatID <= 0 ||
+		json.Unmarshal(args["caption"], &c.Caption) != nil {
+		return c, false
+	}
+	if edit || args["message_id"] != nil {
+		if json.Unmarshal(args["message_id"], &c.MessageID) != nil || c.MessageID <= 0 {
+			return c, false
+		}
+	}
+	if raw := args["parse_mode"]; raw != nil && (json.Unmarshal(raw, &c.ParseMode) != nil || c.ParseMode != "HTML") {
+		return c, false
+	}
+	if raw := args["reply_markup"]; raw != nil {
+		var markup map[string]json.RawMessage
+		if json.Unmarshal(raw, &markup) != nil || markup == nil {
+			return c, false
+		}
+		c.ReplyMarkup = raw
+	}
+	return c, contract.TelegramCaptionLength(c.Caption, c.ParseMode) <= contract.TelegramCaptionLimit &&
+		!strings.ContainsFunc(c.Caption, func(r rune) bool { return r != '\n' && unicode.IsControl(r) })
 }
 
 func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) {
@@ -994,7 +1030,8 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 	}
 	delete(args, "name")
 	delete(args, "mediaType")
-	var photo *telegramPhotoFields
+	var photo *contract.TelegramPhotoCaption
+	photoEdit := isTelegramPhotoEdit(q)
 	var mediaChat, mediaReply int64
 	if isTelegramMediaGroup(q) {
 		if json.Unmarshal(args["chat_id"], &mediaChat) != nil || mediaChat <= 0 {
@@ -1007,17 +1044,15 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		delete(args, "chat_id")
 		delete(args, "message_id")
 	}
-	if isTelegramPhoto(q) {
-		photo = &telegramPhotoFields{}
-		if json.Unmarshal(args["chat_id"], &photo.chat) != nil || photo.chat <= 0 ||
-			(args["message_id"] != nil && (json.Unmarshal(args["message_id"], &photo.message) != nil || photo.message <= 0)) ||
-			json.Unmarshal(args["caption"], &photo.caption) != nil || utf8.RuneCountInString(photo.caption) > 1024 ||
-			strings.ContainsFunc(photo.caption, unicode.IsControl) {
-			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat and plain photo caption are required")
+	if isTelegramPhoto(q) || photoEdit {
+		caption, ok := telegramPhotoCaption(args, photoEdit)
+		if !ok {
+			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat and valid photo caption are required")
 		}
-		delete(args, "chat_id")
-		delete(args, "message_id")
-		delete(args, "caption")
+		photo = &caption
+		for _, field := range []string{"chat_id", "message_id", "caption", "parse_mode", "reply_markup"} {
+			delete(args, field)
+		}
 	}
 	pathArgs := maps.Clone(args)
 	_, ok := fillPath(q.t, args)
@@ -1035,7 +1070,7 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		return uploadMetadata{}, refusal(400, "error", "bad-file-name", "the file name must be 1 to 255 bytes of UTF-8 without control characters, \", \\ or /")
 	}
 
-	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, mediaChat: mediaChat, mediaReply: mediaReply}, nil
+	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, mediaChat: mediaChat, mediaReply: mediaReply}, nil
 }
 
 func (g *gateway) uploadSecrets(q *request) [][]byte {
@@ -1048,7 +1083,7 @@ func (g *gateway) uploadHasSecret(q *request, meta uploadMetadata, file *os.File
 	current := g.uploadSecrets(q)
 	fields := meta.name + "\n" + meta.mediaType
 	if meta.photo != nil {
-		fields += "\n" + meta.photo.caption
+		fields += "\n" + meta.photo.Caption + "\n" + string(meta.photo.ReplyMarkup)
 	}
 	return newScanner(current).write([]byte(fields)) || g.newKeyIn(file, scanned, current)
 }
@@ -1066,7 +1101,7 @@ func (g *gateway) admitUpload(q *request, meta uploadMetadata, size int64) (stri
 	}
 	args := maps.Clone(meta.pathArgs)
 	path, ok := fillPath(q.t, args)
-	if !ok || len(args) > 0 || (meta.photo != nil) != isTelegramPhoto(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
+	if !ok || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
 		return "", refusal(400, "error", "bad-request", "the tool changed while the file arrived")
 	}
 	return path, nil

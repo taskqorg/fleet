@@ -986,6 +986,24 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 			t.Fatalf("options lost their separation: %s", markup.text)
 		}
 	}
+	// Seed the pre-upgrade outbox shape so the regression cases below exercise
+	// pending albums and text cards that were already queued at cutover.
+	queueLegacyAlbum := func(q *Request, id string, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, waiting []string) error {
+		body, keys, err := telegramDecisionContent(q, row, data, "choice", "ru", waiting, true)
+		if err != nil {
+			return err
+		}
+		frames, err := telegramCardFrames(q, row, data, "ru")
+		if err != nil {
+			return err
+		}
+		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qp:" + id, ChatID: chat, Kind: "text",
+			Text: body, Payload: jsonBytes(keys)}); err != nil {
+			return err
+		}
+		return telegramOutbox(q, db.TelegramOutboxAddParams{ID: "qalbum:" + id, ChatID: chat, Kind: "photo",
+			Payload: jsonBytes(telegramDecisionMediaPayload{CardID: "qp:" + id, Frames: frames})})
+	}
 	originalUpload, originalCall := telegramUploadDecisionMedia, telegramCall
 	t.Cleanup(func() { telegramUploadDecisionMedia, telegramCall = originalUpload, originalCall })
 	for i, tc := range []struct {
@@ -1026,7 +1044,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				return err
 			}
 			for range 2 {
-				if err := telegramPrivateDecisionCard(q, "qp:"+id, row, data, "choice", chat, "ru", waiting); err != nil {
+				if err := queueLegacyAlbum(q, id, row, data, waiting); err != nil {
 					return err
 				}
 			}
@@ -1143,7 +1161,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return telegramPrivateDecisionCard(q, "qp:"+id, row, data, "choice", chat, "ru", nil)
+				return queueLegacyAlbum(q, id, row, data, nil)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -1208,7 +1226,7 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := telegramSent(q, time.Now(), pending, contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}); err != nil {
+				if err := telegramSent(q, time.Now(), pending, contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400")}, false); err != nil {
 					return err
 				}
 				retry, err := q.db().TelegramOutboxGet(q.ctx(), edit.ID)

@@ -38,9 +38,31 @@ func providerUploadBody(meta uploadMetadata, file *os.File, size int64, secrets 
 	case meta.photo != nil:
 		photo := meta.photo
 		parts[0].field = "photo"
-		fields := append(telegramMediaFields(photo.chat), uploadPart{field: "caption", value: photo.caption})
-		if photo.message != 0 {
-			fields = append(fields, uploadPart{field: "reply_parameters", value: telegramMediaReply(photo.message)})
+		var fields []uploadPart
+		if meta.photoEdit {
+			input := map[string]string{
+				"type": "photo", "media": "attach://photo", "caption": photo.Caption,
+			}
+			if photo.ParseMode != "" {
+				input["parse_mode"] = photo.ParseMode
+			}
+			media, _ := json.Marshal(input)
+			fields = []uploadPart{
+				{field: "chat_id", value: strconv.FormatInt(photo.ChatID, 10)},
+				{field: "message_id", value: strconv.FormatInt(photo.MessageID, 10)},
+				{field: "media", value: string(media)},
+			}
+		} else {
+			fields = append(telegramMediaFields(photo.ChatID), uploadPart{field: "caption", value: photo.Caption})
+			if photo.MessageID != 0 {
+				fields = append(fields, uploadPart{field: "reply_parameters", value: telegramMediaReply(photo.MessageID)})
+			}
+			if photo.ParseMode != "" {
+				fields = append(fields, uploadPart{field: "parse_mode", value: photo.ParseMode})
+			}
+		}
+		if len(photo.ReplyMarkup) != 0 {
+			fields = append(fields, uploadPart{field: "reply_markup", value: string(photo.ReplyMarkup)})
 		}
 		parts = append(fields, parts...)
 	}

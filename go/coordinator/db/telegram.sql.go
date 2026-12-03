@@ -91,10 +91,10 @@ FROM telegram_outbox o
 LEFT JOIN LATERAL (
   SELECT edit.id, edit.text, edit.payload FROM telegram_outbox edit
   WHERE edit.chat_id=o.chat_id AND edit.kind='edit' AND edit.edit_message_id=o.telegram_message_id
-    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id
+    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id AND NOT starts_with(edit.id, 'qframe:')
   ORDER BY edit.sent_at DESC NULLS LAST, edit.created_at DESC, edit.id DESC LIMIT 1
 ) e ON true
-WHERE o.chat_id=$1::bigint AND o.thread_id=0 AND o.kind='text'
+WHERE o.chat_id=$1::bigint AND o.thread_id=0 AND (o.kind='text' OR o.kind='photo' AND starts_with(o.id, 'qp:'))
   AND (o.id IN ('q:' || $2::text, 'qp:' || $2::text)
        OR starts_with(o.id, 'q:' || $2::text || ':')
        OR starts_with(o.id, 'qp:' || $2::text || ':')
@@ -756,7 +756,7 @@ func (q *Queries) TelegramOutboxBySent(ctx context.Context, arg TelegramOutboxBy
 const telegramOutboxDue = `-- name: TelegramOutboxDue :many
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, (kind = 'photo' AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
+  ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qp:') AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
 ) o WHERE o.next_attempt_at <= $1::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT $2
 `
 
@@ -1092,6 +1092,21 @@ type TelegramPersonUnlinkUserParams struct {
 // A Telegram user belongs to one person: linking it to another person unlinks it here first.
 func (q *Queries) TelegramPersonUnlinkUser(ctx context.Context, arg TelegramPersonUnlinkUserParams) error {
 	_, err := q.db.Exec(ctx, telegramPersonUnlinkUser, arg.TelegramUserID, arg.Email)
+	return err
+}
+
+const telegramPhotoCardFallback = `-- name: TelegramPhotoCardFallback :exec
+UPDATE telegram_outbox SET kind = 'text', payload = $1, error = NULL
+WHERE id = $2 AND state = 'pending' AND kind = 'photo'
+`
+
+type TelegramPhotoCardFallbackParams struct {
+	Payload []byte
+	ID      string
+}
+
+func (q *Queries) TelegramPhotoCardFallback(ctx context.Context, arg TelegramPhotoCardFallbackParams) error {
+	_, err := q.db.Exec(ctx, telegramPhotoCardFallback, arg.Payload, arg.ID)
 	return err
 }
 
