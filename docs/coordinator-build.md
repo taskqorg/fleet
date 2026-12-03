@@ -15,6 +15,9 @@ The coordinator is one Go binary, `fleet-coordinator`, built from `go/coordinato
 | Variable | Default | Meaning |
 |---|---|---|
 | `FLEET_DATABASE_URL` | required | Postgres URL of the application role `fleet_app`. |
+| `FLEET_DB_ACQUIRE_TIMEOUT_MS` | `5000` | Maximum checkout wait for either coordinator pool. A shorter caller deadline still applies. |
+| `FLEET_DB_STATEMENT_TIMEOUT_MS` | `120000` | PostgreSQL statement timeout for coordinator pool sessions. |
+| `FLEET_DB_IDLE_TX_TIMEOUT_MS` | `30000` | PostgreSQL idle-in-transaction timeout for coordinator pool sessions. |
 | `FLEET_MIGRATION_DATABASE_URL` | `FLEET_DATABASE_URL` | Owner role that applies the schema on start. |
 | `FLEET_PEOPLE_FILE` | required | `people.json`, outside Git; exactly one owner. Read once at start. |
 | `FLEET_BROWSER_SECRET` | empty: every browser request is 401 | Browser bearer. |
@@ -40,6 +43,8 @@ The coordinator is one Go binary, `fleet-coordinator`, built from `go/coordinato
 | `FLEET_CLICKHOUSE_ENV` | `~/.config/fleet/clickhouse.env` | The ClickHouse Quadlet's env file; the coordinator reads `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` from it. |
 
 ## HTTP and storage
+
+The application pools use the defaults when a timeout is unset or invalid. Schema migrations use their own connection.
 
 Routes are registered in `go/coordinator/registry.go` (the one router) from the domain files; `main.go` holds the credential check. `GET /api/health` is public and shows `commit`, `built` and `database`. `GET /api/stream` is the SSE change stream. A request runs in one transaction: a read snapshot for GET, a write otherwise, scoped to the person's projects by row-level security (a write outside scope answers 403).
 

@@ -5,7 +5,6 @@ package main
 // createdAt}; only the secret's hash is kept. Its state moves through hostTransition (host_states.go).
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -189,25 +188,21 @@ func hostWithRole(q *Request, role string) (string, error) {
 	return "", err
 }
 
-// holderMaySee: a host held by the owner sees every project; another holder's host only the projects of the holder's grants.
-func (a *App) holderMaySee(holder, projectID string) bool {
-	p, err := a.resolveAccess(context.Background(), holder)
-	if err != nil || p == nil {
-		return false
-	}
-	return mayAccessProjectID(p, projectID)
-}
-
-// holderMayRun: projectless work may use its director's own host, never another ordinary holder's host.
-func (a *App) holderMayRun(holder, projectID, director string) bool {
-	if a.holderMaySee(holder, projectID) {
-		return true
-	}
-	if projectID != "" || director == "" || holder != director {
-		return false
-	}
-	p, err := a.resolveAccess(context.Background(), director)
-	return err == nil && p != nil
+// holderMayRun checks live grants in the caller's snapshot. A second checkout can
+// stall dispatch, poll and account handling while they hold a pool connection.
+// Projectless work may also use its director's own host.
+func holderMayRun(q *Request, holder, projectID, director string) (bool, error) {
+	return unscoped(q, func() (bool, error) {
+		p, err := resolveAccessTx(q.ctx(), q.tx, holder)
+		var he *HTTPError
+		if errors.As(err, &he) && he.Code == 403 {
+			return false, nil // the holder is absent or no longer has active access
+		}
+		if err != nil {
+			return false, err
+		}
+		return mayAccessProjectID(p, projectID) || projectID == "" && director != "" && holder == director, nil
+	})
 }
 
 func mintSecret() string {

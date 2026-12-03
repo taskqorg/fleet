@@ -977,6 +977,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	limitNow, limitInterval := nowMs(), limitRefreshInterval()
+	trusted := map[string]bool{}
 	for _, s := range subs {
 		for _, id := range order {
 			if s == nil && unmanagedHome && id != deref(x.Last) {
@@ -1064,7 +1065,17 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				continue
 			}
-			if !a.holderMayRun(deref(hv.Holder), deref(projectID), dir) {
+			holder := deref(hv.Holder)
+			allowed, checked := trusted[holder]
+			if !checked {
+				var err error
+				allowed, err = holderMayRun(q, holder, deref(projectID), dir)
+				if err != nil {
+					return nil, err
+				}
+				trusted[holder] = allowed
+			}
+			if !allowed {
 				skip(fmt.Sprintf("%s is held by %s, who has no grant on %v", id, deref(hv.Holder), jsText(projectID)), "host:"+id+":trust")
 				continue
 			}

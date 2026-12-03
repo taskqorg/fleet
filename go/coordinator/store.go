@@ -22,7 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Store: one pool of the coordinator role with the operator scope '*' as a startup option (docs/designs/fleet-data-foundation.md §12).
+// Store: read and write pools of the coordinator role with the operator scope '*' as a startup option.
 // A transaction of a person other than the owner sets fleet.project_ids and fleet.person for itself (SET LOCAL).
 type Store struct {
 	pool           *pgxpool.Pool
@@ -323,12 +323,16 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 	// connection of both Store pools; heavy analytics belong to ClickHouse.
 	// Appended, so options given in the connection URL still apply.
 	cfg.ConnConfig.RuntimeParams["options"] = strings.TrimSpace(cfg.ConnConfig.RuntimeParams["options"] + " -c fleet.project_ids=* -c jit=off")
+	cfg.ConnConfig.RuntimeParams["statement_timeout"] = dbTimeoutMillis("FLEET_DB_STATEMENT_TIMEOUT_MS", 120000)
+	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = dbTimeoutMillis("FLEET_DB_IDLE_TX_TIMEOUT_MS", 30000)
+	acquireTimeout := dbTimeout("FLEET_DB_ACQUIRE_TIMEOUT_MS", 5000)
+	cfg.ConnConfig.Tracer = &dbPoolTracer{name: "write", timeout: acquireTimeout}
 	p, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	readCfg := cfg.Copy()
-	readCfg.MaxConns = 16
+	readCfg.ConnConfig.Tracer = &dbPoolTracer{name: "read", timeout: acquireTimeout}
 	r, err := pgxpool.NewWithConfig(ctx, readCfg)
 	if err != nil {
 		p.Close()
@@ -514,6 +518,9 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			timing.endHooks += time.Since(start)
 			timing.hooks += len(callbacks)
 		}
+	}
+	if t == nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return fail(http.StatusServiceUnavailable, "Database transaction admission timed out")
 	}
 	return err
 }

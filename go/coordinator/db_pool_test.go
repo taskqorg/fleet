@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"fleet/obs"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// FLT-104: holder checks must leave the read pool available, and a blocked
+// checkout or server transaction must return control to the operations API.
+func TestCoordinatorPoolRecovery(t *testing.T) {
+	t.Setenv("FLEET_DB_ACQUIRE_TIMEOUT_MS", "250")
+	t.Setenv("FLEET_DB_STATEMENT_TIMEOUT_MS", "1000")
+	t.Setenv("FLEET_DB_IDLE_TX_TIMEOUT_MS", "500")
+	e := openTestCoordinator(t, false)
+	for _, pool := range []**pgxpool.Pool{&e.appStore.readPool, &e.appStore.pool} {
+		cfg := (*pool).Config()
+		cfg.MaxConns = 1
+		replacement, err := pgxpool.NewWithConfig(e.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		(*pool).Close()
+		*pool = replacement
+	}
+
+	host := e.registerHost(t, "pool-host")
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+	e.ctx = ctx
+	if _, err := e.app.hostFromSecret(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.resolveAccess(ctx, testOwnerEmail); err != nil {
+		t.Fatal(err)
+	}
+
+	alerts := make(chan *obs.Span, 16)
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "db.pool.exhausted" {
+			select {
+			case alerts <- s:
+			default:
+			}
+		}
+	})
+	defer obs.SetSink(nil)
+
+	blocked, err := e.appStore.readPool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer blocked.Release()
+		short, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer stop()
+		if _, err := e.appStore.readPool.Acquire(short); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("short caller deadline: %v", err)
+		}
+		select {
+		case span := <-alerts:
+			t.Fatalf("caller deadline or host check emitted an alert: %+v", span)
+		default:
+		}
+		tracer := e.appStore.readPool.Config().ConnConfig.Tracer.(*dbPoolTracer)
+		var firstAlert *time.Time
+		for i, op := range []string{"account_hosts", "projects_view"} {
+			code, reply := e.callJSON(t, "POST", "/api/ops/"+op, doc{}, e.ownerHeaders())
+			if code != http.StatusServiceUnavailable {
+				t.Fatalf("%s with read pool occupied: %d %v", op, code, reply)
+			}
+			var span *obs.Span
+			select {
+			case span = <-alerts:
+			default:
+				t.Fatal("checkout timeout emitted no pool exhaustion span")
+			}
+			if span.Outcome != obs.Error || span.Attrs["fleet.pool"] != "read" || span.Attrs["fleet.pool.slots"] != "1" {
+				t.Fatalf("pool exhaustion signal %d: %+v", i+1, span)
+			}
+			if last := tracer.lastAlert.Load(); last == nil {
+				t.Fatal("Bugsink alert was not triggered")
+			} else if i == 0 {
+				firstAlert = last
+			} else if last != firstAlert {
+				t.Fatal("repeated checkout failure bypassed alert suppression")
+			}
+		}
+		// Host authentication is already cached. The write handler checks the
+		// holder with the read pool occupied, then reaches its account lookup.
+		code, reply := e.callJSON(t, "POST", "/api/hosts/accounts",
+			doc{"accountId": "missing-pool-test-account", "binding": "test", "platform": "linux",
+				"readiness": "ready", "nativeLoginObserved": nil, "quota": "", "reason": ""},
+			map[string]string{"Authorization": "Bearer " + host})
+		if code != http.StatusNotFound {
+			t.Fatalf("host account report with read pool occupied: %d %v", code, reply)
+		}
+	}()
+
+	// A scoped read resolves another holder on its own connection and
+	// restores the caller's row scope before reading account or project data.
+	p := &Person{Email: "scoped@trial.test", Grants: []personGrant{{Kind: "project", ID: "hello-world"}}}
+	if err := e.appStore.Read(ctx, scopedRequest(ctx, e.app, p), func(q *Request) error {
+		before, err := q.db().TxScope(q.ctx())
+		if err != nil {
+			return err
+		}
+		if allowed, err := holderMayRun(q, testOwnerEmail, "hello-world", ""); err != nil || !allowed {
+			t.Fatalf("scoped holder check: allowed=%v, error=%v", allowed, err)
+		}
+		after, err := q.db().TxScope(q.ctx())
+		if err != nil {
+			return err
+		}
+		if before != after {
+			t.Fatalf("scope changed from %+v to %+v", before, after)
+		}
+		if allowed, err := harnessAllowed(q, "pool-host", "codex"); err != nil || !allowed {
+			t.Fatalf("host harness check: allowed=%v, error=%v", allowed, err)
+		}
+		_, err = headTextsOf(q, "project", "hello-world")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rolledBack := false
+	err = e.appStore.Write(ctx, nil, nil, func(q *Request) error {
+		afterRollback(q, func() { rolledBack = true })
+		_, err := q.tx.Exec(q.ctx(), "SELECT pg_sleep(3)")
+		return err
+	})
+	if pgCode(err) != "57014" || !rolledBack {
+		t.Fatalf("statement timeout: error=%v, rolled back=%v", err, rolledBack)
+	}
+
+	rolledBack = false
+	err = e.appStore.Read(ctx, nil, func(q *Request) error {
+		afterRollback(q, func() { rolledBack = true })
+		// Wait for PostgreSQL's unsolicited termination without sending a
+		// statement that would reset the idle timer or race the socket close.
+		msg, err := q.tx.Conn().PgConn().ReceiveMessage(q.ctx())
+		if err != nil {
+			return err
+		}
+		if response, ok := msg.(*pgproto3.ErrorResponse); ok {
+			return pgconn.ErrorResponseToPgError(response)
+		}
+		return fmt.Errorf("unexpected idle backend message %T", msg)
+	})
+	if pgCode(err) != "25P03" || !rolledBack {
+		t.Fatalf("idle transaction timeout: error=%v, rolled back=%v", err, rolledBack)
+	}
+	for _, check := range []struct {
+		op   string
+		body doc
+	}{
+		{"account_hosts", doc{"harness": "codex"}},
+		{"projects_view", doc{}},
+		{"project_readiness", doc{"projectId": "hello-world", "mode": "status"}},
+		{"task_list", doc{"limit": 1}},
+	} {
+		if code, reply := e.callJSON(t, "POST", "/api/ops/"+check.op, check.body, e.ownerHeaders()); code != http.StatusOK {
+			t.Errorf("%s after contention: %d %v", check.op, code, reply)
+		}
+	}
+}
