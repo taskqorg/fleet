@@ -719,23 +719,26 @@ func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.
 	return artRows(rows), err
 }
 
-// Revisit an already settled delivery after coordinator startup. The reducer
-// owns the offer, rejection checks and closure of its recovery Problem.
-func wakeRetainedVisualResult(q *Request, id string) error {
+// Revisit retained delivery at startup even if an earlier wake ended in recovery.
+// The lifecycle reducer rechecks acceptance and owns any resulting transition.
+func wakeRetainedTaskDelivery(q *Request, id string) error {
 	t, err := taskLoad(q, id)
-	if err != nil || !needsDesignSelection(t) || t.State != db.TaskStateWaiting || t.HeldBy != nil {
+	if err != nil || t.State != db.TaskStateWaiting || t.HeldBy != nil || t.AcceptedAt != nil {
 		return err
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending {
 		return err
 	}
-	result, err := eligibleTaskResult(q, id, false, false, false, nil)
-	var conflict *HTTPError
-	if errors.As(err, &conflict) && conflict.Code == 409 {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if err != nil || !result.humanOnly {
+	if err != nil {
+		return err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil || !pr.Delivered {
 		return err
 	}
 	return wakeTask(q, id)
@@ -753,7 +756,7 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 		case "requireHumanAcceptance", "requiresHumanAcceptance", "manualAcceptance", "autoAccept", "acceptance", "prNumber",
 			"pullRequest", "prUrl", "branch", "liveCheck", "artifacts":
 		case "visualImpact":
-			if !needsDesignSelection(t) && !minorUITask(t) {
+			if designImpactOf(t.CompletionRequirements) != "nonvisual" && !needsDesignSelection(t) && !minorUITask(t) {
 				return false
 			}
 		default:
@@ -809,6 +812,10 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			return "", time.Time{}, err
 		}
 		return "", now.Add(time.Minute), nil
+	}
+	req, policyErr := taskAcceptancePolicy(t)
+	if policyErr == nil && !taskSelectsRetainedDelivery(t, req, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+		return "delivery selection changed", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery no longer matches the task requirements.")
 	}
 	requirement, err := taskLiveCheck(t)
 	if err != nil {

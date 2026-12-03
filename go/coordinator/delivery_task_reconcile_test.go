@@ -41,23 +41,28 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 	for i, tc := range []struct {
 		name, requirements                                                                                                        string
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
+		humanOffer, settledWake, changedSelection                                                                                 bool
 	}{
 		{name: "worker report", requirements: "{}"},
 		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
 		{name: "post-delivery verification", requirements: "{}", liveCheck: true},
 		{name: "failed post-install verification", requirements: "{}", liveCheck: true, failedCheck: true},
-		{name: "project opt-out", requirements: "{}", projectManual: true},
-		{name: "human required", requirements: `{"requireHumanAcceptance":true}`},
-		{name: "explicit requiresHumanAcceptance flag", requirements: `{"requiresHumanAcceptance":true}`, missingReport: true},
-		{name: "human required with malformed unrelated metadata", requirements: `{"requireHumanAcceptance":true,"branch":[]}`},
+		{name: "project opt-out", requirements: "{}", projectManual: true, humanOffer: true},
+		{name: "human required", requirements: `{"requireHumanAcceptance":true}`, humanOffer: true},
+		{name: "explicit requiresHumanAcceptance flag", requirements: `{"requiresHumanAcceptance":true}`, missingReport: true, humanOffer: true},
+		{name: "human required with malformed unrelated metadata", requirements: `{"requireHumanAcceptance":true,"branch":[]}`, humanOffer: true},
 
 		{name: "prior rejection", requirements: "{}", rejected: true},
 		{name: "verified delivery without work report", requirements: "{}", missingReport: true},
+		{name: "nonvisual delivery without work report", requirements: `{"visualImpact":"nonvisual"}`, missingReport: true},
+		{name: "reconcile retained nonvisual delivery after startup", requirements: `{"visualImpact":"nonvisual"}`, missingReport: true, settledWake: true},
+		{name: "startup preserves new delivery selection", requirements: `{"visualImpact":"nonvisual"}`, missingReport: true, settledWake: true, changedSelection: true},
+		{name: "nonvisual delivery still requires human acceptance", requirements: `{"visualImpact":"nonvisual","acceptance":"human"}`, missingReport: true, humanOffer: true},
 		{name: "delivery supersedes unhanded recovery", requirements: "{}", missingReport: true, queuedRecovery: true},
 		{name: "existing offer without work report", requirements: "{}", missingReport: true, existingOffer: true},
-		{name: "manual delivery without work report", requirements: `{"autoAccept":false}`, missingReport: true},
-		{name: "task requires live check before manual offer", requirements: `{"autoAccept":false}`, missingReport: true, liveCheck: true},
-		{name: "reportless wrapper cannot supersede verified earlier report", requirements: `{"visualImpact":"nonvisual"}`, liveCheck: true, earlierReport: true},
+		{name: "manual delivery without work report", requirements: `{"autoAccept":false}`, missingReport: true, humanOffer: true},
+		{name: "task requires live check before manual offer", requirements: `{"autoAccept":false}`, missingReport: true, liveCheck: true, humanOffer: true},
+		{name: "reportless wrapper cannot supersede verified earlier report", requirements: `{"visualImpact":"nonvisual","verificationEvidence":true}`, liveCheck: true, earlierReport: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := "delivery-auto"
@@ -231,6 +236,24 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			retain(pr)
 			retain(unknown) // An observer gap cannot revoke the prior exact installation.
+			if tc.settledWake {
+				// The previous coordinator retained proof and finished the wake in recovery.
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					task, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					return deliveredTaskDecision(q, task, nil, "The agent process finished without a successful work report.")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				exec(t, `UPDATE task_wake SET disposition='delivery requires recovery' WHERE id=$1`, "task:"+id)
+				retain(pr)
+				if tc.changedSelection {
+					exec(t, `UPDATE task SET result_destination=$2 WHERE id=$1`, id, "https://github.com/taskqorg/fleet/pull/999")
+				}
+				settleStartupTasks(e.ctx, e.app)
+			}
 			var earlierArtifact, legacyDecision string
 			if tc.liveCheck {
 				var proof db.TaskDeliveryResult
@@ -276,6 +299,13 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 			}
 			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			if tc.changedSelection {
+				if got := get(); got.State != "waiting" || questionCount() != 0 {
+					t.Fatalf("stale delivery moved task to %s with %d offers", got.State, questionCount())
+				}
+				assertTaskRecoveryProblem(t, e, id, "delivery", "no longer matches the task requirements")
+				return
+			}
 			if tc.earlierReport {
 				first := open()
 				if deref(first.ExecutionId) != "verified-"+id || !slices.Equal(jsonStrings(first.ArtifactIds), []string{earlierArtifact}) {
@@ -323,7 +353,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				assertTaskRecoveryProblem(t, e, id, "delivery", "previously rejected")
 				return
 			}
-			if tc.projectManual || tc.requirements != "{}" {
+			if tc.humanOffer {
 				if got := open(); original.Id != "" && got.Id != original.Id {
 					t.Fatalf("reconciliation replaced the same result offer: %s, want %s", got.Id, original.Id)
 				}
@@ -333,6 +363,15 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			task := get()
 			if task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
 				t.Fatalf("task state = %s, acceptedBy = %q", task.State, deref(task.AcceptedBy))
+			}
+			if tc.settledWake {
+				var problemOpen bool
+				var runs int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$2 AND state='open'),
+					(SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run')`,
+					id, taskRecoveryCause(id, "delivery")).Scan(&problemOpen, &runs); err != nil || problemOpen || runs != 1 {
+					t.Fatalf("startup recovery = open problem %v, %d agent runs, err %v", problemOpen, runs, err)
+				}
 			}
 			if retainedArtifact != "" && !slices.Contains(task.AcceptedArtifactIds, retainedArtifact) {
 				t.Fatalf("auto-acceptance lost the stored result artifact: %v", task.AcceptedArtifactIds)

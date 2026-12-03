@@ -209,12 +209,8 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 					VALUES ($1,$2,$3,$4,'prod',$5,6,'text/plain','diagnosis.txt','stored')`,
 					artifactID, project, tc.id, runID, sha256hex([]byte("result")))
 			}
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				_, err := settleIdleTask(q, tc.id)
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='awaiting result' WHERE id=$1`, tc.id)
+			settleStartupTasks(e.ctx, e.app)
 
 			var task contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": tc.id}, headers, &task)
