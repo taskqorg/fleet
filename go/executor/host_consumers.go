@@ -1,19 +1,22 @@
 package main
 
 import (
+	"cmp"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 )
 
 // hostPressure: the readings beside free memory that show what holds a host (docs/designs/fleet-host-cleanup.md#5-readings):
-// swap, the macOS compressor, /tmp when it is tmpfs, and the top memory consumers. Unreadable values stay absent.
-func hostPressure(out *contract.HostLoad) {
+// swap, the macOS compressor, /tmp when it is tmpfs, and the top memory and CPU consumers. Unreadable values stay absent.
+func hostPressure(out *contract.HostLoad, cpu *hostCPUSampler) []int64 {
 	if used, total, ok := swap(); ok {
 		out.SwapUsed, out.SwapTotal = &used, &total
 	}
@@ -23,47 +26,87 @@ func hostPressure(out *contract.HostLoad) {
 	if used, total, ok := tmpfs(); ok {
 		out.TmpUsed, out.TmpTotal = &used, &total
 	}
-	out.Top = topConsumers(5)
+	return cpu.sample(out)
 }
 
-// topConsumers: the n processes holding the most resident plus swapped memory. command is the program base name only
-// (no arguments or paths); fleet marks a Fleet program or a process carrying a run marker.
-func topConsumers(n int) []contract.HostConsumer {
-	// comm is the executable's path (macOS) or name (Linux), the last column so a path with spaces stays whole;
-	// user:32 keeps names such as fleet-ci-vm whole where ps would cut them to eight characters.
+type hostCPUSampler struct {
+	at   time.Time
+	prev map[int64]hostProcessSample
+}
+
+type hostProcessSample struct {
+	contract.HostCPUConsumer
+	cpuSeconds float64
+}
+
+func (s *hostCPUSampler) sample(out *contract.HostLoad) []int64 {
+	// comm is last so a macOS executable path with spaces stays whole.
 	user := "user="
 	if runtime.GOOS == "linux" {
-		user = "user:32=" // procps; BSD ps on macOS prints whole names already
+		user = "user:32="
 	}
-	b, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,"+user+",rss=,etime=,comm=").Output()
+	at := time.Now()
+	b, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,"+user+",rss=,etime=,time=,comm=").Output()
 	if err != nil {
+		*s = hostCPUSampler{}
 		return nil
 	}
-	var all []contract.HostConsumer
-	for _, l := range strings.Split(string(b), "\n") {
-		pid, user, rss, age, command, ok := psConsumer(l)
-		if !ok {
+	var samples []hostProcessSample
+	for _, line := range strings.Split(string(b), "\n") {
+		if p, ok := psConsumer(line); ok {
+			p.MemBytes += swappedBytes(int(p.Pid))
+			samples = append(samples, p)
+		}
+	}
+	s.rank(out, samples, at)
+	marked := make(map[int64]bool)
+	fleet := func(pid int64, user, command string) bool {
+		if _, seen := marked[pid]; !seen {
+			_, marked[pid] = processEnv(int(pid), runMarkerKey)
+		}
+		return marked[pid] || isFleetProgram(command) || strings.HasPrefix(user, "fleet")
+	}
+	for i := range out.Top {
+		p := &out.Top[i]
+		owned := fleet(p.Pid, *p.User, p.Command)
+		p.Fleet = &owned
+	}
+	var workers []int64
+	for i := range out.TopCpu {
+		p := &out.TopCpu[i]
+		p.Fleet = fleet(p.Pid, p.User, p.Command)
+		if marked[p.Pid] {
+			workers = append(workers, p.Pid)
+		}
+	}
+	return workers
+}
+
+func (s *hostCPUSampler) rank(out *contract.HostLoad, samples []hostProcessSample, at time.Time) {
+	interval := at.Sub(s.at).Seconds()
+	prev := s.prev
+	s.at, s.prev = at, make(map[int64]hostProcessSample, len(samples))
+	for _, p := range samples {
+		s.prev[p.Pid] = p
+		prior, ok := prev[p.Pid]
+		if !ok || interval <= 0 || p.Command != prior.Command || p.User != prior.User ||
+			math.Abs(p.AgeSeconds-prior.AgeSeconds-interval) > 2 || p.cpuSeconds < prior.cpuSeconds {
 			continue
 		}
-		all = append(all, contract.HostConsumer{Pid: int64(pid), User: &user, Command: command,
-			MemBytes: rss*1024 + swappedBytes(pid), AgeSeconds: &age})
+		p.CpuPct = 100 * (p.cpuSeconds - prior.cpuSeconds) / interval
+		out.TopCpu = append(out.TopCpu, p.HostCPUConsumer)
 	}
-	slices.SortFunc(all, func(a, b contract.HostConsumer) int {
-		switch {
-		case a.MemBytes > b.MemBytes:
-			return -1
-		case a.MemBytes < b.MemBytes:
-			return 1
-		}
-		return 0
+	slices.SortStableFunc(out.TopCpu, func(a, b contract.HostCPUConsumer) int {
+		return cmp.Compare(b.CpuPct, a.CpuPct)
 	})
-	all = all[:min(n, len(all))]
-	for i := range all {
-		_, marked := processEnv(int(all[i].Pid), runMarkerKey)
-		fleet := marked || isFleetProgram(all[i].Command) || strings.HasPrefix(*all[i].User, "fleet")
-		all[i].Fleet = &fleet
+	out.TopCpu = out.TopCpu[:min(5, len(out.TopCpu))]
+	slices.SortStableFunc(samples, func(a, b hostProcessSample) int {
+		return cmp.Compare(b.MemBytes, a.MemBytes)
+	})
+	for _, p := range samples[:min(5, len(samples))] {
+		out.Top = append(out.Top, contract.HostConsumer{Pid: p.Pid, User: &p.User, Command: p.Command,
+			MemBytes: p.MemBytes, AgeSeconds: &p.AgeSeconds})
 	}
-	return all
 }
 
 func isFleetProgram(command string) bool {
@@ -88,25 +131,25 @@ func topAttr(top []contract.HostConsumer) string {
 	return strings.Join(parts, ",")
 }
 
-// psConsumer parses one ps row (pid, user, rss in KB, etime, comm): the command is the base name of everything after
-// the fourth column, so "/Applications/Google Chrome.app/.../Google Chrome Helper" is "Google Chrome Helper".
-func psConsumer(l string) (pid int, user string, rss, age float64, command string, ok bool) {
-	rest := strings.TrimSpace(l)
-	var f [4]string
-	for i := range f {
+// psConsumer reads PID, user, RSS in KiB, elapsed time, CPU time and the executable name.
+func psConsumer(line string) (hostProcessSample, bool) {
+	rest := strings.TrimSpace(line)
+	var fields [5]string
+	for i := range fields {
 		j := strings.IndexAny(rest, " \t")
 		if j < 0 {
-			return
+			return hostProcessSample{}, false
 		}
-		f[i], rest = rest[:j], strings.TrimSpace(rest[j:])
+		fields[i], rest = rest[:j], strings.TrimSpace(rest[j:])
 	}
-	if rest == "" {
-		return
+	pid, pidErr := strconv.ParseInt(fields[0], 10, 64)
+	rss, rssErr := strconv.ParseUint(fields[2], 10, 64)
+	if rest == "" || pidErr != nil || pid <= 0 || rssErr != nil {
+		return hostProcessSample{}, false
 	}
-	pid, err := strconv.Atoi(f[0])
-	if err != nil {
-		return
-	}
-	rss, _ = strconv.ParseFloat(f[2], 64)
-	return pid, f[1], rss, psTime(f[3]), strings.TrimSuffix(filepath.Base(rest), ":"), true
+	return hostProcessSample{
+		HostCPUConsumer: contract.HostCPUConsumer{Pid: pid, User: fields[1],
+			Command: strings.TrimSuffix(filepath.Base(rest), ":"), MemBytes: float64(rss) * 1024, AgeSeconds: psTime(fields[3])},
+		cpuSeconds: psTime(fields[4]),
+	}, true
 }

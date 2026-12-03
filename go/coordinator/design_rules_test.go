@@ -853,6 +853,9 @@ var designRulesOwned = map[string]map[string]string{
 	"stream.go": {
 		"R-GO": "S6: HTTP/stream plumbing: the LISTEN fleet_change connection (reconnected after a second), the feed loop that reads behind it, and the ping ticker of each open /api/stream",
 	},
+	"host_metrics.go": {
+		"R-SQL": "S2 covers PostgreSQL: host metrics and pressure rules read ClickHouse heartbeats, which sqlc cannot generate",
+	},
 	"telemetry.go": {
 		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries (telemetry_summary, telemetry_trace, the purge's span deletes), which sqlc cannot generate",
 	},
@@ -862,7 +865,7 @@ var designRulesOwned = map[string]map[string]string{
 		"R-TX":  "S6: uses single-attempt store.readOnce/store.writeOnce so durable queue steps report serialization/deadlock errors directly to the kit's retry accounting and cohort bisection",
 	},
 	"rules.go": {
-		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries of the span rules (absence-host, absence-pass, error-spike, host-saturation), which sqlc cannot generate",
+		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries of the span rules (absence-host, absence-pass, error-spike), which sqlc cannot generate",
 	},
 	"rules_cleanup.go": {
 		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries of disk-growth, orphan and telemetry_disk (docs/designs/fleet-host-cleanup.md#13-rules), which sqlc cannot generate",

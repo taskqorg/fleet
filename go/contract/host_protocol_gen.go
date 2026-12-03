@@ -1748,6 +1748,21 @@ func (v *HostArtifactListRequest) Validate() error {
 	return nil
 }
 
+type HostCPUConsumer struct {
+	AgeSeconds float64 `json:"ageSeconds"`
+	Command    string  `json:"command"`
+	CpuPct     float64 `json:"cpuPct"`
+	Fleet      bool    `json:"fleet"`
+	MemBytes   float64 `json:"memBytes"`
+	Pid        int64   `json:"pid"`
+	User       string  `json:"user"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostCPUConsumer) Validate() error {
+	return nil
+}
+
 type HostConsumer struct {
 	AgeSeconds *float64 `json:"ageSeconds,omitempty"`
 	Command    string   `json:"command"`
@@ -1947,24 +1962,30 @@ func (v *HostInventorySession) Validate() error {
 }
 
 type HostLoad struct {
-	Cpus          *int64         `json:"cpus,omitempty"`
-	DiskFree      *float64       `json:"diskFree,omitempty"`
-	DiskTotal     *float64       `json:"diskTotal,omitempty"`
-	Load1         *float64       `json:"load1,omitempty"`
-	MemCompressed *float64       `json:"memCompressed,omitempty"`
-	MemFree       *float64       `json:"memFree,omitempty"`
-	MemTotal      *float64       `json:"memTotal,omitempty"`
-	SwapTotal     *float64       `json:"swapTotal,omitempty"`
-	SwapUsed      *float64       `json:"swapUsed,omitempty"`
-	TmpTotal      *float64       `json:"tmpTotal,omitempty"`
-	TmpUsed       *float64       `json:"tmpUsed,omitempty"`
-	Top           []HostConsumer `json:"top,omitempty"`
+	Cpus          *int64            `json:"cpus,omitempty"`
+	DiskFree      *float64          `json:"diskFree,omitempty"`
+	DiskTotal     *float64          `json:"diskTotal,omitempty"`
+	Load1         *float64          `json:"load1,omitempty"`
+	MemCompressed *float64          `json:"memCompressed,omitempty"`
+	MemFree       *float64          `json:"memFree,omitempty"`
+	MemTotal      *float64          `json:"memTotal,omitempty"`
+	SwapTotal     *float64          `json:"swapTotal,omitempty"`
+	SwapUsed      *float64          `json:"swapUsed,omitempty"`
+	TmpTotal      *float64          `json:"tmpTotal,omitempty"`
+	TmpUsed       *float64          `json:"tmpUsed,omitempty"`
+	Top           []HostConsumer    `json:"top,omitempty"`
+	TopCpu        []HostCPUConsumer `json:"topCpu,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostLoad) Validate() error {
 	for i := range v.Top {
 		if err := Check(&v.Top[i], "top"); err != nil {
+			return err
+		}
+	}
+	for i := range v.TopCpu {
+		if err := Check(&v.TopCpu[i], "topCpu"); err != nil {
 			return err
 		}
 	}

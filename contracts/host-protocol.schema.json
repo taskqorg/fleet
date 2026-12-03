@@ -628,6 +628,12 @@
           "$comment": "the host's top memory consumers, resident plus swapped bytes, largest first (docs/designs/fleet-host-cleanup.md#5-readings)",
           "type": "array",
           "items": { "$ref": "#/$defs/HostConsumer" }
+        },
+        "topCpu": {
+          "$comment": "Top five processes by CPU use between samples, highest first",
+          "type": "array",
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/HostCPUConsumer" }
         }
       }
     },
@@ -702,6 +708,19 @@
         "memBytes": { "type": "number", "minimum": 0 },
         "ageSeconds": { "type": "number", "minimum": 0 },
         "fleet": { "$comment": "carries a run marker, is a Fleet program or runs as a dedicated Fleet user (fleet*)", "type": "boolean" }
+      }
+    },
+    "HostCPUConsumer": {
+      "type": "object",
+      "required": ["pid", "user", "command", "cpuPct", "memBytes", "ageSeconds", "fleet"],
+      "properties": {
+        "pid": { "type": "integer", "minimum": 1 },
+        "user": { "type": "string" },
+        "command": { "$comment": "Program base name", "type": "string" },
+        "cpuPct": { "$comment": "Interval CPU utilization as a percentage of one logical CPU", "type": "number", "minimum": 0 },
+        "memBytes": { "type": "number", "minimum": 0 },
+        "ageSeconds": { "type": "number", "minimum": 0 },
+        "fleet": { "type": "boolean" }
       }
     },
     "HarnessVersion": {

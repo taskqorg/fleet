@@ -141,7 +141,7 @@ func TestSessionBusy(t *testing.T) {
 // unless marked. Risk: a saturated host is reported without what saturates it.
 func TestHostPressureReadings(t *testing.T) {
 	var l contract.HostLoad
-	hostPressure(&l)
+	hostPressure(&l, &hostCPUSampler{})
 	if l.SwapTotal == nil || l.SwapUsed == nil || len(l.Top) == 0 || len(l.Top) > 5 {
 		t.Fatalf("%+v", l)
 	}
