@@ -262,7 +262,7 @@ Smoke and schema drift checks start PostgreSQL test servers from `PATH` or `/usr
 
 CI requires `go` and `app` on every PR and merge group, about a minute each, with no test selection or race build.
 
-After merge, the [release train](docs/designs/fleet-delivery-pipeline.md#4-automatic-release) batches unreleased runtime changes every 20 minutes, with manual dispatch for urgent releases. Documentation and other non-runtime changes alone skip publication and host updates. Native releases build archives and run Linux selftests and the migration check.
+Pushes to `main` start the [release train](docs/designs/fleet-delivery-pipeline.md#4-automatic-release), which batches unreleased runtime changes in 20-minute slots. The schedule provides recovery and manual dispatch handles urgent releases. Documentation and other non-runtime changes alone skip publication and host updates. Native releases build archives and run Linux selftests and the migration check.
 
 `pnpm run build` runs `app:build` (typecheck and bundle) and `go:build` (Go binaries in `go/bin/`, including the standalone [fleet-watch](go/watch/README.md) client).
 

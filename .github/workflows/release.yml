@@ -6,6 +6,9 @@
 # Every host's fleet-update installs it by itself. Least privilege: each job gets only what it writes.
 name: release
 on:
+  push:
+    branches: [main]
+  # Recovery for missed or failed automatic runs.
   schedule:
     - cron: '7,27,47 * * * *'
   # Urgent release, including while paused. Empty means the head of main.
@@ -23,7 +26,7 @@ jobs:
   gate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
       actions: read
@@ -42,9 +45,27 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PAUSE: ${{ github.event_name == 'schedule' && vars.FLEET_RELEASE_PAUSE || '' }}
+      PAUSE: ${{ github.event_name != 'workflow_dispatch' && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
     steps:
+      - id: pace
+        name: Wait for the release train slot
+        if: github.event_name == 'push' && env.PAUSE == ''
+        run: |
+          # Anchor to creation, so time spent queued counts toward the wait.
+          created=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601') || created=
+          now=$(date -u +%s)
+          if ! [[ "$created" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Release run creation time unavailable; pacing from the current time"
+            created=$now
+          fi
+          interval=$((20 * 60))
+          offset=$((7 * 60))
+          wait=$((created - (created - offset) % interval + interval - now))
+          if (( wait > 0 )); then
+            echo "Waiting ${wait}s for the release train slot"
+            sleep "$wait"
+          fi
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -117,6 +138,7 @@ jobs:
       - name: Wait for exact-candidate qualification
         id: qualify
         if: steps.check.outputs.release == 'true'
+        timeout-minutes: 30
         env:
           SHA: ${{ steps.check.outputs.sha }}
           UI: ${{ steps.check.outputs.ui }}
@@ -236,10 +258,10 @@ jobs:
   # GitHub refuses the workflow token (it cannot hold the workflows permission) a new tag on a commit whose
   # .github/workflows differ from the head of main: HTTP 403 "Resource not accessible by integration" (run 43237511138,
   # 2026-11-12: main had moved on to a merge that changed workflows). The next train considers that newer head.
-  # Scheduled runs only: a dispatched commit keeps its chosen source.
+  # Automatic runs only: a dispatched commit keeps its chosen source.
   supersede:
     needs: [gate, build]
-    if: always() && github.event_name == 'schedule' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
+    if: always() && github.event_name != 'workflow_dispatch' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
