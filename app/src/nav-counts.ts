@@ -13,8 +13,8 @@ import type { NavCount, Tone } from '../../packages/ui/src/index.ts';
 type Read = Ops['nav_counts']['reply'];
 /** The last read, for the saved-views menu: which view each counter counts as the server resolved it. */
 const lastRead = cell<Read | null>(null);
-// Hosts offline needs a look (OR-18); the other counters are plain amounts of work.
-const TONES: Record<string, Tone> = { hosts: 'attention' };
+// Open questions and offline hosts need a look (OR-18).
+const TONES: Record<string, Tone> = { questions: 'attention', hosts: 'attention' };
 
 /** Each section's counter by section id, none while unread; ready: access is open and the person's settings are read. */
 export function useNavCounts(ready: MaybeAccessor<boolean>): Accessor<Record<string, NavCount>> {
