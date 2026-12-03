@@ -13,11 +13,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (e *executor) teardownSession(cmd contract.Command, cid, session string) contract.Teardown {
+func (e *executor) teardownSession(cmd contract.Command, cid, session string) (result contract.Teardown) {
 	if cmd.Teardown == nil || cmd.Teardown.Payload == nil {
 		return refusedTeardown("cleanup-context-unknown")
 	}
 	p := cmd.Teardown.Payload
+	probeOutput := false
+	if e.url != "" && projectPersonal(p.Project) {
+		dir := e.commandDir(session, workspaceKey(cmd))
+		defer func() { e.recordPersonalTeardown(cmd, dir, result, probeOutput) }()
+	}
 	if p.RetentionTeardown == nil || !*p.RetentionTeardown {
 		return refusedTeardown("legacy-teardown-unverified")
 	}
@@ -78,6 +83,7 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) co
 	if p.OutputsStored != nil && *p.OutputsStored {
 		proof = p.OutputProof
 	}
+	probeOutput = true
 	data := teardownWith(dir, workspaceSession(session, key), top, project, teardownOptions{
 		deleteBranch:   p.DeleteBranch != nil && *p.DeleteBranch,
 		detached:       p.Branch != nil && !*p.Branch,

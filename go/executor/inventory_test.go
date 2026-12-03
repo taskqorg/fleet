@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,7 +11,97 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/obs"
 )
+
+// The real inventory and cleanup paths use the same opaque workspace identity.
+// An overlapping launch protects the output, and unverified paths stay unknown.
+func TestPersonalOutputWorkspaceTrace(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	requests := make(chan contract.HostInventoryRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req contract.HostInventoryRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad fixture request", http.StatusBadRequest)
+			return
+		}
+		requests <- req
+		w.Write([]byte(`{"keep":1,"teardown":[],"unknown":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), host: "fixture-host", url: server.URL, db: journal(t)}
+	const session, execution, workspace = "fixture-session", "fixture-execution", "fixture-workspace"
+	dir := e.commandDir(session, workspace)
+	worktree := filepath.Join(dir, "worktree")
+	mustWriteCleanup(t, filepath.Join(worktree, ".git"), "fixture registration")
+	mustWriteCleanup(t, filepath.Join(worktree, "source"), "source fixture")
+	output := mustWriteCleanup(t, filepath.Join(worktree, "output", "private-result"), "output fixture")
+	input := mustWriteCleanup(t, filepath.Join(dir, "input", "private-input"), "input fixture")
+
+	var spans []*obs.Span
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "personal-output.cleanup" {
+			spans = append(spans, s)
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+	e.inventoryPass([]string{e.sessions}, false, nil)
+	var req contract.HostInventoryRequest
+	select {
+	case req = <-requests:
+	default:
+		t.Fatal("inventory request was not observed")
+	}
+	var keys map[string]map[string]string
+	if err := json.Unmarshal(req.PersonalOutputKeys, &keys); err != nil {
+		t.Fatal(err)
+	}
+	key := keys[session][contract.WorkspaceDirectory(workspace)]
+	if len(key) != 32 || len(req.Sessions) != 1 || req.Sessions[0].Output == nil || !*req.Sessions[0].Output {
+		t.Fatal("missing key for the workspace counted by inventory")
+	}
+
+	if err := e.launch(execution, "fixture-start", session); err != nil {
+		t.Fatal(err)
+	}
+	project := M{"data": "personal"}
+	teardown := typedCommand(M{"kind": "teardown", "id": "fixture-teardown", "executionId": execution,
+		"sessionId": session, "payload": M{"project": project, "workspaceKey": workspace, "retentionTeardown": true}})
+	if result := e.teardownSession(teardown, "fixture-teardown", session); str0(result.Reason) != string(contract.InventoryOutcomeBusyLaunch) || !exists(output) || !exists(input) {
+		t.Fatal("the overlapping launch did not protect staging")
+	}
+	run := typedCommand(M{"kind": "start", "id": "fixture-start", "executionId": execution,
+		"sessionId": session, "payload": M{"project": project, "workspaceKey": workspace}})
+	e.personalOutputCollectionSkipped(run, dir)
+	if !exists(output) || !exists(input) {
+		t.Fatal("a skipped collection removed staging")
+	}
+	e.dropPersonalOutput(run, dir, []string{"worktree", "output"})
+	if exists(output) || exists(input) || !exists(filepath.Join(worktree, "source")) {
+		t.Fatal("run-end staging cleanup changed")
+	}
+	link := filepath.Join(root, "unverified")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.observePersonalOutput(link, "skipped"); got != "unknown" {
+		t.Fatalf("unverified workspace read as %q", got)
+	}
+	want := []string{"skipped", "skipped", "absent"}
+	if len(spans) != len(want) {
+		t.Fatalf("cleanup observations = %d, want %d", len(spans), len(want))
+	}
+	for i, span := range spans {
+		if span.TraceID != key || span.Attrs["fleet.cleanup.outcome"] != want[i] || str0(span.ExecutionID) != execution {
+			t.Fatalf("cleanup observation %d did not match the scan key and outcome", i)
+		}
+		for _, private := range []string{root, session, workspace, "private-result", "private-input", "output fixture", "input fixture"} {
+			if strings.Contains(enc(span), private) {
+				t.Fatal("cleanup observation exposed fixture data")
+			}
+		}
+	}
+}
 
 // Requirement: docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind: a run's stored outputs
 // are not work, so a teardown with outputs stored removes the worktree that only output/ made dirty, and an unknown

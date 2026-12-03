@@ -23,13 +23,14 @@ import (
 
 // inventoryEntry: one session directory with a worktree, as measured.
 type inventoryEntry struct {
-	root, id   string
-	legacy     bool
-	worktrees  []string // the worktree directories in it (worktree, workspaces/*/worktree)
-	bytes      int64
-	changed    time.Time
-	output     bool
-	outputOnly *bool
+	root, id        string
+	legacy          bool
+	worktrees       []string // the worktree directories in it (worktree, workspaces/*/worktree)
+	bytes           int64
+	changed         time.Time
+	output          bool
+	outputWorktrees []string
+	outputOnly      *bool
 }
 
 // worktreesIn: the worktree directories of a session directory (its own and its workspaces'); set-aside copies
@@ -108,6 +109,7 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 			for _, w := range ws {
 				if _, err := os.Lstat(filepath.Join(w, "output")); err == nil {
 					e.output = true
+					e.outputWorktrees = append(e.outputWorktrees, w)
 					cmd := hardenedGit("-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 					var status bytes.Buffer
 					cmd.Stdout = &status
@@ -250,16 +252,29 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 		return cleanupLedger{}
 	}
 	req := contract.HostInventoryRequest{Sessions: make([]contract.HostInventorySession, 0, len(entries)), Disk: &disk, RetentionTeardown: new(true)}
+	secret, _ := inventorySecret(e.root)
+	keys := make(map[string]map[string]string)
 	for _, en := range entries {
+		direct := filepath.Join(en.root, en.id, "worktree")
 		workspaces := make([]string, 0, len(en.worktrees))
 		for _, worktree := range en.worktrees {
-			key := ""
-			if worktree != filepath.Join(en.root, en.id, "worktree") {
-				key = filepath.Base(filepath.Dir(worktree))
+			workspaces = append(workspaces, inventoryWorkspaceDirectory(worktree, direct))
+		}
+		// Match the existing last-root-wins handling for duplicate session IDs.
+		delete(keys, en.id)
+		if secret != nil && len(en.outputWorktrees) > 0 {
+			keys[en.id] = make(map[string]string, len(en.outputWorktrees))
+			for _, w := range en.outputWorktrees {
+				keys[en.id][inventoryWorkspaceDirectory(w, direct)] = personalOutputKey(secret, e.host, w)
 			}
-			workspaces = append(workspaces, key)
 		}
 		req.Sessions = append(req.Sessions, contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), ChangedAt: float64(en.changed.UnixMilli()), Output: &en.output, OutputOnly: en.outputOnly, Workspaces: workspaces})
+	}
+	if secret != nil {
+		req.PersonalOutputKeys = json.RawMessage(enc(keys))
+		if len(enc(req)) > maxRequestBytes {
+			req.PersonalOutputKeys = nil
+		}
 	}
 	ctx, cancel := context.WithTimeout(e.baseCtx(), time.Minute)
 	defer cancel()
@@ -267,6 +282,13 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	report, c := e.reconcileInventory(startedAt, entries, a, diagnostic)
 	e.lastInventory.Store(report)
 	return c
+}
+
+func inventoryWorkspaceDirectory(worktree, direct string) string {
+	if worktree == direct {
+		return ""
+	}
+	return filepath.Base(filepath.Dir(worktree))
 }
 
 // Only Fleet session IDs are reported. An arbitrary legacy directory name can contain private text.
@@ -377,11 +399,4 @@ func (e *executor) teardownUnknown(w, session string) (cleanupLedger, contract.I
 func projectPersonal(project map[string]json.RawMessage) bool {
 	var d string
 	return json.Unmarshal(project["data"], &d) == nil && d == "personal"
-}
-
-// dropPersonal: a personal project's run leaves its outputs and inputs nowhere on disk once its uploads are queued
-// (the upload reads its own spool copy).
-func dropPersonal(dir string, output []string) {
-	_ = removeTree(filepath.Join(append([]string{dir}, output...)...))
-	_ = removeTree(filepath.Join(dir, "input"))
 }

@@ -1029,6 +1029,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	}
 	var declared []string
 	if e.artifacts(dir, output, execution, &declared) != nil {
+		e.personalOutputCollectionSkipped(l.command, dir)
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
@@ -1041,8 +1042,8 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		l.seq++
 		_ = e.event(l.command, l.seq, "mcp.diagnostics_unavailable", M{"reason": "safe receipt collection failed"})
 	}
-	if c := l.command; c.Start != nil && c.Start.Payload != nil && projectPersonal(c.Start.Payload.Project) {
-		dropPersonal(dir, output)
+	if personalAgentRun(l.command) {
+		e.dropPersonalOutput(l.command, dir, output)
 	}
 	// The coordinator holds a completed run with required artifacts still uploading as waiting.
 	e.declared = declared

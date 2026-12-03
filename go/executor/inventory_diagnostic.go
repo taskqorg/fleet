@@ -42,9 +42,12 @@ func (e *executor) newInventoryDiagnostic() *inventoryDiagnostic {
 	}}
 }
 
-// The executor already holds its data root lock. Publish the private key file only after its contents are written.
+const inventoryKeyFile = "inventory-diagnostic.key"
+
+// Publish the private key only after writing it. Concurrent scan and cleanup
+// callers must use the same key even when they first observe the workspace.
 func inventorySecret(root string) ([]byte, error) {
-	path := filepath.Join(root, "inventory-diagnostic.key")
+	path := filepath.Join(root, inventoryKeyFile)
 	stored, err := hostSecret(path)
 	if err == nil {
 		key, err := hex.DecodeString(stored)
@@ -70,12 +73,22 @@ func inventorySecret(root string) ([]byte, error) {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
-	return key, os.Rename(f.Name(), path)
+	if err := os.Link(f.Name(), path); err != nil {
+		if os.IsExist(err) {
+			return inventorySecret(root)
+		}
+		return nil, err
+	}
+	return key, nil
 }
 
 func (d *inventoryDiagnostic) key(path string) string {
-	mac := hmac.New(sha256.New, d.secret)
-	mac.Write([]byte(d.host + "\x00" + filepath.Clean(path)))
+	return inventoryPathKey(d.secret, d.host, path)
+}
+
+func inventoryPathKey(secret []byte, namespace, path string) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(namespace + "\x00" + filepath.Clean(path)))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

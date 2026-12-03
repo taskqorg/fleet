@@ -1383,14 +1383,15 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 	}
 	var declared []string
 	if e.artifacts(dir, output, execution, &declared) != nil {
+		e.personalOutputCollectionSkipped(l.command, dir)
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
 		return true, e.finish(l.command, "failed", l.native)
 	}
 	e.workerDiagnostics(dir, execution, l.command, ex.Seq+1)
-	if c := l.command; c.Start != nil && c.Start.Payload != nil && projectPersonal(c.Start.Payload.Project) {
-		dropPersonal(dir, output)
+	if personalAgentRun(l.command) {
+		e.dropPersonalOutput(l.command, dir, output)
 	}
 	e.declared = declared
 	if l.trial != nil {

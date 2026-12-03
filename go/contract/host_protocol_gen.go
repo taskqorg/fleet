@@ -1908,9 +1908,10 @@ func (v *HostInventoryReply) Validate() error {
 }
 
 type HostInventoryRequest struct {
-	Disk              *HostDisk              `json:"disk,omitempty"`
-	RetentionTeardown *bool                  `json:"retentionTeardown,omitempty"`
-	Sessions          []HostInventorySession `json:"sessions"`
+	Disk               *HostDisk              `json:"disk,omitempty"`
+	PersonalOutputKeys json.RawMessage        `json:"personalOutputKeys,omitempty"`
+	RetentionTeardown  *bool                  `json:"retentionTeardown,omitempty"`
+	Sessions           []HostInventorySession `json:"sessions"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

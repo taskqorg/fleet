@@ -4,11 +4,98 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
+
+// A count keeps its existing unit and cleanup verdict. Only the counted
+// personal entries receive links, each with matching workspace run evidence.
+func TestInventoryPersonalOutputAttribution(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, project, public = "personal-output-fixture", "personal-fixture", "public-fixture"
+	for id, class := range map[string]string{project: "personal", public: "public"} {
+		var created doc
+		e.opInto(t, "project_create", doc{"requestId": id, "id": id, "content": doc{
+			"settings":     doc{"id": id, "name": id, "data": class, "contextFiles": []string{}},
+			"contextFiles": []doc{},
+		}}, e.ownerHeaders(), &created)
+	}
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux"}, headers); code != 200 {
+		t.Fatalf("fixture poll returned %d", code)
+	}
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	publicSID := newID()
+	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+	lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES($1,$2,$3)", publicSID, public, testOwnerEmail)
+	workspace := contract.WorkspaceDirectory("fixture transition")
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2, project_id=$3, data=$4 WHERE id=$1", run, host, project,
+		jsonBytes(doc{"dispatch": doc{"workspaceKey": "fixture transition"}}))
+
+	var scans []*obs.Span
+	var mu sync.Mutex
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "personal-output.inventory" {
+			mu.Lock()
+			defer mu.Unlock()
+			scans = append(scans, s)
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+	activeKey, unknownKey := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	report := contract.HostInventoryRequest{
+		Sessions: []contract.HostInventorySession{
+			{Id: sid, Output: ptr(true), Workspaces: []string{workspace, ""}},
+			{Id: publicSID, Output: ptr(true), Workspaces: []string{""}},
+		},
+		PersonalOutputKeys: jsonBytes(doc{
+			sid:       doc{workspace: activeKey, "": unknownKey, "unlisted": strings.Repeat("c", 32)},
+			publicSID: doc{"": strings.Repeat("d", 32)},
+		}),
+		RetentionTeardown: ptr(true),
+	}
+	inventory := func(want []string) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/hosts/inventory", report, headers)
+		if code != 200 || reply["keep"] != float64(1) {
+			t.Fatalf("active run verdict changed: %d %v", code, reply)
+		}
+		findings, err := cleanupStateRules(e.ctx, e.app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		for _, f := range findings {
+			if f.Rule != "personal-output" {
+				continue
+			}
+			count++
+			if f.Subject != project || f.Value != 1 || !slices.Equal(f.Exemplars, want) {
+				t.Fatalf("wrong scope, count or exemplars: %+v", f)
+			}
+		}
+		if count != 1 {
+			t.Fatalf("got %d personal-output findings", count)
+		}
+	}
+	inventory([]string{activeKey, unknownKey})
+	report.PersonalOutputKeys = nil // old executor
+	inventory(nil)
+	report.PersonalOutputKeys = json.RawMessage(`["malformed optional metadata"]`)
+	inventory(nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(scans) != 2 || scans[0].TraceID != activeKey || scans[0].Attrs["fleet.run.state"] != "running" ||
+		deref(scans[0].ExecutionID) != run || scans[1].TraceID != unknownKey || scans[1].Attrs["fleet.run.state"] != "unknown" ||
+		scans[1].ExecutionID != nil || deref(scans[0].ProjectID) != project || deref(scans[1].ProjectID) != project {
+		t.Fatalf("inventory trace did not preserve workspace, project and state: %+v", scans)
+	}
+}
 
 // Requirement: docs/designs/fleet-host-cleanup.md#11-inventory-reconcile: an inventory tears down only settled
 // sessions of the kinds that end (pipeline steps, archived or delivered sessions), never one with work in flight, and
