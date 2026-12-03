@@ -437,7 +437,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", now.Add(15 * time.Second), nil
 	}
 	// Idle state follows retained work even when a reply, delivery, or existing Problem owns the next action.
-	if _, err := settleTask(q, t.ID, ""); err != nil {
+	state, err := settleTask(q, t.ID, "")
+	if err != nil {
 		return "", time.Time{}, err
 	}
 	if bindingFailure {
@@ -491,6 +492,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" || e == nil {
+		if state == "waiting" && latest.ID == "" {
+			return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, "", "",
+				"Fleet found no retained primary execution or queued work for this task.", "missing_result")
+		}
 		wakeDispatchAfter(q)
 		return "existing task lifecycle", time.Time{}, nil
 	}

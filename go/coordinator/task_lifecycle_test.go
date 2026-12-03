@@ -66,6 +66,7 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 		{"reported incomplete", "succeeded", `data='{"report":{"outcome":"failed"}}'`, "waiting", "awaiting recovery"},
 		{"awaiting result", "succeeded", `data='{"report":{"outcome":"succeeded"}}'`, "waiting", "awaiting result"},
 		{"awaiting implementation", "succeeded", "project_id='fleet',profile_id='codex-designer'", "waiting", "awaiting implementation"},
+		{"missing primary execution", "succeeded", "task_id=NULL", "waiting", "awaiting recovery"},
 		{"active execution", "running", "", "in_progress", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,6 +98,20 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 			}
 			if gotState != tc.wantState || gotReason != tc.wantReason {
 				t.Fatalf("task = %q / %q, want %q / %q", gotState, gotReason, tc.wantState, tc.wantReason)
+			}
+			if tc.name == "missing primary execution" {
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				assertTaskRecoveryProblem(t, e, taskID, "missing_result", "no retained primary execution")
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				var disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1", "task:"+taskID).Scan(&disposition); err != nil || disposition != "recovery problem" {
+					t.Fatalf("repaired task wake = %q, %v, want a settled recovery Problem", disposition, err)
+				}
 			}
 		})
 	}

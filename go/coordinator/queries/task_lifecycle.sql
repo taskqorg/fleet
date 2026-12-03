@@ -97,7 +97,7 @@ WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
 ORDER BY qq.answered_at,qq.id LIMIT $1;
 
 -- name: TaskInactiveInProgress :many
--- Repair the stored state separately from wake admission; a Problem may already own recovery.
+-- Repair the stored state even when a Problem already owns recovery.
 SELECT t.id FROM task t
 WHERE t.state='in_progress' AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
@@ -130,9 +130,11 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
-   ) OR (t.wait_reason='awaiting recovery' AND NOT EXISTS (
-    SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
-   )) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
+   ) OR (t.wait_reason='awaiting recovery'
+    AND NOT EXISTS (SELECT 1 FROM task_wake checked WHERE checked.id='task:'||t.id AND checked.disposition IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id)
+   ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
+    AND (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
      FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run')
       AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))) ORDER BY e.seq DESC LIMIT 1)))

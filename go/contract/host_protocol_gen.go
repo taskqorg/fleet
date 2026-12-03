@@ -1594,6 +1594,7 @@ const (
 	FleetEventTypeScriptPersonalCleanup FleetEventType = "script.personal-cleanup"
 	FleetEventTypeTrialRemoved          FleetEventType = "trial.removed"
 	FleetEventTypeProcessClosed         FleetEventType = "process.closed"
+	FleetEventTypeProcessCleanupUnknown FleetEventType = "process.cleanup_unknown"
 	FleetEventTypeProcessReconciled     FleetEventType = "process.reconciled"
 	FleetEventTypeResourceObservation   FleetEventType = "resource.observation"
 	FleetEventTypeProtocolWrite         FleetEventType = "protocol.write"
@@ -1605,7 +1606,7 @@ const (
 )
 
 // FleetEventTypeValues lists every FleetEventType in schema order.
-var FleetEventTypeValues = []FleetEventType{FleetEventTypePreparation, FleetEventTypePreparationFailed, FleetEventTypeHarness, FleetEventTypeSetup, FleetEventTypeReadiness, FleetEventTypeReadinessFailed, FleetEventTypeCheckoutSynced, FleetEventTypeSyncFailed, FleetEventTypeTeardown, FleetEventTypeScriptStarted, FleetEventTypeScriptTimeout, FleetEventTypeScriptPersonalCleanup, FleetEventTypeTrialRemoved, FleetEventTypeProcessClosed, FleetEventTypeProcessReconciled, FleetEventTypeResourceObservation, FleetEventTypeProtocolWrite, FleetEventTypeProtocolFailed, FleetEventTypeSteerResult, FleetEventTypeLimitReading, FleetEventTypeOutboxFailed, FleetEventTypeUnparsed}
+var FleetEventTypeValues = []FleetEventType{FleetEventTypePreparation, FleetEventTypePreparationFailed, FleetEventTypeHarness, FleetEventTypeSetup, FleetEventTypeReadiness, FleetEventTypeReadinessFailed, FleetEventTypeCheckoutSynced, FleetEventTypeSyncFailed, FleetEventTypeTeardown, FleetEventTypeScriptStarted, FleetEventTypeScriptTimeout, FleetEventTypeScriptPersonalCleanup, FleetEventTypeTrialRemoved, FleetEventTypeProcessClosed, FleetEventTypeProcessCleanupUnknown, FleetEventTypeProcessReconciled, FleetEventTypeResourceObservation, FleetEventTypeProtocolWrite, FleetEventTypeProtocolFailed, FleetEventTypeSteerResult, FleetEventTypeLimitReading, FleetEventTypeOutboxFailed, FleetEventTypeUnparsed}
 
 // Valid: v is one of the schema's values.
 func (v FleetEventType) Valid() bool {

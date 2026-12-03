@@ -817,7 +817,7 @@ func runWorker(args []string) error {
 		mu.Unlock()
 		if ownedErr != nil {
 			l.seq++
-			_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: "process.cleanup_unknown", Data: json.RawMessage(enc(M{"reason": ownedErr.Error()}))})
+			_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: string(contract.FleetEventTypeProcessCleanupUnknown), Data: json.RawMessage(enc(M{"reason": ownedErr.Error()}))})
 		}
 		l.orphans = cleanupRun(spec.DataDir, spec.Execution)
 		return groupErr == nil
