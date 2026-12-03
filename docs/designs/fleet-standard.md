@@ -52,6 +52,12 @@ commit or rollback only through `afterCommit(q, fn)` and `afterRollback(q, fn)` 
 `store.go` and `tx.go`). The auth cache is fenced and cleared only by writes holding `GLOBAL` (which all
 person, grant, initial-member and host writes hold). A background pass holds `GLOBAL` or `DISPATCH` for one
 unit of its work (one placement, one step), never for its whole queue: every write that needs them waits only that long.
+Host holder authorization reads live grants in the caller's transaction, temporarily widening row scope only for that
+read. It must not check out another connection while the caller holds one.
+
+Coordinator pool checkout, statements and idle transactions have independent timeouts described in the
+[coordinator settings](../coordinator-build.md#run). The PostgreSQL idle timeout closes the backend even if the
+transaction's Go caller is still blocked. The caller releases the checkout when it unwinds.
 
 **S4 Operations.** The contract (`contracts/ops-*.schema.json`) fully declares an operation: request,
 reply, `read`, `long`, `errors`, `auth` (`person` | `project:<path>` | `holder:<kind>` | `architect` |

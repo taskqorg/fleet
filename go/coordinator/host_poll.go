@@ -808,8 +808,10 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	}
 	// Held-host trust: work that carries project content goes only to a host whose holder may see the project.
 	if k := cv.Kind; k == "start" || k == "script" || k == "delivery-step" || k == string(contract.CommandKindPublishing) {
-		if !a.hostMayRun(hostDoc, nonNil(rawAny(ev.ProjectID), rawAny(cv.ProjectID)), rawAny(ev.DirectedBy)) {
-			return nil, nil
+		project, _ := nonNil(rawAny(ev.ProjectID), rawAny(cv.ProjectID)).(string)
+		director, _ := rawAny(ev.DirectedBy).(string)
+		if allowed, err := holderMayRun(wq, hostDoc.holder(), project, director); err != nil || !allowed {
+			return nil, err
 		}
 	}
 	if cv.Kind != "stop" && !fixedCapture {
@@ -1386,13 +1388,6 @@ func hostList(q *Request) ([]rawObject, error) {
 		out = append(out, r)
 	}
 	return out, err
-}
-
-// hostMayRun: h is a host record; projectID and director are a record's values (text, else none).
-func (a *App) hostMayRun(h hostRecord, projectID any, director any) bool {
-	p, _ := projectID.(string)
-	d, _ := director.(string)
-	return a.holderMayRun(h.holder(), p, d)
 }
 
 // hostPollObservationPayload holds the payload fields of a host observation (host_observation.payload).

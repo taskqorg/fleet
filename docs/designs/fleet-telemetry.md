@@ -287,6 +287,11 @@ The cause of elapsed time within these calls remains unknown without positive da
 
 One rules pass in the coordinator runs every minute (`pass.rules`). Each rule is one embedded ClickHouse query. Every factor below is a setting with this default, tuned from the first week of data.
 
+A coordinator checkout that reaches its own timeout while every slot in that pool is checked out emits a
+`db.pool.exhausted` check span with the pool name and slot count. It also sends a Bugsink error through the existing
+[alert path](fleet-error-tracking.md#5-alerts-become-problems) at most once per pool per minute. Emission does not need a PostgreSQL
+connection. A client cancellation or a checkout timeout with unoccupied slots does not establish pool exhaustion.
+
 | Rule | Stage | Fires when | Subject | Cause key |
 |---|---|---|---|---|
 | `absence-host` | 1 | no `host.heartbeat` for 3 minutes from a host not `removed` and with `intake` not `paused` | host | `problem:host:<id>:silent` |
