@@ -655,7 +655,13 @@ func queuedOf(r db.QueuedMessage) (agentQueued, error) {
 }
 
 func queuedMessages(q *Request, p db.QueuedMessagesParams) ([]agentQueued, error) {
-	rs, err := q.db().QueuedMessages(q.ctx(), p)
+	var rs []db.QueuedMessage
+	var err error
+	if state := deref(p.State); (state == "queued" || state == "steering") && p.RequestID == nil && p.SteerCommandID == nil {
+		rs, err = q.db().QueuedActiveMessages(q.ctx(), db.QueuedActiveMessagesParams{State: state, SessionID: p.SessionID})
+	} else {
+		rs, err = q.db().QueuedMessages(q.ctx(), p)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -23,6 +23,8 @@ It drifted back because every guarantee lived in prose or in a per-view choice. 
 
 **Server queries that indexes serve under RLS.** Measure as the app reads, under role `fleet_app` with RLS. A user condition can start from an index under RLS only when its functions are leakproof. Plain comparisons of timestamps and text are. Regular expressions, most casts and enum comparisons are not. So choose a page's rows by such columns first, then build only those rows (`ThreadRowsBefore`, `RunnerCallGroups`). Read costs priced once per execution (`execution_spend`) instead of pricing in Go.
 
+Dispatch uses the active execution states to find candidates for registration problems. Active queue reads include the partial index's state predicate so prepared plans can skip settled messages. Recent Results pages, navigation counts and spend window counts use timestamp ranges. Bot visibility and spend refresh read the deleted project set once per scan.
+
 ## What keeps it from drifting
 
 Help, not block: the right path is the easy one, and rules exist only where a regression would be silent.

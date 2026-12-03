@@ -94,7 +94,7 @@ CREATE POLICY project_scope ON board_message FOR ALL TO public USING (fleet_visi
 -- bot
 ALTER TABLE bot ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON bot;
-CREATE POLICY live ON bot AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND (NOT (project_id = ANY (fleet_deleted_projects()))))));
+CREATE POLICY live ON bot AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[]))))));
 DROP POLICY IF EXISTS project_scope ON bot;
 CREATE POLICY project_scope ON bot FOR ALL TO public USING (fleet_visible(project_id));
 
@@ -115,7 +115,7 @@ CREATE POLICY project_scope ON bot_revision FOR ALL TO public USING ((EXISTS ( S
 -- bot_task
 ALTER TABLE bot_task ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON bot_task;
-CREATE POLICY live ON bot_task AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND (NOT (project_id = ANY (fleet_deleted_projects()))))));
+CREATE POLICY live ON bot_task AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[]))))));
 DROP POLICY IF EXISTS project_scope ON bot_task;
 CREATE POLICY project_scope ON bot_task FOR ALL TO public USING (fleet_visible(project_id));
 
