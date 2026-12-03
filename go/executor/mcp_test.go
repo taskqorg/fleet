@@ -195,7 +195,14 @@ func checkAgentToolRetry(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	var spans []*obs.Span
-	obs.SetSink(func(s *obs.Span) { spans = append(spans, s) })
+	var eventSpan *obs.Span
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "fleet.event.delivery" && eventSpan == nil {
+			eventSpan = s
+			return
+		}
+		spans = append(spans, s)
+	})
 	defer obs.SetSink(nil)
 	var attempts atomic.Int32
 	attemptKeys := make(chan string, 2)
@@ -277,6 +284,11 @@ func checkAgentToolRetry(t *testing.T, name string) {
 	}
 	if retryKey := <-attemptKeys; key == "" || key != retryKey {
 		t.Fatalf("retry changed the request identity: %q, %q", key, retryKey)
+	}
+	if eventSpan == nil || eventSpan.Attrs["fleet.request"] != wakeName(key) ||
+		eventSpan.TraceID != strings.Split(traceparent, "-")[1] ||
+		eventSpan.Attrs["fleet.transport"] != "answered" || eventSpan.Attrs["fleet.event_disposition"] != "dequeued" {
+		t.Fatalf("earlier event did not acknowledge and dequeue on the tool trace: %+v", eventSpan)
 	}
 	wantTransport := "rejected"
 	if contract.Operations[name].Read {

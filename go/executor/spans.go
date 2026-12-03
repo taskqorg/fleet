@@ -149,27 +149,8 @@ func toolDeliverySpan(db *sql.DB, r outboxRow, body M) (context.Context, *obs.Sp
 	if r.route != contract.RouteAgentTools.Path && r.route != contract.RouteProjectOperations.Path {
 		return context.Background(), nil
 	}
-	b := typed[struct {
-		CommandId string `json:"commandId"`
-		AgentKey  string `json:"agentToolKey"`
-		Request   struct {
-			Params struct {
-				Name string `json:"name"`
-			} `json:"params"`
-		} `json:"request"`
-		Delegation struct {
-			Operation string `json:"operation"`
-			RequestId string `json:"requestId"`
-		} `json:"delegation"`
-	}](body)
-	var operation, key string
-	switch r.route {
-	case contract.RouteAgentTools.Path:
-		operation, key = b.Request.Params.Name, b.AgentKey
-	case contract.RouteProjectOperations.Path:
-		operation, key = b.Delegation.Operation, b.CommandId+":"+b.Delegation.RequestId
-	}
-	if parent := toolSpanContext(db, b.CommandId, r.execution); parent != nil {
+	command, operation, key := toolDeliveryIdentity(r.route, body)
+	if parent := toolSpanContext(db, command, r.execution); parent != nil {
 		ctx, s := obs.Start(parent, "fleet.tool.delivery", obs.KindClient)
 		setToolAttrs(s, r.route, operation, key)
 		if age := nowMs() - r.queuedAt.Int64; r.queuedAt.Valid && age >= 0 {
@@ -185,7 +166,73 @@ func toolDeliverySpan(db *sql.DB, r outboxRow, body M) (context.Context, *obs.Sp
 	return context.Background(), nil
 }
 
+func toolDeliveryIdentity(route string, body M) (command, operation, key string) {
+	b := typed[struct {
+		CommandId string `json:"commandId"`
+		AgentKey  string `json:"agentToolKey"`
+		Request   struct {
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		} `json:"request"`
+		Delegation struct {
+			Operation string `json:"operation"`
+			RequestId string `json:"requestId"`
+		} `json:"delegation"`
+	}](body)
+	switch route {
+	case contract.RouteAgentTools.Path:
+		operation, key = b.Request.Params.Name, b.AgentKey
+	case contract.RouteProjectOperations.Path:
+		operation, key = b.Delegation.Operation, b.CommandId+":"+b.Delegation.RequestId
+	}
+	return b.CommandId, operation, key
+}
+
+func eventDeliverySpan(db *sql.DB, tool outboxRow, started time.Time) (context.Context, *obs.Span) {
+	command, _, key := toolDeliveryIdentity(tool.route, decM(tool.body))
+	if parent := toolSpanContext(db, command, tool.execution); key != "" && parent != nil {
+		ctx, s := obs.StartAt(parent, "fleet.event.delivery", obs.KindClient, started)
+		s.Set("fleet.request", wakeName(key))
+		return ctx, s
+	}
+	return context.Background(), nil
+}
+
+// A tool may have entered this lane while its event request was on the wire.
+func lateEventDeliverySpan(db *sql.DB, event outboxRow, after int64, started time.Time) *obs.Span {
+	tool := outboxRow{execution: event.execution}
+	err := db.QueryRow(`SELECT route,body FROM outbox WHERE rowid>? AND tool_queued_at IS NOT NULL
+		AND route IN (?,?) AND CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId')=? ELSE 0 END
+		AND (`+outboxBoardWaitSQL+`)=0 ORDER BY rowid LIMIT 1`, after,
+		contract.RouteAgentTools.Path, contract.RouteProjectOperations.Path, event.execution,
+		contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds).Scan(&tool.route, &tool.body)
+	if err != nil {
+		return nil
+	}
+	_, span := eventDeliverySpan(db, tool, started)
+	return span
+}
+
 func observeToolAnswer(s *obs.Span, a answer, route string, elapsed time.Duration) {
+	observeDeliveryAnswer(s, a, elapsed)
+	if a.kind != answerOK {
+		return
+	}
+	reply := typedRaw[struct {
+		Error  jsonValue `json:"error"`
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}](a.value)
+	if (reply.Error.Set && reply.Error.V != nil) || route == contract.RouteAgentTools.Path && reply.Result.IsError {
+		s.Set("fleet.tool_outcome", "error")
+	} else {
+		s.Set("fleet.tool_outcome", "result")
+	}
+}
+
+func observeDeliveryAnswer(s *obs.Span, a answer, elapsed time.Duration) {
 	s.Set("fleet.http_ms", durationMs(elapsed))
 	if a.status != 0 {
 		s.Set("http.response.status_code", strconv.Itoa(a.status))
@@ -193,17 +240,6 @@ func observeToolAnswer(s *obs.Span, a answer, route string, elapsed time.Duratio
 	switch a.kind {
 	case answerOK:
 		s.Set("fleet.transport", "answered")
-		reply := typedRaw[struct {
-			Error  jsonValue `json:"error"`
-			Result struct {
-				IsError bool `json:"isError"`
-			} `json:"result"`
-		}](a.value)
-		if (reply.Error.Set && reply.Error.V != nil) || route == contract.RouteAgentTools.Path && reply.Result.IsError {
-			s.Set("fleet.tool_outcome", "error")
-		} else {
-			s.Set("fleet.tool_outcome", "result")
-		}
 	case answerReject:
 		s.Set("fleet.transport", "rejected")
 		s.Outcome, s.ErrorClass = obs.HTTPOutcome(a.status, a.status == 403 || a.status == 409)
