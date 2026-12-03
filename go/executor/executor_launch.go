@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,11 +145,18 @@ func (e *executor) run(c M) error {
 		}
 		return e.finish(cmd, "failed", "")
 	case contract.CommandKindReadiness:
-		data := e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
-		ok := data.Ok
 		req, _ := contractOf[contract.ProjectPayload](payload)
 		project, _ := projectContext(req.Project)
-		e.recheckProjectSites(payload, project.AgentSiteAccess)
+		var data contract.Readiness
+		if len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1 {
+			checks := forgeReadinessChecks(project.Repos[0], e.host)
+			ok := !slices.ContainsFunc(checks, func(c contract.ReadinessCheck) bool { return c.Status != contract.CheckStatusOk })
+			data = contract.Readiness{HostId: e.host, Ok: ok, Checks: checks}
+		} else {
+			data = e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
+			e.recheckProjectSites(payload, project.AgentSiteAccess)
+		}
+		ok := data.Ok
 		if err := e.event(cmd, 0, contract.FleetEventTypeReadiness, data); err != nil {
 			return err
 		}
@@ -437,7 +445,14 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		servers["project-env"] = projectEnvServer(str0(sp.ProjectId), env, workspaceSession(session, key), w)
 	}
 	if requirements.Forge != nil && *requirements.Forge {
-		repo := gitRepo(project, nil)
+		var repoID *string
+		for _, env := range project.Environments {
+			if str0(env.HostId) == e.host {
+				repoID = env.Repo
+				break
+			}
+		}
+		repo := gitRepo(project, repoID)
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}
@@ -466,6 +481,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		base := str0(repo.DefaultBranch)
 		if base == "" {
 			base = "main"
+		}
+		if autoMerge {
+			if p := observeForgeMerge(*repo, e.host); p.CanMerge != nil && !*p.CanMerge {
+				check := forgeMergeReadinessCheck(*repo, p)
+				data := contract.Readiness{HostId: e.host, Ok: false, Checks: []contract.ReadinessCheck{check}}
+				if err := e.event(c, failSeq, contract.FleetEventTypeReadiness, data); err != nil {
+					return err
+				}
+				return fail(failSeq+1, str0(check.Reason))
+			}
 		}
 		branchSession := session
 		if projectpublisher.Required(ref) {

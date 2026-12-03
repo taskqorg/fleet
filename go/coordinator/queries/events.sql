@@ -75,6 +75,10 @@ SELECT data, state::text AS state FROM execution WHERE id=$1 AND kind IN ('agent
 -- The first cause wins: a later event does not replace the problem an execution already records.
 UPDATE execution SET problem= @problem WHERE id= @id AND (problem IS NULL OR problem='unknown:unreported');
 
+-- name: EventsMergePermissionBlocked :exec
+-- Keep a confirmed retry wait separate from the execution's first failure.
+UPDATE execution SET data = jsonb_set(data, '{mergePermissionProblem}', to_jsonb(@code::text)) WHERE id = @id;
+
 -- Transport conflicts and their audit (migration 82): a record is the row as transport_inspect shows it.
 
 -- name: EventsTransportConflict :one

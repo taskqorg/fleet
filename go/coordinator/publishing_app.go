@@ -61,11 +61,31 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			ctx, cancel := context.WithTimeout(rq.ctx(), 30*time.Second)
 			defer cancel()
 			if g.op.Action == "request_merge" {
+				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+				code, err := openMergePermissionCode(rq, "fleet", mergePermissionTarget(ref, g.op.Base))
+				if err != nil {
+					return err
+				}
+				if code != "" {
+					authorizeErr = errors.New(mergeOnHold(code))
+					return associateMergePermission(rq, g.source, code)
+				}
 				if err := bindAppMergeTarget(ctx, rq, &g.op, authorize); err != nil {
 					return err
 				}
 			}
 			out, authorizeErr = authorize(ctx, g.op)
+			if g.op.Action == "request_merge" && authorizeErr != nil && contract.IsMergePermissionError(authorizeErr.Error()) {
+				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+				d := mergePermissionTarget(ref, g.op.Base)
+				d.Branch, d.Number, d.Head = g.op.Branch, g.op.Number, g.op.Head
+				d.Mediator, d.Observation = projectpublisher.Executor, authorizeErr.Error()
+				code, err := recordMergePermissionProblem(rq, "fleet", g.source, d)
+				if err != nil {
+					return err
+				}
+				authorizeErr = errors.New(contract.MergePermissionProblemDetail(d.Observation, code))
+			}
 		}
 		return nil
 	})

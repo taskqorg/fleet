@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"fleet/contract"
 )
 
 const repoPath = "/repos/" + Repo
@@ -45,6 +47,11 @@ func (g github) graph(ctx context.Context, query string, vars map[string]any, ou
 	}
 	if err := g.rest(ctx, http.MethodPost, "/graphql", map[string]any{"query": query, "variables": vars}, &reply); err != nil {
 		return err
+	}
+	for _, providerError := range reply.Errors {
+		if GitHubRateLimited("", "", string(providerError)) {
+			return errors.New("publisher-provider-rate-limited")
+		}
 	}
 	if len(reply.Errors) != 0 || len(reply.Data) == 0 || string(reply.Data) == "null" ||
 		(out != nil && json.Unmarshal(reply.Data, out) != nil) {
@@ -436,23 +443,51 @@ func (g github) review(ctx context.Context, op Operation, out map[string]any) er
 	return errors.New("publisher-code-review-readback-unconfirmed")
 }
 
+// Classify only failures of the merge mutation. Status or policy read failures
+// cannot establish that GitHub refused the merge.
 func (g github) requestMerge(ctx context.Context, op Operation, s pullStatus) error {
+	err := g.merge(ctx, op, s)
+	if err == nil {
+		return nil
+	}
+	var status int
+	switch err.Error() {
+	case "publisher-provider-http-401":
+		status = 401
+	case "publisher-provider-http-403":
+		status = 403
+	default:
+		return err
+	}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return contract.MergePermissionError(status, op.Base, g.mergePermission(probe, op.Base))
+}
+
+func (g github) merge(ctx context.Context, op Operation, s pullStatus) error {
 	if s.IsMergeQueueEnabled == nil {
 		return errors.New("publisher-merge-policy-unverified")
 	}
-	args := map[string]any{"id": s.ID, "head": op.Head}
-	mergeable := s.MergeStateStatus == "CLEAN" || s.MergeStateStatus == "HAS_HOOKS" || s.MergeStateStatus == "UNSTABLE"
-	if *s.IsMergeQueueEnabled && mergeable {
-		return g.graph(ctx, `mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id}}}`, args, nil)
+	query, args := GitHubMergeMutation(s.ID, op.Head, op.MergeMethod, s.MergeStateStatus, *s.IsMergeQueueEnabled)
+	return g.graph(ctx, query, args, nil)
+}
+
+// GitHubMergeMutation keeps the CLI and App adapters on the same exact-head
+// provider mutation, selected only after the pull request and policy reads.
+func GitHubMergeMutation(id, head, method, state string, queue bool) (string, map[string]any) {
+	args := map[string]any{"id": id, "head": head}
+	mergeable := state == "CLEAN" || state == "HAS_HOOKS" || state == "UNSTABLE"
+	if queue && mergeable {
+		return `mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id}}}`, args
 	}
-	if *s.IsMergeQueueEnabled {
-		return g.graph(ctx, `mutation($id:ID!,$head:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head}){pullRequest{id}}}`, args, nil)
+	if queue {
+		return `mutation($id:ID!,$head:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head}){pullRequest{id}}}`, args
 	}
-	args["method"] = strings.ToUpper(op.MergeMethod)
+	args["method"] = strings.ToUpper(method)
 	if mergeable {
-		return g.graph(ctx, `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id}}}`, args, nil)
+		return `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id}}}`, args
 	}
-	return g.graph(ctx, `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id}}}`, args, nil)
+	return `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id}}}`, args
 }
 
 func (g github) cancelMerge(ctx context.Context, s pullStatus) error {

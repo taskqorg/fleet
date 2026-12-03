@@ -19,6 +19,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/errtrack"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -605,7 +606,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			if err := exec(wq, "SAVEPOINT poll_command"); err != nil {
 				return err
 			}
-			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, prepared, contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)), permit != nil)
+			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, prepared, caps, permit != nil)
 			if err != nil {
 				reason, outcome := pollCommandRefusal(err)
 				if outcome == pollFails {
@@ -752,7 +753,7 @@ type pollExecutionView struct {
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
-func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, siteAccessSupported, fixedCapture bool) (*contract.Command, error) {
+func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool) (*contract.Command, error) {
 	ok, err := agentReady(wq, cv.Kind, cv.ExecutionID)
 	if err != nil || !ok {
 		return nil, err
@@ -823,6 +824,19 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if !automaticDeadline.IsZero() && !time.Now().Before(automaticDeadline) {
 		return nil, nil
 	}
+	if cv.Kind == string(contract.CommandKindPublishing) && !contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) {
+		c, err := commandGet(wq, cv.ID)
+		if err != nil {
+			return nil, err
+		}
+		p, ok := jsonAs[contract.PublishingCommandPayload](c.Payload)
+		if !ok {
+			return nil, fail(410, "stored publishing command has an invalid payload")
+		}
+		if p.Action == "request_merge" && !projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo}) {
+			return nil, nil
+		}
+	}
 	if cv.HandedOut != nil && !*cv.HandedOut {
 		if err := wq.db().CommandHandOut(wq.ctx(), cv.ID); err != nil {
 			return nil, err
@@ -847,7 +861,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 	}
 	prepared[cv.ID] = pollPreparedEntry{revision, cmd}
-	if !siteAccessSupported {
+	if !contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)) {
 		return fenceLegacySiteCommand(wq, cmd, rawText(cv.ProjectID))
 	}
 	return &cmd, nil

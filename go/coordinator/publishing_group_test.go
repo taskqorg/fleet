@@ -58,7 +58,7 @@ func TestResolvePublishingTargetPrefersVerifiedForgeLogin(t *testing.T) {
 	putHost := func(id string, logins *[]contract.ForgeLogin) {
 		t.Helper()
 		payload, _ := json.Marshal(hostPollObservationPayload{
-			Capabilities: &[]string{cap},
+			Capabilities: &[]string{cap, string(contract.CapabilityPublishingMergeAdmissionV1)},
 			ForgeLogins:  logins,
 		})
 		if err := e.app.store.Write(e.ctx, nil, []string{"host:" + id}, func(q *Request) error {
@@ -184,6 +184,38 @@ func TestResolvePublishingTargetPrefersVerifiedForgeLogin(t *testing.T) {
 	if !reply.Requested || reply.Number != 46 || len(seenHosts) != 2 || seenHosts[0] != "owner-mac" || seenHosts[1] != "pds18-native" {
 		t.Fatalf("failover hosts=%v reply=%+v, want [owner-mac pds18-native]", seenHosts, reply)
 	}
+}
+
+func TestPublishingMergePollRequiresAdmissionCapability(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, project = "windows", "specq"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	job, cmd := newID(), newID()
+	if err := e.app.store.Write(e.ctx, nil, []string{"host:" + host}, func(q *Request) error {
+		if err := executionWrite(q, &agentExecution{ID: job, ProjectID: project, HostID: ptr(host), State: "preparing",
+			Actor: "program-worker", CreatedAt: nowMs()}); err != nil {
+			return err
+		}
+		payload := contract.PublishingCommandPayload{ProjectId: project, Provider: "gitlab", Host: "gitlab.example.test",
+			Repo: "invented/repo", Action: "request_merge", RequestId: "queued-invented-merge", BaseBranch: "main", Number: new(int64(42))}
+		return commandPut(q, &agentCommand{ID: cmd, ExecutionID: job, ProjectID: project, HostID: host, Kind: "publishing",
+			Status: "pending", HandedOut: new(false), Payload: jsonBytes(payload)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(caps []string, want bool) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux", "capabilities": caps}, headers)
+		if code != 200 {
+			t.Fatalf("poll failed with HTTP %d: %v", code, reply)
+		}
+		var handed bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", cmd).Scan(&handed); err != nil || handed != want {
+			t.Fatalf("publishing command handed out = %v, want %v: %v (%v)", handed, want, err, reply)
+		}
+	}
+	poll([]string{}, false)
+	poll([]string{string(contract.CapabilityPublishingMergeAdmissionV1)}, true)
 }
 
 // A legacy GitHub login cannot place Fleet writes, even on PDS18. The App's ready report is repository-scoped.

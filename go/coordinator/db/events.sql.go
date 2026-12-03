@@ -359,6 +359,21 @@ func (q *Queries) EventsInsert(ctx context.Context, rows []byte) error {
 	return err
 }
 
+const eventsMergePermissionBlocked = `-- name: EventsMergePermissionBlocked :exec
+UPDATE execution SET data = jsonb_set(data, '{mergePermissionProblem}', to_jsonb($1::text)) WHERE id = $2
+`
+
+type EventsMergePermissionBlockedParams struct {
+	Code string
+	ID   string
+}
+
+// Keep a confirmed retry wait separate from the execution's first failure.
+func (q *Queries) EventsMergePermissionBlocked(ctx context.Context, arg EventsMergePermissionBlockedParams) error {
+	_, err := q.db.Exec(ctx, eventsMergePermissionBlocked, arg.Code, arg.ID)
+	return err
+}
+
 const eventsNonDeltaOfExecution = `-- name: EventsNonDeltaOfExecution :many
 SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE NOT delta AND execution_id = $1::text ORDER BY seq
 `

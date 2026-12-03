@@ -177,6 +177,10 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			v.Ready, v.VerifiedAt, v.ExpiresAt = true, &t.verified, &t.expires
 			v.Permissions = t.permissions
+			if r.URL.Query().Get("merge") == "main" {
+				observed := (github{installation: p.installation, token: t}).mergePermission(r.Context(), "main")
+				v.MergePermission = &observed
+			}
 		}
 		_ = json.NewEncoder(w).Encode(v)
 	case r.Method == http.MethodPost && r.URL.Path == "/operation" && uid == p.coordinator:

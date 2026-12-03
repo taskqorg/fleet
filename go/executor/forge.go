@@ -62,6 +62,8 @@ type forgeContext struct {
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
 	openPublishingPack   func() (io.ReadCloser, error)
+	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
+	mergeProbeDeadline   time.Time
 }
 
 func resolveGlabStore(store string) string {
@@ -231,7 +233,11 @@ func forgeCredential(ctx forgeContext, provider, host string) string {
 		credential = exec.Command("gh", "auth", "token", "--hostname", host)
 		credential.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + ctx.CredentialHome, "GH_CONFIG_DIR=" + ctx.Store, "GH_PROMPT_DISABLED=1"}
 	}
-	token, err := boundedOutput(credential, probeWait)
+	wait := ctx.forgeProbeWait()
+	if wait <= 0 {
+		return ""
+	}
+	token, err := boundedOutput(credential, wait)
 	if err != nil {
 		return ""
 	}
@@ -438,6 +444,7 @@ type publishingArgs struct {
 
 // pubView normalizes a GitHub PR or GitLab MR for shared validation and replies.
 type pubView struct {
+	NodeID           string
 	Number           int64
 	URL              string
 	Title            string
@@ -461,6 +468,7 @@ type forgePR struct {
 }
 
 type forgePRView struct {
+	ID               string `json:"id"`
 	Number           int64  `json:"number"`
 	URL              string `json:"url"`
 	Title            string `json:"title"`
@@ -545,9 +553,16 @@ type gitlabCommitStatus struct {
 }
 
 func forgeRun(cmd *exec.Cmd) ([]byte, string, error) {
+	return forgeRunFor(cmd, probeWait)
+}
+
+func forgeRunFor(cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
+	if wait <= 0 {
+		return nil, "", errors.New("forge observation deadline reached")
+	}
 	var se bytes.Buffer
 	cmd.Stderr = &se
-	b, err := boundedOutput(cmd, probeWait)
+	b, err := boundedOutput(cmd, wait)
 	return b, se.String(), err
 }
 
@@ -649,6 +664,7 @@ func forgePushArgs(branch, remote, leaseSHA string) []string {
 type publishingAdapter interface {
 	kind() string
 	verifyActorAndPush(ctx forgeContext) (string, error)
+	mergePermission(ctx forgeContext, base string) contract.ForgeMergePermission
 	pushBranch(ctx forgeContext, ref contract.RepoRef, leaseSHA string) error
 	findOpen(ctx forgeContext) (pubView, bool, error)
 	createDraft(ctx forgeContext, title, body string) (pubView, error)
@@ -795,7 +811,7 @@ func (a githubAdapter) viewSelector(ctx forgeContext) string {
 }
 
 func (a githubAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubView, M, error) {
-	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "pr", "view", a.viewSelector(ctx), "--repo", a.repoArg(ctx), "--json", "number,url,isDraft,state,baseRefName,headRefOid,headRefName,mergeable,statusCheckRollup,mergeStateStatus,autoMergeRequest"))
+	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "pr", "view", a.viewSelector(ctx), "--repo", a.repoArg(ctx), "--json", "id,number,url,isDraft,state,baseRefName,headRefOid,headRefName,mergeable,statusCheckRollup,mergeStateStatus,autoMergeRequest"))
 	if err != nil {
 		var exit *exec.ExitError
 		// Keep gh's branch selection and check rollup. Confirm its no-PR diagnostic with a provider list.
@@ -823,7 +839,7 @@ func (a githubAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 		return pubView{}, nil, errors.New("invalid forge response")
 	}
 	view := pubView{
-		Number: pr.Number, URL: pr.URL, Title: pr.Title, IsDraft: pr.IsDraft, State: pr.State,
+		NodeID: pr.ID, Number: pr.Number, URL: pr.URL, Title: pr.Title, IsDraft: pr.IsDraft, State: pr.State,
 		BaseRefName: pr.BaseRefName, HeadRefOid: pr.HeadRefOid, HeadRefName: pr.HeadRefName,
 		Kind: "pull_request", AutoMergeEnabled: pr.AutoMergeRequest != nil,
 		Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus,
@@ -872,20 +888,17 @@ func (a githubAdapter) mergeQueueEntry(ctx forgeContext, number int64) any {
 	return out
 }
 
-func (a githubAdapter) baseHasMergeQueue(ctx forgeContext, base string) bool {
-	if base == "" {
-		return false
+func (a githubAdapter) baseHasMergeQueue(ctx forgeContext, base string) (bool, error) {
+	var rules []forgeBranchRule
+	if err := forgeRead(ctx, "gh", a.ghHost(), "repos/"+ctx.Repo+"/rules/branches/"+url.PathEscape(base), &rules); err != nil || rules == nil {
+		return false, errors.New("project merge queue policy unavailable")
 	}
-	b, _, err := forgeRun(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "repos/"+ctx.Repo+"/rules/branches/"+url.PathEscape(base)))
-	if err != nil {
-		return false
-	}
-	for _, r := range typedRaw[[]forgeBranchRule](b) {
+	for _, r := range rules {
 		if r.Type == "merge_queue" {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (a githubAdapter) postCodeReview(ctx forgeContext, sha, desc, targetURL string) error {
@@ -929,20 +942,56 @@ func (a githubAdapter) markReady(ctx forgeContext, pr pubView) error {
 }
 
 func (a githubAdapter) requestMerge(ctx forgeContext, pr pubView, method string) error {
-	base := pr.BaseRefName
-	if base == "" {
-		base = ctx.Base
+	if pr.AutoMergeEnabled {
+		return nil
 	}
-	sel := ctx.Branch
-	if sel == "" {
-		sel = strconv.FormatInt(pr.Number, 10)
+	base := firstStr(pr.BaseRefName, ctx.Base)
+	if pr.NodeID == "" || !validForgeHex40(pr.HeadRefOid) {
+		return errors.New("project pull request merge identity unavailable")
 	}
-	args := []string{"pr", "merge", sel, "--repo", a.repoArg(ctx), "--auto"}
-	if !a.baseHasMergeQueue(ctx, base) {
-		args = append(args, "--"+method)
+	queue, err := a.baseHasMergeQueue(ctx, base)
+	if err != nil {
+		return err
 	}
-	if _, stderr, err := forgeRun(forgeCommand(ctx, "gh", args...)); err != nil {
+	query, vars := projectpublisher.GitHubMergeMutation(pr.NodeID, pr.HeadRefOid, method, pr.MergeStateStatus, queue)
+	args := []string{"api", "--hostname", a.ghHost(), "--include", "graphql", "-f", "query=" + query}
+	for _, k := range []string{"id", "head", "method"} {
+		if value, ok := vars[k].(string); ok {
+			args = append(args, "-f", k+"="+value)
+		}
+	}
+	raw, stderr, err := forgeRun(forgeCommand(ctx, "gh", args...))
+	headers, body := forgeResponse(raw)
+	if err != nil {
+		status := forgeStatus(stderr)
+		if status == 0 && bytes.HasPrefix(raw, []byte("HTTP/")) {
+			line, _, _ := bytes.Cut(raw, []byte("\n"))
+			status = forgeStatus(string(line))
+		}
+		if (status == 403 || status == 200 || status == 0) &&
+			projectpublisher.GitHubRateLimited(headers.Get("X-RateLimit-Remaining"), headers.Get("Retry-After"), string(body)+" "+stderr) {
+			return errors.New("project-forge-provider-rate-limited")
+		}
+		if status == 401 || status == 403 {
+			return contract.MergePermissionError(status, base, a.mergePermission(ctx, base))
+		}
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
+	}
+	var result struct {
+		Data   map[string]*json.RawMessage
+		Errors []json.RawMessage
+	}
+	if json.Unmarshal(body, &result) == nil && len(result.Errors) != 0 &&
+		projectpublisher.GitHubRateLimited(headers.Get("X-RateLimit-Remaining"), headers.Get("Retry-After"), string(body)) {
+		return errors.New("project-forge-provider-rate-limited")
+	}
+	if json.Unmarshal(body, &result) != nil || len(result.Errors) != 0 || len(result.Data) != 1 {
+		return errors.New("project-delivery-unconfirmed: GitHub merge mutation did not return a result")
+	}
+	for _, value := range result.Data {
+		if value == nil {
+			return errors.New("project-delivery-unconfirmed: GitHub merge mutation did not return a result")
+		}
 	}
 	return nil
 }
@@ -1296,10 +1345,11 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr pubView, method string)
 		if reply, parseErr := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), nil); parseErr == nil {
 			_ = reply.Body.Close()
 			switch reply.StatusCode {
-			case http.StatusUnauthorized:
-				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 401 (authorization refused); inspect exact-head status before retry")
+			case http.StatusUnauthorized, http.StatusForbidden:
+				base := firstStr(pr.BaseRefName, ctx.Base)
+				return contract.MergePermissionError(reply.StatusCode, base, a.mergePermission(ctx, base))
 			case http.StatusUnprocessableEntity:
-				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge action rejected); inspect exact-head status before retry")
+				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge action rejected). Inspect exact-head status before retry")
 			}
 		}
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
@@ -1526,15 +1576,14 @@ func verifyCodeReviewEvidence(ctx forgeContext, ref contract.RepoRef, adapter pu
 }
 
 func recordPublishingToJournal(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, reqID string, rawResult M) {
-	if !ctx.ReportPublishing || ctx.HostId == "" || ctx.Journal == "" || pr.Number <= 0 {
-		return
+	journalPublishingRecord(ctx, ref, adapter, action, pr, reqID, rawResult, nil)
+}
+
+func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, reqID string, rawResult M, failure *string) contract.PublishingHostRecordReply {
+	if (!ctx.ReportPublishing && action != contract.ForgeMergeScopeCheck) || ctx.HostId == "" || ctx.Journal == "" || pr.Number <= 0 {
+		return contract.PublishingHostRecordReply{}
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	db, err := openJournal(ctx.Journal)
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	journalResult := make(M, len(rawResult)+1)
 	maps.Copy(journalResult, rawResult)
 	journalResult["observedAt"] = observedAt
@@ -1562,9 +1611,32 @@ func recordPublishingToJournal(ctx forgeContext, ref contract.RepoRef, adapter p
 		MergeMethod:       optStr(ctx.MergeMethod),
 		SourceExecutionId: optStr(ctx.ExecutionId),
 		Result:            json.RawMessage(enc(journalResult)),
+		Error:             failure,
 	}
+	if action == contract.ForgeMergeScopeCheck {
+		rec.SourceExecutionId = nil // The coordinator binds the source from the owning command.
+		if ctx.checkMergePermission != nil {
+			reply, err := ctx.checkMergePermission(rec)
+			if err != nil {
+				return contract.PublishingHostRecordReply{}
+			}
+			return reply
+		}
+	}
+	db, err := openJournal(ctx.Journal)
+	if err != nil {
+		return contract.PublishingHostRecordReply{}
+	}
+	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
-	_ = journalOnce(db, key, enc(rec), contract.RoutePublishingRecord.Path, "")
+	if err := journalOnce(db, key, enc(rec), contract.RoutePublishingRecord.Path, ""); err != nil || failure == nil && action != contract.ForgeMergeScopeCheck {
+		return contract.PublishingHostRecordReply{}
+	}
+	reply, err := wait(db, "delegation_requests", key, 35, false)
+	if err != nil || reply == nil {
+		return contract.PublishingHostRecordReply{}
+	}
+	return typed[contract.PublishingHostRecordReply](reply.Value)
 }
 
 func firstStr(a, b string) string {
@@ -1777,7 +1849,27 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		if pr.IsDraft {
 			return nil, errors.New("pull/merge request is still a draft; mark ready before enabling auto-merge")
 		}
+		if pr.BaseRefName == "" || pr.BaseRefName != ctx.Base {
+			return nil, errors.New("pull/merge request target branch differs from the project publishing base")
+		}
+		if ctx.ReportPublishing || ctx.CommandId != "" && ctx.HostId != "" {
+			if reqID == "" {
+				reqID = newID()
+			}
+			reply := journalPublishingRecord(ctx, ref, adapter, contract.ForgeMergeScopeCheck, pr, reqID, nil, nil)
+			if !reply.Ok || (reply.MergeScopeChecked == nil || !*reply.MergeScopeChecked) {
+				return nil, errors.New("project-delivery-unconfirmed: Fleet merge permission preflight unavailable")
+			}
+			if code := str0(reply.ProblemCode); code != "" {
+				return nil, errors.New(contract.ForgePermissionDenied + ": merge is waiting for " + code)
+			}
+		}
 		if err := adapter.requestMerge(ctx, pr, method); err != nil {
+			if contract.IsMergePermissionError(err.Error()) {
+				reply := journalPublishingRecord(ctx, ref, adapter, action, pr, reqID, nil, optStr(err.Error()))
+				detail := contract.MergePermissionProblemDetail(err.Error(), str0(reply.ProblemCode))
+				return M{"number": pr.Number, "headSha": pr.HeadRefOid, "branch": pr.HeadRefName, "baseBranch": firstStr(pr.BaseRefName, ctx.Base)}, errors.New(detail)
+			}
 			return nil, err
 		}
 		pr.AutoMergeEnabled = true
@@ -2077,6 +2169,14 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		RepoId:           str0(p.RepoId),
 		Journal:          filepath.Join(e.root, "journal.sqlite"),
 		SkipWorktreeHead: skipHead,
+		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
+			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)
+			if failure != nil {
+				return reply, failure
+			}
+			return reply, nil
+		},
 		requestAppPublishing: func(r contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, f := transferReply(client, contract.RoutePublishingApp, r)
@@ -2135,6 +2235,16 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		msg := err.Error()
 		rec.Error = &msg
 		rec.State = "FAILED"
+		if contract.IsMergePermissionError(msg) {
+			rec.Number = typed[forgePRView](res).Number
+			rec.HeadSha, _ = res["headSha"].(string)
+			if branch, _ := res["branch"].(string); branch != "" {
+				rec.Branch = branch
+			}
+			if base, _ := res["baseBranch"].(string); base != "" {
+				rec.BaseBranch = &base
+			}
+		}
 	} else {
 		if n := typed[forgePRView](res).Number; n > 0 {
 			rec.Number = n

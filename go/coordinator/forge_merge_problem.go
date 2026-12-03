@@ -1,0 +1,424 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func (d deliveryBlocker) mergePermission() bool {
+	return d.Operation == "request_merge" && d.Reason == contract.ForgePermissionDenied
+}
+
+func mergePermissionTarget(ref contract.RepoRef, base string) deliveryBlocker {
+	return deliveryBlocker{
+		Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Base: base,
+		Operation: "request_merge", Reason: contract.ForgePermissionDenied,
+	}
+}
+
+func recordMergePermissionProblem(q *Request, project, source string, d deliveryBlocker) (string, error) {
+	if err := acquireTxLock(q, "problems:"+d.cause(project)); err != nil {
+		return "", err
+	}
+	// Keep the first worker target usable for duty's authority decision. Later
+	// workers update the same Problem's count without swapping its task or head.
+	open, err := q.db().ProblemOpenByCause(q.ctx(), d.cause(project))
+	if err == nil {
+		p, err := q.db().ProblemGet(q.ctx(), open.ID)
+		if err != nil {
+			return "", err
+		}
+		code := problemCode(p.Seq)
+		if err := associateMergePermission(q, source, code); err != nil {
+			return "", err
+		}
+		return code, q.db().ProblemSeen(q.ctx(), db.ProblemSeenParams{ID: open.ID})
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var taskCode string
+	if source != "" {
+		e, err := getExecution(q, source)
+		if err != nil {
+			return "", err
+		}
+		if e.ProjectID != project || e.SessionID == "" {
+			return "", fail(403, "Merge permission report does not match a project session")
+		}
+		s, err := sessionByID(q, e.SessionID)
+		if err != nil {
+			return "", err
+		}
+		d.Session, d.Execution, d.Task = s.ID, e.ID, firstString(e.DeliveryID, e.TaskID, s.DeliveryID, s.TaskID)
+		if d.Task != "" {
+			t, err := taskLoad(q, d.Task)
+			if err != nil {
+				return "", err
+			}
+			taskCode = deref(t.Code)
+		}
+	}
+	p, err := raiseDeliveryBlocker(q, project, taskCode, d)
+	if err != nil {
+		return "", err
+	}
+	code := problemCode(p.Seq)
+	if err := associateMergePermission(q, source, code); err != nil {
+		return "", err
+	}
+	if q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
+	return code, nil
+}
+
+func associateMergePermission(q *Request, source, code string) error {
+	if source == "" {
+		return nil
+	}
+	return q.db().EventsMergePermissionBlocked(q.ctx(), db.EventsMergePermissionBlockedParams{ID: source, Code: code})
+}
+
+func openMergePermissionCode(q *Request, project string, d deliveryBlocker) (string, error) {
+	p, err := q.db().ProblemOpenGet(q.ctx(), d.cause(project))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return problemCode(p.Seq), nil
+}
+
+func mergeOnHold(code string) string {
+	return contract.ForgePermissionDenied + ": merge is waiting for " + code
+}
+
+func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c agentCommand, source string) (string, error) {
+	msg, project := deref(b.Error), deref(b.ProjectId)
+	ref := contract.RepoRef{Provider: b.Provider, Host: b.Host, Slug: b.Repo}
+	preflight := deref(b.Action) == contract.ForgeMergeScopeCheck
+	if !preflight && (!contract.IsMergePermissionError(msg) || deref(b.Action) != "request_merge" || projectpublisher.Required(ref)) {
+		return "", nil
+	}
+	if preflight && (msg != "" || projectpublisher.Required(ref)) {
+		return "", fail(403, "Merge permission preflight does not match the legacy publishing route")
+	}
+	if project == "" || (c.ProjectID != "" && c.ProjectID != project) || b.Number <= 0 || !contract.ValidPublishingSHA(b.HeadSha) ||
+		!validForgeBranch(b.Branch) || !validForgeBranch(deref(b.BaseBranch)) {
+		return "", fail(403, "Merge permission receipt is outside the command scope")
+	}
+	switch contract.CommandKind(c.Kind) {
+	case contract.CommandKindPublishing:
+		var p contract.PublishingCommandPayload
+		if err := json.Unmarshal(c.Payload, &p); err != nil {
+			return "", err
+		}
+		if p.Action != "request_merge" || p.ProjectId != project || p.RequestId != deref(b.RequestId) || p.Provider != b.Provider || p.Host != b.Host ||
+			!strings.EqualFold(p.Repo, b.Repo) || p.BaseBranch != deref(b.BaseBranch) || (p.Branch != nil && *p.Branch != b.Branch) ||
+			(p.Number != nil && *p.Number != b.Number) || (p.ExpectedHeadSha != nil && *p.ExpectedHeadSha != b.HeadSha) {
+			return "", fail(403, "Merge permission receipt does not match the dispatched operation")
+		}
+	case contract.CommandKindStart, contract.CommandKindInput:
+		e, err := getExecution(q, source)
+		if err != nil {
+			return "", err
+		}
+		s, prefix, err := forgeProjectSettings(q, e, project)
+		if err != nil {
+			return "", err
+		}
+		var start contract.StartPayload
+		if err := json.Unmarshal(c.Payload, &start); err != nil {
+			return "", err
+		}
+		session, err := sessionByID(q, e.SessionID)
+		if err != nil {
+			return "", err
+		}
+		bound, ok := forgeSelectedRepoRef(s, b.HostId)
+		repo := forgeSelectedRepo(s, b.HostId)
+		branch := prefix + "/" + contract.WorkspaceSession(c.SessionID, deref(start.WorkspaceKey))
+		if !ok || repo == nil || bound.Provider != ref.Provider || bound.Host != ref.Host || !strings.EqualFold(bound.Slug, ref.Slug) ||
+			deref(b.BaseBranch) != firstString(repo.DefaultBranch, "main") || s.Execution == nil || !s.Execution.Forge ||
+			s.Integration == nil || !s.Integration.AutoMerge || isTrue(start.ReadOnly) || session.Access == "read" ||
+			session.Branch != nil && !*session.Branch || b.Branch != branch {
+			return "", fail(403, "Merge permission receipt does not match the execution's writable branch")
+		}
+	default:
+		return "", fail(403, "Invalid merge permission receipt command")
+	}
+	d := mergePermissionTarget(ref, deref(b.BaseBranch))
+	request := deref(b.RequestId)
+	if request == "" {
+		return "", fail(403, "A merge receipt needs its admitted request identity")
+	}
+	binding := mergeReceiptBinding(project, c.ID, b)
+	if preflight {
+		code, err := openMergePermissionCode(q, project, d)
+		if err != nil {
+			return "", err
+		}
+		if code != "" {
+			return code, associateMergePermission(q, source, code)
+		}
+		_, err = q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			if err == nil {
+				err = fail(409, "Merge request was already admitted. Inspect exact-head status before retry")
+			}
+			return "", err
+		}
+		return "", audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: &project})
+	}
+	admitted, err := q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fail(403, "Merge refusal did not match an admitted project, branch, number and head")
+	}
+	if err != nil {
+		return "", err
+	}
+	if admitted.Field == "merge_refused" {
+		var previous string
+		err := json.Unmarshal(admitted.Value, &previous)
+		return previous, err
+	}
+	// An admitted mutation can report late after the owner resolved its cause.
+	// A close recorded after admission supersedes that historical refusal.
+	_, err = q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: d.cause(project), Since: tsOf(&admitted.At)})
+	if err == nil {
+		return "", nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	d.Branch, d.Number, d.Head, d.Mediator, d.Observation = b.Branch, b.Number, b.HeadSha, b.HostId, msg
+	code, err := recordMergePermissionProblem(q, project, source, d)
+	if err != nil {
+		return "", err
+	}
+	return code, audit(q, binding, "merge_refused", nil, code, auditExtra{ProjectID: &project})
+}
+
+func mergeReceiptBinding(project, command string, b *contract.PublishingHostRecord) string {
+	return "publishing-merge:" + frameHash([]any{project, command, deref(b.RequestId), b.Provider, b.Host,
+		strings.ToLower(b.Repo), deref(b.BaseBranch), b.Branch, b.Number, b.HeadSha})
+}
+
+func mayObserveMergeReceipt(q *Request, b *contract.PublishingHostRecord, c agentCommand) (bool, error) {
+	if projectpublisher.Required(contract.RepoRef{Provider: b.Provider, Host: b.Host, Slug: b.Repo}) {
+		return true, nil
+	}
+	confirmed, err := q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{
+		Target: mergeReceiptBinding(deref(b.ProjectId), c.ID, b), ProjectID: deref(b.ProjectId),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && confirmed.Field == "merge_admitted", err
+}
+
+func requireMergePermissionRepair(q *Request, p db.Problem) error {
+	var data publishingBlockerData
+	if err := json.Unmarshal(p.Data, &data); err != nil {
+		return err
+	}
+	d := data.Delivery
+	if !d.mergePermission() {
+		return nil
+	}
+	project := deref(p.ProjectID)
+	settings, _, err := loadPublishingSettings(q, project)
+	if err != nil {
+		return err
+	}
+	observed, err := projectMergeReadiness(q, project)
+	if err != nil {
+		return err
+	}
+	for _, repo := range settings.Repos {
+		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		if ok && ref.Host == d.Host && ref.Provider == d.Provider && strings.EqualFold(ref.Slug, d.Repo) &&
+			firstString(repo.DefaultBranch, "main") == d.Base {
+			target := contract.ForgeMergeTarget(repo.Remote, d.Base)
+			readback := observed[d.Mediator][target]
+			if readback.Status == contract.CheckStatusOk && readback.at.After(p.SeenAt) {
+				return nil
+			}
+		}
+	}
+	return fail(409, "Run project readiness and verify merge permission on "+d.Mediator+" before resolving "+problemCode(p.Seq))
+}
+
+func projectMergePermissionProblems(q *Request, project string) (map[string]string, error) {
+	rows, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{ProjectID: &project})
+	if err != nil {
+		return nil, err
+	}
+	problems := make(map[string]string)
+	for _, row := range rows {
+		var stored publishingBlockerData
+		if err := json.Unmarshal(row.Data, &stored); err != nil {
+			return nil, err
+		}
+		if stored.Delivery.mergePermission() {
+			problems[row.Cause] = problemCode(row.Seq)
+		}
+	}
+	return problems, nil
+}
+
+func mergePermissionBlock(problems map[string]string, project string, settings runSettings, host string) string {
+	repo := forgeSelectedRepo(settings, host)
+	if repo == nil {
+		return ""
+	}
+	ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+	if !ok {
+		return ""
+	}
+	base := firstString(repo.DefaultBranch, "main")
+	return problems[mergePermissionTarget(ref, base).cause(project)]
+}
+
+func executionMergePermissionBlock(q *Request, e *agentExecution) (string, error) {
+	if e == nil || e.ProjectID == "" {
+		return "", nil
+	}
+	if code, _ := jsonText(e.rest["mergePermissionProblem"]); code != "" {
+		p, err := problemFind(q, code, "")
+		if errors.Is(err, errNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if p.State == "open" && deref(p.ProjectID) == e.ProjectID {
+			return code, nil
+		}
+		return "", nil
+	}
+	if !strings.HasPrefix(e.Problem, "preparation failed: "+contract.ForgePermissionDenied+":") {
+		return "", nil
+	}
+	settings, _, err := forgeProjectSettings(q, *e, e.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	observed, err := projectMergeReadiness(q, e.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	if mergeReadinessBlock(observed, settings, deref(e.HostID)) != "" {
+		return "project readiness", nil
+	}
+	return "", nil
+}
+
+type observedForgeCheck struct {
+	contract.ReadinessCheck
+	at time.Time
+}
+
+func projectMergeReadiness(q *Request, project string) (map[string]map[string]observedForgeCheck, error) {
+	rows, err := q.db().ProjectForgeReadiness(q.ctx(), project)
+	if err != nil {
+		return nil, err
+	}
+	observed := make(map[string]map[string]observedForgeCheck)
+	for _, row := range rows {
+		var check contract.ReadinessCheck
+		if json.Unmarshal(row.Data, &check) != nil || row.HostID == nil {
+			continue
+		}
+		if observed[*row.HostID] == nil {
+			observed[*row.HostID] = make(map[string]observedForgeCheck)
+		}
+		observed[*row.HostID][check.Target] = observedForgeCheck{ReadinessCheck: check, at: time.UnixMilli(row.RequestedAtMs)}
+	}
+	return observed, nil
+}
+
+type forgeMergeProbe struct {
+	repo   projectRepo
+	host   string
+	target string
+}
+
+func mergeReadinessRoute(settings runSettings, host string) *forgeMergeProbe {
+	repo := forgeSelectedRepo(settings, host)
+	if repo == nil {
+		return nil
+	}
+	ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+	if !ok {
+		return nil
+	}
+	if projectpublisher.Required(ref) {
+		host = projectpublisher.Executor
+	}
+	return &forgeMergeProbe{repo: *repo, host: host,
+		target: contract.ForgeMergeTarget(repo.Remote, firstString(repo.DefaultBranch, "main"))}
+}
+
+func mergeReadinessBlock(observed map[string]map[string]observedForgeCheck, settings runSettings, host string) string {
+	probe := mergeReadinessRoute(settings, host)
+	if probe == nil {
+		return ""
+	}
+	c := observed[probe.host][probe.target]
+	if c.Status == contract.CheckStatusFailed && strings.HasPrefix(deref(c.Reason), contract.ForgePermissionDenied+": ") {
+		return deref(c.Reason)
+	}
+	return ""
+}
+
+func ensureForgeMergeProbe(q *Request, project string, probe forgeMergeProbe) (bool, error) {
+	status, err := q.db().ProjectMergeProbe(q.ctx(), db.ProjectMergeProbeParams{
+		ProjectID: project, HostID: probe.host, Target: probe.target,
+	})
+	if err == nil {
+		// Older or unavailable hosts may finish without a recorded check. That
+		// transport outcome remains unknown; the executor also checks at launch.
+		return status == "pending" || status == "accepted" || status == "started", nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	id := newID()
+	e := agentExecution{ID: id, ExecutionID: id, HostID: &probe.host, State: "preparing",
+		CreatedAt: nowMs(), Actor: "program-worker", ProjectID: project}
+	if err := executionPut(q, &e); err != nil {
+		return false, err
+	}
+	type probeProject struct {
+		Repos     []projectRepo             `json:"repos"`
+		Execution contract.ProjectExecution `json:"execution"`
+	}
+	payload := struct {
+		ProjectID string       `json:"projectId"`
+		Target    string       `json:"forgeMergeProbe"`
+		Project   probeProject `json:"project"`
+	}{
+		ProjectID: project,
+		Target:    probe.target,
+		Project:   probeProject{Repos: []projectRepo{probe.repo}, Execution: contract.ProjectExecution{Forge: ptr(true)}},
+	}
+	if err := commandPut(q, &agentCommand{ID: newID(), ExecutionID: id, HostID: probe.host, ProjectID: project,
+		Kind: "readiness", Status: "pending", Payload: jsonBytes(payload)}); err != nil {
+		return false, err
+	}
+	if q.app != nil {
+		afterCommit(q, func() { q.app.wakeHost(probe.host) })
+	}
+	return true, nil
+}

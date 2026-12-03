@@ -147,6 +147,16 @@ func forgeProjectSettings(q *Request, e agentExecution, projectID string) (runSe
 }
 
 func forgeSelectedRepoRef(settings runSettings, hostID string) (contract.RepoRef, bool) {
+	repo := forgeSelectedRepo(settings, hostID)
+	if repo != nil {
+		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && validForgeRepoSlugForProvider(ref.Slug, ref.Provider) {
+			return ref, true
+		}
+	}
+	return contract.RepoRef{}, false
+}
+
+func forgeSelectedRepo(settings runSettings, hostID string) *projectRepo {
 	var envRepo *string
 	for _, co := range settings.Environments {
 		if co.HostID == hostID {
@@ -154,19 +164,12 @@ func forgeSelectedRepoRef(settings runSettings, hostID string) (contract.RepoRef
 			break
 		}
 	}
-	for _, r := range settings.Repos {
-		if envRepo == nil || r.ID == *envRepo {
-			ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
-			if !ok {
-				return contract.RepoRef{}, false
-			}
-			if !validForgeRepoSlugForProvider(ref.Slug, ref.Provider) {
-				return contract.RepoRef{}, false
-			}
-			return ref, true
+	for i := range settings.Repos {
+		if envRepo == nil || settings.Repos[i].ID == *envRepo {
+			return &settings.Repos[i]
 		}
 	}
-	return contract.RepoRef{}, false
+	return nil
 }
 
 func forgeSelectedRepoSlug(settings runSettings, hostID string) string {

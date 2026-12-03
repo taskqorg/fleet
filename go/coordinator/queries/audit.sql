@@ -105,3 +105,9 @@ SELECT coalesce((
    AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
  ORDER BY d.seq DESC LIMIT 1
 ), false)::boolean AS vetoed;
+
+-- name: AuditMergeAdmission :one
+SELECT field, at, value FROM audit_log
+WHERE target = @target::text AND project_id = @project_id::text
+  AND field IN ('merge_admitted', 'merge_refused')
+ORDER BY seq DESC LIMIT 1;

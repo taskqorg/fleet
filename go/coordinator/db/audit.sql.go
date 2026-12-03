@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
 const auditAppPackResult = `-- name: AuditAppPackResult :one
@@ -180,6 +181,31 @@ func (q *Queries) AuditLatestOfTargets(ctx context.Context, targets []string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const auditMergeAdmission = `-- name: AuditMergeAdmission :one
+SELECT field, at, value FROM audit_log
+WHERE target = $1::text AND project_id = $2::text
+  AND field IN ('merge_admitted', 'merge_refused')
+ORDER BY seq DESC LIMIT 1
+`
+
+type AuditMergeAdmissionParams struct {
+	Target    string
+	ProjectID string
+}
+
+type AuditMergeAdmissionRow struct {
+	Field string
+	At    time.Time
+	Value []byte
+}
+
+func (q *Queries) AuditMergeAdmission(ctx context.Context, arg AuditMergeAdmissionParams) (AuditMergeAdmissionRow, error) {
+	row := q.db.QueryRow(ctx, auditMergeAdmission, arg.Target, arg.ProjectID)
+	var i AuditMergeAdmissionRow
+	err := row.Scan(&i.Field, &i.At, &i.Value)
+	return i, err
 }
 
 const auditOfKind = `-- name: AuditOfKind :many
