@@ -690,8 +690,7 @@ func init() {
 		// These observations come from coordinator reads. Authored settings are open
 		// JSON and can otherwise collide with the case-insensitive response decoder.
 		for key := range p {
-			switch strings.ToLower(key) {
-			case "canedit", "retentionpolicy", "repositorysource":
+			if strings.EqualFold(key, "canEdit") || strings.EqualFold(key, "retentionPolicy") || strings.EqualFold(key, "repositorySource") {
 				delete(p, key)
 			}
 		}
