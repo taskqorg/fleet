@@ -1198,15 +1198,24 @@ func exactQuestionEligibility(q *Request, id string) (string, error) {
 	if err == nil && authority {
 		err = checkDeliveryAuthorityAnswer(q, id, decision)
 	}
-	if err == nil && row.Kind == db.QuestionKindAcceptance {
-		_, err = answerableOffer(q, row, data, p.Email)
-	}
 	var denied *HTTPError
 	if errors.As(err, &denied) && denied.Code < 500 {
 		if denied.Code == 403 {
 			return "read-only", nil
 		}
 		return "unavailable", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if design != nil {
+		err = checkDesignEvidence(q, row, design, false)
+	}
+	if row.Kind == db.QuestionKindAcceptance {
+		_, err = answerableOffer(q, row, data, p.Email)
+	}
+	if errors.As(err, &denied) && denied.Code < 500 {
+		return "rework-only", nil
 	}
 	if err != nil {
 		return "", err

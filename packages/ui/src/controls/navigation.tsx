@@ -481,7 +481,7 @@ export function BottomBar(p: {
  * the palette open. more: the "All N in <Section>" row that opens the section's list with the query.
  */
 export type SpotlightItem = {
-  key: string; icon: IconName; label: string; code?: string; sub?: string; run: () => void;
+  key: string; icon: IconName; label: string; code?: string; sub?: string; run: (opener?: HTMLElement) => void;
   /** The matching text where the label does not show it (a conversation found by its message): one muted line under the label. */ snippet?: string;
   state?: { family: Family; state: string }; at?: number; outside?: boolean; more?: boolean;
   action?: { label: string; icon: IconName; pressed?: boolean; run: () => void };
@@ -627,11 +627,12 @@ export function Spotlight(p: {
     if (!i) return;
     // A recent item is a way back, not a live row: its state and age at the time it was opened would be stale.
     if (!i.more) mem.recent = [{ ...i, outside: false, action: undefined, state: undefined, at: undefined, snippet: undefined }, ...mem.recent.filter(x => x.key !== i.key)].slice(0, RECENT);
+    mem.key = i.key;
     opened = true;
     closed = true;
+    i.run(field);
     if (dialogRef?.open) dialogRef.close();
     p.onClose();
-    i.run();
   };
   // An action changes what the results show (a project added to the focus): they are asked again, the row stays highlighted.
   const act = (i: SpotlightItem) => {

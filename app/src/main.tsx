@@ -164,7 +164,7 @@ const toggleFocus = (id: string) => { const f = prefs.peek().focus; setFocus(f.i
 // after; a failed one is not reused. The server puts each kind's hits in the focus first and counts what its list shows.
 type Reply = Ops['search']['reply'];
 let last: { key: string; at: number; reply: Promise<Reply> } | null = null;
-const found = (kind: Hit['kind'], go: (to: string, opts?: { retainSource?: boolean }) => void): SpotlightProvider => {
+const found = (kind: Hit['kind'], go: ReturnType<typeof useLocation>[1]): SpotlightProvider => {
   const w = KINDS[kind];
   return { id: kind, label: w.label, find: async (query, signal) => {
     // The focus without ignored projects, as lists apply it; the server leaves ignored projects out itself.
@@ -183,7 +183,7 @@ const found = (kind: Hit['kind'], go: (to: string, opts?: { retainSource?: boole
         state: w.family && h.state ? { family: w.family, state: h.state } : undefined, at: Number.isFinite(at) ? at : undefined, outside, snippet: h.snippet ?? undefined,
         // An ignored project (found by naming it) cannot join the focus until it is restored, so it offers no focus action.
         action: kind === 'project' && !ignored.includes(h.id) ? { label: pinned ? 'Remove from focus' : 'Add to focus', icon: 'focus' as const, pressed: pinned, run: () => toggleFocus(h.id) } : undefined,
-        run: () => go(w.path(h), { retainSource: kind === 'task' || kind === 'result' }) };
+        run: opener => go(w.path(h), { retainSource: kind === 'task' || kind === 'result', opener }) };
     });
     // "All N in <Section>": the list holds more than the focused rows shown; it opens with the same query (OR-36).
     const total = r.counts[kind] ?? 0, shown = items.filter(i => !i.outside).length;
@@ -419,7 +419,7 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
       if (!active() || props.frame.url.peek() !== url) return;
       // More removed the original opener. The history snapshot reopens its menu and owns the return focus.
       const restore = props.frame.returning.peek();
-      if (restore?.url === url && restore.snapshot.menu) return;
+      if (restore?.url === url && (restore.snapshot.menu || restore.snapshot.spotlight)) return;
       const fallback = label && [...document.querySelectorAll<HTMLElement>('.shell-h button[aria-label]')]
         .find(el => el.getAttribute('aria-label') === label);
       const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane;

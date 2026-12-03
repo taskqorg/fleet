@@ -465,6 +465,17 @@ func observeDesignDecision(q *Request, row db.Question) error {
 	return checkCurrentDesignDecision(q, row, designRework)
 }
 
+func checkDesignEvidence(q *Request, row db.Question, s *designSeal, lock bool) error {
+	digest, err := designDigest(q, &s.Request, deref(row.ProjectID), deref(row.TaskID), deref(row.ExecutionID), lock, false)
+	if err != nil {
+		return err
+	}
+	if digest != s.Digest {
+		return fail(409, "The reviewed evidence has changed")
+	}
+	return nil
+}
+
 func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) error {
 	if err := designDecisionRecipient(q, row); err != nil {
 		return err
@@ -481,14 +492,7 @@ func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) 
 	if !slices.ContainsFunc(s.Request.Options, func(o contract.DesignReviewOption) bool { return o.Key == answer }) {
 		return fail(400, "Choose an offered design option or request changes")
 	}
-	digest, err := designDigest(q, &s.Request, deref(row.ProjectID), deref(row.TaskID), deref(row.ExecutionID), true, false)
-	if err != nil {
-		return err
-	}
-	if digest != s.Digest {
-		return fail(409, "The reviewed evidence has changed")
-	}
-	return nil
+	return checkDesignEvidence(q, row, s, true)
 }
 
 func getDesignReview(q *Request, r *contract.DesignReviewGetRequest) (contract.DesignReviewGetReply, error) {

@@ -131,7 +131,7 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>, target?: ()
       const found = p.entries.some(b => b.key === around);
       setTargetMissing(!found);
       if (found) commitWin(fromPage(p));
-      else void newest();
+      else void load({ key: currentKey, resolve: true }, page => commitWin(fromPage(page)));
     });
   };
   const newest = () => open();

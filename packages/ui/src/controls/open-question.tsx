@@ -6,11 +6,11 @@ import { ErrorBanner } from './primitives.tsx';
 import { QuestionCard } from './question-card.tsx';
 import { actor } from '../format.ts';
 import { Markdown } from './thread.tsx';
-import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, type Answers, type OpenQuestionRow } from '../answer.ts';
+import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, reworkAnswer, type Answers, type OpenQuestionRow } from '../answer.ts';
 
 /** The outcome of an answer written under a question that is not a card (a full decision block). */
-export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean }) {
-  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} onRetry={p.readOnly ? undefined : p.answers.retry(p.id)} />}</Show>;
+export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean; retryOnly?: string }) {
+  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} onRetry={p.readOnly ? undefined : p.answers.retry(p.id, p.retryOnly)} />}</Show>;
 }
 
 /**
@@ -20,8 +20,8 @@ export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?
 export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean; hideNote?: boolean }) {
   const authority = () => deliveryAuthorityContent(p.q);
   const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
-  const unavailable = () => p.q.answerEligibility === 'unavailable';
-  const blocked = () => p.q.answerEligibility === 'read-only' || p.q.answerEligibility === 'unknown' || (unavailable() && p.q.kind !== 'acceptance');
+  const reworkOnly = () => p.q.answerEligibility === 'rework-only';
+  const blocked = () => p.q.answerEligibility !== undefined && p.q.answerEligibility !== 'eligible' && !reworkOnly();
   const answered = () => {
     const receipt = p.answers.answered(p.q.id);
     return receipt ? { ...receipt, by: actor(receipt.by) } : p.q.machineAnswer;
@@ -38,7 +38,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         artifactIds={p.q.artifactIds}
         showImages={p.showImages}
         readOnly={blocked()}
-        allowTyped={p.q.kind !== 'acceptance'}
+        allowTyped={p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
         evidenceAfterAnswer={p.evidenceAfterAnswer}
         question={text()}
         choiceCard={p.q.choiceCard}
@@ -54,7 +54,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
             <p>{m().reason}</p>
           </div>}</Show>
         }
-        choices={answerChoices(p.q).filter(choice => (!machine() || choice.label !== 'Request changes') && (!unavailable() || choice.label !== 'accepted')).map(choice =>
+        choices={answerChoices(p.q).filter(choice => (!machine() || choice.label !== 'Request changes') && (!reworkOnly() || choice.label === reworkAnswer(p.q.kind))).map(choice =>
           p.q.kind === 'acceptance' && choice.label === 'accepted' ? { ...choice, label: 'Accept result', value: 'accepted' }
             : p.q.kind === 'acceptance' && choice.label === 'rejected' ? { ...choice, label: 'Request rework', value: 'rejected' }
               : choice)}
@@ -71,11 +71,12 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         });
         return <p ref={resolution} role="status" tabindex={-1}>{machineEnrollmentOutcome(a().answer)}</p>;
       }}</Show>
-      <Show when={(blocked() || unavailable()) && !answered()}>
+      <Show when={(blocked() || reworkOnly()) && !answered()}>
         <p class="muted">{p.q.answerEligibility === 'unknown' ? 'Answer eligibility is unavailable.'
-          : unavailable() ? 'This result is unavailable for acceptance.' : 'This decision is read-only for you.'}</p>
+          : reworkOnly() ? (p.q.kind === 'acceptance' ? 'This result is unavailable for acceptance.' : 'The design evidence is unavailable for selection.')
+          : p.q.answerEligibility === 'unavailable' ? 'This offer is no longer available.' : 'This decision is read-only for you.'}</p>
       </Show>
-      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked() || unavailable()} /></Show>
+      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked()} retryOnly={reworkOnly() ? reworkAnswer(p.q.kind) : undefined} /></Show>
     </>
   );
 }

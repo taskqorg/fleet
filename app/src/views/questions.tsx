@@ -1,7 +1,7 @@
 import { Match, Show, Switch, createEffect, createMemo } from 'solid-js';
 import {
   Ago, AnswerNote, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
-  OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch,
+  OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch, reworkAnswer,
 } from '../../../packages/ui/src/index.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
 import { useAnswers } from '../answers.ts';
@@ -100,7 +100,7 @@ function QuestionDetail(props: { id: string }) {
             {bot.status === 403 || bot.status === 404 ? 'Assigned bot' : bot.data?.bot.settings.name ?? 'Assigned bot'}
           </Show></p>}</Show>
           <Switch>
-            <Match when={row().state === 'open' && (row().answerEligibility === 'eligible' || row().answerEligibility === 'unavailable' && row().kind === 'acceptance') && !read.error && !read.restored}>
+            <Match when={row().state === 'open' && (row().answerEligibility === 'eligible' || row().answerEligibility === 'rework-only') && !read.error && !read.restored}>
               <OpenQuestion q={row()} answers={answers} showImages evidenceAfterAnswer hideNote />
             </Match>
             <Match when={row().state === 'answered'}>
@@ -117,7 +117,9 @@ function QuestionDetail(props: { id: string }) {
               </Show>
             </Match>
           </Switch>
-          <AnswerNote answers={answers} id={row().id} readOnly={row().state !== 'open' || row().answerEligibility !== 'eligible' || !!read.error || read.restored} />
+          <AnswerNote answers={answers} id={row().id}
+            readOnly={row().state !== 'open' || !['eligible', 'rework-only'].includes(row().answerEligibility ?? '') || !!read.error || read.restored}
+            retryOnly={row().answerEligibility === 'rework-only' ? reworkAnswer(row().kind) : undefined} />
           <Show when={row().taskId || row().sessionId}><DetailSection title="Source">
             <Show when={row().taskId}>{task => <Button label="Open task" name="Open related task" icon="list" onClick={() => go('/tasks/' + encodeURIComponent(task()), { retainSource: true })} />}</Show>
             <Show when={row().sessionId}>{session =>

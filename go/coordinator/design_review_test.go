@@ -160,6 +160,20 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		t.Fatalf("unanswered sealed offer read back as %+v", review)
 	}
 	id := offer.QuestionId
+	checkEligibility := func(want string) {
+		t.Helper()
+		var list contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"questionId": id}, e.ownerHeaders(), &list)
+		if len(list.Questions) != 1 || deref(list.Questions[0].AnswerEligibility) != want {
+			t.Fatalf("design decision eligibility: got %+v, want %q", list.Questions, want)
+		}
+	}
+	checkEligibility("eligible")
+	observedFrame := c.Frames[0]
+	exec("UPDATE artifact SET content_hash=$1 WHERE id=$2", strings.Repeat("e", 64), observedFrame.ArtifactId)
+	checkEligibility("rework-only")
+	exec("UPDATE artifact SET content_hash=$1 WHERE id=$2", observedFrame.Sha256, observedFrame.ArtifactId)
+	checkEligibility("eligible")
 	if err := submit(); err != nil || offer.QuestionId != id {
 		t.Fatalf("retry: %v %s", err, offer.QuestionId)
 	}

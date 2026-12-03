@@ -9,6 +9,7 @@ export type PaneSnapshot = {
   focus?: string;
   selected?: string;
   menu?: string;
+  spotlight?: boolean;
 };
 
 export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapshot | undefined {
@@ -24,11 +25,13 @@ export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapsh
   else if (label && opener) focus = `${rowSelector ? rowSelector + " " : ""}${opener.tagName.toLowerCase()}[aria-label="${CSS.escape(label)}"]`;
   else if (opener instanceof HTMLAnchorElement && opener.getAttribute('href')) focus = `a[href="${CSS.escape(opener.getAttribute('href')!)}"]`;
   if (menu) focus = `[data-workspace="${CSS.escape(menu)}"]`;
-  return { panes, focus, menu, selected: selected ?? (rowSelector && opener?.classList.contains('row-link') ? key : undefined) };
+  const spotlight = !!opener?.closest('.spotlight');
+  return { panes, focus: spotlight ? undefined : focus, menu, spotlight, selected: selected ?? (rowSelector && opener?.classList.contains('row-link') ? key : undefined) };
 }
 
 export function restorePane(pane: HTMLElement, snapshot: PaneSnapshot): () => void {
   let left = [...snapshot.panes], focus = snapshot.focus;
+  if (snapshot.spotlight) document.querySelector<HTMLButtonElement>('.shell-search')?.click();
   const bottom = snapshot.menu ? document.querySelector<HTMLElement>('.bottom-bar') : undefined;
   const more = bottom?.querySelector<HTMLButtonElement>('.tab-more');
   const stop = () => {

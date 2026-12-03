@@ -143,8 +143,8 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
                 stale={!!spend.error}
                 name={t.code ?? t.title}
                 href={page.href({ focus: t.code ?? t.id })}
-                open={extend => page.selecting || extend ? page.select(t)
-                  : go(page.href({ focus: t.code ?? t.id }), { retainSource: true })}
+                open={(extend, opener) => page.selecting || extend ? page.select(t)
+                  : go(page.href({ focus: t.code ?? t.id }), { retainSource: true, opener })}
               />
             }
           />
@@ -400,7 +400,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   // stage, the first (lowest number) first (J4).
   // The project's read (not taskId): a delivery change names the project, so it rereads this one.
   const delivery = useOp('publishing_status', () => (t()?.projectId ? { projectId: t()!.projectId! } : null), { every: 300_000 });
-  const deliveryUnknown = () => !!delivery.error || !!delivery.data?.error || delivery.restored || !delivery.data?.refreshedAt || delivery.data.source === 'none';
+  const deliveryUnknown = () => delivery.state !== 'current' || !!delivery.error || !!delivery.data?.error || !delivery.data?.refreshedAt || delivery.data.source === 'none';
   const deliveryFact = () => deliveryUnknown() ? 'Unknown' : prs().length ? undefined : 'No recent delivery reported';
   const prs = createMemo(() => (delivery.data?.items ?? []).filter(it => it.taskId === t()?.id)
     .sort((a, b) => a.number - b.number || a.repo.localeCompare(b.repo)));
@@ -431,7 +431,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             const authority = () => deliveryAuthorityContent(q());
             const answer = () => answers.answered(q().id);
             return (
-              <Show when={q().choiceCard || q().answerEligibility === 'read-only' || (q().answerEligibility === 'unavailable' || q().answerEligibility === 'unknown')} fallback={<>
+              <Show when={q().choiceCard || (q().answerEligibility && q().answerEligibility !== 'eligible')} fallback={<>
                 <DecisionBlock
                   question={authority()?.title ?? q().text}
                   questionId={q().id}

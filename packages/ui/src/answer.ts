@@ -74,13 +74,15 @@ export function answerLabels(q: Pick<OpenQuestionRow, 'kind' | 'options'>): stri
 export const answerChoices = (q: Pick<OpenQuestionRow, 'kind' | 'options'>): QuestionChoice[] =>
   answerLabels(q).map((label, i) => ({ label, primary: i === 0 && !keyConnection(q.options) }));
 
+export const reworkAnswer = (kind?: string | null) => kind === 'acceptance' ? 'rejected' : 'Request changes';
+
 /** How the app sends answers: `questions_answer` (retried while its outcome is unknown) and `connections_key_add`. */
 export type AnswerIO<R = unknown> = {
   online: () => boolean;
   answer: (questionId: string, answer: string, onUnknown: () => void, reworkNote?: string) => Promise<R>;
   addKey: (questionId: string, connection: string, value: string) => Promise<unknown>;
 };
-type Outcome<R> = { retry?: () => Promise<void>; answering?: string; unknown?: boolean; error?: string; answered?: { answer: string; at: number; by?: string; reply?: R } };
+type Outcome<R> = { retry?: () => Promise<void>; attempted?: string; answering?: string; unknown?: boolean; error?: string; answered?: { answer: string; at: number; by?: string; reply?: R } };
 export type Answers<R = unknown> = {
   /** The label on its way, while the write is pending. */
   answering: (id: string) => string | undefined;
@@ -88,7 +90,7 @@ export type Answers<R = unknown> = {
   answered: (id: string) => { answer: string; at: number; by?: string; reply?: R } | undefined;
   /** What the person reads about the write: offline, outcome unknown (retrying), or the refusal. */
   note: (id: string) => string | undefined;
-  retry: (id: string) => (() => Promise<void>) | undefined;
+  retry: (id: string, only?: string) => (() => Promise<void>) | undefined;
   /** Sends an answer; a refusal or an offline browser leaves the question open and sets `note`. */
   send: (q: OpenQuestionRow, answer: string, reworkNote?: string) => Promise<void>;
   /** Sends a requested key's value to its connection; it answers the question with the key's fingerprint only. */
@@ -104,7 +106,7 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
   const write = async (q: OpenQuestionRow, label: string, call: (onUnknown: () => void) => Promise<R | undefined>, retryable = true) => {
     if (state()[q.id]?.answering || state()[q.id]?.answered) return;
     const retry = retryable ? () => write(q, label, call) : undefined;
-    if (!io.online()) { put(q.id, { error: 'Offline: the answer was not sent.', retry }); return; }
+    if (!io.online()) { put(q.id, { error: 'Offline: the answer was not sent.', retry, attempted: label }); return; }
     put(q.id, { answering: label });
     let unknown = false;
     try {
@@ -121,11 +123,14 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
       } });
     } catch (e) {
       const prefix = unknown ? 'Answer could not be confirmed' : 'The answer was not sent';
-      put(q.id, { error: `${prefix}: ${why(e)}`, retry });
+      put(q.id, { error: `${prefix}: ${why(e)}`, retry, attempted: label });
     }
   };
   return {
-    retry: id => state()[id]?.retry,
+    retry: (id, only) => {
+      const outcome = state()[id];
+      return only === undefined || only === outcome?.attempted ? outcome?.retry : undefined;
+    },
     answering: id => state()[id]?.answering,
     answered: id => state()[id]?.answered,
     note: id => {

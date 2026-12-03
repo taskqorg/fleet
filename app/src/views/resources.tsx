@@ -42,7 +42,7 @@ export function useRowSpend(kind: ListSpendRequest['kind'], rowsInput: MaybeAcce
 }
 
 export function RowSpend(props: {
-  cost?: readonly CostFigure[]; href: string; open: (extend: boolean) => void; stale: boolean; name?: string;
+  cost?: readonly CostFigure[]; href: string; open: (extend: boolean, opener: HTMLAnchorElement) => void; stale: boolean; name?: string;
 }) {
   const fmt = createMemo(() => formatRowSpend(props.cost, props.stale, props.name));
   return (
@@ -54,7 +54,7 @@ export function RowSpend(props: {
       onClick={e => {
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         e.preventDefault();
-        props.open(e.shiftKey);
+        props.open(e.shiftKey, e.currentTarget);
       }}
     >
       <Show when={fmt().hasFigures} fallback={fmt().primaryText}>

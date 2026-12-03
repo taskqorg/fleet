@@ -209,9 +209,9 @@ function Session(props: SessionProps) {
   const [marked, setMarked] = createSignal<string | null>(null);
   const [jumpTo, setJumpTo] = createSignal<string | null>(null, { ownedWrite: true });
   let foundTarget: string | undefined;
-  createEffect(() => [props.message, thread.win] as const, ([target, win]) => {
+  createEffect(() => [props.message, thread.win, thread.targetMissing] as const, ([target, win, missing]) => {
     if (!target) { foundTarget = undefined; return; }
-    if (foundTarget === target || !win?.blocks.some(b => b.key === target)) return;
+    if (missing || foundTarget === target || !win?.blocks.some(b => b.key === target)) return;
     foundTarget = target;
     setMarked(target);
     setJumpTo(target);
@@ -563,7 +563,7 @@ function Session(props: SessionProps) {
                       blocks={blocks()}
                       label="Transcript"
                       now={now()}
-                      marked={marked()} focusMarked={!!messageKey() && marked() === messageKey()}
+                      marked={marked()} focusMarked={!thread.targetMissing && !!messageKey() && marked() === messageKey()}
                       selected={k => inside(sel(), k) && !textBounds(sel(), k)}
                       textBounds={k => textBounds(sel(), k)}
                       onTextRange={(anchor, focus) => { pickFrom = anchor.key; setSel(drag(anchor, focus)); }}

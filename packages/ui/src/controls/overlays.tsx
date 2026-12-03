@@ -581,9 +581,14 @@ export function EntityCardLayer(p: { privateReady?: boolean; privateGeneration?:
   const onBack = () => {
     const current = image();
     if (current && history.state?.fleetImage !== current.entry) closeImage(true);
-    if (!current && !closing && retained?.entry === history.state?.fleetImage && retained?.valid()) showImage(retained);
+    const entry = history.state?.fleetImage;
+    if (!current && !closing && entry) {
+      if (retained && retained.entry === entry && retained.valid()) showImage(retained);
+      else history.back();
+    }
   };
   window.addEventListener('popstate', onBack);
+  onSettled(() => { if (history.state?.fleetImage) onBack(); });
   onCleanup(() => {
     disposed = true;
     observer?.disconnect();
