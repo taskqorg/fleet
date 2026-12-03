@@ -399,11 +399,11 @@ The page `/conversations/new` ([conversations page](../design-system/pages/conve
 
 ### Fleet Review placement
 
-The standard Fleet Review preset and reviewer role offer Auto, Claude Sonnet and Codex GPT-6.2 Sol. The Fleet-only reviewer delegation uses the same placement policy. In the built-in `coding-task-reviewed` pipeline, this applies to new Fleet runs of the designated read-only review step. Explicit profile, model, account and host pins retain their scope.
+In any project, the standard Review preset mapped to Claude Sonnet or Codex GPT-6.2 Sol uses the Fleet Review picker with Auto and the two fixed choices. The reviewer role accepts the same explicit choices and can also run its mapped profile. Explicit profile, account and host pins retain their scope.
 
-Outside Fleet, a project that maps `roles.reviewer` to `codex-reviewer` can start it via the role, the review preset, or the explicit profile. The session uses a detached read-only checkout. The `reviewer` provider picker remains specific to standard Fleet Review.
+Standard reviewer delegation uses the same placement policy when the parent profile grants it. Profile and project grants apply in the assigned project. A mapped reviewer starts in a detached read-only checkout without a site target. Project settings reject a missing or invalid reviewer profile, including a profile configured to publish.
 
-Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A reset requests a fresh quota reading. Dispatch retains one execution while waiting and atomically binds the selected profile to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
+Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A reset requests a fresh quota reading. Dispatch retains one execution while waiting and atomically binds the selected profile and harness to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
 
 ### Attachments
 

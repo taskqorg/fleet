@@ -60,18 +60,26 @@ func (run *runRecord) initPlan() error {
 	for i := range run.Definition.Steps {
 		step := run.def(i)
 		entries = append(entries, contract.PipelinePlanEntry{Id: step.ID, Index: int64(i), DefinitionSha256: step.sha(), Activation: contract.PipelineActivationPending})
-		kind, id := contract.PipelineCapabilityKind(""), ""
+		kind := contract.PipelineCapabilityKind("")
+		var ids []string
 		if step.Kind == "api" {
-			kind, id = contract.PipelineCapabilityKindConnection, step.Connection
+			kind, ids = contract.PipelineCapabilityKindConnection, []string{step.Connection}
 		} else if step.Kind == "agent" {
-			kind, id = contract.PipelineCapabilityKindProfile, run.agentStepProfileID(step)
-			if override := run.Overrides.Profile; override != "" {
-				id = override
+			kind = contract.PipelineCapabilityKindProfile
+			switch choice := pipelineReviewerChoice(run, step); choice {
+			case reviewAuto:
+				ids = []string{claudeReviewProfile, codexReviewProfile}
+			case reviewClaude, reviewCodex:
+				ids = []string{reviewProfileID(choice)}
+			default:
+				ids = []string{firstString(run.Overrides.Profile, run.agentStepProfileID(step))}
 			}
 		}
-		if id != "" && !seen[string(kind)+":"+id] {
-			seen[string(kind)+":"+id] = true
-			capabilities = append(capabilities, contract.PipelineCapabilityRef{Kind: kind, Id: id})
+		for _, id := range ids {
+			if id != "" && !seen[string(kind)+":"+id] {
+				seen[string(kind)+":"+id] = true
+				capabilities = append(capabilities, contract.PipelineCapabilityRef{Kind: kind, Id: id})
+			}
 		}
 	}
 	sort.Slice(capabilities, func(i, j int) bool {
@@ -233,20 +241,23 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 	// boundary; they do not invent a project or borrow another actor's rights.
 	stamp := pipelineStamp{Actor: actor.Email, AccessVersion: actor.AccessVersion, Project: run.ProjectID, ProjectVersion: projectVersion, ProjectHead: projectHead}
 	connections := []string{}
+	grant := mintRun{DirectedBy: &actor.Email, ProjectID: &projectID, ExperimentID: agentOpt(run.ExperimentID)}
+	optionalGitlab := false
 	definition := run.def(index)
 	if connection != "" {
 		connections = append(connections, connection)
 	} else if definition.Kind == "agent" {
 		native := run.Steps[index].ExecutionID
-		// Reservation has no native reviewer yet. It checks actor and project authority.
-		// Placement, command preparation and handoff also check the actual reviewer's authority.
-		if !autoReviewStep(run, definition) || selected != nil || native != "" {
+		choice := pipelineReviewerChoice(run, definition)
+		// A review reservation checks actor and project authority. Preflight and placement
+		// check each eligible profile. Command preparation and handoff check the selected one.
+		if choice == "" || selected != nil || native != "" {
 			var profile rawObject
 			profileID := firstString(run.Overrides.Profile, run.agentStepProfileID(definition))
 			if selected != nil {
 				profile, profileID = selected, selected.text("id")
-			} else if autoReviewStep(run, definition) {
-				profile, err = pinnedAutoReviewer(q, native)
+			} else if choice != "" {
+				profile, err = pinnedPipelineReviewer(q, native, choice)
 				if err != nil {
 					return "", nil, err
 				}
@@ -269,7 +280,7 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 					return "", nil, err
 				}
 			}
-			if native != "" && !autoReviewStep(run, definition) {
+			if native != "" && choice == "" {
 				same, err := sameAgentStep(q, native, profileID, &run.Overrides)
 				if err != nil {
 					return "", nil, err
@@ -280,11 +291,17 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 			}
 			sha := sha256hex([]byte(canonical(profile)))
 			stamp.Profile, stamp.ProfileSha256 = &profileID, &sha
-			connections = jsonStrings(profile["connections"])
+			connections, err = accessExpand(q, grant, jsonStrings(profile["connections"]))
+			if err != nil {
+				return "", nil, err
+			}
+			optionalGitlab = (run.FleetReview || run.ReviewerChoice != "") && profileID == "coding-worker" &&
+				(definition.ID == "implement" || definition.ID == "fix")
 		}
 	}
 	sort.Strings(connections)
 	stamp.Connections = []pipelineConnectionStamp{}
+	granted := make([]string, 0, len(connections))
 	for _, name := range connections {
 		var c db.PipelineConnectionGrantRow
 		if share {
@@ -307,12 +324,17 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 				return "", nil, err
 			}
 		}
-		var grant connAccess
-		allowed := found && json.Unmarshal(orNull(c.Access), &grant) == nil &&
-			connAllowedFor(apiConnection{Holder: c.Holder, Access: grant}, mintRun{DirectedBy: &actor.Email, ProjectID: &projectID, ExperimentID: agentOpt(run.ExperimentID)})
-		if !found || c.Intake != "all" || !allowed || tool != "" && !inList(strs(tools), tool) {
-			return "", nil, fail(403, "Pipeline connection or tool is no longer granted")
+		var accessRule connAccess
+		allowed := found && json.Unmarshal(orNull(c.Access), &accessRule) == nil &&
+			runConnectionAllowed(q, apiConnection{Name: name, Holder: c.Holder, Access: accessRule}, grant)
+		if !allowed || c.Intake != "all" || tool != "" && !inList(strs(tools), tool) {
+			// The built-in coding worker requests GitLab by provider. GitHub and Git-only projects need no GitLab API.
+			if optionalGitlab && name == "gitlab" {
+				continue
+			}
+			return "", nil, fail(403, "Pipeline connection "+name+" or tool is no longer granted")
 		}
+		granted = append(granted, name)
 		stamp.Connections = append(stamp.Connections, pipelineConnectionStamp{Name: name, Access: access, Tools: tools, Intake: c.Intake})
 	}
 	if host != "" {
@@ -336,7 +358,7 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 		}
 		stamp.Host, stamp.HolderAccessVersion = &host, &holder.AccessVersion
 	}
-	return sha256hex([]byte(canonical(stamp))), connections, nil
+	return sha256hex([]byte(canonical(stamp))), granted, nil
 }
 
 func pipelineStepIndex(run *runRecord, executionID string) int {
@@ -1016,6 +1038,9 @@ func (run *runRecord) planShape() error {
 // The engine keeps its running state so it continues reconciling the same plan and child.
 func (run *runRecord) placementWait() *string {
 	if run.State == "running" {
+		if run.ReviewWait != "" {
+			return &run.ReviewWait
+		}
 		for _, step := range run.Steps {
 			if step.PlacementWait != "" && !executionEnds(step.State) {
 				return ptr(step.PlacementWait)
@@ -1036,6 +1061,7 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 		return nil, err
 	}
 	delete(out, "steps")
+	delete(out, "reviewWait")
 	if wait := run.placementWait(); wait != nil {
 		// The run is still active. Keep its lifecycle state for pipeline clients that poll it.
 		out["waitDetail"] = jsonBytes(wait)

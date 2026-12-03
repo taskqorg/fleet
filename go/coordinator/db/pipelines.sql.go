@@ -1351,6 +1351,21 @@ func (q *Queries) PipelineWaitingScriptsDueForWake(ctx context.Context) ([]strin
 	return items, nil
 }
 
+const pipelineWakeReviewerWaits = `-- name: PipelineWakeReviewerWaits :execrows
+UPDATE pipeline_work w SET next_attempt_at = $1::pg_catalog.timestamptz
+FROM execution e WHERE e.id=w.run_id AND e.kind='pipeline_run' AND e.state='running' AND e.tombstoned_at IS NULL
+ AND e.data ? 'reviewWait' AND w.attempts=0 AND w.next_attempt_at>$1::pg_catalog.timestamptz
+`
+
+// No native execution exists yet. A dispatch wake also makes reviewer preflight due in wake-only mode.
+func (q *Queries) PipelineWakeReviewerWaits(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, pipelineWakeReviewerWaits, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pipelineWorkDelete = `-- name: PipelineWorkDelete :exec
 DELETE FROM pipeline_work WHERE run_id=$1
 `

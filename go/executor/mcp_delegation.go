@@ -70,7 +70,7 @@ func (c *delegationContext) profiles() []string {
 		}
 		out = append(out, s)
 	}
-	if str0(c.ProjectId) == "fleet" && slices.Contains(out, "claude-reviewer") {
+	if str0(c.ProjectId) != "" && slices.Contains(out, "claude-reviewer") {
 		for _, id := range []string{"review-auto", "codex-reviewer"} {
 			if !slices.Contains(out, id) {
 				out = append(out, id)

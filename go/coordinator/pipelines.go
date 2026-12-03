@@ -37,7 +37,9 @@ type runRecord struct {
 	PipelineID        string                            `json:"pipelineId"`
 	Pipeline          string                            `json:"pipeline,omitempty"`
 	Example           json.RawMessage                   `json:"example,omitempty"`
-	FleetReview       bool                              `json:"fleetReview,omitempty"`
+	FleetReview       bool                              `json:"fleetReview,omitempty"` // compatibility with already-started Fleet runs
+	ReviewerChoice    string                            `json:"reviewerChoice,omitempty"`
+	ReviewWait        string                            `json:"reviewWait,omitempty"`
 	Overrides         pipelineOverrides                 `json:"overrides"`
 	State             string                            `json:"state"`
 	Observation       string                            `json:"observation,omitempty"`
@@ -171,6 +173,7 @@ type pipelineOverrides struct {
 	Prompt    json.RawMessage            `json:"prompt,omitempty"`
 	WebRoute  json.RawMessage            `json:"web_route,omitempty"`
 	Account   string                     `json:"account,omitempty"`
+	Reviewer  string                     `json:"reviewer,omitempty"`
 	Host      json.RawMessage            `json:"host,omitempty"`
 	Arguments map[string]json.RawMessage `json:"arguments,omitempty"`
 	// Candidate: a proposed CLI pin {name, asset} the agent step runs instead of its release's (fleet-host-updates.md
@@ -202,7 +205,7 @@ func (o *pipelineOverrides) host() string {
 
 // machines: the overrides pick a host, an account or a profile (the owner's to set).
 func (o *pipelineOverrides) machines() bool {
-	return !isNull(o.Host) || o.Account != "" || o.Profile != "" || !isNull(o.rest["account"]) || !isNull(o.rest["profile"])
+	return !isNull(o.Host) || o.Account != "" || o.Profile != "" || o.Reviewer != "" || !isNull(o.rest["account"]) || !isNull(o.rest["profile"])
 }
 
 type pipelineCredits struct {

@@ -147,6 +147,17 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 	if err != nil {
 		return err
 	}
+	if pipelineEvery <= 0 {
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+			n, err := q.db().PipelineWakeReviewerWaits(q.ctx(), time.Now())
+			if err != nil || n == 0 {
+				return err
+			}
+			return kitNotify(q, "pipeline")
+		}); err != nil {
+			return err
+		}
+	}
 	if !needsSweep {
 		return nil
 	}
@@ -1609,6 +1620,27 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return nil
 		}
+		if e.PipelineRunID != nil && e.Dispatch.Reviewer != "" && settingsRefuse(cs) {
+			claimed, err := claimRow(q, id)
+			if err != nil || claimed == nil {
+				return err
+			}
+			if err := raiseReviewerProblem(q, deref(e.projectID()), *e.PipelineRunID, "", reason); err != nil {
+				return err
+			}
+			claimed.State, claimed.StopDetail = "failed", reason
+			claimed.WaitReason, claimed.WaitDetail = nil, nil
+			delete(claimed.rest, "waitReason")
+			delete(claimed.rest, "waitDetail")
+			claimed.rest["error"] = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+			if err := executionPut(q, claimed); err != nil {
+				return err
+			}
+			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
+				return err
+			}
+			return recordDecision(q, claimed, polling, cs, nil)
+		}
 		cur := &e
 		if deref(cur.WaitDetail) != reason {
 			claimed, err := claimRow(q, id)
@@ -1993,12 +2025,15 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	profile, _ := profileOf(liveSession.AgentConfig)
 	design := fleetDesigner(deref(d.ProjectID), profile.ID)
 	writes := deref(d.ProjectID) == "fleet" && !design && deref(liveSession.Access) != "read" && deref(d.Access) != "read"
-	if profile.ID == codexReviewProfile {
-		if deref(d.Access) != "read" || d.Branch == nil || *d.Branch {
-			return none, fail(403, "Codex reviewer requires a detached read-only checkout")
-		}
-		pid := deref(d.ProjectID)
-		if liveSession.PipelineRunID == nil && pid != fleetReviewProject && presetSettingsOf(projectSettingsOf(q, pid)).Roles["reviewer"] != codexReviewProfile {
+	reviewChoice := rawText(liveSession.rest["reviewChoice"])
+	if (profile.ID == codexReviewProfile || reviewChoice != "") &&
+		(deref(d.ProjectID) == "" || deref(d.Access) != "read" || d.Branch == nil || *d.Branch) {
+		return none, fail(403, "Reviewer requires a detached read-only project checkout")
+	}
+	if project := deref(d.ProjectID); profile.ID == codexReviewProfile && liveSession.PipelineRunID == nil && project != fleetReviewProject {
+		mapped := presetSettingsOf(projectSettingsOf(q, project)).Roles["reviewer"]
+		automaticOrDelegated := reviewChoice != "" && (standardReviewChoice(mapped) != "" || e.ParentExecutionID != nil)
+		if mapped != codexReviewProfile && !automaticOrDelegated {
 			return none, fail(403, "Codex reviewer requires the project reviewer role")
 		}
 	}

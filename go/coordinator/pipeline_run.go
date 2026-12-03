@@ -161,7 +161,18 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 	if err := run.merge(o.Extra); err != nil {
 		return nil, err
 	}
-	run.FleetReview = run.project() == fleetReviewProject && def.ID == "coding-task-reviewed" && def.Version == 2 && o.ExperimentID == "" && o.draft == nil && !o.hasDraftBase
+	run.FleetReview, run.ReviewerChoice = false, ""
+	if run.project() != "" && def.ID == "coding-task-reviewed" && def.Version == 2 && o.ExperimentID == "" && o.draft == nil && !o.hasDraftBase {
+		run.ReviewerChoice = firstString(overrides.Reviewer, reviewAuto)
+		if run.ReviewerChoice != reviewAuto && reviewProfileID(run.ReviewerChoice) == "" {
+			return nil, fail(400, "Expected reviewer auto, claude or codex")
+		}
+		if head := pipelineRuleOf(run.Example)["reviewHeadSha"]; head != nil && !forgeSHAPattern.MatchString(run.reviewHead()) {
+			return nil, fail(400, "Expected reviewHeadSha as an exact 40-character lowercase commit SHA")
+		}
+	} else if overrides.Reviewer != "" {
+		return nil, fail(400, "Reviewer choice requires the built-in reviewed coding pipeline in a project")
+	}
 	if err := taskAllowsWork(q, firstString(run.DeliveryID, run.TaskID)); err != nil {
 		return nil, err
 	}
@@ -736,6 +747,11 @@ func pipelineNext(q *Request, run *runRecord) (int, error) {
 			}
 		}
 		if entry.Activation == contract.PipelineActivationPending {
+			if run.ReviewerChoice != "" && entry.Id == "implement" {
+				if err := preflightPipelineReviewer(q, run); err != nil || run.State != "running" || run.ReviewWait != "" {
+					return -1, err
+				}
+			}
 			if err := run.selectStep(q, i); err != nil {
 				return -1, err
 			}
@@ -835,11 +851,12 @@ func pipelineRunFrom(q *Request, pipelineID string, b pipelineRule, useDraft boo
 		overrides, overridesRaw = pipelineRule{}, json.RawMessage("{}")
 	}
 	// Fix: overrides take the Lab variant keys only; host, account and profile pick machines and credentials: owner only.
-	if !ruleKeysOnly(overrides, labOverrides...) {
-		return nil, fail(400, "overrides are "+strings.Join(labOverrides, ", "))
+	validOverrides := append(slices.Clone(labOverrides), "reviewer")
+	if !ruleKeysOnly(overrides, validOverrides...) {
+		return nil, fail(400, "overrides are "+strings.Join(validOverrides, ", "))
 	}
-	if q.person != nil && !fullAccess(q.person) && (!isNull(overrides["host"]) || !isNull(overrides["account"]) || !isNull(overrides["profile"])) {
-		return nil, fail(403, "Only the owner overrides host, account or profile")
+	if q.person != nil && !fullAccess(q.person) && (!isNull(overrides["host"]) || !isNull(overrides["account"]) || !isNull(overrides["profile"]) || !isNull(overrides["reviewer"])) {
+		return nil, fail(403, "Only the owner overrides host, account, profile or reviewer")
 	}
 	var projectID *string
 	if p, ok := jsonString(b["projectId"]); ok {

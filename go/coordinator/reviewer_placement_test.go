@@ -276,8 +276,141 @@ func TestFleetReviewPlacement(t *testing.T) {
 	}
 	legacy["reviewer"], legacy["requestId"] = "auto", "no-cross-project"
 	if code, body := e.callJSON(t, "POST", "/api/ops/session_start", legacy, e.ownerHeaders()); code != 400 {
-		t.Fatalf("other project accepted Fleet Review: %d %v", code, body)
+		t.Fatalf("project without a reviewer role accepted an explicit choice: %d %v", code, body)
 	}
+
+	const canary = "review-canary"
+	create := func(project, profile string) (int, doc) {
+		t.Helper()
+		return e.callJSON(t, "POST", "/api/ops/project_create", doc{"requestId": project, "id": project, "content": doc{
+			"settings":     doc{"id": project, "name": project, "roles": doc{"reviewer": profile}, "contextFiles": []string{"rules.md"}},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Invented review canary."}},
+		}}, e.ownerHeaders())
+	}
+	if code, body := create("invalid-review", "coding-worker"); code != 400 {
+		t.Fatalf("publishing worker accepted as reviewer: %d %v", code, body)
+	}
+	if code, body := create(canary, codexReviewProfile); code != 200 {
+		t.Fatalf("mapped Codex reviewer rejected: %d %v", code, body)
+	}
+	e.opInto(t, "session_presets", doc{"projectId": canary}, e.ownerHeaders(), &presets)
+	for _, preset := range presets.Presets {
+		if preset.Id == "review" && (!isTrue(preset.ReviewerPicker) || preset.Access != "read" || preset.Branch) {
+			t.Fatalf("the mapped review preset lacks detached review controls: %+v", preset)
+		}
+	}
+	lifecycleSQL(t, e, `DELETE FROM managed_account WHERE id='claude-account'`)
+	setReviewGrant := func(granted bool) {
+		t.Helper()
+		projects := []string{fleetReviewProject}
+		if granted {
+			projects = append(projects, canary)
+		}
+		if err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
+			return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: "youtrack", Provider: "youtrack", Intake: "all",
+				Tools: toolNames("youtrack"), Access: connAccess{Projects: projects}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preflight := func(wantState, wantWait string) string {
+		t.Helper()
+		var id string
+		if err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
+			run, err := startRun(q, pipelineStartOptions{File: "coding-task-reviewed.json", ProjectID: new(canary)})
+			if err != nil {
+				return err
+			}
+			id = run.ID
+			if _, err := pipelineNext(q, run); err != nil {
+				return err
+			}
+			if run.State != wantState || !strings.Contains(run.ReviewWait, wantWait) || run.entry(0).ExecutionRef != nil {
+				t.Fatalf("review preflight = %s, %q, implement ref=%+v; want %s, %q and no implementation", run.State, run.ReviewWait, run.entry(0).ExecutionRef, wantState, wantWait)
+			}
+			if wantState == "failed" && !strings.Contains(string(run.Result.Error), "connection youtrack") {
+				t.Fatalf("review preflight did not report the denied grant: %s", run.Result.Error)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	preflight("failed", "")
+	preflight("failed", "")
+	var problems int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE project_id=$1 AND cause=$2`, canary, "reviewer-setup:"+canary).Scan(&problems); err != nil || problems != 1 {
+		t.Fatalf("want one project Problem for the repeated grant denial; got %d: %v", problems, err)
+	}
+	setReviewGrant(true)
+	waiting := preflight("running", "Eligible hosts are busy")
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE kind='agent_run' AND state IN ('preparing','running')`)
+	queueCanaryReview := func(runID string) string {
+		t.Helper()
+		var session string
+		if err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
+			var run *runRecord
+			var err error
+			if runID == "" {
+				run, err = startRun(q, pipelineStartOptions{
+					File: "coding-task-reviewed.json", ProjectID: new(canary),
+					Overrides: jsonBytes(pipelineOverrides{Profile: "coding-worker", Account: "claude-account", Reviewer: reviewCodex}),
+				})
+			} else {
+				run, err = getRun(q, runID)
+			}
+			if err != nil {
+				return err
+			}
+			if i, err := pipelineNext(q, run); err != nil || i != 0 || run.State != "running" {
+				t.Fatalf("available Codex slot did not admit implementation: index %d, state %s, %v", i, run.State, err)
+			}
+			const reviewIndex = 1
+			if err := run.selectStep(q, reviewIndex); err != nil {
+				return err
+			}
+			id, err := startAgentStep(q, run, run.def(reviewIndex), run.row(reviewIndex), "Review the staged synthetic candidate", nil)
+			if err != nil {
+				return err
+			}
+			run.Steps[reviewIndex].ExecutionID = id
+			run.entry(reviewIndex).Dispatch.NativeExecutionId = &id
+			execution, err := executionGetAs[dispatchExecution](q, id)
+			if err != nil {
+				return err
+			}
+			session = execution.SessionID
+			if execution.Dispatch.Reviewer != run.ReviewerChoice || execution.Dispatch.Account != nil {
+				t.Fatalf("review selection inherited worker overrides: %+v", execution.Dispatch)
+			}
+			return run.put(q)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	canaryReview := queueCanaryReview(waiting)
+	dispatch()
+	assert(canaryReview, "codex-host", codexReviewProfile, "")
+	var provenance string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT harness FROM execution WHERE session_id=$1 AND project_id=$2`, canaryReview, canary).Scan(&provenance); err != nil || provenance != "codex" {
+		t.Fatalf("cross-project reviewer harness provenance = %q, %v", provenance, err)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE session_id=$1`, canaryReview)
+	revoked := queueCanaryReview("")
+	setReviewGrant(false)
+	dispatch()
+	var revokedState, revokedCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, data#>>'{error,code}' FROM execution WHERE session_id=$1 AND host_id IS NULL`, revoked).Scan(&revokedState, &revokedCode); err != nil || revokedState != "failed" || revokedCode != "reviewer-setup" {
+		t.Fatalf("revoked grant dispatch = %q, %q, %v", revokedState, revokedCode, err)
+	}
+	setReviewGrant(true)
+	e.opInto(t, "session_start", doc{
+		"projectId": canary, "role": "reviewer", "requestId": "mapped-codex", "text": "Review the invented exact candidate.",
+	}, e.ownerHeaders(), &reply)
+	dispatch()
+	assert(reply.SessionId, "codex-host", codexReviewProfile, "")
 }
 
 // Status-only provider events and expired windows must not be confused with a current numeric observation.
@@ -330,6 +463,12 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	binding := doc{"hostId": host, "binding": "review-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 		VALUES ('review-account','review-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
+	reading := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
+		VALUES ($1,'agent_run','succeeded','review-account',$2,'{}')`, reading, host)
+	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+		VALUES ($1,$2,false,'limit_reading',1,now(),$3)`, newID(), reading,
+		jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
 
 	caller, execution, command := newID(), newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by) VALUES ($1,$2,$3)`, caller, projectID, testOwnerEmail)
@@ -389,7 +528,7 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	}{
 		{doc{"projectId": "desiign", "profileId": codexReviewProfile, "requestId": "unmapped"}, 403},
 		{doc{"projectId": projectID, "role": "reviewer", "requestId": "write", "access": "write"}, 400},
-		{doc{"projectId": projectID, "role": "reviewer", "requestId": "picker", "reviewer": "auto"}, 400},
+		{doc{"projectId": projectID, "role": "reviewer", "requestId": "picker", "reviewer": "auto"}, 200},
 	} {
 		if code, body := e.callJSON(t, "POST", "/api/ops/session_start", tc.body, e.ownerHeaders()); code != tc.want {
 			t.Fatalf("session_start %v = %d %v, want %d", tc.body, code, body, tc.want)
@@ -397,7 +536,8 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	}
 }
 
-// Requirement: the reviewed pipeline queues its mapped reviewer, or Codex when no role is mapped.
+// Requirement: an ordinary pipeline reviewer role uses its mapping or the declared fallback.
+// Built-in project runs use Auto instead, as covered by TestFleetReviewPlacement.
 // Risk: reservation checks one profile while dispatch starts a different one.
 func TestPipelineProjectReviewer(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -426,7 +566,11 @@ func TestPipelineProjectReviewer(t *testing.T) {
 					Intake: "all", Tools: toolNames("youtrack"), Access: connAccess{Projects: []string{tc.id}}}); err != nil {
 					return err
 				}
-				run, err := startRun(q, pipelineStartOptions{File: "coding-task-reviewed.json", ProjectID: &tc.id})
+				definition, err := loadPipelineDef(q, "coding-task-reviewed.json")
+				if err != nil {
+					return err
+				}
+				run, err := startRun(q, pipelineStartOptions{File: "coding-task-reviewed.json", ProjectID: &tc.id, draft: definition})
 				if err != nil {
 					return err
 				}
@@ -479,10 +623,10 @@ func TestPipelineProjectReviewer(t *testing.T) {
 func TestFleetReviewPipelineRole(t *testing.T) {
 	run := &runRecord{FleetReview: true, ProjectID: new(fleetReviewProject)}
 	for _, step := range []pipelineDefStep{
-		{ID: "review", Profile: claudeReviewProfile, Output: jsonBytes(pipelineReviewReply)},
-		{ID: "review", Role: "reviewer", Profile: codexReviewProfile, Output: jsonBytes(pipelineReviewReply)},
+		{ID: "review", Kind: "agent", Profile: claudeReviewProfile, Output: jsonBytes(pipelineReviewReply)},
+		{ID: "review", Kind: "agent", Role: "reviewer", Profile: codexReviewProfile, Output: jsonBytes(pipelineReviewReply)},
 	} {
-		if !autoReviewStep(run, &step) {
+		if pipelineReviewerChoice(run, &step) != reviewAuto {
 			t.Fatalf("Fleet review step with fallback %s lost Auto placement", step.Profile)
 		}
 	}
