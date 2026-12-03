@@ -526,6 +526,7 @@ type agentQuestion struct {
 	TaskID      *string                `json:"taskId,omitempty"`
 	RequestID   string                 `json:"requestId,omitempty"`
 	Question    string                 `json:"question,omitempty"`
+	Options     []string               `json:"options,omitempty"`
 	State       string                 `json:"state,omitempty"`
 	CreatedAt   int64                  `json:"createdAt,omitempty"`
 	Answer      string                 `json:"answer,omitempty"`
@@ -919,7 +920,7 @@ type agentQuestionData struct {
 }
 
 // agentQuestionFields: the record fields built from question columns (stripped from question.data).
-var agentQuestionFields = []string{"taskId", "id", "executionId", "sessionId", "projectId", "requestId", "question", "state", "answer", "answeredBy", "answeredAt", "createdAt"}
+var agentQuestionFields = []string{"taskId", "id", "executionId", "sessionId", "projectId", "requestId", "question", "options", "state", "answer", "answeredBy", "answeredAt", "createdAt"}
 
 func agentQuestionOf(r db.Question) (agentQuestion, error) {
 	var x agentQuestion
@@ -935,6 +936,7 @@ func agentQuestionOf(r db.Question) (agentQuestion, error) {
 	x.TaskID = r.TaskID
 	x.RequestID = deref(r.RequestID)
 	x.Question = r.Text
+	x.Options = tgChoices(r.Options)
 	x.State = string(r.State)
 	x.Answer = deref(r.Answer)
 	x.AnsweredBy = deref(r.AnsweredBy)
@@ -963,6 +965,9 @@ func agentQuestionRawOf(r db.Question) (map[string]json.RawMessage, error) {
 		}
 	}
 	out["question"] = jsonBytes(r.Text)
+	if len(r.Options) > 0 {
+		out["options"] = r.Options
+	}
 	out["state"] = jsonBytes(string(r.State))
 	if r.AnsweredAt != nil {
 		out["answeredAt"] = jsonBytes(int64Ms(r.AnsweredAt))
@@ -1044,6 +1049,10 @@ func agentQuestionPut(q *Request, qu *agentQuestion) error {
 		if qu.ExecutionID != "" {
 			askedBy = "execution:" + qu.ExecutionID
 		}
+		options, err := questionOptions(qu.Options)
+		if err != nil {
+			return err
+		}
 		a := questionAsk{
 			ID:          qu.ID,
 			Kind:        "agent_question",
@@ -1054,6 +1063,7 @@ func agentQuestionPut(q *Request, qu *agentQuestion) error {
 			SessionID:   strPtr(qu.SessionID),
 			AskedBy:     &askedBy,
 			RequestID:   strPtr(qu.RequestID),
+			Options:     options,
 			Data:        dataBytes,
 			AskedAt:     intMsPtr(qu.CreatedAt),
 		}

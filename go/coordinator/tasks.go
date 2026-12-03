@@ -596,6 +596,33 @@ type questionAsk struct {
 	DirectToOwner                              bool
 }
 
+func openTaskDecision(q *Request, taskID string) (db.Question, error) {
+	if taskID == "" {
+		return db.Question{}, nil
+	}
+	// Share the task lock with fresh agent asks so a concurrent decision sees the committed question.
+	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+		return db.Question{}, err
+	}
+	row, err := q.db().TaskOpenDecision(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return row, err
+}
+
+func questionOptions(options []string) ([]byte, error) {
+	if len(options) == 0 {
+		return nil, nil
+	}
+	if len(unique(options)) != len(options) || slices.ContainsFunc(options, func(option string) bool {
+		return strings.TrimSpace(option) == ""
+	}) {
+		return nil, fail(400, "Set options to distinct, nonblank answer values")
+	}
+	return jsonBytes(options), nil
+}
+
 func configureTaskBlocker(q *Request, r *contract.QuestionAskRequest, ask *questionAsk) (string, error) {
 	if r.Choice != nil || r.AddressedTo != nil || ask.ExecutionID == nil || ask.TaskID == "" || deref(r.TaskId) != ask.TaskID {
 		return "", fail(400, "A blocker requires the asking execution's taskId. Omit choice and addressedTo.")

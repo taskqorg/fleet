@@ -742,29 +742,40 @@ func init() {
 		if r.RequestId == "" || r.Text == "" || len([]rune(r.Text)) > 2000 {
 			return contract.QuestionAskReply{}, fail(400, "Expected question text and requestId")
 		}
-		found, err := q.db().ProjectsDecisionByRequest(q.ctx(), db.ProjectsDecisionByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
+		options, err := questionOptions(r.Options)
 		if err != nil {
 			return contract.QuestionAskReply{}, err
 		}
-		if len(found) > 0 {
-			d := projectQuestionOf(found[0])
+		if r.Choice != nil && r.Options != nil {
+			return contract.QuestionAskReply{}, fail(400, "Use options or choice.options")
+		}
+		replay := func(row db.Question) (contract.QuestionAskReply, error) {
+			d := projectQuestionOf(row)
 			var data struct {
 				productChoiceData
 				Blocker string `json:"blocker"`
 			}
-			_ = json.Unmarshal(found[0].Data, &data)
+			_ = json.Unmarshal(row.Data, &data)
 			if d.Text != r.Text || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) ||
-				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(found[0].AddressedTo) ||
-				r.TaskId != nil && *r.TaskId != deref(found[0].TaskID) {
+				r.Choice == nil && !slices.Equal(d.Options, r.Options) ||
+				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
+				r.TaskId != nil && *r.TaskId != deref(row.TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
 			d.Hint = productChoiceHint(r)
 			return d, nil
 		}
+		found, err := q.db().ProjectsDecisionByRequest(q.ctx(), db.ProjectsDecisionByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
+		if err != nil {
+			return contract.QuestionAskReply{}, err
+		}
+		if len(found) > 0 {
+			return replay(found[0])
+		}
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
 		at := time.UnixMilli(v.CreatedAt).UTC()
-		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at}
+		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options}
 		var parentBotID string
 		if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
 			ex, err := getExecution(q, eid)
@@ -775,7 +786,7 @@ func init() {
 			if err != nil {
 				return contract.QuestionAskReply{}, err
 			}
-			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = s.TaskID, &s.ID, &ex.ID, &q.agent
+			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = firstString(s.TaskID, ex.TaskID), &s.ID, &ex.ID, &q.agent
 			if ask.TaskID == "" && s.CreatedBySessionID != "" {
 				if ps, err := sessionMaybe(q, s.CreatedBySessionID); err == nil && ps != nil {
 					parentBotID = ps.BotID
@@ -791,9 +802,22 @@ func init() {
 		if err != nil {
 			return v, err
 		}
+		existing, err := openTaskDecision(q, ask.TaskID)
+		if err != nil {
+			return v, err
+		}
+		if existing.ID != "" {
+			if existing.Kind == db.QuestionKindOperatorDecision && deref(existing.RequestID) == r.RequestId && deref(existing.ProjectID) == r.ProjectId {
+				return replay(existing)
+			}
+			v = projectQuestionOf(existing)
+			v.Reused, v.Code = ptr(true), existing.Code
+			return v, nil
+		}
 		if _, err = askQuestionAs(q, ask); err != nil {
 			return v, err
 		}
+		v.Options = tgChoices(ask.Options)
 		if holder != "" {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID}); err != nil {
 				return v, err
@@ -1130,7 +1154,7 @@ func catalogueHead(q *Request) (rawObject, error) {
 func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	ms := func(t time.Time) int64 { return int64(math.Round(float64(t.UnixMicro()) / 1000)) }
 	v := contract.ProjectQuestion{Id: x.ID, ProjectId: deref(x.ProjectID), RequestId: deref(x.RequestID), Text: x.Text, State: string(x.State),
-		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy), AddressedTo: x.AddressedTo}
+		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy), AddressedTo: x.AddressedTo, Options: tgChoices(x.Options)}
 	var data productChoiceData
 	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {
 		v.Code, v.Choice = x.Code, data.Choice

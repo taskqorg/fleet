@@ -1309,6 +1309,43 @@ func (q *Queries) TaskOpenAcceptances(ctx context.Context, taskID *string) ([]Ta
 	return items, nil
 }
 
+const taskOpenDecision = `-- name: TaskOpenDecision :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+WHERE task_id = $1::text AND state = 'open' AND tombstoned_at IS NULL
+ AND kind IN ('agent_question', 'operator_decision')
+ORDER BY seq LIMIT 1
+`
+
+func (q *Queries) TaskOpenDecision(ctx context.Context, taskID string) (Question, error) {
+	row := q.db.QueryRow(ctx, taskOpenDecision, taskID)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
 SELECT id FROM question WHERE task_id= $1 AND execution_id= $2 AND state='open'
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery')

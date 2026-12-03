@@ -495,3 +495,9 @@ SELECT EXISTS (SELECT 1 FROM bot_task WHERE task_id = sqlc.arg(task_id) AND bot_
 -- The bot that created or manages a task: a question in the task goes to it, not to a person (askQuestionAs).
 SELECT bot_id FROM bot_task WHERE task_id = $1 AND link_kind IN ('created', 'managed') AND tombstoned_at IS NULL
 ORDER BY created_at LIMIT 1;
+
+-- name: TaskOpenDecision :one
+SELECT * FROM question
+WHERE task_id = sqlc.arg(task_id)::text AND state = 'open' AND tombstoned_at IS NULL
+ AND kind IN ('agent_question', 'operator_decision')
+ORDER BY seq LIMIT 1;

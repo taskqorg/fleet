@@ -260,3 +260,15 @@ ORDER BY p.seq;
 
 -- name: ProblemLatestSeqForCause :one
 SELECT seq FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1;
+
+-- name: ProblemLinkedTask :one
+-- Prefer explicit task links over the task inferred from an execution.
+SELECT t.id, t.project_id
+FROM problem p
+JOIN task t ON t.id = coalesce(
+ nullif(p.data->>'taskId', ''),
+ (SELECT c.entity_id FROM entity_code c WHERE c.code = p.work AND c.type = 'T'),
+ (SELECT e.task_id FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL)
+)
+WHERE p.id = sqlc.arg(id)::text AND t.tombstoned_at IS NULL
+ AND t.project_id = coalesce(p.project_id, (SELECT b.project_id FROM bot b WHERE b.id = p.owner_bot_id AND b.tombstoned_at IS NULL));

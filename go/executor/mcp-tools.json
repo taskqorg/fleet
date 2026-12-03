@@ -252,6 +252,7 @@
         "taskId": {"type": "string", "description": "Task waiting for this choice or blocker"},
         "blocker": {"type": "string", "enum": ["technical", "product", "authority", "access"], "description": "Route a blocking question on the task. Use without choice or addressedTo."},
         "addressedTo": {"type": "string", "description": "Fleet person's email for a product choice; defaults to the task director or Fleet owner"},
+        "options": {"type": "array", "items": {"type": "string"}, "description": "Ordered answer values for a plain choice. Omit when supplying choice.options."},
         "choice": {
           "type": "object",
           "additionalProperties": false,
@@ -739,7 +740,7 @@
   },
   {
     "name": "ask",
-    "description": "Report persistent CI and publishing access or diagnostic blockers with publishing_report_blocker. To ask a person, use question and requestId. Include taskId for an existing-task blocker. To read an existing answer, pass only resume with the question ID. Never combine the modes or put continuation prose in resume.",
+    "description": "Report persistent CI and publishing access or diagnostic blockers with publishing_report_blocker. To ask a person, use question and requestId. Include taskId for an existing-task blocker. For multiple choice, pass explicit options for quick-select buttons. To read an existing answer, pass only resume with the question ID. Never combine the modes or put continuation prose in resume.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -751,6 +752,7 @@
           "type": "string",
           "description": "Fresh question text. Supply requestId with it."
         },
+        "options": {"type": "array", "items": {"type": "string"}, "description": "Ordered answer values for a fresh multiple-choice question."},
         "taskId": {
           "type": "string",
           "description": "The task for a fresh question about an existing-task blocker."

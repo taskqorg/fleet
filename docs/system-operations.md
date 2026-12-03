@@ -58,6 +58,11 @@ Retain messages, questions, answers and results with their associated work where
 
 Provide the context needed to act and access to further detail. Communication supports the [handoff contract](execution-continuity.md#continuation-and-handoff); delivery alone does not establish that work started or completed.
 
+### Asking questions
+
+- Use an explicit `options` array of distinct, nonblank answer values for a multiple-choice `ask` or a plain `question_ask`. Fleet preserves the order and values for quick selection when the question reaches PilotQ or Web. Use `choice.options` for a structured product decision through `question_ask`.
+- A task-bound `question_ask` or `problem_escalate` references the oldest open agent question or operator decision for that task before creating another decision. A reply with `reused: true` identifies the existing question. Read it through `questions_list` and let its addressee answer it through the original route. Reuse adds no new request or escalation and leaves the question's text, options and answer authority intact.
+
 ### Answering questions
 
 - `reply {questionId, answer}` takes the `id` of an `agent_question`. Read it with `questions {sessionId, state: "open"}` in the asking session. For a host agent, omitting `sessionId` lists its current session. A task-linked `agent_question` uses the same rule. Use the question record ID, distinct from its display code, the task ID, the execution ID and the session ID.

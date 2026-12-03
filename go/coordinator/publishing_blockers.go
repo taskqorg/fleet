@@ -368,30 +368,30 @@ func closeDeliveryBlocker(q *Request, p db.Problem, closeReason, reason string) 
 	return problemsCloseIDs(q, []string{p.ID}, closeReason)
 }
 
-func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (string, error) {
+func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (contract.ProblemEscalateReply, error) {
 	var d publishingBlockerData
 	if err := json.Unmarshal(p.Data, &d); err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	target, decision := d.Delivery, r.DeliveryAuthority
 	if decision == nil || !deliveryAuthorityKind(r.Kind, decision.Authority) || len(r.Options) != 0 {
-		return "", fail(400, "A delivery problem requires structured owner authority. Keep diagnostics and routine retries with Problems duty")
+		return contract.ProblemEscalateReply{}, fail(400, "A delivery problem requires structured owner authority. Keep diagnostics and routine retries with Problems duty")
 	}
 	if !contract.ValidPublishingSHA(target.Head) && (target.Number > 0 || decision.Authority != "project_grant") {
-		return "", fail(409, "An authority decision needs an exact delivery head")
+		return contract.ProblemEscalateReply{}, fail(409, "An authority decision needs an exact delivery head")
 	}
 	title := strings.TrimSpace(r.Text)
 	authority, choices, consequences, err := deliveryAuthorityCopy(title, *decision)
 	if err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	project := deref(p.ProjectID)
 	if err := validateReportedDelivery(q, project, target, p.SeenAt); err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	rows, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{Host: optStr(target.Host), Repo: optStr(target.Repo), ProjectID: &project})
 	if err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	for _, other := range rows {
 		if other.QuestionID == nil {
@@ -399,7 +399,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		}
 		var otherData publishingBlockerData
 		if err := json.Unmarshal(other.Data, &otherData); err != nil {
-			return "", err
+			return contract.ProblemEscalateReply{}, err
 		}
 		t := otherData.Delivery
 		if t.Branch != target.Branch || t.Head != target.Head || t.Number != target.Number {
@@ -407,28 +407,28 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		}
 		open, err := q.db().ProblemQuestionOpen(q.ctx(), *other.QuestionID)
 		if err != nil {
-			return "", err
+			return contract.ProblemEscalateReply{}, err
 		}
 		if open {
-			return "", fail(409, "This delivery already has an open authority decision")
+			return contract.ProblemEscalateReply{}, fail(409, "This delivery already has an open authority decision")
 		}
 	}
 	policy, err := deliveryPolicy(q, project, bot, target)
 	if err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	code := problemCode(p.Seq)
 	data := deliveryAuthorityQuestion{ProblemID: p.ID, Problem: code, Decision: *decision, Policy: policy, Target: target}
 	task, err := taskLoad(q, target.Task)
 	if err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	if deref(task.ProjectID) != project || !deliveryTaskActive(task.State) {
-		return "", fail(409, "The delivery task is no longer active")
+		return contract.ProblemEscalateReply{}, fail(409, "The delivery task is no longer active")
 	}
 	botName, err := q.db().ProblemOwnerName(q.ctx(), bot)
 	if err != nil {
-		return "", err
+		return contract.ProblemEscalateReply{}, err
 	}
 	text := fmt.Sprintf("%s\n\n%s · %s · %s → Fleet owner\n%s\nCheck: %s\n%s\nAttempts: %s\nStill unknown: %s\nWaiting: %s\n\n%s\nRecommended: %s",
 		title, deref(task.Code), code, botName, p.Text, decision.Check, decision.Diagnosis, decision.Attempts, decision.Uncertainty,
@@ -438,11 +438,11 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		text += "\n" + link
 	}
 	by := actor(q, "fleet")
-	return askQuestionAs(q, questionAsk{
+	return askProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", Text: text, Options: jsonBytes(deliveryAuthorityOptions{Choices: choices, DeliveryAuthority: true}),
 		AskedBy: &by, ProjectID: project, TaskID: target.Task, SessionID: optStr(session), Data: jsonBytes(data),
 		DirectToOwner: true,
-	})
+	}, "")
 }
 
 // The first choice is primary on every surface. Keep the recommendation and each

@@ -645,11 +645,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if p.Source == publishingBlockerSource {
 		return unscoped(q, func() (contract.ProblemEscalateReply, error) {
-			qid, err := askDeliveryAuthority(q, p, r, session, bot)
-			if err != nil {
-				return contract.ProblemEscalateReply{}, err
-			}
-			return linkProblemEscalation(q, p.ID, qid)
+			return askDeliveryAuthority(q, p, r, session, bot)
 		})
 	}
 	if r.DeliveryAuthority != nil {
@@ -679,17 +675,37 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		text = workStallCardText(e, t, "en") + "\n\n" + text
 	}
 
-	qid, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
-		ProjectID: deref(p.ProjectID), SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: data.StallEscalation})
+	task, err := q.db().ProblemLinkedTask(q.ctx(), p.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return contract.ProblemEscalateReply{}, err
+	}
+	ask := questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
+		TaskID: task.ID, ProjectID: firstString(deref(p.ProjectID), deref(task.ProjectID)),
+		SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: true}
+	var holder string
+	if data.StallEscalation || task.ID != "" {
+		holder = ownerEmail(q)
+	}
+	return askProblemDecision(q, p, ask, holder)
+}
+
+func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
+	existing, err := openTaskDecision(q, ask.TaskID)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
-	if data.StallEscalation {
-		if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: ownerEmail(q), ID: qid}); err != nil {
+	if existing.ID != "" {
+		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
+	}
+	qid, err := askQuestionAs(q, ask)
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if holder != "" {
+		if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: qid}); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
 	}
-
 	return linkProblemEscalation(q, p.ID, qid)
 }
 

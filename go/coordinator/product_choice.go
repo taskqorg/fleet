@@ -153,6 +153,9 @@ func productChoiceHint(r *contract.QuestionAskRequest) *string {
 		}
 		return nil
 	}
+	if len(r.Options) != 0 {
+		return nil
+	}
 	previous := 0
 	for _, item := range proseChoiceItem.FindAllStringSubmatch(r.Text, -1) {
 		n, err := strconv.Atoi(item[1])
