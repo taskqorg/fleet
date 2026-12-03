@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// PublishingMergeRefused prefixes a confirmed provider refusal in a publishing host receipt.
+const PublishingMergeRefused = "project-merge-refused:"
+
 // RepoRef identifies a parsed Git repository binding across GitHub and GitLab (including self-hosted instances).
 type RepoRef struct {
 	Provider string // "github" or "gitlab"

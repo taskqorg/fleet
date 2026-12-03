@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1131,6 +1133,9 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 	if ctx.Number > 0 {
 		b, stderr, err := forgeRun(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "projects/"+a.projPath(ctx)+"/merge_requests/"+strconv.FormatInt(ctx.Number, 10)))
 		if err != nil {
+			if !allowUnpublished {
+				return pubView{}, nil, forgeSanitizeErr("project-pr-read-failed", stderr, err)
+			}
 			return pubView{}, nil, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 		}
 		mr = typedRaw[gitlabMRView](b)
@@ -1156,7 +1161,7 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 		} else {
 			b, stderr, err := forgeRun(cmd)
 			if err != nil {
-				return pubView{}, nil, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
+				return pubView{}, nil, forgeSanitizeErr("project-pr-read-failed", stderr, err)
 			}
 			mrs := typedRaw[[]gitlabMRView](b)
 			if len(mrs) == 0 {
@@ -1276,7 +1281,7 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr pubView, method string)
 		squash = "true"
 	}
 	args := []string{
-		"api", "--hostname", a.glHost(), "--method", "PUT",
+		"api", "--hostname", a.glHost(), "--method", "PUT", "--include",
 		"projects/" + a.projPath(ctx) + "/merge_requests/" + strconv.FormatInt(pr.Number, 10) + "/merge",
 		"-F", "squash=" + squash,
 	}
@@ -1286,7 +1291,17 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr pubView, method string)
 	if pr.HeadRefOid != "" {
 		args = append(args, "-f", "sha="+pr.HeadRefOid)
 	}
-	if _, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...)); err != nil {
+	if response, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...)); err != nil {
+		// glab writes the HTTP response to stdout with --include. Its diagnostic text is not a receipt.
+		if reply, parseErr := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), nil); parseErr == nil {
+			_ = reply.Body.Close()
+			switch reply.StatusCode {
+			case http.StatusUnauthorized:
+				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 401 (authorization refused); inspect exact-head status before retry")
+			case http.StatusUnprocessableEntity:
+				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge action rejected); inspect exact-head status before retry")
+			}
+		}
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
 	return nil

@@ -131,7 +131,7 @@ func TestResolvePublishingTargetPrefersVerifiedForgeLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both hosts report ok: true -> owner-mac is tried first, fails, and runPublishingMutation fails over to pds18-native.
+	// Both hosts report ok: true. A preflight read failure on owner-mac permits failover to pds18-native.
 	putHost("owner-mac", &[]contract.ForgeLogin{{Provider: "gitlab", Host: "gitlab.ufobe.com", Ok: true}})
 	done := make(chan struct{})
 	var seenHosts []string
@@ -157,11 +157,12 @@ func TestResolvePublishingTargetPrefersVerifiedForgeLogin(t *testing.T) {
 				seenHosts = append(seenHosts, hostID)
 				pubMu.Lock()
 				if hostID == "owner-mac" {
-					pubCmdOutcomes[id] = publishingCmdOutcome{outcome: "failed", errMsg: "project-delivery-unconfirmed: 401"}
+					pubCmdOutcomes[id] = publishingCmdOutcome{reported: true, outcome: "failed", errMsg: "project-pr-read-failed: glab: 401 Unauthorized (HTTP 401)"}
 				} else {
 					pubCmdOutcomes[id] = publishingCmdOutcome{
-						outcome: "completed",
-						result:  json.RawMessage(`{"requestId":"req-failover","provider":"gitlab","host":"gitlab.ufobe.com","repo":"gradus/dam","branch":"fix/x","kind":"merge_request","number":46,"url":"https://gitlab.ufobe.com/gradus/dam/-/merge_requests/46","requested":true,"autoMergeEnabled":true}`),
+						reported: true,
+						outcome:  "completed",
+						result:   json.RawMessage(`{"requestId":"req-failover","provider":"gitlab","host":"gitlab.ufobe.com","repo":"gradus/dam","branch":"fix/x","kind":"merge_request","number":46,"url":"https://gitlab.ufobe.com/gradus/dam/-/merge_requests/46","requested":true,"autoMergeEnabled":true}`),
 					}
 				}
 				pubMu.Unlock()
