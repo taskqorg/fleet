@@ -34,12 +34,18 @@ function listLayout(values: unknown[]): string[] | null {
 function rebaseProjectValue(base: unknown, edited: unknown, saved: unknown, lists: ListReconciliation, field: string): unknown {
   if (canonical(edited) === canonical(base)) return saved;
   if (canonical(saved) === canonical(base) || canonical(saved) === canonical(edited)) return edited;
-  if (isRec(base) && isRec(edited) && isRec(saved)) return rebaseProjectFields(base, edited, saved, lists, field);
+  if (isRec(base) && isRec(edited) && isRec(saved)) {
+    if (field !== 'artifact_rules') return rebaseProjectFields(base, edited, saved, lists, field);
+    // A retention rule's scope, action and destination must stay consistent.
+    lists.fields.add(field);
+    return lists.useDraft ? edited : saved;
+  }
   if ([base, edited, saved].some(Array.isArray)) {
     if (Array.isArray(base) && Array.isArray(edited) && Array.isArray(saved)) {
       const layout = listLayout(base);
       if (layout && canonical(layout) === canonical(listLayout(edited)) && canonical(layout) === canonical(listLayout(saved))) {
-        return edited.map((item, index) => rebaseProjectValue(base[index], item, saved[index], lists, field));
+        const merged = edited.map((item, index) => rebaseProjectValue(base[index], item, saved[index], lists, field));
+        if (!lists.fields.has(field)) return merged;
       }
     }
     lists.fields.add(field);
@@ -366,6 +372,7 @@ export function ProjectEditor(props: {
     i === index && isRec(item) ? { ...item, ...change } : item));
   const invalidRetention = () => editedRules().some(rule => !isRec(rule)
     || !Number.isSafeInteger(rule.older_than_days) || Number(rule.older_than_days) < 0
+    || (rule.action === 'delete' && rule.to !== undefined)
     || (rule.action === 'move' && (!recsOfStrings(rule.to).length || recsOfStrings(rule.to).some(host => !host.trim() || host !== host.trim()))));
   const saveDisabled = () => {
     if (props.id && conflict()) return 'Review the current saved revision';

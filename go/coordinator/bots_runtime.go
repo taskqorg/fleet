@@ -608,11 +608,13 @@ type botWakeProvenance struct {
 	Cause    string `json:"cause"`
 	Name     string `json:"name,omitempty"`
 	Revision int32  `json:"revision,omitempty"`
+	Instance int64  `json:"instance,omitempty"`
 }
 
 type botWakeReq struct {
 	Cause      string
 	DedupKey   string
+	LegacyKey  string
 	Text       string
 	SentBy     string
 	Source     string
@@ -640,13 +642,13 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	wake := &botWakeProvenance{Cause: req.Cause}
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
-		wake.Name, wake.Revision = t.Name, t.Revision
+		wake.Name, wake.Revision, wake.Instance = t.Name, t.Revision, t.CreatedAt.UnixMicro()
 	}
 	if req.CheckPause && b.Paused {
 		if req.Trigger == nil {
 			return nil, "", false, nil
 		}
-		requestID := firstString(req.DedupKey, newID())
+		requestID := firstString(req.LegacyKey, req.DedupKey, newID())
 		return nil, "", false, q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{TriggerID: triggerID,
 			RequestID: fmt.Sprintf("%d:%s", req.Trigger.CreatedAt.UnixMicro(), requestID), LegacyRequestID: requestID,
 			TriggerCreatedAt: tstz(req.Trigger.CreatedAt), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),

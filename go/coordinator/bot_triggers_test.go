@@ -141,6 +141,50 @@ func TestDeferredBotWakeLeavesReplacedScheduleAlone(t *testing.T) {
 	}
 }
 
+func TestReplacementAutomationStartsItsOwnWakeOnTheSameDate(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID, triggerID := newID(), newID()
+	var bot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Schedule witness", "purpose": "Verify automation instance identity", "profileId": "pm"}}, owner, &bot)
+	var saved contract.TriggerSaveReply
+	save := func(name, at string) {
+		t.Helper()
+		e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": 0,
+			"settings": doc{"name": name, "when": "daily", "dailyTime": at, "dailyZone": "UTC", "enabled": true}}, owner, &saved)
+	}
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(36 * time.Hour)
+	pass := func() contract.BotRunsReply {
+		t.Helper()
+		if err := triggerPass(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+		var history contract.BotRunsReply
+		e.opInto(t, "bot_runs", doc{"botId": botID, "automationId": triggerID}, owner, &history)
+		return history
+	}
+	save("Original daily", "09:30")
+	original := pass()
+	if len(original.Runs) != 1 || original.Runs[0].ExecutionId == nil {
+		t.Fatalf("original daily wake = %+v", original)
+	}
+	var deleted contract.TriggerDeleteReply
+	e.opInto(t, "trigger_delete", doc{"id": triggerID, "baseRevision": saved.Trigger.Revision}, owner, &deleted)
+	save("Replacement daily", "10:15")
+	var list contract.TriggerListReply
+	e.opInto(t, "trigger_list", doc{"botId": botID}, owner, &list)
+	if len(list.Triggers) != 1 || list.Triggers[0].LastRun != nil {
+		t.Fatalf("the replacement inherited the original outcome: %+v", list)
+	}
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", *original.Runs[0].ExecutionId)
+	history := pass()
+	if len(history.Runs) != 2 || history.Runs[0].Id == original.Runs[0].Id ||
+		history.Runs[0].Automation == nil || history.Runs[0].Automation.Name != "Replacement daily" {
+		t.Fatalf("the replacement did not admit a distinct wake: %+v", history)
+	}
+}
+
 // A paused bot has a retained wake observation without an execution. It remains
 // readable by id, in the bot history and in the originating automation scope.
 func TestBotRunsIncludesLoggedSkips(t *testing.T) {

@@ -442,6 +442,7 @@ function restoreDoc(name: string, made: DocEntry) {
 }
 function docSignal(name: string) { return docEntry(name).signal; }
 const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
+const configurationObservation = (name?: OpName) => name === 'project_context' || name === 'trigger_list' || name === 'bot_runs';
 function invalidateDoc(entry: DocEntry) {
   entry.dirty = true;
   entry.dirtySeq++;
@@ -611,7 +612,7 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && (x.name === 'project_context' || decisionRead(x.name))) {
+        if (d && (configurationObservation(x.name) || decisionRead(x.name))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -629,7 +630,7 @@ function watch(m: Mounted) {
         if (!relevant.length) continue;
         const staleDecision = decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
-        if (d && (x.name === 'project_context' || staleDecision)) invalidateDoc(d);
+        if (d && (configurationObservation(x.name) || staleDecision)) invalidateDoc(d);
         readOrDefer(x);
       }
       for (const [k, d] of docs) {

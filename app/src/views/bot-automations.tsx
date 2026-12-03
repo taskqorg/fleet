@@ -56,6 +56,7 @@ onClear.add(() => setLastReadback(undefined));
 const automationReadback = (botId: string) => lastReadback()?.botId === botId ? lastReadback() : undefined;
 
 const sameSettings = (a: Settings, b: Settings) => JSON.stringify(a) === JSON.stringify(b);
+const triggerFields = ({ kind, scheduleTime, scheduleZone, event }: Settings) => ({ kind, scheduleTime, scheduleZone, event });
 
 const triggerOptions = [
   { id: 'manual', label: 'Manual' },
@@ -273,6 +274,26 @@ function AutomationEditor(props: {
   const [note, setNote] = createSignal('');
   const signal = useAlive();
   const patch = (values: Partial<Settings>) => draft.write({ ...draft.draft().value, settings: { ...settings(), ...values } });
+  const rebasePlan = (current: Automation) => {
+    const { acknowledged, base, value } = draft.draft();
+    const submitted = (acknowledged ?? base).settings;
+    const saved = settingsOf(current);
+    const local = value.settings;
+    const before = JSON.stringify(triggerFields(submitted));
+    const chooseTrigger = local.kind !== saved.kind && JSON.stringify(triggerFields(saved)) !== before
+      && JSON.stringify(triggerFields(local)) !== before;
+    const merged = reapplyConfigurationEdits(submitted, local, saved);
+    return { saved, local, merged, chooseTrigger };
+  };
+  const rebase = (current: Automation, useDraftTrigger?: boolean) => {
+    const plan = rebasePlan(current);
+    const saved = { id: current.id, settings: plan.saved };
+    const settings = plan.chooseTrigger
+      ? { ...plan.merged, ...triggerFields(useDraftTrigger ? plan.local : plan.saved) } : plan.merged;
+    draft.rebase(saved, current.revision, { id: current.id, settings });
+    setConflict(undefined);
+    setError('');
+  };
   const showConflict = async () => {
     try {
       const { triggers } = await props.readBack();
@@ -370,14 +391,13 @@ function AutomationEditor(props: {
             { label: 'Daily time', value: [current.settings.dailyTime, current.settings.dailyZone].filter(Boolean).join(' · ') || 'No daily schedule' },
             { label: 'Revision', value: String(current.revision) },
           ]} />
-          <Button label="Keep draft and use this revision" onClick={() => {
-            const saved = { id: current.id, settings: settingsOf(current) };
-            const edited = draft.draft();
-            const base = edited.acknowledged ?? edited.base;
-            draft.rebase(saved, current.revision, { id: current.id, settings: reapplyConfigurationEdits(base.settings, edited.value.settings, saved.settings) });
-            setConflict(undefined);
-            setError('');
-          }} />
+          <Show when={rebasePlan(current).chooseTrigger} fallback={<Button label="Keep draft and use this revision" onClick={() => rebase(current)} />}>
+            <p>The saved trigger type and your draft schedule differ. Choose the trigger settings to keep before saving.</p>
+            <div class="row">
+              <Button label="Keep saved trigger settings" onClick={() => rebase(current, false)} />
+              <Button label="Use draft trigger settings" onClick={() => rebase(current, true)} />
+            </div>
+          </Show>
         </DetailSection>
       }</Show>
       <KvRow icon="folder-open" label="Project" value={props.projectName} />

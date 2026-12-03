@@ -922,6 +922,19 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if thread != "" {
 		rid += ":" + thread
 	}
+	legacyKey := rid
+	if target.bot != nil || (target.session != nil && deref(target.session.BotID) != "") {
+		sessionID, botID := target.ref()
+		legacy, err := q.db().TriggerLegacyWakeExists(q.ctx(), db.TriggerLegacyWakeExistsParams{
+			RequestID: &legacyKey, CreatedAt: t.CreatedAt, SessionID: sessionID, BotID: botID,
+		})
+		if err != nil {
+			return false, err
+		}
+		if !legacy {
+			rid += ":" + fmt.Sprint(t.CreatedAt.UnixMicro())
+		}
+	}
 	cause := "schedule"
 	if manual {
 		cause = "manual"
@@ -935,7 +948,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		}
 		var wake *botWakeProvenance
 		if target.session != nil && deref(target.session.BotID) != "" {
-			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision}
+			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro()}
 		}
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake)
 		return err == nil, err
@@ -954,7 +967,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if subject == "" {
 		subject = "trigger:" + t.ID // a timed wake or Run now: the trigger's own conversation
 	}
-	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, Text: head, SentBy: "Fleet", Source: "trigger",
+	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, SentBy: "Fleet", Source: "trigger",
 		CheckPause: !manual, Trigger: &t, Thread: subject})
 	// A retry of a partially committed slot can confirm a wake from its retained run.
 	return sent || run != nil, err

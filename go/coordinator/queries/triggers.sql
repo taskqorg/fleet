@@ -18,6 +18,8 @@ LEFT JOIN LATERAL (
             coalesce(e.problem, '') AS reason, coalesce(e.started_at, e.updated_at) AS at
      FROM session s JOIN message m ON m.session_id = s.id JOIN execution e ON e.id = m.execution_id
      WHERE s.bot_id = t.bot_id AND m.payload->>'triggerId' = t.id
+       AND (m.payload->'botWake'->>'instance' = (extract(epoch FROM t.created_at)*1000000)::bigint::text
+         OR (m.payload->'botWake'->>'instance' IS NULL AND m.updated_at >= t.created_at))
      ORDER BY m.seq DESC LIMIT 1)
     UNION ALL
     (SELECT coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
@@ -25,6 +27,7 @@ LEFT JOIN LATERAL (
             CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
               THEN 'confirmed' ELSE 'unconfirmed' END, l.reason, l.at
      FROM trigger_log l WHERE l.trigger_id = t.id AND l.bot_id = t.bot_id AND l.project_id = t.project_id
+       AND l.at >= t.created_at
      ORDER BY l.at DESC LIMIT 1)
   ) x ORDER BY x.at DESC LIMIT 1
 ) r ON t.bot_id IS NOT NULL
@@ -91,6 +94,18 @@ WHERE id <> @id
 -- A trigger message still queued for the session: when it starts, the session reads its focus anyway, and the next
 -- fire after it lists every change since.
 SELECT EXISTS (SELECT 1 FROM queued_message WHERE session_id = $1 AND state = 'queued' AND payload ? 'triggerId');
+
+-- name: TriggerLegacyWakeExists :one
+-- A pass interrupted by a release may already have admitted this slot with its old request key.
+SELECT EXISTS (
+  SELECT 1 FROM message m JOIN session s ON s.id = m.session_id
+  WHERE m.request_id = @request_id AND m.updated_at >= @created_at
+    AND (s.id = sqlc.narg(session_id) OR s.bot_id = sqlc.narg(bot_id))
+  UNION ALL
+  SELECT 1 FROM queued_message m JOIN session s ON s.id = m.session_id
+  WHERE m.request_id = @request_id AND m.created_at >= @created_at AND m.state = 'queued'
+    AND (s.id = sqlc.narg(session_id) OR s.bot_id = sqlc.narg(bot_id))
+);
 
 -- name: TriggerLogSkip :exec
 -- A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
