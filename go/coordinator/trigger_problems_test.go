@@ -241,7 +241,7 @@ func TestTriggerWakesOwnerOnManyProblems(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		parts, _, _, err := triggerChanges(q, row, target)
+		parts, _, _, err := triggerChanges(q, row, target, time.Now())
 		for _, p := range parts {
 			if strings.Contains(p.Text, "t-other") || strings.Contains(p.Text, "other work") {
 				t.Errorf("a problem conversation sees another task: %+v", p)

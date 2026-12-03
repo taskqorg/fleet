@@ -802,6 +802,26 @@ func (q *Queries) DeliverySourceTasks(ctx context.Context, ids []string) ([]Deli
 	return items, nil
 }
 
+const deliveryStageChange = `-- name: DeliveryStageChange :exec
+WITH recorded AS (
+ INSERT INTO change(kind, id, project_id, op, delivery_watch_stage)
+ VALUES ('delivery', $1, $2, 'I', $3)
+ RETURNING seq
+)
+SELECT fleet_enqueue_wake('fleet_change', '') FROM recorded
+`
+
+type DeliveryStageChangeParams struct {
+	ID                 string
+	ProjectID          *string
+	DeliveryWatchStage *string
+}
+
+func (q *Queries) DeliveryStageChange(ctx context.Context, arg DeliveryStageChangeParams) error {
+	_, err := q.db.Exec(ctx, deliveryStageChange, arg.ID, arg.ProjectID, arg.DeliveryWatchStage)
+	return err
+}
+
 const deliveryStatePut = `-- name: DeliveryStatePut :exec
 INSERT INTO delivery_state(id, project_id, refreshed_at) VALUES ($1, $2, $3)
 ON CONFLICT (id) DO UPDATE SET refreshed_at = EXCLUDED.refreshed_at, updated_at = now()

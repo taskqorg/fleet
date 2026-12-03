@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
 const streamChangeXid = `-- name: StreamChangeXid :one
@@ -25,7 +26,7 @@ func (q *Queries) StreamChangeXid(ctx context.Context, seq int64) (string, error
 }
 
 const streamChangesAfter = `-- name: StreamChangesAfter :many
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  AND (xid, seq) > (CAST($1::text AS xid8), $2::bigint)
@@ -50,6 +51,9 @@ type StreamChangesAfterRow struct {
 	Actor                *string
 	SettingTarget        *string
 	ExecutionWatchSignal *string
+	DeliveryWatchStage   *string
+	XidText              string
+	At                   time.Time
 }
 
 // Visible changes after the change at (xid, seq), in (xid, seq) order.
@@ -74,6 +78,9 @@ func (q *Queries) StreamChangesAfter(ctx context.Context, arg StreamChangesAfter
 			&i.Actor,
 			&i.SettingTarget,
 			&i.ExecutionWatchSignal,
+			&i.DeliveryWatchStage,
+			&i.XidText,
+			&i.At,
 		); err != nil {
 			return nil, err
 		}
@@ -86,7 +93,7 @@ func (q *Queries) StreamChangesAfter(ctx context.Context, arg StreamChangesAfter
 }
 
 const streamChangesFirst = `-- name: StreamChangesFirst :many
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  ORDER BY xid, seq LIMIT $1::int
@@ -104,6 +111,9 @@ type StreamChangesFirstRow struct {
 	Actor                *string
 	SettingTarget        *string
 	ExecutionWatchSignal *string
+	DeliveryWatchStage   *string
+	XidText              string
+	At                   time.Time
 }
 
 // Visible changes from the start of the log, in (xid, seq) order.
@@ -128,6 +138,9 @@ func (q *Queries) StreamChangesFirst(ctx context.Context, lim int32) ([]StreamCh
 			&i.Actor,
 			&i.SettingTarget,
 			&i.ExecutionWatchSignal,
+			&i.DeliveryWatchStage,
+			&i.XidText,
+			&i.At,
 		); err != nil {
 			return nil, err
 		}
@@ -162,6 +175,20 @@ SELECT coalesce((SELECT seq FROM change
 // The last visible change's seq; 0 when there is none.
 func (q *Queries) StreamHead(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, streamHead)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
+const streamOldestCursor = `-- name: StreamOldestCursor :one
+SELECT cursors.seq::bigint AS seq FROM unnest($1::bigint[]) AS cursors(seq)
+LEFT JOIN change c ON c.seq = cursors.seq
+ORDER BY c.xid NULLS FIRST, cursors.seq LIMIT 1
+`
+
+// A pruned cursor sorts first so the shared pass still signals resync.
+func (q *Queries) StreamOldestCursor(ctx context.Context, cursors []int64) (int64, error) {
+	row := q.db.QueryRow(ctx, streamOldestCursor, cursors)
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err

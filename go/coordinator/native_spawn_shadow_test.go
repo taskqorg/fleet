@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -67,7 +68,7 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 		t.Helper()
 		if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sessionID}, func(q *Request) error {
 			q.person = q.peopleSnapshot().person(testOwnerEmail)
-			_, err := triggerSendOne(q, trigger, triggerTarget{sessionID: sessionID}, slot, nil, "", false)
+			_, err := triggerSendOne(q, trigger, triggerTarget{sessionID: sessionID}, slot, nil, "", time.Now(), false)
 			return err
 		}); err != nil {
 			t.Fatal(err)

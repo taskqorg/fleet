@@ -99,6 +99,22 @@ func deliveryRestore(ctx context.Context, a *App) {
 
 // deliverySave: the pass stores its state after every pass.
 func deliverySave(q *Request, s deliveryState) error {
+	var before deliverySnapshot
+	raw, err := q.db().DeliverySnapshotGet(q.ctx())
+	if err == nil {
+		err = json.Unmarshal(raw, &before)
+		if err != nil {
+			// The next valid snapshot repairs an unreadable baseline. Its prior stages are unknown.
+			log.Printf("delivery snapshot: cannot compare stages: %v", err)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil || errors.Is(err, pgx.ErrNoRows) {
+		if err := recordDeliveryStageChanges(q, before, s); err != nil {
+			return err
+		}
+	}
 	if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshotOf(s))); err != nil {
 		return err
 	}

@@ -188,6 +188,7 @@ Watch mode now runs on triggers ([fleet-triggers.md](fleet-triggers.md)): a watc
 | `task` | `kind='task'` | recorded task state (`held` for a held pause), with [legacy handling](fleet-triggers.md#pass); entry into `in_progress`, or into `queued` when Fleet starts the task itself, is [not reported](fleet-triggers.md#pass) |
 | `question` | `kind='question'`, op `I` | open question row |
 | `execution` | `kind='execution'` | current state `failed` or `unknown` only |
+| `delivery` | `kind='delivery'`, with an observed stage | exact watched project, pull or merge request and stage ([triggers](fleet-triggers.md#trigger)) |
 | `host` | `kind='host'` | `host-observation` problems (owner only) |
 | `limits` | none (read each pass) | a subscription the director holds is projected empty before its own next reset ([people access §8](fleet-people-access.md#limit-history-pool-and-projection)); sent once per subscription, period and reset, as its own `Fleet: limits:` message; the PM may propose `subscription_limits_refresh` or `order: soonest_reset`, never set it |
 
@@ -197,7 +198,7 @@ Watch mode now runs on triggers ([fleet-triggers.md](fleet-triggers.md)): a watc
 
 ### 6. Signals the PM watches ("anomalies")
 
-Only signals Fleet already records, as reachable through the kinds above: open `question` rows (including people-access stall questions `operator_decision`), executions `failed` or `unknown`, host problems reported with each poll. Delivery and Lab state reach the PM through their tasks and executions. Anything else is the model's reading of run results, not a Fleet signal.
+Only signals Fleet already records, as reachable through the kinds above: open `question` rows (including people-access stall questions `operator_decision`), executions `failed` or `unknown`, host problems reported with each poll. Delivery stage changes also reach explicit delivery watches. Lab state reaches the PM through its tasks and executions. Anything else is the model's reading of run results, not a Fleet signal.
 
 ### 7. Questions to people
 

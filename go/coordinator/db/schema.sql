@@ -397,7 +397,8 @@ CREATE TABLE change (
   "holder" text,
   "setting_target" text,
   "execution_watch_signal" text,
-  "task_watch_state" text
+  "task_watch_state" text,
+  "delivery_watch_stage" text
 );
 CREATE TABLE closed_delta_identity (
   "id" text NOT NULL,
@@ -1881,7 +1882,9 @@ CREATE TABLE trigger (
   "limits_signaled" text[] NOT NULL,
   "created_at" timestamp with time zone NOT NULL,
   "observed_schedule_day" text,
-  "scheduled_fires" timestamp with time zone[] NOT NULL
+  "scheduled_fires" timestamp with time zone[] NOT NULL,
+  "delivery_watch" jsonb NOT NULL,
+  "shadow" boolean NOT NULL
 );
 CREATE TABLE trigger_log (
   "trigger_id" text NOT NULL,

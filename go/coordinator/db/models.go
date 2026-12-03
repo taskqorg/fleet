@@ -805,6 +805,7 @@ type Change struct {
 	SettingTarget        *string
 	ExecutionWatchSignal *string
 	TaskWatchState       *string
+	DeliveryWatchStage   *string
 }
 
 type ClosedDeltaIdentity struct {
@@ -2406,6 +2407,8 @@ type Trigger struct {
 	CreatedAt           time.Time
 	ObservedScheduleDay *string
 	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
 }
 
 type TriggerLog struct {

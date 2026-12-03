@@ -155,7 +155,7 @@ func TestProblemLifecycle(t *testing.T) {
 		t.Fatalf("tally: count %d seen %v, want 626 at %v", g.Count, g.SeenAt, last)
 	}
 	// An open problem its duty owner has never seen is pending.
-	rows, err := q.db().ProblemsLockWakeBatch(ctx, "hal")
+	rows, err := q.db().ProblemsLockWakeBatch(ctx, db.ProblemsLockWakeBatchParams{Bot: "hal", BatchAt: tstz(time.Now())})
 	if err != nil || !slices.ContainsFunc(rows, func(p db.ProblemsLockWakeBatchRow) bool { return p.ID == g.ID }) {
 		t.Fatalf("problem %s missing from pending batch (%v)", g.ID, err)
 	}

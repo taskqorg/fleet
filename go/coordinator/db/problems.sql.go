@@ -899,12 +899,20 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
 WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+ AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
+      OR source = 'bot-failures' OR question_id IS NOT NULL
+      OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
  ))
 ORDER BY seq FOR UPDATE SKIP LOCKED
 `
+
+type ProblemsLockWakeBatchParams struct {
+	Bot     string
+	BatchAt pgtype.Timestamptz
+}
 
 type ProblemsLockWakeBatchRow struct {
 	ID     string
@@ -917,8 +925,8 @@ type ProblemsLockWakeBatchRow struct {
 }
 
 // Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
-func (q *Queries) ProblemsLockWakeBatch(ctx context.Context, bot string) ([]ProblemsLockWakeBatchRow, error) {
-	rows, err := q.db.Query(ctx, problemsLockWakeBatch, bot)
+func (q *Queries) ProblemsLockWakeBatch(ctx context.Context, arg ProblemsLockWakeBatchParams) ([]ProblemsLockWakeBatchRow, error) {
+	rows, err := q.db.Query(ctx, problemsLockWakeBatch, arg.Bot, arg.BatchAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1112,14 +1120,22 @@ func (q *Queries) ProblemsSummary(ctx context.Context) ([]ProblemsSummaryRow, er
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+ AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
+      OR source = 'bot-failures' OR question_id IS NOT NULL
+      OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
  )))
 `
 
-func (q *Queries) ProblemsWakePending(ctx context.Context, bot string) (bool, error) {
-	row := q.db.QueryRow(ctx, problemsWakePending, bot)
+type ProblemsWakePendingParams struct {
+	Bot     string
+	BatchAt pgtype.Timestamptz
+}
+
+func (q *Queries) ProblemsWakePending(ctx context.Context, arg ProblemsWakePendingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, problemsWakePending, arg.Bot, arg.BatchAt)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

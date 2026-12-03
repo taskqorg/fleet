@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // HAL0 replay: a live host keeps claiming a silent native turn, while the next message waits behind it.
@@ -232,7 +233,7 @@ func TestRepeatedBotLaunchFailureReplay(t *testing.T) {
 		t.Fatalf("queued wake=%s dispatched=%d open problems=%d: %v", state, wakes, problems, err)
 	}
 	write(func(q *Request) error {
-		pending, err := q.db().ProblemsWakePending(q.ctx(), bot)
+		pending, err := q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: bot, BatchAt: tstz(time.Now())})
 		if pending {
 			t.Error("the launch Problem would wake its own failing bot")
 		}

@@ -182,3 +182,11 @@ SELECT EXISTS(SELECT 1 FROM delivery_snapshot WHERE id = 'cleanup-merges-v1');
 
 -- name: DeliveryCleanupBackfillPut :exec
 INSERT INTO delivery_snapshot(id, state) VALUES ('cleanup-merges-v1', '{}'::jsonb) ON CONFLICT DO NOTHING;
+
+-- name: DeliveryStageChange :exec
+WITH recorded AS (
+ INSERT INTO change(kind, id, project_id, op, delivery_watch_stage)
+ VALUES ('delivery', @id, @project_id, 'I', @delivery_watch_stage)
+ RETURNING seq
+)
+SELECT fleet_enqueue_wake('fleet_change', '') FROM recorded;
