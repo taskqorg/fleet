@@ -527,6 +527,7 @@
         "bot"
       ],
       "properties": {
+        "canEdit": { "type": "boolean" },
         "bot": {
           "$ref": "#/$defs/BotRecord"
         }
@@ -958,6 +959,7 @@
       "additionalProperties": false,
       "required": [],
       "properties": {
+        "runId": { "type": "string" },
         "botId": {
           "type": "string"
         },

@@ -55,6 +55,10 @@ func projectCIRerunSetting(settings json.RawMessage) json.RawMessage {
 	return recOf(recOf(settings)["integration"])["ciRerun"]
 }
 
+func mayEditProject(q *Request) bool {
+	return q.person != nil && (fullAccess(q.person) || hasRole(q.person, "operator"))
+}
+
 // projectWrite: a project_create or project_update; its reply JSON (a retry replays the recorded one).
 func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	id := w.id
@@ -62,7 +66,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if create {
 		op = "project_create"
 	}
-	if q.person == nil || (!fullAccess(q.person) && !hasRole(q.person, "operator")) {
+	if !mayEditProject(q) {
 		return nil, fail(403, "Authenticated operator required")
 	}
 	if !idPattern.MatchString(id) || strings.TrimSpace(w.requestID) == "" {

@@ -867,6 +867,7 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 		obs = &o
 	}
 	rows, err := q.db().BotRunsList(q.ctx(), db.BotRunsListParams{
+		ID:                r.RunId,
 		BotID:             r.BotId,
 		TriggerID:         r.AutomationId,
 		ProjectID:         r.ProjectId,

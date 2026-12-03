@@ -71,5 +71,6 @@ test('UC9 context identifies scene source and shows no approval for unmigrated p
   assert.match(tasks, /Fleet owner’s selection of one sealed option before production coding, including for restorations/);
   assert.match(context('home'), /pages\/home\/acceptance: default, sparse/);
   assert.match(context('conversations'), /pages\/conversations\/review-selection: auto-codex, claude-waits, default, list, no-resource/);
-  assert.match(context('library'), /This page has no registered scene/);
+  assert.match(context('library'), /pages\/library\/wave-3-bot:/);
+  assert.match(context('changes'), /This page has no registered scene/);
 });

@@ -954,42 +954,44 @@ func (v *ProjectContextEntry) Validate() error {
 
 // ProjectContextReply: The project's context (projectContext): settings, roles, connections, rules, and optional resource summary.
 type ProjectContextReply struct {
-	AgentSiteAccess   *AgentSiteAccess      `json:"agentSiteAccess,omitempty"`
-	ArtifactLocations json.RawMessage       `json:"artifact_locations,omitempty"`
-	ArtifactRules     json.RawMessage       `json:"artifact_rules,omitempty"`
-	Capability        *string               `json:"capability,omitempty"`
-	Cleanup           json.RawMessage       `json:"cleanup,omitempty"`
-	Color             json.RawMessage       `json:"color,omitempty"`
-	Content           ProjectBundle         `json:"content"`
-	ContentSha        string                `json:"contentSha"`
-	Context           []ProjectContextEntry `json:"context"`
-	ContextFiles      json.RawMessage       `json:"contextFiles,omitempty"`
-	ContextSources    json.RawMessage       `json:"contextSources,omitempty"`
-	Description       json.RawMessage       `json:"description,omitempty"`
-	Domain            json.RawMessage       `json:"domain,omitempty"`
-	Environments      json.RawMessage       `json:"environments,omitempty"`
-	Execution         json.RawMessage       `json:"execution,omitempty"`
-	Id                *string               `json:"id,omitempty"`
-	Identity          json.RawMessage       `json:"identity,omitempty"`
-	InitialAccess     *ProjectInitialAccess `json:"initialAccess,omitempty"`
-	Integration       json.RawMessage       `json:"integration,omitempty"`
-	Name              *string               `json:"name,omitempty"`
-	Pattern           json.RawMessage       `json:"pattern,omitempty"`
-	RecommendedMethod *string               `json:"recommendedMethod,omitempty"`
-	RepoSha           *string               `json:"repoSha,omitempty"`
-	Repos             json.RawMessage       `json:"repos,omitempty"`
-	Resources         *ResourceSummary      `json:"resources,omitempty"`
-	Revision          int64                 `json:"revision"`
-	Roles             json.RawMessage       `json:"roles,omitempty"`
-	Scripts           json.RawMessage       `json:"scripts,omitempty"`
-	Settings          ProjectBundleSettings `json:"settings"`
-	Setup             *ProjectSetup         `json:"setup,omitempty"`
-	SetupStart        *string               `json:"setupStart,omitempty"`
-	SiteAccess        *ProjectSiteAccess    `json:"siteAccess,omitempty"`
-	SourceState       *string               `json:"sourceState,omitempty"`
-	Subscriptions     json.RawMessage       `json:"subscriptions,omitempty"`
-	UnknownKeys       []string              `json:"unknownKeys"`
-	Worktree          json.RawMessage       `json:"worktree,omitempty"`
+	AgentSiteAccess   *AgentSiteAccess              `json:"agentSiteAccess,omitempty"`
+	ArtifactLocations json.RawMessage               `json:"artifact_locations,omitempty"`
+	ArtifactRules     json.RawMessage               `json:"artifact_rules,omitempty"`
+	CanEdit           *bool                         `json:"canEdit,omitempty"`
+	Capability        *string                       `json:"capability,omitempty"`
+	Cleanup           json.RawMessage               `json:"cleanup,omitempty"`
+	Color             json.RawMessage               `json:"color,omitempty"`
+	Content           ProjectBundle                 `json:"content"`
+	ContentSha        string                        `json:"contentSha"`
+	Context           []ProjectContextEntry         `json:"context"`
+	ContextFiles      json.RawMessage               `json:"contextFiles,omitempty"`
+	ContextSources    json.RawMessage               `json:"contextSources,omitempty"`
+	Description       json.RawMessage               `json:"description,omitempty"`
+	Domain            json.RawMessage               `json:"domain,omitempty"`
+	Environments      json.RawMessage               `json:"environments,omitempty"`
+	Execution         json.RawMessage               `json:"execution,omitempty"`
+	Id                *string                       `json:"id,omitempty"`
+	Identity          json.RawMessage               `json:"identity,omitempty"`
+	InitialAccess     *ProjectInitialAccess         `json:"initialAccess,omitempty"`
+	Integration       json.RawMessage               `json:"integration,omitempty"`
+	Name              *string                       `json:"name,omitempty"`
+	Pattern           json.RawMessage               `json:"pattern,omitempty"`
+	RecommendedMethod *string                       `json:"recommendedMethod,omitempty"`
+	RepoSha           *string                       `json:"repoSha,omitempty"`
+	Repos             json.RawMessage               `json:"repos,omitempty"`
+	Resources         *ResourceSummary              `json:"resources,omitempty"`
+	RetentionPolicy   []ProjectRetentionObservation `json:"retentionPolicy,omitempty"`
+	Revision          int64                         `json:"revision"`
+	Roles             json.RawMessage               `json:"roles,omitempty"`
+	Scripts           json.RawMessage               `json:"scripts,omitempty"`
+	Settings          ProjectBundleSettings         `json:"settings"`
+	Setup             *ProjectSetup                 `json:"setup,omitempty"`
+	SetupStart        *string                       `json:"setupStart,omitempty"`
+	SiteAccess        *ProjectSiteAccess            `json:"siteAccess,omitempty"`
+	SourceState       *string                       `json:"sourceState,omitempty"`
+	Subscriptions     json.RawMessage               `json:"subscriptions,omitempty"`
+	UnknownKeys       []string                      `json:"unknownKeys"`
+	Worktree          json.RawMessage               `json:"worktree,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1017,6 +1019,11 @@ func (v *ProjectContextReply) Validate() error {
 	}
 	if v.Resources != nil {
 		if err := Check(v.Resources, "resources"); err != nil {
+			return err
+		}
+	}
+	for i := range v.RetentionPolicy {
+		if err := Check(&v.RetentionPolicy[i], "retentionPolicy"); err != nil {
 			return err
 		}
 	}
@@ -1522,6 +1529,40 @@ type ProjectResourcesRequest struct {
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectResourcesRequest) Validate() error {
 	return nil
+}
+
+type ProjectRetentionObservation struct {
+	Index int64                 `json:"index"`
+	State ProjectRetentionState `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectRetentionObservation) Validate() error {
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ProjectRetentionState string
+
+const (
+	ProjectRetentionStatePending     ProjectRetentionState = "pending"
+	ProjectRetentionStateConfirmed   ProjectRetentionState = "confirmed"
+	ProjectRetentionStateUnavailable ProjectRetentionState = "unavailable"
+)
+
+// ProjectRetentionStateValues lists every ProjectRetentionState in schema order.
+var ProjectRetentionStateValues = []ProjectRetentionState{ProjectRetentionStatePending, ProjectRetentionStateConfirmed, ProjectRetentionStateUnavailable}
+
+// Valid: v is one of the schema's values.
+func (v ProjectRetentionState) Valid() bool {
+	for _, x := range ProjectRetentionStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 type ProjectSetup struct {

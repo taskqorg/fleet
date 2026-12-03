@@ -617,6 +617,42 @@ func reconcileArtifactWaits(ctx context.Context, a *App) error {
 	return failures
 }
 
+// projectRetentionPolicy observes the confirmation for each rule in the current saved definition.
+func projectRetentionPolicy(q *Request, id string, settings rawObject) ([]contract.ProjectRetentionObservation, error) {
+	rules := rulesFromSettings(settings)
+	out := make([]contract.ProjectRetentionObservation, len(rules))
+	for i := range out {
+		out[i] = contract.ProjectRetentionObservation{Index: int64(i), State: contract.ProjectRetentionStateUnavailable}
+	}
+	if len(rules) == 0 {
+		return out, nil
+	}
+
+	stores, err := storeList(withTx(q), q.app)
+	if err != nil {
+		return out, err
+	}
+	hosts := make(map[string]bool, len(stores))
+	for _, store := range stores {
+		hosts[store.HostID] = true
+	}
+	for i, raw := range rules {
+		rule, err := validRule(raw, hosts)
+		if err != nil {
+			continue
+		}
+		confirmed, err := q.db().DispRuleConfirmed(q.ctx(), db.DispRuleConfirmedParams{ProjectID: projectKey(&id), RuleHash: ruleHash(rule)})
+		if err != nil {
+			return nil, err
+		}
+		out[i].State = contract.ProjectRetentionStatePending
+		if confirmed {
+			out[i].State = contract.ProjectRetentionStateConfirmed
+		}
+	}
+	return out, nil
+}
+
 func ruleArg(projectID *string, rule json.RawMessage) (*string, artifactRule, error) {
 	r, err := validRule(rule, nil)
 	return projectID, r, err

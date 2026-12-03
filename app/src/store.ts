@@ -448,7 +448,7 @@ function invalidateDoc(entry: DocEntry) {
   const cached = entry.signal.peek();
   if (cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
 }
-async function startDoc(name: string, f: DocFlight) {
+async function startDoc(name: string, f: DocFlight, awaitResult = false) {
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
   const newest = () => flights.get(name) === f && read > f.shown && isAccessCurrent(generation);
@@ -465,11 +465,19 @@ async function startDoc(name: string, f: DocFlight) {
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
     }
+    if (awaitResult) {
+      assertAccessGeneration(generation);
+      if (flights.get(name) !== f || read < f.failed) throw new Error('A newer read superseded this confirmation.');
+      if (read < f.shown) return s.peek()?.data;
+    }
+    return d;
   } catch (e) {
-    if (!newest() || read < f.failed) return;
-    f.failed = read;
-    entry.fetchedAt = 0;
-    s.value = { ...s.value, data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null };
+    if (newest() && read >= f.failed) {
+      f.failed = read;
+      entry.fetchedAt = 0;
+      s.value = { ...s.value, data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null };
+    }
+    if (awaitResult) throw e;
   }
 }
 /** Ask for a fresh read of a mounted doc; every ask in the same task sends one request. */
@@ -658,7 +666,7 @@ export type OpOptions = {
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
 };
-export type OpRead<T> = { data: T | null; restored: boolean; stale: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void };
+export type OpRead<T> = { data: T | null; restored: boolean; stale: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void; refresh: () => Promise<T> };
 
 /**
  * The one way a view reads an operation: useOp(name, request). The cache key is the operation and its canonical request,
@@ -711,6 +719,13 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     get status() { return s()?.value?.status ?? null; },
     get state() { return freshness(!!s()?.value?.restored); },
     reload: () => reloadFn(),
+    // A write's readback must start after its receipt, even when a previous read is still in flight.
+    refresh: async () => {
+      const k = key(), flight = k ? flights.get(k) : undefined;
+      if (!k || !flight?.readers.size) throw new Error('Read is unavailable.');
+      invalidateDoc(docEntry(k));
+      return await startDoc(k, flight, true) as Ops[K]['reply'];
+    },
   };
 }
 

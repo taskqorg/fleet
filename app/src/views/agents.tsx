@@ -3,7 +3,7 @@
 // work area. Library speaks its target routes (/library/<root>/<id>, routes.ts).
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { useLocation } from '../router.ts';
+import { closeWork, useLocation, workParent } from '../router.ts';
 import { botReturnView } from '../bot-conversation-route.ts';
 import {
   Ago, Avatar, Button, CatalogueTree, Choice, ContextMenu, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, HarnessMark,
@@ -517,7 +517,10 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
     </article>
   );
 
-  const close = () => go('/library');
+  const close = () => {
+    if (section() === 'agents' && /^\/library\/bots\//.test(workParent(''))) closeWork('/library');
+    else go('/library');
+  };
   const detail = createMemo(() => {
     const sec = section(), id = props.id;
     if (sec === 'changes') return 'changes';
@@ -557,7 +560,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
           <Match when={detail() === 'bots'}>
             <Switch fallback={<Skeleton rows={4} />}>
               <Match when={chosenBot.data}>{d => (
-                <Show when={d().bot.id} keyed>{_id => <BotDetail bot={chosenBot.data!.bot} onClose={close} onReload={() => chosenBot.reload()} projectNames={projectNames()} projects={projectNodes()}
+                <Show when={d().bot.id} keyed>{_id => <BotDetail bot={chosenBot.data!.bot} canEdit={chosenBot.data!.canEdit} botReadStale={chosenBot.stale || !!chosenBot.error || chosenBot.state !== 'current'} onClose={close} onReload={() => chosenBot.reload()} projectNames={projectNames()} projects={projectNodes()}
                   suspended={props.suspended} search={props.search} libraryQuery={q()} />}</Show>
               )}</Match>
               <Match when={chosenBot.error ?? resolvedCode.error}>{err => <ErrorBanner text={err()} onRetry={() => { void resolvedCode.reload(); void chosenBot.reload(); }} />}</Match>

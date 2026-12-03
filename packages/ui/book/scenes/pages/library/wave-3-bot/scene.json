@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/library.md",
+  "route": "/library",
+  "states": {
+    "default": "/library/wave-3-bot",
+    "denied": "/library/wave-3-bot-denied",
+    "memory": "/library/wave-3-bot-memory",
+    "conflict": "/library/wave-3-bot-conflict",
+    "automations": "/library/wave-3-bot-automations",
+    "confirmed": "/library/wave-3-bot-confirmed",
+    "runs": "/library/wave-3-bot-runs",
+    "scoped": "/library/wave-3-bot-scoped",
+    "run": "/library/wave-3-bot-run",
+    "unavailable": "/library/wave-3-bot-unavailable",
+    "empty": "/library/wave-3-bot-empty"
+  },
+  "landmark": "[data-wave-bot]"
+}

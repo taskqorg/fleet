@@ -21,6 +21,11 @@
 The bot’s Tasks tab owns its relationship and list filters. Each row shows that relationship with the task identity and opens the canonical Projects task. The return restores the same bot, tab, filter, scroll and row focus.
 
 
+Settings & Memory distinguishes the saved bot definition, the selected Fleet profile and the bot's own project memory revision. Project memory and Project Setup open in the work area. Settings and memory writes preserve the draft if access is denied or the revision changes. A save verifies the stored value and revision. The bot's settings do not confer access or attest to runtime policy.
+
+Automations show their configured time and zone separately from the scheduler's next wake. Run history opens the selected automation's scope. Runs distinguish unavailable history, empty history, and an unconfirmed wake outcome. Run observations show the source execution and any linked work. Browser Back and the in-app return restore the route, scope, opener focus and scroll. Direct entry or a missing origin returns to the matching parent route. See the [Library scene](../../../packages/ui/book/scenes/pages/library/wave-3-bot).
+
+
 ## Layout
 
 Three columns ([OR-24](../owner-rules.md)). Shell header: title, New (`plus`, a short menu: agent, pipeline, bot), focus chip, search.

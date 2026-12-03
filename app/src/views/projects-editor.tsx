@@ -3,7 +3,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSet
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  Button, CodeEditor, DetailSection, Disclosure, Empty, ErrorBanner, IdentityPicker, KvRow, Skeleton, StatusLine, TextField,
+  Button, Choice, CodeEditor, DetailSection, Disclosure, Empty, ErrorBanner, IdentityPicker, KvRow, Skeleton, StatusLine, TextField,
 } from '../../../packages/ui/src/index.ts';
 import {
   op, useAlive, writeOnce, preparedResourcesAvailable, createDraftPersistence, authorizedDraftScope,
@@ -40,6 +40,7 @@ export function ProjectEditor(props: {
   renderWork?: (projectId: string, detail: Detail | null) => JSX.Element;
   /** Inside a project's Setup facet: the project head above names it, so the editor shows no title of its own (OR-17). */
   embedded?: boolean;
+  retentionOnly?: boolean;
   /** The name as edited, before Save: the project head shows it while the editor is open. */
   onName?: (name: string) => void;
 }) {
@@ -146,7 +147,7 @@ export function ProjectEditor(props: {
         return;
       }
       // The target is freshly authorized before authored input for this actor is inspected.
-      draft = createDraftPersistence(authorizedDraftScope({ kind: 'project-editor', id }));
+      draft = createDraftPersistence(authorizedDraftScope({ kind: props.retentionOnly ? 'project-retention' : 'project-editor', id }));
       const saved = restoreEdit();
       if (editBase?.contentSha !== p.contentSha || editBase?.repoSha !== (p.repoSha ?? null)) setReady(null);
       editBase = saved?.base ?? { content: p.content, revision: p.revision, contentSha: p.contentSha, repoSha: p.repoSha ?? null };
@@ -211,7 +212,7 @@ export function ProjectEditor(props: {
     return { ...b, settings: value == null ? rest : { ...rest, [key]: value } };
   });
   const save = async () => {
-    if (saving) return;
+    if (saving || (props.retentionOnly && !pendingSave && invalidRetention())) return;
     saving = true;
     const id = untrack(() => props.id);
     const curBundle = untrack(bundle), curRev = untrack(revision), curRepoSha = untrack(repoSha);
@@ -246,10 +247,15 @@ export function ProjectEditor(props: {
       setConflict(''); props.onSaved(p.projectId);
     } catch (e) {
       if (isAccessCurrent(generation) && !alive.aborted) {
-        if (e instanceof OpError && [400, 404, 409].includes(e.status)) {
+        if (e instanceof OpError && [400, 403, 404, 409].includes(e.status)) {
           pendingSave = null; setPriorSave(false); requestId = crypto.randomUUID(); remember(latest);
         }
-        setError(e instanceof Error ? e.message : String(e));
+        if (e instanceof OpError && e.status === 409) {
+          setConflict('Revision changed. Your draft is still here.');
+        } else {
+          setError(e instanceof OpError && e.status === 403 ? 'Access denied. Your draft is still here.'
+            : e instanceof Error ? e.message : String(e));
+        }
       }
     } finally {
       saving = false;
@@ -290,6 +296,42 @@ export function ProjectEditor(props: {
     Object.entries(isRec(bundle().settings.roles) ? bundle().settings.roles as Record<string, unknown> : {}),
   );
 
+  const retentionRules = createMemo(() => {
+    const value = bundle().settings.artifact_rules;
+    return Array.isArray(value) ? value : value == null ? [] : [value];
+  });
+  const updateRule = (index: number, change: Record<string, unknown>) => setting('artifact_rules', retentionRules().map((item, i) =>
+    i === index && isRec(item) ? { ...item, ...change } : item));
+  const invalidRetention = () => retentionRules().some(rule => !isRec(rule)
+    || !Number.isSafeInteger(rule.older_than_days) || Number(rule.older_than_days) < 0
+    || (rule.action === 'move' && (!recsOfStrings(rule.to).length || recsOfStrings(rule.to).some(host => !host.trim() || host !== host.trim()))));
+  const recsOfStrings = (value: unknown) => Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [];
+  const retentionFields = () => (
+    <DetailSection title="Result retention">
+      <p class="muted">Fleet saves each rule for separate store confirmation before it can apply.</p>
+      <For each={retentionRules()} keyed={false}>{(item, index) => {
+        const rule = () => isRec(item()) ? item() as Record<string, unknown> : {};
+        const number = () => index + 1;
+        return <fieldset>
+          <legend>Rule {number()}</legend>
+          <Choice label={`Rule ${number()} scope`} value={str(rule().scope)}
+            options={[{ id: 'prod', label: 'Project' }, { id: 'lab', label: 'Lab' }]} onChange={scope => updateRule(index, { scope })} />
+          <Choice label={`Rule ${number()} action`} value={str(rule().action)}
+            options={[{ id: 'delete', label: 'Delete' }, { id: 'move', label: 'Move' }]}
+            onChange={action => updateRule(index, { action, to: action === 'delete' ? undefined : rule().to })} />
+          <TextField label={`Days before rule ${number()} applies`} value={String(rule().older_than_days ?? '')} onChange={value =>
+            updateRule(index, { older_than_days: /^\d+$/.test(value) ? Number(value) : value })} />
+          <Show when={rule().action === 'move'}>
+            <TextField label={`Rule ${number()} destination hosts`} help="Separate host names with commas."
+              value={recsOfStrings(rule().to).join(',')} onChange={value => updateRule(index, { to: value.split(',') })} />
+          </Show>
+          <Button label={`Remove rule ${number()}`} icon="x" onClick={() => setting('artifact_rules', retentionRules().filter((_, i) => i !== index))} />
+        </fieldset>;
+      }}</For>
+      <Button label="Add retention rule" icon="plus" onClick={() => setting('artifact_rules', [...retentionRules(), { scope: 'prod', action: 'delete', older_than_days: '' }])} />
+    </DetailSection>
+  );
+
   return (
     <Switch
       fallback={
@@ -298,7 +340,7 @@ export function ProjectEditor(props: {
             <Show when={props.onClose}><Button label="Close" icon="x" iconOnly onClick={props.onClose!} /></Show>
             <Show when={!props.embedded}><h2 class="detail-title">{props.id ? str(bundle().settings.name) : 'Create project'}</h2></Show>
             <span class="grow" />
-            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} onClick={save} />
+            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} disabledReason={props.retentionOnly && !priorSave() && invalidRetention() ? 'Complete the retention rule fields' : undefined} onClick={save} />
             <Show when={props.id}>
               <Button
                 label={conflict() ? 'Discard edits and reload' : 'Reload project'}
@@ -315,6 +357,7 @@ export function ProjectEditor(props: {
             </Show>
           </header>
           <StatusLine>{conflict() || error() || (priorSave() && !busy() ? 'Previous save has no verified readback. Retry original save keeps its request identity and original body; newer edits remain local.' : '')}</StatusLine>
+          <Show when={!props.retentionOnly} fallback={retentionFields()}>
           <Show when={sourceState() === 'repository-changed'}>
             <p>Source configuration changed. Saving keeps this edited project version.</p>
           </Show>
@@ -395,6 +438,7 @@ export function ProjectEditor(props: {
                 <p>Separate explicit grants and full administrator access remain effective.</p>
               </DetailSection>
             )}
+          </Show>
           </Show>
         </article>
       }

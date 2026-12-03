@@ -679,6 +679,12 @@ func init() {
 			return contract.ProjectContextReply{}, err
 		}
 		attachProjectSetup(q, r.ProjectId, p)
+		p["canEdit"] = jsonBytes(mayEditProject(q))
+		policy, err := optionalRetentionPolicy(q, r.ProjectId, recOf(p["settings"]))
+		if err != nil {
+			return contract.ProjectContextReply{}, err
+		}
+		p["retentionPolicy"] = jsonBytes(policy)
 		res, err := optionalContextResources(q, r.ProjectId)
 		if err != nil {
 			return contract.ProjectContextReply{}, err
@@ -996,6 +1002,25 @@ func agentReady(q *Request, kind, executionID string) (bool, error) {
 func takeTaskFrom(q *Request, taskID, taker string, from any) error {
 	f, _ := from.(string)
 	return takeTask(q, taskID, taker, f)
+}
+
+// Retention observations can fail independently of the saved definition.
+func optionalRetentionPolicy(q *Request, projectID string, settings rawObject) ([]contract.ProjectRetentionObservation, error) {
+	if len(rulesFromSettings(settings)) == 0 {
+		return nil, nil
+	}
+	if err := exec(q, "SAVEPOINT project_context_retention"); err != nil {
+		return nil, err
+	}
+	policy, err := projectRetentionPolicy(q, projectID, settings)
+	if err != nil {
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT project_context_retention"); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		errtrack.Capture(err, map[string]string{"op": "project_context", "block": "retention"})
+		policy = nil
+	}
+	return policy, exec(q, "RELEASE SAVEPOINT project_context_retention")
 }
 
 // The legacy resource summary is optional. Isolate its history query so that a
