@@ -660,3 +660,193 @@ func TestDesignStageDoesNotPublish(t *testing.T) {
 		t.Fatal("the executor needs the pinned context repository and local host binding without a Git connection")
 	}
 }
+
+// An installed visual result keeps its publishing execution and the required originals
+// named by its exact native verification, even when publishing finished without a report.
+func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(fn func(q *Request) error) error {
+		return e.appStore.Write(e.ctx, &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}, nil, fn)
+	}
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "visual-installed-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented installed visual result fixture."}},
+	}}, e.ownerHeaders(), &project)
+	const check = "Landing: wait — live check: verify the installed views in Chromium"
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Build the approved view", "expectedOutcome": check,
+		"resultDestination":      "Fleet task and merged PR on taskqorg/fleet, with exact installed-release live check retained on the task",
+		"completionRequirements": doc{"visualImpact": "visual"}}, e.ownerHeaders(), &task)
+	exec("UPDATE task SET state='waiting',wait_reason='awaiting result' WHERE id=$1", task.Id)
+	sid, publisher, evidence, verification := newID(), newID(), newID(), newID()
+	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", sid, task.Id, testOwnerEmail)
+	landed := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	addRun := func(id string, start, end time.Time, data doc) {
+		exec("INSERT INTO execution (id,kind,state,project_id,session_id,task_id,started_at,ended_at,data,observation,config_ref) VALUES ($1,'agent_run','succeeded','fleet',$2,$3,$4,$5,$6,'confirmed','{}')",
+			id, sid, task.Id, start, end, jsonBytes(data))
+	}
+	addRun(publisher, landed.Add(-time.Hour), landed.Add(-time.Minute), doc{})
+	addRun(evidence, landed.Add(time.Minute), landed.Add(2*time.Minute), doc{})
+	addRun(newID(), landed.Add(2*time.Minute), landed.Add(3*time.Minute), doc{})
+	pr := deliveryMergedPR{Repo: githubPublicRepo, Number: 182, URL: "https://github.com/taskqorg/fleet/pull/182",
+		Branch: "fleet/" + sid, HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40),
+		MergedAt: landed.Add(-time.Minute).Format(time.RFC3339), DeliveredAt: landed.Format(time.RFC3339),
+		Delivered: true, Stage: "installed", Release: "v1.261202.1", ReleaseCovered: true,
+		ReleaseTarget: strings.Repeat("b", 40), InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261202.1"}}}
+	key := deliveryCheckKey(task.Id, check, pr)
+	var liveCode string
+	report := func(outcome, liveCheck string) []byte {
+		return jsonBytes(doc{"report": doc{"outcome": outcome, "liveCheck": liveCheck, "summary": "Checked the installed views. Stored evidence " + liveCode + "."}})
+	}
+	addRun(verification, landed.Add(3*time.Minute), landed.Add(4*time.Minute), doc{})
+	exec(`INSERT INTO question (id,kind,project_id,task_id,text,options,state,answer,answered_by,addressed_to,data)
+		VALUES ($1,'operator_decision','fleet',$2,'Invented selection','[]','answered',$3,$4,$4,$5)`,
+		newID(), task.Id, designUnsealedAnswer, testOwnerEmail, jsonBytes(doc{
+			"designUnsealedSelection": doc{"unsealed": true, "revision": 1, "repository": githubPublicRepo},
+			"designBuildExecution":    verification, "priorDesignBuildExecutions": []string{publisher, evidence},
+		}))
+	recordPublication := func(q *Request, head string) error {
+		return audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{"sourceExecutionId": publisher,
+			"commandId": "invented-publish", "baseBranch": "main", "provider": "github", "host": "github.com",
+			"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": head}, auditExtra{ProjectID: ptr("fleet")})
+	}
+	if err := write(func(q *Request) error {
+		current, err := taskLoad(q, task.Id)
+		if err != nil {
+			return err
+		}
+		if err := retainTaskDelivery(q, current, pr); err != nil {
+			return err
+		}
+		if err := recordPublication(q, pr.HeadSHA); err != nil {
+			return err
+		}
+		return q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+			TaskID: task.Id, ProjectID: ptr("fleet"), ExecutionID: verification, VerificationKey: key, Attempt: 1,
+			Deadline: landed.Add(time.Hour),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retain := func(run, name string, at time.Time) (string, string) {
+		id := newID()
+		var code string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state,required,created_at)
+			VALUES ($1,'fleet','prod',$2,9,'application/gzip',$3,$4,$5,'stored',true,$6) RETURNING code`,
+			id, sha256hex([]byte(id)), name, task.Id, run, at).Scan(&code); err != nil {
+			t.Fatal(err)
+		}
+		return id, code
+	}
+	build, _ := retain(publisher, "build evidence", landed.Add(-2*time.Minute))
+	live, liveCode := retain(evidence, "Chromium evidence", landed.Add(time.Minute))
+	companion, _ := retain(evidence, "release evidence", landed.Add(time.Minute))
+	exec("UPDATE execution SET data=$2 WHERE id=$1", verification, report("succeeded", key))
+	if err := write(func(q *Request) error {
+		return q.db().TaskWakeFinish(q.ctx(), db.TaskWakeFinishParams{ID: "task:" + task.Id, Disposition: ptr("delivery requires recovery")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settleStartupTasks(e.ctx, e.app)
+	if err := write(func(q *Request) error {
+		wake, err := q.db().TaskWakeGet(q.ctx(), "task:"+task.Id)
+		if err != nil {
+			return err
+		}
+		if wake.Disposition != nil {
+			t.Fatalf("startup left the verified delivery settled as %q", *wake.Disposition)
+		}
+		disposition, _, err := decideTaskAction(q, time.Now(), wake)
+		if err != nil || disposition != "delivered result settled" {
+			t.Fatalf("native reconciliation returned %q: %v", disposition, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request := func(input doc) (int, doc) {
+		input["taskId"] = task.Id
+		status, body := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", input, e.ownerHeaders())
+		return status, body
+	}
+	status, body := request(doc{})
+	if status != 200 {
+		t.Fatalf("exact native verification could not offer the earlier published result: %d %v", status, body)
+	}
+	var offer contract.QuestionRow
+	if err := json.Unmarshal(jsonBytes(body), &offer); err != nil {
+		t.Fatal(err)
+	}
+	if deref(offer.ExecutionId) != publisher || !slices.Equal(jsonStrings(offer.ArtifactIds), []string{build, live, companion}) {
+		t.Fatalf("offer lost publisher or required originals: %+v", offer)
+	}
+	expectConflict := func(input doc) {
+		t.Helper()
+		if status, body := request(input); status != 409 {
+			t.Fatalf("expected ineligible result, got %d %v", status, body)
+		}
+	}
+	expectConflict(doc{"artifactIds": []string{build, companion}})
+	for _, tc := range []struct {
+		name, sql string
+		args      []any
+		restore   []any
+	}{
+		{"wrong check key", "UPDATE execution SET data=$2 WHERE id=$1", []any{verification, report("succeeded", strings.Repeat("c", 64))}, []any{verification, report("succeeded", key)}},
+		{"failed check", "UPDATE execution SET data=$2 WHERE id=$1", []any{verification, report("failed", key)}, []any{verification, report("succeeded", key)}},
+		{"failed publisher report", "UPDATE execution SET data=$2 WHERE id=$1", []any{publisher, report("failed", key)}, []any{publisher, jsonBytes(doc{})}},
+		{"unconfirmed verification", "UPDATE execution SET observation=$2 WHERE id=$1", []any{verification, "unconfirmed"}, []any{verification, "confirmed"}},
+		{"unconfirmed evidence source", "UPDATE execution SET observation=$2 WHERE id=$1", []any{evidence, "unconfirmed"}, []any{evidence, "confirmed"}},
+		{"stale verification", "UPDATE execution SET started_at=$2 WHERE id=$1", []any{verification, landed.Add(-time.Second)}, []any{verification, landed.Add(3 * time.Minute)}},
+		{"stale artifact", "UPDATE artifact SET created_at=$2 WHERE id=$1", []any{live, landed.Add(-time.Second)}, []any{live, landed.Add(time.Minute)}},
+		{"failed required original", "UPDATE artifact SET state=$2 WHERE id=$1", []any{companion, "failed"}, []any{companion, "stored"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec(tc.sql, tc.args...)
+			defer exec(tc.sql, tc.restore...)
+			expectConflict(doc{})
+		})
+	}
+	for _, head := range []string{strings.Repeat("d", 40), pr.HeadSHA} {
+		if err := write(func(q *Request) error { return recordPublication(q, head) }); err != nil {
+			t.Fatal(err)
+		}
+		if head != pr.HeadSHA {
+			expectConflict(doc{})
+		}
+	}
+	if err := write(func(q *Request) error {
+		row, err := q.db().TaskQuestion(q.ctx(), offer.Id)
+		if err != nil {
+			return err
+		}
+		var data questionData
+		if err := json.Unmarshal(row.Data, &data); err != nil {
+			return err
+		}
+		if !data.HumanOnly || data.Delivery == nil || !sameDeliveryRef(data.Delivery, &pr) {
+			t.Fatalf("missing human-only exact delivery binding: %+v", data)
+		}
+		// Reconciliation reuses the human offer; it cannot auto-accept the task.
+		if done, err := reconcileTaskDelivery(q, task.Id, pr); err != nil || !done {
+			t.Fatalf("existing native offer failed reconciliation: %t %v", done, err)
+		}
+		current, err := taskLoad(q, task.Id)
+		if err == nil && current.AcceptedAt != nil {
+			t.Fatal("reconciliation accepted a result that requires a person")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var answer contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": offer.Id, "answer": "accepted"}, e.ownerHeaders(), &answer)
+}

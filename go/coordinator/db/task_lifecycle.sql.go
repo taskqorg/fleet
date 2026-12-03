@@ -984,6 +984,108 @@ func (q *Queries) TaskUnresolvableDependency(ctx context.Context, taskID string)
 	return column_1, err
 }
 
+const taskVisualInstalledEvidence = `-- name: TaskVisualInstalledEvidence :many
+WITH attempt AS (
+ SELECT v.execution_id
+ FROM task_delivery_verification v
+ JOIN task_delivery_result p ON p.task_id=v.task_id AND p.verification_key=v.verification_key
+ WHERE v.task_id=$1 AND v.verification_key=$2::text
+  AND v.project_id IS NOT DISTINCT FROM p.project_id
+ ORDER BY v.attempt DESC LIMIT 1
+), verified AS (
+ SELECT v.id,v.task_id,v.project_id,v.session_id,v.started_at,v.ended_at,v.data->'report'->>'summary' AS summary
+ FROM attempt JOIN execution v ON v.id=attempt.execution_id
+ JOIN execution publisher ON publisher.id=$3
+ WHERE v.task_id=publisher.task_id AND v.project_id IS NOT DISTINCT FROM publisher.project_id
+  AND v.session_id=$4 AND v.id=ANY($5::text[])
+  AND v.kind='agent_run' AND v.delegation IS NULL AND v.tombstoned_at IS NULL
+  AND v.state='succeeded' AND v.observation='confirmed' AND v.ended_at IS NOT NULL
+  AND v.started_at>=$6::timestamptz AND v.started_at>=publisher.ended_at
+  AND v.data->'report'->>'outcome'='succeeded' AND v.data->'report'->>'liveCheck'=$2::text
+), sources AS (
+ SELECT DISTINCT source.id,v.task_id,v.project_id,v.ended_at
+ FROM verified v JOIN execution source ON source.session_id=v.session_id
+ JOIN artifact anchor ON anchor.execution_id=source.id AND anchor.task_id=v.task_id AND anchor.project_id=v.project_id
+ WHERE source.id<>$3 AND source.id=ANY($5::text[])
+  AND source.task_id=v.task_id AND source.project_id=v.project_id
+  AND source.kind='agent_run' AND source.delegation IS NULL AND source.tombstoned_at IS NULL
+  AND source.state='succeeded' AND source.observation='confirmed' AND source.ended_at>=$6
+  AND (source.id=v.id OR (source.ended_at<=v.started_at AND NOT (source.data ? 'report')))
+  AND anchor.role='original' AND anchor.required AND anchor.tombstoned_at IS NULL AND anchor.name NOT LIKE 'mcp-lifecycle-%'
+  AND anchor.created_at BETWEEN $6 AND source.ended_at
+  AND anchor.code IN (SELECT regexp_split_to_table(v.summary, '[^A-Za-z0-9-]+'))
+)
+SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary FROM sources s JOIN artifact a ON a.execution_id=s.id AND a.task_id=s.task_id AND a.project_id=s.project_id
+WHERE a.role='original' AND a.required AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+ AND a.created_at<=s.ended_at
+ORDER BY a.seq
+`
+
+type TaskVisualInstalledEvidenceParams struct {
+	TaskID          *string
+	VerificationKey string
+	Publisher       string
+	SessionID       *string
+	Admissions      []string
+	DeliveredAt     pgtype.Timestamptz
+}
+
+// The current native verification names the retained turn that supplied the live originals.
+func (q *Queries) TaskVisualInstalledEvidence(ctx context.Context, arg TaskVisualInstalledEvidenceParams) ([]Artifact, error) {
+	rows, err := q.db.Query(ctx, taskVisualInstalledEvidence,
+		arg.TaskID,
+		arg.VerificationKey,
+		arg.Publisher,
+		arg.SessionID,
+		arg.Admissions,
+		arg.DeliveredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Artifact
+	for rows.Next() {
+		var i Artifact
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Scope,
+			&i.ContentHash,
+			&i.Size,
+			&i.MediaType,
+			&i.Name,
+			&i.ExecutionID,
+			&i.TaskID,
+			&i.Required,
+			&i.PreviousArtifactID,
+			&i.DerivedFromArtifactID,
+			&i.Role,
+			&i.State,
+			&i.LastError,
+			&i.DeletedAt,
+			&i.DeletedBy,
+			&i.LegacyID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Seq,
+			&i.ApprovedAt,
+			&i.TombstonedAt,
+			&i.SessionID,
+			&i.Code,
+			&i.UseCaseID,
+			&i.Summary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskWakeAdvance = `-- name: TaskWakeAdvance :exec
 UPDATE task_wake SET cursor_id=$2 WHERE id=$1
 `

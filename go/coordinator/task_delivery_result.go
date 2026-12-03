@@ -599,10 +599,10 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if designStageExecution(latest) || idleExecutionNeedsDecision(latest) {
 		return none, fail(409, "The latest turn cannot supply implementation or delivery evidence")
 	}
-	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr))
+	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), true)
 }
 
-func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport bool) (taskAcceptanceResult, error) {
+func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport, allowLiveEvidence bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
 		return none, fail(409, "The visual delivery has no exact Fleet repository head")
@@ -622,11 +622,73 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	if err != nil {
 		return none, err
 	}
-	result, err := acceptanceExecutionResult(q, t, run, requireReport, pr.HeadSHA)
+	var liveEvidence []Artifact
+	if allowLiveEvidence && requireReport && run.Outcome == "" && run.Kind == db.ExecutionKindAgentRun &&
+		run.State == db.ExecutionStateSucceeded && run.Observation == db.ObservationConfirmed {
+		liveEvidence, err = visualInstalledEvidence(q, t, pr, run)
+		if err != nil {
+			return none, err
+		}
+	}
+	result, err := acceptanceExecutionResult(q, t, run, requireReport && len(liveEvidence) == 0, pr.HeadSHA, liveEvidence...)
 	if err == nil {
 		result.delivery = &pr
+		result.humanOnly = len(liveEvidence) != 0
 	}
 	return result, err
+}
+
+func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) ([]Artifact, error) {
+	destination := "Fleet task and merged PR on " + pr.Repo + ", with exact installed-release live check retained on the task"
+	if !needsDesignSelection(t) || t.HeldBy != nil || !strings.EqualFold(strings.TrimSpace(deref(t.ResultDestination)), destination) ||
+		!pr.Delivered || pr.Stage != string(contract.DeliveryStageInstalled) || pr.RollbackConfirmed ||
+		!pr.ReleaseCovered || len(pr.InstalledOn) == 0 || !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.MergeSHA) {
+		return nil, nil
+	}
+	deliveryOnly := t
+	deliveryOnly.ResultDestination = &pr.URL
+	if !deliverySuppliesResult(deliveryOnly, pr) {
+		return nil, nil
+	}
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" {
+		return nil, err
+	}
+	landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if err != nil {
+		return nil, nil
+	}
+	admissions, err := visualResultAdmissions(q, t, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.db().TaskVisualInstalledEvidence(q.ctx(), db.TaskVisualInstalledEvidenceParams{
+		TaskID: &t.ID, SessionID: run.SessionID, Publisher: run.ID, Admissions: admissions,
+		VerificationKey: deliveryCheckKey(t.ID, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: landed, Valid: true},
+	})
+	return artRows(rows), err
+}
+
+// Revisit an already settled delivery after coordinator startup. The reducer
+// owns the offer, rejection checks and closure of its recovery Problem.
+func wakeRetainedVisualResult(q *Request, id string) error {
+	t, err := taskLoad(q, id)
+	if err != nil || !needsDesignSelection(t) || t.State != db.TaskStateWaiting || t.HeldBy != nil {
+		return err
+	}
+	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
+	if err != nil || pending {
+		return err
+	}
+	result, err := eligibleTaskResult(q, id, false, false, false, nil)
+	var conflict *HTTPError
+	if errors.As(err, &conflict) && conflict.Code == 409 {
+		return nil
+	}
+	if err != nil || !result.humanOnly {
+		return err
+	}
+	return wakeTask(q, id)
 }
 
 func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
@@ -670,6 +732,9 @@ func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pen
 		return selected, err
 	}
 	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
+	if err == nil && selected.humanOnly && !data.HumanOnly {
+		return taskAcceptanceResult{}, fail(409, "The offer requires an explicit human answer")
+	}
 	if err == nil && selected.delivery != nil && data.Delivery == nil {
 		return taskAcceptanceResult{}, fail(409, "The offer predates the task's verified delivery")
 	}
@@ -832,7 +897,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr 
 	}
 	var selected taskAcceptanceResult
 	if needsDesignSelection(t) || minorUITask(t) {
-		selected, err = visualPublishedResult(q, t, pr, true)
+		selected, err = visualPublishedResult(q, t, pr, true, false)
 	} else {
 		selected, err = acceptanceResult(q, t.ID, true, false, true)
 	}
@@ -983,7 +1048,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		if err != nil {
 			return false, err
 		}
-		if selected.id != deref(offer.ExecutionID) || !selected.matches(data.ArtifactIds) {
+		if selected.id != deref(offer.ExecutionID) || selected.humanOnly && !data.HumanOnly || !selected.matches(data.ArtifactIds) {
 			return false, fail(409, "The offer no longer matches the eligible result")
 		}
 		return true, nil
@@ -1028,7 +1093,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		return false, err
 	}
 	req, policyErr := taskAcceptancePolicy(t)
-	if !earlier && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
+	if !earlier && !selected.humanOnly && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
 		(req.AutoAccept == nil || *req.AutoAccept) {
 		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
 		if err != nil {

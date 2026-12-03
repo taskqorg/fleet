@@ -190,6 +190,43 @@ SELECT EXISTS (
  AND e.ended_at>=sqlc.arg(delivered_at)::timestamptz
 )::boolean;
 
+-- name: TaskVisualInstalledEvidence :many
+-- The current native verification names the retained turn that supplied the live originals.
+WITH attempt AS (
+ SELECT v.execution_id
+ FROM task_delivery_verification v
+ JOIN task_delivery_result p ON p.task_id=v.task_id AND p.verification_key=v.verification_key
+ WHERE v.task_id=sqlc.arg(task_id) AND v.verification_key=sqlc.arg(verification_key)::text
+  AND v.project_id IS NOT DISTINCT FROM p.project_id
+ ORDER BY v.attempt DESC LIMIT 1
+), verified AS (
+ SELECT v.id,v.task_id,v.project_id,v.session_id,v.started_at,v.ended_at,v.data->'report'->>'summary' AS summary
+ FROM attempt JOIN execution v ON v.id=attempt.execution_id
+ JOIN execution publisher ON publisher.id=sqlc.arg(publisher)
+ WHERE v.task_id=publisher.task_id AND v.project_id IS NOT DISTINCT FROM publisher.project_id
+  AND v.session_id=sqlc.arg(session_id) AND v.id=ANY(sqlc.arg(admissions)::text[])
+  AND v.kind='agent_run' AND v.delegation IS NULL AND v.tombstoned_at IS NULL
+  AND v.state='succeeded' AND v.observation='confirmed' AND v.ended_at IS NOT NULL
+  AND v.started_at>=sqlc.arg(delivered_at)::timestamptz AND v.started_at>=publisher.ended_at
+  AND v.data->'report'->>'outcome'='succeeded' AND v.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
+), sources AS (
+ SELECT DISTINCT source.id,v.task_id,v.project_id,v.ended_at
+ FROM verified v JOIN execution source ON source.session_id=v.session_id
+ JOIN artifact anchor ON anchor.execution_id=source.id AND anchor.task_id=v.task_id AND anchor.project_id=v.project_id
+ WHERE source.id<>sqlc.arg(publisher) AND source.id=ANY(sqlc.arg(admissions)::text[])
+  AND source.task_id=v.task_id AND source.project_id=v.project_id
+  AND source.kind='agent_run' AND source.delegation IS NULL AND source.tombstoned_at IS NULL
+  AND source.state='succeeded' AND source.observation='confirmed' AND source.ended_at>=sqlc.arg(delivered_at)
+  AND (source.id=v.id OR (source.ended_at<=v.started_at AND NOT (source.data ? 'report')))
+  AND anchor.role='original' AND anchor.required AND anchor.tombstoned_at IS NULL AND anchor.name NOT LIKE 'mcp-lifecycle-%'
+  AND anchor.created_at BETWEEN sqlc.arg(delivered_at) AND source.ended_at
+  AND anchor.code IN (SELECT regexp_split_to_table(v.summary, '[^A-Za-z0-9-]+'))
+)
+SELECT a.* FROM sources s JOIN artifact a ON a.execution_id=s.id AND a.task_id=s.task_id AND a.project_id=s.project_id
+WHERE a.role='original' AND a.required AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+ AND a.created_at<=s.ended_at
+ORDER BY a.seq;
+
 -- name: TaskRecoveryStart :exec
 INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING;
 
