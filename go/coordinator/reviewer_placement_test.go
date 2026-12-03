@@ -44,8 +44,12 @@ func TestFleetReviewPlacement(t *testing.T) {
 	for _, host := range []string{"claude-host", "codex-host"} {
 		secret := e.registerHost(t, host)
 		version := "1.2.3"
+		platform := contract.PlatformLinux
+		if host == "claude-host" {
+			platform = contract.PlatformWin32
+		}
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			HostId: host, Platform: platform, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
 			HarnessVersions: []contract.HarnessVersion{{Harness: strings.TrimSuffix(host, "-host"), Expected: version, Observed: &version}},
 		}, map[string]string{"Authorization": "Bearer " + secret})
 		if code != 200 {
@@ -602,6 +606,14 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		t.Fatalf("review with an available pinned slot = %d %v", code, body)
 	}
 	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 1}, e.ownerHeaders(), &updated)
+	if code, body := start(doc{"role": "reviewer", "hostId": host, "requestId": "idle-full-caller-host"}); code != 200 {
+		t.Fatalf("idle reviewer session should be created without requesting a slot: %d %v", code, body)
+	}
+	var idleRuns int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution e JOIN session s ON s.id=e.session_id
+		WHERE s.payload->>'startRequest'=$1`, projectID+":idle-full-caller-host").Scan(&idleRuns); err != nil || idleRuns != 0 {
+		t.Fatalf("idle reviewer runs = %d (%v), want none", idleRuns, err)
+	}
 	for _, tc := range []struct {
 		args doc
 		want string

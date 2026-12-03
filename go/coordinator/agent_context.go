@@ -1470,7 +1470,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, err
 	}
 	if reviewer != "" {
-		if err := preflightReviewSession(q, &s, ids); err != nil {
+		var callerID string
+		if deref(r.Text) != "" || len(ids) > 0 {
+			callerID = s.CreatedByExecutionID
+		}
+		if err := preflightReviewSession(q, &s, ids, callerID); err != nil {
 			return none, err
 		}
 	}

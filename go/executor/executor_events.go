@@ -254,7 +254,8 @@ func platform() string {
 }
 
 func capabilities(productionBrowserReady bool, versions []contract.HarnessVersion) []string {
-	c := reviewHarnessCapabilities(versions)
+	_, claudePlacementErr := claudePlacementHere()
+	c := reviewHarnessCapabilities(versions, claudePlacementErr == nil)
 	c = append(c, contract.ReviewHarnessCapabilitiesV1)
 	for _, x := range contract.CapabilityValues {
 		if x != contract.CapabilityCodex {
@@ -333,10 +334,13 @@ func capabilities(productionBrowserReady bool, versions []contract.HarnessVersio
 
 // A managed pin can launch only from its release path. A host running without CLI pins can still launch a
 // managed-subscription review using an executable from its local account registry.
-func reviewHarnessCapabilities(versions []contract.HarnessVersion) []string {
+func reviewHarnessCapabilities(versions []contract.HarnessVersion, claudeAllowed bool) []string {
 	var caps []string
 	var legacy map[string]registryEntry
 	for _, harness := range []string{"codex", "claude"} {
+		if harness == "claude" && !claudeAllowed {
+			continue
+		}
 		i := slices.IndexFunc(versions, func(v contract.HarnessVersion) bool { return v.Harness == harness && v.Expected != "" })
 		if i >= 0 {
 			if v := versions[i]; v.Observed != nil && *v.Observed == v.Expected {

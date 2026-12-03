@@ -372,6 +372,7 @@ type dispatchHost struct {
 
 // hostSeen: the fields dispatch reads of a host observation.
 type hostSeen struct {
+	Platform        string                    `json:"platform"`
 	Capabilities    []string                  `json:"capabilities"`
 	HarnessVersions []contract.HarnessVersion `json:"harnessVersions"`
 	GitConnections  *[]string                 `json:"gitConnections"`
@@ -389,6 +390,10 @@ func (o hostSeen) reviewerHarnesses() []string {
 	// Previous executors advertise codex as a protocol capability and report installed CLI versions separately.
 	var observed []string
 	for _, v := range o.HarnessVersions {
+		// Only the previous executor's win32 report proves that its Claude placement check passed.
+		if v.Harness == reviewClaude && o.Platform != string(contract.PlatformWin32) {
+			continue
+		}
 		if v.Expected != "" && v.Observed != nil && *v.Observed == v.Expected {
 			observed = append(observed, v.Harness)
 		}

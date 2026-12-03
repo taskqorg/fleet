@@ -244,7 +244,7 @@ func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) err
 	})
 }
 
-func preflightReviewSession(q *Request, s *agentSession, attachments []string) error {
+func preflightReviewSession(q *Request, s *agentSession, attachments []string, callerID string) error {
 	e := dispatchExecution{AgentConfig: s.AgentConfig, DirectedBy: optStr(s.DirectedBy), Dispatch: &dispatchSpec{
 		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
 		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(map[string][]string{"attachments": attachments}),
@@ -263,7 +263,7 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string) e
 	if err != nil {
 		return err
 	}
-	reason, err := reviewSessionRefusal(q, &e, s.CreatedByExecutionID, k, cs)
+	reason, err := reviewSessionRefusal(q, &e, callerID, k, cs)
 	if err != nil {
 		return err
 	}

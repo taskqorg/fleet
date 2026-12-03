@@ -405,7 +405,7 @@ Standard reviewer delegation uses the same placement policy when the parent prof
 
 Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires an online host advertising the harness and current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A new review session with no compatible online route returns a placement error. For an unavailable Claude request, the error offers Codex. An unpinned child review can use any eligible host. Fleet follows pending reviews across saturated hosts. If all of the review's eligible slots are held by callers that depend on those slots, Fleet refuses placement and explains how to retry. Explicit host pins retain their scope.
 
-A previous-release executor can establish harness availability through an observed CLI version matching its release pin.
+A previous-release executor can establish harness availability through an observed CLI version matching its release pin. For Claude, its Windows WSL platform report also confirms the launch placement setting.
 
 A reset requests a fresh quota reading. A temporary quota or capacity wait retains one execution. Dispatch rechecks placement and atomically binds the selected profile and harness to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
 

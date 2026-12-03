@@ -303,7 +303,7 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		session.ProjectID, session.HostID = ps.ProjectID, ps.HostID
 		session.DirectedBy = firstString(ps.DirectedBy, parent.DirectedBy, director(q))
 		session.ReviewChoice, session.ReviewPending = reviewer, true
-		if err := preflightReviewSession(q, &session, nil); err != nil {
+		if err := preflightReviewSession(q, &session, nil, ""); err != nil {
 			return nil, err
 		}
 	}
