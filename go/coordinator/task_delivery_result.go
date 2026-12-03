@@ -185,6 +185,41 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	return len(refs) != 0, err
 }
 
+// Explicit automatic acceptance waits for the same retained delivery and live evidence as the reducer.
+func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) (*deliveryMergedPR, error) {
+	liveCheck, err := taskLiveCheck(t)
+	if err != nil {
+		return nil, err
+	}
+	awaitsDelivery, err := taskAwaitsDelivery(q, t)
+	if err != nil || (!awaitsDelivery && liveCheck == "") {
+		return nil, err
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fail(409, "Task is waiting for the required verified delivery")
+	}
+	if err != nil {
+		return nil, err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil {
+		return nil, err
+	}
+	if deref(proof.ProjectID) != deref(t.ProjectID) || !deliveryRepositoryAllowed(policy, pr) ||
+		!taskSelectsRetainedDelivery(t, req, pr, policy) || proof.VerificationKey != deliveryCheckKey(t.ID, liveCheck, pr) {
+		return nil, fail(409, "The selected delivery no longer matches the task requirements")
+	}
+	verified, err := taskDeliveryVerified(q, t, liveCheck, pr)
+	if err != nil {
+		return nil, err
+	}
+	if !verified {
+		return nil, fail(409, "Task is waiting for the required verified delivery or live check")
+	}
+	return &pr, nil
+}
+
 func canAutoAcceptNonPRBotResult(t db.Task, run db.TaskAcceptanceExecutionRow, botID string, projectAutoAccept bool) bool {
 	if botID == "" || !projectAutoAccept || run.Kind != db.ExecutionKindAgentRun ||
 		run.State != db.ExecutionStateSucceeded || run.Observation != db.ObservationConfirmed || run.Outcome != "succeeded" {
