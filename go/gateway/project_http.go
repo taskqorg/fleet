@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,7 +39,7 @@ func (g *gateway) callProjectHTTP(ctx context.Context, q *request, args map[stri
 	// Build the upstream request solely from the validated policy and path, without
 	// inheriting header, URL or request transformations from the tool catalogue.
 	p := provider{BaseUrl: strings.TrimSuffix(policy.BaseUrl, "/"), KeyHeader: policy.Header}
-	t := tool{Method: method, Unit: "calls", Idempotent: !bodyAllowed, ForbiddenIsCall: new(true)}
+	t := tool{Method: method, Unit: "calls", Idempotent: !bodyAllowed}
 	c := q.c
 	if bodyAllowed && c.KeyPolicy != nil {
 		keyPolicy := *c.KeyPolicy
@@ -49,12 +51,38 @@ func (g *gateway) callProjectHTTP(ctx context.Context, q *request, args map[stri
 	return a
 }
 
+// projectHTTPAnswer retains status and accounting without recording upstream
+// payloads as key diagnostics. Scan cached values, including keys left in the
+// cache after rotation, before sending a provider reply.
+func (g *gateway) projectHTTPAnswer(response *http.Response, data []byte, id string, attemptedAt int64, write bool) *answer {
+	status := response.StatusCode
+	keys := g.keyPatterns()
+	a := &answer{status: status, body: projectHTTPReply(data, keys), key: id, attemptedAt: attemptedAt,
+		retryAfter: projectHTTPRetryAfter(response.Header.Get("Retry-After"), keys), outcome: "ok"}
+	switch {
+	case status >= 500 && write:
+		a.outcome, a.err = "unknown", fmt.Sprintf("provider-%d", status)
+	case status < 200 || status >= 300:
+		a.outcome, a.err = "error", fmt.Sprintf("provider-%d", status)
+	}
+	if status == 401 || status == 432 || status == 433 {
+		message := fmt.Sprintf("The provider answered HTTP %d", status)
+		a.problem, a.problemStatus = &message, status
+	}
+	return a
+}
+
+func containsProjectHTTPCredential(data []byte, keys [][]byte) bool {
+	return slices.ContainsFunc(keys, func(key []byte) bool { return bytes.Contains(data, key) })
+}
+
 // projectHTTPReply checks literal echoes and decoded JSON strings, including
 // escaped field names. Suppress a reflected credential without changing the
 // upstream status or passing through provider response headers.
-func projectHTTPReply(data []byte, key string) []byte {
-	if bytes.Contains(data, []byte(key)) {
-		return []byte(`{"redacted":"upstream response echoed a credential"}`)
+func projectHTTPReply(data []byte, keys [][]byte) []byte {
+	const redacted = `{"redacted":"upstream response echoed a credential"}`
+	if containsProjectHTTPCredential(data, keys) {
+		return []byte(redacted)
 	}
 	if len(data) == 0 {
 		return []byte("null")
@@ -75,14 +103,14 @@ func projectHTTPReply(data []byte, key string) []byte {
 		if err != nil {
 			return data // JSON syntax was already validated
 		}
-		if str, ok := t.(string); ok && strings.Contains(str, key) {
-			return []byte(`{"redacted":"upstream response echoed a credential"}`)
+		if str, ok := t.(string); ok && containsProjectHTTPCredential([]byte(str), keys) {
+			return []byte(redacted)
 		}
 	}
 }
 
-func projectHTTPRetryAfter(value, key string) string {
-	if strings.Contains(value, key) {
+func projectHTTPRetryAfter(value string, keys [][]byte) string {
+	if containsProjectHTTPCredential([]byte(value), keys) {
 		return ""
 	}
 	if _, err := strconv.ParseUint(value, 10, 63); err == nil {

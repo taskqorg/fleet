@@ -63,8 +63,9 @@ connection row and published in the gateway snapshot. For example:
   Callers cannot supply headers, a host or a URL. Redirects are refused.
 - Each call uses the normal per-run admission, limits, key handling and spool. Refusals and upstream failures are
   visible. The audit records the method on upstream attempts and excludes bodies and headers. The gateway suppresses
-  literal credential echoes, including escaped JSON strings, and passes through only a valid `Retry-After` header. Enroll trusted APIs and grant routes that honor the declared methods and paths.
-  Writes are never replayed by the gateway.
+  literal echoes of gateway-held keys, including escaped JSON strings and keys still cached after rotation. It passes
+  through only a valid `Retry-After` header after checking it for those keys. Enroll trusted APIs and grant routes
+  that honor the declared methods and paths. The gateway never replays writes.
 
 ### Anthropic operations
 

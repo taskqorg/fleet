@@ -19,6 +19,7 @@ import (
 // must not reach the upstream, and every answer must already have an audit row.
 func TestProjectHTTPGateway(t *testing.T) {
 	const key = "invented-project-api-key"
+	const previousKey = "123456789012" // invented numeric key to exercise Retry-After redaction
 	const connectionName = "reports-http"
 	var hits atomic.Int64
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,10 +37,13 @@ func TestProjectHTTPGateway(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case "/prefix/api/echo":
-			w.Header().Set("Retry-After", key)
+			w.Header().Set("Retry-After", previousKey)
 			w.Header().Set("X-Debug-Key", key)
 			w.WriteHeader(http.StatusBadRequest)
-			io.WriteString(w, `{"echo":"invented-project-api-\u006bey"}`)
+			io.WriteString(w, `{"echo":"\u003123456789012"}`)
+		case "/prefix/api/quota":
+			w.WriteHeader(432)
+			io.WriteString(w, `{"diagnostic":"provider-only-details"}`)
 		case "/prefix/api/redirect":
 			http.Redirect(w, r, "/outside", http.StatusTemporaryRedirect)
 		default:
@@ -55,8 +59,10 @@ func TestProjectHTTPGateway(t *testing.T) {
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(keyDir, fp(key)), []byte(key), 0o600); err != nil {
-		t.Fatal(err)
+	for _, value := range []string{key, previousKey} {
+		if err := os.WriteFile(filepath.Join(keyDir, fp(value)), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg := contract.ProjectHTTPConfig{BaseUrl: upstream.URL + "/prefix/", Auth: "bearer", Allow: []contract.ProjectHTTPRule{
 		{Method: "GET", Path: "/api/**"}, {Method: "POST", Path: "/api/post"},
@@ -68,7 +74,7 @@ func TestProjectHTTPGateway(t *testing.T) {
 		}},
 		Connections: map[string]connection{connectionName: {
 			Provider: contract.ProjectHTTPProvider, Intake: "all", Tools: []string{"http_request"}, Http: &cfg,
-			Keys: []contract.GatewayKey{{Id: fp(key), State: "active"}},
+			Keys: []contract.GatewayKey{{Id: fp(key), State: "active"}, {Id: fp(previousKey), State: "draining"}},
 		}},
 		Tokens: []contract.GatewayRunToken{
 			{Sha256: sha(testToken), ExecutionId: "exec-reports", ProjectId: "reports", Connections: []string{connectionName}},
@@ -122,9 +128,18 @@ func TestProjectHTTPGateway(t *testing.T) {
 	if last["executionId"] != "exec-reports" || last["keyFingerprint"] != fp(key) ||
 		last["errorCode"] != "provider-400" || last["callId"] != header.Get("X-Fleet-Call-Id") ||
 		last["connection"] != connectionName || last["tool"] != "http_request" ||
-		strings.Contains(spool, key) || lines[0]["errorCode"] != "not-granted" || lines[len(lines)-2]["usage"] != nil {
+		strings.Contains(spool, key) || strings.Contains(spool, previousKey) || lines[0]["errorCode"] != "not-granted" || lines[len(lines)-2]["usage"] != nil {
 		t.Fatalf("unexpected audit for allowed and refused calls: %+v", last)
 	}
+	status, _, quota := f.raw("POST", path, "Bearer "+testToken, `{"method":"GET","path":"/api/quota"}`)
+	lines, spool = f.spool()
+	last = lines[len(lines)-1]
+	if status != 432 || quota["diagnostic"] != "provider-only-details" ||
+		last["errorCode"] != "provider-432" || field(last, "keyProblem", "status") != float64(432) ||
+		strings.Contains(spool, "provider-only-details") {
+		t.Fatalf("provider error visibility and safe audit: status %d, line %+v", status, last)
+	}
+
 	call(testToken, `{"method":"GET","path":"/api/redirect"}`, 502, "provider-redirect")
 
 	cfg.Auth, cfg.Header = "header", new("X-API-Key")
@@ -144,7 +159,7 @@ func TestProjectHTTPGateway(t *testing.T) {
 	f.write(s)
 	g.refresh(true)
 	call(testToken, `{"method":"GET","path":"/api/report"}`, 503, "http-policy-unavailable")
-	if hits.Load() != 4 {
-		t.Fatalf("upstream call count = %d, want 4", hits.Load())
+	if hits.Load() != 5 {
+		t.Fatalf("upstream call count = %d, want 5", hits.Load())
 	}
 }

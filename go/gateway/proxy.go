@@ -497,20 +497,17 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 				continue
 			}
 		}
+		if c.Provider == contract.ProjectHTTPProvider {
+			return g.projectHTTPAnswer(response, data, id, attemptedAt, b.uncertainOnServerError)
+		}
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
-		retryAfter := response.Header.Get("Retry-After")
-		if c.Provider == contract.ProjectHTTPProvider {
-			data = projectHTTPReply(data, value)
-			retryAfter = projectHTTPRetryAfter(retryAfter, value)
-		} else {
-			data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
-		}
+		data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
 		// A text tool's reply (Bugsink's Markdown stacktrace) reaches the caller as {"text": ...}: callers read JSON only.
 		if t.TextReply != nil && *t.TextReply && status >= 200 && status <= 299 && !json.Valid(data) {
 			data, _ = json.Marshal(map[string]string{"text": strings.ToValidUTF8(string(data), "\ufffd")})
 		}
-		a := &answer{status: status, body: data, retryAfter: retryAfter, outcome: "ok", key: id, attemptedAt: attemptedAt}
+		a := &answer{status: status, body: data, retryAfter: response.Header.Get("Retry-After"), outcome: "ok", key: id, attemptedAt: attemptedAt}
 		field := "usage." + t.Unit
 		if t.UsageField != nil {
 			field = *t.UsageField
@@ -525,7 +522,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		}
 		// Without a split (no usageFields, or a reply they do not read), the usage amount alone: a connection budget
 		// still counts a model call whose reply names no model.
-		if c.Provider != contract.ProjectHTTPProvider && a.usage == nil && (t.UsageFields == nil || t.UsageField != nil && status >= 200 && status <= 299) {
+		if a.usage == nil && (t.UsageFields == nil || t.UsageField != nil && status >= 200 && status <= 299) {
 			if amount, ok := usageAt(data, field); ok && counts {
 				a.usage = &amount
 			}
@@ -1133,10 +1130,14 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, mediaChat: mediaChat, mediaReply: mediaReply}, nil
 }
 
-func (g *gateway) uploadSecrets(q *request) [][]byte {
-	patterns := [][]byte{[]byte(q.bearer)}
+func (g *gateway) keyPatterns() [][]byte {
+	var patterns [][]byte
 	g.values.Range(func(_, v any) bool { patterns = append(patterns, []byte(v.(string))); return true })
 	return patterns
+}
+
+func (g *gateway) uploadSecrets(q *request) [][]byte {
+	return append(g.keyPatterns(), []byte(q.bearer))
 }
 
 func (g *gateway) uploadHasSecret(q *request, meta uploadMetadata, file *os.File, scanned [][]byte) bool {

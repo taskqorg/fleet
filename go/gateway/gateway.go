@@ -128,14 +128,14 @@ type cooldownKey struct {
 }
 
 type gateway struct {
-	config   *config
-	access   accessLinks // project access logins (access.go)
-	client   *http.Client
-	snapshot atomic.Pointer[snapshot]
-	seenLock sync.Mutex
-	seen     os.FileInfo // the snapshot file last read
-	reread   sync.Mutex
-	rejected atomic.Uint64
+	config      *config
+	access      accessLinks // project access logins (access.go)
+	client      *http.Client
+	snapshot    atomic.Pointer[snapshot]
+	refreshLock sync.Mutex
+	seen        os.FileInfo // the snapshot file last read
+	reread      sync.Mutex
+	rejected    atomic.Uint64
 	// Key values by fingerprint, read from <keys_dir>/<connection>/<fingerprint> when a snapshot names them.
 	values sync.Map
 	// Keys the provider refused here, persisted in <state>/disabled-keys.
