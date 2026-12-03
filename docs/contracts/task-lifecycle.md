@@ -33,6 +33,8 @@ Offers for explicitly selected earlier results survive reconciliation while exec
 
 If a later confirmed successful agent turn lacks a work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. Name the earlier execution and require an explicit answer.
 
+For a Fleet visual result with destination `Fleet task and merged PR on <repository>, with exact installed-release live check retained on the task`, the exact publishing execution can supply the implementation even if it has no work report. Require its confirmed success and current design admission. A later admitted verification in the same writer session must confirm the current installed delivery key and name the required result originals by their Fleet result codes. The offer keeps the publishing execution, its required originals and the required originals from the referenced post-install evidence. Require a human answer. Failed or unconfirmed work, a changed head or check, and evidence outside the verified delivery interval cannot supply this offer.
+
 Offer acceptance to people, including for bot-managed tasks. Show the task, result summary, available checks, selected artifacts and observed PR and release. Missing evidence stays unknown.
 
 Operators may reject an open offer after its result loses eligibility. Reject only that result.

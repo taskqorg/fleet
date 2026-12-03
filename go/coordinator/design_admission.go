@@ -185,6 +185,11 @@ func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionR
 	if minorUITask(t) {
 		return minorUIEvidence(q, t, run.ID, head)
 	}
+	_, err := visualResultAdmissions(q, t, run.ID)
+	return nil, err
+}
+
+func visualResultAdmissions(q *Request, t db.Task, executionID string) ([]string, error) {
 	choice, err := designSelection(q, t)
 	if err != nil {
 		return nil, err
@@ -199,10 +204,10 @@ func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionR
 	if err := json.Unmarshal(choice.Data, &admission); err != nil {
 		return nil, err
 	}
-	if run.ID != admission.Writer && !slices.Contains(admission.Prior, run.ID) {
+	if executionID != admission.Writer && !slices.Contains(admission.Prior, executionID) {
 		return nil, fail(409, "The result was not admitted to implement the current design")
 	}
-	return nil, nil
+	return append(admission.Prior, admission.Writer), nil
 }
 
 func minorUIEvidence(q *Request, t db.Task, executionID, head string) ([]string, error) {

@@ -858,7 +858,14 @@ func settleStartupTasks(ctx context.Context, a *App) {
 	n := 0
 	for _, id := range ids {
 		asked := false
-		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) (err error) { asked, err = settleIdleTask(q, id); return }); err != nil {
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			var err error
+			asked, err = settleIdleTask(q, id)
+			if err != nil {
+				return err
+			}
+			return wakeRetainedVisualResult(q, id)
+		}); err != nil {
 			log.Printf("settle idle task %s: %v", id, err)
 		} else if asked {
 			n++
@@ -897,6 +904,7 @@ type taskAcceptanceResult struct {
 	artifacts []string
 	required  []string
 	delivery  *deliveryMergedPR
+	humanOnly bool
 }
 
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
@@ -963,7 +971,7 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 	return acceptanceExecutionResult(q, task, e, requireReport, "")
 }
 
-func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string) (taskAcceptanceResult, error) {
+func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {
 	var result taskAcceptanceResult
 	if e.Outcome == "failed" {
 		return result, fail(409, "The worker reported that the task is incomplete")
@@ -996,6 +1004,7 @@ func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExec
 		canonical = append(canonical, artifactOf(row.Artifact))
 		result.artifacts = append(result.artifacts, firstString(deref(row.Artifact.LegacyID), row.Artifact.ID))
 	}
+	canonical = append(canonical, liveEvidence...)
 	requirements, err := artifactRequirement(withTx(q), q.app, e.ID, nil, canonical...)
 	if err != nil {
 		return result, err
@@ -1012,6 +1021,12 @@ func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExec
 	}
 	originals, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &task.ID, ExecutionID: &result.id})
 	result.artifacts = append(result.artifacts, originals...)
+	for _, artifact := range liveEvidence {
+		if artifact.State != "stored" {
+			return taskAcceptanceResult{}, fail(409, "Required live-check originals are unavailable")
+		}
+		result.artifacts = append(result.artifacts, firstString(deref(artifact.LegacyID), artifact.ID))
+	}
 	if err == nil && !result.matches(result.artifacts) {
 		return taskAcceptanceResult{}, fail(409, "Required artifacts are unavailable for this execution")
 	}
@@ -1058,6 +1073,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	if selected.delivery != nil {
 		delivery = selected.delivery
 	}
+	t.HumanOnly = t.HumanOnly || selected.humanOnly
 	ids := append([]string{}, selected.artifacts...)
 	if artifactIDs != nil {
 		if !selected.matches(artifactIDs) {
