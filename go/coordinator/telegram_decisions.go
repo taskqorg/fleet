@@ -38,7 +38,7 @@ func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecis
 	switch {
 	case data.Approval != nil || data.DeliveryAuthority != nil || data.Escalation == "authority":
 		return "authority"
-	case telegramOnlyAct(row.Kind, data):
+	case telegramOnlyAct(row.Kind, row.Options, data):
 		return "act"
 	case row.Kind == "acceptance":
 		return "acceptance"
@@ -47,8 +47,9 @@ func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecis
 	}
 }
 
-func telegramOnlyAct(kind string, data telegramDecisionData) bool {
-	return kind == "secret" || data.Approval == nil && (data.Access != nil || data.BudgetAsk != nil || data.Escalation == "only-you")
+func telegramOnlyAct(kind string, options []byte, data telegramDecisionData) bool {
+	return kind == "secret" || data.Approval == nil &&
+		(data.Access != nil || data.BudgetAsk != nil || data.Escalation == "only-you" && len(tgChoices(options)) == 0)
 }
 
 func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData) *Person {
@@ -66,7 +67,8 @@ func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data
 			}
 		}
 		if p == nil && (row.Kind != "operator_decision" || data.ProductChoice != nil || data.DesignOffer != nil ||
-			data.HumanOnly || telegramOnlyAct(row.Kind, data) || data.Escalation == "product" || data.Escalation == "authority") {
+			data.HumanOnly || data.Escalation == "only-you" || telegramOnlyAct(row.Kind, row.Options, data) ||
+			data.Escalation == "product" || data.Escalation == "authority") {
 			p = people.person(ownerEmail(q))
 		}
 	}

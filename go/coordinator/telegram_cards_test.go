@@ -180,6 +180,54 @@ func assertTelegramCardNumbers(t *testing.T, spec telegramCardSpec, body string,
 	}
 }
 
+func TestTelegramOnlyYouCards(t *testing.T) {
+	oldOrigin := browserOrigin
+	browserOrigin = "https://fleet.example.test"
+	t.Cleanup(func() { browserOrigin = oldOrigin })
+
+	row := db.TelegramPrivateDecisionsRow{
+		ID: "fixture-only-you", Kind: "operator_decision", Text: "How should this case proceed?",
+	}
+	data := telegramDecisionData{
+		Escalation: "only-you",
+		InboxRecommendation: &contract.QuestionRecommendation{
+			Option: "Keep case pending", Reason: "Evidence is still being collected.",
+		},
+	}
+	for _, route := range []string{"qp:", "q:"} {
+		t.Run(route, func(t *testing.T) {
+			row := row
+			row.Options = jsonBytes([]string{"Provide redacted evidence", "Keep case pending"})
+			spec, err := telegramDecisionSpec(nil, row, data, telegramDecisionKind(row, data), "en", nil, route, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, keys := renderTelegramCard(spec)
+			assertTelegramCardNumbers(t, spec, body, keys)
+			markup := string(jsonBytes(keys))
+			if !strings.Contains(body, "\n1. ") || !strings.Contains(body, "\n2. ★ ") ||
+				!strings.Contains(markup, "1 · Provide redacted evidence") ||
+				!strings.Contains(markup, "2 · Keep case pending") ||
+				!strings.Contains(body, "Evidence is still being collected.") {
+				t.Errorf("missing numbered options or recommendation: %s, %s", body, markup)
+			}
+
+			row.Options = jsonBytes([]string{})
+			spec, err = telegramDecisionSpec(nil, row, data, telegramDecisionKind(row, data), "en", nil, route, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, keys = renderTelegramCard(spec)
+			assertTelegramCardNumbers(t, spec, body, keys)
+			if !strings.Contains(body, say("en", "decisionWaitAct", "")) ||
+				len(keys.InlineKeyboard) != 1 || len(keys.InlineKeyboard[0]) != 1 ||
+				keys.InlineKeyboard[0][0]["url"] == "" || keys.InlineKeyboard[0][0]["callback_data"] != "" {
+				t.Errorf("expected a Fleet-only action: %s, %v", body, keys)
+			}
+		})
+	}
+}
+
 func TestTelegramRoomCardEditsNeedsCopy(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	oldOrigin := browserOrigin
