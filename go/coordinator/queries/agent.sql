@@ -61,6 +61,13 @@ WHERE (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id)
  AND (sqlc.narg(steer_command_id)::text IS NULL OR steer_command_id = sqlc.narg(steer_command_id))
 ORDER BY seq;
 
+-- name: QueuedActiveMessages :many
+-- The dispatch and steer recovery paths keep the open-index predicate in generic plans too.
+SELECT * FROM queued_message
+WHERE state IN ('queued','steering') AND state = sqlc.arg(state)::text
+ AND (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id))
+ORDER BY seq;
+
 -- name: QueuedMessagePut :exec
 INSERT INTO queued_message(id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload)
 VALUES (@id, @session_id, sqlc.narg(project_id), sqlc.narg(task_id), sqlc.narg(request_id), sqlc.narg(text), sqlc.narg(state), sqlc.narg(execution_id), sqlc.narg(steer_command_id), sqlc.narg(sent_by), sqlc.narg(source), sqlc.narg(created_at), @payload)

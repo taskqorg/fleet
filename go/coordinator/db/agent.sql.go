@@ -322,6 +322,56 @@ func (q *Queries) HandoffsByState(ctx context.Context, state string) ([]Handoff,
 	return items, nil
 }
 
+const queuedActiveMessages = `-- name: QueuedActiveMessages :many
+SELECT id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload, seq, updated_at, tombstoned_at FROM queued_message
+WHERE state IN ('queued','steering') AND state = $1::text
+ AND ($2::text IS NULL OR session_id = $2)
+ORDER BY seq
+`
+
+type QueuedActiveMessagesParams struct {
+	State     string
+	SessionID *string
+}
+
+// The dispatch and steer recovery paths keep the open-index predicate in generic plans too.
+func (q *Queries) QueuedActiveMessages(ctx context.Context, arg QueuedActiveMessagesParams) ([]QueuedMessage, error) {
+	rows, err := q.db.Query(ctx, queuedActiveMessages, arg.State, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QueuedMessage
+	for rows.Next() {
+		var i QueuedMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.RequestID,
+			&i.Text,
+			&i.State,
+			&i.ExecutionID,
+			&i.SteerCommandID,
+			&i.SentBy,
+			&i.Source,
+			&i.CreatedAt,
+			&i.Payload,
+			&i.Seq,
+			&i.UpdatedAt,
+			&i.TombstonedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const queuedMessagePut = `-- name: QueuedMessagePut :exec
 INSERT INTO queued_message(id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)

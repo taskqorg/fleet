@@ -325,7 +325,7 @@ WITH found AS (SELECT e.id,CASE
     WHEN e.host_id IS NOT NULL AND NOT (e.host_id = ANY($1::text[]) OR EXISTS (SELECT 1 FROM host_observation h WHERE h.id=e.host_id)) THEN 'unregistered host '||e.host_id
     WHEN e.account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM managed_account a WHERE a.id=e.account_id) THEN 'unregistered account '||e.account_id
     WHEN e.project_id IS NOT NULL AND e.host_id IS NOT NULL AND jsonb_array_length(coalesce($2::jsonb->e.project_id,'[]'))>0 AND NOT ($2::jsonb->e.project_id) ? e.host_id THEN 'no registered environment of project '||e.project_id||' on host '||e.host_id
-   END AS problem FROM execution e WHERE e.state NOT IN ('succeeded','failed','cancelled') AND e.kind<>'child_agent')
+   END AS problem FROM execution e WHERE e.state IN ('preparing','running','waiting') AND e.kind<>'child_agent')
 UPDATE execution x SET problem=found.problem FROM found WHERE x.id=found.id
  AND (x.problem IS NULL OR x.problem LIKE 'unregistered host %' OR x.problem LIKE 'unregistered account %' OR x.problem LIKE 'no registered environment of project %')
  AND x.problem IS DISTINCT FROM found.problem

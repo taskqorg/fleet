@@ -730,7 +730,7 @@ BEGIN
 
   WITH active_conns AS (
    SELECT c.id FROM api_connection c
-   WHERE c.tombstoned_at IS NULL AND (c.project_id IS NULL OR NOT (c.project_id = ANY (fleet_deleted_projects())))
+   WHERE c.tombstoned_at IS NULL AND (c.project_id IS NULL OR NOT (c.project_id = ANY ((SELECT fleet_deleted_projects())::text[])))
   ),
   leaves AS (
    SELECT
