@@ -151,14 +151,15 @@ func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 
 func taskRequiresHuman(t db.Task) bool {
 	req, err := taskAcceptancePolicy(t)
-	return err != nil || isTrue(req.RequireHumanAcceptance) || isTrue(req.RequiresHumanAcceptance) || isTrue(req.ManualAcceptance) ||
+	return err != nil || designImpactOf(t.CompletionRequirements) == "visual" ||
+		isTrue(req.RequireHumanAcceptance) || isTrue(req.RequiresHumanAcceptance) || isTrue(req.ManualAcceptance) ||
 		strings.EqualFold(strings.TrimSpace(req.Acceptance), "human") || strings.EqualFold(strings.TrimSpace(req.Acceptance), "manual")
 }
 
 // A destination can name a PR as a deliverable before there is a PR to link.
 var (
 	prDestinationPattern         = regexp.MustCompile(`(?i)\b(?:pull requests?|prs?|merge requests?|mrs?)\b`)
-	optionalPRDestinationPattern = regexp.MustCompile(`(?i)\b(?:any|optional|no|without) (?:reviewed )?(?:fleet )?(?:pull requests?|prs?|merge requests?|mrs?)\b`)
+	optionalPRDestinationPattern = regexp.MustCompile(`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?(?:pull requests?|prs?|merge requests?|mrs?)\b`)
 )
 
 func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
@@ -193,6 +194,9 @@ func canAutoAcceptNonPRBotResult(t db.Task, run db.TaskAcceptanceExecutionRow, b
 	if err != nil || taskRequiresHuman(t) || req.AutoAccept != nil && !*req.AutoAccept {
 		return false
 	}
+	if impact := designImpactOf(t.CompletionRequirements); impact != "" && impact != "nonvisual" {
+		return false
+	}
 	check, err := taskLiveCheck(t)
 	return err == nil && check == "" && !landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) &&
 		!taskRequiresPR(t, req)
@@ -225,7 +229,7 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return false, nil
 	}
-	if err != nil || selected.id != run.ID {
+	if err != nil || selected.id != run.ID || len(selected.artifacts) == 0 {
 		return false, err
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)

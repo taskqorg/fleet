@@ -190,7 +190,9 @@ func TestYoutrackProjectHandoffPostgres(t *testing.T) {
 	var created json.RawMessage
 	for _, project := range []string{"yt-pilot", "yt-other", "yt-no-grant"} {
 		e.opInto(t, "project_create", map[string]any{"requestId": "create-" + project, "id": project,
-			"content": map[string]any{"settings": map[string]any{"id": project, "name": project, "contextFiles": []string{"rules.md"}}, "contextFiles": []any{map[string]any{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &created)
+			"content": doc{"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+				"integration": doc{"autoAccept": false}},
+				"contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &created)
 	}
 	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: "youtrack", Provider: "youtrack", Intake: "all",
@@ -351,6 +353,9 @@ func TestYoutrackProjectHandoffPostgres(t *testing.T) {
 	}
 	if n := count("SELECT count(*) FROM task WHERE id=$1 AND state='paused' AND pause_reason='held'", taskID); n != 1 {
 		t.Fatal("new task was not held")
+	}
+	if n := count("SELECT count(*) FROM task WHERE id=$1 AND completion_requirements->>'acceptance'='human'", taskID); n != 1 {
+		t.Fatal("manual-acceptance project did not retain the human default")
 	}
 	post(handoff, ytTestSecret, http.StatusAccepted)
 	assertPass(youtrackInbox)
@@ -667,7 +672,9 @@ func TestYoutrackAgentHandoffPostgres(t *testing.T) {
 	t.Cleanup(func() { youtrackOpen = oldOpen })
 	var created json.RawMessage
 	e.opInto(t, "project_create", map[string]any{"requestId": "create-yt-agent", "id": "yt-agent",
-		"content": map[string]any{"settings": map[string]any{"id": "yt-agent", "name": "yt-agent", "contextFiles": []string{"rules.md"}}, "contextFiles": []any{map[string]any{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &created)
+		"content": doc{"settings": doc{"id": "yt-agent", "name": "yt-agent", "contextFiles": []string{"rules.md"},
+			"integration": doc{"mode": "pr", "autoAccept": true}},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &created)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: "youtrack", Provider: "youtrack", Intake: "all",
 			Tools: toolNames("youtrack"), Access: connAccess{Projects: []string{"yt-agent"}}})
@@ -763,6 +770,13 @@ func TestYoutrackAgentHandoffPostgres(t *testing.T) {
 		return q.tx.QueryRow(q.ctx(), "SELECT count(*) FROM youtrack_task WHERE binding_id=$1 AND task_id IS NOT NULL", bindingID).Scan(&tasks)
 	}); err != nil || tasks != 2 {
 		t.Fatalf("correlated %d tasks, want 2: %v", tasks, err)
+	}
+	var forcedHuman int
+	if err := e.ownerStore.Read(e.ctx, nil, func(q *Request) error {
+		return q.tx.QueryRow(q.ctx(), `SELECT count(*) FROM youtrack_task y JOIN task t ON t.id=y.task_id
+			WHERE y.binding_id=$1 AND t.completion_requirements ? 'acceptance'`, bindingID).Scan(&forcedHuman)
+	}); err != nil || forcedHuman != 0 {
+		t.Fatalf("auto-accept project forced acceptance on %d tasks: %v", forcedHuman, err)
 	}
 
 	// The bound bot writes as the same identity: none of its later writes wakes it again.

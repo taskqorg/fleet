@@ -1,10 +1,14 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+const conditionalDiagnosticDestination = "Retained byte-verified report on this task and, if code changes, the reviewed Fleet pull request linked to P-572."
 
 // A diagnostic report can finish bot work without opening a person's result inbox.
 func TestNonPRBotDiagnosticAutoAcceptance(t *testing.T) {
@@ -15,11 +19,18 @@ func TestNonPRBotDiagnosticAutoAcceptance(t *testing.T) {
 	}{
 		{name: "bot diagnostic", requirements: "{}", want: true},
 		{name: "human acceptance", requirements: `{"acceptance":"human"}`},
+		{name: "explicit human requirement", requirements: `{"visualImpact":"nonvisual","requireHumanAcceptance":true}`},
+		{name: "visual result", requirements: `{"visualImpact":"visual"}`},
+		{name: "unknown impact", requirements: `{"visualImpact":"unknown"}`},
+		{name: "minor UI result", requirements: `{"visualImpact":"minor-ui"}`},
 		{name: "task opt-out", requirements: `{"autoAccept":false}`},
 		{name: "PR required", requirements: `{"pullRequest":true}`},
 		{name: "PR destination", destination: "https://github.com/taskqorg/fleet/pull/1"},
 		{name: "PR deliverable", destination: "Reviewed Fleet PR and byte-verified report"},
 		{name: "optional PR", destination: "Byte-verified Fleet report and any reviewed PR", want: true},
+		{name: "conditional PR", requirements: `{"visualImpact":"nonvisual"}`,
+			destination: conditionalDiagnosticDestination, want: true},
+		{name: "conditional PR with mandatory PR elsewhere", destination: "The reviewed PR and, if code changes, a second pull request."},
 		{name: "live check", requirements: `{"liveCheck":"Read back delivery"}`},
 		{name: "project opt-out", projectOptOut: true},
 		{name: "human-created and managed", noBot: true},
@@ -43,6 +54,62 @@ func TestNonPRBotDiagnosticAutoAcceptance(t *testing.T) {
 			}
 			if got := canAutoAcceptNonPRBotResult(task, run, bot, !tc.projectOptOut); got != tc.want {
 				t.Errorf("auto-accept = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, bot = "diagnostics", "diagnostic-bot"
+	headers := e.ownerHeaders()
+	var created doc
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": "Diagnostics", "contextFiles": []string{"rules.md"},
+			"integration": doc{"mode": "pr", "autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Diagnostic fixture."}},
+	}}, headers, &created)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+
+	for _, tc := range []struct {
+		id, requirements     string
+		retained, autoAccept bool
+	}{
+		{"diagnostic", `{"visualImpact":"nonvisual"}`, true, true},
+		{"human", `{"visualImpact":"nonvisual","requireHumanAcceptance":true}`, true, false},
+		{"visual", `{"visualImpact":"visual"}`, true, false},
+		{"no-artifact", `{"visualImpact":"nonvisual"}`, false, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			sessionID, runID, artifactID := tc.id+"-session", tc.id+"-run", tc.id+"-report"
+			lifecycleTask(t, e, tc.id, sessionID, runID, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,completion_requirements=$3,result_destination=$4 WHERE id=$1`,
+				tc.id, project, tc.requirements, conditionalDiagnosticDestination)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, runID, project)
+			lifecycleSQL(t, e, `INSERT INTO bot_task (bot_id,task_id,project_id,link_kind) VALUES ($1,$2,$3,'created')`, bot, tc.id, project)
+			if tc.retained {
+				lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state)
+					VALUES ($1,$2,$3,$4,'prod',$5,6,'text/plain','diagnosis.txt','stored')`,
+					artifactID, project, tc.id, runID, sha256hex([]byte("result")))
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, err := settleIdleTask(q, tc.id)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var task contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": tc.id}, headers, &task)
+			var questions contract.QuestionsListReply
+			e.opInto(t, "questions_list", doc{"taskId": tc.id, "kind": "acceptance"}, headers, &questions)
+			if tc.autoAccept {
+				if task.State != "completed" || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) || len(questions.Questions) != 0 {
+					t.Fatalf("diagnostic settled as %s with accepted artifacts %v and %d acceptance questions", task.State, task.AcceptedArtifactIds, len(questions.Questions))
+				}
+			} else if task.State != "waiting" || len(questions.Questions) != 1 {
+				t.Fatalf("manual result settled as %s with %d acceptance questions", task.State, len(questions.Questions))
 			}
 		})
 	}
