@@ -1630,6 +1630,53 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 	}
 }
 
+func TestTelegramMachineDirectedHumanDecisions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const ownerChat, memberChat int64 = 918011, 918012 // invented
+	const member = "agents@trial.test"
+	people := make(map[string]*Person)
+	for _, person := range e.app.peopleSnapshot().list() {
+		people[person.Email] = person
+	}
+	people["site-agents"] = &Person{Email: "site-agents"}
+	e.app.publishPeople(people)
+	for _, target := range []struct {
+		email string
+		chat  int64
+	}{{testOwnerEmail, ownerChat}, {member, memberChat}} {
+		lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'en')`, target.email, target.chat)
+		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(target.chat, 0), target.chat)
+	}
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by)
+		VALUES ('machine-task','hello-world','Review the result','waiting','awaiting result','site-agents')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,options,data,addressed_to,request_id) VALUES
+		('machine-acceptance','acceptance','hello-world','machine-task','Review the result','["accepted","rejected"]','{}',NULL,NULL),
+		('machine-human-only','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true}',NULL,NULL),
+		('machine-addressed','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true}',$1,NULL),
+		('machine-technical','agent_question','hello-world','machine-task','Check a technical detail','["A","B"]','{}',NULL,'machine-technical')`, member)
+
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		now := time.Now()
+		for range 2 {
+			if err := telegramPrivateDecisions(q, now); err != nil {
+				return err
+			}
+		}
+		for id, chat := range map[string]int64{"machine-acceptance": ownerChat, "machine-human-only": ownerChat, "machine-addressed": memberChat} {
+			card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
+			if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), "qp:"+id+":0") {
+				t.Errorf("%s: want actionable card in chat %d, got chat=%d, error=%v", id, chat, card.ChatID, err)
+			}
+		}
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qp:machine-technical"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("technical question: want no private card, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTelegramOutsideProjectDecisions(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const ownerChat, memberChat int64 = 918009, 918010 // invented

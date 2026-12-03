@@ -288,6 +288,44 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	}
 }
 
+func TestWorkStallKeepsOpenHumanQuestionAsOnlyDecision(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const taskID, questionID = "waiting-human", "waiting-human-question"
+	now := time.Now()
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by)
+		VALUES ($1,'hello-world','Review the result','waiting','awaiting result','site-agents')`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,options,data,asked_at)
+		VALUES ($1,'acceptance','hello-world',$2,'Review the result','["accepted","rejected"]','{"humanOnly":true}',$3)`,
+		questionID, taskID, now.Add(-31*time.Minute))
+
+	pass := func(at time.Time) {
+		t.Helper()
+		if err := auditWorkStalls(e.ctx, e.app, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(now)
+	pass(now.Add(26 * time.Minute))
+	pass(now.Add(27 * time.Minute))
+
+	var kind, stage string
+	var linked *string
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'stallKind', stall_stage, question_id
+		FROM problem WHERE data->>'taskId'=$1 AND state='open'`, taskID).Scan(&kind, &stage, &linked)
+	if err != nil || kind != "question" || stage != "owner" || linked != nil {
+		t.Errorf("want visible question stall without second decision, got kind=%q stage=%q linked=%q, error=%v", kind, stage, deref(linked), err)
+	}
+	var originalOpen bool
+	var decisions int
+	err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		EXISTS (SELECT 1 FROM question WHERE id=$1 AND state='open'),
+		(SELECT count(*) FROM question WHERE data->'stallKey'->>'TaskID'=$2 AND state='open')`, questionID, taskID).
+		Scan(&originalOpen, &decisions)
+	if err != nil || !originalOpen || decisions != 0 {
+		t.Fatalf("want only original question open, got original=%t recovery=%d, error=%v", originalOpen, decisions, err)
+	}
+}
+
 // No-work escalation requires a continuing eligible task. A future scheduled
 // observation pauses eligibility, and subsequent audits preserve one incident.
 func TestSystemWorkStallEligibility(t *testing.T) {

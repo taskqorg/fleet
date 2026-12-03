@@ -465,6 +465,25 @@ func (q *Queries) WorkStallRefresh(ctx context.Context, arg WorkStallRefreshPara
 	return err
 }
 
+const workStallSourceQuestionOpen = `-- name: WorkStallSourceQuestionOpen :one
+SELECT EXISTS (
+  SELECT 1 FROM question source
+  WHERE source.id = $1::text
+    AND source.state = 'open' AND source.tombstoned_at IS NULL
+    AND coalesce(source.addressed_to, '') NOT LIKE 'bot:%'
+    AND NOT (source.data ? 'stallEscalation')
+    AND task_recovery_question_cause(source.kind::text, source.asked_by, source.data) IS NULL
+)::boolean
+`
+
+// An overdue inbox question already carries the human decision for its stall.
+func (q *Queries) WorkStallSourceQuestionOpen(ctx context.Context, questionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, workStallSourceQuestionOpen, questionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const workStallStage = `-- name: WorkStallStage :exec
 UPDATE problem SET stall_since= $1::timestamptz, stall_stage= $2::text,
   stall_deadline=$3::timestamptz, stall_pass_id=NULL,

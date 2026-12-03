@@ -129,6 +129,8 @@ An open task records one current stall with its reason and onset. Fleet observes
 2. If a stall persists when the manager's pass ends or reaches its 25-minute deadline, wake HAL0. If the HAL0 pass ends or reaches the same deadline with the stall still present, open one owner escalation. An owner-only blocker goes directly to the owner.
 3. After an hour with eligible work and no task movement, record one system stall, starting at HAL0. Keep one incident while the condition lasts.
 
+For a stall caused by an open human question, keep the stall visible in Problems and Live and let the existing inbox question carry the decision. The automatic audit creates recovery cards for other stall kinds.
+
 The generated owner escalation in Needs you and Telegram offers eligible retry, diagnosis and cancellation actions. Retry admits a continuation with a renewed recovery budget. Diagnosis queues the assigned Problems duty bot in the Problem's own conversation. Cancellation applies the task's normal cancellation control. Fleet rechecks the current stall when an owner answers and records the action with the answer. The audit replaces open Fleet cards that offered passive waiting.
 
 A delivery failure opens a system Problem for HAL0. Confirmed send failures retry through the outbox. The task stall clears when the source condition clears. [Live](../design-system/pages/live.md) reads the current count, reasons and times. The audit retains who received each pass.
