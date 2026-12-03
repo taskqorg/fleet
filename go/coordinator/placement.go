@@ -628,7 +628,7 @@ func projectRetentionPolicy(q *Request, id string, settings rawObject) ([]contra
 		return out, nil
 	}
 
-	stores, err := storeList(withTx(q), q.app)
+	stores, err := storeListAll(withTx(q), q.app)
 	if err != nil {
 		return out, err
 	}

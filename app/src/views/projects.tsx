@@ -24,6 +24,7 @@ import { Results } from './results.tsx';
 import { Delivery } from './delivery.tsx';
 import { ProjectAccess } from './access-grants.tsx';
 import { ProjectApps } from './project-apps.tsx';
+import { retentionRuleLabel, retentionRules } from '../project-retention.ts';
 import { resourceTotals } from './resources.tsx';
 import { AskCard, PipelinePage, ProjectHistory, ProjectOverview, ProjectPipelines, projectFacetPath, useProjectView } from './project-overview.tsx';
 
@@ -428,10 +429,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const integration = createMemo(() => (isRec(settings().integration) ? settings().integration as Record<string, unknown> : {}));
   const dataClass = () => str(settings().data) || undefined;
   const worktree = () => { const value = settings().worktree; return isRec(value) ? str(value.envMode) : ''; };
-  const retention = createMemo(() => {
-    const raw = settings().artifact_rules;
-    return Array.isArray(raw) ? raw : raw == null ? [] : [raw];
-  });
+  const retention = createMemo(() => retentionRules(settings().artifact_rules));
   const close = () => { props.onName(''); closeWork(setupPath()); };
   const edit = (section: string) => (
     <Show when={doc.data?.canEdit}>
@@ -453,6 +451,17 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
     if (!/^[\w.-]+$/.test(host) || !path) return;
     return 'https://' + host + '/' + path.split('/').map(encodeURIComponent).join('/');
   };
+  const pinnedSources = createMemo(() => recs(settings().contextSources).flatMap(source => {
+    const repo = repos().find(r => r.id === source.repo);
+    const root = repo && repoLink(repo);
+    const rev = str(source.revision);
+    if (!root || !/^[a-f0-9]{40}$/i.test(rev)) return [];
+    const blob = repo.forge === 'gitlab' ? '/-/blob/' : '/blob/';
+    return recs(source.core).map(file => {
+      const path = str(file.path);
+      return { path, href: root + blob + rev + '/' + path.split('/').map(encodeURIComponent).join('/') };
+    }).filter(file => file.path);
+  }));
   const fromBot = () => /^\/library\/bots\//.test(workParent(''));
   const closeSource = () => closeWork(setupPath());
   return (
@@ -485,7 +494,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
               </DetailSection>
               <DetailSection title="Result retention" action={edit('result retention')}>
                 <ConfigurationFacts rows={[
-                  { label: 'Saved rules', value: <For each={retention()} fallback="No age-based rule configured">{rule => <div>{retentionLabel(rule)}</div>}</For> },
+                  { label: 'Saved rules', value: <For each={retention()} fallback="No age-based rule configured">{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
                   { label: 'Scope', value: props.name + ' results' },
                   { label: 'Revision', value: String(doc.data?.revision ?? 'Unknown') },
                 ]} />
@@ -494,7 +503,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
               </DetailSection>
               <PolicyObservation onRefresh={retention().length ? doc.reload : undefined}>
                 <For each={retention()} fallback={<p class="muted">No project age-based retention policy is configured.</p>}>
-                  {(rule, index) => <KvRow label={retentionLabel(rule)} value={status(index())} />}
+                  {(rule, index) => <KvRow label={retentionRuleLabel(rule)} value={status(index())} />}
                 </For>
               </PolicyObservation>
               <DetailSection title="Access grants"><ProjectAccess projectId={props.projectId} data={dataClass()} /></DetailSection>
@@ -573,11 +582,13 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
             <ProjectSettingsDiff reply={doc.data ?? null} />
             </>}>
               <ConfigurationSource onClose={closeSource} rows={[
-                { label: 'Source', value: 'Project definition' },
+                { label: 'Source', value: 'Fleet project definition' },
+                { label: 'Saved retention', value: <For each={retention()} fallback="No age-based rule configured">{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
                 { label: 'Scope', value: props.name + ' results' },
                 { label: 'Saved revision', value: String(doc.data?.revision ?? 'Unknown') },
                 { label: 'Inherited retention', value: 'No shared age-based rule' },
               ]}>
+                <For each={pinnedSources()}>{file => <p><a href={file.href}>{file.path}</a></p>}</For>
                 <For each={repos()}>{r => <Show when={repoLink(r)} keyed>{href => <p><a href={href}>Open {remoteParts(str(r.remote)).path}</a></p>}</Show>}</For>
               </ConfigurationSource>
             </Show>
@@ -596,14 +607,6 @@ const setupStateLabel = {
   ready: 'Ready', missing: 'Missing', checking: 'Checking', blocked: 'Blocked',
   unknown: 'Unknown', not_applicable: 'Not applicable',
 };
-function retentionLabel(value: unknown) {
-  if (!isRec(value) || typeof value.older_than_days !== 'number') return 'Unreadable rule';
-  const scope = value.scope === 'prod' ? 'Project' : value.scope === 'lab' ? 'Lab' : 'Unknown scope';
-  const action = value.action === 'move' ? 'Move' : value.action === 'delete' ? 'Delete' : 'Unknown action';
-  const destinations = value.action === 'move' && Array.isArray(value.to) ? value.to.filter((host): host is string => typeof host === 'string') : [];
-  return `${scope} · ${action.toLowerCase()} after ${value.older_than_days} days${destinations.length ? ' · ' + destinations.join(', ') : ''}`;
-}
-
 /* ---------- Setup's last block: settings as differences from the shared defaults (OR-45) ---------- */
 
 type DiffField = {

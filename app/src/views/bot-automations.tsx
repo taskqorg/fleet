@@ -4,7 +4,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { OpError, useAlive, writeOnce, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
-import { useConfigurationDraft } from '../configuration-draft.ts';
+import { reapplyConfigurationEdits, useConfigurationDraft } from '../configuration-draft.ts';
 import { useLocation } from '../router.ts';
 import { projectFacetPath } from './project-overview.tsx';
 import { onClear } from '../offline.ts';
@@ -165,7 +165,7 @@ export function BotAutomations(props: {
                       onClick={e => props.onEdit(automation.id, e.currentTarget as HTMLElement)} />
                   </Show>
                 }>
-                  <Show when={automationReadback(props.bot.id)?.id === automation.id && automationReadback(props.bot.id)?.revision === automation.revision}>
+                  <Show when={current() && automationReadback(props.bot.id)?.id === automation.id && automationReadback(props.bot.id)?.revision === automation.revision}>
                     <p role="status" class="t-success">Confirmed readback. Saved value and revision match.</p>
                   </Show>
                   <ConfigurationFacts rows={[
@@ -270,7 +270,7 @@ function AutomationEditor(props: {
     const submitted = draft.draft();
     const { id, settings: s } = submitted.value;
     // A new automation retains its identity across reload and an uncertain write.
-    draft.write(submitted.value, submitted.revision);
+    draft.write(submitted.value);
     const name = s.name.trim();
     const scheduleTime = s.scheduleTime.trim();
     const scheduleZone = s.scheduleZone.trim();
@@ -292,7 +292,8 @@ function AutomationEditor(props: {
       if (signal.aborted) return;
       if (observed?.revision === trigger.revision && sameSettings(settingsOf(observed), settingsOf(trigger))) {
         if (!sameSettings(settings(), s)) {
-          draft.write(draft.draft().value, observed.revision);
+          const saved = { id, settings: settingsOf(observed) };
+          draft.rebase(saved, observed.revision, { id, settings: reapplyConfigurationEdits(s, settings(), saved.settings) });
           setNote('Confirmed readback for the submitted value. Your newer edits are still here.');
         } else {
           draft.clear();
@@ -325,11 +326,15 @@ function AutomationEditor(props: {
           <ConfigurationFacts rows={[
             { label: 'Name', value: current.settings.name },
             { label: 'Instructions', value: current.settings.text },
+            { label: 'Trigger', value: triggerOptions.find(option => option.id === settingsOf(current).kind)?.label },
+            { label: 'Events', value: eventOptions.find(option => option.id === settingsOf(current).event)?.label ?? 'No event filter' },
+            { label: 'Status', value: current.settings.enabled ? 'Enabled' : 'Paused' },
             { label: 'Daily time', value: [current.settings.dailyTime, current.settings.dailyZone].filter(Boolean).join(' · ') || 'No daily schedule' },
             { label: 'Revision', value: String(current.revision) },
           ]} />
           <Button label="Keep draft and use this revision" onClick={() => {
-            draft.write(draft.draft().value, current.revision);
+            const saved = { id: current.id, settings: settingsOf(current) };
+            draft.rebase(saved, current.revision, { id: current.id, settings: reapplyConfigurationEdits(draft.draft().base.settings, settings(), saved.settings) });
             setConflict(undefined);
             setError('');
           }} />

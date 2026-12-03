@@ -1880,6 +1880,7 @@ CREATE TABLE trigger (
   "last_error" text,
   "limits_signaled" text[] NOT NULL,
   "created_at" timestamp with time zone NOT NULL,
+  "observed_schedule_revision" integer,
   "scheduled_fires" timestamp with time zone[] NOT NULL
 );
 CREATE TABLE trigger_log (

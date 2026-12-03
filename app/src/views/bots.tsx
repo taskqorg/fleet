@@ -21,7 +21,7 @@ const asBotRunState = (s: string | null | undefined): StateOf<'botRun'> =>
 const asTaskState = (s: string): StateOf<'task'> | undefined =>
   VALID_TASK_STATES.has(s) ? (s as StateOf<'task'>) : undefined;
 import { canonical, useOp } from '../store.ts';
-import { useConfigurationDraft } from '../configuration-draft.ts';
+import { reapplyConfigurationEdits, useConfigurationDraft } from '../configuration-draft.ts';
 import { usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
 import { useSearchBox } from '../url.ts';
@@ -595,7 +595,8 @@ function BotConfiguration(props: {
   const sectionPath = () => memory() ? memoryPath() : settingsPath();
   const sourceLabel = () => memory() ? 'Bot project memory' : 'Bot definition';
   const [editing, setEditing] = createSignal(false);
-  const [status, setStatus] = createSignal('');
+  const [confirmedRevision, setConfirmedRevision] = createSignal<number>();
+  const revision = () => memory() ? props.bot.memoryRevision : props.bot.revision;
   const presets = useOp('session_presets', () => ({ projectId: props.bot.projectId }));
   const profile = () => presets.data?.presets.find(p => p.profileId === props.bot.settings.profileId && !p.unavailable)?.name;
   const profileHref = () => '/library/agents/' + encodeURIComponent(props.bot.settings.profileId);
@@ -625,7 +626,7 @@ function BotConfiguration(props: {
                   returnKey={memory() ? 'memory-edit' : 'settings-edit'} disabledReason={editing() ? 'Already editing' : props.stale ? 'Access observation is stale' : undefined}
                   onClick={e => {
                     opener = e.currentTarget as HTMLElement;
-                    setStatus('');
+                    setConfirmedRevision(undefined);
                     setEditing(true);
                     requestAnimationFrame(() => editorRegion?.querySelector<HTMLElement>('input,textarea')?.focus({ preventScroll: true }));
                   }} />
@@ -645,12 +646,14 @@ function BotConfiguration(props: {
               <Button label={sourceLabel()} icon="file-text" returnKey={memory() ? 'memory-source' : 'settings-source'}
                 onClick={e => go(sectionPath() + '&source=' + (memory() ? 'memory' : 'settings'), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
           </DetailSection>
-          <Show when={status()}>{note => <p role="status" class="t-success">{note()}</p>}</Show>
+          <Show when={!props.stale && confirmedRevision() === revision()}>
+            <p role="status" class="t-success">Confirmed readback for revision {revision()}.</p>
+          </Show>
           <Show when={editing()}>
             <div ref={el => { editorRegion = el; }}>
               <BotSettingsForm bot={props.bot} memoryOnly={memory()} canEdit={props.canEdit && !props.stale}
-                projects={props.projects} onCancel={closeEditor} onIdentitySaved={props.onIdentitySaved} onSaved={() => {
-                  setStatus('Confirmed readback. Saved value and revision match.');
+                projects={props.projects} onCancel={closeEditor} onIdentitySaved={props.onIdentitySaved} onSaved={saved => {
+                  setConfirmedRevision(memory() ? saved.memoryRevision : saved.revision);
                   closeEditor();
                 }} />
             </div>
@@ -742,8 +745,9 @@ function BotSettingsForm(props: {
       }
       if (signal.aborted) return;
       if (props.bot && (kind === 'settings' ? canonical(settings()) !== canonical(submittedSettings) : memory() !== submittedMemory)) {
-        if (kind === 'settings') settingsDraft.write(settings(), observed.revision);
-        else memoryDraft.write(memory(), observed.memoryRevision);
+        if (kind === 'settings') settingsDraft.rebase(observed.settings, observed.revision,
+          reapplyConfigurationEdits(submittedSettings, settings(), observed.settings));
+        else memoryDraft.rebase(observed.memory ?? '', observed.memoryRevision, memory());
         setStatus('Confirmed readback for the submitted value. Your newer edits are still here.');
         return;
       }
@@ -784,13 +788,15 @@ function BotSettingsForm(props: {
           ] : [
             { label: 'Name', value: current.settings.name },
             { label: 'Purpose', value: current.settings.purpose },
+            { label: 'Profile', value: profiles().find(p => p.id === current.settings.profileId)?.label ?? 'Saved Fleet profile' },
             { label: 'Instructions', value: current.settings.instructions },
             { label: 'SOUL', value: current.settings.soul },
             { label: 'Revision', value: String(current.revision) },
           ]} />
           <Button label="Keep draft and use this revision" onClick={() => {
-            if (props.memoryOnly) memoryDraft.write(memory(), current.memoryRevision);
-            else settingsDraft.write(settings(), current.revision);
+            if (props.memoryOnly) memoryDraft.rebase(current.memory ?? '', current.memoryRevision, memory());
+            else settingsDraft.rebase(current.settings, current.revision,
+              reapplyConfigurationEdits(settingsDraft.draft().base, settings(), current.settings));
             setConflict(undefined);
             setError('');
           }} />

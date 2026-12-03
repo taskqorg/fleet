@@ -10,6 +10,7 @@ import {
   AccessChanged, OpError, type DraftPersistence, type Ops,
 } from '../api.ts';
 import { useOp } from '../store.ts';
+import { retentionRuleLabel, retentionRules } from '../project-retention.ts';
 import { accessGeneration, isAccessCurrent } from '../access.ts';
 import { useProjectResources, PreparedProjectResources } from './resources.tsx';
 import type { ProjectBundle, ProjectInitialAccess } from '../../../contracts/generated/ops.ts';
@@ -136,7 +137,6 @@ export function ProjectEditor(props: {
   const doc = () => (prepared() ? detailDoc : contextDoc);
   createEffect(() => detailDoc.status, status => { if (status === 503) setPrepared(false); });
   let currentRef: Detail | null = null;
-  let readback: { revision: number; resolve: (d: Detail) => void; reject: (e: Error) => void } | null = null;
 
   const apply = (p: Detail) => {
     const id = untrack(() => props.id);
@@ -172,11 +172,6 @@ export function ProjectEditor(props: {
     () => doc().data,
     cur => {
       currentRef = cur;
-      const w = readback;
-      if (w) {
-        if (cur && cur.revision >= w.revision) { readback = null; w.resolve(cur); }
-        return;
-      }
       if (!cur) return;
       if (saving) { reloadAfterSave = true; return; }
       apply(cur);
@@ -186,19 +181,10 @@ export function ProjectEditor(props: {
     () => [doc().error, doc().status] as const,
     ([err, status]) => {
       if (!err || status === 503) return;
-      const w = readback;
-      if (w) { readback = null; w.reject(Error(err)); }
-      else if (!saving) setError(err);
+      if (!saving) setError(err);
     },
   );
 
-  /** The first answer at or past a saved revision (the saved version, or a newer one that the check then refuses). */
-  const readDetail = (rev: number) => new Promise<Detail>((resolve, reject) => {
-    const now = currentRef;
-    if (now && now.revision >= rev) { resolve(now); return; }
-    readback = { revision: rev, resolve, reject };
-    untrack(doc).reload();
-  });
   // The latest answer, never the one of the render a save started in (its finally runs this after the save).
   const load = () => {
     const now = currentRef;
@@ -212,7 +198,7 @@ export function ProjectEditor(props: {
     return { ...b, settings: value == null ? rest : { ...rest, [key]: value } };
   });
   const save = async () => {
-    if (saving || (props.retentionOnly && !pendingSave && invalidRetention())) return;
+    if (saving || (props.retentionOnly && (conflict() || (!pendingSave && invalidRetention())))) return;
     saving = true;
     const id = untrack(() => props.id);
     const curBundle = untrack(bundle), curRev = untrack(revision), curRepoSha = untrack(repoSha);
@@ -234,7 +220,7 @@ export function ProjectEditor(props: {
         pendingSave = null; setPriorSave(false); requestId = crypto.randomUUID();
         baseline = JSON.stringify(submitted); remember(latest); setError(''); props.onSaved(p.projectId); return;
       }
-      const check = await readDetail(p.revision);
+      const check = await untrack(doc).refresh();
       if (!isAccessCurrent(generation) || alive.aborted) return;
       if (check.revision !== p.revision || check.contentSha !== p.contentSha) throw Error('Saved version changed; reload before editing.');
       setError(''); pendingSave = null; setPriorSave(false); requestId = crypto.randomUUID();
@@ -252,6 +238,7 @@ export function ProjectEditor(props: {
         }
         if (e instanceof OpError && e.status === 409) {
           setConflict('Revision changed. Your draft is still here.');
+          untrack(doc).reload();
         } else {
           setError(e instanceof OpError && e.status === 403 ? 'Access denied. Your draft is still here.'
             : e instanceof Error ? e.message : String(e));
@@ -296,20 +283,45 @@ export function ProjectEditor(props: {
     Object.entries(isRec(bundle().settings.roles) ? bundle().settings.roles as Record<string, unknown> : {}),
   );
 
-  const retentionRules = createMemo(() => {
-    const value = bundle().settings.artifact_rules;
-    return Array.isArray(value) ? value : value == null ? [] : [value];
-  });
-  const updateRule = (index: number, change: Record<string, unknown>) => setting('artifact_rules', retentionRules().map((item, i) =>
+  const editedRules = createMemo(() => retentionRules(bundle().settings.artifact_rules));
+  const updateRule = (index: number, change: Record<string, unknown>) => setting('artifact_rules', editedRules().map((item, i) =>
     i === index && isRec(item) ? { ...item, ...change } : item));
-  const invalidRetention = () => retentionRules().some(rule => !isRec(rule)
+  const invalidRetention = () => editedRules().some(rule => !isRec(rule)
     || !Number.isSafeInteger(rule.older_than_days) || Number(rule.older_than_days) < 0
     || (rule.action === 'move' && (!recsOfStrings(rule.to).length || recsOfStrings(rule.to).some(host => !host.trim() || host !== host.trim()))));
   const recsOfStrings = (value: unknown) => Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [];
+  const freshRetentionBase = () => {
+    const current = doc();
+    const saved = current.data;
+    return conflict() && saved && saved.revision !== revision() && !current.error && !current.stale && current.state === 'current' ? saved : null;
+  };
+  const rebaseRetention = (saved: Detail) => {
+    const rules = editedRules();
+    const content: Bundle = saved.content;
+    baseline = JSON.stringify(content);
+    editBase = { content, revision: saved.revision, contentSha: saved.contentSha, repoSha: saved.repoSha ?? null };
+    setRevision(saved.revision);
+    setRepoSha(editBase.repoSha);
+    requestId = crypto.randomUUID();
+    pendingSave = null;
+    setPriorSave(false);
+    setBundle({ ...content, settings: { ...content.settings, artifact_rules: rules } });
+    setConflict('');
+    setError('');
+  };
+
   const retentionFields = () => (
     <DetailSection title="Result retention">
       <p class="muted">Fleet saves each rule for separate store confirmation before it can apply.</p>
-      <For each={retentionRules()} keyed={false}>{(item, index) => {
+      <Show when={freshRetentionBase()} keyed>{saved =>
+        <DetailSection title="Current saved rules">
+          <For each={retentionRules((saved.content as Bundle).settings.artifact_rules)} fallback={<Empty text="No saved retention rules." />}>
+            {rule => <p>{retentionRuleLabel(rule)}</p>}
+          </For>
+          <Button label="Keep draft rules and use this revision" onClick={() => rebaseRetention(saved)} />
+        </DetailSection>
+      }</Show>
+      <For each={editedRules()} keyed={false}>{(item, index) => {
         const rule = () => isRec(item()) ? item() as Record<string, unknown> : {};
         const number = () => index + 1;
         return <fieldset>
@@ -325,10 +337,10 @@ export function ProjectEditor(props: {
             <TextField label={`Rule ${number()} destination hosts`} help="Separate host names with commas."
               value={recsOfStrings(rule().to).join(',')} onChange={value => updateRule(index, { to: value.split(',') })} />
           </Show>
-          <Button label={`Remove rule ${number()}`} icon="x" onClick={() => setting('artifact_rules', retentionRules().filter((_, i) => i !== index))} />
+          <Button label={`Remove rule ${number()}`} icon="x" onClick={() => setting('artifact_rules', editedRules().filter((_, i) => i !== index))} />
         </fieldset>;
       }}</For>
-      <Button label="Add retention rule" icon="plus" onClick={() => setting('artifact_rules', [...retentionRules(), { scope: 'prod', action: 'delete', older_than_days: '' }])} />
+      <Button label="Add retention rule" icon="plus" onClick={() => setting('artifact_rules', [...editedRules(), { scope: 'prod', action: 'delete', older_than_days: '' }])} />
     </DetailSection>
   );
 
@@ -340,7 +352,7 @@ export function ProjectEditor(props: {
             <Show when={props.onClose}><Button label="Close" icon="x" iconOnly onClick={props.onClose!} /></Show>
             <Show when={!props.embedded}><h2 class="detail-title">{props.id ? str(bundle().settings.name) : 'Create project'}</h2></Show>
             <span class="grow" />
-            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} disabledReason={props.retentionOnly && !priorSave() && invalidRetention() ? 'Complete the retention rule fields' : undefined} onClick={save} />
+            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} disabledReason={props.retentionOnly && conflict() ? 'Review the current saved revision' : props.retentionOnly && !priorSave() && invalidRetention() ? 'Complete the retention rule fields' : undefined} onClick={save} />
             <Show when={props.id}>
               <Button
                 label={conflict() ? 'Discard edits and reload' : 'Reload project'}

@@ -65,7 +65,8 @@ DELETE FROM trigger WHERE id = ANY(@ids::text[]);
 UPDATE trigger
 SET change_cursor = @change_cursor, next_at = sqlc.narg(next_at), last_slot = @last_slot, fires = @fires,
     last_fire_at = sqlc.narg(last_fire_at), quiet_checks = @quiet_checks, quiet_since = sqlc.narg(quiet_since),
-    last_error = sqlc.narg(last_error), limits_signaled = @limits_signaled::text[]
+    last_error = sqlc.narg(last_error), limits_signaled = @limits_signaled::text[],
+    observed_schedule_revision = sqlc.narg(observed_schedule_revision)
 WHERE id = @id;
 
 -- name: TriggerSetError :exec
