@@ -1442,7 +1442,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus, ReviewChoice: reviewer, ReviewPending: reviewer != ""}
+		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != ""}
 	if reviewer != "" {
 		s.ReviewRequestHash = reviewRequestHash(q, r)
 	}

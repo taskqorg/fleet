@@ -293,10 +293,11 @@ func TestFleetReviewPlacement(t *testing.T) {
 	if code, body := create(canary, codexReviewProfile); code != 200 {
 		t.Fatalf("mapped Codex reviewer rejected: %d %v", code, body)
 	}
-	e.opInto(t, "session_presets", doc{"projectId": canary}, e.ownerHeaders(), &presets)
-	for _, preset := range presets.Presets {
-		if preset.Id == "review" && (!isTrue(preset.ReviewerPicker) || preset.Access != "read" || preset.Branch) {
-			t.Fatalf("the mapped review preset lacks detached review controls: %+v", preset)
+	var canaryPresets contract.SessionPresetsReply
+	e.opInto(t, "session_presets", doc{"projectId": canary}, e.ownerHeaders(), &canaryPresets)
+	for _, preset := range canaryPresets.Presets {
+		if preset.Id == "review" && (isTrue(preset.ReviewerPicker) || preset.Access != "read" || preset.Branch) {
+			t.Fatalf("the mapped preset changed its detached controls: %+v", preset)
 		}
 	}
 	lifecycleSQL(t, e, `DELETE FROM managed_account WHERE id='claude-account'`)

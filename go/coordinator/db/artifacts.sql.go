@@ -439,8 +439,8 @@ func (q *Queries) ArtInsert(ctx context.Context, arg ArtInsertParams) error {
 }
 
 const artInsertStored = `-- name: ArtInsertStored :exec
-INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state,summary)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,'stored',$9)
+INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state,summary)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'stored',$10)
 `
 
 type ArtInsertStoredParams struct {
@@ -452,6 +452,7 @@ type ArtInsertStoredParams struct {
 	MediaType   string
 	Name        string
 	ExecutionID *string
+	TaskID      *string
 	Summary     *string
 }
 
@@ -466,6 +467,7 @@ func (q *Queries) ArtInsertStored(ctx context.Context, arg ArtInsertStoredParams
 		arg.MediaType,
 		arg.Name,
 		arg.ExecutionID,
+		arg.TaskID,
 		arg.Summary,
 	)
 	return err

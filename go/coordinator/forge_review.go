@@ -372,11 +372,10 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	if jsonIsObject(revExec.AgentConfig) {
 		reviewHarness = harnessOfProfile(revExec.AgentConfig)
 	}
-	if art.Name == "review.md" {
-		err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
-			return verifyPipelineReviewEvidence(rq, revExec, b.HeadSha, string(content))
-		})
-		if err != nil {
+	if jsonGiven(revExec.rest["pipelineRunId"]) {
+		if err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
+			return verifyPipelineReviewEvidence(rq, revExec, taskID, b.HeadSha, string(content))
+		}); err != nil {
 			return none, err
 		}
 	}
@@ -450,7 +449,7 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	}, nil
 }
 
-func verifyPipelineReviewEvidence(q *Request, execution agentExecution, head, content string) error {
+func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, head, content string) error {
 	native := agentView[pipelineNativeRecord](execution)
 	if native.PipelineRunID == "" {
 		return nil
@@ -462,9 +461,18 @@ func verifyPipelineReviewEvidence(q *Request, execution agentExecution, head, co
 	if run == nil {
 		return fail(409, "Review pipeline is unavailable")
 	}
-	index := pipelineStepIndex(run, native.PipelineStepID)
-	if index < 0 || run.ReviewerChoice == "" || !fleetReviewStep(run, run.def(index)) {
+	if run.ReviewerChoice == "" {
 		return nil
+	}
+	index := pipelineStepIndex(run, native.PipelineStepID)
+	if index < 0 {
+		return fail(409, "Review pipeline step is unavailable")
+	}
+	if !fleetReviewStep(run, run.def(index)) {
+		return nil
+	}
+	if taskID != "" && firstString(run.DeliveryID, run.TaskID) != taskID {
+		return fail(403, "Pipeline review belongs to another task or has no task binding")
 	}
 	step := &run.Steps[index]
 	verdict, _ := jsonString(pipelineRuleOf(step.Output)["verdict"])

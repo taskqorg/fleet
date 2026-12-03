@@ -2163,6 +2163,10 @@ func outputSummary(name string, data []byte) *string {
 // saveObject: an output the coordinator writes for an execution (pipeline step output.json, example inputs), stored and
 // verified at once.
 func saveObject(ctx context.Context, a *App, projectID *string, scope, executionID, name string, data []byte, media string) (string, string, error) {
+	return saveTaskObject(ctx, a, projectID, nil, scope, executionID, name, data, media)
+}
+
+func saveTaskObject(ctx context.Context, a *App, projectID, taskID *string, scope, executionID, name string, data []byte, media string) (string, string, error) {
 	// The object is written in the row transaction under its object lock (writeObject), so a purge of the same content
 	// either finished before (the object is written again) or sees this copy.
 	id, hash := "", ""
@@ -2174,7 +2178,7 @@ func saveObject(ctx context.Context, a *App, projectID *string, scope, execution
 		id, hash = newID(), h
 		d := db.New(tx)
 		if err := d.ArtInsertStored(ctx, db.ArtInsertStoredParams{ID: id, ProjectID: projectID, Scope: scope, ContentHash: hash, Size: int64(len(data)), MediaType: media,
-			Name: name, ExecutionID: &executionID, Summary: outputSummary(name, data)}); err != nil {
+			Name: name, ExecutionID: &executionID, TaskID: taskID, Summary: outputSummary(name, data)}); err != nil {
 			return err
 		}
 		return artifactCopyInsertVerified(ctx, d, id, target.ID, projectID)

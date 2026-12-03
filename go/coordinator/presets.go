@@ -202,7 +202,8 @@ func sessionPresets(q *Request, r *contract.SessionPresetsRequest) (contract.Ses
 	}
 	for _, p := range ps {
 		role, profileID, profile, unavailable := resolvePreset(q, p, settings) // ponytail: one profile read per preset (five); cache by id if presets grow
-		reviewerPicker := fleetReviewPreset(deref(r.ProjectId), p, role, profileID)
+		reviewerPicker := deref(r.ProjectId) == fleetReviewProject && profileID == claudeReviewProfile &&
+			fleetReviewPreset(deref(r.ProjectId), p, role, profileID)
 		if unavailable == "" && role == "reviewer" {
 			if err := validateReviewerProfile(profile); err != nil {
 				unavailable = err.Error()

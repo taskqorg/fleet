@@ -399,7 +399,7 @@ The page `/conversations/new` ([conversations page](../design-system/pages/conve
 
 ### Fleet Review placement
 
-In any project, the standard Review preset mapped to Claude Sonnet or Codex GPT-6.2 Sol uses the Fleet Review picker with Auto and the two fixed choices. The reviewer role accepts the same explicit choices and can also run its mapped profile. Explicit profile, account and host pins retain their scope.
+In any project, `session_start` accepts explicit Auto, Claude Sonnet and Codex GPT-6.2 Sol choices for the standard Review preset or the reviewer role mapped to either standard profile. The reviewer role can also run its mapped profile. The existing Fleet Review picker keeps its scope. An explicit profile pin retains its role grant at dispatch.
 
 Standard reviewer delegation uses the same placement policy when the parent profile grants it. Profile and project grants apply in the assigned project. A mapped reviewer starts in a detached read-only checkout without a site target. Project settings reject a missing or invalid reviewer profile, including a profile configured to publish.
 

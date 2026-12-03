@@ -2032,8 +2032,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	if project := deref(d.ProjectID); profile.ID == codexReviewProfile && liveSession.PipelineRunID == nil && project != fleetReviewProject {
 		mapped := presetSettingsOf(projectSettingsOf(q, project)).Roles["reviewer"]
-		automaticOrDelegated := reviewChoice != "" && (standardReviewChoice(mapped) != "" || e.ParentExecutionID != nil)
-		if mapped != codexReviewProfile && !automaticOrDelegated {
+		picker, _ := jsonBool(liveSession.rest["reviewPicker"])
+		if mapped != codexReviewProfile && !(picker && standardReviewChoice(mapped) != "" || reviewChoice != "" && e.ParentExecutionID != nil) {
 			return none, fail(403, "Codex reviewer requires the project reviewer role")
 		}
 	}
