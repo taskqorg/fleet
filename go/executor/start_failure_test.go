@@ -13,6 +13,7 @@ import (
 
 	"fleet/contract"
 	"fleet/harnessrelease"
+	"fleet/obs"
 )
 
 // A real kernel rejection crosses the detached worker reply and is retained on the terminal outbox receipt.
@@ -241,6 +242,136 @@ func failureReasons(t *testing.T, e *executor, execution string) []string {
 		}
 	}
 	return out
+}
+
+// Browser readiness runs after staging is created. A refusal must not leave
+// fresh empty output in inventory or remove output owned by another run.
+func TestPersonalOutputAfterBrowserPreparationFailure(t *testing.T) {
+	_, repo, _ := contextFixture(t)
+	e, root := scriptExecutor(t)
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(root, "codex")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registry := mustWriteCleanup(t, filepath.Join(root, "accounts.json"), enc(M{"fixture": M{
+		"harness": "codex", "home": home, "nativeHome": home, "executable": harness,
+	}}))
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+	t.Setenv("FLEET_PROJECT_ROOTS", repo)
+	t.Setenv("FLEET_BROWSER_BINDINGS", "")
+	const populated = "44444444-4444-4444-8444-444444444444"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req contract.BrowserAccessRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		if str0(req.ExecutionId) == populated {
+			result := filepath.Join(e.commandDir(populated, ""), "worktree", "output", "result")
+			if err := os.WriteFile(result, []byte("synthetic retained output"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"managed":false}`))
+	}))
+	defer srv.Close()
+	e.url = srv.URL
+	var cleanup []*obs.Span
+	obs.SetSink(func(span *obs.Span) {
+		if span.Name == "personal-output.cleanup" {
+			cleanup = append(cleanup, span)
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+
+	for _, tc := range []struct {
+		session  string
+		retained bool
+		busy     bool
+	}{
+		{session: "11111111-1111-4111-8111-111111111111"},
+		{session: "22222222-2222-4222-8222-222222222222", retained: true},
+		{session: "33333333-3333-4333-8333-333333333333", retained: true, busy: true},
+		{session: populated, retained: true},
+	} {
+		t.Run(tc.session, func(t *testing.T) {
+			cleanup = nil
+			work := filepath.Join(e.commandDir(tc.session, ""), "worktree")
+			output := filepath.Join(work, "output")
+			if tc.retained && tc.session != populated {
+				cmd := hardenedGit("-C", repo, "worktree", "add", "--detach", work)
+				if result, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("worktree fixture: %v %s", err, result)
+				}
+				mustWriteCleanup(t, filepath.Join(output, "result"), "synthetic retained output")
+			}
+			if tc.busy {
+				if err := e.launch("previous-run", "previous-command", tc.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			payload := M{
+				"projectId": "personal-fixture", "workingDirectory": repo, "branch": false,
+				"project": M{"data": "personal", "execution": M{"tools": []string{"browser"}}},
+				"model":   "gpt-6.1-sol", "effort": "low", "account": "fixture", "text": "fixture",
+			}
+			if err := e.run(M{"id": tc.session, "executionId": tc.session, "sessionId": tc.session, "kind": "start", "payload": payload}); err != nil {
+				t.Fatal(err)
+			}
+			want := "browser-project-not-granted"
+			if tc.busy {
+				want = "session busy"
+			}
+			if reasons := failureReasons(t, e, tc.session); len(reasons) != 1 || !strings.Contains(reasons[0], want) {
+				t.Fatalf("wanted %s, got %v", want, reasons)
+			}
+			if tc.busy {
+				var active string
+				err := e.db.QueryRow("SELECT execution FROM launches WHERE session=?", tc.session).Scan(&active)
+				if err != nil || active != "previous-run" || len(cleanup) != 0 {
+					t.Fatalf("active launch was affected: %q, %v, %d cleanup spans", active, err, len(cleanup))
+				}
+			} else {
+				outcome := "absent"
+				if tc.retained {
+					outcome = "skipped"
+				}
+				secret, err := inventorySecret(e.root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(cleanup) != 1 || cleanup[0].TraceID != personalOutputKey(secret, e.host, work) ||
+					cleanup[0].Attrs["fleet.cleanup.trigger"] != "preparation" || cleanup[0].Attrs["fleet.cleanup.outcome"] != outcome {
+					t.Fatalf("missing workspace cleanup observation for outcome %s", outcome)
+				}
+			}
+			if !exists(filepath.Join(work, ".git")) {
+				t.Fatal("checkout was removed")
+			}
+			if tc.retained {
+				got, err := os.ReadFile(filepath.Join(output, "result"))
+				if err != nil || string(got) != "synthetic retained output" {
+					t.Fatalf("retained output changed: %q, %v", got, err)
+				}
+			}
+			entries, _ := takeInventory([]string{e.sessions}, nil)
+			for _, entry := range entries {
+				if entry.id == tc.session {
+					if entry.output != tc.retained {
+						t.Fatalf("inventory output = %v, want %v", entry.output, tc.retained)
+					}
+					return
+				}
+			}
+			t.Fatal("checkout missing from inventory")
+		})
+	}
 }
 
 // Risk: a registry executable that is gone fails cmd.Start, and the execution failed with no reason (windows, 2026-11-17).

@@ -150,6 +150,8 @@ A settled session qualifies for teardown on these triggers:
 
 A sessionless script job uses the data class from the pipeline's project snapshot. Once the job's exit is confirmed and its outputs are queued from independent spool copies, the executor removes the job's `input/` and `output/`. An unconfirmed exit or incomplete output collection keeps staging under a journal hold that survives launch release and the sweep. An interrupted preparation with no launch can remove staged inputs. Cleanup evidence records the outcome without file contents.
 
+When preparation of a personal agent run ends before worker handoff, the executor removes the empty output directory if this preparation created it and its identity still matches. It preserves pre-existing or populated directories and leaves the worktree in place. The workspace trace records the preparation cleanup outcome. From worker handoff onward, the existing run-end and teardown rules govern output.
+
 Before a settled non-bot worktree with source changes is removed, save its working tree and staging area under `refs/fleet-kept/<session>` in the owning repository and verify the ref and its content. The ref tree contains working files and untracked source, its first parent is the original HEAD, and its second parent holds the staged tree. Later snapshots keep the earlier ref in their ancestry. Preserve the worktree if source recovery cannot be verified. When teardown removes a worktree, also remove its legacy local Go cache, staged input and run logs.
 
 ### 11. Inventory reconcile
