@@ -19,6 +19,38 @@ import (
 	"fleet/coordinator/db"
 )
 
+// The owner-approved Abuse Bot provider surface is an exact allowlist of diagnostics reads.
+func TestAbuseBotProviderCatalogue(t *testing.T) {
+	want := map[string]string{
+		"identity_get":  "/api/auth/me",
+		"projects_list": "/api/projects", "project_get": "/api/projects/{id}",
+		"patterns_list": "/api/patterns", "senders_list": "/api/senders", "mailboxes_list": "/api/mailboxes",
+		"settings_get": "/api/settings", "templates_list": "/api/replies/templates",
+		"emails_list": "/api/emails", "email_get": "/api/emails/{id}", "email_urls": "/api/emails/{id}/urls",
+		"email_calls": "/api/emails/{id}/api-calls", "email_replies": "/api/emails/{id}/replies", "email_plan": "/api/emails/{id}/action-plan",
+		"tasks_list": "/api/tasks", "task_get": "/api/tasks/{id}", "task_children": "/api/tasks/{id}/children", "tasks_stats": "/api/tasks/stats",
+		"queue_status": "/api/queue/status", "audit_list": "/api/audit", "audit_get": "/api/audit/{id}",
+		"reprocess_list": "/api/reprocess-queue", "dashboard_stats": "/api/dashboard/stats", "dashboard_warnings": "/api/dashboard/warnings",
+	}
+	p := snapshotProviders()["abuse-bot"]
+	if p.BaseUrl != "https://abuse.ufobe.com" || p.KeyHeader != nil || p.KeyPath != nil || p.Transport != nil || len(p.Tools) != len(want) {
+		t.Fatal("Abuse Bot must offer only its allowlisted HTTPS Bearer tools")
+	}
+	for name, path := range want {
+		tool := p.Tools[name]
+		if tool.Method != "GET" || tool.Path != path || !tool.Idempotent || tool.File != nil || tool.QueryPatterns == nil {
+			t.Errorf("%s must be a strict JSON GET to %s", name, path)
+		}
+		if strings.Contains(path, "{id}") && tool.PathPatterns["id"] != "^[1-9][0-9]*$" {
+			t.Errorf("%s must require a positive decimal ID", name)
+		}
+	}
+	guide := accessGuides["abuse-bot"]
+	if guide.probe != "identity_get" || string(guide.probeArgs) != "{}" || guide.project != "abuse-bot" {
+		t.Fatal("Abuse Bot enrollment must be project-scoped and check the identity")
+	}
+}
+
 // Requirement: the names Fleet derives for a project are names fleet-provision accepts, so a grant never fails on its
 // own user names; risk: a long or odd project id makes a user the script refuses.
 func TestAccessNamesMatchRecipes(t *testing.T) {

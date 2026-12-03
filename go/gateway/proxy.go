@@ -721,6 +721,11 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		if path, ok = fillPath(t, args); !ok {
 			return refusal(400, "error", "bad-request", "a path field is missing or not an id")
 		}
+		if t.QueryPatterns != nil {
+			if path, ok = appendQuery(path, *t.QueryPatterns, args); !ok {
+				return refusal(400, "error", "bad-request", "an argument is unsupported or has an invalid value")
+			}
+		}
 		if c.Provider == "anthropic" {
 			if path, ok = anthropicPath(t.Path, args); !ok {
 				return refusal(400, "error", "bad-request", "Anthropic input is invalid or unsupported; only nonstreaming Messages and model pages are supported")
@@ -1433,7 +1438,9 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 // Query fields are query-escaped. A field before "?" is path-escaped only if it represents a single segment.
 // The caller never selects a key: api_key is dropped, and catalogue fields (Tavily include_usage) are added.
 func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
-	delete(body, "api_key")
+	if t.QueryPatterns == nil {
+		delete(body, "api_key")
+	}
 	for k, v := range t.Inject {
 		body[k] = v
 	}
@@ -1453,15 +1460,7 @@ func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
 			return "", false
 		}
 		field := rest[start+1 : start+length]
-		var value string
-		if json.Unmarshal(body[field], &value) != nil {
-			// A whole number (a page offset sent as 50, not "50") is taken as its digits.
-			var n json.Number
-			if json.Unmarshal(body[field], &n) != nil {
-				return "", false
-			}
-			value = n.String()
-		}
+		value := urlArgument(body[field])
 		if value == "" {
 			return "", false
 		}
@@ -1486,6 +1485,40 @@ func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
 		out.WriteString(value)
 		rest = rest[start+length+1:]
 	}
+}
+
+// urlArgument preserves the decimal text of a JSON number and refuses non-scalar and empty inputs.
+func urlArgument(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) == nil {
+		return value
+	}
+	var number json.Number
+	if json.Unmarshal(raw, &number) == nil {
+		return number.String()
+	}
+	return ""
+}
+
+// appendQuery handles optional parameters after fillPath has consumed the required template arguments.
+func appendQuery(path string, patterns contract.GatewayQueryPatterns, args map[string]json.RawMessage) (string, bool) {
+	if len(args) == 0 {
+		return path, true
+	}
+	query := url.Values{}
+	for field, raw := range args {
+		value := urlArgument(raw)
+		pattern, allowed := patterns[field]
+		if !allowed || value == "" || !regexp.MustCompile(pattern).MatchString(value) {
+			return "", false
+		}
+		query.Set(field, value)
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + query.Encode(), true
 }
 
 var (

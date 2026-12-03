@@ -135,6 +135,9 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: provider, Holder: holder, Access: connAccess{}.stored(),
 		Intake: "all", Tools: toolNames(provider), Comment: comment, CreatedAt: jsonBytes(nowMs())}
+	if project := accessGuides[provider].project; project != "" {
+		c.Access.Projects = []string{project}
+	}
 	if err := apiConnectionPut(q, c); err != nil {
 		return nil, err
 	}

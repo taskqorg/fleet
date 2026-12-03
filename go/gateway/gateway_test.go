@@ -232,6 +232,64 @@ func (f *fixture) adoptWritten() {
 	f.adopt(func(h map[string]any) bool { return field(h, "snapshot", "revision") == f.revision })
 }
 
+// A query-enabled GET must keep path and query arguments separate and leave an audit entry even for a refusal.
+func TestCatalogueGETQueryAndAudit(t *testing.T) {
+	const key = "invented-diagnostics-token"
+	type upstreamCall struct{ method, path, page, search, auth, body string }
+	calls := make(chan upstreamCall, 16)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		query := r.URL.Query()
+		calls <- upstreamCall{r.Method, r.URL.Path, query.Get("page"), query.Get("search"), r.Header.Get("Authorization"), string(body)}
+		json.NewEncoder(w).Encode(map[string]string{"echo": key})
+	}))
+	defer upstream.Close()
+	f := newFixture(t, upstream.URL, key)
+	snapshot := testSnapshot(upstream.URL, []keyState{{key, "active"}}, []string{testToken}, "all")
+	provider := snapshot["providers"].(map[string]any)["tavily"].(map[string]any)
+	provider["tools"].(map[string]any)["status"] = contract.GatewayTool{
+		Method: http.MethodGet, Path: "/api/items/{id}", Idempotent: true, Unit: "calls",
+		PathPatterns:  map[string]string{"id": "^[1-9][0-9]*$"},
+		QueryPatterns: &contract.GatewayQueryPatterns{"page": "^[1-9][0-9]*$", "search": "^[^\\x00-\\x1f]+$"},
+	}
+	f.write(snapshot)
+	f.adoptWritten()
+
+	call := func(args string) (int, http.Header, map[string]any) {
+		return f.raw(http.MethodPost, "/v1/call/tavily/status", "Bearer "+testToken, args)
+	}
+	status, headers, body := call(`{"id":42,"page":2,"search":"a & page=8#✓"}`)
+	expect(t, status, 200, "GET with optional query")
+	expect(t, body["echo"], "[key]", "credential redaction")
+	select {
+	case got := <-calls:
+		if want := (upstreamCall{"GET", "/api/items/42", "2", "a & page=8#✓", "Bearer " + key, ""}); got != want {
+			t.Fatalf("unexpected request: %#v", got)
+		}
+	default:
+		t.Fatal("valid GET did not reach provider")
+	}
+	for _, args := range []string{
+		`{}`, `{"id":"../42"}`, `{"id":4.2}`, `{"id":42,"page":-1}`, `{"id":42,"search":[]}`,
+		`{"id":42,"search":"a\nb"}`, `{"id":42,"unknown":1}`, `{"id":42,"api_key":"invented-other-key"}`,
+	} {
+		status, _, _ := call(args)
+		expect(t, status, 400, args)
+	}
+	if len(calls) != 0 {
+		t.Fatal("invalid arguments reached provider")
+	}
+	lines, spool := f.spool()
+	expect(t, len(lines), 9, "one spool entry per call and refusal")
+	expect(t, lines[0]["callId"], headers.Get("X-Fleet-Call-Id"), "audited call ID")
+	expect(t, lines[0]["executionId"], "exec-1", "audited execution")
+	expect(t, lines[0]["keyFingerprint"], fp(key), "audited key fingerprint")
+	expect(t, lines[8]["errorCode"], "bad-request", "audited validation failure")
+	if strings.Contains(spool, key) || strings.Contains(spool, testToken) {
+		t.Fatal("spool contains a credential")
+	}
+}
+
 func TestRunTokenCallInjectsKeyAndSpoolsOneLine(t *testing.T) {
 	upstream := newProvider(t, func(string) int { return 200 })
 	gw := newFixture(t, upstream.url, "invented-key-a")
