@@ -679,15 +679,22 @@ func init() {
 			return contract.ProjectContextReply{}, err
 		}
 		attachProjectSetup(q, r.ProjectId, p)
-		if err := attachChangedProjectSource(q, r.ProjectId, p); err != nil {
+		source, err := recordedProjectSource(q, r.ProjectId, p)
+		if err != nil {
 			return contract.ProjectContextReply{}, err
 		}
-		p["canEdit"] = jsonBytes(mayEditProject(q))
 		policy, err := optionalRetentionPolicy(q, r.ProjectId, recOf(p["settings"]))
 		if err != nil {
 			return contract.ProjectContextReply{}, err
 		}
-		p["retentionPolicy"] = jsonBytes(policy)
+		// These observations come from coordinator reads. Authored settings are open
+		// JSON and can otherwise collide with the case-insensitive response decoder.
+		for key := range p {
+			switch strings.ToLower(key) {
+			case "canedit", "retentionpolicy", "repositorysource":
+				delete(p, key)
+			}
+		}
 		res, err := optionalContextResources(q, r.ProjectId)
 		if err != nil {
 			return contract.ProjectContextReply{}, err
@@ -695,7 +702,10 @@ func init() {
 		if res != nil {
 			p["resources"] = jsonBytes(res)
 		}
-		return replyAs[contract.ProjectContextReply](p, nil)
+		reply, err := replyAs[contract.ProjectContextReply](p, nil)
+		canEdit := mayEditProject(q)
+		reply.CanEdit, reply.RetentionPolicy, reply.RepositorySource = &canEdit, policy, source
+		return reply, err
 	})
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
 		return replyAs[contract.CatalogueReply](catalogue(q, r.ProjectId))
@@ -1148,18 +1158,11 @@ func resourceGate(q *Request) error {
 }
 
 // An editor may inspect the recorded repository snapshot for the same project head and write fence.
-func attachChangedProjectSource(q *Request, id string, context rawObject) error {
+func recordedProjectSource(q *Request, id string, context rawObject) (*string, error) {
 	if !mayEditProject(q) || rawText(context["sourceState"]) != string(contract.DefinitionStateRepositoryChanged) {
-		return nil
+		return nil, nil
 	}
-	source, err := q.db().DefRepoContent(q.ctx(), db.DefRepoContentParams{Kind: "project", ID: id})
-	if err != nil {
-		return err
-	}
-	if source != nil {
-		context["repositorySource"] = jsonBytes(*source)
-	}
-	return nil
+	return q.db().DefRepoContent(q.ctx(), db.DefRepoContentParams{Kind: "project", ID: id})
 }
 
 func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.ProjectDetailReply, error) {
@@ -1168,17 +1171,20 @@ func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.Proje
 		return contract.ProjectDetailReply{}, err
 	}
 	attachProjectSetup(q, r.ProjectId, p)
-	if err := attachChangedProjectSource(q, r.ProjectId, p); err != nil {
+	source, err := recordedProjectSource(q, r.ProjectId, p)
+	if err != nil {
 		return contract.ProjectDetailReply{}, err
 	}
 	// Only this explicit shape reaches the new reader; legacy flattened settings stay legacy.
 	rec, out := recOf(p), pipelineRule{}
-	for _, k := range []string{"id", "name", "content", "settings", "unknownKeys", "context", "revision", "contentSha", "repoSha", "sourceState", "repositorySource", "initialAccess", "siteAccess", "setup"} {
+	for _, k := range []string{"id", "name", "content", "settings", "unknownKeys", "context", "revision", "contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"} {
 		if v, ok := rec[k]; ok {
 			out[k] = v
 		}
 	}
-	return asT[contract.ProjectDetailReply](out)
+	reply, err := asT[contract.ProjectDetailReply](out)
+	reply.RepositorySource = source
+	return reply, err
 }
 func projectPreparedResources(q *Request, r *contract.ProjectResourcesRequest) (contract.ProjectResourcesReply, error) {
 	s, err := resourceReadPrepared(q, r.ProjectId)
