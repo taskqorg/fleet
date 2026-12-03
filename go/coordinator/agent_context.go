@@ -1304,16 +1304,22 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if reviewer != reviewAuto && (profileID == "" || profile == nil) {
 		return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 	}
-	// A read-only conversation stays read-only one hop later: the sessions its agent starts are read-only too, by default
-	// and by rule.
-	callerRead := callerReadOnly(q)
+	caller := readOnlyCallerSession(q)
+	readOnlyChild := caller != nil
+	if readOnlyChild && design && caller.ProjectID == pid {
+		// Fleet PM intake can start the official sandboxed, detached preview.
+		pmProfile, _ := caller.profile()
+		mappedPM := presetSettingsOf(project).Roles["pm"]
+		isPM := pmProfile.ID == "pm" || caller.Role == "pm" && mappedPM != "" && pmProfile.ID == mappedPM
+		readOnlyChild = !isPM
+	}
 	access, branch := "write", true
 	if pre != nil {
 		access, branch = pre.Access, pre.Branch
 	}
-	if callerRead && !given["branch"] {
+	if readOnlyChild && !given["branch"] {
 		access, branch = "read", false
-	} else if callerRead {
+	} else if readOnlyChild {
 		access = "read"
 	}
 	if given["access"] {
@@ -1350,7 +1356,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	} else if access == "write" && !branch {
 		return none, fail(400, "Write access needs a branch")
 	}
-	if callerRead && access == "write" {
+	if readOnlyChild && access == "write" {
 		return none, fail(403, "A read-only conversation starts read-only sessions only")
 	}
 	setup, _ := jsonText(r.Setup)

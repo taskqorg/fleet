@@ -1045,7 +1045,7 @@ var errSessionCreateKeys = fail(400, "session_create takes no identity or linkag
 
 func sessionCreate(q *Request) (contract.SessionCreateReply, error) {
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), DirectedBy: director(q)}
-	if callerReadOnly(q) { // an agent of a read-only conversation creates read-only sessions (presets.go)
+	if readOnlyCallerSession(q) != nil {
 		s.Access, s.Branch = "read", ptr(false)
 	}
 	if err := sessionPut(q, &s); err != nil {
