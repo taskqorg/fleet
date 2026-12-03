@@ -20,7 +20,7 @@ import { useAttachments } from '../uploads.ts';
 import { useOp, useView } from '../store.ts';
 import type { SessionAgent, SessionGetReply } from '../../../contracts/generated/ops.ts';
 import { nextUrl } from '../url.ts';
-import { useThread, type ThreadKey } from '../threads.ts';
+import { uniqueThreadAttachments, useThread, type ThreadKey } from '../threads.ts';
 import { usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
 import { botAvatarState, botPicture, botColor } from '../bot-view.ts';
@@ -128,7 +128,7 @@ function Session(props: SessionProps) {
   const execStates = createMemo(() => new Map((view()?.executions.rows ?? []).map(e => [e.id, e.state])));
   // An answer given here shows in its place in the transcript at once (UR-58).
   const blocks = createMemo(() => {
-    return (thread.win?.blocks ?? []).map(b => {
+    return uniqueThreadAttachments(thread.win?.blocks ?? []).map(b => {
       const a = b.kind === 'question' ? answers.answered(b.questionId)?.reply : undefined;
       return a && b.kind === 'question' ? { ...b, state: a.state, answer: a.answer, answeredBy: a.answeredBy ?? undefined, answeredAt: a.answeredAt ? Date.parse(a.answeredAt) : null } : b;
     });
@@ -579,6 +579,8 @@ function Session(props: SessionProps) {
                       handle={handle}
                       onStart={thread.older}
                       onEnd={thread.newer}
+                      startKey={thread.win?.first ?? undefined}
+                      endKey={thread.win?.last ?? undefined}
                       onCopyFail={copyFail}
                       pending={{ count: thread.win?.fresh ?? 0, onJump: () => { setMarked(null); setHits(null); thread.newest(); } }}
                     />

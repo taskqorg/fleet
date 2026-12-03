@@ -4,7 +4,7 @@ import { Match, Switch, createEffect, createMemo, createSignal, For, onSettled, 
 import {
   EntityCode, DetailHead, ListDetail, StateBadge, Button, ResultViewer, ArtifactView, Empty, ErrorBanner, Skeleton,
   AgeChip, ShellStatus, OfflineMarker, RowFacts, Fact, DetailSection, Totals, Icon, KvRow, Num,
-  bytes, fileLabel, formatLabel, splitTerms, viewOf, states, actions, ARTIFACT_STATES,
+  bytes, fileLabel, formatLabel, renderOf, Disclosure, splitTerms, viewOf, states, actions, ARTIFACT_STATES,
   type StateOf, type Chip, type IconName, type SortField, type TotalItem,
   useTick, WorkFacts, peerFence, harnesses, type Harness,
 } from '../../../packages/ui/src/index.ts';
@@ -39,6 +39,15 @@ const DEFAULT_SORT = '-created';
 
 type ResultRow = ArtifactRow & { code?: string | null; sortKey: (string | number)[] };
 type ReplyWithCounts = { artifacts: ArtifactRow[]; nextBefore?: number | null; counts?: Record<string, number> };
+
+function diagnosticResult(result: Pick<ArtifactRow, 'role' | 'name'>): boolean {
+  return result.role === 'diagnostic' || /(^|\/)mcp-lifecycle-/.test(result.name);
+}
+
+function resultLabel(result: Pick<ArtifactRow, 'name' | 'summary' | 'code' | 'role'>): string {
+  if (diagnosticResult(result)) return 'Diagnostic log';
+  return result.summary?.trim() || fileLabel(result.name) || result.code || 'Result';
+}
 
 function mediaKind(mediaType: string): 'image' | 'video' | 'text' | 'other' {
   const v = viewOf(mediaType);
@@ -156,14 +165,14 @@ export function Results(props: { id?: string; project?: string; frame?: Frame })
     };
     const cmpField = (a: ArtifactRow, b: ArtifactRow) => {
       if (field === 'size') return a.size - b.size;
-      if (field === 'name') return (fileLabel(a.name) || a.name).localeCompare(fileLabel(b.name) || b.name);
+      if (field === 'name') return resultLabel(a).localeCompare(resultLabel(b));
       return a.createdAt - b.createdAt;
     };
     const curRows = allRows();
     const rows: ResultRow[] = curRows.map(r => ({
       ...r,
       code: r.code ?? null,
-      sortKey: [gkey(r), field === 'name' ? (r.summary || fileLabel(r.name) || r.name) : (desc ? -(field === 'size' ? r.size : r.createdAt) : (field === 'size' ? r.size : r.createdAt))],
+      sortKey: [gkey(r), field === 'name' ? resultLabel(r) : (desc ? -(field === 'size' ? r.size : r.createdAt) : (field === 'size' ? r.size : r.createdAt))],
     })).sort((a, b) => {
       if (grp !== 'none' && a.sortKey[0] !== b.sortKey[0]) return String(a.sortKey[0]).localeCompare(String(b.sortKey[0]));
       return (desc ? -1 : 1) * cmpField(a, b) || a.id.localeCompare(b.id);
@@ -382,7 +391,7 @@ export function Results(props: { id?: string; project?: string; frame?: Frame })
       chips={chips()}
       onRemoveChip={c => { const { [c.field]: _, ...rest } = basePage.view.extra ?? {}; set({ extra: rest }); }}
       listLabel="Results"
-      title={r => r.summary || fileLabel(r.name) || r.name}
+      title={resultLabel}
       groupIcon={groupIcon}
       before={r => <span class="lead"><Icon name={mediaIcon(r.mediaType)} label={r.mediaType} /></span>}
       state={r => <StateBadge family="artifact" state={(r.state in states.artifact ? r.state : 'stored') as StateOf<'artifact'>} compact />}
@@ -497,7 +506,11 @@ function Result(props: { id: string; onClose: () => void; onFilter: (field: stri
           const canRead = () => a().state === 'stored' && a().availability === 'available';
           const src = () => `/api/results/${encodeURIComponent(a().id)}`;
           const meta = () => ({ id: a().id, name: a().name, mediaType: a().mediaType, size: Number(a().size) || 0 });
-          const label = () => a().summary || fileLabel(a().name) || a().code || 'Result';
+          const foldPayload = () => {
+            const format = renderOf(a().mediaType, a().name);
+            return diagnosticResult(a()) || (!!a().summary?.trim() && (format === 'json' || format === 'jsonl'));
+          };
+          const viewer = () => <ArtifactView a={meta()} src={src()} fullscreenImage />;
           const run = () => <Show when={a().executionId} fallback={<span class="muted">Unknown</span>}>
             {eid => {
               const href = () => '/executions/' + encodeURIComponent(eid());
@@ -527,11 +540,13 @@ function Result(props: { id: string; onClose: () => void; onFilter: (field: stri
               <KvRow label="Owning task" value={<Show when={a().taskId} fallback="No task">{tid => <EntityCode code={a().taskCode} id={tid()} kind="task" form="full" />}</Show>} />
               <KvRow label="Producing run" value={run()} />
             </DetailSection>
-            <ResultViewer name={label()} code={a().code} id={a().id} download={a().name} type={formatLabel(a().mediaType, a().name)} size={meta().size}
+            <ResultViewer name={resultLabel(a())} code={a().code} id={a().id} download={a().name} type={formatLabel(a().mediaType, a().name)} size={meta().size}
               href={canRead() ? src() : undefined} copies={[]} tabs={[]} tab={tab()} onTab={setTab}>
               <Show when={canRead()} fallback={<Empty text={a().state === 'stored' ? 'No verified copy is currently available.' : `This result is ${states.artifact[a().state as StateOf<'artifact'>]?.label.toLowerCase() ?? 'unavailable'}.`}
                 action={<Button label="Check again" onClick={artOp.reload} />} />}>
-                <ArtifactView a={meta()} src={src()} fullscreenImage />
+                <Show when={foldPayload()} fallback={viewer()}>
+                  <Disclosure summary="Details">{viewer()}</Disclosure>
+                </Show>
               </Show>
             </ResultViewer>
             <DetailSection title="Copies">

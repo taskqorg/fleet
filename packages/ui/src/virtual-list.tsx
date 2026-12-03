@@ -37,6 +37,8 @@ export type VirtualListProps<T> = {
   endKey?: string;
   /** Upward loading (threads): called once per list length when the first rows come into view. */
   onStart?: () => void;
+  /** Cursor behind the start when a loaded page contributes no visible rows. */
+  startKey?: string;
   /** New rows the owner knows of but has not loaded (a thread after a jump): shown in the same pill; a click calls onJump. */
   pending?: { count: number; onJump: () => void };
   /** Filled with the list's methods: scrollToKey for jumps (search hits). */
@@ -148,7 +150,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
 
   const edgeKey = (side: 'start' | 'end') => {
     const items = untrack(() => props.items);
-    return `${items.length}:${items.length ? props.getKey(items[side === 'start' ? 0 : items.length - 1]) : ''}${side === 'end' ? ':' + (untrack(() => props.endKey) ?? '') : ''}`;
+    return `${items.length}:${items.length ? props.getKey(items[side === 'start' ? 0 : items.length - 1]) : ''}:${untrack(() => side === 'end' ? props.endKey : props.startKey) ?? ''}`;
   };
 
   const checkStart = () => {
@@ -246,7 +248,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
 
   // After DOM commit: keep bottom edge when dynamic rows resize, restore lost row focus, apply pending anchor requests, and trigger edge loading.
   createEffect(
-    () => [tick(), props.items, props.endKey] as const,
+    () => [tick(), props.items, props.startKey, props.endKey] as const,
     () => {
       if (!initialized) return;
       v._willUpdate();
