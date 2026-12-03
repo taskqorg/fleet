@@ -677,6 +677,13 @@ func admitTaskContinuation(q *Request, t db.Task, e *agentExecution, requestID, 
 }
 
 func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSession, error) {
+	if e != nil {
+		if refused, err := taskRetryRefused(q, t.ID, e.ID); err != nil {
+			return nil, err
+		} else if refused {
+			return nil, fail(409, "The retained retry refusal requires a task operator's review.")
+		}
+	}
 	return checkTaskContinuationSession(q, t, e, true)
 }
 
@@ -786,11 +793,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
 	switch kind {
 	case recoveryContinuationBlocked, recoveryRetryRefused, "missing_result":
-		controls, err := taskRecoveryDutyAction(q, deref(t.ProjectID))
-		if err != nil {
-			return err
-		}
-		next = " " + controls
+		next = " Review the retained work in Task Details. An authorized task operator can cancel the idle task."
 		if kind == "missing_result" {
 			break
 		}
@@ -1052,6 +1055,19 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	if offer != nil {
 		return offer, nil
+	}
+	if problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, recoveryRetryRefused)); err == nil {
+		duty, err := taskRecoveryDutyStatus(q, deref(t.ProjectID))
+		if err != nil {
+			return nil, err
+		}
+		operator := director
+		if !mayAccessProjectID(q.peopleSnapshot().person(operator), deref(t.ProjectID)) {
+			operator = ownerEmail(q)
+		}
+		return makeAction(contract.TaskNextActionKindReconcile, operator, problemCode(problem.Seq), problem.Text+duty), nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
 	if problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID); err == nil {
 		owner := "coordinator"

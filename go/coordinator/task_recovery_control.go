@@ -269,7 +269,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 
 func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock bool) (*agentSession, error) {
 	switch kind {
-	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked, recoveryRetryRefused:
+	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
 	default:
 		return nil, fail(409, "This recovery cause does not authorize a retry")
 	}
@@ -311,26 +311,25 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return s, nil
 }
 
-func taskRecoveryDutyAction(q *Request, projectID string) (string, error) {
-	const cancel = " An authorized task operator can cancel the idle task."
+func taskRecoveryDutyStatus(q *Request, projectID string) (string, error) {
 	owner, err := problemOwner(q, projectID)
 	if err != nil {
 		return "", err
 	}
 	if owner == nil {
-		return "Problems duty has no assigned bot. Ask a Fleet owner to assign duty for this task." + cancel, nil
+		return " Problems duty has no assigned bot. Ask a Fleet owner to assign duty for this task.", nil
 	}
 	bot, err := unscoped(q, func() (botFull, error) { return readBotFull(q, *owner) })
 	if err != nil {
 		return "", err
 	}
 	if !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), projectID) {
-		return "The assigned duty bot's director lacks project access. Ask a Fleet owner to restore the grant or assign an eligible duty bot." + cancel, nil
+		return " The configured duty bot's director lacks project access. Ask a Fleet owner to restore the grant or assign an eligible duty bot.", nil
 	}
 	if bot.Paused {
-		return "The assigned duty bot is paused. Ask its director to resume it." + cancel, nil
+		return " The configured duty bot is paused. Ask its director to resume it.", nil
 	}
-	return "Ask the duty bot to review the retained work. It can offer an eligible result or close the idle task with a reason through problem_recover.", nil
+	return "", nil
 }
 
 // Check only external connection access that the worker identified as necessary for remaining work.
@@ -463,16 +462,16 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 	if designStageExecution(latest) {
 		return taskRecoveryProblem(q, t, latest.ID, "", "The previous run was a design run. Ask the designer to supply a proposal if the task has no design decision. An authorized selection is required before implementation.", recoveryRetryRefused)
 	}
-	if latest.Outcome == "succeeded" {
-		// The task wake reconciles a successful completion report and its result.
-		return nil
-	}
 	rejected, err := taskResultRejected(q, t.ID, latest.ID)
 	if err != nil {
 		return err
 	}
 	if rejected {
-		return taskRecoveryProblem(q, t, latest.ID, "", "The latest result was rejected. Inspect the recorded decision before offering an eligible result.", "result")
+		return taskRecoveryProblem(q, t, latest.ID, "", "The latest result was rejected. Inspect the recorded decision before offering an eligible result.", recoveryRetryRefused)
+	}
+	if latest.Outcome == "succeeded" {
+		// The task wake reconciles a successful completion report and its result.
+		return nil
 	}
 	s, err := taskResultRetryReady(q, t, latest, "missing_result")
 	if err != nil {

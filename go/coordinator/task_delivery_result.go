@@ -829,6 +829,11 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 const deliveryCheckWindow = 45 * time.Minute
 
 func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string) (string, time.Time, error) {
+	if e != nil {
+		if refused, err := taskRetryRefused(q, t.ID, e.ID); err != nil || refused {
+			return "retry prerequisite", time.Time{}, err
+		}
+	}
 	key := deliveryCheckKey(t.ID, requirement, pr)
 	if proof.VerificationKey != key {
 		return "live check policy changed", time.Time{}, deliveredTaskDecision(q, t, e, "The required live check changed after the delivery was recorded.")

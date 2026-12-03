@@ -487,7 +487,21 @@ func TestLegacyTaskResultRetry(t *testing.T) {
 				}
 				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 				check()
-				assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "Problems duty has no assigned bot")
+				var current contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &current)
+				if current.NextAction == nil || current.NextAction.Owner != testOwnerEmail ||
+					!strings.Contains(current.NextAction.ReleaseCondition, "Problems duty has no assigned bot") {
+					t.Fatalf("want a task operator action and current duty status, got %+v", current.NextAction)
+				}
+				bot := newID()
+				e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0,
+					"settings": doc{"name": "Fixture duty", "purpose": "ops", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+						"duty": doc{"problems": doc{"projects": []string{project}}}}}, h, &doc{})
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &current)
+				if current.NextAction == nil || current.NextAction.Owner != testOwnerEmail ||
+					strings.Contains(current.NextAction.ReleaseCondition, "no assigned bot") {
+					t.Fatalf("assigned duty changed the operator action or left stale status: %+v", current.NextAction)
+				}
 			}
 		})
 	}
@@ -574,7 +588,7 @@ func TestLegacyResultRetryWaitsForConcurrentTaskMessage(t *testing.T) {
 func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, tc := range []struct{ name, cause, reason string }{
-		{"rejected result", "result", "latest result was rejected"},
+		{"rejected result", recoveryRetryRefused, "latest result was rejected"},
 		{"design handoff missing", recoveryRetryRefused, "Ask the designer to supply a proposal"},
 		{"pending session transition", recoveryRetryRefused, "A session transition is pending"},
 		{"stale retry decision", recoveryRetryRefused, "no longer matches the task's latest execution"},
@@ -586,6 +600,7 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 			wantExecutions := 1
 			switch tc.name {
 			case "rejected result":
+				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,answer,answered_at)
 					VALUES($1,'acceptance','answered',$2,$3,$4,'fleet','Offer the result','rejected',now())`, newID(), taskID, sid, run)
 			case "design handoff missing":
@@ -608,6 +623,43 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 				'["retry result","fail task"]','{"idle":true,"taskRecovery":"missing_result"}',$5)`, questionID, taskID, sid, run, project)
 			e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": idleRetryResult}, e.ownerHeaders(), &contract.QuestionRow{})
 			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			if tc.name == "pending session transition" {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					task, err := taskLoad(q, taskID)
+					if err != nil {
+						return err
+					}
+					x, err := getExecution(q, run)
+					if err != nil {
+						return err
+					}
+					now := time.Now()
+					disposition, _, err := reconcileDeliveryCheck(q, now, task, &x, db.TaskDeliveryResult{}, deliveryMergedPR{}, "fixture")
+					if err != nil || disposition != "retry prerequisite" {
+						return fmt.Errorf("delivery recovery: %s, %v", disposition, err)
+					}
+					p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, recoveryRetryRefused))
+					if err != nil {
+						return err
+					}
+					w := db.TaskWake{ID: fmt.Sprintf("problem-task:%s:%d:%s", p.ID, p.Reopened, taskID), SourceID: p.ID, TaskID: &taskID}
+					disposition, _, err = deliverProblemWake(q, now, w)
+					if err != nil || disposition != "retry prerequisite" {
+						return fmt.Errorf("Problem wake: %s, %v", disposition, err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// The stall auditor also sees this execution after its transition prerequisite clears.
+				lifecycleSQL(t, e, "UPDATE session SET payload='{}' WHERE id=$1", sid)
+				lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE id=$1", run)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return recordTaskStallSignal(q, taskID, time.Now(), true)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var detail contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
 			if len(detail.Executions) != wantExecutions || detail.NextAction == nil ||

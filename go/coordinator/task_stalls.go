@@ -325,6 +325,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		return err
 	}
 	s := current[0]
+	if refused, err := taskRetryRefused(q, taskID, s.ExecutionID); err != nil || refused {
+		return err
+	}
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
 	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
 	evidence := workStallEvidence{
