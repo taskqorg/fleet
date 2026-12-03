@@ -240,3 +240,97 @@ func TestBotManagedTaskAcceptanceRoutesToPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A worker's open choice is the decision for the task. Problems duty and project asks
+// must leave the original answer route and button values on that single question.
+func TestTaskEscalationReusesAgentQuestion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, bot, botRun, botSession = "hello-world", "invented-duty", "invented-duty-run", "invented-duty-session"
+	taskID, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, taskID, project)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, bot_id) VALUES ($1,$2,$3)`, botSession, project, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id) VALUES ($1,$2,'agent_run','running',$3,$4)`, botRun, project, botSession, bot)
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id, work)
+		SELECT 'invented-task-problem','invented-task-problem','test','test',$2,'Which baseline?', $3, code FROM task WHERE id=$1`, taskID, project, bot)
+
+	call := func(execution, operation string, args doc) any {
+		t.Helper()
+		q := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + execution}
+		out, err := e.app.runOp(q, operation, jsonBytes(args), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	options := []string{"Temporary timer", "Historical baseline"}
+	ask := doc{"executionId": run, "question": "Which baseline?", "requestId": "invented-ask", "options": options}
+	first := agentView[agentQuestion](call(run, "ask", ask))
+	replay := agentView[agentQuestion](call(run, "ask", ask))
+	if replay.ID != first.ID || !slices.Equal(first.Options, options) || !slices.Equal(replay.Options, options) {
+		t.Fatalf("ask and replay should return the same question and options: %+v, %+v", first, replay)
+	}
+	escalate := func() contract.ProblemEscalateReply {
+		return call(botRun, "problem_escalate", doc{"id": "invented-task-problem", "kind": "product", "text": "Which baseline?", "options": options}).(contract.ProblemEscalateReply)
+	}
+	escalation := escalate()
+	if escalation.QuestionId != first.ID || !isTrue(escalation.Reused) || escalation.Problem.QuestionId != nil {
+		t.Errorf("escalation question = %q, want existing %q", escalation.QuestionId, first.ID)
+	}
+	projectAsk := call(run, "question_ask", doc{"projectId": project, "requestId": "invented-project-ask", "text": "Which baseline?"}).(contract.QuestionAskReply)
+	if projectAsk.Id != first.ID || !isTrue(projectAsk.Reused) || !slices.Equal(projectAsk.Options, options) {
+		t.Errorf("project question = %q, want existing %q", projectAsk.Id, first.ID)
+	}
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+	questions := agentView[[]contract.QuestionRow](detail.OpenQuestions)
+	if len(questions) != 1 || questions[0].Id != first.ID || questions[0].Kind != "agent_question" ||
+		!slices.Equal(tgChoices(questions[0].Options), options) {
+		t.Fatalf("task questions = %+v, want one worker question with %q", questions, options)
+	}
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{QuestionID: &first.ID})
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 {
+			t.Fatalf("Telegram decision rows = %d, want the worker question", len(rows))
+		}
+		values, labels, _ := telegramDecisionChoices(rows[0], telegramDecisionData{}, "en", "choice")
+		if !slices.Equal(values, options) || !slices.Equal(labels, options) {
+			t.Errorf("Telegram choices = %q, labels = %q, want %q", values, labels, options)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	e.opInto(t, "question_answer", doc{"questionId": first.ID, "answer": options[1]}, e.ownerHeaders(), &contract.QuestionAnswerReply{})
+	answered := agentView[agentQuestion](call(run, "ask", doc{"executionId": run, "resume": first.ID}))
+	if answered.Answer != options[1] || !slices.Equal(answered.Options, options) {
+		t.Fatalf("resume returned answer %q and options %q", answered.Answer, answered.Options)
+	}
+	fresh := escalate()
+	if fresh.QuestionId == first.ID || isTrue(fresh.Reused) || deref(fresh.Problem.QuestionId) != fresh.QuestionId {
+		t.Fatalf("a resolved task question should allow a new escalation: %+v", fresh)
+	}
+	args := doc{"projectId": project, "requestId": "invented-project-ask", "text": "Which timer?", "options": options}
+	if ref := call(run, "question_ask", args).(contract.QuestionAskReply); ref.Id != fresh.QuestionId || !isTrue(ref.Reused) || deref(ref.AddressedTo) != testOwnerEmail {
+		t.Fatalf("new escalation should be the task's open owner decision: %+v", ref)
+	}
+	e.opInto(t, "question_answer", doc{"questionId": fresh.QuestionId, "answer": options[0]}, e.ownerHeaders(), &contract.QuestionAnswerReply{})
+	var workerReply bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM task_wake WHERE id=$1)`, "reply:"+fresh.QuestionId).Scan(&workerReply); err != nil || workerReply {
+		t.Fatalf("a problem answer should wake its owner without a worker reply: worker reply=%t, error=%v", workerReply, err)
+	}
+
+	next := call(run, "question_ask", args).(contract.QuestionAskReply)
+	nextReplay := call(run, "question_ask", args).(contract.QuestionAskReply)
+	if next.Id == first.ID || isTrue(next.Reused) || nextReplay.Id != next.Id ||
+		!slices.Equal(next.Options, options) || !slices.Equal(nextReplay.Options, options) {
+		t.Fatalf("new decision after answer and replay = %+v, %+v", next, nextReplay)
+	}
+}

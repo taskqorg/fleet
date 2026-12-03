@@ -466,6 +466,31 @@ func (q *Queries) ProblemLatestSeqForCause(ctx context.Context, cause string) (i
 	return seq, err
 }
 
+const problemLinkedTask = `-- name: ProblemLinkedTask :one
+SELECT t.id, t.project_id
+FROM problem p
+JOIN task t ON t.id = coalesce(
+ nullif(p.data->>'taskId', ''),
+ (SELECT c.entity_id FROM entity_code c WHERE c.code = p.work AND c.type = 'T'),
+ (SELECT e.task_id FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL)
+)
+WHERE p.id = $1::text AND t.tombstoned_at IS NULL
+ AND t.project_id = coalesce(p.project_id, (SELECT b.project_id FROM bot b WHERE b.id = p.owner_bot_id AND b.tombstoned_at IS NULL))
+`
+
+type ProblemLinkedTaskRow struct {
+	ID        string
+	ProjectID *string
+}
+
+// Prefer explicit task links over the task inferred from an execution.
+func (q *Queries) ProblemLinkedTask(ctx context.Context, id string) (ProblemLinkedTaskRow, error) {
+	row := q.db.QueryRow(ctx, problemLinkedTask, id)
+	var i ProblemLinkedTaskRow
+	err := row.Scan(&i.ID, &i.ProjectID)
+	return i, err
+}
+
 const problemMissed = `-- name: ProblemMissed :exec
 UPDATE problem SET misses = $1, text = coalesce($2, text), data = coalesce($3::jsonb, data)
 WHERE id = $4 AND (misses <> $1 OR text <> $2::text OR data <> $3::jsonb)

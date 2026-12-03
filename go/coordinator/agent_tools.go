@@ -28,7 +28,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, err
 	}
 	if rid := deref(r.Resume); rid != "" {
-		if r.Question != nil || r.RequestId != nil || r.TaskId != nil {
+		if r.Question != nil || r.RequestId != nil || r.TaskId != nil || r.Options != nil {
 			return nil, fail(400, "Use question + requestId for a fresh ask, or resume=<questionId> alone to read an existing answer; resume is not continuation prose")
 		}
 		row, err := q.db().TaskAskerQuestion(q.ctx(), rid)
@@ -89,10 +89,15 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		}
 		taskID, projectID = tid, tp
 	}
+	if taskID != "" {
+		if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+			return nil, err
+		}
+	}
 	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
 		return nil, err
 	} else if len(old) > 0 {
-		if old[0].Question != question || deref(old[0].TaskID) != taskID {
+		if old[0].Question != question || deref(old[0].TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) {
 			return nil, fail(409, "Question identity conflict")
 		}
 		return recOf(old[0]), nil
@@ -109,7 +114,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 			return nil, err
 		}
 	}
-	qu := agentQuestion{ID: newID(), ExecutionID: eid, SessionID: e.SessionID, ProjectID: agentOpt(projectID), TaskID: agentOpt(taskID), RequestID: rid, Question: question, State: "open", CreatedAt: nowMs()}
+	qu := agentQuestion{ID: newID(), ExecutionID: eid, SessionID: e.SessionID, ProjectID: agentOpt(projectID), TaskID: agentOpt(taskID), RequestID: rid, Question: question, Options: r.Options, State: "open", CreatedAt: nowMs()}
 	if err := agentQuestionPut(q, &qu); err != nil {
 		return nil, err
 	}
@@ -155,6 +160,11 @@ func questionAskerSession(question db.Question) string {
 
 // wakeQuestionReply retains the semantic receipt in the answer transaction.
 func wakeQuestionReply(q *Request, question db.Question) error {
+	// problemAnswerAfter wakes the problem owner. A linked task is context for
+	// that decision and must not send its answer to an unrelated task worker.
+	if jsonPathString(question.Data, "problemId") != "" {
+		return nil
+	}
 	if questionAskerSession(question) == "" && deref(question.TaskID) == "" {
 		return nil
 	}
