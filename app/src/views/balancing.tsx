@@ -319,21 +319,21 @@ export function Balancing() {
         <Button label="Spend" kind="quiet" onClick={e => openRoute('/spend', e.currentTarget as HTMLElement)} />
       </nav>
     </header>
+    <section aria-label="Placement and window" style={{ ...bar, ...box }}>
+      <div><strong>Placement order</strong>
+        <For each={read.data?.placementOrder} fallback={<p class="muted" style={{ margin: 0 }}>Current order unknown</p>}>{line => <p class="muted" style={{ margin: 0 }}>{line}</p>}</For>
+      </div>
+      <Choice label="Observation window" options={[...windows]} value={window()}
+        onChange={id => { const next = windows.find(w => w.id === id); if (next && !edit() && !busy()) setWindow(next.id); }} />
+      <Button label="Undo last change" icon="rotate-ccw" kind="quiet" busy={busy() && !edit()}
+        disabledReason={!receipt() ? 'No change to undo' : !current() || edit() ? 'Finish the current review or refresh Balancing' : undefined} onClick={undo} />
+      <Show when={selected()}><Button label="Clear highlight" kind="quiet" onClick={() => setSelected(undefined)} /></Show>
+    </section>
     <Show when={read.error}><ErrorBanner text={`Balancing could not be refreshed. ${read.error}`} onRetry={read.reload} /></Show>
     <Show when={!read.data && !read.error}><Skeleton rows={6} /></Show>
     <Show when={read.data}>{source => {
       const data = source;
       return <>
-        <section aria-label="Placement and window" style={{ ...bar, ...box }}>
-          <div><strong>Placement order</strong>
-            <For each={data().placementOrder}>{line => <p class="muted" style={{ margin: 0 }}>{line}</p>}</For>
-          </div>
-          <Choice label="Observation window" options={[...windows]} value={window()}
-            onChange={id => { const next = windows.find(w => w.id === id); if (next && !edit() && !busy()) setWindow(next.id); }} />
-          <Button label="Undo last change" icon="rotate-ccw" kind="quiet" busy={busy() && !edit()}
-            disabledReason={!receipt() ? 'No change to undo' : !current() || edit() ? 'Finish the current review or refresh Balancing' : undefined} onClick={undo} />
-          <Show when={selected()}><Button label="Clear highlight" kind="quiet" onClick={() => setSelected(undefined)} /></Show>
-        </section>
         <Show when={current()} fallback={<p class="muted" role="status">Showing the last observation. Current routing and measurements are unknown.</p>}>
           <For each={data().suggestions}>{s => <section aria-label="Unused quota" style={{ ...box, ...bar }}>
             <div><strong class="t-attention" style={{ color: 'var(--tone-fg)' }}>Unused quota expected</strong>
