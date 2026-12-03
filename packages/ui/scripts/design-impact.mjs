@@ -1,9 +1,13 @@
 import { sceneDirectory } from './scenes.ts';
 
-// Narrow positive classification. Unknown paths, including application bindings and server behavior,
-// require a trusted impact and normal-route review.
+// Classify only known nonvisual paths. Unknown paths and normal-route inputs
+// require protected impact review.
+const browserAssetServing = new Set(['go/coordinator/artifact_routes.go', 'go/update/ui.go']);
 const nonvisual = path =>
-  /^tests\/.*\.test\.(?:ts|mjs)$/.test(path) || /^go\/.*_test\.go$/.test(path) ||
+  /^tests\/.*\.test\.(?:ts|mjs)$/.test(path) ||
+  (/^go\/(?:.*\.(?:go|sql)|go\.(?:mod|sum))$/.test(path) && !browserAssetServing.has(path)) ||
+  /^docs\/(?!design-system\/).*\.md$/.test(path) ||
+  /^scripts\/(?:(?:check|connections-import|delivery-latency|host-secret|key-add|watch-landing|watch-landings)\.sh|docs-report\.ts)$/.test(path) ||
   /^(?:README\.md|packages\/ui\/book\/README\.md)$/.test(path);
 
 export function designImpact(paths, scenes) {

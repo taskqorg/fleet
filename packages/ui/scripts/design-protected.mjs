@@ -89,7 +89,9 @@ export async function verifyProtectedDesignCandidate(event, adapter) {
 
   const receipt = { kind: event.kind, repository: event.repository, target: event.target, base: event.base, head: event.head,
     ...(event.kind === 'pull_request' ? { number: event.number } : { members: members.map(({ number, head }) => ({ number, head })) }) };
-  if (!scope.size) return { ...receipt, classification: 'nonvisual' };
+  if (!scope.size) return { ...receipt, classification: 'nonvisual', ...(!impact.unknown.length && {
+    reason: 'Nonvisual: no changed paths require protected normal-route review',
+  }) };
 
   const parity = await adapter.measureParity(event, [...scope]);
   requireFence(parity, event);

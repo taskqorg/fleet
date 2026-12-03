@@ -229,6 +229,33 @@ export function vmBackendConfigured() {
   catch (error) { if (error.code === 'ENOENT') return false; return true; }
 }
 
+export async function measureImpact(event, paths, git, evidence, read = readTrusted) {
+  let policy;
+  try { policy = loadPolicy(read); }
+  catch (err) {
+    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0]);
+    throw new VerificationWait('The protected route policy could not be loaded');
+  }
+  evidence.policy = policy.hash;
+  const base = await git.diffBase(event);
+  const pathsToCases = Object.create(null);
+  const unmapped = [];
+  const measured = evidence.impact = [];
+  for (const path of paths) {
+    const before = await git.fingerprint(base, path), after = await git.fingerprint(event.head, path);
+    const row = policy.mapping.get(JSON.stringify([path, before, after]));
+    if (!row) unmapped.push(path);
+    measured.push({ path, before, after, ...(row && { cases: row.cases, reason: row.reason }) });
+    if (row) {
+      if (row.cases.length && !renderedSource.test(path))
+        throw new DesignBlocked('The normal app fixture does not execute this visual input: ' + path);
+      pathsToCases[path] = row.cases;
+    }
+  }
+  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0]);
+  return { ...event, paths: pathsToCases, policy };
+}
+
 export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed } = {}) {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
   const configPath = '/etc/fleet-design-verifier/vm-backend.json';
@@ -264,32 +291,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
     policyIsCurrent(hash) {
       return sha256(readPolicy(readTrusted).raw) === hash;
     },
-    async impact(event, paths, git, evidence) {
-      let policy;
-      try { policy = loadPolicy(); }
-      catch (err) {
-        if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent');
-        throw new VerificationWait('The protected route policy could not be loaded');
-      }
-      evidence.policy = policy.hash;
-      const base = await git.diffBase(event);
-      const pathsToCases = Object.create(null);
-      const unmapped = [];
-      const measured = evidence.impact = [];
-      for (const path of paths) {
-        const before = await git.fingerprint(base, path), after = await git.fingerprint(event.head, path);
-        const row = policy.mapping.get(JSON.stringify([path, before, after]));
-        if (!row) unmapped.push(path);
-        measured.push({ path, before, after, ...(row && { cases: row.cases, reason: row.reason }) });
-        if (row) {
-          if (row.cases.length && !renderedSource.test(path))
-            throw new DesignBlocked('The normal app fixture does not execute this visual input: ' + path);
-          pathsToCases[path] = row.cases;
-        }
-      }
-      if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0]);
-      return { ...event, paths: pathsToCases, policy };
-    },
+    impact: measureImpact,
     async measure(event, git, policy, selected, evidence, readOriginal) {
       for (const [path, expected] of Object.entries(build.files)) {
         if (await git.fingerprint(event.head, path) !== expected)

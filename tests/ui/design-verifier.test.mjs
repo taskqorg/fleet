@@ -14,7 +14,7 @@ import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
 import { evaluate } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
-import { loadPolicy } from '../../deploy/design-verifier/parity.mjs';
+import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
 
 test('the pinned Playwright handle query runs the opener engine beyond main-world interception', async () => {
   const require = createRequire(import.meta.url);
@@ -136,8 +136,17 @@ test('the verifier gives each original head its own receipt and fences the cumul
   work('switch', '-qc', 'first');
   const first = commit('README.md', 'first');
   work('switch', '-qc', 'unknown', base);
-  const second = commit('standalone.txt', 'unknown change');
+  const visualPath = 'app/src/standalone.tsx';
+  mkdirSync(join(path, 'app/src'), { recursive: true });
+  const second = commit(visualPath, 'unmapped app change');
   work('switch', '-qc', 'second', base);
+  mkdirSync(join(path, 'go/coordinator/queries'), { recursive: true });
+  mkdirSync(join(path, 'docs'));
+  commit('go/coordinator/telegram.go', 'backend Go change');
+  commit('go/coordinator/queries/telegram.sql', 'backend SQL change');
+  commit('docs/telegram.md', 'backend documentation change');
+  mkdirSync(join(path, 'scripts'));
+  commit('scripts/host-secret.sh', 'nonvisual script change');
   mkdirSync(join(path, 'tests'));
   const safeSecond = commit('tests/standalone.test.mjs', 'only test evidence');
   work('switch', '-qc', 'queue', base);
@@ -223,9 +232,27 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.match(retried.reason, /Waiting for a protected check on an original PR head/);
   assert.equal((await evaluate(firstPR, deps)).conclusion, 'success');
   assert.equal((await evaluate(group, deps)).conclusion, null);
-  assert.equal((await evaluate(secondPR, deps)).conclusion, 'success');
-  const grouped = await evaluate(group, deps);
+  // T-FLT-441: the production impact reader receives ENOENT for both policy versions.
+  let policyReads = 0;
+  const withoutPolicy = { ...deps, runner: {
+    impact: (event, paths, git, evidence) => measureImpact(event, paths, git, evidence, () => {
+      policyReads++;
+      throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
+    }),
+  } };
+  const backend = await evaluate(secondPR, withoutPolicy);
+  assert.equal(backend.conclusion, 'success');
+  assert.equal(backend.classification, 'nonvisual');
+  assert.match(backend.reason, /no changed paths require protected normal-route review/);
+  const grouped = await evaluate(group, withoutPolicy);
   assert.equal(grouped.conclusion, 'success');
+  assert.equal(grouped.classification, 'nonvisual');
+  assert.equal(policyReads, 0);
+  const missingPolicy = await evaluate(unknown, withoutPolicy);
+  assert.equal(missingPolicy.conclusion, null);
+  assert.equal(missingPolicy.evidenceState, 'unknown');
+  assert.equal(missingPolicy.reason, 'Protected normal-route impact policy is absent for ' + visualPath);
+  assert.equal(policyReads, 2);
   assert.equal(grouped.head, head);
   assert.equal(grouped.appId, appId);
   const retained = JSON.parse(readFileSync(join(path, 'receipts', grouped.externalId + '.json'), 'utf8'));
