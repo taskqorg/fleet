@@ -597,14 +597,16 @@ function watch(m: Mounted) {
   }
   opFeed ??= subscribe({
     resync: () => {
-      // A read still on its way started after the new cursor (reads wait for the gate), so it is current already;
-      // every other mounted read, a failed one included, reads again.
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
-        if (f && f.started > Math.max(f.shown, f.failed)) continue;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && decisionRead(x.name)) invalidateDoc(d);
-        readOrDefer(x);
+        if (d && decisionRead(x.name)) {
+          // A same-identity rebase can keep a read from before the new cursor in flight.
+          invalidateDoc(d);
+          readOrDefer(x);
+        } else if (!f || f.started <= Math.max(f.shown, f.failed)) {
+          readOrDefer(x);
+        }
       }
       for (const [k, d] of docs) if (!flights.get(k)?.readers.size) invalidateDoc(d);
     },
