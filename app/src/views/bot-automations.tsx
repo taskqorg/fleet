@@ -11,6 +11,7 @@ import { onClear } from '../offline.ts';
 
 // A bot's automations are its triggers (docs/designs/fleet-triggers.md): trigger_list {botId}, trigger_save.
 type Automation = Ops['trigger_list']['reply']['triggers'][number];
+type TriggerPatch = NonNullable<Ops['trigger_save']['request']['settings']>;
 /** The form's view of a trigger: manual, a daily schedule, or Needs you (a change check each pass). */
 type Settings = { name: string; instructions: string; kind: 'manual' | 'schedule' | 'needs_you'; scheduleTime: string; scheduleZone: string; event: 'none' | 'all' | 'question' | 'execution'; enabled: boolean };
 
@@ -29,7 +30,7 @@ const shown = (passMs: number) => (t: Automation) => t.settings.when !== 'every'
   t.settings.ifChanged.length > 0 && t.settings.ifChanged.every(k => k === 'question' || k === 'execution'));
 
 /** The trigger settings of the form; Needs you checks every pass (passMs, from trigger_list). */
-function triggerOf(s: Settings, passMs: number): Ops['trigger_save']['request']['settings'] {
+function triggerOf(s: Settings, passMs: number): TriggerPatch {
   const base = { name: s.name, text: s.instructions, enabled: s.enabled };
   if (s.kind === 'schedule') return { ...base, when: 'daily', dailyTime: s.scheduleTime, dailyZone: s.scheduleZone, ifChanged: [] };
   if (s.kind === 'manual') return { ...base, when: 'manual', ifChanged: [] };
@@ -37,7 +38,7 @@ function triggerOf(s: Settings, passMs: number): Ops['trigger_save']['request'][
 }
 
 /** Keep settings the editor does not present, including daily change filters, on an in-place edit. */
-function triggerPatch(s: Settings, base: Settings, passMs: number): Ops['trigger_save']['request']['settings'] {
+function triggerPatch(s: Settings, base: Settings, passMs: number): TriggerPatch {
   const next = triggerOf(s, passMs);
   if (s.kind !== base.kind) return next;
   return {
