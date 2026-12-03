@@ -250,12 +250,25 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	var other contract.BotSettingsSaveReply
 	e.opInto(t, "bot_settings_save", doc{"botId": newID(), "projectId": "specq", "baseRevision": 0,
 		"settings": doc{"name": "Another bot", "purpose": "Verify wake scope", "profileId": "pm"}}, owner, &other)
+	e.opInto(t, "bot_pause", doc{"botId": other.Bot.Id, "paused": true}, owner, &paused)
 	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": other.Bot.Id, "baseRevision": 0,
-		"settings": doc{"name": "Reused trigger ID", "when": "manual", "enabled": true}}, owner, &saved)
+		"settings": doc{"name": "Reused trigger ID", "when": "daily", "dailyTime": "09:30", "dailyZone": "UTC", "enabled": true}}, owner, &saved)
 	var otherTriggers contract.TriggerListReply
 	e.opInto(t, "trigger_list", doc{"botId": other.Bot.Id}, owner, &otherTriggers)
 	if len(otherTriggers.Triggers) != 1 || otherTriggers.Triggers[0].LastRun != nil {
 		t.Fatalf("a replacement adopted a different bot's skipped wake: %+v", otherTriggers)
+	}
+	for range 2 {
+		if err := triggerPass(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var replacementRuns contract.BotRunsReply
+	e.opInto(t, "bot_runs", doc{"botId": other.Bot.Id, "automationId": triggerID}, owner, &replacementRuns)
+	if len(replacementRuns.Runs) != 1 || replacementRuns.Runs[0].Id == run.Id ||
+		replacementRuns.Runs[0].State != contract.BotRunStateSkipped || replacementRuns.Runs[0].Automation == nil ||
+		replacementRuns.Runs[0].Automation.Name != "Reused trigger ID" {
+		t.Fatalf("replacement did not retain its own skip for the same slot: %+v", replacementRuns)
 	}
 
 	subjectTrigger := newID()

@@ -107,7 +107,7 @@ Project draft fields use controlled `TextField` values; typing changes only the 
 
 An unverified save retains its original operation body and request identity separately from newer edits. After revalidation, Retry original save is explicit and sends only that frozen body. Verified readback advances the base; it clears the submitted draft only when no newer input exists.
 
-If a newer saved revision supersedes an acknowledged save, the editor keeps the receipt and offers an explicit rebase. Fleet reapplies fields and context file text changed after that submission to the freshly read project. A conflict without an acknowledgement uses the original edit base. The operator reviews the resulting draft before saving again.
+If a newer saved revision supersedes an acknowledged save, the editor keeps the receipt and offers an explicit rebase. Fleet reapplies fields and context file text changed after that submission to the freshly read project. A conflict without an acknowledgement uses the original edit base. When both versions change an ordered list and its rows cannot be matched in order, the editor shows the saved list and asks which list to keep. The operator reviews the resulting draft before saving again.
 
 Creation fields become editable only after the validated actor scope and any authored draft have been restored. A late initialization cannot overwrite input typed into an already usable form; an authored project ID is never used as an authorization lookup.
 

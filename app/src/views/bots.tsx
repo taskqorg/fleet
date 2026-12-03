@@ -730,6 +730,12 @@ function BotSettingsForm(props: {
     const submittedSettings = settings();
     const submittedMemory = memory();
     try {
+      const earlierReceipt = kind === 'settings' ? settingsDraft.draft().acknowledged : memoryDraft.draft().acknowledged;
+      if (props.bot && earlierReceipt !== undefined) {
+        setConflict((await readback.refresh()).bot);
+        setStatus('Review the current value before saving again.');
+        return;
+      }
       const reply = kind === 'settings'
         ? await writeOnce('bot_settings_save', { botId, projectId: projectId(), baseRevision: settingsDraft.draft().revision, settings: submittedSettings }, () => setStatus('Confirming save…'), { signal })
         : await writeOnce('bot_memory_save', { botId, baseRevision: memoryDraft.draft().revision, memory: submittedMemory }, () => setStatus('Confirming save…'), { signal });
@@ -737,6 +743,8 @@ function BotSettingsForm(props: {
         props.onSaved(reply.bot);
         return;
       }
+      if (kind === 'settings') settingsDraft.acknowledge(submittedSettings);
+      else memoryDraft.acknowledge(submittedMemory);
       setStatus('Checking the saved revision…');
       const observed = (await readback.refresh()).bot;
       const match = kind === 'settings'
@@ -799,9 +807,15 @@ function BotSettingsForm(props: {
             { label: 'Revision', value: String(current.revision) },
           ]} />
           <Button label="Keep draft and use this revision" onClick={() => {
-            if (props.memoryOnly) memoryDraft.rebase(current.memory ?? '', current.memoryRevision, memory());
-            else settingsDraft.rebase(current.settings, current.revision,
-              reapplyConfigurationEdits(settingsDraft.draft().base, settings(), current.settings));
+            if (props.memoryOnly) {
+              const draft = memoryDraft.draft();
+              const saved = current.memory ?? '';
+              memoryDraft.rebase(saved, current.memoryRevision, draft.value === (draft.acknowledged ?? draft.base) ? saved : draft.value);
+            } else {
+              const draft = settingsDraft.draft();
+              settingsDraft.rebase(current.settings, current.revision,
+                reapplyConfigurationEdits(draft.acknowledged ?? draft.base, draft.value, current.settings));
+            }
             setConflict(undefined);
             setError('');
           }} />
@@ -810,7 +824,8 @@ function BotSettingsForm(props: {
       <Show when={!props.memoryOnly} fallback={
         <DetailSection title="Edit project memory">
           <TextField label="Memory" multiline value={memory()} onChange={value => memoryDraft.write(value)} />
-          <Button label="Save memory" kind="primary" busy={busy()} disabledReason={saveDisabled()} onClick={() => void save('memory')} />
+          <Button label={memoryDraft.draft().acknowledged === undefined ? 'Save memory' : 'Review saved memory'}
+            kind="primary" busy={busy()} disabledReason={saveDisabled()} onClick={() => void save('memory')} />
         </DetailSection>
       }>
       <DetailSection title={props.bot ? 'Edit bot settings' : 'Settings'}>
@@ -823,7 +838,8 @@ function BotSettingsForm(props: {
           disabledReason={projectId() ? undefined : 'Select a project first'} loading={!!projectId() && !presets.data && !presets.error} error={presets.error} onRetry={presets.reload} />
         <TextField label="Instructions" multiline value={settings().instructions} onChange={v => field('instructions', v)} />
         <TextField label="SOUL" multiline value={settings().soul} onChange={v => field('soul', v)} />
-        <Button label={props.bot ? 'Save settings' : 'Create bot'} kind="primary" busy={busy()} disabledReason={saveDisabled()} onClick={() => void save('settings')} />
+        <Button label={props.bot ? settingsDraft.draft().acknowledged === undefined ? 'Save settings' : 'Review saved settings' : 'Create bot'}
+          kind="primary" busy={busy()} disabledReason={saveDisabled()} onClick={() => void save('settings')} />
       </DetailSection>
       <Show when={props.canEdit && props.bot}>{bot => <BotAvatarField bot={bot()} onSaved={b => props.onIdentitySaved?.(b)} />}</Show>
       <Show when={props.canEdit && props.bot}>{bot => <BotIdentityField bot={bot()} onSaved={b => props.onIdentitySaved?.(b)} />}</Show>

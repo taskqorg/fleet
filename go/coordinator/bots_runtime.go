@@ -646,8 +646,10 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if req.Trigger == nil {
 			return nil, "", false, nil
 		}
+		requestID := firstString(req.DedupKey, newID())
 		return nil, "", false, q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{TriggerID: triggerID,
-			RequestID: firstString(req.DedupKey, newID()), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),
+			RequestID: fmt.Sprintf("%d:%s", req.Trigger.CreatedAt.UnixMicro(), requestID), LegacyRequestID: requestID,
+			TriggerCreatedAt: tstz(req.Trigger.CreatedAt), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),
 			TriggerName: &wake.Name, TriggerRevision: &wake.Revision, BotID: &b.Id})
 	}
 	s, err := botConversation(q, b, req.Thread)

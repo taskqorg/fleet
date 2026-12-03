@@ -463,6 +463,11 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
       return { path, href: root + blob + rev + '/' + path.split('/').map(encodeURIComponent).join('/') };
     }).filter(file => file.path);
   }));
+  const fleetContract = createMemo(() => {
+    const repo = props.projectId === 'fleet' && repos().find(r => repoLink(r) === 'https://github.com/taskqorg/fleet');
+    const branch = repo && str(repo.defaultBranch);
+    return repo && branch ? repoLink(repo) + '/blob/' + encodeURIComponent(branch) + '/fleet.md' : undefined;
+  });
   const fromBot = () => /^\/library\/bots\//.test(workParent(''));
   const closeSource = () => closeWork(setupPath());
   return (
@@ -589,6 +594,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 { label: 'Saved revision', value: String(doc.data?.revision ?? 'Unknown') },
                 { label: 'Inherited retention', value: 'No shared age-based rule' },
               ]}>
+                <Show when={fleetContract()} keyed>{href => <p><a href={href}>Open fleet.md</a></p>}</Show>
                 <For each={pinnedSources()}>{file => <p><a href={file.href}>{file.path}</a></p>}</For>
                 <For each={repos()}>{r => <Show when={repoLink(r)} keyed>{href => <p><a href={href}>Open {remoteParts(str(r.remote)).path}</a></p>}</Show>}</For>
               </ConfigurationSource>

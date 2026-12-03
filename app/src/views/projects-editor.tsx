@@ -24,35 +24,50 @@ export const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const recs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRec) : []);
 
-function rebaseProjectValue(base: unknown, edited: unknown, saved: unknown): unknown {
+type ListReconciliation = { fields: Set<string>; useDraft: boolean };
+
+function listLayout(values: unknown[]): string[] | null {
+  const keys = values.map(value => isRec(value) ? str(value.id) || str(value.scope) || str(value.hostId) : '');
+  return keys.every(Boolean) && new Set(keys).size === keys.length ? keys : null;
+}
+
+function rebaseProjectValue(base: unknown, edited: unknown, saved: unknown, lists: ListReconciliation, field: string): unknown {
   if (canonical(edited) === canonical(base)) return saved;
-  if (isRec(base) && isRec(edited) && isRec(saved)) return rebaseProjectFields(base, edited, saved);
-  if (Array.isArray(base) && Array.isArray(edited) && Array.isArray(saved)
-      && base.length === edited.length && base.length === saved.length) {
-    return edited.map((item, index) => rebaseProjectValue(base[index], item, saved[index]));
+  if (canonical(saved) === canonical(base) || canonical(saved) === canonical(edited)) return edited;
+  if (isRec(base) && isRec(edited) && isRec(saved)) return rebaseProjectFields(base, edited, saved, lists, field);
+  if ([base, edited, saved].some(Array.isArray)) {
+    if (Array.isArray(base) && Array.isArray(edited) && Array.isArray(saved)) {
+      const layout = listLayout(base);
+      if (layout && canonical(layout) === canonical(listLayout(edited)) && canonical(layout) === canonical(listLayout(saved))) {
+        return edited.map((item, index) => rebaseProjectValue(base[index], item, saved[index], lists, field));
+      }
+    }
+    lists.fields.add(field);
+    return lists.useDraft ? edited : saved;
   }
   return edited;
 }
 
-function rebaseProjectFields(base: Record<string, unknown>, edited: Record<string, unknown>, saved: Record<string, unknown>): Record<string, unknown> {
+function rebaseProjectFields(base: Record<string, unknown>, edited: Record<string, unknown>, saved: Record<string, unknown>,
+  lists: ListReconciliation, field?: string): Record<string, unknown> {
   const next = { ...saved };
   for (const key of new Set([...Object.keys(base), ...Object.keys(edited)])) {
     const original = Object.hasOwn(base, key) ? base[key] : undefined;
     const draft = Object.hasOwn(edited, key) ? edited[key] : undefined;
     const current = Object.hasOwn(saved, key) ? saved[key] : undefined;
     if (canonical(draft) === canonical(original)) continue;
-    if (!Object.hasOwn(edited, key)) {
+    const value = rebaseProjectValue(original, draft, current, lists, field ?? key);
+    if (value === undefined && !Object.hasOwn(edited, key)) {
       delete next[key];
     } else {
-      const value = rebaseProjectValue(original, draft, current);
       Object.defineProperty(next, key, { value, enumerable: true, writable: true, configurable: true });
     }
   }
   return next;
 }
 
-function rebaseProjectBundle(base: Bundle, edited: Bundle, saved: Bundle): Bundle {
-  const settings = rebaseProjectFields(base.settings, edited.settings, saved.settings);
+function rebaseProjectBundle(base: Bundle, edited: Bundle, saved: Bundle, lists: ListReconciliation): Bundle {
+  const settings = rebaseProjectFields(base.settings, edited.settings, saved.settings, lists);
   const originalFiles = new Map(base.contextFiles.map(file => [file.path, file.text]));
   const files = new Map(saved.contextFiles.map(file => [file.path, file]));
   for (const file of edited.contextFiles) {
@@ -365,12 +380,18 @@ export function ProjectEditor(props: {
     const changed = saved && (saved.revision !== revision() || (saved.repoSha ?? null) !== repoSha());
     return conflict() && changed && !current.error && !current.stale && current.state === 'current' ? saved : null;
   };
-  const rebaseEdit = (saved: Detail) => {
+  const conflictBaseContent = () => pendingSave?.acknowledged ? pendingSave.body.content : editBase?.content;
+  const reconcile = (saved: Detail, useDraft: boolean) => {
+    const base = conflictBaseContent();
+    const lists = { fields: new Set<string>(), useDraft };
+    const value = base ? rebaseProjectBundle(base, bundle(), saved.content, lists) : saved.content;
+    return { value, fields: [...lists.fields] };
+  };
+  const rebaseEdit = (saved: Detail, useDraft = false) => {
     if (!editBase) return;
     const content: Bundle = saved.content;
     // Acknowledged input is already saved. Carry forward only changes made since that submission.
-    const base = pendingSave?.acknowledged ? pendingSave.body.content : editBase.content;
-    const next = rebaseProjectBundle(base, latest, content);
+    const next = reconcile(saved, useDraft).value;
     baseline = JSON.stringify(content);
     editBase = { content, revision: saved.revision, contentSha: saved.contentSha, repoSha: saved.repoSha ?? null };
     setRevision(saved.revision);
@@ -385,8 +406,10 @@ export function ProjectEditor(props: {
   };
 
   const conflictRecovery = () => (
-      <Show when={freshConflictBase()} keyed>{saved =>
-        <DetailSection title={props.retentionOnly ? 'Current saved rules' : 'Current saved project'}>
+      <Show when={freshConflictBase()} keyed>{saved => {
+        const conflictingLists = createMemo(() => reconcile(saved, false).fields);
+        const sourceMissing = () => (saved.repoSha ?? null) !== repoSha() && !saved.repositorySource ? 'Repository source unavailable' : undefined;
+        return <DetailSection title={props.retentionOnly ? 'Current saved rules' : 'Current saved project'}>
           <Show when={props.retentionOnly} fallback={<p>Fleet reapplies your edited fields to this revision. Review the result before saving.</p>}>
             <For each={retentionRules((saved.content as Bundle).settings.artifact_rules)} fallback={<Empty text="No saved retention rules." />}>
               {rule => <p>{retentionRuleLabel(rule)}</p>}
@@ -401,11 +424,26 @@ export function ProjectEditor(props: {
               </Disclosure>
             </Show>
           </Show>
-          <Button label={props.retentionOnly ? 'Keep draft rules and use this revision' : 'Keep my edits and use this revision'}
-            disabledReason={(saved.repoSha ?? null) !== repoSha() && !saved.repositorySource ? 'Repository source unavailable' : undefined}
-            onClick={() => rebaseEdit(saved)} />
-        </DetailSection>
-      }</Show>
+          <Show when={conflictingLists().length > 0} fallback={
+            <Button label={props.retentionOnly ? 'Keep draft rules and use this revision' : 'Keep my edits and use this revision'}
+              disabledReason={sourceMissing()} onClick={() => rebaseEdit(saved)} />
+          }>
+            <p>Both versions changed an ordered list. Choose which list to keep before saving.</p>
+            <Show when={!props.retentionOnly}>
+              <Disclosure summary="Inspect current saved lists">
+                <CodeEditor label="Current saved lists" value={JSON.stringify(Object.fromEntries(conflictingLists().map(key => [key, (saved.content as Bundle).settings[key]])), null, 2)}
+                  onChange={() => undefined} disabledReason="Saved project settings" />
+              </Disclosure>
+            </Show>
+            <div class="row">
+              <Button label={props.retentionOnly ? 'Keep current saved rules' : 'Keep current saved lists'}
+                disabledReason={sourceMissing()} onClick={() => rebaseEdit(saved)} />
+              <Button label={props.retentionOnly ? 'Replace current rules with draft' : 'Replace current lists with draft'}
+                disabledReason={sourceMissing()} onClick={() => rebaseEdit(saved, true)} />
+            </div>
+          </Show>
+        </DetailSection>;
+      }}</Show>
   );
 
   const retentionFields = () => (

@@ -285,23 +285,32 @@ func (q *Queries) TriggerList(ctx context.Context, arg TriggerListParams) ([]Tri
 
 const triggerLogSkip = `-- name: TriggerLogSkip :exec
 INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision, bot_id)
-VALUES ($1, $2, $3, $4, $5, 'skipped',
-        $6, $7, $8)
+SELECT $1, $2, $3, $4, $5, 'skipped',
+       $6, $7, $8
+WHERE NOT EXISTS (
+  SELECT 1 FROM trigger_log l
+  WHERE l.trigger_id = $1 AND l.request_id = $9
+    AND l.bot_id = $8 AND l.project_id = $3
+    AND l.at >= $10::timestamptz
+)
 ON CONFLICT (trigger_id, request_id) DO NOTHING
 `
 
 type TriggerLogSkipParams struct {
-	TriggerID       string
-	RequestID       string
-	ProjectID       *string
-	Reason          string
-	Cause           *string
-	TriggerName     *string
-	TriggerRevision *int32
-	BotID           *string
+	TriggerID        string
+	RequestID        string
+	ProjectID        *string
+	Reason           string
+	Cause            *string
+	TriggerName      *string
+	TriggerRevision  *int32
+	BotID            *string
+	LegacyRequestID  string
+	TriggerCreatedAt pgtype.Timestamptz
 }
 
 // A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
+// The request key includes the trigger instance. Match old-format retries only within the same instance.
 func (q *Queries) TriggerLogSkip(ctx context.Context, arg TriggerLogSkipParams) error {
 	_, err := q.db.Exec(ctx, triggerLogSkip,
 		arg.TriggerID,
@@ -312,6 +321,8 @@ func (q *Queries) TriggerLogSkip(ctx context.Context, arg TriggerLogSkipParams) 
 		arg.TriggerName,
 		arg.TriggerRevision,
 		arg.BotID,
+		arg.LegacyRequestID,
+		arg.TriggerCreatedAt,
 	)
 	return err
 }

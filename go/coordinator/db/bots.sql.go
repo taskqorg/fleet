@@ -629,7 +629,7 @@ SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request
          THEN 'confirmed' ELSE 'unconfirmed' END, false, l.reason, '', 'trigger', NULL::text, NULL::text,
        l.trigger_id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz
 FROM trigger_log l
-LEFT JOIN trigger t ON t.id = l.trigger_id
+LEFT JOIN trigger t ON t.id = l.trigger_id AND l.at >= t.created_at
 JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
 WHERE l.project_id IS NOT NULL
 ), ordered AS (

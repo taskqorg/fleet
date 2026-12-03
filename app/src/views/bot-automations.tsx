@@ -91,6 +91,21 @@ export function BotAutomations(props: {
   const projectSetup = () => projectFacetPath(props.bot.projectId, 'setup');
   const source = createMemo(() => read.data?.triggers.find(a => a.id === props.source));
   const current = () => read.state === 'current' && !read.stale && !read.error;
+  // The opener must survive source readback while its Setup pane is active.
+  const sourceRows = [
+    { label: 'Source', value: <>{source()?.settings.name ?? 'Automation unavailable'}</> },
+    { label: 'Scope', value: <>{props.bot.settings.name + ' within ' + props.projectName}</> },
+    { label: 'Revision', value: <>{String(source()?.revision ?? 'Unknown')}</> },
+    { label: 'Inherited profile', value: <Show when={props.bot.settings.profileId} fallback="No profile selected">
+      <a href={profilePath()} onClick={event => {
+        if (event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        go(profilePath(), { retainSource: true, opener: event.currentTarget });
+      }}>{profile() ?? 'Saved Fleet profile'}</a>
+    </Show> },
+    { label: 'Tools and access', value: <Button label="Project Setup" icon="folder-open" returnKey="automation-project"
+      onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} /> },
+  ];
 
   const act = async (automation: Automation, action: 'enable' | 'pause' | 'run') => {
     if (busy() || !current() || !read.data?.canManage) return;
@@ -132,18 +147,7 @@ export function BotAutomations(props: {
       <Show when={read.data}>
         <Switch>
           <Match when={props.source}>
-            <ConfigurationSource onClose={() => props.onSource(null)} rows={[
-              { label: 'Source', value: source()?.settings.name ?? 'Automation unavailable' },
-              { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
-              { label: 'Revision', value: String(source()?.revision ?? 'Unknown') },
-              { label: 'Inherited profile', value: props.bot.settings.profileId ? <a href={profilePath()} onClick={event => {
-                if (event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-                event.preventDefault();
-                go(profilePath(), { retainSource: true, opener: event.currentTarget });
-              }}>{profile() ?? 'Saved Fleet profile'}</a> : 'No profile selected' },
-              { label: 'Tools and access', value: <Button label="Project Setup" icon="folder-open" returnKey="automation-project"
-                onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} /> },
-            ]} />
+            <ConfigurationSource onClose={() => props.onSource(null)} rows={sourceRows} />
           </Match>
           <Match when={props.edit}>
             <Show when={props.edit} keyed>{edit => (
@@ -272,7 +276,11 @@ function AutomationEditor(props: {
   const showConflict = async () => {
     try {
       const { triggers } = await props.readBack();
-      if (!signal.aborted) setConflict(triggers.find(item => item.id === draft.draft().value.id));
+      if (!signal.aborted) {
+        const current = triggers.find(item => item.id === draft.draft().value.id);
+        if (current) setConflict(current);
+        else setError('The current automation is unavailable. Your draft is still here.');
+      }
     } catch {
       if (!signal.aborted) setError('Revision changed. The current value is unavailable. Your draft is still here.');
     }
@@ -286,6 +294,12 @@ function AutomationEditor(props: {
   const save = async () => {
     if (busy() || !props.canManage || conflict()) return;
     const submitted = draft.draft();
+    if (submitted.acknowledged !== undefined) {
+      setBusy(true); setError(''); setNote('');
+      try { await showConflict(); }
+      finally { if (!signal.aborted) setBusy(false); }
+      return;
+    }
     const { id, settings: s } = submitted.value;
     // A new automation retains its identity across reload and an uncertain write.
     draft.write(submitted.value);
@@ -307,6 +321,7 @@ function AutomationEditor(props: {
         id, baseRevision: submitted.revision, botId: props.bot.id,
         settings: changes,
       }, () => setNote('Confirming save…'), { signal });
+      draft.acknowledge(submitted.value);
       setNote('Checking the saved revision…');
       const { triggers } = await props.readBack();
       const observed = triggers.find(item => item.id === id);
@@ -357,7 +372,9 @@ function AutomationEditor(props: {
           ]} />
           <Button label="Keep draft and use this revision" onClick={() => {
             const saved = { id: current.id, settings: settingsOf(current) };
-            draft.rebase(saved, current.revision, { id: current.id, settings: reapplyConfigurationEdits(draft.draft().base.settings, settings(), saved.settings) });
+            const edited = draft.draft();
+            const base = edited.acknowledged ?? edited.base;
+            draft.rebase(saved, current.revision, { id: current.id, settings: reapplyConfigurationEdits(base.settings, edited.value.settings, saved.settings) });
             setConflict(undefined);
             setError('');
           }} />
@@ -382,7 +399,9 @@ function AutomationEditor(props: {
           onChange={event => patch({ event: event as Settings['event'] })} />
       </Show>
       <div class="row" style={{ gap: 'var(--space-2)' }}>
-        <Button label={initial ? 'Save changes' : 'Create automation'} kind="primary" busy={busy()} disabledReason={!props.canManage ? 'Editing authority unavailable' : conflict() ? 'Review the current saved revision' : undefined} onClick={() => void save()} />
+        <Button label={draft.draft().acknowledged !== undefined ? 'Review saved automation' : initial ? 'Save changes' : 'Create automation'}
+          kind="primary" busy={busy()} disabledReason={!props.canManage ? 'Editing authority unavailable' : conflict() ? 'Review the current saved revision' : undefined}
+          onClick={() => void save()} />
         <Button label="Cancel" disabledReason={busy() ? 'Save pending' : undefined} onClick={props.onClose} />
       </div>
       <Show when={note()}>{msg => <p role="status" class="muted">{msg()}</p>}</Show>
