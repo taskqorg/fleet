@@ -20,11 +20,13 @@ export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapsh
   const key = row?.dataset.key;
   const rowSelector = key ? `[data-key="${CSS.escape(key)}"]` : '';
   const returnKey = opener?.dataset.returnKey;
+  const treeKey = opener?.dataset.treeKey;
   const menu = opener?.closest<HTMLElement>('.tab-menu [data-workspace]')?.dataset.workspace;
   let focus: string | undefined;
   if (rowSelector && opener?.classList.contains('row-link')) focus = rowSelector + ' .row-link';
   else if (rowSelector && opener?.classList.contains('row-spend')) focus = rowSelector + ' .row-spend';
   else if (returnKey) focus = `${rowSelector ? rowSelector + ' ' : ''}[data-return-key="${CSS.escape(returnKey)}"]`;
+  else if (treeKey) focus = `[data-tree-key="${CSS.escape(treeKey)}"]`;
   else if (label && opener) focus = `${rowSelector ? rowSelector + " " : ""}${opener.tagName.toLowerCase()}[aria-label="${CSS.escape(label)}"]`;
   else if (opener instanceof HTMLAnchorElement && opener.getAttribute('href'))
     focus = `${rowSelector ? rowSelector + ' ' : ''}a[href="${CSS.escape(opener.getAttribute('href')!)}"]`;

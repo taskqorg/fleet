@@ -580,6 +580,8 @@ Coordinator-approved bounded plan: New experiment opens a work-area form over th
 
 ## 2026-11-25: Balancing lives on Live as items
 
+Superseded for placement by [System › Balancing](pages/system.md#balancing).
+
 * **Question (owner):** one place that decides where and on what work runs: take a host out, pin a project to hosts and subscriptions, keep personal subscriptions personal, see quota that will go unused, and say "Antigravity wherever possible" instead of one fixed model per profile; shown one item at a time and changed by voice through HAL0.
 * **Options** (drawn in Fleet tokens on the board home's `drafts/balancing.bl`): A, a band of rules as sentences on top of Live; B, a Balancing root in System with Live showing one summary line; C, a Balance block on Live with one line per host, subscription, model class and pinned project, each with its own state and why, and no rule list.
 * **Choice (owner):** C. A profile names a shared model class, not one model. Quota that will go unused is shown and HAL0 offers the preference; Fleet never switches on its own.

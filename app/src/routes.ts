@@ -22,6 +22,7 @@ export const ROUTES: readonly (readonly [earlier: string, target: string])[] = [
   ['/problems', '/system/problems'],
   ['/access', '/system/access'],
   ['/keys', '/system/connections'],
+  ['/balancing', '/system/balancing'],
   ['/spend', '/system/spend'],
   ['/humans', '/system/people'],
   ['/personal-lab', '/lab/mine'],

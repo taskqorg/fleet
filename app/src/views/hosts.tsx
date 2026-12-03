@@ -242,6 +242,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       { id: NAV_AGENTS_ID, label: 'Agents', icon: 'bot', root: true, href: '/agent-gaps', searchText: 'agents gaps failures findings tools sandbox' },
       { id: NAV_TRIGGERS_ID, label: 'Triggers', icon: 'repeat', root: true, href: '/system/triggers', searchText: 'triggers schedules automation timer' },
       { id: NAV_RUNNERS_ID, label: 'Runners', icon: 'play', root: true, href: '/runners', searchText: 'runners executions ci' },
+      { id: 'nav:balancing', label: 'Balancing', icon: 'sliders-horizontal', root: true, href: '/system/balancing' },
       { id: NAV_SPEND_ID, label: 'Spend', icon: 'chart-no-axes-column', root: true, href: '/spend', searchText: 'spend cost money',
         right: spendToday != null ? <Fact tip="Spend today (UTC)"><span class="muted">{money(spendToday).text} today</span></Fact> : undefined },
       ...(me.data?.owner || me.data?.managesPeople ? [{ id: ROOT_PEOPLE_ID, label: 'People', icon: 'shield' as const, defaultCollapsed: true, href: '/humans', children: personLeaves }] : []),
@@ -334,7 +335,12 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
                   if (node.href) go(node.href);
                 }
               } else if (node.href) {
-                go(node.href);
+                if (node.id === 'nav:balancing') {
+                  const opener = treePanel?.querySelector<HTMLElement>('[data-node-id="nav:balancing"]') ?? undefined;
+                  go(node.href, { retainSource: true, opener });
+                } else {
+                  go(node.href);
+                }
               }
             }}
             onPin={node => pins.toggle(node.id)}

@@ -498,6 +498,10 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                   <KvRow label={setupCheckLabel[c.kind]} value={setupStateLabel[c.state]} meta={c.nextAction ?? undefined} />
                 }</For>
               </DetailSection>
+              <DetailSection title="Placement">
+                <Button label="Balancing" icon="sliders-horizontal" kind="quiet" returnKey="setup-balancing"
+                  onClick={e => go('/balancing?project=' + encodeURIComponent(props.projectId), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+              </DetailSection>
               <DetailSection title="Result retention" action={edit('result retention')}>
                 <ConfigurationFacts rows={[
                   { label: current() ? 'Saved rules' : 'Last observed rules',
