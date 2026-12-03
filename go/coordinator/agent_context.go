@@ -1278,8 +1278,8 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if reviewer != "" && (r.Access != nil && *r.Access != "read" || isTrue(r.Branch) || given["siteTargetId"]) {
 		return none, fail(400, "Fleet Review uses a detached read-only checkout")
 	}
-	if reviewer == "" && profileID == codexReviewProfile && pid != fleetReviewProject {
-		return none, fail(403, "Codex reviewer is scoped to Fleet Review")
+	if profileID == codexReviewProfile && pid != fleetReviewProject && presetSettingsOf(project).Roles["reviewer"] != codexReviewProfile {
+		return none, fail(403, "Codex reviewer requires the project reviewer role")
 	}
 	design := fleetDesigner(pid, profileID)
 	if pid == "fleet" && (role == "designer" || pre != nil && pre.ID == "design") && !design {
@@ -1343,7 +1343,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	if reviewer != "" || profileID == codexReviewProfile {
 		if given["access"] && access != "read" || given["branch"] && branch || given["siteTargetId"] {
-			return none, fail(400, "Fleet Review uses a detached read-only checkout")
+			return none, fail(400, "Reviewers use a detached read-only checkout")
 		}
 		access, branch = "read", false
 	}

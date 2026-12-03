@@ -51,7 +51,7 @@ func validatePipelineDef(b []byte) (*pipelineDef, error) {
 	if len(steps) == 0 {
 		return bad("steps")
 	}
-	allowed := map[string][]string{"api": {"id", "kind", "description", "connection", "tool", "arguments", "mode", "output", "status_tool", "recent_tool"}, "agent": {"id", "kind", "description", "profile", "prompt", "output", "publishes"}, "script": {"id", "kind", "description", "command", "timeout_ms", "host"}}
+	allowed := map[string][]string{"api": {"id", "kind", "description", "connection", "tool", "arguments", "mode", "output", "status_tool", "recent_tool"}, "agent": {"id", "kind", "description", "profile", "role", "prompt", "output", "publishes"}, "script": {"id", "kind", "description", "command", "timeout_ms", "host"}}
 	seen := map[string]bool{}
 	for _, x := range steps {
 		s := pipelineRuleOf(x)
@@ -112,6 +112,11 @@ func validatePipelineDef(b []byte) (*pipelineDef, error) {
 				}
 			}
 		case "agent":
+			if raw, has := s["role"]; has {
+				if role, ok := jsonString(raw); !ok || strings.TrimSpace(role) == "" {
+					return bad("agent step " + id + " role must be a name")
+				}
+			}
 			if _, ok := jsonString(s["profile"]); !ok {
 				return bad("agent step " + id)
 			}
@@ -711,11 +716,16 @@ func runPrefix(q *Request, old *runRecord, def *pipelineDef) ([]runStep, error) 
 		if definition.Kind == "api" {
 			connection, tool = definition.Connection, definition.Tool
 		}
+		profileID := firstString(old.Overrides.Profile, old.agentStepProfileID(definition))
+		if definition.Role != "" && old.project() != "" && old.Overrides.Profile == "" &&
+			definition.profileFor(projectSettingsOf(q, old.project())) != profileID {
+			break
+		}
 		if _, _, err := pipelineAuthorityStamp(q, old, i, connection, tool, ""); err != nil {
 			return nil, err
 		}
 		if definition.Kind == "agent" && !autoReviewStep(old, definition) {
-			same, err := sameAgentStep(q, e.ExecutionID, definition, &old.Overrides)
+			same, err := sameAgentStep(q, e.ExecutionID, profileID, &old.Overrides)
 			if err != nil {
 				return nil, err
 			}
@@ -739,7 +749,7 @@ func runPrefix(q *Request, old *runRecord, def *pipelineDef) ([]runStep, error) 
 }
 
 // sameAgentStep: the profile an agent step would run now has the content the earlier step's execution pinned.
-func sameAgentStep(q *Request, executionID string, step *pipelineDefStep, overrides *pipelineOverrides) (bool, error) {
+func sameAgentStep(q *Request, executionID, profileID string, overrides *pipelineOverrides) (bool, error) {
 	var pinned []contract.DefinitionRef
 	var raw []byte
 	raw, err := q.db().PipelineExecutionPins(q.ctx(), executionID)
@@ -752,7 +762,7 @@ func sameAgentStep(q *Request, executionID string, step *pipelineDefStep, overri
 	if err := json.Unmarshal(raw, &pinned); err != nil || len(pinned) == 0 {
 		return false, err
 	}
-	pid, profile, err := stepProfile(q, step, overrides)
+	pid, profile, err := stepProfile(q, profileID, overrides)
 	if err != nil {
 		return false, err
 	}

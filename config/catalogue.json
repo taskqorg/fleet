@@ -23,7 +23,7 @@
     {
       "agentProfile": "coding-worker",
       "capability": "coding",
-      "description": "Implement with coding-worker, review with claude-reviewer, and apply review fixes.",
+      "description": "Implement with coding-worker, review with the project reviewer or Codex fallback, and apply review fixes.",
       "id": "coding-task-reviewed",
       "name": "Reviewed coding task",
       "pipeline": "coding-task-reviewed.json",

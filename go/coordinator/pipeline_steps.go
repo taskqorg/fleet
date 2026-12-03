@@ -894,13 +894,20 @@ func profileSkills(profile any) ([]pipelineSkill, error) {
 
 // Agent step: the step's trusted profile with the variant overrides, its skills, a session of the
 // run, and an ordinary queued execution.
-// stepProfile: the profile an agent step runs: its profile (or the override), with the variant's model and skills. The
-// profile is its definition's open content.
-func stepProfile(q *Request, step *pipelineDefStep, overrides *pipelineOverrides) (string, rawObject, error) {
-	pid := step.Profile
-	if overrides.Profile != "" {
-		pid = overrides.Profile
+// agentStepProfileID uses the role mapping frozen with this run.
+func (run *runRecord) agentStepProfileID(step *pipelineDefStep) string {
+	if step.Role == "" {
+		return step.Profile
 	}
+	return step.profileFor(agentView[projectSettingsView](run.ProjectSnapshot).Settings)
+}
+
+func (step *pipelineDefStep) profileFor(settings rawObject) string {
+	return firstString(presetSettingsOf(settings).Roles[step.Role], step.Profile)
+}
+
+// stepProfile loads the selected profile with the variant's model and skills.
+func stepProfile(q *Request, pid string, overrides *pipelineOverrides) (string, rawObject, error) {
 	profile, err := readTrustedProfile(q, pid)
 	if err != nil {
 		return pid, nil, err
@@ -965,6 +972,9 @@ type pipelineAgentExtra struct {
 // stepPublishes: the agent step publishes: the pipeline step says so, or its profile does (publishing). A Lab trial
 // never publishes (publishes in dispatch.go).
 func stepPublishes(step *pipelineDefStep, profile rawObject) bool {
+	if step.Role == "reviewer" {
+		return false
+	}
 	p, _ := jsonAs[struct {
 		Publishing bool `json:"publishing"`
 	}](jsonBytes(profile))
@@ -973,8 +983,11 @@ func stepPublishes(step *pipelineDefStep, profile rawObject) bool {
 
 func fleetReviewStep(run *runRecord, step *pipelineDefStep) bool {
 	output, _ := jsonString(step.Output)
-	return run.FleetReview && run.project() == fleetReviewProject &&
-		step.ID == "review" && step.Profile == claudeReviewProfile && output == pipelineReviewReply && !step.Publishes
+	if !run.FleetReview || run.project() != fleetReviewProject || step.ID != "review" || output != pipelineReviewReply || step.Publishes {
+		return false
+	}
+	profileID := run.agentStepProfileID(step)
+	return profileID == claudeReviewProfile || step.Role == "reviewer" && profileID == codexReviewProfile
 }
 
 func autoReviewStep(run *runRecord, step *pipelineDefStep) bool {
@@ -998,7 +1011,7 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	auto := autoReviewStep(run, step)
 	if !auto {
 		var err error
-		_, profile, err = stepProfile(q, step, overrides)
+		_, profile, err = stepProfile(q, firstString(overrides.Profile, run.agentStepProfileID(step)), overrides)
 		if err != nil {
 			return "", err
 		}
@@ -1017,15 +1030,18 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), PipelineRunID: run.ID, DirectedBy: run.director(), Account: overrides.Account,
 		ProjectID: run.project()}
-	if fleetReviewStep(run, step) || profile.text("id") == codexReviewProfile {
-		if run.project() != fleetReviewProject || profile.text("id") == codexReviewProfile && !fleetReviewStep(run, step) {
-			return "", fail(403, "Codex reviewer is scoped to Fleet Review")
-		}
+	fleetReview := fleetReviewStep(run, step)
+	if profile.text("id") == codexReviewProfile && step.Role != "reviewer" && !fleetReview {
+		return "", fail(403, "Codex reviewer requires a reviewer step")
+	}
+	if step.Role == "reviewer" || fleetReview {
 		s.Access, s.Branch = "read", new(false)
-		if auto {
-			s.ReviewChoice, s.ReviewPending = reviewAuto, true
-			prompt = strings.Replace(prompt, "inspect the staged files with Read, Glob and Grep", "inspect the staged files using your granted read-only tools", 1)
-		}
+	}
+	if auto {
+		s.ReviewChoice, s.ReviewPending = reviewAuto, true
+	}
+	if fleetReview { // older pinned definitions name Claude-specific tools
+		prompt = strings.Replace(prompt, "inspect the staged files with Read, Glob and Grep", "inspect the staged files using your granted read-only tools", 1)
 	}
 	if err := sessionPut(q, &s); err != nil {
 		return "", err

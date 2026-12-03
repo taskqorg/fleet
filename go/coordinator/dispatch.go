@@ -1989,9 +1989,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	profile, _ := profileOf(liveSession.AgentConfig)
 	design := fleetDesigner(deref(d.ProjectID), profile.ID)
 	writes := deref(d.ProjectID) == "fleet" && !design && deref(liveSession.Access) != "read" && deref(d.Access) != "read"
-	if profile.ID == codexReviewProfile && (deref(d.ProjectID) != fleetReviewProject ||
-		deref(d.Access) != "read" || d.Branch == nil || *d.Branch) {
-		return none, fail(403, "Codex reviewer requires a detached read-only Fleet checkout")
+	if profile.ID == codexReviewProfile {
+		if deref(d.Access) != "read" || d.Branch == nil || *d.Branch {
+			return none, fail(403, "Codex reviewer requires a detached read-only checkout")
+		}
+		pid := deref(d.ProjectID)
+		if liveSession.PipelineRunID == nil && pid != fleetReviewProject && presetSettingsOf(projectSettingsOf(q, pid)).Roles["reviewer"] != codexReviewProfile {
+			return none, fail(403, "Codex reviewer requires the project reviewer role")
+		}
 	}
 	if design {
 		if deref(liveSession.Role) != "designer" || presetSettingsOf(projectSettingsOf(q, "fleet")).Roles["designer"] != designProfileID {
