@@ -464,14 +464,21 @@ async function open(production = false) {
   page=context.pages()[0] || await context.newPage();
   observePage(page);
 }
+function actionTool(name, description, properties, required) {
+  return {
+    name,
+    description: description + ' Returns result, URL and title. Pass includeText: true when you need rendered body text.',
+    inputSchema: {type:'object',properties:{...properties,includeText:{type:'boolean'}},required,additionalProperties:false}
+  };
+}
 const tools = [
-  {name:'navigate', description:'Open an explicitly granted project preview or production URL. Other origins, popups, downloads and WebSockets are blocked.', inputSchema:{type:'object',properties:{url:{type:'string'}},required:['url'],additionalProperties:false}},
-  {name:'evaluate',description:'Evaluate JavaScript in the current granted page for DOM, manifest, image dimensions, display-mode and application assertions. Network remains origin-scoped; cookies and authority values are redacted from results.',inputSchema:{type:'object',properties:{expression:{type:'string'}},required:['expression'],additionalProperties:false}},
+  actionTool('navigate', 'Open an explicitly granted project preview or production URL. Other origins, popups, downloads and WebSockets are blocked.', {url:{type:'string'}}, ['url']),
+  actionTool('evaluate', 'Evaluate JavaScript in the current granted page for DOM, manifest, image dimensions, display-mode and application assertions. Network remains origin-scoped; cookies and authority values are redacted from results.', {expression:{type:'string'}}, ['expression']),
   {name:'read',description:'Read current page title, URL and rendered body text; no network inspection.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
-  {name:'click',description:'Click a unique Playwright locator selector on the current page.',inputSchema:{type:'object',properties:{selector:{type:'string'}},required:['selector'],additionalProperties:false}},
-  {name:'fill',description:'Fill a unique input locator on the current page.',inputSchema:{type:'object',properties:{selector:{type:'string'},value:{type:'string'}},required:['selector','value'],additionalProperties:false}},
-  {name:'press',description:'Send a trusted Playwright key or chord such as Escape, ArrowDown, Space, Enter or Shift+Tab. Optionally focus a unique locator first.',inputSchema:{type:'object',properties:{key:{type:'string'},selector:{type:'string'}},required:['key'],additionalProperties:false}},
-  {name:'drag',description:'Perform a trusted pointer drag from a unique source locator to a unique target locator. Optional steps interpolate pointer movement (default 10).',inputSchema:{type:'object',properties:{source:{type:'string'},target:{type:'string'},steps:{type:'integer',minimum:1}},required:['source','target'],additionalProperties:false}},
+  actionTool('click', 'Click a unique Playwright locator selector on the current page.', {selector:{type:'string'}}, ['selector']),
+  actionTool('fill', 'Fill a unique input locator on the current page.', {selector:{type:'string'},value:{type:'string'}}, ['selector','value']),
+  actionTool('press', 'Send a trusted Playwright key or chord such as Escape, ArrowDown, Space, Enter or Shift+Tab. Optionally focus a unique locator first.', {key:{type:'string'},selector:{type:'string'}}, ['key']),
+  actionTool('drag', 'Perform a trusted pointer drag from a unique source locator to a unique target locator. Optional steps interpolate pointer movement (default 10).', {source:{type:'string'},target:{type:'string'},steps:{type:'integer',minimum:1}}, ['source','target']),
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, both at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:['desktop','mobile']},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
   {name:'screenshot',description:'Capture a granted loopback preview viewport or an optional unique Playwright locator as PNG. Use a fresh browser after production. Returns a run-private path and pixel dimensions for artifact_save.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
@@ -487,12 +494,16 @@ const damChecks = new Map([
   ['focusModels', ['/video/view']],
 ]);
 const damTools = [
-  {...tools[0], description:'Open a granted URL. DAM production navigation returns only a boolean.'},
+  {name:'navigate', description:'Open a granted DAM production URL. Returns only a boolean.',
+    inputSchema:{type:'object',properties:{url:{type:'string'}},required:['url'],additionalProperties:false}},
   {name:'assert', description:'Run a fixed DAM verification check on the current page. Use reviewQueue for card counts, modelsHeading or sceneDossier for panel visibility, missingBadge then openChecklist and missingModels for the producer checklist, and participantPrompt or focusModels for the producer scene.',
     inputSchema:{type:'object',properties:{check:{enum:[...damChecks.keys()]}},required:['check'],additionalProperties:false}},
   tools.find(tool=>tool.name==='close'),
 ];
-const projectTools = !damOrigin ? [...tools] : previews.size ? [damTools[0],...tools.slice(1),damTools[1]] : damTools;
+const projectTools = !damOrigin ? [...tools] : previews.size ? [
+  {...tools[0], description:tools[0].description + ' For DAM production use only url; returns a boolean.'},
+  ...tools.slice(1), damTools[1]
+] : damTools;
 if (matrixEnabled) projectTools.push({
   name:'capture_matrix',
   description:'Fleet Lab trial. Assert and capture ordered frames on granted loopback previews. An identical candidate, fixture and recipe resume in the same execution.',
@@ -795,11 +806,11 @@ async function call(req, signal, progress = {}) {
   else if(name==='drag') await drag(current,a);
   requireScopedPage(current);
   const title = await current.title();
-  const body = await current.locator('body').innerText();
+  const body = name === 'read' || a.includeText === true ? await current.locator('body').innerText() : undefined;
   if(production)await requireGeneration();
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   requireScopedPage(current);
-  return {content:[{type:'text',text:redactedJSON({result:evaluated,url:current.url(),title,text:body})}]};
+  return {content:[{type:'text',text:redactedJSON({result:name === 'read' ? undefined : evaluated ?? null,url:current.url(),title,text:body})}]};
 }
 function describeFailure(error, name, previousPage) {
   if (browserFault) return new BrowserProblem(browserFault === 'timeout' && name === 'navigate' ? 'navigationTimeout' : browserFault);

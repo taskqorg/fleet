@@ -220,7 +220,7 @@ func TestProjectBrowserProductionAdapter(t *testing.T) {
 
 			c = command(false)
 			input := []string{
-				enc(M{"id": 1, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": damBrowserOrigin}}}),
+				enc(M{"id": 1, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": damBrowserOrigin, "includeText": true}}}),
 				enc(M{"id": 2, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": damBrowserOrigin + ".evil.invalid"}}}),
 				enc(M{"id": 3, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": damBrowserOrigin + "/protocol-loss"}}}),
 			}

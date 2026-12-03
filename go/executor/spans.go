@@ -22,6 +22,8 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/obs"
+
+	"golang.org/x/sys/unix"
 )
 
 // fleetProcesses: process name (fleet.process) to the ps command names that count as it (setting telemetry.processUnits).
@@ -85,6 +87,12 @@ func queueSpans(db *sql.DB) {
 		os.Rename(cur, filepath.Join(spanDir, fmt.Sprintf("pending-%d.jsonl", time.Now().UnixNano())))
 	}
 	spanMu.Unlock()
+	if _, err := os.Stat(filepath.Join(spanDir, "browser-current.jsonl")); err == nil {
+		// Browser sidecars and the poller use the same file lock for append and rotation.
+		withBrowserSpanFile(spanDir, func(current string) {
+			os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-browser-%d.jsonl", time.Now().UnixNano())))
+		})
+	}
 	files, _ := filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
 	sort.Strings(files)
 	for _, f := range files {
@@ -245,6 +253,57 @@ func recordToolPending(db *sql.DB, host, command, execution, route, operation, k
 	}
 }
 
+func withBrowserSpanFile(dir string, use func(string)) {
+	if dir == "" {
+		return
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "browser.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX) == nil {
+		use(filepath.Join(dir, "browser-current.jsonl"))
+	}
+}
+
+type browserToolTelemetry struct {
+	Root        string               `json:"root"`
+	Host        string               `json:"host"`
+	Traceparent string               `json:"traceparent"`
+	ExecutionID string               `json:"executionId"`
+	Run         *contract.CommandRun `json:"run"`
+}
+
+func (b *browserToolTelemetry) record(request mcpRequest, size int, failed bool, started time.Time) {
+	ctx := obs.WithRun(obs.WithRemote(context.Background(), b.Traceparent), commandSpanRun(b.Run, b.ExecutionID))
+	_, s := obs.StartAt(ctx, "project-browser.call", obs.KindInternal, started)
+	s.Service, s.HostID, s.Version = "executor", b.Host, version
+	if _, _, ok := obs.ParseTraceparent(b.Traceparent); !ok {
+		s.Set("missing.parent", "command trace context unavailable")
+	}
+	bytes := uint64(size)
+	s.Bytes = &bytes
+	s.Set("fleet.reply_bytes", strconv.FormatUint(bytes, 10)) // The trace operation exposes attributes.
+	s.Set("fleet.operation", str0(request.Params.Name))
+	s.Set("fleet.include_text", strconv.FormatBool(request.Params.Arguments.IncludeText))
+	if failed {
+		s.Fail("internal")
+	}
+	s.End(nil)
+	if b.Root == "" {
+		return
+	}
+	withBrowserSpanFile(filepath.Join(b.Root, "spans"), func(current string) {
+		f, err := os.OpenFile(current, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		json.NewEncoder(f).Encode(s)
+	})
+}
+
 func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
 	fh, err := os.Open(file)
 	if err != nil {
@@ -362,6 +421,13 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	hb.End(nil)
 }
 
+func commandSpanRun(run *contract.CommandRun, execution string) obs.Run {
+	if run == nil {
+		return obs.Run{ExecutionID: execution}
+	}
+	return obs.Run{ExecutionID: execution, ProjectID: str0(run.ProjectId), TaskID: str0(run.TaskId), ExperimentID: str0(run.ExperimentId), AccountID: str0(run.AccountId), Actor: str0(run.Actor)}
+}
+
 // executionSpan: one execution span for a finished run, with the CPU seconds and peak resident memory of its owned process tree.
 func executionSpan(execution string, l *live) {
 	if l.spanned {
@@ -369,11 +435,8 @@ func executionSpan(execution string, l *live) {
 	}
 	l.spanned = true
 	c := l.command
-	run, tp := contract.CommandRun{}, str0(c.Traceparent())
-	if c.Run() != nil {
-		run = *c.Run()
-	}
-	ctx := obs.WithRun(obs.WithRemote(context.Background(), tp), obs.Run{ExecutionID: execution, ProjectID: str0(run.ProjectId), TaskID: str0(run.TaskId), ExperimentID: str0(run.ExperimentId), AccountID: str0(run.AccountId), Actor: str0(run.Actor)})
+	tp := str0(c.Traceparent())
+	ctx := obs.WithRun(obs.WithRemote(context.Background(), tp), commandSpanRun(c.Run(), execution))
 	if l.workerExit != nil {
 		_, s := obs.StartAt(ctx, "execution", obs.KindInternal, l.workerExit.StartedAt)
 		if _, _, ok := obs.ParseTraceparent(tp); !ok {

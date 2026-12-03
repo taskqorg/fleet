@@ -94,7 +94,11 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 		}
 		generation := newID()
 		o.generations[generation] = &mcpGeneration{preparer: pid, preparerID: peerID, targets: targets, leases: map[*net.UnixConn]bool{}}
-		return M{"generation": generation}, false, nil, nil
+		answer := M{"generation": generation}
+		if _, browser := targets["fleet-browser-chromium"]; browser && o.browserTools != nil {
+			answer["browserTools"] = o.browserTools
+		}
+		return answer, false, nil, nil
 	}
 	gen := o.generations[request.Generation]
 	if gen == nil {

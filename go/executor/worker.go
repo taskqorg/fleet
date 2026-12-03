@@ -55,6 +55,8 @@ type workerSpec struct {
 	Trial        *[2]string      `json:"trial,omitempty"`
 	InitialSeq   uint64          `json:"initialSeq"`
 	ObserveSpawn bool            `json:"observeSpawn,omitempty"`
+
+	BrowserTools *browserToolTelemetry `json:"browserTools,omitempty"`
 }
 
 type workerStartReply struct {
@@ -406,6 +408,7 @@ func runWorker(args []string) error {
 			return err
 		}
 		mcp.browser = authority
+		mcp.browserTools = spec.BrowserTools
 		defer func() {
 			_ = mcp.close()
 			removeMCPOwnerDir(mcp.dir)
@@ -1005,6 +1008,11 @@ func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *b
 }
 
 func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, authority *browserAuthority, capture *captureUploadAuthority) (*live, error) {
+	if has(spec.Servers, "project-browser") {
+		spec.BrowserTools = &browserToolTelemetry{
+			Root: e.root, Host: e.host, Traceparent: str0(c.Traceparent()), ExecutionID: spec.Execution, Run: c.Run(),
+		}
+	}
 	wdir := workerDirFor(e.root, spec.Execution)
 	if err := os.MkdirAll(wdir, 0o700); err != nil {
 		return nil, err

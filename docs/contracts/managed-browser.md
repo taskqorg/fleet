@@ -11,6 +11,11 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   and refuse redirects. Launch waits for Chromium's complete endpoint. Readiness findings distinguish startup
   failures. Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay
   uncertain operations. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+- On ordinary granted pages, `navigate`, `evaluate`, `click`, `fill`, `press` and `drag`
+  return the redacted `result`, `url` and `title`. Actions without a return value use `null`
+  for `result`. The browser collects and returns rendered body `text` for these actions only
+  when `includeText` is explicitly `true`. The dedicated `read` operation still returns rendered
+  page text. DAM production calls follow the fixed-result contract below.
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.
