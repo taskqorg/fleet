@@ -42,6 +42,21 @@ func (q *Queries) BalanceAccountPreferenceSet(ctx context.Context, arg BalanceAc
 	return err
 }
 
+const balanceAccountTakeSet = `-- name: BalanceAccountTakeSet :exec
+UPDATE managed_account SET payload = jsonb_set(payload, '{take}', $1::jsonb), updated_at = now()
+WHERE id = $2::text AND tombstoned_at IS NULL
+`
+
+type BalanceAccountTakeSetParams struct {
+	Take []byte
+	ID   string
+}
+
+func (q *Queries) BalanceAccountTakeSet(ctx context.Context, arg BalanceAccountTakeSetParams) error {
+	_, err := q.db.Exec(ctx, balanceAccountTakeSet, arg.Take, arg.ID)
+	return err
+}
+
 const balanceActiveWork = `-- name: BalanceActiveWork :many
 SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
  (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
@@ -132,7 +147,7 @@ func (q *Queries) BalanceAuditChange(ctx context.Context, id string) (BalanceAud
 const balanceExpiredChanges = `-- name: BalanceExpiredChanges :many
 SELECT a.id FROM audit_log a
 WHERE (
- (a.field IN ('intake', 'maxConcurrent', 'only') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
+ (a.field IN ('intake', 'maxConcurrent', 'only', 'take') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
  OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
      AND a.value ? 'until' AND (a.value->>'until')::bigint <= $1::bigint)
 )
@@ -291,7 +306,7 @@ const balanceSettingChanges = `-- name: BalanceSettingChanges :many
 SELECT DISTINCT ON (target, field) target, field, value, coalesce(on_behalf_of, actor)::text AS set_by, at,
  coalesce(payload->>'reason', '')::text AS reason, payload
 FROM audit_log
-WHERE target = ANY($1::text[]) AND field IN ('intake', 'maxConcurrent', 'only')
+WHERE target = ANY($1::text[]) AND field IN ('intake', 'maxConcurrent', 'only', 'take')
 ORDER BY target, field, seq DESC
 `
 

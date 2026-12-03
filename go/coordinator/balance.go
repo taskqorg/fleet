@@ -100,6 +100,9 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if project != "" {
 		out.Budgets = slices.DeleteFunc(out.Budgets, func(b contract.Budget) bool { return b.Scope == "project" && b.ScopeId != project })
 	}
+	out.Queue = queued.rows
+	out.CanEditProject = ptr(mayEditProject(q))
+	out.AllocationComplete = ptr(project == "" && scopeOf(q.person) == nil)
 	out.Spend, err = attribution.spend(q, r.Project, groups, o)
 	if err != nil {
 		return out, err
@@ -119,7 +122,7 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 			running += int64(len(group.Running))
 		}
 		out.Hosts = append(out.Hosts, contract.BalanceHost{
-			Id: id, Intake: balanceIntake(host.Intake), Cap: host.MaxConcurrent, Slots: slots, Running: running, Work: work, Load: balanceHostLoad(k.loads[id], o.now),
+			Id: id, CanEdit: ptr(fullAccess(q.person) || q.person.Email == deref(host.Holder)), Intake: balanceIntake(host.Intake), Cap: host.MaxConcurrent, Slots: slots, Running: running, Work: work, Load: balanceHostLoad(k.loads[id], o.now),
 			IntakeChange:   balanceChange(audit["host:"+id]["intake"], host.Intake),
 			CapChange:      balanceChange(audit["host:"+id]["maxConcurrent"], host.MaxConcurrent),
 			QueuedAffected: queued.hosts[id],
@@ -129,6 +132,13 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		account := group[0]
 		id := account.ID
 		sub := balanceSubscription(q, account, project, projects, hostIDs)
+		sub.CanEdit = ptr(fullAccess(q.person) || q.person.Email == deref(account.Holder))
+		if balanceTakeVisible(account.takeProjects, projects) {
+			sub.TakeChange = ptr(balanceChange(audit["account:"+id]["take"], account.Take))
+			if isTrue(sub.CanEdit) {
+				sub.EditableTakeProjects = account.takeProjects
+			}
+		}
 		sub.IntakeChange = balanceChange(audit["account:"+id]["intake"], account.Intake)
 		preference := balancePreferenceView(k.accountPreferences[quotaAccountID(id, k.quotaAliases)], o.now)
 		sub.Preference, sub.PreferenceChange = preference.Value, preference.Change
@@ -248,6 +258,10 @@ func balanceChange(a db.BalanceSettingChangesRow, current any) contract.BalanceC
 	return contract.BalanceChange{SetBy: strPtr(a.SetBy), SetAt: ptr(a.At.UnixMilli()), Reason: strPtr(a.Reason), Until: expiry.Until}
 }
 
+func balanceTakeVisible(assigned, visible []string) bool {
+	return !slices.ContainsFunc(assigned, func(id string) bool { return !slices.Contains(visible, id) })
+}
+
 func balanceSubscription(q *Request, account dispatchAccountRec, project string, projects, hostIDs []string) contract.BalanceSubscription {
 	director := directorOf(q)
 	sub := contract.BalanceSubscription{
@@ -323,6 +337,7 @@ func balancePeriod(r Reading, hist []limitObs, o limitOptions) contract.BalanceP
 }
 
 type balanceQueue struct {
+	rows     []contract.BalanceQueuedRun
 	hosts    map[string]int64
 	classes  map[string]int64
 	projects map[string]int64
@@ -350,6 +365,7 @@ func (b balanceQueue) eligibleRuns(account, period string) []string {
 
 func balanceQueued(q *Request, project *string, visible *dispatchContext) (balanceQueue, error) {
 	counts := balanceQueue{
+		rows:  []contract.BalanceQueuedRun{},
 		hosts: map[string]int64{}, classes: map[string]int64{}, projects: map[string]int64{},
 		eligible: map[string][]balanceEligibleRun{}, affected: map[string][]string{},
 	}
@@ -376,6 +392,14 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 			if !claimable(&run) {
 				continue
 			}
+			reason := run.WaitReason
+			// Wait details can name resources outside a scoped reader's visibility.
+			if !scoped && run.WaitDetail != nil {
+				reason = run.WaitDetail
+			}
+			counts.rows = append(counts.rows, contract.BalanceQueuedRun{
+				Id: run.ID, ProjectId: run.projectID(), At: run.CreatedAt, Reason: reason,
+			})
 			ready, err := balanceQueueAuthority(q, &run)
 			if err != nil {
 				return counts, err

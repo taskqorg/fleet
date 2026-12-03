@@ -176,7 +176,7 @@ export function DayChart(p: DayChartProps) {
 
 /* ---------- Share bar: one whole split into parts, with values on the parts (controls/share-bar.md) ---------- */
 
-export type SharePart = { label: string; v: number; tone: DataTone; tip?: string };
+export type SharePart = { label: string; v: number; tone: DataTone; tip?: string; pressed?: () => boolean; onSelect?: (opener: HTMLElement) => void };
 /** A part narrower than this share of the bar carries no inline value; the legend under the bar always names every part with its value. */
 const INLINE = 0.09;
 /** partial: not every part was measured; the segments are hollow outlines and the note says how many were (OR-59). */
@@ -184,21 +184,39 @@ export function ShareBar(p: { label: string; title?: JSX.Element; parts: SharePa
   const sum = createMemo(() => p.parts.reduce((s, x) => s + x.v, 0) || 1);
   const share = (v: number) => Math.round(v / sum() * 100);
   const positive = createMemo(() => p.parts.filter(x => x.v > 0));
+  const interactive = () => positive().some(x => x.onSelect);
+  const description = (x: SharePart) => `${x.label}: ${p.value(x.v)}, ${share(x.v)}%`;
+  const activate = (x: SharePart, event: MouseEvent) => {
+    event.stopPropagation();
+    if (event.currentTarget instanceof HTMLElement) x.onSelect?.(event.currentTarget);
+  };
   return (
     <div class={['sb', { partial: !!p.partial }]} data-ui="share-bar">
       <Show when={p.title} keyed>{t => <b class="sb-title">{t}</b>}</Show>
-      <div class="sb-bar" role="img" aria-label={`${p.label}${p.partial ? ', partly measured' : ''}: ${p.parts.map(x => `${x.label} ${p.value(x.v)} (${share(x.v)}%)`).join(', ')}`}>
+      <div class="sb-bar" role={interactive() ? 'group' : 'img'} aria-label={`${p.label}${p.partial ? ', partly measured' : ''}: ${p.parts.map(description).join(', ')}`}>
         <For each={positive()}>
-          {x => (
-            <i class={x.tone} style={{ 'flex-grow': String(x.v) }} data-tip={x.tip ?? `${x.label}: ${p.value(x.v)}, ${share(x.v)}%`}>
+          {x => <Show when={x.onSelect} fallback={
+            <i class={x.tone} style={{ 'flex-grow': String(x.v) }} data-tip={x.tip ?? description(x)}>
               <Show when={x.v / sum() >= INLINE}><span class="mono">{p.value(x.v)}</span></Show>
             </i>
-          )}
+          }>
+            <button type="button" class={x.tone} style={{ 'flex-grow': String(x.v) }} aria-label={description(x)}
+              aria-pressed={x.pressed ? (x.pressed() ? 'true' : 'false') : undefined} data-tip={x.tip ?? description(x)} onClick={e => activate(x, e)}>
+              <Show when={x.v / sum() >= INLINE}><span class="mono">{p.value(x.v)}</span></Show>
+            </button>
+          </Show>}
         </For>
       </div>
-      <ul class="sb-legend" aria-hidden="true">
+      <ul class="sb-legend" aria-hidden={interactive() ? undefined : 'true'}>
         <For each={p.parts}>
-          {x => <li><i class={['sb-key', x.tone]} />{x.label} <span class="mono">{p.value(x.v)}</span> <span class="muted mono">{share(x.v)}%</span></li>}
+          {x => <li>
+            <i class={['sb-key', x.tone]} />
+            <Show when={x.onSelect} fallback={<>{x.label} <span class="mono">{p.value(x.v)}</span> <span class="muted mono">{share(x.v)}%</span></>}>
+              <button type="button" aria-label={description(x)} aria-pressed={x.pressed ? (x.pressed() ? 'true' : 'false') : undefined} onClick={e => activate(x, e)}>
+                {x.label} <span class="mono">{p.value(x.v)}</span> <span class="muted mono">{share(x.v)}%</span>
+              </button>
+            </Show>
+          </li>}
         </For>
         <Show when={p.note} keyed>{n => <li class="muted grow-l">{n}</li>}</Show>
       </ul>

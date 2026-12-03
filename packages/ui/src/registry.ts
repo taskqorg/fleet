@@ -41,6 +41,7 @@ export const workspaces = [
   { id: 'problems', label: 'Problems', icon: 'circle-alert', section: 'system', nav: false },
   { id: 'runners', label: 'Runners', icon: 'play', section: 'system', nav: false },
   { id: 'keys', label: 'Connections and keys', icon: 'shield', section: 'system', nav: false },
+  { id: 'balancing', label: 'Balancing', icon: 'sliders-horizontal', section: 'system', nav: false },
   { id: 'spend', label: 'Spend', icon: 'gauge', section: 'system', nav: false },
   { id: 'humans', label: 'People', icon: 'shield', section: 'system', nav: false },
 ] as const satisfies readonly { id: string; label: string; icon: IconName; section: string; root?: string; nav: boolean }[];

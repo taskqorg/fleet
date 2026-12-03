@@ -28,6 +28,7 @@ func balancePreview(q *Request, visible *dispatchContext, apply func(*dispatchCo
 		}
 		trial := *k
 		trial.settings = maps.Clone(k.settings)
+		trial.accounts = slices.Clone(k.accounts)
 		trial.accountPreferences = maps.Clone(k.accountPreferences)
 		trial.hosts = maps.Clone(k.hosts)
 		trial.projectPlacement = maps.Clone(k.projectPlacement)

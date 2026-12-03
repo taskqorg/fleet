@@ -155,7 +155,7 @@ These apply to every workspace and are the main input for the controls:
 
 ### Balancing
 
-Where and on what new work runs ([work allocation and balancing](../work-allocation.md)). Shown on Live as the Balance block.
+Where and on what new work runs ([work allocation and balancing](../work-allocation.md)). Shown in System › Balancing, with entries from Live and Project Setup.
 
 | Item | Kind | Source |
 |---|---|---|

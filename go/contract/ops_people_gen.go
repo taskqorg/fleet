@@ -21,6 +21,7 @@ func (v *BalanceChange) Validate() error {
 }
 
 type BalanceHost struct {
+	CanEdit        *bool           `json:"canEdit,omitempty"`
 	Cap            *int64          `json:"cap"`
 	CapChange      BalanceChange   `json:"capChange"`
 	Id             string          `json:"id"`
@@ -341,6 +342,18 @@ func (v *BalanceProject) Validate() error {
 	return nil
 }
 
+type BalanceQueuedRun struct {
+	At        int64   `json:"at"`
+	Id        string  `json:"id"`
+	ProjectId *string `json:"projectId"`
+	Reason    *string `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceQueuedRun) Validate() error {
+	return nil
+}
+
 type BalanceRoute struct {
 	Effort         *string `json:"effort"`
 	Harness        *string `json:"harness"`
@@ -467,24 +480,27 @@ func (v *BalanceSpend) Validate() error {
 }
 
 type BalanceSubscription struct {
-	AccountIds       []string          `json:"accountIds"`
-	CallerMayUse     bool              `json:"callerMayUse"`
-	Harness          *string           `json:"harness"`
-	Holder           *string           `json:"holder"`
-	Id               string            `json:"id"`
-	Intake           string            `json:"intake"`
-	IntakeChange     BalanceChange     `json:"intakeChange"`
-	Logins           []BalanceLogin    `json:"logins"`
-	Name             *string           `json:"name"`
-	Periods          []BalancePeriod   `json:"periods"`
-	Preference       BalancePreference `json:"preference"`
-	PreferenceChange BalanceChange     `json:"preferenceChange"`
-	ProjectUsage     []BalanceUsage    `json:"projectUsage"`
-	QueuedAffected   int64             `json:"queuedAffected"`
-	QuotaAccountId   *string           `json:"quotaAccountId,omitempty"`
-	QuotaState       string            `json:"quotaState"`
-	TakeProjects     []string          `json:"takeProjects"`
-	Usage            []BalanceUsage    `json:"usage"`
+	AccountIds           []string          `json:"accountIds"`
+	CallerMayUse         bool              `json:"callerMayUse"`
+	CanEdit              *bool             `json:"canEdit,omitempty"`
+	EditableTakeProjects []string          `json:"editableTakeProjects,omitempty"`
+	Harness              *string           `json:"harness"`
+	Holder               *string           `json:"holder"`
+	Id                   string            `json:"id"`
+	Intake               string            `json:"intake"`
+	IntakeChange         BalanceChange     `json:"intakeChange"`
+	Logins               []BalanceLogin    `json:"logins"`
+	Name                 *string           `json:"name"`
+	Periods              []BalancePeriod   `json:"periods"`
+	Preference           BalancePreference `json:"preference"`
+	PreferenceChange     BalanceChange     `json:"preferenceChange"`
+	ProjectUsage         []BalanceUsage    `json:"projectUsage"`
+	QueuedAffected       int64             `json:"queuedAffected"`
+	QuotaAccountId       *string           `json:"quotaAccountId,omitempty"`
+	QuotaState           string            `json:"quotaState"`
+	TakeChange           *BalanceChange    `json:"takeChange,omitempty"`
+	TakeProjects         []string          `json:"takeProjects"`
+	Usage                []BalanceUsage    `json:"usage"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -525,6 +541,11 @@ func (v *BalanceSubscription) Validate() error {
 			return err
 		}
 	}
+	if v.TakeChange != nil {
+		if err := Check(v.TakeChange, "takeChange"); err != nil {
+			return err
+		}
+	}
 	if v.TakeProjects == nil {
 		return Missing("takeProjects")
 	}
@@ -555,6 +576,21 @@ func (v *BalanceSuggestion) Validate() error {
 	}
 	return nil
 }
+
+type BalanceTakeSetting struct {
+	Projects []string `json:"projects"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceTakeSetting) Validate() error {
+	if v.Projects == nil {
+		return Missing("projects")
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceTakeSetting) Closed() bool { return true }
 
 type BalanceUndoReply struct {
 	ChangeId string `json:"changeId"`
@@ -608,12 +644,15 @@ func (v *BalanceUsage) Validate() error {
 }
 
 type BalanceViewReply struct {
+	AllocationComplete *bool                 `json:"allocationComplete,omitempty"`
 	Budgets            []Budget              `json:"budgets"`
+	CanEditProject     *bool                 `json:"canEditProject,omitempty"`
 	Hosts              []BalanceHost         `json:"hosts"`
 	ModelClasses       []BalanceModelClass   `json:"modelClasses"`
 	ModelClassesReason *string               `json:"modelClassesReason"`
 	PlacementOrder     []string              `json:"placementOrder"`
 	Projects           []BalanceProject      `json:"projects"`
+	Queue              []BalanceQueuedRun    `json:"queue"`
 	RecentPicks        []BalancePick         `json:"recentPicks"`
 	ServerNow          int64                 `json:"serverNow"`
 	Spend              BalanceSpend          `json:"spend"`
@@ -653,6 +692,14 @@ func (v *BalanceViewReply) Validate() error {
 	}
 	for i := range v.Projects {
 		if err := Check(&v.Projects[i], "projects"); err != nil {
+			return err
+		}
+	}
+	if v.Queue == nil {
+		return Missing("queue")
+	}
+	for i := range v.Queue {
+		if err := Check(&v.Queue[i], "queue"); err != nil {
 			return err
 		}
 	}
@@ -2072,9 +2119,9 @@ func (v VisitPage) Valid() bool {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"balance_set":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, only on a project, or preference on a harness, model or subscription. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":1,\"type\":[\"integer\",\"null\"]},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_set":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":1,\"type\":[\"integer\",\"null\"]},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_undo":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Restore the previous value of a current balance change by change id.", InputSchema: json.RawMessage("{\"properties\":{\"change\":{\"type\":\"string\"}},\"required\":[\"change\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"balance_view":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible work allocation, grouped subscription logins and quota, project and task load, spend, and recent placement. Optional window is now, 24h (default) or 7d.", View: true, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"},\"window\":{\"enum\":[\"now\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_view":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible work allocation, grouped subscription logins and quota, project and task load, spend, and recent placement. Optional window is now, 24h (default) or 7d.", View: true, Changes: []string{"execution", "task", "host", "managed-account", "definition", "setting-change", "connection-key"}, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"},\"window\":{\"enum\":[\"now\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"boot":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "no", Description: "The app's start in one request: who you are (me), your settings and the change stream's cursor, so the page opens after one round trip. A person signed in through Access whom Fleet does not know gets person unknown with their email, not a 403.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"focus_set":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Set a session's focus: projectIds (list in your grants) or \"*\"; with one project it is the default projectId of task_create and session_start, and task_page lists only the focus. Focus does not bind a repository checkout; use session_transition with projectId for that. Configure focus for the user’s intended granted project before project context reads", InputSchema: json.RawMessage("{\"$comment\":\"projectIds: a list of project ids in the caller's grants, or \\\"*\\\".\",\"additionalProperties\":true,\"properties\":{\"projectIds\":{},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"projectIds\"],\"type\":\"object\"}")},
 		"history_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "History: what happened in Fleet, newest first, one entry per thing (a run started or ended, a task created or moving state, a question asked or answered, an experiment created, moving or decided, a setting or access change). The same list for every scope: no filter is everything you may see; section (work, lab, system), projectIds ('-': outside projects) or one object (taskId, sessionId, hostId, botId, experimentId) narrows it; kinds, actor and outcome filter it. Consecutive entries of one subject, verb and outcome come as one entry with n and the oldest firstAt. Page older entries with before: the reply's nextCursor.", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor (a person's email, a bot id, a harness).\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned after folding (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},

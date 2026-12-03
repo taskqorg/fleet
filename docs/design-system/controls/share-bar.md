@@ -8,13 +8,13 @@
 
 **Figures.** Parts must add up to the whole they split. For durations use the mean per pull request over the pull requests with every part measured, so the parts add up to their mean open-to-installed. Never stack medians.
 
-**Behaviour.** Hover a segment for its value, share and any detail the caller adds (for example the stage's P50).
+**Behaviour.** Hover a segment for its value, share and any detail the caller adds (for example the stage's P50). Interactive segments and their legend entries can also open their source or highlight related rows.
 
-**Accessibility.** `role="img"` with a name that reads every part, value and share; the legend is always visible, so colour is never the only key.
+**Accessibility.** `role="img"` with a name that reads every part, value and share; the legend is always visible, so colour is never the only key. Interactive bars group named buttons. The legend provides touch targets.
 
 **Do.** Keep the part order and tones fixed (pipeline order). **Don't.** Use it for a fill against capacity; that is the [fill bar](fill-bar.md).
 
-**Used in.** [Delivery](../pages/delivery.md) Pace.
+**Used in.** [Delivery](../pages/delivery.md) Pace and [Balancing](../pages/system.md#balancing) host slot allocation.
 
 ## Board
 

@@ -183,8 +183,13 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		}
 		var view contract.BalanceViewReply
 		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+		if !slices.ContainsFunc(view.Queue, func(run contract.BalanceQueuedRun) bool {
+			return run.Id == id && deref(run.ProjectId) == "balance-fixture" && run.At > 0
+		}) {
+			t.Fatalf("expected the queued run in the project balance view: %+v", view.Queue)
+		}
 		if !slices.ContainsFunc(view.Hosts, func(host contract.BalanceHost) bool {
-			return host.Id == "antigravity-test-host" && host.Intake == "out" &&
+			return host.Id == "antigravity-test-host" && host.Intake == "out" && isTrue(host.CanEdit) &&
 				host.IntakeChange.Until != nil && deref(host.IntakeChange.Reason) == "Invented preview fixture"
 		}) {
 			t.Fatalf("temporary host intake missing: %+v", view.Hosts)
@@ -219,6 +224,37 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if len(view.Projects) != 1 || len(view.Projects[0].Only.Hosts) != 0 || len(view.Projects[0].Only.Subscriptions) != 0 {
 			t.Fatalf("undo left a project restriction: %+v", view.Projects)
 		}
+	})
+
+	t.Run("subscription take rules preview, apply and undo", func(t *testing.T) {
+		const id = "codex-test-account"
+		request := doc{"item": doc{"kind": "subscription", "id": id}, "field": "take",
+			"value": doc{"projects": []string{"balance-fixture"}}, "dryRun": true}
+		read := func(want []string) {
+			t.Helper()
+			var view contract.BalanceViewReply
+			e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+			if !slices.ContainsFunc(view.Subscriptions, func(sub contract.BalanceSubscription) bool {
+				return sub.Id == id && slices.Equal(sub.EditableTakeProjects, want) && sub.TakeChange != nil
+			}) {
+				t.Fatalf("unexpected take rule: %+v", view.Subscriptions)
+			}
+		}
+		var preview contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, h, &preview)
+		if preview.ChangeId != nil {
+			t.Fatal("take preview wrote a change")
+		}
+		read(nil)
+		delete(request, "dryRun")
+		var applied contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, h, &applied)
+		if applied.ChangeId == nil {
+			t.Fatal("take rule was not journaled")
+		}
+		read([]string{"balance-fixture"})
+		e.opInto(t, "balance_undo", doc{"change": *applied.ChangeId}, h, &contract.BalanceUndoReply{})
+		read(nil)
 	})
 
 	t.Run("expiry restores the standing cap and audits it", func(t *testing.T) {

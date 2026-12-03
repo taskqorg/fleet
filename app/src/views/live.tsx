@@ -15,6 +15,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
+import { BalanceSummary } from './balancing-summary.tsx';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
@@ -456,6 +457,11 @@ export function Live(props: { wall: boolean }) {
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
         <Show when={!stalls.error && !stale()}><LiveStallCount count={stallByTask().size} /></Show>
         <span class="grow" />
+        <BalanceSummary />
+        <Show when={!props.wall}>
+          <Button label="Balancing" icon="sliders-horizontal" kind="quiet" returnKey="live-balancing"
+            onClick={e => go('/balancing', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+        </Show>
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
           <time class="live-clock mono">{wallClock()}</time>

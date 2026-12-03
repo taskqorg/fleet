@@ -11,14 +11,14 @@ What people must be able to do, in the owner's words where possible. Each line n
 | B1 | **Take a resource out.** "Nobody touches the Mac now": a host or a subscription takes no new work while the others keep working. Running work finishes where it is. It comes back on command or at a time given with the command. | `balance_set` changes host or subscription intake with an optional return time and reason. A spare host takes work only when no other host can take it. |
 | B2 | **Pin a project.** "This project runs only here, only on this account": a project lists the hosts and subscriptions it may use; nothing else runs it. | `placement.only` restricts agent placement. Its host list also applies to script steps. The project's `subscriptions[]` orders candidates and `environments[]` names checkouts. |
 | B3 | **Personal subscriptions stay personal.** A person who connects their own subscription uses only it, and nobody else's work runs on it unless that person lists the project in its take rule. | Dispatch applies the holder and take rules. `balance_view` returns the holder, visible `take.projects` and whether the caller can use the subscription. [People and access](designs/fleet-people-access.md#6-dispatch) |
-| B4 | **See quota that will go unused.** A subscription with quota left that resets before current use would spend it is visible, with how much and when, together with the work it could take. | `balance_view` exposes the expected-unused figure and queued work through the agent tool. Readings and burn come from `subscription_limits`. The Live block remains pending. |
+| B4 | **See quota that will go unused.** A subscription with quota left that resets before current use would spend it is visible, with how much and when, together with the work it could take. | `balance_view` exposes the expected-unused figure and queued work through the agent tool. Readings and burn come from `subscription_limits`. The Balancing screen shows these suggestions. |
 | B5 | **Prefer or avoid an agent kind.** "Antigravity wherever possible", "keep Claude for what needs it": a preference for a harness, a model or a subscription reorders the candidates; it never breaks a requirement. | Harness and model preferences order new model-class starts. Subscription preferences order ready accounts within the existing routing tiers. The director can also select `soonest_reset`. |
 | B6 | **A profile names a kind of model, not one model.** A profile says what kind of model its work needs ("a model that can code"); the candidates for that kind are listed once and shared. | Built. The coding worker uses the shared `coding` class. Fixed profiles and existing session bindings retain their pair. |
 | B7 | **Limit how much runs on a host.** At most N at once on a host. | Built: `maxConcurrent` (`hosts_update`). A pipeline host job counts once it runs; a script step handed to its host and queued in the executor does not, so a host with queued steps still takes agent runs and shows its true running count. |
-| B8 | **See the balance one item at a time.** Each host, subscription, model class and pinned project shows its effective state and why, on Live. | `balance_view` reports project and task load, observed host capacity, subscription usage, project restrictions, spend and budgets. The Live block remains pending. |
+| B8 | **See the balance one item at a time.** Each host, subscription, model class and pinned project shows its effective state and why, on Live. | `balance_view` reports project and task load, observed host capacity, subscription usage, project restrictions, spend and budgets. The Balancing screen shows these suggestions. |
 | B9 | **Change it by voice.** HAL0 applies every change the screen can make, says what it moved, and can undo it. | Agents can use `balance_set` with `dryRun`, apply the change, and call `balance_undo`. HAL0 voice integration remains pending. |
 | B10 | **Explain.** Every queued run shows why it waits; every started run shows why it went where it went. | Built: `route_decision`, `waitReason` and `waitDetail`. |
-| B11 | **Accounts are understandable.** "Only 2 real Codex accounts, yet Fleet shows several": one screen says which real accounts exist, on which hosts each is logged in and whether that login works, the rules in plain words for which account a task takes, and the picks as they happen, with controls. | `balance_view` groups verified quota links into one subscription with its host logins, quota readings, project and task usage, and routing record IDs. The Live block remains pending. |
+| B11 | **Accounts are understandable.** "Only 2 real Codex accounts, yet Fleet shows several": one screen says which real accounts exist, on which hosts each is logged in and whether that login works, the rules in plain words for which account a task takes, and the picks as they happen, with controls. | `balance_view` groups verified quota links into one subscription with its host logins, quota readings, project and task usage, and routing record IDs. The Balancing screen shows the group and its per-host logins. |
 | B12 | **A conversation stays where it lives.** Each harness used by a conversation has its own home host and login. A continuation on that harness tries its home first and moves only on a forcing condition or an explicit choice. | Built in dispatch. A harness with no history in the conversation is placed as new work. |
 
 Constraints that hold for all of them:
@@ -37,17 +37,18 @@ A host may initially expose one default environment. Additional environments on 
 
 ## Balance state
 
-Five kinds of field, each on the item it concerns. Each carries `until` (a time, or none), the person who set it, the time and a short reason; the audit journal keeps the previous value (`setting-change`), so undo restores it.
+Each field belongs to the item it concerns. Each carries `until` (a time, or none), the person who set it, the time and a short reason; the audit journal keeps the previous value (`setting-change`), so undo restores it.
 
 | Field | On | Values | Effect on new work |
 |---|---|---|---|
 | **intake** (B1) | host, account | `in`, `out`; a host also `spare` | `out`: no new start on it. `spare`: only work no other host can take now. Existing column `intake` (`all` reads as `in`, `paused` as `out`). |
 | **only** (B2) | project settings `placement` | `{hosts?: [host], subscriptions?: [subscription]}` | The project's work starts only on listed hosts and subscriptions. An empty or absent list leaves that side open. |
 | **preference** (B5) | subscription; harness and model in the director's person settings | `prefer`, `default`, `avoid` | Reorders candidates that pass every requirement (see below). `avoid` is used only when no `prefer` or `default` candidate can start now. |
+| **take** (B3) | subscription | `{projects: [project]}` | Enables work for the listed projects to take the subscription under the existing access rules. |
 | **cap** (B7) | host | positive integer or none | Existing `maxConcurrent`. |
 | **model class** (B6) | agent profile | class id | The profile's harness and model come from the class's candidates. |
 
-Who may set them follows existing authority: a host's or subscription's holder (or the owner) sets its intake, cap and preference; a project operator sets the project's `only`; each director sets the harness and model preference for the work they direct (the owner's covers the owner's work, which includes HAL0 and agents acting for the owner); architects edit model classes.
+Who may set them follows existing authority: a host's or subscription's holder (or the owner) sets its intake, cap, preference and subscription take rules; a project operator sets the project's `only`; each director sets the harness and model preference for the work they direct (the owner's covers the owner's work, which includes HAL0 and agents acting for the owner); architects edit model classes.
 
 `until` is either a time or "until reset", which resolves to the subscription's next `resetsAt` when set. When it passes, a background pass writes the previous value back with its own audit row.
 
@@ -77,7 +78,7 @@ Routine work pins the revision of `coding-routine` alongside `coding`. By defaul
 
 ### Expected unused quota
 
-For each subscription period with a reading, `expectedUnused = left − projected use until resetsAt`, from the readings and burn rate `subscription_limits` already derives. It is a measurement, never a threshold: no reading means unknown, never zero. A subscription with expected unused quota and queued work it could run is a *suggestion*: Live marks it and HAL0 offers "prefer `<subscription>` until reset". Nothing changes until a person confirms.
+For each subscription period with a reading, `expectedUnused = left − projected use until resetsAt`, from the readings and burn rate `subscription_limits` already derives. It is a measurement, never a threshold: no reading means unknown, never zero. A subscription with expected unused quota and queued work it could run is a *suggestion*: Balancing marks it and HAL0 offers "prefer `<subscription>` until reset". Nothing changes until a person confirms.
 
 `balance_view` reports expected unused quota in percentage points over the selected window, 24 hours by default. A negative result means projected use exceeds the remaining quota. A missing or expired percent, reset time or burn estimate leaves the projection unknown. An account with no visible reading has no period rows and an unknown quota state.
 
@@ -114,7 +115,7 @@ Agents get every capability first (fleet.md R7); the web screen uses the same op
 
 | Operation | Does | Authority |
 |---|---|---|
-| `balance_view {project?, window?}` | Every item with its effective state: hosts (intake, cap, running of slots), accounts (intake, preference, reading, `expectedUnused`, who may use it, and each login with its host and state), model classes (effective candidate order for the caller), projects with `only` lists; each with `until`, set by, reason and `queuedAffected`. Plus the open suggestions, the placement order in plain words ("New coding work: Antigravity first, then Codex; accounts: fleet-primary, then fleet-secondary; a conversation stays on its host and login unless forced"), and the latest picks and moves with their reasons. | Person; rows filtered by existing visibility |
+| `balance_view {project?, window?}` | Every item with its effective state: hosts (intake, cap, running of slots), accounts (intake, preference, reading, `expectedUnused`, who may use it, and each login with its host and state), model classes (effective candidate order for the caller), projects with `only` lists; each with `until`, set by, reason and `queuedAffected`. Plus visible queued runs and their wait reasons, the open suggestions, the placement order in plain words ("New coding work: Antigravity first, then Codex; accounts: fleet-primary, then fleet-secondary; a conversation stays on its host and login unless forced"), and the latest picks and moves with their reasons. | Person; rows filtered by existing visibility |
 | `balance_set {item, field, value, until?, reason?, dryRun?}` | Writes one field above, with its audit row; wakes dispatch. With `dryRun`, writes nothing and returns what would change: queued runs that would move or wait, running work left as is. Without it, returns the same report and the change id. | As in [Balance state](#balance-state) |
 | `balance_undo {change}` | Restores the previous value and wakes dispatch. If that field has changed again, returns a conflict. | Same as the change |
 | `route_decisions {execution}` | Why a run waits or went where it went. | Existing |
@@ -126,7 +127,9 @@ Host cap and resource intake use the existing host and subscription settings. Pr
 
 ## Interface
 
-Balancing lives on [Live](design-system/pages/live.md) as a **Balance** block: one line per item, each with its state word and why ("owner-mac · Out until 09:00 · HAL0, 14:02 · 2 running finish, 5 queued moved"; "antigravity-owner · Preferred · 82% left, resets 2d"; "alina-claude · Only Alina"; "Coding · Antigravity first, then Codex, then Claude"; "desiign · owner-mac, claude-owner"). Each account line lists its logins as host and state ("owner-mac ready · pds18 ready · windows expired"). Under the lines, the placement order in plain words and the latest picks: which conversation or task took which account and host, and every move with its reason. There is no separate list of rules. A line's row menu (OR-37) offers In or Out, Prefer, Default or Avoid, Until and Undo; the same changes come by voice through HAL0. Host bands show an out host dimmed with its state word. Wall mode shows the block read-only. System keeps host and subscription configuration (registration, logins, `switchPct`, take rules) and links to Live for balance. The options drawn and the owner's pick are in the [decision](design-system/decisions.md#2026-11-25-balancing-lives-on-live-as-items).
+Balancing lives at `/system/balancing`. Live and the System tree link to it. Project Setup opens it scoped to that project. The screen leads with recent picks, moves and queued agent runs with their placement reasons. Hosts, accounts, model classes and project restrictions appear alongside that history on wide screens and below it on narrow screens. The wall has a read-only summary.
+
+Each resource shows its effective state and reason. Hosts show sampled load and slot allocation. Selecting a task segment opens the task. Selecting a project segment highlights related rows. Accounts show per-host login state, quota periods, expected unused quota and attributed spend. The row menu previews and applies supported routing settings, including take rules and expiry, and undo uses the returned change ID. System host and account pages retain registration, login and threshold configuration. Model class definitions remain in Library.
 
 The API takes `24h` or `7d` for spend and burn by execution start and reading time. `now` shows spend on active executions and leaves the burn projection unknown. Active assigned agent runs reserve a slot, including runs preparing to start. Preparing host jobs show as queued without reserving a slot. Unassigned work appears in project queue counts and may affect several candidate hosts. The host readings carry their sample time and stay unknown when missing or stale.
 
@@ -134,7 +137,7 @@ Spend uses the same pricing as `spend_summary`. Project, subscription and API-ke
 
 Preview compares eligible routes for visible queued agent runs against a snapshot of capacity and settings. Before and after routes describe placement under those conditions. The write returns the same preview and wakes dispatch, which evaluates the queue again against live conditions. Running executions continue on their assigned host and login.
 
-The Balance block, HAL0 voice integration and the B12 conversation move line remain pending.
+HAL0 voice integration and the B12 conversation move line remain pending.
 
 ## Running work and disconnection
 

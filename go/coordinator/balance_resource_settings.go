@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +59,8 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 			return out, fail(400, "cap must be a positive integer or null")
 		}
 		field = "maxConcurrent"
+	case field == "take" && kind == "subscription":
+		// The account holder and both rule values are checked after loading the target.
 	case field == "only" && kind == "project":
 		if _, err := parseBalanceOnly(value); err != nil {
 			return out, err
@@ -70,6 +73,15 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 	if err != nil {
 		return out, err
 	}
+	if field == "take" {
+		value, err = validateTakeProjects(q, resource.extra.Holder, value)
+		if err != nil {
+			return out, err
+		}
+		if err := checkBalanceTakeScope(q, resource.previous, value); err != nil {
+			return out, err
+		}
+	}
 	visible, err := loadDispatchContext(q, context.Background())
 	if err != nil {
 		return out, err
@@ -79,6 +91,9 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 		return out, err
 	}
 	out.Value = &r.Value
+	if field == "take" {
+		out.Value = &value
+	}
 	out.Preview, err = balancePreview(q, visible, func(k *dispatchContext) { resource.apply(k, value) })
 	if err != nil || dryRun {
 		return out, err
@@ -146,7 +161,7 @@ func loadBalanceResource(q *Request, kind, id, field string, lock bool) (balance
 			}
 			k.hosts[id] = h
 		}
-	case kind == "subscription" && field == "intake":
+	case kind == "subscription" && (field == "intake" || field == "take"):
 		a, err := accountGet(q, id)
 		if err != nil {
 			return r, err
@@ -155,6 +170,18 @@ func loadBalanceResource(q *Request, kind, id, field string, lock bool) (balance
 			return r, fail(403, "Only the holder or the owner changes this subscription")
 		}
 		r.target, r.extra.Holder, r.extra.ProjectID = "account:"+id, a.Holder, a.ProjectID
+		if field == "take" {
+			r.previous = a.Take
+			r.put = func(value json.RawMessage) error {
+				return q.db().BalanceAccountTakeSet(q.ctx(), db.BalanceAccountTakeSetParams{ID: id, Take: value})
+			}
+			r.apply = func(k *dispatchContext, value json.RawMessage) {
+				if index := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool { return a.ID == id }); index >= 0 {
+					k.accounts[index].takeProjects = takeProjectsOf(value)
+				}
+			}
+			break
+		}
 		r.previous = jsonBytes(a.Intake)
 		r.put = func(value json.RawMessage) error {
 			mode, ok := jsonAs[string](value)
@@ -248,6 +275,20 @@ func balanceResourceTarget(change db.BalanceAuditChangeRow) (kind, id string) {
 	return kind, id
 }
 
+func checkBalanceTakeScope(q *Request, before, after json.RawMessage) error {
+	if scopeOf(q.person) == nil {
+		return nil
+	}
+	projects, err := projectIDs(q)
+	if err != nil {
+		return err
+	}
+	if !balanceTakeVisible(takeProjectsOf(before), projects) || !balanceTakeVisible(takeProjectsOf(after), projects) {
+		return fail(403, "Changing this take rule requires visibility of all affected projects")
+	}
+	return nil
+}
+
 func balanceResourceUndo(q *Request, change db.BalanceAuditChangeRow) (contract.BalanceUndoReply, error) {
 	var out contract.BalanceUndoReply
 	kind, id := balanceResourceTarget(change)
@@ -275,6 +316,11 @@ func balanceResourceUndo(q *Request, change db.BalanceAuditChangeRow) (contract.
 	if expiry.Until != nil && *expiry.Until <= nowMs() {
 		resource.extra.Until, resource.extra.Fallback = nil, nil
 		value = expiry.Fallback
+	}
+	if resource.field == "take" {
+		if err := checkBalanceTakeScope(q, resource.previous, value); err != nil {
+			return out, err
+		}
 	}
 	resource.extra.Reason = "Undo balance change"
 	out.ChangeId, err = saveBalanceResource(q, resource, value)
@@ -353,7 +399,7 @@ func expireBalanceResource(q *Request, change db.BalanceAuditChangeRow) error {
 }
 
 func balanceResourceField(field string) bool {
-	return field == "intake" || field == "maxConcurrent" || field == "only"
+	return field == "intake" || field == "maxConcurrent" || field == "only" || field == "take"
 }
 
 // Dispatch refreshes a pass snapshot after a balance write. The pending flag

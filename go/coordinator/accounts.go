@@ -993,6 +993,32 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 
 // accountUpdate: the request as typed; whether switchPct, planWeight and lowPct were sent (null clears them) is read
 // from the body as sent.
+func validateTakeProjects(q *Request, email string, value json.RawMessage) (json.RawMessage, error) {
+	t, ok := jsonAs[struct {
+		Projects *[]json.RawMessage `json:"projects"`
+	}](value)
+	if !ok || t.Projects == nil {
+		return nil, fail(400, "take: {projects: [ids]}")
+	}
+	holder := q.peopleSnapshot().person(email)
+	uniq := []string{}
+	for _, x := range *t.Projects {
+		s, isStr := jsonAs[string](x)
+		if !isStr {
+			return nil, fail(400, "take: {projects: [ids]}")
+		}
+		if holder == nil || !holder.mayAccess(s) {
+			return nil, fail(400, fmt.Sprintf("%s has no grant on %s; a take needs one", email, s))
+		}
+		if !inList(uniq, s) {
+			uniq = append(uniq, s)
+		}
+	}
+	return jsonBytes(struct {
+		Projects []string `json:"projects"`
+	}{uniq}), nil
+}
+
 func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 	var sent struct {
 		SwitchPct  json.RawMessage `json:"switchPct"`
@@ -1060,29 +1086,10 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 		changes = append(changes, change{f.name, *at(&a), v, func(x *accountRec) { *at(x) = v }})
 	}
 	if !isNull(r.Take) {
-		t, ok := jsonAs[struct {
-			Projects *[]json.RawMessage `json:"projects"`
-		}](r.Take)
-		if !ok || t.Projects == nil {
-			return nil, fail(400, "take: {projects: [ids]}")
+		take, err := validateTakeProjects(q, a.Holder, r.Take)
+		if err != nil {
+			return nil, err
 		}
-		holder := q.peopleSnapshot().person(a.Holder)
-		uniq := []string{}
-		for _, x := range *t.Projects {
-			s, isStr := jsonAs[string](x)
-			if !isStr {
-				return nil, fail(400, "take: {projects: [ids]}")
-			}
-			if holder == nil || !holder.mayAccess(s) {
-				return nil, fail(400, fmt.Sprintf("%s has no grant on %s; a take needs one", a.Holder, s))
-			}
-			if !inList(uniq, s) {
-				uniq = append(uniq, s)
-			}
-		}
-		take := json.RawMessage(jsonBytes(struct {
-			Projects []string `json:"projects"`
-		}{uniq}))
 		changes = append(changes, change{"take", a.Take, take, func(x *accountRec) { x.Take = take }})
 	}
 	newHolder := ""

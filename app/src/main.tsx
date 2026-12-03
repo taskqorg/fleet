@@ -448,6 +448,8 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
   </RouteFrameContext>;
 }
 
+const Balancing = lazy(() => import('./views/balancing.tsx').then(m => ({ default: m.Balancing })));
+
 function PrivateRoutes() {
   const [loc, go] = useLocation();
   const search = useSearch();
@@ -517,6 +519,7 @@ function PrivateRoutes() {
           <StandaloneConversation id={decodeSegment(m[2])} home={m[1] === 'overview'} />
         }</Match>
         <Match when={run()} keyed>{id => <ProducingRun id={decodeSegment(id)} />}</Match>
+        <Match when={loc() === '/balancing' || loc() === '/balancing/'}><Balancing /></Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}
         </Match>
