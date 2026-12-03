@@ -89,7 +89,7 @@ export async function writeOnce<K extends OpName>(name: K, body: Ops[K]['request
   }
 }
 
-export type DraftScope = { identityKey: string; target: { kind: 'session'; id: string } | { kind: 'project'; id: string; roleId: string } | { kind: 'project-editor'; id: string } | { kind: 'project-create'; id: '' }; grantsVersion: string; generation: number };
+export type DraftScope = { identityKey: string; target: { kind: 'session'; id: string } | { kind: 'project'; id: string; roleId: string } | { kind: 'project-editor' | 'project-retention'; id: string } | { kind: 'project-create'; id: '' }; grantsVersion: string; generation: number };
 export type DraftPersistence = { key: string; read(): string; write(text: string): void; clearIfUnchanged(text: string): void };
 const draftKey = (s: DraftScope) => 'fleet-input:' + JSON.stringify([1, s.identityKey, s.target.kind, s.target.id, s.target.kind === 'project' ? s.target.roleId : null]);
 const checkScope = (s: DraftScope) => { assertAccessGeneration(s.generation); if (access.value.identity?.identityKey !== s.identityKey) throw new AccessChanged(); };

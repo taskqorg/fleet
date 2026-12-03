@@ -45,7 +45,8 @@ type agentProvenance struct {
 	Traceparent string `json:"traceparent,omitempty"`
 	TraceActor  string `json:"traceActor,omitempty"`
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
-	TriggerID string `json:"triggerId,omitempty"`
+	TriggerID string             `json:"triggerId,omitempty"`
+	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 }
 
 // agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
@@ -235,6 +236,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	}
 	if s.BotID != "" {
 		e.TaskID = ""
+		if prov != nil && prov.BotWake != nil && e.BotContext != nil {
+			e.BotContext.Cause = prov.BotWake.Cause
+		}
 	}
 	if err := executionPut(q, &e); err != nil {
 		return none, err
@@ -254,6 +258,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			m.Source = prov.Source
 		}
 		m.TriggerID = prov.TriggerID
+		m.BotWake = prov.BotWake
 	}
 	return e, messagePut(q, &m)
 }
@@ -311,11 +316,11 @@ func attachmentIDs(xs []string) ([]string, error) {
 // agentSubmit: a message starts a turn, or is queued (or steered) behind an active execution; nothing is refused for
 // being busy. source is internal provenance, never taken from the caller's arguments.
 func agentSubmit(q *Request, r *contract.MessageSendRequest, source string) (agentSubmitted, error) {
-	return agentSubmitFrom(q, r, source, "")
+	return agentSubmitFrom(q, r, source, "", nil)
 }
 
 // agentSubmitFrom: agentSubmit for a message a trigger sends; triggerID marks the queued and the sent message.
-func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string) (agentSubmitted, error) {
+func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance) (agentSubmitted, error) {
 	const changedComposerTarget = "Composer target changed. Review the new target and send again."
 	var none agentSubmitted
 	sid := deref(r.SessionId)
@@ -449,13 +454,13 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
 			}{botContextOf(botForHome, "")}
 		}
-		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: sender, Source: source, TriggerID: triggerID})
+		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake})
 		if err != nil {
 			return none, err
 		}
 		return agentSubmitted{execution: &e}, nil
 	}
-	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued", CreatedAt: nowMs(), SentBy: sender, Source: source, TriggerID: triggerID}
+	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued", CreatedAt: nowMs(), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
@@ -697,7 +702,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}{botContextOf(promotedBot, "")}
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake})
 			call.End(err)
 			return e, err
 		}()

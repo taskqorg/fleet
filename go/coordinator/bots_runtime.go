@@ -548,8 +548,11 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 		failure = contract.PlainCause(deref(r.Problem), r.Reason)
 	}
 	var automation *contract.BotAutomationRef
-	if r.TriggerID != nil {
-		automation = &contract.BotAutomationRef{Id: *r.TriggerID, Revision: int64(r.TriggerRevision), Name: r.TriggerName}
+	if r.TriggerID != "" {
+		automation = &contract.BotAutomationRef{Id: r.TriggerID, Name: r.TriggerName}
+		if r.TriggerRevision > 0 {
+			automation.Revision = ptr(int64(r.TriggerRevision))
+		}
 	}
 	return contract.BotRunRecord{
 		Id:             r.ID,
@@ -558,7 +561,7 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 		BotRevision:    r.BotRevision,
 		MemoryRevision: r.MemoryRevision,
 		SessionId:      r.SessionID,
-		ExecutionId:    r.ID,
+		ExecutionId:    optStr(r.ExecutionID),
 		Cause:          contract.BotRunCause(r.Cause),
 		State:          contract.BotRunState(r.State),
 		Observation:    contract.BotRunObservation(r.Observation),
@@ -577,7 +580,7 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 	}
 }
 
-// readBotRun: the bot run of execution id (errNotFound when it is no run of a bot's conversation).
+// readBotRun: one retained bot wake, including a skip with no execution.
 func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	rows, err := q.db().BotRunsList(q.ctx(), db.BotRunsListParams{ID: &id, Lim: 1})
 	if err != nil {
@@ -585,6 +588,9 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	}
 	if len(rows) == 0 {
 		return contract.BotRunRecord{}, errNotFound
+	}
+	if rows[0].ExecutionID == "" {
+		return botRunRowToContract(rows[0], nil), nil
 	}
 	links, err := q.db().BotTasksByRunIDs(q.ctx(), []string{id})
 	if err != nil {
@@ -597,9 +603,18 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	return botRunRowToContract(rows[0], taskIDs), nil
 }
 
+// botWakeProvenance is captured on admission and carried through queued turns.
+type botWakeProvenance struct {
+	Cause    string `json:"cause"`
+	Name     string `json:"name,omitempty"`
+	Revision int32  `json:"revision,omitempty"`
+	Instance int64  `json:"instance,omitempty"`
+}
+
 type botWakeReq struct {
 	Cause      string
 	DedupKey   string
+	LegacyKey  string
 	Text       string
 	SentBy     string
 	Source     string
@@ -624,15 +639,20 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	triggerID := ""
+	wake := &botWakeProvenance{Cause: req.Cause}
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
+		wake.Name, wake.Revision, wake.Instance = t.Name, t.Revision, t.CreatedAt.UnixMicro()
 	}
 	if req.CheckPause && b.Paused {
 		if req.Trigger == nil {
 			return nil, "", false, nil
 		}
+		requestID := firstString(req.LegacyKey, req.DedupKey, newID())
 		return nil, "", false, q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{TriggerID: triggerID,
-			RequestID: firstString(req.DedupKey, newID()), ProjectID: &b.ProjectId, Reason: "paused"})
+			RequestID: fmt.Sprintf("%d:%s", req.Trigger.CreatedAt.UnixMicro(), requestID), LegacyRequestID: requestID,
+			TriggerCreatedAt: tstz(req.Trigger.CreatedAt), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),
+			TriggerName: &wake.Name, TriggerRevision: &wake.Revision, BotID: &b.Id})
 	}
 	s, err := botConversation(q, b, req.Thread)
 	if err != nil {
@@ -673,7 +693,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	if activeExec != nil {
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID)
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
 		return nil, s.ID, err == nil, err
 	}
 	if err := botAuthorityCheck(q, b); err != nil {
@@ -684,7 +704,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	}
 	e, err := agentEnqueue(q, &s, text, rid, nil, struct {
 		BotContext *botExecutionContext `json:"botContext,omitempty"`
-	}{botContextOf(b, req.Cause)}, "", &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID})
+	}{botContextOf(b, req.Cause)}, "", &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID, BotWake: wake})
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -830,16 +850,23 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 		if len(parts) != 2 || parts[1] == "" {
 			return out, fail(400, "Invalid bot runs cursor")
 		}
-		seq, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil {
+		if _, err := strconv.ParseInt(parts[0], 10, 64); err != nil {
 			return out, fail(400, "Invalid bot runs cursor")
 		}
-		if _, err := readBotRun(q, parts[1]); err != nil {
+		cursor, err := readBotRun(q, parts[1])
+		if err != nil {
 			if errors.Is(err, errNotFound) {
 				return out, fail(400, "Invalid bot runs cursor")
 			}
 			return out, err
 		}
+		// Resolve the observation by id so cursors from the former execution
+		// sequence still continue at the same row in wake history.
+		at, err := time.Parse(time.RFC3339Nano, cursor.CreatedAt)
+		if err != nil {
+			return out, err
+		}
+		seq := at.UnixMicro()
 		afterSeq = &seq
 		afterID = &parts[1]
 	}
@@ -867,6 +894,7 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 		obs = &o
 	}
 	rows, err := q.db().BotRunsList(q.ctx(), db.BotRunsListParams{
+		ID:                r.RunId,
 		BotID:             r.BotId,
 		TriggerID:         r.AutomationId,
 		ProjectID:         r.ProjectId,
@@ -892,7 +920,9 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		runIDs = append(runIDs, row.ID)
+		if row.ExecutionID != "" {
+			runIDs = append(runIDs, row.ExecutionID)
+		}
 	}
 	linkedByRun := map[string][]string{}
 	if len(runIDs) > 0 {

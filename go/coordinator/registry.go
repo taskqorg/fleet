@@ -123,6 +123,7 @@ func typedOp[Req, Rep any](h func(q *Request, r *Req) (Rep, error)) handler {
 // wins, so {"executionid": x} would override an executionId the agent tool path bound (agent.go), and {"HostID": x} the
 // hostId readBody checked.
 // Required keys are checked at the top only: an operation such as definition_draft_put stores incomplete nested content.
+// A project's open settings use an exact decoder and preserve other spellings as authored data.
 func exactKeys(body json.RawMessage, t reflect.Type) error {
 	return keysAt(body, t, "", false, true)
 }
@@ -162,6 +163,7 @@ func keysAt(body json.RawMessage, t reflect.Type, path string, deep, closed bool
 	if json.Unmarshal(body, &m) != nil {
 		return nil // not an object: decode reports it
 	}
+	openProjectSettings := !deep && t == reflect.TypeFor[contract.ProjectBundleSettings]()
 	if closed && reflect.PointerTo(t).Implements(closedType) {
 		named := map[string]bool{}
 		for i := 0; i < t.NumField(); i++ {
@@ -180,7 +182,7 @@ func keysAt(body json.RawMessage, t reflect.Type, path string, deep, closed bool
 			continue // Rest of an open object (go/gen)
 		}
 		for k := range m {
-			if k != tag && strings.EqualFold(k, tag) {
+			if !openProjectSettings && k != tag && strings.EqualFold(k, tag) {
 				return fail(400, "Unknown field "+path+k+": use "+tag)
 			}
 		}

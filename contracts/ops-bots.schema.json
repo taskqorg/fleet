@@ -147,10 +147,11 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "List bot runs: the agent runs of the bot's conversations, including quiet wakes and queued, failed and unconfirmed work. A trigger wake that never ran is in the trigger's last run (trigger_list), not here.",
+      "description": "List bot wakes and runs, including retained trigger skips without an execution, quiet wakes, and queued, failed and unconfirmed work.",
       "changes": [
         "execution",
-        "session"
+        "session",
+        "trigger"
       ]
     },
     "bot_tasks": {
@@ -527,6 +528,7 @@
         "bot"
       ],
       "properties": {
+        "canEdit": { "type": "boolean" },
         "bot": {
           "$ref": "#/$defs/BotRecord"
         }
@@ -696,7 +698,8 @@
         "succeeded",
         "failed",
         "cancelled",
-        "skipped"
+        "skipped",
+        "unknown"
       ]
     },
     "BotRunCause": {
@@ -705,7 +708,8 @@
         "manual",
         "schedule",
         "needs_you",
-        "message"
+        "message",
+        "trigger"
       ]
     },
     "BotRunObservation": {
@@ -743,7 +747,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "$comment": "the run: the execution of the wake's turn"
+          "$comment": "the execution or a retained trigger skip"
         },
         "botId": {
           "type": "string"
@@ -764,8 +768,8 @@
           ]
         },
         "executionId": {
-          "type": "string",
-          "$comment": "the same as id"
+          "type": ["string", "null"],
+          "$comment": "null when no execution started"
         },
         "cause": {
           "$ref": "#/$defs/BotRunCause"
@@ -958,6 +962,7 @@
       "additionalProperties": false,
       "required": [],
       "properties": {
+        "runId": { "type": "string" },
         "botId": {
           "type": "string"
         },
@@ -1305,7 +1310,7 @@
           "type": "string"
         },
         "revision": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 0
         },
         "name": {

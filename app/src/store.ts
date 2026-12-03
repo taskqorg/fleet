@@ -442,13 +442,15 @@ function restoreDoc(name: string, made: DocEntry) {
 }
 function docSignal(name: string) { return docEntry(name).signal; }
 const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
+const configurationObservation = (name?: OpName) => name === 'project_context' || name === 'trigger_list' || name === 'bot_runs';
+export const readResyncEpoch = cell(0);
 function invalidateDoc(entry: DocEntry) {
   entry.dirty = true;
   entry.dirtySeq++;
   const cached = entry.signal.peek();
   if (cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
 }
-async function startDoc(name: string, f: DocFlight) {
+async function startDoc(name: string, f: DocFlight, awaitResult = false) {
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
   const newest = () => flights.get(name) === f && read > f.shown && isAccessCurrent(generation);
@@ -465,11 +467,22 @@ async function startDoc(name: string, f: DocFlight) {
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
     }
+    if (awaitResult) {
+      assertAccessGeneration(generation);
+      const latest = s.peek();
+      if (flights.get(name) !== f || read < f.failed || latest?.stale || latest?.restored || latest?.error || !online.peek()) {
+        throw new Error('A fresh readback is unavailable. Review the saved value before retrying.');
+      }
+      if (read < f.shown) return latest?.data;
+    }
+    return d;
   } catch (e) {
-    if (!newest() || read < f.failed) return;
-    f.failed = read;
-    entry.fetchedAt = 0;
-    s.value = { ...s.value, data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null };
+    if (newest() && read >= f.failed) {
+      f.failed = read;
+      entry.fetchedAt = 0;
+      s.value = { ...s.value, data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null };
+    }
+    if (awaitResult) throw e;
   }
 }
 /** Ask for a fresh read of a mounted doc; every ask in the same task sends one request. */
@@ -489,6 +502,7 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   const fresh = feedState.value === 'live' && !!v && v.data !== null && !v.error && !entry.dirty && entry.fetchedAt > 0 && (Date.now() - entry.fetchedAt < maxAge);
   // Another reader's read already on its way (started after any change this entry saw) answers this one too.
   const onItsWay = flight.scheduled || (flight.started > Math.max(flight.shown, flight.failed) && !entry.dirty);
+  if (!fresh && v?.data && !v.stale && configurationObservation(entry.name)) entry.signal.value = { ...v, stale: true };
   if (!fresh && !onItsWay) {
     if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
     readDoc(name);
@@ -597,10 +611,11 @@ function watch(m: Mounted) {
   }
   opFeed ??= subscribe({
     resync: () => {
+      readResyncEpoch.value = readResyncEpoch.peek() + 1;
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && decisionRead(x.name)) {
+        if (d && (configurationObservation(x.name) || decisionRead(x.name))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -616,8 +631,9 @@ function watch(m: Mounted) {
         const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
         const relevant = cs.filter(c => touchedBy(c, x.name, r));
         if (!relevant.length) continue;
-        if (d && decisionRead(x.name) &&
-          relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task')) invalidateDoc(d);
+        const staleDecision = decisionRead(x.name) &&
+          relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
+        if (d && (configurationObservation(x.name) || staleDecision)) invalidateDoc(d);
         readOrDefer(x);
       }
       for (const [k, d] of docs) {
@@ -658,7 +674,7 @@ export type OpOptions = {
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
 };
-export type OpRead<T> = { data: T | null; restored: boolean; stale: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void };
+export type OpRead<T> = { data: T | null; restored: boolean; stale: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void; refresh: () => Promise<T> };
 
 /**
  * The one way a view reads an operation: useOp(name, request). The cache key is the operation and its canonical request,
@@ -711,6 +727,13 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     get status() { return s()?.value?.status ?? null; },
     get state() { return freshness(!!s()?.value?.restored); },
     reload: () => reloadFn(),
+    // A write's readback must start after its receipt, even when a previous read is still in flight.
+    refresh: async () => {
+      const k = key(), flight = k ? flights.get(k) : undefined;
+      if (!k || !flight?.readers.size) throw new Error('Read is unavailable.');
+      invalidateDoc(docEntry(k));
+      return await startDoc(k, flight, true) as Ops[K]['reply'];
+    },
   };
 }
 

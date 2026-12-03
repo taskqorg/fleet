@@ -679,14 +679,28 @@ func init() {
 			return contract.ProjectContextReply{}, err
 		}
 		attachProjectSetup(q, r.ProjectId, p)
+		source, err := recordedProjectSource(q, r.ProjectId, p)
+		if err != nil {
+			return contract.ProjectContextReply{}, err
+		}
+		policy, err := optionalRetentionPolicy(q, r.ProjectId, recOf(p["settings"]))
+		if err != nil {
+			return contract.ProjectContextReply{}, err
+		}
 		res, err := optionalContextResources(q, r.ProjectId)
 		if err != nil {
 			return contract.ProjectContextReply{}, err
 		}
-		if res != nil {
-			p["resources"] = jsonBytes(res)
-		}
-		return replyAs[contract.ProjectContextReply](p, nil)
+		// Preserve the documented legacy top-level settings, using their exact
+		// spelling. Open settings remain available in the authored bundle.
+		fields := projectReplyFields(p, "agentSiteAccess", "artifact_locations", "artifact_rules", "capability", "cleanup",
+			"color", "contextFiles", "contextSources", "description", "domain", "environments", "execution",
+			"identity", "integration", "pattern", "recommendedMethod", "repos", "roles", "scripts",
+			"setupStart", "subscriptions", "worktree")
+		reply, err := replyAs[contract.ProjectContextReply](fields, nil)
+		canEdit := mayEditProject(q)
+		reply.CanEdit, reply.RetentionPolicy, reply.RepositorySource, reply.Resources = &canEdit, policy, source, res
+		return reply, err
 	})
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
 		return replyAs[contract.CatalogueReply](catalogue(q, r.ProjectId))
@@ -998,6 +1012,25 @@ func takeTaskFrom(q *Request, taskID, taker string, from any) error {
 	return takeTask(q, taskID, taker, f)
 }
 
+// Retention observations can fail independently of the saved definition.
+func optionalRetentionPolicy(q *Request, projectID string, settings rawObject) ([]contract.ProjectRetentionObservation, error) {
+	if len(rulesFromSettings(settings)) == 0 {
+		return nil, nil
+	}
+	if err := exec(q, "SAVEPOINT project_context_retention"); err != nil {
+		return nil, err
+	}
+	policy, err := projectRetentionPolicy(q, projectID, settings)
+	if err != nil {
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT project_context_retention"); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		errtrack.Capture(err, map[string]string{"op": "project_context", "block": "retention"})
+		policy = nil
+	}
+	return policy, exec(q, "RELEASE SAVEPOINT project_context_retention")
+}
+
 // The legacy resource summary is optional. Isolate its history query so that a
 // resource failure leaves the configuration and readiness snapshot readable.
 func optionalContextResources(q *Request, projectID string) (*contract.ResourceSummary, error) {
@@ -1119,20 +1152,38 @@ func resourceGate(q *Request) error {
 	return nil
 }
 
+// An editor may inspect the recorded repository snapshot for the same project head and write fence.
+func recordedProjectSource(q *Request, id string, context rawObject) (*string, error) {
+	if !mayEditProject(q) || rawText(context["sourceState"]) != string(contract.DefinitionStateRepositoryChanged) {
+		return nil, nil
+	}
+	return q.db().DefRepoContent(q.ctx(), db.DefRepoContentParams{Kind: "project", ID: id})
+}
+
+func projectReplyFields(context rawObject, legacySettings ...string) rawObject {
+	fields := rawObject{}
+	for _, key := range append([]string{"id", "name", "content", "settings", "unknownKeys", "context", "revision",
+		"contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"}, legacySettings...) {
+		if value, ok := context[key]; ok {
+			fields[key] = value
+		}
+	}
+	return fields
+}
+
 func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.ProjectDetailReply, error) {
 	p, err := projectContext(q, r.ProjectId)
 	if err != nil {
 		return contract.ProjectDetailReply{}, err
 	}
 	attachProjectSetup(q, r.ProjectId, p)
-	// Only this explicit shape reaches the new reader; legacy flattened settings stay legacy.
-	rec, out := recOf(p), pipelineRule{}
-	for _, k := range []string{"id", "name", "content", "settings", "unknownKeys", "context", "revision", "contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"} {
-		if v, ok := rec[k]; ok {
-			out[k] = v
-		}
+	source, err := recordedProjectSource(q, r.ProjectId, p)
+	if err != nil {
+		return contract.ProjectDetailReply{}, err
 	}
-	return asT[contract.ProjectDetailReply](out)
+	reply, err := asT[contract.ProjectDetailReply](projectReplyFields(p))
+	reply.RepositorySource = source
+	return reply, err
 }
 func projectPreparedResources(q *Request, r *contract.ProjectResourcesRequest) (contract.ProjectResourcesReply, error) {
 	s, err := resourceReadPrepared(q, r.ProjectId)

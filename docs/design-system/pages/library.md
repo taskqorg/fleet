@@ -21,6 +21,11 @@
 The bot’s Tasks tab owns its relationship and list filters. Each row shows that relationship with the task identity and opens the canonical Projects task. The return restores the same bot, tab, filter, scroll and row focus.
 
 
+Settings & Memory distinguishes the saved bot definition, the selected Fleet profile and the bot's own project memory revision. Project memory and Project Setup open in the work area. Settings and memory writes preserve the draft if access is denied or the revision changes. A save verifies the stored value and revision. The bot's settings do not confer access or attest to runtime policy.
+
+Automations show their saved time, zone and calculated next wake separately from the recorded scheduler observation. Run history opens the selected automation's scope. Runs distinguish unavailable history, empty history, and an unconfirmed wake outcome. Each wake shows its recorded automation revision or marks it unavailable. Run observations show the source execution when one started and any linked work. A retained wake without an execution shows that state directly and remains in history after removing the automation. Browser Back and the in-app return restore the route, scope, opener focus and scroll. Direct entry or a missing origin returns to the matching parent route. See the [Library scene](../../../packages/ui/book/scenes/pages/library/wave-3-bot).
+
+
 ## Layout
 
 Three columns ([OR-24](../owner-rules.md)). Shell header: title, New (`plus`, a short menu: agent, pipeline, bot), focus chip, search.
@@ -31,7 +36,7 @@ Three columns ([OR-24](../owner-rules.md)). Shell header: title, New (`plus`, a 
   1. Head: kind icon, name, id, state, revision, and the actions as icons (Compare in Lab, Recommend, Take repository version).
   2. Only the fields that differ from the base default, then "Inherited defaults (N)" folded ([OR-45](../owner-rules.md), UR-65); no `override` words or badges.
   3. A tab bar for the facets of that one definition ([OR-46](../owner-rules.md)): Configuration · Effective · Diff · Usage · History; a pipeline adds Runs, a bot adds Automations and Runs.
-* **Bots.** An active bot is a session on [Home](home.md); its definition lives here. "Talk to it" in the bot's head opens its session ([OR-51](../owner-rules.md)). A bot leaf shows its [avatar](../controls/avatar.md) (`sm`, its activity light) in place of the state dot; the bot head shows it at `lg` and Overview opens with it at `xl` beside the state and purpose; Settings & Memory starts with the avatar picker (Letter, Upload file, Make with pipeline: three `avatar-make` results, pick one). Board: [library.bl](../board/screens/library.bl), section 4.
+* **Bots.** An active bot is a session on [Home](home.md); its definition lives here. "Talk to it" in the bot's head opens its session ([OR-51](../owner-rules.md)). A bot leaf shows its [avatar](../controls/avatar.md) (`sm`, its activity light) in place of the state dot; the bot head shows it at `lg` and Overview opens with it at `xl` beside the state and purpose; Edit bot settings opens the avatar picker (Letter, Upload file, Make with pipeline: three `avatar-make` results, pick one). Board: [library.bl](../board/screens/library.bl), section 4.
 
 ## States
 

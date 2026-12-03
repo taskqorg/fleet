@@ -2379,40 +2379,46 @@ type TransportConflict struct {
 }
 
 type Trigger struct {
-	ID             string
-	SessionID      *string
-	BotID          *string
-	ProjectID      *string
-	Revision       int32
-	Name           string
-	PresetID       string
-	Text           string
-	WhenKind       string
-	EveryMs        *int64
-	DailyTime      string
-	DailyZone      string
-	IfChanged      []string
-	Enabled        bool
-	EffectiveSince time.Time
-	ChangeCursor   int64
-	NextAt         *time.Time
-	LastSlot       string
-	Fires          int64
-	LastFireAt     *time.Time
-	QuietChecks    int64
-	QuietSince     *time.Time
-	LastError      *string
-	LimitsSignaled []string
-	CreatedAt      time.Time
-	ScheduledFires []time.Time
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
 }
 
 type TriggerLog struct {
-	TriggerID string
-	RequestID string
-	ProjectID *string
-	Reason    string
-	At        time.Time
+	TriggerID       string
+	RequestID       string
+	ProjectID       *string
+	Reason          string
+	At              time.Time
+	Cause           *string
+	State           *string
+	TriggerName     *string
+	TriggerRevision *int32
+	BotID           *string
 }
 
 type Upload struct {

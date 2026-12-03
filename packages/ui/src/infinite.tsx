@@ -34,6 +34,7 @@ export function createPages<R, C>(o: {
   fetch: (cursor: C, signal: AbortSignal) => Promise<Page<R, C>>;
   key: (row: R) => string;
   reset?: () => unknown;
+  canFetch?: () => boolean;
 }): Pages<R> {
   // Rows kept since older pages started loading: earlier first pages, then every older page, in order.
   const [kept, setKept] = createSignal<R[]>([], { ownedWrite: true });
@@ -69,7 +70,7 @@ export function createPages<R, C>(o: {
   // Until an older page loads, the cursor is the live first page's.
   const cursor = createMemo(() => next() !== undefined ? next()! : o.first()?.next ?? null);
   const more = () => {
-    if (flight || untrack(error) || !untrack(o.first)) return;
+    if (flight || untrack(error) || !untrack(o.first) || (o.canFetch && !untrack(o.canFetch))) return;
     const c = untrack(cursor);
     if (c === null) return;
     const ctl = new AbortController();

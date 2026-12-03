@@ -1,12 +1,17 @@
 import { For, Match, Show, Switch, createMemo, createSignal, untrack } from 'solid-js';
 import {
-  Ago, Button, Choice, DetailSection, Empty, ErrorBanner, KvRow, Skeleton, StateBadge, TextField, zonedTime,
+  Ago, Button, Choice, ConfigurationFacts, ConfigurationSource, DetailSection, Empty, ErrorBanner, KvRow, PolicyObservation, Skeleton, StateBadge, TextField, zonedTime,
 } from '../../../packages/ui/src/index.ts';
-import { useAlive, writeOnce, type Ops } from '../api.ts';
+import { OpError, useAlive, writeOnce, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
+import { reapplyConfigurationEdits, useConfigurationDraft } from '../configuration-draft.ts';
+import { useLocation } from '../router.ts';
+import { projectFacetPath } from './project-overview.tsx';
+import { onClear } from '../offline.ts';
 
 // A bot's automations are its triggers (docs/designs/fleet-triggers.md): trigger_list {botId}, trigger_save.
 type Automation = Ops['trigger_list']['reply']['triggers'][number];
+type TriggerPatch = NonNullable<Ops['trigger_save']['request']['settings']>;
 /** The form's view of a trigger: manual, a daily schedule, or Needs you (a change check each pass). */
 type Settings = { name: string; instructions: string; kind: 'manual' | 'schedule' | 'needs_you'; scheduleTime: string; scheduleZone: string; event: 'none' | 'all' | 'question' | 'execution'; enabled: boolean };
 
@@ -25,12 +30,33 @@ const shown = (passMs: number) => (t: Automation) => t.settings.when !== 'every'
   t.settings.ifChanged.length > 0 && t.settings.ifChanged.every(k => k === 'question' || k === 'execution'));
 
 /** The trigger settings of the form; Needs you checks every pass (passMs, from trigger_list). */
-function triggerOf(s: Settings, passMs: number): Ops['trigger_save']['request']['settings'] {
+function triggerOf(s: Settings, passMs: number): TriggerPatch {
   const base = { name: s.name, text: s.instructions, enabled: s.enabled };
   if (s.kind === 'schedule') return { ...base, when: 'daily', dailyTime: s.scheduleTime, dailyZone: s.scheduleZone, ifChanged: [] };
   if (s.kind === 'manual') return { ...base, when: 'manual', ifChanged: [] };
   return { ...base, when: 'every', everyMs: passMs, ifChanged: s.event === 'all' ? ['question', 'execution'] : [s.event] };
 }
+
+/** Keep settings the editor does not present, including daily change filters, on an in-place edit. */
+function triggerPatch(s: Settings, base: Settings, passMs: number): TriggerPatch {
+  const next = triggerOf(s, passMs);
+  if (s.kind !== base.kind) return next;
+  return {
+    ...(s.name !== base.name ? { name: next.name } : {}),
+    ...(s.instructions !== base.instructions ? { text: next.text } : {}),
+    ...(s.enabled !== base.enabled ? { enabled: next.enabled } : {}),
+    ...(s.scheduleTime !== base.scheduleTime ? { dailyTime: next.dailyTime } : {}),
+    ...(s.scheduleZone !== base.scheduleZone ? { dailyZone: next.dailyZone } : {}),
+    ...(s.event !== base.event ? { ifChanged: next.ifChanged } : {}),
+  };
+}
+
+const [lastReadback, setLastReadback] = createSignal<{ botId: string; id: string; revision: number }>();
+onClear.add(() => setLastReadback(undefined));
+const automationReadback = (botId: string) => lastReadback()?.botId === botId ? lastReadback() : undefined;
+
+const sameSettings = (a: Settings, b: Settings) => JSON.stringify(a) === JSON.stringify(b);
+const triggerFields = ({ kind, scheduleTime, scheduleZone, event }: Settings) => ({ kind, scheduleTime, scheduleZone, event });
 
 const triggerOptions = [
   { id: 'manual', label: 'Manual' },
@@ -47,8 +73,10 @@ export function BotAutomations(props: {
   bot: Ops['bot_get']['reply']['bot'];
   projectName: string;
   edit: string | null;
-  onEdit: (id: string | null) => void;
-  onHistory: (id: string) => void;
+  source: string | null;
+  onEdit: (id: string | null, opener?: HTMLElement) => void;
+  onSource: (id: string | null, opener?: HTMLElement) => void;
+  onHistory: (id: string, opener: HTMLElement) => void;
   onRun: () => void;
 }) {
   const read = useOp('trigger_list', () => ({ botId: props.bot.id }), { every: 30_000 });
@@ -57,9 +85,31 @@ export function BotAutomations(props: {
   const [error, setError] = createSignal('');
   const [note, setNote] = createSignal('');
   const selected = createMemo(() => read.data?.triggers.filter(shown(read.data.passMs)).find(a => a.id === props.edit));
+  const [, go] = useLocation();
+  const presets = useOp('session_presets', () => props.source ? { projectId: props.bot.projectId } : null);
+  const profile = () => presets.data?.presets.find(preset => preset.profileId === props.bot.settings.profileId)?.name;
+  const profilePath = () => '/library/agents/' + encodeURIComponent(props.bot.settings.profileId);
+  const projectSetup = () => projectFacetPath(props.bot.projectId, 'setup');
+  const source = createMemo(() => read.data?.triggers.find(a => a.id === props.source));
+  const current = () => read.state === 'current' && !read.stale && !read.error;
+  // The opener must survive source readback while its Setup pane is active.
+  const sourceRows = [
+    { label: 'Source', value: <>{source()?.settings.name ?? 'Automation unavailable'}</> },
+    { label: 'Scope', value: <>{props.bot.settings.name + ' within ' + props.projectName}</> },
+    { label: 'Revision', value: <>{String(source()?.revision ?? 'Unknown')}{current() ? '' : ' · Last observed'}</> },
+    { label: 'Inherited profile', value: <Show when={props.bot.settings.profileId} fallback="No profile selected">
+      <a href={profilePath()} onClick={event => {
+        if (event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        go(profilePath(), { retainSource: true, opener: event.currentTarget });
+      }}>{profile() ?? 'Saved Fleet profile'}</a>
+    </Show> },
+    { label: 'Tools and access', value: <Button label="Project Setup" icon="folder-open" returnKey="automation-project"
+      onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} /> },
+  ];
 
   const act = async (automation: Automation, action: 'enable' | 'pause' | 'run') => {
-    if (busy()) return;
+    if (busy() || !current() || !read.data?.canManage) return;
     setBusy(automation.id);
     setError('');
     setNote('');
@@ -97,7 +147,10 @@ export function BotAutomations(props: {
       <Show when={!read.data && !read.error}><Skeleton rows={4} /></Show>
       <Show when={read.data}>
         <Switch>
-          <Match when={props.edit && read.data?.canManage}>
+          <Match when={props.source}>
+            <ConfigurationSource onClose={() => props.onSource(null)} rows={sourceRows} />
+          </Match>
+          <Match when={props.edit}>
             <Show when={props.edit} keyed>{edit => (
               <Show when={edit === 'new' || selected()} fallback={
                 <div class="stack">
@@ -106,61 +159,96 @@ export function BotAutomations(props: {
                 </div>
               }>
                 <AutomationEditor bot={props.bot} projectName={props.projectName} passMs={read.data!.passMs}
-                  item={edit === 'new' ? undefined : selected()}
+                  item={edit === 'new' ? undefined : selected()} canManage={!!read.data?.canManage && current()} readBack={read.refresh}
                   onClose={() => props.onEdit(null)}
-                  onSaved={() => {
+                  onSaved={item => {
+                    // Both retained frames read the same automation list and revision.
+                    setLastReadback({ botId: props.bot.id, id: item.id, revision: item.revision });
                     read.reload();
                     props.onEdit(null);
-                    setNote('Automation saved.');
                   }} />
               </Show>
             )}</Show>
           </Match>
           <Match when={true}>
+            <Show when={!current()}>
+              <p class="muted" role="status">Showing the last observed automations. Current schedules and outcomes are unknown.</p>
+            </Show>
+            <Show when={!props.edit && !read.data?.canManage}><p class="muted" role="status">Read-only automations</p></Show>
             <Show when={read.data?.canManage}>
               <div class="row">
-                <Button label="New automation" icon="plus" kind="primary" onClick={() => props.onEdit('new')} />
+                <Button label="New automation" icon="plus" kind="primary" disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey="new-automation" onClick={e => props.onEdit('new', e.currentTarget as HTMLElement)} />
               </div>
             </Show>
-            <Show when={read.data?.triggers.filter(shown(read.data.passMs)).length} fallback={<Empty text="No automations yet." />}>
+            <Show when={read.data?.triggers.filter(shown(read.data.passMs)).length}
+              fallback={<Empty text={current() ? 'No automations yet.' : 'Current automation list unavailable.'} />}>
               <For each={read.data?.triggers.filter(shown(read.data.passMs))}>{automation => (<Show when={settingsOf(automation)} keyed>{set => (
-                <DetailSection title={set.name}>
-                  <KvRow icon="folder-open" label="Project" value={props.projectName} />
-                  <KvRow icon="bell" label="Trigger" value={triggerOptions.find(t => t.id === set.kind)?.label} />
-                  <Show when={set.kind === 'needs_you'}>
-                    <KvRow icon="bell" label="Events" value={<span>{eventOptions.find(t => t.id === set.event)?.label}</span>} />
+                <DetailSection title={set.name} action={
+                  <Show when={read.data?.canManage}>
+                    <Button label={'Edit ' + set.name} icon="pencil" iconOnly disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey={'automation-edit-' + automation.id}
+                      onClick={e => props.onEdit(automation.id, e.currentTarget as HTMLElement)} />
                   </Show>
-                  <Show when={set.kind === 'schedule'}>
-                    <KvRow icon="clock" label="Daily time" value={`${set.scheduleTime} · ${set.scheduleZone}`} />
+                }>
+                  <Show when={current() && automationReadback(props.bot.id)?.id === automation.id && automationReadback(props.bot.id)?.revision === automation.revision}>
+                    <p role="status" class="t-success">Confirmed readback. Saved value and revision match.</p>
                   </Show>
-                  <KvRow icon="play" label="Status" value={
-                    !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled'
-                  } />
-                  <Show when={set.kind === 'schedule' && !props.bot.paused && automation.nextAt} keyed>{next => (
-                    <KvRow icon="clock" label="Next scheduled run" value={<time datetime={next}>{zonedTime(Date.parse(next), set.scheduleZone)}</time>} />
-                  )}</Show>
+                  <ConfigurationFacts rows={[
+                    ...(set.kind === 'schedule' ? [
+                      { label: 'Daily time', value: `${set.scheduleTime} · ${set.scheduleZone}` },
+                      ...(automation.nextAt ? [{
+                        label: 'Calculated next wake',
+                        value: <Show when={current()} fallback="Current next wake unknown">
+                          <time datetime={automation.nextAt}>{zonedTime(Date.parse(automation.nextAt), set.scheduleZone)}</time>
+                        </Show>,
+                      }] : []),
+                    ] : []),
+                    { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
+                    { label: current() ? 'Revision' : 'Last observed revision', value: String(automation.revision) },
+                    { label: 'Trigger', value: triggerOptions.find(t => t.id === set.kind)?.label },
+                    ...(set.kind === 'needs_you' ? [{ label: 'Events', value: eventOptions.find(t => t.id === set.event)?.label }] : []),
+                    { label: 'Status', value: !current() ? 'Current status unknown' : !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
+                  ]} />
                   <KvRow icon="clock" label="Last outcome" value={
-                    <Show when={automation.lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => (
-                      <span class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
-                        <StateBadge family="botRun" state={run.state} reason={run.reason}
-                          unconfirmed={run.observation === 'unconfirmed'} />
-                        <Ago t={Date.parse(run.at)} />
-                      </span>
-                    )}</Show>
+                    <Show when={current()} fallback={<span class="muted">Current outcome unknown · observation is stale</span>}>
+                    <Show when={automation.lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => {
+                      const state = run.state;
+                      return (
+                        <span class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
+                          {run.observation === 'unconfirmed' || state === 'unknown'
+                            ? <span class="badge t-attention">Unknown outcome</span>
+                            : <StateBadge family="botRun" state={state} reason={run.reason} />}
+                          <Ago t={Date.parse(run.at)} />
+                        </span>
+                      );
+                    }}</Show>
+                    </Show>
                   } />
                   <div class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
-                    <Button label="Run history" kind="quiet" onClick={() => props.onHistory(automation.id)} />
+                    <Button label="Automation definition" icon="file-text" returnKey={'automation-source-' + automation.id}
+                      onClick={e => props.onSource(automation.id, e.currentTarget as HTMLElement)} />
+                    <Button label="Run history" icon="history" kind="quiet" returnKey={'automation-history-' + automation.id}
+                      onClick={e => props.onHistory(automation.id, e.currentTarget as HTMLElement)} />
                     <Show when={read.data?.canManage}>
-                      <Button label="Edit" onClick={() => props.onEdit(automation.id)} />
                       <Button label={automation.settings.enabled ? 'Pause automation' : 'Enable automation'}
                         tip={automation.settings.enabled ? 'Pause future automatic wakes' : 'Enable future automatic wakes'}
-                        busy={busy() === automation.id} disabledReason={busy() ? 'An automation action is pending' : undefined}
+                        busy={busy() === automation.id} disabledReason={!current() ? 'Automation observation is stale' : busy() ? 'An automation action is pending' : undefined}
                         onClick={() => void act(automation, automation.settings.enabled ? 'pause' : 'enable')} />
                       <Button label="Run now" icon="play" busy={busy() === automation.id}
-                        disabledReason={busy() ? 'An automation action is pending' : undefined}
+                        disabledReason={!current() ? 'Automation observation is stale' : busy() ? 'An automation action is pending' : undefined}
                         onClick={() => void act(automation, 'run')} />
                     </Show>
                   </div>
+                  <PolicyObservation onRefresh={current() ? undefined : read.reload}>
+                    <Show when={current()} fallback={<p class="muted">Scheduler observation is stale.</p>}>
+                      <Show when={set.kind === 'schedule' && set.enabled && !props.bot.paused} fallback={
+                        <p class="muted">{!set.enabled || props.bot.paused ? 'Wakes are paused.' : 'No daily schedule for this trigger.'}</p>
+                      }>
+                        <Show when={automation.observedScheduleDay} fallback={<p class="muted">Saved · schedule application unconfirmed.</p>}>
+                          {day => <KvRow label="Last scheduled day processed" value={<time datetime={day()}>{day()}</time>} />}
+                        </Show>
+                      </Show>
+                    </Show>
+                  </PolicyObservation>
                 </DetailSection>
               )}</Show>)}</For>
             </Show>
@@ -177,13 +265,18 @@ function AutomationEditor(props: {
   projectName: string;
   item?: Automation;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (item: Automation) => void;
+  canManage: boolean;
+  readBack: () => Promise<Ops['trigger_list']['reply']>;
 }) {
   const initial = untrack(() => props.item);
-  const id = initial?.id ?? crypto.randomUUID();
-  const [settings, setSettings] = createSignal<Settings>(initial ? settingsOf(initial) : {
+  const initialSettings: Settings = initial ? settingsOf(initial) : {
     name: '', instructions: '', kind: 'manual', scheduleTime: '', scheduleZone: '', event: 'none', enabled: true,
-  });
+  };
+  const draft = useConfigurationDraft('automation:' + props.bot.id + ':' + (initial?.id ?? 'new'),
+    { settings: initialSettings, id: initial?.id ?? crypto.randomUUID() }, initial?.revision ?? 0);
+  const settings = () => draft.draft().value.settings;
+  const [conflict, setConflict] = createSignal<Automation>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [nameError, setNameError] = createSignal('');
@@ -191,7 +284,39 @@ function AutomationEditor(props: {
   const [zoneError, setZoneError] = createSignal('');
   const [note, setNote] = createSignal('');
   const signal = useAlive();
-  const patch = (values: Partial<Settings>) => setSettings(s => ({ ...s, ...values }));
+  const patch = (values: Partial<Settings>) => draft.write({ ...draft.draft().value, settings: { ...settings(), ...values } });
+  const rebasePlan = (current: Automation) => {
+    const { acknowledged, base, value } = draft.draft();
+    const submitted = (acknowledged ?? base).settings;
+    const saved = settingsOf(current);
+    const local = value.settings;
+    const before = JSON.stringify(triggerFields(submitted));
+    const chooseTrigger = local.kind !== saved.kind && JSON.stringify(triggerFields(saved)) !== before
+      && JSON.stringify(triggerFields(local)) !== before;
+    const merged = reapplyConfigurationEdits(submitted, local, saved);
+    return { saved, local, merged, chooseTrigger };
+  };
+  const rebase = (current: Automation, useDraftTrigger?: boolean) => {
+    const plan = rebasePlan(current);
+    const saved = { id: current.id, settings: plan.saved };
+    const settings = plan.chooseTrigger
+      ? { ...plan.merged, ...triggerFields(useDraftTrigger ? plan.local : plan.saved) } : plan.merged;
+    draft.rebase(saved, current.revision, { id: current.id, settings });
+    setConflict(undefined);
+    setError('');
+  };
+  const showConflict = async () => {
+    try {
+      const { triggers } = await props.readBack();
+      if (!signal.aborted) {
+        const current = triggers.find(item => item.id === draft.draft().value.id);
+        if (current) setConflict(current);
+        else setError('The current automation is unavailable. Your draft is still here.');
+      }
+    } catch {
+      if (!signal.aborted) setError('Revision changed. The current value is unavailable. Your draft is still here.');
+    }
+  };
   const changeKind = (kind: Settings['kind']) => {
     setTimeError('');
     setZoneError('');
@@ -199,8 +324,17 @@ function AutomationEditor(props: {
   };
 
   const save = async () => {
-    if (busy()) return;
-    const s = settings();
+    if (busy() || !props.canManage || conflict()) return;
+    const submitted = draft.draft();
+    if (submitted.acknowledged !== undefined) {
+      setBusy(true); setError(''); setNote('');
+      try { await showConflict(); }
+      finally { if (!signal.aborted) setBusy(false); }
+      return;
+    }
+    const { id, settings: s } = submitted.value;
+    // A new automation retains its identity across reload and an uncertain write.
+    draft.write(submitted.value);
     const name = s.name.trim();
     const scheduleTime = s.scheduleTime.trim();
     const scheduleZone = s.scheduleZone.trim();
@@ -212,15 +346,39 @@ function AutomationEditor(props: {
 
     setBusy(true);
     try {
-      await writeOnce('trigger_save', {
-        id, baseRevision: initial?.revision ?? 0, botId: props.bot.id,
-        settings: triggerOf({ ...s, name, scheduleTime, scheduleZone }, props.passMs),
+      const input = { ...s, name, scheduleTime, scheduleZone };
+      const changes = submitted.revision === 0 ? triggerOf(input, props.passMs)
+        : triggerPatch(input, submitted.base.settings, props.passMs);
+      const { trigger } = await writeOnce('trigger_save', {
+        id, baseRevision: submitted.revision, botId: props.bot.id,
+        settings: changes,
       }, () => setNote('Confirming save…'), { signal });
-      if (!signal.aborted) props.onSaved();
+      draft.acknowledge(submitted.value);
+      setNote('Checking the saved revision…');
+      const { triggers } = await props.readBack();
+      const observed = triggers.find(item => item.id === id);
+      if (signal.aborted) return;
+      if (observed?.revision === trigger.revision && sameSettings(settingsOf(observed), settingsOf(trigger))) {
+        if (!sameSettings(settings(), s)) {
+          const saved = { id, settings: settingsOf(observed) };
+          draft.rebase(saved, observed.revision, { id, settings: reapplyConfigurationEdits(s, settings(), saved.settings) });
+          setNote('Your newer edits are still here.');
+        } else {
+          draft.clear();
+          props.onSaved(observed);
+        }
+      } else {
+        setConflict(observed);
+        setError('Saved revision could not be confirmed. Your draft is still here.');
+        setNote('');
+      }
     } catch (err) {
       if (!signal.aborted) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(err instanceof OpError && err.status === 409 ? 'Revision changed. Your draft is still here.'
+          : err instanceof OpError && err.status === 403 ? 'Access denied. Your draft is still here.'
+            : err instanceof Error ? err.message : String(err));
         setNote('');
+        if (err instanceof OpError && err.status === 409) await showConflict();
       }
     } finally {
       if (!signal.aborted) setBusy(false);
@@ -229,7 +387,30 @@ function AutomationEditor(props: {
 
   return (
     <DetailSection title={initial ? `Edit ${initial.settings.name}` : 'New automation'}>
+      <Show when={!props.canManage}><p role="status" class="muted">Editing authority is unavailable. Your draft stays here.</p></Show>
       <Show when={error()}>{err => <ErrorBanner text={err()} />}</Show>
+      <Show when={conflict()} keyed>{current =>
+        <DetailSection title="Current saved automation">
+          <ConfigurationFacts rows={[
+            { label: 'Name', value: current.settings.name },
+            { label: 'Instructions', value: current.settings.text },
+            { label: 'Trigger', value: triggerOptions.find(option => option.id === settingsOf(current).kind)?.label },
+            { label: 'Events', value: current.settings.ifChanged.length
+              ? current.settings.ifChanged.map(kind => kind.charAt(0).toUpperCase() + kind.slice(1).replace(/[-_]/g, ' ')).join(', ')
+              : 'No event filter' },
+            { label: 'Status', value: current.settings.enabled ? 'Enabled' : 'Paused' },
+            { label: 'Daily time', value: [current.settings.dailyTime, current.settings.dailyZone].filter(Boolean).join(' · ') || 'No daily schedule' },
+            { label: 'Revision', value: String(current.revision) },
+          ]} />
+          <Show when={rebasePlan(current).chooseTrigger} fallback={<Button label="Keep draft and use this revision" onClick={() => rebase(current)} />}>
+            <p>The saved trigger type and your draft schedule differ. Choose the trigger settings to keep before saving.</p>
+            <div class="row">
+              <Button label="Keep saved trigger settings" onClick={() => rebase(current, false)} />
+              <Button label="Use draft trigger settings" onClick={() => rebase(current, true)} />
+            </div>
+          </Show>
+        </DetailSection>
+      }</Show>
       <KvRow icon="folder-open" label="Project" value={props.projectName} />
       <KvRow icon="bot" label="Profile and tools" value="Inherited from the bot" />
       <TextField label="Name" value={settings().name} error={nameError()}
@@ -249,7 +430,9 @@ function AutomationEditor(props: {
           onChange={event => patch({ event: event as Settings['event'] })} />
       </Show>
       <div class="row" style={{ gap: 'var(--space-2)' }}>
-        <Button label={initial ? 'Save changes' : 'Create automation'} kind="primary" busy={busy()} onClick={() => void save()} />
+        <Button label={draft.draft().acknowledged !== undefined ? 'Review saved automation' : initial ? 'Save changes' : 'Create automation'}
+          kind="primary" busy={busy()} disabledReason={!props.canManage ? 'Editing authority unavailable' : conflict() ? 'Review the current saved revision' : undefined}
+          onClick={() => void save()} />
         <Button label="Cancel" disabledReason={busy() ? 'Save pending' : undefined} onClick={props.onClose} />
       </div>
       <Show when={note()}>{msg => <p role="status" class="muted">{msg()}</p>}</Show>

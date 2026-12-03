@@ -4,17 +4,17 @@
 // Tasks, Results and Delivery are the same list views as before, laid out in one column inside the facet (routes.ts maps
 // `/projects/FLT/tasks/T-FLT-42` to the Tasks view filtered to the project).
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js';
-import { useLocation, useSearch } from '../router.ts';
+import { closeWork, useLocation, useSearch, workParent } from '../router.ts';
 import {
-  Button, DetailHead, DetailSection, DiffRow, Empty, ErrorBanner, FilterBar, InheritedRows, KvRow, Preview, ListDetail, ListFrame,
-  ShellActions, Skeleton, StateBadge, TabBar, VirtualList,
+  Button, ConfigurationFacts, ConfigurationSource, DetailHead, DetailSection, DiffRow, Empty, ErrorBanner, FilterBar, InheritedRows, KvRow, Preview, ListDetail, ListFrame,
+  PolicyObservation, ShellActions, Skeleton, StateBadge, TabBar, Totals, VirtualList,
   ROW2, matchSearch, statesOf, type IconName,
   EntityCode, FactCounts, ProjectTile,
 } from '../../../packages/ui/src/index.ts';
 import { useOp, useView } from '../store.ts';
 import { formatView } from '../../../packages/view-url/view-url.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
-import { projectIdOf, projectSegment, toTarget, type ListFacet } from '../routes.ts';
+import { projectIdOf, projectSegment, type ListFacet } from '../routes.ts';
 import type { Frame } from '../list-page.tsx';
 import { isCode } from '../codes.ts';
 import { idOf } from './delivery-model.tsx';
@@ -24,6 +24,8 @@ import { Results } from './results.tsx';
 import { Delivery } from './delivery.tsx';
 import { ProjectAccess } from './access-grants.tsx';
 import { ProjectApps } from './project-apps.tsx';
+import { retentionRuleLabel, retentionRules } from '../project-retention.ts';
+import { resourceTotals } from './resources.tsx';
 import { AskCard, PipelinePage, ProjectHistory, ProjectOverview, ProjectPipelines, projectFacetPath, useProjectView } from './project-overview.tsx';
 
 type Facet = 'overview' | ListFacet | 'pipelines' | 'setup' | 'history';
@@ -291,6 +293,17 @@ function ProjectWork(props: {
   id: string; p?: { name: string; code: string; raw: Record<string, unknown> }; facet: Facet; item?: string; pipeline?: string; tab?: string; onClose: () => void;
 }) {
   const [, go] = useLocation();
+  const search = useSearch();
+  const close = () => {
+    const params = new URLSearchParams(search());
+    if (props.facet === 'setup' && (params.has('source') || params.has('edit'))) {
+      closeWork(facetPath(props.id, 'setup'));
+    } else if (props.facet === 'setup' && /^\/library\/bots\//.test(workParent(''))) {
+      closeWork('/projects');
+    } else {
+      props.onClose();
+    }
+  };
   // The head's counts come from the catalogue's read; Talk to PM finds the PM conversation in the Overview's read.
   const catalogue = useProjectsView();
   const counts = createMemo(() => catalogue.data?.catalogue.find(c => c.projectId === props.id));
@@ -320,7 +333,7 @@ function ProjectWork(props: {
         lead={<ProjectTile code={props.p?.code ?? ''} color={tint(props.p?.raw)} pattern={str(props.p?.raw.pattern)} size="lg" label={props.p?.code || undefined} />}
         title={title()}
         aside={aside() || undefined}
-        onClose={props.onClose}
+        onClose={close}
         actions={<Button label="Talk to PM" icon="messages-square" onClick={talk} />}
         state={
           <>
@@ -394,7 +407,13 @@ const SHOWN = new Set(['repos', 'environments', 'roles', 'integration.mode', 'in
  * the reading; its Save is the one write, and Close (or a verified save) returns to the reading.
  */
 function ProjectSetup(props: { projectId: string; name: string; raw?: Record<string, unknown>; onName: (name: string) => void }) {
-  const [editing, setEditing] = createSignal(false);
+  const [, go] = useLocation();
+  const search = useSearch();
+  const params = createMemo(() => new URLSearchParams(search()));
+  const setupPath = () => facetPath(props.projectId, 'setup');
+  const sourcePath = () => setupPath() + '&source=setup';
+  const editing = () => params().get('edit');
+  const source = () => params().get('source') === 'setup';
   const doc = useOp('project_context', () => ({ projectId: props.projectId }));
   const view = useProjectView(() => props.projectId);
   const settings = createMemo<Record<string, unknown>>(() => (isRec(doc.data?.settings) ? doc.data.settings : {}));
@@ -409,19 +428,102 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const roles = createMemo(() => Object.entries(isRec(settings().roles) ? settings().roles as Record<string, unknown> : {}).filter(([, v]) => str(v)));
   const integration = createMemo(() => (isRec(settings().integration) ? settings().integration as Record<string, unknown> : {}));
   const dataClass = () => str(settings().data) || undefined;
-  const close = () => { props.onName(''); setEditing(false); };
-  const edit = () => <Button label="Edit" icon="pencil" iconOnly kind="quiet" onClick={() => setEditing(true)} />;
+  const worktree = () => { const value = settings().worktree; return isRec(value) ? str(value.envMode) : ''; };
+  const retention = createMemo(() => retentionRules(settings().artifact_rules));
+  const usage = createMemo(() => resourceTotals(doc.data?.resources, { hideUnavailable: true }));
+  const close = () => { props.onName(''); closeWork(setupPath()); };
+  const edit = (section: string) => (
+    <Show when={doc.data?.canEdit}>
+      <Button label={'Edit ' + section} icon="pencil" iconOnly kind="quiet" disabledReason={current() ? undefined : 'Configuration observation is stale'} returnKey={'setup-edit-' + section}
+        onClick={e => go(setupPath() + '&edit=' + encodeURIComponent(section), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+    </Show>
+  );
+  const current = () => doc.state === 'current' && !doc.stale && !doc.error;
+  const status = (index: number) => {
+    if (!current()) return 'Observation is stale. Check policy before relying on it.';
+    switch (doc.data?.retentionPolicy?.find(row => row.index === index)?.state) {
+      case 'pending': return 'Saved · apply pending. The store has no confirmation for this rule.';
+      case 'confirmed': return 'Confirmed store policy for this rule. Individual results are checked separately.';
+      default: return 'Policy observation unavailable.';
+    }
+  };
+  const repoLink = (r: Record<string, unknown>) => {
+    const { host, path } = remoteParts(str(r.remote));
+    if (!/^[\w.-]+$/.test(host) || !path) return;
+    return 'https://' + host + '/' + path.split('/').map(encodeURIComponent).join('/');
+  };
+  const pinnedSources = createMemo(() => recs(settings().contextSources).flatMap(source => {
+    const repo = repos().find(r => r.id === source.repo);
+    const root = repo && repoLink(repo);
+    const rev = str(source.revision);
+    if (!root || !/^[a-f0-9]{40}$/i.test(rev)) return [];
+    const blob = repo.forge === 'gitlab' ? '/-/blob/' : '/blob/';
+    return recs(source.core).map(file => {
+      const path = str(file.path);
+      return { path, href: root + blob + rev + '/' + path.split('/').map(encodeURIComponent).join('/') };
+    }).filter(file => file.path);
+  }));
+  const fleetContract = createMemo(() => {
+    const repo = props.projectId === 'fleet' && repos().find(r => repoLink(r) === 'https://github.com/taskqorg/fleet');
+    const branch = repo && str(repo.defaultBranch);
+    return repo && branch ? repoLink(repo) + '/blob/' + encodeURIComponent(branch) + '/fleet.md' : undefined;
+  });
+  const fromBot = () => /^\/library\/bots\//.test(workParent(''));
+  const closeSource = () => closeWork(setupPath());
   return (
-    <Show when={!editing()} fallback={
-      <ProjectEditor id={props.projectId} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
+    <Show when={!editing() || !doc.data?.canEdit} fallback={
+      <ProjectEditor id={props.projectId} retentionOnly={editing() === 'result retention'} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
     }>
-      <article class="detail" data-ui="project-setup" tabindex={-1} aria-label="Setup">
+      <article class="detail configuration-pane" data-ui="project-setup" tabindex={-1} aria-label="Setup">
+        <Show when={editing() && doc.data && !doc.data.canEdit}>
+          <ErrorBanner text="Access denied. This project setup is read-only." />
+        </Show>
+        <Show when={doc.data && !doc.data.canEdit && !editing()}><p role="status" class="muted">Read-only configuration</p></Show>
+        <Show when={doc.data && !current()}><p class="muted" role="status">Showing the last project settings. Current readiness and access are unknown.</p></Show>
         <Show when={ready()?.reason}>{r => <p class="t-attention pw-tone pw-setup-alert">{r()}</p>}</Show>
         <Switch>
           <Match when={doc.error && !doc.data}><ErrorBanner text={`Setup did not load: ${doc.error}`} onRetry={doc.reload} /></Match>
           <Match when={!doc.data}><Skeleton rows={6} /></Match>
           <Match when={doc.data}>
-            <DetailSection title="About" action={edit()}>
+            <Show when={source()} fallback={<>
+              <DetailSection title="Readiness" action={fromBot() ? <Button label="Return to bot" icon="arrow-left" iconOnly onClick={() => closeWork(setupPath())} /> : undefined}>
+                <ConfigurationFacts rows={[
+                  { label: 'Repository', value: <For each={repos()} fallback="No repository configured">{r => <div><a href={repoLink(r)}>{remoteParts(str(r.remote)).path || 'Repository'}</a></div>}</For> },
+                  { label: 'Worker environment', value: envs().length ? `${envs().length} configured` : 'No environment configured' },
+                  { label: 'Task intake', value: view.error || view.stale || view.state !== 'current' ? 'Observation unavailable' : !view.data ? 'Checking…' : view.data.pm?.code
+                    ? <EntityCode kind="conversation" id={view.data.pm.id} code={view.data.pm.code} />
+                    : 'No project PM conversation observed' },
+                ]} />
+                <For each={doc.data?.setup?.checks.filter(c => c.state !== 'not_applicable')}>{c =>
+                  <KvRow label={setupCheckLabel[c.kind]} value={setupStateLabel[c.state]} meta={c.nextAction ?? undefined} />
+                }</For>
+              </DetailSection>
+              <DetailSection title="Result retention" action={edit('result retention')}>
+                <ConfigurationFacts rows={[
+                  { label: current() ? 'Saved rules' : 'Last observed rules',
+                    value: <For each={retention()} fallback={current() ? 'No age-based rule configured' : 'Current rules unavailable'}>{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
+                  { label: 'Scope', value: props.name + ' results' },
+                  { label: 'Revision', value: String(doc.data?.revision ?? 'Unknown') },
+                ]} />
+                <Button label="Project definition" icon="file-text" returnKey="setup-source"
+                  onClick={e => go(sourcePath(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+              </DetailSection>
+              <PolicyObservation onRefresh={retention().length || !current() ? doc.reload : undefined}>
+                <For each={retention()} fallback={<p class="muted">{current()
+                  ? 'No project age-based retention policy is configured.' : 'Current retention policy is unknown. Check policy to refresh.'}</p>}>
+                  {(rule, index) => <KvRow label={retentionRuleLabel(rule)} value={status(index())} />}
+                </For>
+              </PolicyObservation>
+              <DetailSection title="Access grants"><ProjectAccess projectId={props.projectId} data={dataClass()} /></DetailSection>
+              <DetailSection title="Resources">
+                <ConfigurationFacts rows={[
+                  { label: 'Work placement', value: worktree() || 'Shared worktree default' },
+                  { label: 'Usage', value: <Show when={current() && usage().length} fallback={current() ? 'Usage observation unavailable' : 'Usage observation is stale'}>
+                    <Totals items={usage()} compact />
+                  </Show> },
+                ]} />
+              </DetailSection>
+            <DetailSection title="About" action={edit('project details')}>
               <div class="pw-list">
                   <div class="pw-line"><span class="pw-k">Colour</span><span class="pw-line-m"><ProjectTile code={str(props.raw?.code)} color={str(doc.data?.color) || str(props.raw?.autoColor)} pattern={str(doc.data?.pattern)} size="sm" /> {str(doc.data?.color) || `${str(props.raw?.autoColor) || 'auto'} (auto)`}{str(doc.data?.pattern) === 'hatch' ? ' · hatched' : ''}</span></div>
                   <Show when={str(doc.data?.description).trim()}>{d => <div class="pw-line"><span class="pw-k">Description</span><span class="pw-line-m">{d()}</span></div>}</Show>
@@ -431,7 +533,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 <For each={about()} fallback={<p class="muted">Nothing written about {props.name} yet.</p>}>{p => <p>{p}</p>}</For>
               </div>
             </DetailSection>
-            <DetailSection title="Code" action={edit()}>
+            <DetailSection title="Code" action={edit('repositories')}>
               <div class="pw-list">
                 <For each={repos()} fallback={<div class="pw-line"><span class="muted">No repository.</span></div>}>
                   {r => {
@@ -452,21 +554,21 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 </div>
               </div>
             </DetailSection>
-            <DetailSection title="Where agents work" action={edit()}>
+            <DetailSection title="Where agents work" action={edit('environments')}>
               <Show when={envs().length > 0} fallback={<p class="muted">No environment yet.</p>}>
                 <div class="pw-list">
                   <For each={envs()}>
                     {e => (
                       <div class="pw-line">
                         <span class="pw-k">{str(e.hostId) || 'Any host'}</span>
-                        <span class="pw-line-m"><span class="mono">{str(e.checkoutPath)}</span><Show when={repos().length > 1 && str(e.repo)}>{r => <span class="muted">{r()}</span>}</Show></span>
+                        <span class="pw-line-m"><span>Configured checkout</span><Show when={repos().length > 1 && str(e.repo)}>{r => <span class="muted">{r()}</span>}</Show></span>
                       </div>
                     )}
                   </For>
                 </div>
               </Show>
             </DetailSection>
-            <DetailSection title="Who works" action={edit()}>
+            <DetailSection title="Who works" action={edit('agent roles')}>
               <Show when={roles().length > 0} fallback={<p class="muted">Shared roles: PM and workers. Nothing set for {props.name}.</p>}>
                 <div class="pw-list">
                   <For each={roles()}>
@@ -477,9 +579,6 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 </div>
               </Show>
             </DetailSection>
-            <DetailSection title="Access">
-              <ProjectAccess projectId={props.projectId} data={dataClass()} />
-            </DetailSection>
             <DetailSection title="Apps">
               <ProjectApps projectId={props.projectId} />
             </DetailSection>
@@ -488,7 +587,21 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 <For each={view.data!.waiting}>{q => <AskCard q={q} />}</For>
               </DetailSection>
             </Show>
-            <ProjectSettingsDiff reply={doc.data ?? null} name={props.name} />
+            <ProjectSettingsDiff reply={doc.data ?? null} />
+            </>}>
+              <ConfigurationSource onClose={closeSource} rows={[
+                { label: 'Source', value: 'Fleet project definition' },
+                { label: current() ? 'Saved retention' : 'Last observed retention',
+                  value: <For each={retention()} fallback={current() ? 'No age-based rule configured' : 'Current rules unavailable'}>{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
+                { label: 'Scope', value: props.name + ' results' },
+                { label: 'Saved revision', value: String(doc.data?.revision ?? 'Unknown') },
+                { label: 'Inherited retention', value: 'No shared age-based rule' },
+              ]}>
+                <Show when={fleetContract()} keyed>{href => <p><a href={href}>Open fleet.md</a></p>}</Show>
+                <For each={pinnedSources()}>{file => <p><a href={file.href}>{file.path}</a></p>}</For>
+                <For each={repos()}>{r => <Show when={repoLink(r)} keyed>{href => <p><a href={href}>Open {remoteParts(str(r.remote)).path}</a></p>}</Show>}</For>
+              </ConfigurationSource>
+            </Show>
           </Match>
         </Switch>
       </article>
@@ -496,6 +609,14 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   );
 }
 
+const setupCheckLabel = {
+  git_forge: 'Git forge', connections: 'Connections', ci_publishing: 'CI and publishing',
+  agent_site_access: 'Agent site access', pm: 'Project PM',
+};
+const setupStateLabel = {
+  ready: 'Ready', missing: 'Missing', checking: 'Checking', blocked: 'Blocked',
+  unknown: 'Unknown', not_applicable: 'Not applicable',
+};
 /* ---------- Setup's last block: settings as differences from the shared defaults (OR-45) ---------- */
 
 type DiffField = {
@@ -533,8 +654,7 @@ function fmtVal(v: unknown, emptyLabel = 'none'): string {
 }
 
 /** The settings Setup does not read as a section: those that differ as diff rows, the rest folded; cost lives in System › Spend. */
-function ProjectSettingsDiff(props: { reply: ProjectDetailData | null; name: string }) {
-  const [, go] = useLocation();
+function ProjectSettingsDiff(props: { reply: ProjectDetailData | null }) {
   const computed = createMemo(() => {
     const reply = props.reply;
     if (!reply) return { diffs: [] as DiffField[], inherited: [] as DiffField[], unknownKeys: [] as string[] };
@@ -585,7 +705,6 @@ function ProjectSettingsDiff(props: { reply: ProjectDetailData | null; name: str
     check('presets', 'messages-square', 'Conversation presets', [], get('presets'), { empty: 'system defaults' });
     check('contextSources', 'file-text', 'Context sources', [], get('contextSources'));
     check('artifact_locations', 'save', 'Artifact locations', null, get('artifact_locations'));
-    check('artifact_rules', 'archive', 'Artifact rules', [], get('artifact_rules'));
     check('roles', 'bot', 'Agent roles', {}, get('roles'));
     check('repos', 'git-pull-request', 'Repositories', [], get('repos'));
     check('environments', 'panels-top-left', 'Environments', [], get('environments'));
@@ -615,7 +734,6 @@ function ProjectSettingsDiff(props: { reply: ProjectDetailData | null; name: str
             <For each={computed().inherited}>{f => <DiffRow field={f.label} value={f.currentText} base={f.baseText} />}</For>
           </InheritedRows>
         </Show>
-        <a href={toTarget('/spend')} onClick={e => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); go('/spend'); } }}>Cost of {props.name} is in System › Spend</a>
       </div>
     </Show>
   );

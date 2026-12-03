@@ -170,7 +170,8 @@ func readBot(q *Request, id string) (contract.BotRecord, error) {
 
 func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error) {
 	bot, err := readBot(q, r.BotId)
-	return contract.BotGetReply{Bot: bot}, err
+	canEdit := botDirects(q, bot) == nil
+	return contract.BotGetReply{Bot: bot, CanEdit: &canEdit}, err
 }
 
 func botDirects(q *Request, bot contract.BotRecord) error {

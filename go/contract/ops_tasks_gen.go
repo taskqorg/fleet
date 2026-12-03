@@ -954,42 +954,45 @@ func (v *ProjectContextEntry) Validate() error {
 
 // ProjectContextReply: The project's context (projectContext): settings, roles, connections, rules, and optional resource summary.
 type ProjectContextReply struct {
-	AgentSiteAccess   *AgentSiteAccess      `json:"agentSiteAccess,omitempty"`
-	ArtifactLocations json.RawMessage       `json:"artifact_locations,omitempty"`
-	ArtifactRules     json.RawMessage       `json:"artifact_rules,omitempty"`
-	Capability        *string               `json:"capability,omitempty"`
-	Cleanup           json.RawMessage       `json:"cleanup,omitempty"`
-	Color             json.RawMessage       `json:"color,omitempty"`
-	Content           ProjectBundle         `json:"content"`
-	ContentSha        string                `json:"contentSha"`
-	Context           []ProjectContextEntry `json:"context"`
-	ContextFiles      json.RawMessage       `json:"contextFiles,omitempty"`
-	ContextSources    json.RawMessage       `json:"contextSources,omitempty"`
-	Description       json.RawMessage       `json:"description,omitempty"`
-	Domain            json.RawMessage       `json:"domain,omitempty"`
-	Environments      json.RawMessage       `json:"environments,omitempty"`
-	Execution         json.RawMessage       `json:"execution,omitempty"`
-	Id                *string               `json:"id,omitempty"`
-	Identity          json.RawMessage       `json:"identity,omitempty"`
-	InitialAccess     *ProjectInitialAccess `json:"initialAccess,omitempty"`
-	Integration       json.RawMessage       `json:"integration,omitempty"`
-	Name              *string               `json:"name,omitempty"`
-	Pattern           json.RawMessage       `json:"pattern,omitempty"`
-	RecommendedMethod *string               `json:"recommendedMethod,omitempty"`
-	RepoSha           *string               `json:"repoSha,omitempty"`
-	Repos             json.RawMessage       `json:"repos,omitempty"`
-	Resources         *ResourceSummary      `json:"resources,omitempty"`
-	Revision          int64                 `json:"revision"`
-	Roles             json.RawMessage       `json:"roles,omitempty"`
-	Scripts           json.RawMessage       `json:"scripts,omitempty"`
-	Settings          ProjectBundleSettings `json:"settings"`
-	Setup             *ProjectSetup         `json:"setup,omitempty"`
-	SetupStart        *string               `json:"setupStart,omitempty"`
-	SiteAccess        *ProjectSiteAccess    `json:"siteAccess,omitempty"`
-	SourceState       *string               `json:"sourceState,omitempty"`
-	Subscriptions     json.RawMessage       `json:"subscriptions,omitempty"`
-	UnknownKeys       []string              `json:"unknownKeys"`
-	Worktree          json.RawMessage       `json:"worktree,omitempty"`
+	AgentSiteAccess   *AgentSiteAccess              `json:"agentSiteAccess,omitempty"`
+	ArtifactLocations json.RawMessage               `json:"artifact_locations,omitempty"`
+	ArtifactRules     json.RawMessage               `json:"artifact_rules,omitempty"`
+	CanEdit           *bool                         `json:"canEdit,omitempty"`
+	Capability        *string                       `json:"capability,omitempty"`
+	Cleanup           json.RawMessage               `json:"cleanup,omitempty"`
+	Color             json.RawMessage               `json:"color,omitempty"`
+	Content           ProjectBundle                 `json:"content"`
+	ContentSha        string                        `json:"contentSha"`
+	Context           []ProjectContextEntry         `json:"context"`
+	ContextFiles      json.RawMessage               `json:"contextFiles,omitempty"`
+	ContextSources    json.RawMessage               `json:"contextSources,omitempty"`
+	Description       json.RawMessage               `json:"description,omitempty"`
+	Domain            json.RawMessage               `json:"domain,omitempty"`
+	Environments      json.RawMessage               `json:"environments,omitempty"`
+	Execution         json.RawMessage               `json:"execution,omitempty"`
+	Id                *string                       `json:"id,omitempty"`
+	Identity          json.RawMessage               `json:"identity,omitempty"`
+	InitialAccess     *ProjectInitialAccess         `json:"initialAccess,omitempty"`
+	Integration       json.RawMessage               `json:"integration,omitempty"`
+	Name              *string                       `json:"name,omitempty"`
+	Pattern           json.RawMessage               `json:"pattern,omitempty"`
+	RecommendedMethod *string                       `json:"recommendedMethod,omitempty"`
+	RepoSha           *string                       `json:"repoSha,omitempty"`
+	Repos             json.RawMessage               `json:"repos,omitempty"`
+	RepositorySource  *string                       `json:"repositorySource,omitempty"`
+	Resources         *ResourceSummary              `json:"resources,omitempty"`
+	RetentionPolicy   []ProjectRetentionObservation `json:"retentionPolicy,omitempty"`
+	Revision          int64                         `json:"revision"`
+	Roles             json.RawMessage               `json:"roles,omitempty"`
+	Scripts           json.RawMessage               `json:"scripts,omitempty"`
+	Settings          ProjectBundleSettings         `json:"settings"`
+	Setup             *ProjectSetup                 `json:"setup,omitempty"`
+	SetupStart        *string                       `json:"setupStart,omitempty"`
+	SiteAccess        *ProjectSiteAccess            `json:"siteAccess,omitempty"`
+	SourceState       *string                       `json:"sourceState,omitempty"`
+	Subscriptions     json.RawMessage               `json:"subscriptions,omitempty"`
+	UnknownKeys       []string                      `json:"unknownKeys"`
+	Worktree          json.RawMessage               `json:"worktree,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1017,6 +1020,11 @@ func (v *ProjectContextReply) Validate() error {
 	}
 	if v.Resources != nil {
 		if err := Check(v.Resources, "resources"); err != nil {
+			return err
+		}
+	}
+	for i := range v.RetentionPolicy {
+		if err := Check(&v.RetentionPolicy[i], "retentionPolicy"); err != nil {
 			return err
 		}
 	}
@@ -1087,19 +1095,20 @@ func (v *ProjectDecision) Validate() error {
 }
 
 type ProjectDetailReply struct {
-	Content       ProjectBundle         `json:"content"`
-	ContentSha    string                `json:"contentSha"`
-	Context       []ProjectContextEntry `json:"context"`
-	Id            string                `json:"id"`
-	InitialAccess *ProjectInitialAccess `json:"initialAccess,omitempty"`
-	Name          string                `json:"name"`
-	RepoSha       *string               `json:"repoSha,omitempty"`
-	Revision      int64                 `json:"revision"`
-	Settings      ProjectBundleSettings `json:"settings"`
-	Setup         *ProjectSetup         `json:"setup,omitempty"`
-	SiteAccess    *ProjectSiteAccess    `json:"siteAccess,omitempty"`
-	SourceState   *string               `json:"sourceState,omitempty"`
-	UnknownKeys   []string              `json:"unknownKeys"`
+	Content          ProjectBundle         `json:"content"`
+	ContentSha       string                `json:"contentSha"`
+	Context          []ProjectContextEntry `json:"context"`
+	Id               string                `json:"id"`
+	InitialAccess    *ProjectInitialAccess `json:"initialAccess,omitempty"`
+	Name             string                `json:"name"`
+	RepoSha          *string               `json:"repoSha,omitempty"`
+	RepositorySource *string               `json:"repositorySource,omitempty"`
+	Revision         int64                 `json:"revision"`
+	Settings         ProjectBundleSettings `json:"settings"`
+	Setup            *ProjectSetup         `json:"setup,omitempty"`
+	SiteAccess       *ProjectSiteAccess    `json:"siteAccess,omitempty"`
+	SourceState      *string               `json:"sourceState,omitempty"`
+	UnknownKeys      []string              `json:"unknownKeys"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1522,6 +1531,40 @@ type ProjectResourcesRequest struct {
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectResourcesRequest) Validate() error {
 	return nil
+}
+
+type ProjectRetentionObservation struct {
+	Index int64                 `json:"index"`
+	State ProjectRetentionState `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectRetentionObservation) Validate() error {
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ProjectRetentionState string
+
+const (
+	ProjectRetentionStatePending     ProjectRetentionState = "pending"
+	ProjectRetentionStateConfirmed   ProjectRetentionState = "confirmed"
+	ProjectRetentionStateUnavailable ProjectRetentionState = "unavailable"
+)
+
+// ProjectRetentionStateValues lists every ProjectRetentionState in schema order.
+var ProjectRetentionStateValues = []ProjectRetentionState{ProjectRetentionStatePending, ProjectRetentionStateConfirmed, ProjectRetentionStateUnavailable}
+
+// Valid: v is one of the schema's values.
+func (v ProjectRetentionState) Valid() bool {
+	for _, x := range ProjectRetentionStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 type ProjectSetup struct {
@@ -3712,7 +3755,7 @@ func init() {
 		"problem_update":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Set an open problem's phase, note or linked work, or close it as fixed or as a duplicate of another problem. First call problem_get with the problem ID or code and confirm the current state is open. For a bot call, confirm ownerBotId matches your bot. The authorized human owner can act in their own context. If the refusal says \"The problem is closed\" (409) or \"Only the problem's owner bot or the owner acts on it\" (403), retry only if the failed precondition has changed and a fresh read confirms the problem is open and the caller is authorized.", InputSchema: json.RawMessage("{\"properties\":{\"close\":{\"enum\":[\"fixed\",\"duplicate\"],\"type\":\"string\"},\"duplicateOf\":{\"$comment\":\"with close duplicate: the other problem's id or code\",\"type\":\"string\"},\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"phase\":{\"enum\":[\"working\",\"review\",\"watching\",\"stuck\"],\"type\":\"string\"},\"work\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problems_list":           {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Problems (anomalies with a bot owner), newest first; open by default.", Changes: []string{"problem"}, InputSchema: json.RawMessage("{\"properties\":{\"before\":{\"$comment\":\"the code of the last row of the previous page\",\"type\":\"string\"},\"limit\":{\"$comment\":\"1 to 200, default 50\",\"type\":\"integer\"},\"ownerBotId\":{\"type\":\"string\"},\"phase\":{\"enum\":[\"new\",\"working\",\"review\",\"watching\",\"stuck\",\"escalated\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"state\":{\"enum\":[\"open\",\"closed\",\"all\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"project_code_set":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "2 to 5 characters, a letter first, not hex-only, no I or O, never used before. The project's tasks, questions and conversations get new codes; old codes stay aliases.", InputSchema: json.RawMessage("{\"$comment\":\"2 to 5 characters, a letter first, not hex-only, no I or O, never used before. The project's tasks, questions and conversations get new codes; old codes stay aliases.\",\"additionalProperties\":true,\"properties\":{\"code\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"code\"],\"type\":\"object\"}")},
-		"project_context":         {Read: true, Long: false, Errors: []int{404}, Auth: "project:projectId", Agent: "bound:project", Description: "A project's definition, settings and context (projectId)", Changes: []string{"definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
+		"project_context":         {Read: true, Long: false, Errors: []int{404}, Auth: "project:projectId", Agent: "bound:project", Description: "A project's definition, settings, context and resource observations (projectId)", Changes: []string{"definition", "execution", "resource_summary", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"project_detail":          {Read: true, Long: false, Errors: []int{400, 404, 409, 503}, Auth: "project:projectId", Agent: "bound:project", Description: "Read a project definition and revision independently of resource statistics; requires projectId", Changes: []string{"definition", "task", "execution", "resource_summary", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"project_list":            {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Projects you can reach with their codes", Changes: []string{"definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"project_pipeline_view":   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "One pipeline as a project uses it, in one read (the pipeline page, docs/design-system/pages/projects.md): what it does (description, input, output), its steps as the plain-text outline, its catalogue method and whether it is the one in use, the comparison on the project's sample (every variant of the pipelines its experiments ran for the same job, best first, 90 days) the project's experiments that ran it, newest first, and who ran it over 30 days outside Lab (each app, then agents and people: runs, failed runs, leaf cost).", View: true, Changes: []string{"definition", "experiment", "score", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"pipelineId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"pipelineId\"],\"type\":\"object\"}")},

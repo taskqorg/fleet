@@ -18,9 +18,19 @@ LEFT JOIN LATERAL (
             coalesce(e.problem, '') AS reason, coalesce(e.started_at, e.updated_at) AS at
      FROM session s JOIN message m ON m.session_id = s.id JOIN execution e ON e.id = m.execution_id
      WHERE s.bot_id = t.bot_id AND m.payload->>'triggerId' = t.id
+       AND (m.payload->'botWake'->>'instance' = (extract(epoch FROM t.created_at)*1000000)::bigint::text
+         OR (m.payload->'botWake'->>'instance' IS NULL AND coalesce(
+           (SELECT min(q.created_at) FROM queued_message q WHERE q.execution_id = m.execution_id
+            AND q.session_id = m.session_id AND q.payload->>'triggerId' = t.id), m.updated_at) >= t.created_at))
      ORDER BY m.seq DESC LIMIT 1)
     UNION ALL
-    (SELECT 'skipped', 'confirmed', l.reason, l.at FROM trigger_log l WHERE l.trigger_id = t.id ORDER BY l.at DESC LIMIT 1)
+    (SELECT coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
+               WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
+            CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
+              THEN 'confirmed' ELSE 'unconfirmed' END, l.reason, l.at
+     FROM trigger_log l WHERE l.trigger_id = t.id AND l.bot_id = t.bot_id AND l.project_id = t.project_id
+       AND l.at >= t.created_at
+     ORDER BY l.at DESC LIMIT 1)
   ) x ORDER BY x.at DESC LIMIT 1
 ) r ON t.bot_id IS NOT NULL
 WHERE (sqlc.narg(session_id)::text IS NOT NULL AND t.session_id = sqlc.narg(session_id))
@@ -51,7 +61,8 @@ UPDATE trigger
 SET revision = revision + 1, name = @name, preset_id = @preset_id, text = @text, when_kind = @when_kind,
     every_ms = sqlc.narg(every_ms), daily_time = @daily_time, daily_zone = @daily_zone, if_changed = @if_changed::text[],
     enabled = @enabled, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
-    effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at)
+    effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at),
+    observed_schedule_day = CASE WHEN effective_since = @effective_since THEN observed_schedule_day END
 WHERE id = @id AND revision = @revision;
 
 -- name: TriggerDelete :execrows
@@ -60,13 +71,14 @@ DELETE FROM trigger WHERE id = @id AND revision = @revision;
 -- name: TriggerDeleteIDs :exec
 DELETE FROM trigger WHERE id = ANY(@ids::text[]);
 
--- name: TriggerState :exec
--- A pass's result: the state columns only, so a save in between keeps its settings (the revision is not touched).
+-- name: TriggerState :execrows
+-- A pass updates state only while its effective schedule is still installed.
 UPDATE trigger
 SET change_cursor = @change_cursor, next_at = sqlc.narg(next_at), last_slot = @last_slot, fires = @fires,
     last_fire_at = sqlc.narg(last_fire_at), quiet_checks = @quiet_checks, quiet_since = sqlc.narg(quiet_since),
-    last_error = sqlc.narg(last_error), limits_signaled = @limits_signaled::text[]
-WHERE id = @id;
+    last_error = sqlc.narg(last_error), limits_signaled = @limits_signaled::text[],
+    observed_schedule_day = coalesce(sqlc.narg(observed_schedule_day), observed_schedule_day)
+WHERE id = @id AND effective_since = @observed_effective_since;
 
 -- name: TriggerSetError :exec
 UPDATE trigger SET last_error = @error::text WHERE id = @id::text;
@@ -85,9 +97,32 @@ WHERE id <> @id
 -- fire after it lists every change since.
 SELECT EXISTS (SELECT 1 FROM queued_message WHERE session_id = $1 AND state = 'queued' AND payload ? 'triggerId');
 
+-- name: TriggerLegacyWakeExists :one
+-- A pass interrupted by a release may already have admitted this slot with its old request key.
+SELECT EXISTS (
+  SELECT 1 FROM message m JOIN session s ON s.id = m.session_id
+  WHERE m.request_id = @request_id AND coalesce(
+    (SELECT min(q.created_at) FROM queued_message q WHERE q.execution_id = m.execution_id
+     AND q.session_id = m.session_id AND q.request_id = m.request_id), m.updated_at) >= @created_at
+    AND (s.id = sqlc.narg(session_id) OR s.bot_id = sqlc.narg(bot_id))
+  UNION ALL
+  SELECT 1 FROM queued_message m JOIN session s ON s.id = m.session_id
+  WHERE m.request_id = @request_id AND m.created_at >= @created_at AND m.state = 'queued'
+    AND (s.id = sqlc.narg(session_id) OR s.bot_id = sqlc.narg(bot_id))
+);
+
 -- name: TriggerLogSkip :exec
 -- A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
-INSERT INTO trigger_log(trigger_id, request_id, project_id, reason) VALUES (@trigger_id, @request_id, sqlc.narg(project_id), @reason)
+-- The request key includes the trigger instance. Match old-format retries only within the same instance.
+INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision, bot_id)
+SELECT @trigger_id, @request_id, sqlc.narg(project_id), @reason, sqlc.narg(cause), 'skipped',
+       sqlc.narg(trigger_name), sqlc.narg(trigger_revision), sqlc.narg(bot_id)
+WHERE NOT EXISTS (
+  SELECT 1 FROM trigger_log l
+  WHERE l.trigger_id = @trigger_id AND l.request_id = @legacy_request_id
+    AND l.bot_id = sqlc.narg(bot_id) AND l.project_id = sqlc.narg(project_id)
+    AND l.at >= @trigger_created_at::timestamptz
+)
 ON CONFLICT (trigger_id, request_id) DO NOTHING;
 
 -- name: TriggerSubjectScope :one

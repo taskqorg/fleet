@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/projects.md",
+  "route": "/projects",
+  "states": {
+    "default": "/projects/wave-3-setup",
+    "source": "/projects/wave-3-setup-source",
+    "readonly": "/projects/wave-3-setup-readonly",
+    "stale": "/projects/wave-3-setup-stale",
+    "pending": "/projects/wave-3-setup-pending"
+  },
+  "landmark": "[data-ui=project-setup]"
+}

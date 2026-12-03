@@ -1880,6 +1880,7 @@ CREATE TABLE trigger (
   "last_error" text,
   "limits_signaled" text[] NOT NULL,
   "created_at" timestamp with time zone NOT NULL,
+  "observed_schedule_day" text,
   "scheduled_fires" timestamp with time zone[] NOT NULL
 );
 CREATE TABLE trigger_log (
@@ -1887,7 +1888,12 @@ CREATE TABLE trigger_log (
   "request_id" text NOT NULL,
   "project_id" text,
   "reason" text NOT NULL,
-  "at" timestamp with time zone NOT NULL
+  "at" timestamp with time zone NOT NULL,
+  "cause" text,
+  "state" text,
+  "trigger_name" text,
+  "trigger_revision" integer,
+  "bot_id" text
 );
 CREATE TABLE upload (
   "id" text NOT NULL,
