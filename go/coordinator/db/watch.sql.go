@@ -224,17 +224,18 @@ func (q *Queries) TaskWatchState(ctx context.Context, arg TaskWatchStateParams) 
 }
 
 const watchSession = `-- name: WatchSession :one
-SELECT project_id, task_id, directed_by, payload FROM session WHERE id=$1
+SELECT project_id, task_id, directed_by, bot_id, payload FROM session WHERE id=$1
 `
 
 type WatchSessionRow struct {
 	ProjectID  *string
 	TaskID     *string
 	DirectedBy *string
+	BotID      *string
 	Payload    []byte
 }
 
-// The session fields a watch reads: its project, task, director and payload (deliveryId, focus).
+// The session fields a watch reads: its project, task, director, bot and payload (deliveryId, focus).
 func (q *Queries) WatchSession(ctx context.Context, id string) (WatchSessionRow, error) {
 	row := q.db.QueryRow(ctx, watchSession, id)
 	var i WatchSessionRow
@@ -242,6 +243,7 @@ func (q *Queries) WatchSession(ctx context.Context, id string) (WatchSessionRow,
 		&i.ProjectID,
 		&i.TaskID,
 		&i.DirectedBy,
+		&i.BotID,
 		&i.Payload,
 	)
 	return i, err

@@ -705,7 +705,8 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 				st.QuietSince = &now
 			}
 		}
-		return false, q.db().TriggerState(q.ctx(), st)
+		_, err := q.db().TriggerState(q.ctx(), st)
+		return false, err
 	}
 	if len(t.IfChanged) > 0 {
 		// The message lists every change the target's change triggers watch, from the earliest of their cursors, so
@@ -738,7 +739,8 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		if sent {
 			st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = t.Fires+1, &now, 0, nil
 		}
-		if err := q.db().TriggerState(q.ctx(), st); err != nil {
+		changed, err := q.db().TriggerState(q.ctx(), st)
+		if err != nil || changed == 0 {
 			return err
 		}
 		if sent && !manual {
@@ -869,14 +871,24 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 	for _, w := range later.wakes {
 		delivered := false
 		err := a.store.Write(ctx, nil, []string{lock}, func(q *Request) error {
-			target, err := triggerTargetOfRow(q, w.trigger)
+			current, err := q.db().TriggerGet(q.ctx(), w.trigger.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if !current.EffectiveSince.Equal(w.trigger.EffectiveSince) {
+				return nil // the saved schedule changed since this pass selected the wake
+			}
+			target, err := triggerTargetOfRow(q, current)
 			if errors.Is(err, errNotFound) {
 				return nil // the bot went
 			}
 			if err != nil {
 				return err
 			}
-			delivered, err = triggerSendOne(q, w.trigger, target, w.slot, w.parts, w.thread, w.manual)
+			delivered, err = triggerSendOne(q, current, target, w.slot, w.parts, w.thread, w.manual)
 			return err
 		})
 		if err == nil {
@@ -897,12 +909,8 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if len(parts) > 0 {
 		if !manual {
 			botID := target.botID
-			if target.sessionID != "" {
-				bot, err := q.db().SessionBotID(q.ctx(), target.sessionID)
-				if err != nil {
-					return false, err
-				}
-				botID = bot
+			if target.session != nil {
+				botID = deref(target.session.BotID)
 			}
 			if skip, err := botFailureOnlyWake(q, botID, parts); err != nil || skip {
 				return false, err
@@ -914,21 +922,31 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if thread != "" {
 		rid += ":" + thread
 	}
+	cause := "schedule"
+	if manual {
+		cause = "manual"
+	} else if len(parts) > 0 {
+		cause = "needs_you"
+	}
 	if target.bot == nil {
 		text := strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{t.Text, changes}, func(s string) bool { return s == "" }), "\n"))
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
 		}
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, nil)
+		var wake *botWakeProvenance
+		if target.session != nil && deref(target.session.BotID) != "" {
+			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision}
+		}
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake)
 		return err == nil, err
 	}
 	b := target.bot
-	cause, head := "schedule", fmt.Sprintf("Fleet: trigger wake in project %s.", b.ProjectId)
+	head := fmt.Sprintf("Fleet: trigger wake in project %s.", b.ProjectId)
 	switch {
 	case manual:
-		cause, head = "manual", fmt.Sprintf("Fleet: manual run requested for %s (%s). Inspect your project state and handle any open work.", b.Settings.Name, b.ProjectId)
+		head = fmt.Sprintf("Fleet: manual run requested for %s (%s). Inspect your project state and handle any open work.", b.Settings.Name, b.ProjectId)
 	case len(parts) > 0:
-		cause, head = "needs_you", triggerChangeText(b.ProjectId, parts)
+		head = triggerChangeText(b.ProjectId, parts)
 	case t.WhenKind == "daily":
 		head = fmt.Sprintf("Fleet: scheduled daily wake (%s %s) in project %s.", t.DailyTime, t.DailyZone, b.ProjectId)
 	}

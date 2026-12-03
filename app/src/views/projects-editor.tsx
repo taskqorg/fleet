@@ -24,6 +24,16 @@ export const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const recs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRec) : []);
 
+function rebaseProjectValue(base: unknown, edited: unknown, saved: unknown): unknown {
+  if (canonical(edited) === canonical(base)) return saved;
+  if (isRec(base) && isRec(edited) && isRec(saved)) return rebaseProjectFields(base, edited, saved);
+  if (Array.isArray(base) && Array.isArray(edited) && Array.isArray(saved)
+      && base.length === edited.length && base.length === saved.length) {
+    return edited.map((item, index) => rebaseProjectValue(base[index], item, saved[index]));
+  }
+  return edited;
+}
+
 function rebaseProjectFields(base: Record<string, unknown>, edited: Record<string, unknown>, saved: Record<string, unknown>): Record<string, unknown> {
   const next = { ...saved };
   for (const key of new Set([...Object.keys(base), ...Object.keys(edited)])) {
@@ -34,7 +44,7 @@ function rebaseProjectFields(base: Record<string, unknown>, edited: Record<strin
     if (!Object.hasOwn(edited, key)) {
       delete next[key];
     } else {
-      const value = isRec(original) && isRec(draft) && isRec(current) ? rebaseProjectFields(original, draft, current) : draft;
+      const value = rebaseProjectValue(original, draft, current);
       Object.defineProperty(next, key, { value, enumerable: true, writable: true, configurable: true });
     }
   }
@@ -358,9 +368,9 @@ export function ProjectEditor(props: {
   const rebaseEdit = (saved: Detail) => {
     if (!editBase) return;
     const content: Bundle = saved.content;
-    const next = props.retentionOnly
-      ? { ...content, settings: { ...content.settings, artifact_rules: editedRules() } }
-      : rebaseProjectBundle(editBase.content, latest, content);
+    // Acknowledged input is already saved. Carry forward only changes made since that submission.
+    const base = pendingSave?.acknowledged ? pendingSave.body.content : editBase.content;
+    const next = rebaseProjectBundle(base, latest, content);
     baseline = JSON.stringify(content);
     editBase = { content, revision: saved.revision, contentSha: saved.contentSha, repoSha: saved.repoSha ?? null };
     setRevision(saved.revision);

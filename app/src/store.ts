@@ -627,8 +627,9 @@ function watch(m: Mounted) {
         const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
         const relevant = cs.filter(c => touchedBy(c, x.name, r));
         if (!relevant.length) continue;
-        if (d && decisionRead(x.name) &&
-          relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task')) invalidateDoc(d);
+        const staleDecision = decisionRead(x.name) &&
+          relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
+        if (d && (x.name === 'project_context' || staleDecision)) invalidateDoc(d);
         readOrDefer(x);
       }
       for (const [k, d] of docs) {

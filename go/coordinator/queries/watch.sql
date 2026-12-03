@@ -80,5 +80,5 @@ SELECT EXISTS (
 );
 
 -- name: WatchSession :one
--- The session fields a watch reads: its project, task, director and payload (deliveryId, focus).
-SELECT project_id, task_id, directed_by, payload FROM session WHERE id=$1;
+-- The session fields a watch reads: its project, task, director, bot and payload (deliveryId, focus).
+SELECT project_id, task_id, directed_by, bot_id, payload FROM session WHERE id=$1;

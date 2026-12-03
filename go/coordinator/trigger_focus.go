@@ -18,9 +18,9 @@ import (
 
 // watchSession: the session fields a watch reads; deliveryId and focus are payload fields (queries/agent.sql "WatchSession").
 type watchSession struct {
-	ProjectID, TaskID, DirectedBy *string         `json:"-"`
-	DeliveryID                    any             `json:"deliveryId"`
-	Focus                         json.RawMessage `json:"focus"`
+	ProjectID, TaskID, DirectedBy, BotID *string         `json:"-"`
+	DeliveryID                           any             `json:"deliveryId"`
+	Focus                                json.RawMessage `json:"focus"`
 }
 
 // watchSessionOf: the session sid, nil when it is not visible.
@@ -36,7 +36,7 @@ func watchSessionOf(q *Request, sid string) (*watchSession, error) {
 	if err := json.Unmarshal(r.Payload, s); err != nil {
 		return nil, err
 	}
-	s.ProjectID, s.TaskID, s.DirectedBy = r.ProjectID, r.TaskID, r.DirectedBy
+	s.ProjectID, s.TaskID, s.DirectedBy, s.BotID = r.ProjectID, r.TaskID, r.DirectedBy, r.BotID
 	return s, nil
 }
 

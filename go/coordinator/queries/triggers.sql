@@ -24,7 +24,8 @@ LEFT JOIN LATERAL (
                WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
             CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
               THEN 'confirmed' ELSE 'unconfirmed' END, l.reason, l.at
-     FROM trigger_log l WHERE l.trigger_id = t.id ORDER BY l.at DESC LIMIT 1)
+     FROM trigger_log l WHERE l.trigger_id = t.id AND l.bot_id = t.bot_id AND l.project_id = t.project_id
+     ORDER BY l.at DESC LIMIT 1)
   ) x ORDER BY x.at DESC LIMIT 1
 ) r ON t.bot_id IS NOT NULL
 WHERE (sqlc.narg(session_id)::text IS NOT NULL AND t.session_id = sqlc.narg(session_id))
@@ -65,15 +66,14 @@ DELETE FROM trigger WHERE id = @id AND revision = @revision;
 -- name: TriggerDeleteIDs :exec
 DELETE FROM trigger WHERE id = ANY(@ids::text[]);
 
--- name: TriggerState :exec
--- A pass's result: the state columns only, so a save in between keeps its settings (the revision is not touched).
+-- name: TriggerState :execrows
+-- A pass updates state only while its effective schedule is still installed.
 UPDATE trigger
 SET change_cursor = @change_cursor, next_at = sqlc.narg(next_at), last_slot = @last_slot, fires = @fires,
     last_fire_at = sqlc.narg(last_fire_at), quiet_checks = @quiet_checks, quiet_since = sqlc.narg(quiet_since),
     last_error = sqlc.narg(last_error), limits_signaled = @limits_signaled::text[],
-    observed_schedule_day = CASE WHEN effective_since = @observed_effective_since
-      THEN coalesce(sqlc.narg(observed_schedule_day), observed_schedule_day) ELSE observed_schedule_day END
-WHERE id = @id;
+    observed_schedule_day = coalesce(sqlc.narg(observed_schedule_day), observed_schedule_day)
+WHERE id = @id AND effective_since = @observed_effective_since;
 
 -- name: TriggerSetError :exec
 UPDATE trigger SET last_error = @error::text WHERE id = @id::text;

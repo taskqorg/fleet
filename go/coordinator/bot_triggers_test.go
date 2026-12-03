@@ -86,6 +86,61 @@ func TestBotScheduleObservationFollowsEffectiveSchedule(t *testing.T) {
 	}
 }
 
+func TestDeferredBotWakeLeavesReplacedScheduleAlone(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID, triggerID := newID(), newID()
+	var bot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Schedule witness", "purpose": "Verify a replaced schedule", "profileId": "pm"}}, owner, &bot)
+	var saved contract.TriggerSaveReply
+	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": 0,
+		"settings": doc{"name": "Daily", "when": "daily", "dailyTime": "09:30", "dailyZone": "UTC", "enabled": true}}, owner, &saved)
+	load := func() db.Trigger {
+		t.Helper()
+		var trigger db.Trigger
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			var err error
+			trigger, err = q.db().TriggerGet(q.ctx(), triggerID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return trigger
+	}
+	old := load()
+	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": saved.Trigger.Revision,
+		"settings": doc{"when": "every", "everyMs": 86400000, "ifChanged": []string{"task"}}}, owner, &saved)
+	fresh := load()
+	if old.EffectiveSince.Equal(fresh.EffectiveSince) || fresh.NextAt == nil {
+		t.Fatalf("fixture did not replace the effective schedule: %+v", fresh)
+	}
+	staleSlot := "2026-12-04"
+	if err := sendLaterWakes(e.ctx, e.app, "bot:"+botID, laterPass{
+		wakes: []laterWake{{trigger: old, botID: botID, slot: staleSlot}},
+		state: func(q *Request, _ bool) error {
+			n, err := q.db().TriggerState(q.ctx(), db.TriggerStateParams{ID: triggerID, ObservedEffectiveSince: old.EffectiveSince,
+				LastSlot: staleSlot, ObservedScheduleDay: &staleSlot, ChangeCursor: old.ChangeCursor, Fires: 1, LimitsSignaled: []string{}})
+			if n != 0 {
+				t.Errorf("deferred state wrote %d stale rows", n)
+			}
+			return err
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := load()
+	if after.NextAt == nil || !after.NextAt.Equal(*fresh.NextAt) || after.ChangeCursor != fresh.ChangeCursor ||
+		after.LastSlot != fresh.LastSlot || after.ObservedScheduleDay != nil || after.Fires != fresh.Fires {
+		t.Fatalf("the old pass altered the replacement: %+v", after)
+	}
+	var runs contract.BotRunsReply
+	e.opInto(t, "bot_runs", doc{"botId": botID}, owner, &runs)
+	if len(runs.Runs) != 0 {
+		t.Fatalf("the old pass admitted a wake after replacement: %+v", runs)
+	}
+}
+
 // A paused bot has a retained wake observation without an execution. It remains
 // readable by id, in the bot history and in the originating automation scope.
 func TestBotRunsIncludesLoggedSkips(t *testing.T) {
@@ -174,10 +229,14 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	if len(manual.Runs) != 2 {
 		t.Fatalf("executed wakes did not survive automation removal: %+v", manual)
 	}
+	var promotedExecution string
 	for _, run := range manual.Runs {
 		if run.ExecutionId == nil || run.Automation == nil || run.Automation.Name != previousName ||
 			run.Automation.Revision == nil || *run.Automation.Revision != previousRevision {
 			t.Fatalf("executed wake lost its admission metadata: %+v", run)
+		}
+		if *run.ExecutionId != *started.Run.ExecutionId {
+			promotedExecution = *run.ExecutionId
 		}
 	}
 	lifecycleSQL(t, e, "UPDATE message SET payload=payload-'botWake' WHERE execution_id=$1", *started.Run.ExecutionId)
@@ -187,5 +246,38 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	}
 	if detail := list(doc{"automationId": triggerID, "runId": run.Id}); len(detail.Runs) != 1 || detail.Runs[0].Id != run.Id {
 		t.Fatalf("skipped wake did not survive automation removal: %+v", detail)
+	}
+	var other contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": newID(), "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Another bot", "purpose": "Verify wake scope", "profileId": "pm"}}, owner, &other)
+	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": other.Bot.Id, "baseRevision": 0,
+		"settings": doc{"name": "Reused trigger ID", "when": "manual", "enabled": true}}, owner, &saved)
+	var otherTriggers contract.TriggerListReply
+	e.opInto(t, "trigger_list", doc{"botId": other.Bot.Id}, owner, &otherTriggers)
+	if len(otherTriggers.Triggers) != 1 || otherTriggers.Triggers[0].LastRun != nil {
+		t.Fatalf("a replacement adopted a different bot's skipped wake: %+v", otherTriggers)
+	}
+
+	subjectTrigger := newID()
+	e.opInto(t, "trigger_save", doc{"id": subjectTrigger, "sessionId": started.SessionId, "baseRevision": 0,
+		"settings": doc{"name": "Subject wake", "when": "manual", "enabled": true}}, owner, &saved)
+	var fired contract.TriggerRunReply
+	e.opInto(t, "trigger_run", doc{"id": subjectTrigger}, owner, &fired)
+	if !fired.Sent {
+		t.Fatal("subject trigger did not admit a wake")
+	}
+	e.opInto(t, "trigger_save", doc{"id": subjectTrigger, "sessionId": started.SessionId, "baseRevision": saved.Trigger.Revision,
+		"settings": doc{"name": "Renamed subject wake"}}, owner, &saved)
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", promotedExecution)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return agentPromoteOnly(q, started.SessionId)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	subject := list(doc{"automationId": subjectTrigger})
+	if len(subject.Runs) != 1 || subject.Runs[0].Cause != contract.BotRunCauseManual || subject.Runs[0].Automation == nil ||
+		subject.Runs[0].Automation.Name != "Subject wake" || subject.Runs[0].Automation.Revision == nil ||
+		*subject.Runs[0].Automation.Revision != 1 {
+		t.Fatalf("the subject conversation wake lost its admission provenance: %+v", subject)
 	}
 }
