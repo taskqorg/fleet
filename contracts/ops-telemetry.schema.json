@@ -10,7 +10,7 @@
   },
   "$defs": {
     "HostMetricsSeriesRequest": {"type": "object", "required": ["hostId"], "properties": {"hostId": {"type": "string"}, "window": {"$ref": "#/$defs/HostMetricsWindow"}}, "additionalProperties": false},
-    "HostMetricsSeriesReply": {"type": "object", "required": ["hostId", "window", "points"], "properties": {"hostId": {"type": "string"}, "window": {"$ref": "#/$defs/HostMetricsWindow"}, "points": {"type": "array", "items": {"$ref": "#/$defs/HostMetricsPoint"}}}},
+    "HostMetricsSeriesReply": {"type": "object", "required": ["hostId", "window", "points", "to"], "properties": {"hostId": {"type": "string"}, "window": {"$ref": "#/$defs/HostMetricsWindow"}, "to": {"type": "integer", "$comment": "Unix milliseconds at the end of the query window"}, "points": {"type": "array", "items": {"$ref": "#/$defs/HostMetricsPoint"}}}},
     "HostMetricsWindow": {"type": "string", "enum": ["1h", "6h", "24h"]},
     "HostMetricsPoint": {"type": "object", "required": ["at"], "properties": {"at": {"type": "string", "$comment": "RFC 3339 heartbeat start"}, "load1": {"type": "number"}, "cpus": {"type": "integer"}, "memFree": {"type": "number"}, "memTotal": {"type": "number"}, "swapUsed": {"type": "number"}, "swapTotal": {"type": "number"}, "swapInPages": {"type": "integer", "minimum": 0}, "swapOutPages": {"type": "integer", "minimum": 0}}, "$comment": "One retained executor heartbeat. Memory and swap occupancy are bytes. Swap paging is measured in Linux pages between heartbeats. Unknown readings are absent."},
     "TelemetryDiskRequest": {"type": "object", "properties": {"host": {"type": "string"}, "days": {"type": "integer", "minimum": 1}}, "additionalProperties": false},

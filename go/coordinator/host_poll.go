@@ -36,20 +36,21 @@ const (
 )
 
 type hostLoadObservation struct {
-	Load1         *float64                `json:"load1,omitempty"`
-	Cpus          *int64                  `json:"cpus,omitempty"`
-	MemFree       *float64                `json:"memFree,omitempty"`
-	MemTotal      *float64                `json:"memTotal,omitempty"`
-	SwapUsed      *float64                `json:"swapUsed,omitempty"`
-	SwapTotal     *float64                `json:"swapTotal,omitempty"`
-	MemCompressed *float64                `json:"memCompressed,omitempty"`
-	TmpUsed       *float64                `json:"tmpUsed,omitempty"`
-	TmpTotal      *float64                `json:"tmpTotal,omitempty"`
-	Top           []contract.HostConsumer `json:"top,omitempty"` // largest first; from a heartbeat span: pid 0
-	DiskFree      *float64                `json:"diskFree,omitempty"`
-	DiskTotal     *float64                `json:"diskTotal,omitempty"`
-	DiskSampleAt  int64                   `json:"diskSampleAt,omitempty"`
-	UpdatedAt     int64                   `json:"updatedAt,omitempty"`
+	Load1         *float64                   `json:"load1,omitempty"`
+	Cpus          *int64                     `json:"cpus,omitempty"`
+	MemFree       *float64                   `json:"memFree,omitempty"`
+	MemTotal      *float64                   `json:"memTotal,omitempty"`
+	SwapUsed      *float64                   `json:"swapUsed,omitempty"`
+	SwapTotal     *float64                   `json:"swapTotal,omitempty"`
+	MemCompressed *float64                   `json:"memCompressed,omitempty"`
+	TmpUsed       *float64                   `json:"tmpUsed,omitempty"`
+	TmpTotal      *float64                   `json:"tmpTotal,omitempty"`
+	TopCpu        []contract.HostCPUConsumer `json:"topCpu,omitempty"`
+	Top           []contract.HostConsumer    `json:"top,omitempty"` // largest first; from a heartbeat span: pid 0
+	DiskFree      *float64                   `json:"diskFree,omitempty"`
+	DiskTotal     *float64                   `json:"diskTotal,omitempty"`
+	DiskSampleAt  int64                      `json:"diskSampleAt,omitempty"`
+	UpdatedAt     int64                      `json:"updatedAt,omitempty"`
 }
 
 func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation {
@@ -67,6 +68,7 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 		TmpUsed:       l.TmpUsed,
 		TmpTotal:      l.TmpTotal,
 		Top:           l.Top,
+		TopCpu:        l.TopCpu,
 		DiskFree:      l.DiskFree, DiskTotal: l.DiskTotal, DiskSampleAt: now,
 		UpdatedAt: now,
 	}

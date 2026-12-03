@@ -4,7 +4,7 @@
 // The screens keep their earlier internal paths (/hosts, /hosts/limits, /keys, /runners, /spend, /humans); the address
 // bar shows /system/... (app/src/routes.ts). Staleness is decided on the client from lastSeenAt (no write happens when a
 // host stops polling), re-evaluated every 5 s.
-import { createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, type Accessor } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type Accessor } from 'solid-js';
 import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
@@ -35,6 +35,7 @@ import { modelsText, useCompatProfiles } from './accounts.tsx';
 import { ConnectionAdd, HostAdd } from './system-add.tsx';
 import { HostUpdates } from './host-updates.tsx';
 import { HostDiagnosis } from './host-diagnosis.tsx';
+import { HostDiagnostics } from './host-diagnostics.tsx';
 import { HostDisk } from './host-disk.tsx';
 import { HostDiskCapacity } from './host-disk-capacity.tsx';
 import { profileGaps, type CompatAccount } from '../compat.ts';
@@ -106,6 +107,43 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       treeHandle.current?.scrollToKey(NAV_TRIGGERS_ID, 'center');
       stopRestore = restorePane(treePanel, { panes: [], focus: `[data-node-id="${NAV_TRIGGERS_ID}"]` });
     });
+  }
+
+  let hostReturn: { focus: string; top: number } | undefined;
+  createEffect(() => [section(), props.id] as const, ([sec, id]) => {
+    if (sec !== 'hosts') {
+      hostReturn = undefined;
+      return;
+    }
+    if (id || !hostReturn) return;
+    const returning = hostReturn;
+    hostReturn = undefined;
+    stopRestore?.();
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      if (!treePanel || section() !== 'hosts' || props.id) return;
+      const scroller = treePanel.querySelector<HTMLElement>('.vl');
+      const panes = scroller ? [{ index: 1, top: returning.top, kind: scroller.className }] : [];
+      stopRestore = restorePane(treePanel, { panes, focus: returning.focus });
+    });
+  });
+
+  function openLeaf(node: CatalogueTreeNode) {
+    if (!node.href) return;
+    const selector = `[data-node-id="${CSS.escape(node.id)}"]`;
+    if (node.id === 'nav:balancing') {
+      const opener = treePanel?.querySelector<HTMLElement>(selector) ?? undefined;
+      go(node.href, { retainSource: true, opener });
+      return;
+    }
+    if (node.id.startsWith('host:')) {
+      const key = document.activeElement?.closest<HTMLElement>(selector)?.dataset.treeKey;
+      hostReturn = {
+        focus: key ? `[data-tree-key="${CSS.escape(key)}"]` : selector,
+        top: treePanel?.querySelector('.vl')?.scrollTop ?? 0,
+      };
+    }
+    go(node.href);
   }
 
   const pins = usePins(INFRA_PINS);
@@ -334,14 +372,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
                   if (collapsedMap()[node.id]) toggleTreeFolder(node.id);
                   if (node.href) go(node.href);
                 }
-              } else if (node.href) {
-                if (node.id === 'nav:balancing') {
-                  const opener = treePanel?.querySelector<HTMLElement>('[data-node-id="nav:balancing"]') ?? undefined;
-                  go(node.href, { retainSource: true, opener });
-                } else {
-                  go(node.href);
-                }
-              }
+              } else openLeaf(node);
             }}
             onPin={node => pins.toggle(node.id)}
             onRowMenu={(node, at) => {
@@ -355,7 +386,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
             label={mn().node.label}
             onClose={() => setMenu(null)}
             items={[
-              { label: 'Open', icon: actions.open, onClick: () => { const href = mn().node.href; if (href) go(href); } },
+              { label: 'Open', icon: actions.open, onClick: () => openLeaf(mn().node) },
               { label: pins.has(mn().node.id) ? 'Unpin' : 'Pin', icon: pins.has(mn().node.id) ? actions.unpin : actions.pin, onClick: () => pins.toggle(mn().node.id) },
               { label: 'Copy id', icon: actions.copy, onClick: () => copyText(rawNodeId(mn().node.id)) },
             ]}
@@ -414,7 +445,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
                   </Show>
                 </article>
               }>{_hostId => (
-                <HostDetail host={selHost()!} live={fresh(selHost()!)} now={now()} clockOffsetMs={clockOffsetMs()} onGone={() => go('/hosts')} onOpen={go} />
+                <HostDetail host={selHost()!} live={fresh(selHost()!)} now={now()} clockOffsetMs={clockOffsetMs()} fullAccess={!!(me.data?.owner || me.data?.managesPeople)} onGone={() => go('/hosts')} onOpen={go} />
               )}</Show>
             </Match>
           </Switch>
@@ -453,7 +484,7 @@ function hostSlots(h: HostRow, runs: readonly RunnerRun[], onOpen: (path: string
   return free > 0 ? [...busy, { slot: busy.length + 1, state: 'idle' }] : busy;
 }
 
-function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOffsetMs: number; onGone: () => void; onOpen: (path: string) => void }) {
+function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOffsetMs: number; fullAccess: boolean; onGone: () => void; onOpen: (path: string) => void }) {
   // Spans change without change rows: readings and processes are re-read every 30 s; the day's runs on a timer, like Runners.
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const found = useOp('telemetry_findings', {}, { every: 30000 });
@@ -486,6 +517,10 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     void op('hosts_remove', { id: h().id, preview: false }).then(() => props.onGone(), e => { setErr(String(e.message ?? e)); setRemoving(undefined); });
   };
   const load = () => h().load;
+  const currentLoad = () => {
+    const sample = load();
+    return props.live && sample && props.now - sample.at < 120_000 ? sample : undefined;
+  };
   const gauges = createMemo<GaugeProps[]>(() => props.live ? [
     // Host settings have no resource thresholds yet: the Hosts spec's 80 and 95 percent stand in.
     { label: 'CPU', name: 'CPU load', value: cpuPct(load()), warnAt: 80, critAt: 95 },
@@ -524,6 +559,8 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
         facts={<>{g.model}: no account bound here offers it{g.probedAt ? <> (probed <AgeChip t={g.probedAt} clockOffsetMs={props.clockOffsetMs} />)</> : ''} · the router skips this host for it</>}
         actions={[{ label: 'Open profile', primary: true, onClick: () => props.onOpen(`/library/agents/${encodeURIComponent(g.profile.id)}`) }]} />
     )}</For>
+    <HostDiagnostics hostId={h().id} load={currentLoad()}
+      fullAccess={props.fullAccess} clockOffsetMs={props.clockOffsetMs} />
     <HostBand name={h().id}
       state={!props.live ? 'offline' : problemLine() ? 'problem' : 'normal'}
       facts={h().platform ?? undefined}

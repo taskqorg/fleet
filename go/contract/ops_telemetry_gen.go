@@ -103,6 +103,7 @@ func (v *HostMetricsPoint) Validate() error {
 type HostMetricsSeriesReply struct {
 	HostId string             `json:"hostId"`
 	Points []HostMetricsPoint `json:"points"`
+	To     int64              `json:"to"`
 	Window HostMetricsWindow  `json:"window"`
 }
 
