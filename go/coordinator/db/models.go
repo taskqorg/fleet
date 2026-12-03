@@ -2408,12 +2408,15 @@ type Trigger struct {
 }
 
 type TriggerLog struct {
-	TriggerID string
-	RequestID string
-	ProjectID *string
-	Reason    string
-	At        time.Time
-	Cause     *string
+	TriggerID       string
+	RequestID       string
+	ProjectID       *string
+	Reason          string
+	At              time.Time
+	Cause           *string
+	State           *string
+	TriggerName     *string
+	TriggerRevision *int32
 }
 
 type Upload struct {

@@ -549,7 +549,10 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 	}
 	var automation *contract.BotAutomationRef
 	if r.TriggerID != nil {
-		automation = &contract.BotAutomationRef{Id: *r.TriggerID, Revision: int64(r.TriggerRevision), Name: r.TriggerName}
+		automation = &contract.BotAutomationRef{Id: *r.TriggerID, Name: r.TriggerName}
+		if r.TriggerRevision > 0 {
+			automation.Revision = ptr(int64(r.TriggerRevision))
+		}
 	}
 	return contract.BotRunRecord{
 		Id:             r.ID,
@@ -635,7 +638,8 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			return nil, "", false, nil
 		}
 		return nil, "", false, q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{TriggerID: triggerID,
-			RequestID: firstString(req.DedupKey, newID()), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause)})
+			RequestID: firstString(req.DedupKey, newID()), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),
+			TriggerName: &req.Trigger.Name, TriggerRevision: &req.Trigger.Revision})
 	}
 	s, err := botConversation(q, b, req.Thread)
 	if err != nil {

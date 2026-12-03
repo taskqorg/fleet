@@ -294,7 +294,7 @@ export function BotDetail(props: {
                     <Show when={runDetail.data} fallback={<Skeleton rows={3} />}>
                       <Show when={runDetail.data?.runs[0]} keyed fallback={<Empty text={runDetail.stale || runDetail.state !== 'current' ? 'Current run observation unavailable.' : 'This run is unavailable in the current scope.'} />}>
                         {run => <ConfigurationFacts rows={[
-                          { label: 'Run', value: run.automation?.name ?? wakeLabel(run.cause) },
+                          { label: 'Run', value: run.automation?.name || wakeLabel(run.cause) },
                           { label: 'State', value: <RunState run={run} /> },
                           { label: 'Scope', value: [run.automation?.name, props.bot.settings.name, props.projectNames.get(run.projectId) ?? 'Project unavailable'].filter(Boolean).join(' · ') },
                           { label: 'Trigger', value: wakeLabel(run.cause) },
@@ -518,7 +518,7 @@ function BotRunsTab(props: {
         </Show>}>
           <ul class="bot-run-history" aria-label="Bot runs">
             <For each={filtered()} keyed={row => row.id}>{row =>
-              <RunHistoryRow state={<RunState run={row()} />} title={row().automation?.name ?? wakeLabel(row().cause)}
+                <RunHistoryRow state={<RunState run={row()} />} title={row().automation?.name || wakeLabel(row().cause)}
                 summary={[wakeLabel(row().cause), runEvidence(row(), props.projectName)].filter(Boolean).join(' · ')}
                 href={props.href(row())} returnKey={'run-' + row().id} at={ms(row().startedAt ?? row().createdAt)!}
                 onOpen={opener => props.onOpen(row(), opener)} />
@@ -557,7 +557,7 @@ function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string>
             </td>
             <td>
               <div><strong>{wakeLabel(r.cause)}</strong></div>
-              <Show when={r.automation}>{a => <div>{a().name} · revision {a().revision}</div>}</Show>
+              <Show when={r.automation}>{a => <div>{a().name || 'Automation'} · revision {a().revision ?? 'unavailable'}</div>}</Show>
             </td>
             <td>
               <Show when={runCause(r)} keyed>{c => <div><span class="badge t-danger" data-tip={c.long}>{c.text}</span></div>}</Show>

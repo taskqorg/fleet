@@ -1889,7 +1889,10 @@ CREATE TABLE trigger_log (
   "project_id" text,
   "reason" text NOT NULL,
   "at" timestamp with time zone NOT NULL,
-  "cause" text
+  "cause" text,
+  "state" text,
+  "trigger_name" text,
+  "trigger_revision" integer
 );
 CREATE TABLE upload (
   "id" text NOT NULL,

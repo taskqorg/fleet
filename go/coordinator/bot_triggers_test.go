@@ -106,6 +106,8 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": saved.Trigger.Revision,
+		"settings": doc{"name": "Renamed after the skipped wake"}}, owner, &saved)
 	list := func(q doc) contract.BotRunsReply {
 		t.Helper()
 		q["botId"] = botID
@@ -119,7 +121,8 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	}
 	run := first.Runs[0]
 	if run.State != contract.BotRunStateSkipped || run.ExecutionId != nil || run.SessionId != nil ||
-		run.Automation == nil || run.Automation.Id != triggerID || run.Cause != contract.BotRunCauseSchedule || deref(run.Reason) != "paused" {
+		run.Automation == nil || run.Automation.Id != triggerID || run.Automation.Name != "Daily" ||
+		deref(run.Automation.Revision) != 1 || run.Cause != contract.BotRunCauseSchedule || deref(run.Reason) != "paused" {
 		t.Fatalf("skipped wake = %+v", run)
 	}
 	next := list(doc{"limit": 1, "automationId": triggerID, "after": first.NextAfter})
@@ -131,5 +134,17 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	}
 	if outside := list(doc{"automationId": "another-trigger", "runId": run.Id}); len(outside.Runs) != 0 {
 		t.Fatalf("wake escaped its automation scope: %+v", outside)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO trigger_log(trigger_id, request_id, project_id, reason)
+		VALUES ($1, 'invented-legacy-failure', 'specq', 'failed'), ($1, 'invented-legacy-unknown', 'specq', 'old message')`, triggerID); err != nil {
+		t.Fatal(err)
+	}
+	failed := list(doc{"automationId": triggerID, "state": "failed"})
+	if len(failed.Runs) != 1 || failed.Runs[0].Automation == nil || failed.Runs[0].Automation.Revision != nil {
+		t.Fatalf("legacy failure was lost or reported with an invented revision: %+v", failed)
+	}
+	unconfirmed := list(doc{"automationId": triggerID, "observation": "unconfirmed"})
+	if len(unconfirmed.Runs) != 1 || unconfirmed.Runs[0].State != contract.BotRunStateUnknown {
+		t.Fatalf("ambiguous legacy wake was presented as a known outcome: %+v", unconfirmed)
 	}
 }

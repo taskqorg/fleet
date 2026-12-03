@@ -622,9 +622,12 @@ LEFT JOIN trigger tr ON tr.id = m.payload->>'triggerId'
 WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
 UNION ALL
 SELECT 'skip:' || length(t.id)::text || ':' || t.id || l.request_id, ''::text,
-       t.bot_id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'), 'skipped',
-       'confirmed', false, l.reason, '', 'trigger', NULL::text, NULL::text,
-       t.id, t.id, t.name, t.revision, l.at, NULL::timestamptz, NULL::timestamptz
+       t.bot_id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'),
+       coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
+         WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
+       CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
+         THEN 'confirmed' ELSE 'unconfirmed' END, false, l.reason, '', 'trigger', NULL::text, NULL::text,
+       t.id, t.id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz
 FROM trigger_log l JOIN trigger t ON t.id = l.trigger_id
 WHERE t.bot_id IS NOT NULL AND l.project_id IS NOT NULL
 ), ordered AS (

@@ -698,7 +698,8 @@
         "succeeded",
         "failed",
         "cancelled",
-        "skipped"
+        "skipped",
+        "unknown"
       ]
     },
     "BotRunCause": {
@@ -1309,7 +1310,7 @@
           "type": "string"
         },
         "revision": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 0
         },
         "name": {
