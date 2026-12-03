@@ -14,10 +14,10 @@ on:
       sha:
         description: Commit on main to release (empty for the head of main)
         required: false
-# Serialize allocation and publication without replacing a queued manual dispatch.
+# Serialize allocation and publication. A newer request can replace the pending run.
 concurrency:
   group: release
-  queue: max
+  cancel-in-progress: false
 permissions: {}
 jobs:
   gate:
