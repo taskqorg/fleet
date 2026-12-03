@@ -50,6 +50,12 @@ func TestTelegramPhotoCardCaptionLimit(t *testing.T) {
 	if size := contract.TelegramCaptionLength(caption, mode); size > 1024 {
 		t.Fatalf("compacted decision caption has %d units", size)
 	}
+	russianReminder := say("ru", "decisionReminder", "T-1, T-2, T-3")
+	o := db.TelegramOutbox{ID: "qcopy:invented", Text: strings.TrimSuffix(long, reminder) + russianReminder}
+	wire := telegramPhotoPresentation(o, tgMarkup{}, nil, "invented", "en", false)
+	if !strings.HasSuffix(wire.Caption, russianReminder) {
+		t.Fatalf("language change lost the queued reminder or its task codes: %q", wire.Caption)
+	}
 }
 
 func TestTelegramDesignPhotoCard(t *testing.T) {

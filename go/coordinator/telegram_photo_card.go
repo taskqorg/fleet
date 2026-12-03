@@ -317,8 +317,13 @@ func telegramPhotoPresentation(o db.TelegramOutbox, keys tgMarkup, frames []tele
 		keys.InlineKeyboard = append(switcher, keys.InlineKeyboard...)
 	}
 	text := strings.Join(body, "\n")
-	last := strings.LastIndex(text, "\n\n")
-	reminder := last >= 0 && strings.HasPrefix(text[last+2:], strings.TrimSpace(say(lang, "decisionReminder", "")))
+	// The person’s language can change while an edit is queued.
+	reminder := strings.HasPrefix(o.ID, "qrem:")
+	if last := strings.LastIndex(text, "\n\n"); !reminder && last >= 0 {
+		ending := text[last+2:]
+		reminder = strings.HasPrefix(ending, strings.TrimSpace(say("en", "decisionReminder", ""))) ||
+			strings.HasPrefix(ending, strings.TrimSpace(say("ru", "decisionReminder", "")))
+	}
 	caption, mode := telegramFitPhotoCaption(text, closed || reminder, deref(o.Error) == "html-refused")
 	return contract.TelegramPhotoCaption{ChatID: o.ChatID, MessageID: deref64(o.EditMessageID),
 		Caption: caption, ParseMode: mode, ReplyMarkup: jsonBytes(keys)}
