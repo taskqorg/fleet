@@ -5,7 +5,7 @@ import { Field, FieldDescription, FieldError, FieldLabel, Input, Textarea, Toggl
 import { type IconName, type Harness, harnesses, actions } from '../registry.ts';
 import { bytes, exact } from '../format.ts';
 import { isSubmitEnter } from '../keys.ts';
-import { Icon, Button, StateBadge, Ago, SearchBox, HarnessMark } from './primitives.tsx';
+import { Icon, Button, StateBadge, Ago, SearchBox, HarnessMark, focusOnMount } from './primitives.tsx';
 import { draftEpoch, draftPersistence } from '../drafts.ts';
 
 /** An unsaved form value; it never claims that a setting was applied (controls/text-field.md). */
@@ -13,7 +13,7 @@ export function TextField(p: {
   label: string; value: string; onChange: (value: string) => void; multiline?: boolean;
   /** password: a write-only value (an API key) typed once, never shown, never autofilled. */
   type?: 'text' | 'number' | 'email' | 'password';
-  help?: string; error?: string; disabledReason?: string;
+  help?: string; error?: string; disabledReason?: string; focus?: boolean;
 }) {
   const note = createMemo(() => p.error || p.disabledReason || p.help);
   return (
@@ -21,9 +21,9 @@ export function TextField(p: {
       <FieldLabel>{p.label}</FieldLabel>
       <Show
         when={p.multiline}
-        fallback={<Input type={(p.type ?? 'text') as 'text'} autocomplete={p.type === 'email' ? 'email' : p.type === 'password' ? 'off' : undefined} value={p.value} onValueChange={v => p.onChange(v)} />}
+        fallback={<Input ref={el => { if (p.focus) focusOnMount(el); }} type={(p.type ?? 'text') as 'text'} autocomplete={p.type === 'email' ? 'email' : p.type === 'password' ? 'off' : undefined} value={p.value} onValueChange={v => p.onChange(v)} />}
       >
-        <Textarea value={p.value} rows={3} onValueChange={v => p.onChange(v)} />
+        <Textarea ref={el => { if (p.focus) focusOnMount(el); }} value={p.value} rows={3} onValueChange={v => p.onChange(v)} />
       </Show>
       <Show when={note()} keyed>
         {msg => (

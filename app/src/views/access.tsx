@@ -7,7 +7,7 @@
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import {
   AgeChip, Button, Choice, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, KvRow, Skeleton, StateBadge, TableRow, TextField,
-  copyText,
+  copyText, focusOnMount,
 } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
@@ -32,7 +32,7 @@ const PROVIDERS = [
 const needsYou = (s: Item['state']) => s === 'failing' || s === 'needs-login' || s === 'needs-key' || s === 'not-added';
 
 type Flow =
-  | { kind: 'key'; provider?: string; connection?: string }
+  | { kind: 'key'; provider?: string; target?: Item; trigger?: HTMLElement }
   | { kind: 'login'; item: Item; hostId?: string; binding?: string }
   | { kind: 'limit'; item: Item };
 
@@ -58,12 +58,15 @@ export function Access(props: { onOpen: (path: string) => void }) {
     }
     setChecking(null); status.reload();
   };
-  const next = (it: Item) => {
+  const next = (it: Item, event: MouseEvent) => {
     const n = it.next;
     if (!n) return;
     switch (n.action) {
       case 'login': return setFlow({ kind: 'login', item: it, hostId: n.hostId, binding: n.binding });
-      case 'add-key': case 'add-connection': return setFlow({ kind: 'key', provider: it.provider, connection: it.id.startsWith('connection:') ? it.name : undefined });
+      case 'add-key': case 'add-connection': return setFlow({
+        kind: 'key', provider: it.provider, target: it.id.startsWith('connection:') ? it : undefined,
+        trigger: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined,
+      });
       case 'billing': return n.url ? void window.open(n.url, '_blank', 'noopener') : undefined;
       case 'limit': return setFlow({ kind: 'limit', item: it });
       default: return check(it);
@@ -91,7 +94,13 @@ export function Access(props: { onOpen: (path: string) => void }) {
       <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
     </Show>
     <Show when={flow()}>{f => <Switch>
-      <Match when={f().kind === 'key'}><KeyFlow flow={f() as Flow & { kind: 'key' }} onChanged={status.reload} onDone={() => { setFlow(null); status.reload(); }} /></Match>
+      <Match when={f().kind === 'key' && f() as Flow & { kind: 'key' }} keyed>{keyFlow =>
+        <KeyFlow flow={keyFlow} onChanged={status.reload} onDone={() => {
+          setFlow(null);
+          status.reload();
+          focusOnMount(keyFlow.trigger ?? null);
+        }} />}
+      </Match>
       <Match when={f().kind === 'login'}><LoginFlow flow={f() as Flow & { kind: 'login' }} onDone={() => { setFlow(null); status.reload(); }} /></Match>
       <Match when={f().kind === 'limit'}><LimitFlow flow={f() as Flow & { kind: 'limit' }} onDone={() => { setFlow(null); status.reload(); }} /></Match>
     </Switch>}</Show>
@@ -115,7 +124,7 @@ export function Access(props: { onOpen: (path: string) => void }) {
                   <Show when={it.next} fallback={<Show when={it.state !== 'not-added'}>
                     <Button label={checking() === it.id ? 'Checking' : 'Check'} kind="quiet" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(it)} />
                   </Show>}>{n =>
-                    <Button label={n().label} kind={needsYou(it.state) ? 'primary' : 'quiet'} disabledReason={checking() === it.id ? 'Checking' : undefined} onClick={() => next(it)} />}
+                    <Button label={n().label} kind={needsYou(it.state) ? 'primary' : 'quiet'} disabledReason={checking() === it.id ? 'Checking' : undefined} onClick={e => next(it, e)} />}
                   </Show>
                   <Show when={it.id.startsWith('connection:')}>
                     <Button label="Limit" icon="gauge" iconOnly kind="quiet" onClick={() => setFlow({ kind: 'limit', item: it })} />
@@ -140,9 +149,12 @@ export function Access(props: { onOpen: (path: string) => void }) {
 
 /** Add an API key: provider, where the key comes from, paste once, Fleet checks at once and explains a failure. */
 function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onChanged: () => void }) {
+  const target = props.flow.target;
   const [provider, setProvider] = createSignal(props.flow.provider ?? 'anthropic');
-  const [name, setName] = createSignal(props.flow.connection ?? '');
-  const [guide, setGuide] = createSignal<Ops['access_onboard']['reply'] | null>(null);
+  const [name, setName] = createSignal('');
+  const [guide, setGuide] = createSignal<Pick<Ops['access_onboard']['reply'], 'connection' | 'guide' | 'steps'> | null>(
+    target ? { connection: target.name, guide: target.guide, steps: [] } : null,
+  );
   const [value, setValue] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal('');
@@ -158,7 +170,8 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
     return before !== null && it && (late() || (it.lastCheck && it.lastCheck.at > before)) ? it : null;
   });
   let timer = 0;
-  onCleanup(() => clearTimeout(timer));
+  let closed = false;
+  onCleanup(() => { closed = true; clearTimeout(timer); });
   const prepare = () => {
     setBusy(true); setErr('');
     void op('access_onboard', { kind: 'key', provider: provider(), ...(name().trim() ? { connection: name().trim() } : {}) })
@@ -171,21 +184,26 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
     const before = item()?.lastCheck?.at ?? 0;
     // The value goes once to connections_key_add and is dropped here; only its fingerprint comes back.
     void op('connections_key_add', { connection: g.connection, value: v })
-      .then(() => { setValue(''); setAdded(before); timer = window.setTimeout(() => setLate(true), 30_000); }, e => { setBusy(false); setValue(''); setErr(String(e.message ?? e)); });
+      .then(() => {
+        if (closed) return;
+        setValue(''); setAdded(before); timer = window.setTimeout(() => setLate(true), 30_000);
+      }, e => { setBusy(false); setValue(''); setErr(String(e.message ?? e)); });
   };
-  return <DetailSection title="Add an API key">
+  return <DetailSection title={target ? `Add an API key · ${target.name}` : 'Add an API key'}>
     <div class="stack sys-form">
       <Show when={!guide()} fallback={<>
-        <ol class="access-steps"><For each={guide()!.steps}>{s => <li>{s}</li>}</For></ol>
-        <div class="res-bar"><Show when={guide()!.guide?.keyUrl}>{u => <Button label="Open the key page" icon="external-link" onClick={() => window.open(u(), '_blank', 'noopener')} />}</Show>
-          <Show when={guide()!.guide?.billingUrl}>{u => <Button label="Open billing" icon="external-link" kind="quiet" onClick={() => window.open(u(), '_blank', 'noopener')} />}</Show></div>
+        <Show when={guide()!.steps.length}><ol class="access-steps"><For each={guide()!.steps}>{s => <li>{s}</li>}</For></ol></Show>
+        <Show when={guide()!.guide?.keyUrl || guide()!.guide?.billingUrl}>
+          <div class="res-bar"><Show when={guide()!.guide?.keyUrl}>{u => <Button label="Open the key page" icon="external-link" onClick={() => window.open(u(), '_blank', 'noopener')} />}</Show>
+            <Show when={guide()!.guide?.billingUrl}>{u => <Button label="Open billing" icon="external-link" kind="quiet" onClick={() => window.open(u(), '_blank', 'noopener')} />}</Show></div>
+        </Show>
         <Show when={guide()!.guide?.note}>{n => <span class="muted">{n()}</span>}</Show>
-        <TextField label="Key" type="password" value={value()} onChange={setValue} help="Sent once to Fleet's key store, never shown again; Fleet keeps only its fingerprint." />
+        <TextField label="Key" type="password" focus value={value()} onChange={setValue} help="Sent once to Fleet's key store, never shown again; Fleet keeps only its fingerprint." />
         <div class="res-bar">
           <Button label="Add and check" kind="primary" disabledReason={busy() ? 'Checking' : !value().trim() ? 'Paste a key' : undefined} onClick={add} />
           <Button label="Cancel" kind="quiet" onClick={props.onDone} />
         </div>
-        <Show when={added() !== null && !result()}><span class="t-running">Key added. Fleet is checking it…</span></Show>
+        <span role="status"><Show when={added() !== null && !result()}><span class="t-running">Key added. Waiting for a new check…</span></Show></span>
       </>}>
         <Choice label="Provider" options={PROVIDERS} value={provider()} onChange={setProvider} />
         <TextField label="Connection name" value={name()} onChange={setName} help={`Empty: ${provider()}. A second account of one provider takes its own name (openai-work).`} />
@@ -195,7 +213,7 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
       <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
       <Show when={result()}>{r => <>
         <div><StateBadge family="access" state={r().state} /> <span>{r().stateText}{r().lastCheck && !r().lastCheck!.ok ? `: ${r().lastCheck!.text}` : ''}</span></div>
-        <Show when={!(r().lastCheck && r().lastCheck!.at > added()!)}><span class="muted">Fleet has not checked the new key yet; press Check on its row.</span></Show>
+        <Show when={!(r().lastCheck && r().lastCheck!.at > added()!)}><span class="muted">Key added. Fleet has not recorded a new check yet.</span></Show>
         <Show when={r().state !== 'works' && r().guide?.billingUrl}>{u => <Button label="Open billing" icon="external-link" onClick={() => window.open(u(), '_blank', 'noopener')} />}</Show>
         <div class="res-bar"><Button label="Done" kind="primary" onClick={props.onDone} /></div>
       </>}</Show>

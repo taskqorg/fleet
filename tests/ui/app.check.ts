@@ -12,6 +12,7 @@ import { layoutFindings } from './layout.check.ts';
 import { openWaiting } from './home-card.ts';
 import { hscrollScan } from './hscroll.ts';
 import { checkLiveIndices } from './live-indices.check.ts';
+import { checkAccessReplacement } from './access.check.ts';
 
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : 'design-report/app';
 mkdirSync(shots, { recursive: true });
@@ -157,6 +158,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkLiveIndices(page, origin);
+  await checkAccessReplacement(page, origin);
   out.push('Live hourly charts: passed');
   // Owners add and revoke a human without sending a replacement roster.
   await page.goto(origin + '/system/people');

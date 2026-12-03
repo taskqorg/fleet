@@ -301,6 +301,36 @@ func TestAccessCreditLimitAsksForTopUp(t *testing.T) {
 	}
 }
 
+// Requirement: a passing replacement restores access. Risk: an older disabled key masks the latest check.
+func TestAccessConnectionAfterReplacingKey(t *testing.T) {
+	c := apiConnection{Name: "gradus-gitlab", Provider: "gitlab"}
+	old := connKey{Fingerprint: "old", State: "disabled", AddedAt: 1000, DisabledReason: strPtr("provider answered HTTP 401")}
+	active := connKey{Fingerprint: "new", State: "active", AddedAt: 2000}
+	problem := active
+	problem.Problem = &keyProblem{Status: 403, At: 4000}
+	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
+	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
+	for _, tc := range []struct {
+		name string
+		keys []connKey
+		call db.AccessLastCallsRow
+		want contract.AccessState
+		text string
+	}{
+		{"replacement passed", []connKey{old, active}, passed, contract.AccessStateWorks, "Works"},
+		{"replacement failed", []connKey{old, active}, failed, contract.AccessStateFailing, "Last call failed: failed"},
+		{"active key problem", []connKey{old, problem}, passed, contract.AccessStateFailing, "Key new: HTTP 403"},
+		{"no active key", []connKey{old}, passed, contract.AccessStateNeedsKey, "No active key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := accessConnection(c, tc.keys, tc.call, nil, nil)
+			if it.State != tc.want || it.StateText != tc.text || it.LastCheck == nil || it.LastCheck.Ok != (tc.call.LastState == "succeeded") {
+				t.Fatalf("state %s (%s), check %+v", it.State, it.StateText, it.LastCheck)
+			}
+		})
+	}
+}
+
 // Requirement: a project access connection reads its grant, never "Needs a key": ready works, a failed last call or a
 // failed grant fails, a revoked grant takes no calls, and no grant at all says so.
 func TestAccessGrantItem(t *testing.T) {
