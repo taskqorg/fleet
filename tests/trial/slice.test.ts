@@ -147,6 +147,33 @@ test('SL6 receipts move the execution forward only; a repeated terminal receipt 
   assert.equal((await other('/api/hosts/receipts', {commandId, executionId, status: 'started'})).status, 403, 'another host');
 });
 
+test('spend_summary retains duration and placement (risk: elapsed time replaces active time or an unfinished run reads as zero)', async () => {
+  const window = {from: Date.now(), to: Date.now() + 60_000};
+  const {h, executionId, commandId} = await started();
+  const receipt = async (status: string) => ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
+  const spend = async (by: string) =>
+    ok(await browser('POST', '/api/ops/spend_summary', {window, by, projectId: 'hello-world'}));
+  await receipt('accepted');
+  await receipt('started');
+  assert.equal((await spend('host')).rows.find((row: any) => row.key === 'trial-host')?.activeMs, null);
+
+  await receipt('completed');
+  const fallback = (await spend('host')).totals.measures.active_ms;
+  assert.equal(fallback.basis, 'estimated');
+  assert.equal(typeof fallback.value, 'number');
+
+  ok(await h('/api/hosts/events', {executionId, events: [{
+    id: 'spend-closed', seq: 0, type: 'process.closed', timestamp: Date.now(),
+    data: {exitCode: 0, cleanupUnknown: false, stdoutClosed: true, resources: {activeMs: 123}},
+  }]}));
+  for (const [by, key] of [['host', 'trial-host'], ['project', 'hello-world'], ['profile', 'pm']]) {
+    const result = await spend(by);
+    assert.deepEqual(result.rows.map((row: any) => [row.key, row.runs, row.activeMs, row.unpriced]), [[key, 1, 123, 1]]);
+    assert.equal(result.byPurpose[0].activeMs, 123);
+    assert.deepEqual(result.totals.measures.active_ms, {value: 123, basis: 'measured'});
+  }
+});
+
 test('an answer continues the finished asking turn once (risk: a stalled task or duplicate turns)', async () => {
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const {id: taskId} = await op('task_create', {projectId: 'hello-world', title: 'Question continuation smoke'});
