@@ -20,7 +20,11 @@ LEFT JOIN LATERAL (
      WHERE s.bot_id = t.bot_id AND m.payload->>'triggerId' = t.id
      ORDER BY m.seq DESC LIMIT 1)
     UNION ALL
-    (SELECT 'skipped', 'confirmed', l.reason, l.at FROM trigger_log l WHERE l.trigger_id = t.id ORDER BY l.at DESC LIMIT 1)
+    (SELECT coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
+               WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
+            CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
+              THEN 'confirmed' ELSE 'unconfirmed' END, l.reason, l.at
+     FROM trigger_log l WHERE l.trigger_id = t.id ORDER BY l.at DESC LIMIT 1)
   ) x ORDER BY x.at DESC LIMIT 1
 ) r ON t.bot_id IS NOT NULL
 WHERE (sqlc.narg(session_id)::text IS NOT NULL AND t.session_id = sqlc.narg(session_id))

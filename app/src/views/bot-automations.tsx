@@ -195,14 +195,17 @@ export function BotAutomations(props: {
                     { label: 'Status', value: !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
                   ]} />
                   <KvRow icon="clock" label="Last outcome" value={
-                    <Show when={automation.lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => (
-                      <span class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
-                        <Show when={run.observation === 'unconfirmed'} fallback={<StateBadge family="botRun" state={run.state} reason={run.reason} />}>
-                          <span class="badge t-attention">Unknown outcome</span>
-                        </Show>
-                        <Ago t={Date.parse(run.at)} />
-                      </span>
-                    )}</Show>
+                    <Show when={automation.lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => {
+                      const state = run.state;
+                      return (
+                        <span class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
+                          {run.observation === 'unconfirmed' || state === 'unknown'
+                            ? <span class="badge t-attention">Unknown outcome</span>
+                            : <StateBadge family="botRun" state={state} reason={run.reason} />}
+                          <Ago t={Date.parse(run.at)} />
+                        </span>
+                      );
+                    }}</Show>
                   } />
                   <div class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
                     <Button label="Automation definition" icon="file-text" returnKey={'automation-source-' + automation.id}

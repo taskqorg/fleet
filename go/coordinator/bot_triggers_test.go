@@ -122,7 +122,8 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	run := first.Runs[0]
 	if run.State != contract.BotRunStateSkipped || run.ExecutionId != nil || run.SessionId != nil ||
 		run.Automation == nil || run.Automation.Id != triggerID || run.Automation.Name != "Daily" ||
-		deref(run.Automation.Revision) != 1 || run.Cause != contract.BotRunCauseSchedule || deref(run.Reason) != "paused" {
+		run.Automation.Revision == nil || *run.Automation.Revision != 1 ||
+		run.Cause != contract.BotRunCauseSchedule || deref(run.Reason) != "paused" {
 		t.Fatalf("skipped wake = %+v", run)
 	}
 	next := list(doc{"limit": 1, "automationId": triggerID, "after": first.NextAfter})
