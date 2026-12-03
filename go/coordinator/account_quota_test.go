@@ -85,6 +85,8 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 		 FROM execution WHERE id IN ('balance-active','balance-older','balance-paid')
 		 ON CONFLICT(execution_id) DO UPDATE SET tokens_input=excluded.tokens_input,cost_currency=excluded.cost_currency,
 		 cost_basis=excluded.cost_basis,cost_value=excluded.cost_value,stale=false,payload=null,cost_unpriced=0`)
+		lifecycleSQL(t, e, `INSERT INTO tool_call_receipt(id,project_id,connection,tool,started_at) VALUES
+		 ('balance-receipt','hello-world','balance-api','invented-tool',now()-interval '1 minute')`)
 		for _, tc := range []struct {
 			window   string
 			sub, api float64

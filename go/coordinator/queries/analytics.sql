@@ -637,6 +637,7 @@ spend_items AS (
 
  -- Receipts keep system counts through the requested window after detailed telemetry expires.
  SELECT CASE sqlc.arg(group_by)::text
+   WHEN 'balance' THEN 'unknown'
    WHEN 'purpose' THEN 'system'
    WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
    WHEN 'bot' THEN 'unknown'

@@ -873,6 +873,7 @@ spend_items AS (
 
  -- Receipts keep system counts through the requested window after detailed telemetry expires.
  SELECT CASE $2::text
+   WHEN 'balance' THEN 'unknown'
    WHEN 'purpose' THEN 'system'
    WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
    WHEN 'bot' THEN 'unknown'
