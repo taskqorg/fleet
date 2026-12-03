@@ -441,6 +441,7 @@ function restoreDoc(name: string, made: DocEntry) {
   });
 }
 function docSignal(name: string) { return docEntry(name).signal; }
+const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
 function invalidateDoc(entry: DocEntry) {
   entry.dirty = true;
   entry.dirtySeq++;
@@ -488,7 +489,10 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   const fresh = feedState.value === 'live' && !!v && v.data !== null && !v.error && !entry.dirty && entry.fetchedAt > 0 && (Date.now() - entry.fetchedAt < maxAge);
   // Another reader's read already on its way (started after any change this entry saw) answers this one too.
   const onItsWay = flight.scheduled || (flight.started > Math.max(flight.shown, flight.failed) && !entry.dirty);
-  if (!fresh && !onItsWay) readDoc(name);
+  if (!fresh && !onItsWay) {
+    if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
+    readDoc(name);
+  }
   return () => { flight.readers.delete(reader); queueMicrotask(() => { if (!flight.readers.size && flights.get(name) === flight) { flights.delete(name); evictDocs(); } }); };
 }
 function discardDocReads() { for (const f of flights.values()) { f.shown = f.failed = f.started; f.cleared++; } }
@@ -536,6 +540,10 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
     const task = c.kind === 'task' ? c.id : c.taskId;
     return !!task && Array.isArray(r.questionTasks) && r.questionTasks.includes(task);
   }
+  if (name === 'session_view' && c.kind === 'question' && Array.isArray(r.questionSessions)) {
+    return (!!c.sessionId && r.questionSessions.includes(c.sessionId)) ||
+      (Array.isArray(r.questionIds) && r.questionIds.includes(c.id));
+  }
   if (name === 'entity_card' && typeof r.kind === 'string') {
     if (typeof r.id !== 'string') return false;
     if (CARD_OWN[r.kind]) return CARD_OWN[r.kind](c, r.id);
@@ -556,7 +564,10 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
 function decisionRequest(name: OpName, request: unknown, data: unknown): unknown {
   if (name === 'session_view') {
     const reply = data as Ops['session_view']['reply'] | null;
-    return { ...(request as object), questionTasks: reply?.questions?.map(question => question.taskId) };
+    const sessionId = (request as Ops['session_view']['request']).sessionId;
+    return { ...(request as object), questionTasks: reply?.questions?.map(question => question.taskId),
+      questionIds: reply?.questions?.map(question => question.id),
+      questionSessions: [sessionId, reply?.composer?.sessionId] };
   }
   if (name === 'questions_list' && (request as Ops['questions_list']['request'])?.questionId) {
     const reply = data as Ops['questions_list']['reply'] | null;
@@ -588,7 +599,13 @@ function watch(m: Mounted) {
     resync: () => {
       // A read still on its way started after the new cursor (reads wait for the gate), so it is current already;
       // every other mounted read, a failed one included, reads again.
-      for (const x of mounted) { const f = x.key ? flights.get(x.key) : undefined; if (!f || f.started <= Math.max(f.shown, f.failed)) readOrDefer(x); }
+      for (const x of mounted) {
+        const f = x.key ? flights.get(x.key) : undefined;
+        if (f && f.started > Math.max(f.shown, f.failed)) continue;
+        const d = x.key ? docs.get(x.key) : undefined;
+        if (d && decisionRead(x.name)) invalidateDoc(d);
+        readOrDefer(x);
+      }
       for (const [k, d] of docs) if (!flights.get(k)?.readers.size) invalidateDoc(d);
     },
     changes: cs => {
@@ -597,7 +614,7 @@ function watch(m: Mounted) {
         const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
         const relevant = cs.filter(c => touchedBy(c, x.name, r));
         if (!relevant.length) continue;
-        if (d && (x.name === 'task_get' || x.name === 'session_view' || x.name === 'questions_list') &&
+        if (d && decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task')) invalidateDoc(d);
         readOrDefer(x);
       }
@@ -676,6 +693,14 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
     },
   );
+  if (decisionRead(name)) {
+    let wasOffline = false;
+    createEffect(() => [key(), online.value] as const, ([k, connected]) => {
+      if (k && !connected) invalidateDoc(docEntry(k));
+      if (k && connected && wasOffline) readDoc(k);
+      wasOffline = !connected;
+    });
+  }
   return {
     get data() { return (s()?.value?.data ?? null) as Ops[K]['reply'] | null; },
     get restored() { return !!s()?.value?.restored; },

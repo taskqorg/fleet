@@ -642,7 +642,7 @@ export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string, o
               </Show>
             </a>
             <Show when={image() && p.onOpen}>
-              <Button label="Open result" name={`Open result: ${name}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
+              <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
             </Show>
             </div>
           );
@@ -799,7 +799,7 @@ export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string }
                     </Show>
                   </a>
                   <Show when={pic() && !pic()?.video && p.onOpen}>
-                    <Button label="Open result" name={`Open result: ${name}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
+                    <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
                   </Show>
                   <Show when={total > 1}>
                     <span class="th-file-index muted" aria-label={`File ${position} of ${total}`}>{position}</span>
