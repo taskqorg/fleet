@@ -51,7 +51,8 @@ UPDATE trigger
 SET revision = revision + 1, name = @name, preset_id = @preset_id, text = @text, when_kind = @when_kind,
     every_ms = sqlc.narg(every_ms), daily_time = @daily_time, daily_zone = @daily_zone, if_changed = @if_changed::text[],
     enabled = @enabled, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
-    effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at)
+    effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at),
+    observed_schedule_day = CASE WHEN effective_since = @effective_since THEN observed_schedule_day END
 WHERE id = @id AND revision = @revision;
 
 -- name: TriggerDelete :execrows
@@ -66,7 +67,8 @@ UPDATE trigger
 SET change_cursor = @change_cursor, next_at = sqlc.narg(next_at), last_slot = @last_slot, fires = @fires,
     last_fire_at = sqlc.narg(last_fire_at), quiet_checks = @quiet_checks, quiet_since = sqlc.narg(quiet_since),
     last_error = sqlc.narg(last_error), limits_signaled = @limits_signaled::text[],
-    observed_schedule_revision = sqlc.narg(observed_schedule_revision)
+    observed_schedule_day = CASE WHEN effective_since = @observed_effective_since
+      THEN coalesce(sqlc.narg(observed_schedule_day), observed_schedule_day) ELSE observed_schedule_day END
 WHERE id = @id;
 
 -- name: TriggerSetError :exec

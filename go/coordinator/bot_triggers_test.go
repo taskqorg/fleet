@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -27,5 +28,60 @@ func TestBotAutomationScheduleClockChanges(t *testing.T) {
 	a.LastSlot = date
 	if _, due := dueDaily(a, fall.Add(time.Minute)); due {
 		t.Fatal("repeated local date woke twice")
+	}
+}
+
+// The scheduler's processed day applies to an effective schedule. Renaming it
+// keeps the observation, while changing its time awaits a new observation.
+func TestBotScheduleObservationFollowsEffectiveSchedule(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID, triggerID := newID(), newID()
+	var bot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Schedule witness", "purpose": "Verify the daily schedule", "profileId": "pm"}}, owner, &bot)
+	save := func(base int64, settings doc) contract.TriggerRecord {
+		t.Helper()
+		var reply contract.TriggerSaveReply
+		e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": base, "settings": settings}, owner, &reply)
+		return reply.Trigger
+	}
+	list := func() contract.TriggerRecord {
+		t.Helper()
+		var reply contract.TriggerListReply
+		e.opInto(t, "trigger_list", doc{"botId": botID}, owner, &reply)
+		if len(reply.Triggers) != 1 || reply.Triggers[0].Id != triggerID {
+			t.Fatalf("list did not return the scheduled automation: %+v", reply.Triggers)
+		}
+		return reply.Triggers[0]
+	}
+	pass := func(now time.Time) string {
+		t.Helper()
+		if err := triggerPass(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+		return now.Format(dailyDate)
+	}
+	before := save(0, doc{"name": "Daily", "when": "daily", "dailyTime": "09:30", "dailyZone": "UTC",
+		"ifChanged": []string{"task"}, "enabled": true})
+	if before.ObservedScheduleDay != nil {
+		t.Fatal("a saved schedule already claims a scheduler observation")
+	}
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(36 * time.Hour)
+	want := pass(now)
+	if got := list(); deref(got.ObservedScheduleDay) != want {
+		t.Fatalf("processed day = %q, want %q", deref(got.ObservedScheduleDay), want)
+	}
+	renamed := save(before.Revision, doc{"name": "Daily check", "text": "Readiness"})
+	if renamed.Revision != before.Revision+1 || deref(renamed.ObservedScheduleDay) != want || deref(list().ObservedScheduleDay) != want {
+		t.Fatal("renaming reset the observed schedule")
+	}
+	rescheduled := save(renamed.Revision, doc{"dailyTime": "10:15"})
+	if rescheduled.ObservedScheduleDay != nil || list().ObservedScheduleDay != nil {
+		t.Fatal("a changed time inherited the old scheduler observation")
+	}
+	want = pass(now.AddDate(0, 0, 1))
+	if got := list(); deref(got.ObservedScheduleDay) != want {
+		t.Fatalf("new processed day = %q, want %q", deref(got.ObservedScheduleDay), want)
 	}
 }

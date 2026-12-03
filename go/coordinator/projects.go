@@ -687,30 +687,19 @@ func init() {
 		if err != nil {
 			return contract.ProjectContextReply{}, err
 		}
-		// These observations come from coordinator reads. Authored settings are open
-		// JSON and can otherwise collide with the case-insensitive response decoder.
-		for key := range p {
-			if strings.EqualFold(key, "canEdit") || strings.EqualFold(key, "retentionPolicy") || strings.EqualFold(key, "repositorySource") {
-				delete(p, key)
-				continue
-			}
-			for _, observed := range []string{"revision", "contentSha", "repoSha", "sourceState"} {
-				if key != observed && strings.EqualFold(key, observed) {
-					delete(p, key)
-					break
-				}
-			}
-		}
 		res, err := optionalContextResources(q, r.ProjectId)
 		if err != nil {
 			return contract.ProjectContextReply{}, err
 		}
-		if res != nil {
-			p["resources"] = jsonBytes(res)
-		}
-		reply, err := replyAs[contract.ProjectContextReply](p, nil)
+		// Preserve the documented legacy top-level settings, using their exact
+		// spelling. Open settings remain available in the authored bundle.
+		fields := projectReplyFields(p, "agentSiteAccess", "artifact_locations", "artifact_rules", "capability", "cleanup",
+			"color", "contextFiles", "contextSources", "description", "domain", "environments", "execution",
+			"identity", "integration", "pattern", "recommendedMethod", "repos", "roles", "scripts",
+			"setupStart", "subscriptions", "worktree")
+		reply, err := replyAs[contract.ProjectContextReply](fields, nil)
 		canEdit := mayEditProject(q)
-		reply.CanEdit, reply.RetentionPolicy, reply.RepositorySource = &canEdit, policy, source
+		reply.CanEdit, reply.RetentionPolicy, reply.RepositorySource, reply.Resources = &canEdit, policy, source, res
 		return reply, err
 	})
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
@@ -1171,6 +1160,17 @@ func recordedProjectSource(q *Request, id string, context rawObject) (*string, e
 	return q.db().DefRepoContent(q.ctx(), db.DefRepoContentParams{Kind: "project", ID: id})
 }
 
+func projectReplyFields(context rawObject, legacySettings ...string) rawObject {
+	fields := rawObject{}
+	for _, key := range append([]string{"id", "name", "content", "settings", "unknownKeys", "context", "revision",
+		"contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"}, legacySettings...) {
+		if value, ok := context[key]; ok {
+			fields[key] = value
+		}
+	}
+	return fields
+}
+
 func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.ProjectDetailReply, error) {
 	p, err := projectContext(q, r.ProjectId)
 	if err != nil {
@@ -1181,14 +1181,7 @@ func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.Proje
 	if err != nil {
 		return contract.ProjectDetailReply{}, err
 	}
-	// Only this explicit shape reaches the new reader; legacy flattened settings stay legacy.
-	rec, out := recOf(p), pipelineRule{}
-	for _, k := range []string{"id", "name", "content", "settings", "unknownKeys", "context", "revision", "contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"} {
-		if v, ok := rec[k]; ok {
-			out[k] = v
-		}
-	}
-	reply, err := asT[contract.ProjectDetailReply](out)
+	reply, err := asT[contract.ProjectDetailReply](projectReplyFields(p))
 	reply.RepositorySource = source
 	return reply, err
 }

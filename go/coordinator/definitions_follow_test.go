@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"fleet/contract"
@@ -89,10 +90,15 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 		}
 	}
 	release(first)
+	authoredUsage := emptyResourceSummary()
+	authoredUsage.Executions = 42
 	var saved projectWriteResult
 	e.opInto(t, "project_update", doc{
 		"projectId": project, "requestId": "edit-setup-write-fence", "baseRevision": 1, "baseRepoSha": gitBlobSha(first),
-		"content": bundle(doc{"description": "Stored draft rules", "reposha": gitBlobSha(first), "ReViSiOn": "authored"}),
+		"content": bundle(doc{
+			"description": "Stored draft rules", "reposha": gitBlobSha(first), "ReViSiOn": "authored",
+			"Content": "authored content", "Resources": "authored usage", "resources": authoredUsage,
+		}),
 	}, owner, &saved)
 
 	next := jsonBytes(bundle(doc{"description": "Changed repository revision"}))
@@ -106,5 +112,25 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	if context.Revision != saved.Revision || deref(context.RepoSha) != gitBlobSha(next) ||
 		deref(context.SourceState) != string(contract.DefinitionStateRepositoryChanged) || deref(context.RepositorySource) != wantSource {
 		t.Fatalf("Setup recovery read the wrong revision, repository SHA, state, or source: %+v", context)
+	}
+	if rawText(context.Description) != "Stored draft rules" || !slices.Contains(context.UnknownKeys, "Content") ||
+		!slices.Contains(context.UnknownKeys, "Resources") {
+		t.Fatalf("Setup did not retain the authored bundle and legacy description: %+v", context)
+	}
+	if context.Resources == nil || context.Resources.Executions != 0 {
+		t.Fatalf("Setup did not return measured fixture usage: %+v", context.Resources)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, "ALTER TABLE execution RENAME TO fixture_unavailable_execution"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := e.ownerStore.pool.Exec(e.ctx, "ALTER TABLE fixture_unavailable_execution RENAME TO execution"); err != nil {
+			t.Error(err)
+		}
+	})
+	var unavailable contract.ProjectContextReply
+	e.opInto(t, "project_context", doc{"projectId": project}, owner, &unavailable)
+	if unavailable.Resources != nil || deref(unavailable.RepositorySource) != wantSource {
+		t.Fatal("unavailable usage must leave the saved configuration and observed source readable")
 	}
 }

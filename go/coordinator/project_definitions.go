@@ -425,6 +425,11 @@ func projectContext(q *Request, id string) (rawObject, error) {
 	}
 	out := make(rawObject, len(settings)+10)
 	maps.Copy(out, settings)
+	// Optional coordinator metadata can be absent. Always remove the authored
+	// values before checking whether the request can read that metadata.
+	delete(out, "initialAccess")
+	delete(out, "repoSha")
+	delete(out, "sourceState")
 	out["content"] = jsonBytes(b)
 	out["settings"] = jsonBytes(parsed)
 	out["unknownKeys"] = jsonBytes(unknown)

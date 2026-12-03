@@ -141,8 +141,8 @@ func triggerRecord(t db.Trigger, now time.Time) contract.TriggerRecord {
 		Settings: triggerSettingsOf(t), Fires: t.Fires, LastFireAt: formatTimeOpt(t.LastFireAt), QuietChecks: t.QuietChecks,
 		QuietSince: formatTimeOpt(t.QuietSince), LastError: t.LastError}
 	r.NextAt = formatTimeOpt(triggerNext(t, now))
-	if t.WhenKind == "daily" && t.LastSlot != "" && t.ObservedScheduleRevision != nil && *t.ObservedScheduleRevision == t.Revision {
-		r.ObservedScheduleDay = &t.LastSlot
+	if t.WhenKind == "daily" {
+		r.ObservedScheduleDay = t.ObservedScheduleDay
 	}
 	return r
 }
@@ -685,14 +685,14 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		}
 	}
 	st := db.TriggerStateParams{ID: t.ID, ChangeCursor: cursor, NextAt: t.NextAt, LastSlot: t.LastSlot, Fires: t.Fires,
-		ObservedScheduleRevision: t.ObservedScheduleRevision, LastFireAt: t.LastFireAt, QuietChecks: t.QuietChecks, QuietSince: t.QuietSince, LimitsSignaled: limits}
+		ObservedEffectiveSince: t.EffectiveSince, LastFireAt: t.LastFireAt, QuietChecks: t.QuietChecks, QuietSince: t.QuietSince, LimitsSignaled: limits}
 	if limits == nil {
 		st.LimitsSignaled = []string{}
 	}
 	if !manual {
 		if t.WhenKind == "daily" {
 			st.LastSlot = slot
-			st.ObservedScheduleRevision = &t.Revision
+			st.ObservedScheduleDay = &slot
 		} else if t.EveryMs != nil {
 			next := now.Add(time.Duration(*t.EveryMs) * time.Millisecond)
 			st.NextAt = &next
