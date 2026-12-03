@@ -309,7 +309,7 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 	}
 	if op.Action == ResolveMergeTarget {
 		if pr.Number == 0 || pr.State != "open" || (op.Head != "" && pr.Head.SHA != op.Head) {
-			return nil, errors.New("merge target is not open on the expected head; read PR status before retrying")
+			return nil, errors.New(MergeTargetConflict)
 		}
 		return map[string]any{"number": pr.Number, "branch": pr.Head.Ref, "headSha": pr.Head.SHA}, nil
 	}

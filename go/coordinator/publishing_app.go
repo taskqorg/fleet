@@ -761,6 +761,9 @@ func bindAppMergeTarget(ctx context.Context, q *Request, op *projectpublisher.Op
 		return checkAppPublishingVeto(q, op)
 	}
 	if err != nil {
+		if err.Error() == projectpublisher.MergeTargetConflict {
+			return fail(409, projectpublisher.MergeTargetConflict)
+		}
 		return err
 	}
 	var live struct {
