@@ -255,6 +255,7 @@ export function BotDetail(props: {
                 projectNames={props.projectNames}
                 tasks={tasks()}
                 runs={runs()}
+                runsLastObserved={runsOp.stale || !!runsOp.error || runsOp.state !== 'current'}
                 onOpenConversation={id => openConversation(id, true)}
                 onSelectTab={setTab}
                 tabHref={t => path(props.bot) + '?' + new URLSearchParams({ tab: t })}
@@ -326,6 +327,7 @@ function BotOverviewTab(props: {
   projectNames: Map<string, string>;
   tasks: BotTask[];
   runs: BotRun[];
+  runsLastObserved: boolean;
   onOpenConversation: (id: string) => void;
   onSelectTab: (tab: BotTab) => void;
   tabHref: (tab: BotTab) => string;
@@ -394,7 +396,7 @@ function BotOverviewTab(props: {
 
       <DetailSection title="Recent runs" href={props.tabHref('runs')} onOpen={() => props.onSelectTab('runs')}>
         <Show when={props.runs.length > 0} fallback={<Empty text="No wake runs recorded yet." />}>
-          <BotRunsTable runs={props.runs.slice(0, 8)} projectNames={props.projectNames} />
+          <BotRunsTable runs={props.runs.slice(0, 8)} projectNames={props.projectNames} lastObserved={props.runsLastObserved} />
         </Show>
       </DetailSection>
     </div>
@@ -465,7 +467,7 @@ function BotTasksTable(props: { tasks: BotTask[]; projectNames: Map<string, stri
 function RunState(props: { run: BotRun; lastObserved?: boolean }) {
   return (
     <Show when={props.run.observation === 'unconfirmed' || !VALID_BOT_RUN_STATES.has(props.run.state)} fallback={
-      <><StateBadge family="botRun" state={asBotRunState(props.run.state)} />
+      <><StateBadge family="botRun" state={asBotRunState(props.run.state)} reason={reasonLabel(props.run.reason)} />
         <Show when={props.lastObserved}><span class="muted">Last observed</span></Show>
         <Show when={props.run.quiet}><span class="muted">Quiet</span></Show></>
     }>
@@ -538,7 +540,7 @@ function BotRunsTab(props: {
   );
 }
 
-function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string> }) {
+function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string>; lastObserved: boolean }) {
   return (
     <DataTable
       label="Bot runs"
@@ -558,8 +560,7 @@ function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string>
           <tr>
             <td>
               <div class="row" style={{ gap: 'var(--space-1)', 'flex-wrap': 'wrap' }}>
-                <StateBadge family="botRun" state={asBotRunState(r.state)} unconfirmed={r.observation === 'unconfirmed'} reason={reasonLabel(r.reason)} />
-                <Show when={r.quiet}><span class="badge t-neutral">Quiet</span></Show>
+                <RunState run={r} lastObserved={props.lastObserved} />
               </div>
             </td>
             <td>

@@ -500,15 +500,17 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
               </DetailSection>
               <DetailSection title="Result retention" action={edit('result retention')}>
                 <ConfigurationFacts rows={[
-                  { label: 'Saved rules', value: <For each={retention()} fallback="No age-based rule configured">{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
+                  { label: current() ? 'Saved rules' : 'Last observed rules',
+                    value: <For each={retention()} fallback={current() ? 'No age-based rule configured' : 'Current rules unavailable'}>{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
                   { label: 'Scope', value: props.name + ' results' },
                   { label: 'Revision', value: String(doc.data?.revision ?? 'Unknown') },
                 ]} />
                 <Button label="Project definition" icon="file-text" returnKey="setup-source"
                   onClick={e => go(sourcePath(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
               </DetailSection>
-              <PolicyObservation onRefresh={retention().length ? doc.reload : undefined}>
-                <For each={retention()} fallback={<p class="muted">No project age-based retention policy is configured.</p>}>
+              <PolicyObservation onRefresh={retention().length || !current() ? doc.reload : undefined}>
+                <For each={retention()} fallback={<p class="muted">{current()
+                  ? 'No project age-based retention policy is configured.' : 'Current retention policy is unknown. Check policy to refresh.'}</p>}>
                   {(rule, index) => <KvRow label={retentionRuleLabel(rule)} value={status(index())} />}
                 </For>
               </PolicyObservation>
@@ -589,7 +591,8 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
             </>}>
               <ConfigurationSource onClose={closeSource} rows={[
                 { label: 'Source', value: 'Fleet project definition' },
-                { label: 'Saved retention', value: <For each={retention()} fallback="No age-based rule configured">{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
+                { label: current() ? 'Saved retention' : 'Last observed retention',
+                  value: <For each={retention()} fallback={current() ? 'No age-based rule configured' : 'Current rules unavailable'}>{rule => <div>{retentionRuleLabel(rule)}</div>}</For> },
                 { label: 'Scope', value: props.name + ' results' },
                 { label: 'Saved revision', value: String(doc.data?.revision ?? 'Unknown') },
                 { label: 'Inherited retention', value: 'No shared age-based rule' },
