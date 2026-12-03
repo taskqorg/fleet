@@ -30,6 +30,7 @@ import (
 
 type mcpOwner struct {
 	browser                *browserAuthority
+	browserTools           *browserToolTelemetry
 	db                     *sql.DB
 	local                  *workerMCPStore
 	execution, dir, socket string
@@ -639,6 +640,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 	phase = "dependency"
 	deps, _ := s.Dependencies.V.(M)
 	owned, _ := s.OwnedDependencies.V.([]any)
+	var browserTools *browserToolTelemetry
 	if len(owned) > 0 {
 		answer, connection, err := mcpOwnerCall(socket, M{"action": "prepare", "dependencies": s.Dependencies, "ownedDependencies": s.OwnedDependencies})
 		if err != nil {
@@ -647,6 +649,9 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 		connection.Close()
 		out["generation"] = answer["generation"]
 		out["ownerSocket"] = socket
+		browserTools = typed[struct {
+			BrowserTools *browserToolTelemetry `json:"browserTools"`
+		}](answer).BrowserTools
 	}
 	phase = "child-home"
 	direct := policy == "owned-command"
@@ -727,7 +732,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 		}
 	}()
 	phase = "forward"
-	err = filterMCP(queued, ownedOutput, child.in, child.out, root, s.Tools, policy)
+	err = filterMCP(queued, ownedOutput, child.in, child.out, root, s.Tools, policy, browserTools)
 	if unexpectedExit.Load() {
 		return errors.Join(err, errors.New("MCP server exited or status was lost; outcome unknown; no replay"))
 	}

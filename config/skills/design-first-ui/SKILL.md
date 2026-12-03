@@ -9,6 +9,8 @@ description: Design visible Fleet UI changes in isolated scene previews before p
 
 In Fleet, use managed Linux Chromium through `project-browser` for visual QA and the protected verifier’s isolated Linux Chromium for protected checks. Never launch or fall back to user-installed macOS Chrome, including Playwright `channel: "chrome"`. If the required Linux browser is unavailable, record the affected check as unverified. This rule also applies outside native design admission.
 
+Use `evaluate` for a specific label, element state or layout measurement. Pass `includeText: true` when an action's rendered body text is needed to verify its outcome. Use `read` when you need the current rendered text without another action.
+
 ### Lab capture matrix
 
 For an authorized Lab trial on a pinned loopback preview, use `capture_matrix` for the matrix arm when the tool is offered. Pass the candidate Git SHA, fixture data SHA-256, and ordered frames. Each frame supplies a URL, viewport, color scheme, an expression that confirms the expected candidate, fixture and rendered state, and the screenshot request. For an adapter restart in the same execution, confirm the served inputs and repeat the identical arguments to resume from the first unchecked frame.

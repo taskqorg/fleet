@@ -61,7 +61,7 @@ func TestProjectBrowserMCPInitialization(t *testing.T) {
 			raw, err := cmd.Output()
 			noErr(t, err)
 			var output bytes.Buffer
-			noErr(t, filterMCP(strings.NewReader(startup), &output, io.Discard, bytes.NewReader(raw), dir, selected, ""))
+			noErr(t, filterMCP(strings.NewReader(startup), &output, io.Discard, bytes.NewReader(raw), dir, selected, "", nil))
 			replies := json.NewDecoder(&output)
 			var init, listed M
 			noErr(t, replies.Decode(&init))
@@ -179,8 +179,8 @@ func TestProjectBrowserDAMVerification(t *testing.T) {
 		steps = append(steps, navigate(url, denied))
 	}
 	steps = append(steps,
-		navigate(preview+"/fixture", `{"url":"http://127.0.0.1:4173/fixture","title":"preview title","text":"preview body"}`),
-		step{"evaluate", M{"expression": "21 * 2"}, `{"result":42,"url":"http://127.0.0.1:4173/fixture","title":"preview title","text":"preview body"}`},
+		navigate(preview+"/fixture", `{"result":null,"url":"http://127.0.0.1:4173/fixture","title":"preview title"}`),
+		step{"evaluate", M{"expression": "21 * 2", "includeText": true}, `{"result":42,"url":"http://127.0.0.1:4173/fixture","title":"preview title","text":"preview body"}`},
 	)
 	var requests []string
 	for i, step := range steps {

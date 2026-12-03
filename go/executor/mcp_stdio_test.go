@@ -528,7 +528,7 @@ func TestMCPFilterMissingToolAndProjectEscape(t *testing.T) {
 	}
 	var output, upstream strings.Builder
 	replies := strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"secret-sentinel"}}` + "\n" + `{"id":1,"result":{"tools":[]}}`)
-	if err := filterMCP(strings.NewReader(`{"id":1,"method":"tools/list"}`), &output, &upstream, replies, root, []any{"initial_instructions"}, ""); err != nil {
+	if err := filterMCP(strings.NewReader(`{"id":1,"method":"tools/list"}`), &output, &upstream, replies, root, []any{"initial_instructions"}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(output.String(), "secret-sentinel") || !strings.Contains(output.String(), "initial_instructions") || !strings.Contains(output.String(), "error") {
@@ -586,7 +586,7 @@ func TestMCPAdvertisesOnlySupportedToolProtocol(t *testing.T) {
 	var output, upstream strings.Builder
 	request := strings.NewReader(`{"id":1,"method":"initialize"}`)
 	reply := strings.NewReader(`{"id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"fixture","version":"1"},"capabilities":{"resources":{},"prompts":{},"tools":{"listChanged":true}}}}`)
-	if err := filterMCP(request, &output, &upstream, reply, t.TempDir(), []any{"read"}, ""); err != nil {
+	if err := filterMCP(request, &output, &upstream, reply, t.TempDir(), []any{"read"}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	var actual M

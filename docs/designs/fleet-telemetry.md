@@ -144,6 +144,7 @@ Rules for the values:
 | Route decisions | `internal` span `dispatch.route` per execution placed: host and subscription chosen in attrs; rejected candidate count in `items` (reasons per candidate: stage 2, in `event` rows) |
 | Outbound calls | `client` span per ClickHouse, Garage, GitHub and provider call, via the `RoundTripper` wrapper |
 | Executor | each command, execution start and end, each artifact upload, each failed poll; polls that carry work are recorded each |
+| Project browser MCP | one `project-browser.call` executor span per forwarded tool reply. `bytes` counts the UTF-8 bytes of the adapter's JSON-RPC `result` or `error` value. The same count appears as `fleet.reply_bytes` in trace reads. The span records the tool name, explicit `includeText` request and execution attribution. |
 | Executor heartbeat | idle polls fold into one `check` span `host.heartbeat` per host per minute with load, memory, disk free of the data dir, worktree roots and releases dir, harness versions, reachable stores |
 | Process readings | one `check` span `process.reading` per Fleet process per heartbeat, child of `host.heartbeat`, `attrs['fleet.process']` = `coordinator`, `gateway`, `executor`, `fleet-update`, `postgres`, `clickhouse`, `garage`, `cloudflared`: CPU seconds since the last beat, RSS, open files. See [Process readings](#process-readings) |
 | Execution resources | the execution end span carries `cpu_seconds` and `peak_rss_bytes` of the harness process tree |

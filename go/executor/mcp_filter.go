@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // mcpRequest is what the filter reads of a JSON-RPC request, by exact key (typed); the request goes upstream as the
@@ -18,6 +19,7 @@ type mcpRequest struct {
 		Name      *string `json:"name"`
 		Arguments struct {
 			RelativePath *string `json:"relative_path"`
+			IncludeText  bool    `json:"includeText"`
 		} `json:"arguments"`
 	} `json:"params"`
 }
@@ -59,7 +61,7 @@ func plainJSON(raw json.RawMessage) any {
 	return v
 }
 
-func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io.Reader, root string, tools []any, policy string) error {
+func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io.Reader, root string, tools []any, policy string, browserTools *browserToolTelemetry) error {
 	from := json.NewDecoder(input)
 	to := json.NewEncoder(output)
 	server := json.NewDecoder(replies)
@@ -88,6 +90,7 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 			}
 			continue
 		}
+		started := time.Now()
 		if err := send.Encode(value); err != nil {
 			return errors.New("MCP request delivery failed; outcome unknown")
 		}
@@ -144,6 +147,15 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 			}
 			if err := to.Encode(out); err != nil {
 				return err
+			}
+			if browserTools != nil && str0(request.Method) == "tools/call" {
+				payload, failed := reply["error"]
+				if !failed {
+					payload = reply["result"]
+				}
+				if len(payload) != 0 {
+					browserTools.record(request, len(payload), failed, started)
+				}
 			}
 			break
 		}
