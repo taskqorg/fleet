@@ -23,6 +23,8 @@ The task director or Fleet owner starts stored primary pipelines via `pipeline_r
 
 Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, absent a contradictory report or pending work. Both result sources follow human acceptance policy.
 
+A `visualImpact: nonvisual` declaration classifies the work. It adds no result evidence requirement.
+
 With automatic delivery acceptance on, known PR results wait for delivery. `fleet:delivery` completes eligible current results without a question or PilotQ card. Failed post-install checks go to delivery recovery.
 
 An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
@@ -46,6 +48,8 @@ Operators may reject an open offer after its result loses eligibility. Reject on
 ## Recovery and reconciliation
 
 Before continuing a task session, [reconcile](../designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
+
+On startup, Fleet requeues idle waiting tasks with retained verified delivery for lifecycle reconciliation, including when an earlier wake already finished. The lifecycle reducer rechecks current completion requirements and authority before accepting the result or offering it to a person.
 
 Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
 
