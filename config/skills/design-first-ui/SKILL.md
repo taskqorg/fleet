@@ -9,6 +9,12 @@ description: Design visible Fleet UI changes in isolated scene previews before p
 
 In Fleet, use managed Linux Chromium through `project-browser` for visual QA and the protected verifier’s isolated Linux Chromium for protected checks. Never launch or fall back to user-installed macOS Chrome, including Playwright `channel: "chrome"`. If the required Linux browser is unavailable, record the affected check as unverified. This rule also applies outside native design admission.
 
+### Lab capture matrix
+
+For an authorized Lab trial on a pinned loopback preview, use `capture_matrix` for the matrix arm when the tool is offered. Pass the candidate Git SHA, fixture data SHA-256, and ordered frames. Each frame supplies a URL, viewport, color scheme, an expression that confirms the expected candidate, fixture and rendered state, and the screenshot request. For an adapter restart in the same execution, confirm the served inputs and repeat the identical arguments to resume from the first unchecked frame.
+
+Open every required original PNG at actual size and record its critique in both arms. In each arm, exercise the affected actions and verify the return route, restored focus and scroll separately through the browser. Record these outcomes for every affected surface. Use the same accepted frame set and interaction coverage for each paired run, and retain the source executions for usage and elapsed-time comparison.
+
 ## Native design workflow
 
 Follow these steps only for Fleet visual work in the [Design-First workflow](../../../docs/design-system/README.md#design-first). The project contract records the rollout state. The designer and implementer run `node scripts/ui-context.ts <page>` and read the owner principles first. The designer follows steps 1–4; the admitted implementer uses the existing sealed selection, or the owner's unsealed selection that Fleet marks in the turn text, and follows step 5 without requesting a second choice. A reviewer reads the supplied page context, checks the evidence required by the relevant stage and reports gaps, without designing or deciding.

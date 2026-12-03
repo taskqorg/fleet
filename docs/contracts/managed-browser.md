@@ -15,6 +15,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.
   See [scene capture](../../packages/ui/book/README.md#capture).
+- Fleet Lab can opt into `capture_matrix` on granted loopback previews. Each ordered frame specifies its URL,
+  desktop or mobile viewport, color scheme, page assertion, and viewport or selector PNG capture. The adapter
+  captures only after the assertion returns `true` and returns frame status and any PNG path. It stops at the
+  first unsuccessful frame. An adapter restart in the same execution can reuse the contiguous completed
+  prefix for the same candidate SHA, fixture data digest, and ordered frame recipe. The caller pins the served
+  candidate and fixture bytes and confirms their identity in the frame assertions. A fresh execution starts
+  its own matrix. Review of originals and interaction verification still follow
+  the [design-first UI skill](../../config/skills/design-first-ui/SKILL.md#lab-capture-matrix).
 - The DAM project grant for `https://revilio.com` applies the
   [DAM verification contract](https://gitlab.ufobe.com/gradus/dam/-/blob/d0ea9ef91e4480c7063de4e6cb26a0ac7499d914/deploy/README.md#agent-verification)
   to browser tool calls. Production results contain only fixed boolean or aggregate checks. Only
