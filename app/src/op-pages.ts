@@ -1,7 +1,7 @@
 // Cursor pages of one operation (OR-65): the first page is an ordinary live read (useOp rereads it on change rows, so new
 // rows arrive at the top); older pages are read once each through createPages, one in flight, aborted on unmount.
 import { op, type Ops } from './api.ts';
-import { useOp, canonical, type OpOptions, type OpRead } from './store.ts';
+import { useOp, canonical, readResyncEpoch, type OpOptions, type OpRead } from './store.ts';
 import { createPages, type Page, type Pages } from '../../packages/ui/src/index.ts';
 import type { OpName } from './api.ts';
 
@@ -20,7 +20,13 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
     first: () => (first.data ? o.page(first.data) : null),
     fetch: async (cursor, signal) => o.page(await op(name, { ...request()!, ...o.after(cursor) } as Req<K>, { signal })),
     key: o.key,
-    reset: () => { const r = request(); return r === null ? null : canonical(r); },
+    canFetch: name === 'bot_runs' ? () => !first.stale && !first.error && first.state === 'current' : undefined,
+    reset: () => {
+      const r = request();
+      if (r === null) return null;
+      const key = canonical(r);
+      return name === 'bot_runs' ? key + ':' + readResyncEpoch.value : key;
+    },
   });
   return { pages, first };
 }

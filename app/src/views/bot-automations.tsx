@@ -96,7 +96,7 @@ export function BotAutomations(props: {
   const sourceRows = [
     { label: 'Source', value: <>{source()?.settings.name ?? 'Automation unavailable'}</> },
     { label: 'Scope', value: <>{props.bot.settings.name + ' within ' + props.projectName}</> },
-    { label: 'Revision', value: <>{String(source()?.revision ?? 'Unknown')}</> },
+    { label: 'Revision', value: <>{String(source()?.revision ?? 'Unknown')}{current() ? '' : ' · Last observed'}</> },
     { label: 'Inherited profile', value: <Show when={props.bot.settings.profileId} fallback="No profile selected">
       <a href={profilePath()} onClick={event => {
         if (event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -200,6 +200,7 @@ export function BotAutomations(props: {
                     { label: 'Status', value: !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
                   ]} />
                   <KvRow icon="clock" label="Last outcome" value={
+                    <Show when={current()} fallback={<span class="muted">Current outcome unknown · observation is stale</span>}>
                     <Show when={automation.lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => {
                       const state = run.state;
                       return (
@@ -211,6 +212,7 @@ export function BotAutomations(props: {
                         </span>
                       );
                     }}</Show>
+                    </Show>
                   } />
                   <div class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
                     <Button label="Automation definition" icon="file-text" returnKey={'automation-source-' + automation.id}
