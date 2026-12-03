@@ -3,9 +3,9 @@
 // pipeline page reads project_pipeline_view; History is the shared HistoryFeed (history_view) scoped to the project.
 import { For, Match, Show, Switch, createMemo, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { useLocation } from '../router.ts';
+import { closeWork, useLocation } from '../router.ts';
 import {
-  Ago, Button, DataTable, DetailSection, Empty, ErrorBanner, Fact, FactCounts, Icon, LiveRow, OpenQuestion, PipelineOutline, RowFacts,
+  Ago, Button, DataTable, DetailSection, EvidenceLayout, Empty, KvRow, ErrorBanner, Fact, FactCounts, Icon, LiveRow, OpenQuestion, PipelineOutline, RowFacts,
   Skeleton, StateBadge, TabBar, TableRow, day, duration, fileLabel, score, states, statesOf, type IconName, type StateOf, type Tone,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
@@ -52,9 +52,13 @@ export function jobName(capability: string): string {
 const median = (ms: number | null) => (ms == null ? '' : duration(ms / 1000).text);
 
 /** A link that opens in the app (OR-26); a modified click keeps the browser's own behaviour. */
-export function Go(p: { to: string; cls?: string; children: unknown }) {
+export function Go(p: { to: string; cls?: string; children: unknown; retainSource?: boolean; label?: string }) {
   const [, go] = useLocation();
-  return <a class={p.cls ?? 'row-link'} href={p.to} onClick={e => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); go(p.to); } }}>{p.children as never}</a>;
+  return <a class={p.cls ?? 'row-link'} href={p.to} aria-label={p.label} data-tip={p.label} onClick={e => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    go(p.to, { retainSource: p.retainSource, opener: e.currentTarget });
+  }}>{p.children as never}</a>;
 }
 
 /** An open question as a card (OR-53, OpenQuestion), under the name of the project that asks it. */
@@ -328,11 +332,11 @@ export function PipelinePage(props: { projectId: string; projectName: string; pi
   // Run in the head brings Run on files into view; from another tab the block mounts first and its ref scrolls to it.
   let runBlock: HTMLElement | undefined, toRun = false;
   const showRun = (el: HTMLElement) => { el.scrollIntoView({ block: 'start' }); el.focus({ preventScroll: true }); };
-  const run = () => { if (tab() === 'overview' && runBlock?.isConnected) showRun(runBlock); else { toRun = true; go(pipelinePath(props.projectId, props.pipelineId)); } };
+  const run = () => { if (tab() === 'overview' && runBlock?.isConnected) showRun(runBlock); else { toRun = true; go(pipelinePath(props.projectId, props.pipelineId), { replace: true }); } };
   return (
     <article class="detail pw-pipe" data-ui="detail" tabindex={-1} aria-label={props.pipelineId}>
       <header class="pw-pipe-h">
-        <Button label="Pipelines" icon="arrow-left" iconOnly kind="quiet" onClick={() => go(back())} />
+        <Button label="Pipelines" icon="arrow-left" iconOnly kind="quiet" onClick={() => closeWork(back())} />
         <Show when={view.data?.capability}>{c => <span class="muted">Pipelines · {jobName(c())}</span>}</Show>
         <span class="grow" />
         <Show when={view.data?.useCaseId}>{u => <Button label="Run in Lab" icon="play" onClick={() => go(labNew(u()))} />}</Show>
@@ -353,8 +357,8 @@ export function PipelinePage(props: { projectId: string; projectName: string; pi
           <>
             <Show when={v().description}><p>{v().description}</p></Show>
             <InOut input={v().reads} output={v().returns} />
-            <UsedBy use={v().use} />
-            <TabBar cls="detail-tabs" label="Pipeline" tabs={PIPE_TABS} value={tab()} onChange={t => go(pipelinePath(props.projectId, props.pipelineId, t))} />
+            <Show when={tab() !== 'definition'}><UsedBy use={v().use} /></Show>
+            <TabBar cls="detail-tabs" label="Pipeline" tabs={PIPE_TABS} value={tab()} onChange={t => go(pipelinePath(props.projectId, props.pipelineId, t), { replace: true })} />
             <div role="tabpanel" aria-label={PIPE_TABS.find(t => t.id === tab())?.label}>
               <Switch>
                 <Match when={tab() === 'overview'}>
@@ -367,7 +371,7 @@ export function PipelinePage(props: { projectId: string; projectName: string; pi
                   </Show>
                   <Show when={v().experiments.length > 0}>
                     <DetailSection title="Experiments" count={v().experiments.length} href={pipelinePath(props.projectId, props.pipelineId, 'experiments')}
-                      onOpen={() => go(pipelinePath(props.projectId, props.pipelineId, 'experiments'))}>
+                      onOpen={() => go(pipelinePath(props.projectId, props.pipelineId, 'experiments'), { replace: true })}>
                       <Experiments rows={v().experiments.slice(0, 3)} />
                     </DetailSection>
                   </Show>
@@ -378,10 +382,30 @@ export function PipelinePage(props: { projectId: string; projectName: string; pi
                   </Show>
                 </Match>
                 <Match when={tab() === 'definition'}>
-                  <Show when={v().outline.length > 0} fallback={<Empty text="This pipeline has no readable steps." />}>
-                    <DetailSection title="Steps"><PipelineOutline lines={v().outline} label="Steps" /></DetailSection>
-                  </Show>
-                  <p class="pw-muted-line"><Go to={'/library/pipelines/' + enc(props.pipelineId)}>Definition JSON</Go> · revision {v().revision}</p>
+                  <EvidenceLayout evidence={
+                    <DetailSection title="Evaluation" count={v().experiments.length}
+                      href={v().experiments.length ? pipelinePath(props.projectId, props.pipelineId, 'experiments') : undefined}
+                      onOpen={() => go(pipelinePath(props.projectId, props.pipelineId, 'experiments'), { replace: true })}>
+                      <Show when={v().experiments.length} fallback={<Empty text="No experiments ran this pipeline yet." />}>
+                        <Experiments rows={v().experiments.slice(0, 3)} />
+                      </Show>
+                    </DetailSection>
+                  }>
+                    <DetailSection title="Execution scope">
+                      <KvRow label="Project" value={props.projectName} />
+                      <KvRow label="Saved pipeline" value={<Go retainSource to={'/library/pipelines/' + enc(props.pipelineId)}>Revision {v().revision}</Go>} />
+                      <UsedBy use={v().use} />
+                    </DetailSection>
+                    <Show when={v().outline.length > 0} fallback={<Empty text="This pipeline has no readable steps." />}>
+                      <DetailSection title="Steps">
+                        <PipelineOutline lines={v().outline} label="Steps" agentLink={id => (
+                          <Go retainSource label={`Open profile ${id}`} to={'/library/agents/' + enc(id) + '?project=' + enc(props.projectId)}>
+                            <Icon name="external-link" />
+                          </Go>
+                        )} />
+                      </DetailSection>
+                    </Show>
+                  </EvidenceLayout>
                 </Match>
                 <Match when={tab() === 'history'}>
                   <section class="panel"><HistoryFeed request={() => ({ projectIds: [props.projectId], kinds: ['lab'] })} label="Lab history" /></section>
@@ -434,7 +458,7 @@ function Ranking(props: { entries: Entry[]; pipelineId: string }) {
   return (
     <DataTable label="Ranking" head={<tr><th scope="col" class="num">#</th><th scope="col">Variant</th><th scope="col" class="num">Score</th><th scope="col" class="num">OK</th><th scope="col" class="num">Median</th><th scope="col" class="num">Cost</th></tr>}>
       <For each={props.entries}>{(e, i) => (
-        <TableRow selected={e.pipelineId === props.pipelineId} onOpen={() => go(labPath(e.latestExperimentId))}>
+        <TableRow selected={e.pipelineId === props.pipelineId} onOpen={() => go(labPath(e.latestExperimentId), { retainSource: true })}>
           <td class="num mono">{i() + 1}</td>
           <th scope="row" class="t-name"><span class="mono">{e.variantLabel}</span> <span class="muted mono">· {e.pipelineId}</span></th>
           <td class="num mono">{e.scoreMean == null ? '—' : score(e.scoreMean).text}</td>
@@ -454,7 +478,7 @@ function Experiments(props: { rows: Experiment[] }) {
   return (
     <div class="pw-list">
       <For each={props.rows}>{x => (
-        <Go to={labPath(x.id)} cls="pw-line">
+        <Go retainSource to={labPath(x.id)} cls="pw-line">
           <Show when={x.state in states.experiment} fallback={<Icon name="circle-dashed" />}>
             <StateBadge family="experiment" state={x.state as keyof typeof states.experiment} compact />
           </Show>

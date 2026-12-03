@@ -1723,6 +1723,7 @@ func (v *PipelineEnumCondition) Validate() error {
 
 // PipelineOutlineLine: One line of a pipeline outline: a numbered step, or a condition the steps under it run on.
 type PipelineOutlineLine struct {
+	Agent     *string `json:"agent,omitempty"`
 	Condition *bool   `json:"condition,omitempty"`
 	Depth     int64   `json:"depth"`
 	N         *int64  `json:"n,omitempty"`

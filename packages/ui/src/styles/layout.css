@@ -429,3 +429,36 @@
     .rail .nav-i a, .rail .rail-user-b { justify-content: center; padding-inline: 0; }
   }
 }
+
+.evidence-layout {
+  display: grid;
+  gap: var(--space-4);
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.evidence-layout > * { min-inline-size: 0; }
+.evidence-context {
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.evidence-context p { margin: 0; }
+.evidence-layout .kv-row { flex-wrap: wrap; }
+.evidence-layout .dr-value { white-space: normal; }
+.evidence-layout .row-link { white-space: normal; }
+@media (min-width: 1120px) {
+  .evidence-layout { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.5fr); }
+}
+@media (max-width: 600px) {
+  .detail:has(.evidence-layout) .dhead button[data-ui=button][aria-label="Close"] { min-inline-size: 44px; min-block-size: 44px; }
+  .detail:has(.evidence-layout) .detail-tabs :is([role=tab], .tab-more) { min-block-size: 44px; }
+}
+
+[data-architect-view] { block-size: 100%; min-inline-size: 0; }
+[data-architect-view] > .split-view { block-size: 100%; min-block-size: 0; --size-ctl: 19rem; }
+[data-architect-view] .arch-copy { margin: 0; }
+[data-architect-view] .arch-state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+[data-architect-view] .arch-link { min-inline-size: 0; max-inline-size: 100%; white-space: normal; text-align: start; }
+@media (max-width: 600px) {
+  [data-architect-view] .arch-back { min-inline-size: 44px; min-block-size: 44px; }
+}

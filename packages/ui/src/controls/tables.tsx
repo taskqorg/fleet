@@ -125,13 +125,14 @@ export function TabBar<T extends string>(p: {
   let widths: number[] = [];
   const shown = createMemo(() => {
     const n = fit();
-    if (n >= p.tabs.length) return p.tabs;
-    const head = p.tabs.slice(0, n);
-    const cur = p.tabs.find(t => t.id === p.value);
+    const tabs = p.tabs;
+    if (n >= tabs.length) return tabs;
+    const head = tabs.slice(0, n);
+    const cur = tabs.find(t => t.id === p.value);
     if (cur && !head.includes(cur)) head[n - 1] = cur;
     return head;
   });
-  const rest = createMemo(() => p.tabs.filter(t => !shown().includes(t)));
+  const rest = createMemo(() => p.tabs.filter(t => !shown().some(visible => visible.id === t.id)));
   const layout = () => {
     if (!wrap) return;
     const list = wrap.querySelector<HTMLElement>('[role=tablist]');

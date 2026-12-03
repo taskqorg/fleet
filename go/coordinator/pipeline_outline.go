@@ -42,7 +42,11 @@ func pipelineOutline(d *pipelineDef) []contract.PipelineOutlineLine {
 			text += " · reads " + strings.Join(reads, ", ")
 		}
 		n := int64(i + 1)
-		out = append(out, contract.PipelineOutlineLine{N: &n, Step: ptr(s.ID), Text: text, Depth: depth})
+		line := contract.PipelineOutlineLine{N: &n, Step: ptr(s.ID), Text: text, Depth: depth}
+		if s.Kind == "agent" {
+			line.Agent = textPtr(s.Profile)
+		}
+		out = append(out, line)
 	}
 	return out
 }

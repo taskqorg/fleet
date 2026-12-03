@@ -626,6 +626,15 @@ func definitionGet(q *Request, r *contract.DefinitionGetRequest) (contract.Defin
 	}
 	out = contract.DefinitionGetReply{Kind: r.Kind, Id: x.ID, Path: x.Path, Scope: "shared", Revision: x.Revision, Head: x.Head, State: state, RepoSha: x.RepoSha,
 		Text: string(x.Content), Content: content, Meta: x.revisionView(q)}
+	if rev == 0 && draftOwner(q) != "" {
+		draft, err := draftOf(q, x.Kind, x.ID)
+		if err != nil {
+			return out, err
+		}
+		if draft != nil {
+			out.Draft = draftInfo(draft, &x)
+		}
+	}
 	if x.Kind == "pipeline" {
 		var d pipelineDef
 		if json.Unmarshal(x.Content, &d) == nil {

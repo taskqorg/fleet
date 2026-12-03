@@ -57,7 +57,9 @@ export function readScenes(root: string): Scene[] {
         (hasDetails !== undefined && typeof hasDetails !== 'boolean')) return fail(key, 'invalid states, landmark or details');
     const cases: Record<string, string> = Object.create(null);
     for (const [state, path] of Object.entries(states).sort()) {
-      if (!slug.test(state) || typeof path !== 'string' || !new RegExp(`^${route}(?:/${segment})?$`).test(path)) return fail(key, `invalid state route ${state}`);
+      const architectRoute = key === 'pages/library/architect-evaluation' &&
+        typeof path === 'string' && /^\/(library|projects|lab)(?:\/[a-zA-Z0-9-]+)+$/.test(path);
+      if (!slug.test(state) || typeof path !== 'string' || !architectRoute && !new RegExp(`^${route}(?:/${segment})?$`).test(path)) return fail(key, `invalid state route ${state}`);
       if (paths.has(path)) return fail(key, `duplicate state route ${path} in ${paths.get(path)}`);
       paths.set(path, key);
       cases[state] = path;

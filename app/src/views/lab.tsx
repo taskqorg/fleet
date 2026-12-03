@@ -4,9 +4,9 @@
 // work area via /lab/:id prefixes.
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { useLocation, useSearch } from '../router.ts';
+import { closeWork, useLocation, useSearch } from '../router.ts';
 import {
-  StateBadge, Button, CopyButton, EntityCode, Num, Totals, DetailSection, KvRow, DecisionBlock, AnswerNote, ProblemRow,
+  StateBadge, Button, CopyButton, EntityCode, Num, Totals, DetailSection, Disclosure, EvidenceLayout, CostFigures, TabBar, KvRow, DecisionBlock, AnswerNote, ProblemRow,
   RowCheck, VirtualList, Empty, OfflineMarker, Icon, ListDetail, DataTable, Choice, TextField,
   SearchField, CatalogueTree, ContextMenu, ErrorBanner, Skeleton, ROW2, percent, SettingField, StepList, msMeasured,
   type StepItem, type StateOf, type Basis, type CatalogueTreeNode, type MenuItem,
@@ -30,7 +30,7 @@ import {
   groupUseCases, isLabEligibleUseCase, matchingExamplesForUseCase, resolveSuiteKey, type RegistryUseCase, type SuiteKey,
 } from './use-cases.ts';
 import type {
-  LabExampleEntry, LabExperimentRecord, LabWithBot, LabLeaderboardEntry, LabRating, LabScoreSummary, LabVariant, ProjectAssessmentRef,
+  LabExampleEntry, LabExperimentRecord, LabWithBot, LabLeaderboardEntry, LabRating, LabScoreSummary, LabVariant, LabTrialRecord,
 } from '../../../contracts/generated/ops.ts';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 
@@ -503,7 +503,7 @@ export function Lab(props: { id?: string }) {
           </Match>
           <Match when={route().kind === 'experiment'}>
             <Show when={(route() as { kind: 'experiment'; experimentId: string }).experimentId} keyed>{eid => (
-              <Experiment id={eid} projectName={projectNameOf} onClose={() => go('/lab')} />
+              <Experiment id={eid} projectName={projectNameOf} onClose={() => closeWork('/lab')} />
             )}</Show>
           </Match>
         </Switch>
@@ -877,6 +877,12 @@ function computeVariantParamDiffs(
   return rows;
 }
 
+const EXPERIMENT_TABS = [
+  { id: 'compare', label: 'Compare' },
+  { id: 'trials', label: 'Trials' },
+  { id: 'assessment', label: 'Assessment' },
+] as const;
+
 function Experiment(props: { id: string; projectName: (projectId: string) => string; onClose: () => void }) {
   const [pollMs, setPollMs] = createSignal<number | undefined>(5000, { ownedWrite: true });
   const exp = useOp('lab_experiment_get', () => ({ experimentId: props.id }), { every: pollMs });
@@ -896,11 +902,40 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
   const [reasonDraft, setReasonDraft] = createSignal<string>();
   const [savingDecision, setSavingDecision] = createSignal(false);
   const [sel, setSel] = createSignal<string[]>([]);
-  const [planTrial, setPlanTrial] = createSignal<string>();
+  const [path, go] = useLocation();
+  const search = useSearch();
+  const query = createMemo(() => new URLSearchParams(search()));
+  const tab = () => EXPERIMENT_TABS.find(t => t.id === query().get('tab'))?.id ?? 'compare';
+  const planTrial = () => query().get('trial');
+  const experimentUrl = (nextTab: typeof EXPERIMENT_TABS[number]['id']) => {
+    const params = new URLSearchParams(search());
+    params.set('tab', nextTab);
+    params.delete('trial');
+    params.delete('pane');
+    return path() + '?' + params;
+  };
+  const changeTab = (nextTab: typeof EXPERIMENT_TABS[number]['id']) => go(experimentUrl(nextTab), { replace: true });
+  const openTrial = (id: string, event: MouseEvent) => {
+    go(experimentUrl('trials') + '&trial=' + encodeURIComponent(id) + '&pane=plan', {
+      retainSource: true, opener: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined,
+    });
+  };
   const [msg, setMsg] = createSignal<{ text: string; tone: 'warning' | 'failure' } | null>(null);
   const [patch, setPatch] = createSignal<Ops['lab_promote']['reply'] | null>(null);
   const [promotingVariant, setPromotingVariant] = createSignal<string | null>(null);
   const [promotedVariant, setPromotedVariant] = createSignal<string | null>(null);
+  const evidenceLimits = createMemo(() => {
+    const trials = exp.data?.trials ?? [];
+    const complete = trials.filter(t => TERMINAL_STATES.has(t.state));
+    const missingCost = complete.filter(t => !(t.cost ?? []).some(c => c.value != null));
+    const partialCost = complete.filter(t => t.cost?.some(c => c.value != null) && t.cost.some(c => c.value == null));
+    const harnesses = new Set(trials.flatMap(t => t.confounders.harnesses ?? []));
+    const models = new Set(trials.flatMap(t => t.confounders.models ?? []));
+    const hosts = new Set(trials.flatMap(t => t.confounders.hosts ?? []));
+    const comparable = complete.filter(t => t.comparable).length;
+    return { complete: complete.length, missingCost: missingCost.length, partialCost: partialCost.length, harnesses, models, hosts, comparable };
+  });
+  const selectedTrial = () => exp.data?.trials.find(t => t.id === planTrial());
   const defaultSwarmTrial = createMemo(() => selectDefaultSwarmTrial(exp.data));
   const swarmBoard = useSwarmBoard('pipeline_run', () => (!planTrial() && defaultSwarmTrial() ? defaultSwarmTrial()!.id : null));
   createEffect(() => !!exp.data, ready => { if (ready && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView(); });
@@ -957,7 +992,7 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
     const ts = (c?.trials ?? []).map(k => trial(k)).filter((t): t is NonNullable<ReturnType<typeof trial>> => !!t);
     const running = ts.filter(t => !TERMINAL_STATES.has(t.state));
     const failed = ts.filter(t => t.state === 'failed');
-    const counted = ts.filter(t => t.comparable && t.state === 'succeeded');
+    const counted = ts.filter(t => t.id && t.comparable && t.state === 'succeeded');
     const summary = c?.summary ?? {};
     const evaluator = e.primaryEvaluator && summary[e.primaryEvaluator] ? e.primaryEvaluator : Object.keys(summary)[0];
     const score = evaluator ? variantScore(summary[evaluator]) ?? undefined : undefined;
@@ -1017,10 +1052,20 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
       </article>
     }>{e => (
       <article class="detail" data-ui="detail" tabindex={-1} aria-label={title(e())}>
+        <Show when={planTrial()} keyed fallback={experimentBody(e)}>
+          {id => <TrialPlan id={id} projectId={e().projectId} trial={selectedTrial()} onOpen={openTrial}
+            onClose={() => closeWork(experimentUrl('trials'))} />}
+        </Show>
+      </article>
+    )}</Show>
+  );
+
+  function experimentBody(e: () => NonNullable<typeof exp.data>) {
+    return <>
         <DetailHead
           crumb={<>
             {/* The project's pipeline page: back to the project the run belongs to. */}
-            <Show when={e().projectId}>{p => <><Go to={pipelinePath(p(), e().pipelineId)}>{props.projectName(p())}</Go>{' · '}</>}</Show>
+            <Show when={e().projectId}>{p => <><Go retainSource to={pipelinePath(p(), e().pipelineId, 'definition')}>{props.projectName(p())}</Go>{' · '}</>}</Show>
             {e().title || e().labGroup || e().pipelineId}
           </>}
           title={e().goal || title(e())}
@@ -1028,7 +1073,6 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
           state={<>
             <StateDot state={lifeOfExperiment(e())} reason={e().stopReason ?? undefined} />
             <EntityCode id={e().id} kind="experiment" />
-            <span>{title(e())}</span>
             <Show when={liveStep()}>{st => <span class="mono" data-tip="The furthest running trial: its step and the step's name">{st()}</span>}</Show>
             <OfflineMarker state={exp.state} now={now} />
           </>}
@@ -1062,6 +1106,8 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
             )}</For>
           </DetailSection>
         </Show>
+        <TabBar cls="detail-tabs" label="Experiment" tabs={EXPERIMENT_TABS} value={tab()} onChange={changeTab} />
+        <Show when={tab() === 'assessment'}>
         <Show when={e().state !== 'draft' || (e().decision && e().decision !== 'pending')}>
           <DetailSection title="Question & decision">
             <Show when={e().goal}>{g => <KvRow icon="circle-question-mark" label="Goal" value={g()} />}</Show>
@@ -1081,12 +1127,14 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
             </Show>
           </DetailSection>
         </Show>
+        </Show>
         <Show when={msg()}>{m => <ProblemRow title={m().tone === 'warning' ? 'Launched with warnings' : 'Action refused'} facts={m().text} severity={m().tone} actions={[]} />}</Show>
         <Show when={patch()}>{p => (
           <DetailSection title="Promote"><KvRow icon="check" label={`Recommendation set to ${p().method.id ?? ''}`}
             meta={p().catalogue ? <span class="mono">catalogue r{p().catalogue!.revision}</span> : 'method already in the catalogue'} />
             <Show when={p().note}>{n => <KvRow icon="circle-alert" label={String(n())} />}</Show></DetailSection>
         )}</Show>
+        <Show when={tab() === 'trials'}>
         <Totals items={[
           { label: 'Trials', m: { value: e().spend.trials.value, basis: 'measured' }, kind: 'count', note: note('trials') },
           { label: 'Wall time', m: { value: e().spend.wall_ms.value / 1000, basis: 'measured' }, kind: 'duration', note: note('wall_ms') },
@@ -1148,7 +1196,7 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
                         const stepTip = () => `${activeStep()} of ${plannedSteps()} steps selected${t().planSummary.pending ? ` · ${t().planSummary.pending} pending` : ''}${t().planSummary.blocked ? ` · ${t().planSummary.blocked} blocked` : ''}`;
                         return <>
                           <span class="lab-trial">
-                            <Button label="View trial plan" icon="network" iconOnly kind="quiet" onClick={() => setPlanTrial(t().id)} />
+                            <Button label="View trial evidence" icon="network" iconOnly kind="quiet" returnKey={`trial-${t().id}`} onClick={event => openTrial(t().id, event)} />
                             <StateBadge family="trial" state={(t().observation === 'unconfirmed' ? 'unknown' : t().state) as StateOf<'trial'>} reason={detail() ?? (t().comparable ? undefined : 'left out of comparison')} compact />
                             <Show when={t().comparable}><RowCheck checked={sel().includes(t().id)} label={`Select repeat ${(t().cell.repeat ?? 0) + 1} for rating`} onToggle={() => toggle(t().id)} /></Show>
                             <span class="muted" data-tip={conf()}>{repeatTag()}</span>
@@ -1158,10 +1206,10 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
                             <Show when={t().spend.tokens != null && (t().spend.tokens! > 0 || t().state !== 'preparing')}>
                               <span class="muted" data-tip={`Tokens: ${t().spend.tokens!.toLocaleString('en')}`}><Num m={{ value: t().spend.tokens!, basis: 'measured', partial: t().spend.basis === 'partial' ? 'some calls without usage' : undefined }} kind="count" /> tok</span>
                             </Show>
-                            <Show when={t().recovery}>{rec => (
-                              <span class="deps" data-tip={`Reuses ${(rec().reusedStepIds ?? []).join(', ')}; original spend remains in source history`}>
-                                <EntityCode id={rec().sourceRunId} kind="execution" />
-                                <Button label="Inspect source trial plan" icon="network" iconOnly kind="quiet" onClick={() => setPlanTrial(rec().sourceRunId)} />
+                            <Show when={t().recovery?.sourceRunId}>{source => (
+                              <span class="deps" data-tip={`Reuses ${(t().recovery?.reusedStepIds ?? []).join(', ')}; original spend remains in source history`}>
+                                <EntityCode id={source()} kind="execution" />
+                                <Button label="Inspect source trial plan" icon="network" iconOnly kind="quiet" onClick={event => openTrial(source(), event)} />
                               </span>
                             )}</Show>
                             <For each={t().cost ?? []}>{costItem => <Num m={{ value: costItem.value, basis: costBasisOf(costItem.basis), currency: costItem.currency ?? undefined, reason: costItem.value === null ? costItem.reason : `${costItem.basis} · ${costItem.prices?.length ?? 0} price${costItem.prices?.length === 1 ? '' : 's'}` }} kind="money" />}</For>
@@ -1181,14 +1229,42 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
             );
           }}</Show>
         </section>
-        <Show when={planTrial()} keyed>{tid => (
-          <TrialPlan id={tid} projectId={e().projectId} trialProblem={problemText(e().trials.find(t => t.id === tid)?.problem)} assessments={e().trials.find(t => t.id === tid)?.projectAssessments ?? []} onOpen={setPlanTrial} onClose={() => setPlanTrial(undefined)} />
-        )}</Show>
         <Show when={!planTrial() && defaultSwarmTrial() && hasSwarmBoard(swarmBoard.data)}>
           <DetailSection title={`Swarm · ${defaultSwarmTrial()!.cell.variant} r${(defaultSwarmTrial()!.cell.repeat ?? 0) + 1}`}>
             <SwarmPanel scopeKind="pipeline_run" scopeId={defaultSwarmTrial()!.id} board={swarmBoard} />
           </DetailSection>
         </Show>
+        </Show>
+        <Show when={tab() === 'compare'}>
+        <EvidenceLayout evidence={
+          <DetailSection title="Evidence limits">
+            <p>{evidenceLimits().complete ? `${evidenceLimits().comparable} of ${evidenceLimits().complete} finished trials are comparable.` : 'No finished trials yet.'}</p>
+            <Show when={evidenceLimits().missingCost > 0}>
+              <p>Cost unavailable for {evidenceLimits().missingCost} finished trials.</p>
+            </Show>
+            <Show when={evidenceLimits().partialCost > 0}><p>Cost is partial for {evidenceLimits().partialCost} finished trials.</p></Show>
+            <Show when={evidenceLimits().harnesses.size > 1}><p>Harnesses differ across trials: {[...evidenceLimits().harnesses].join(', ')}.</p></Show>
+            <Show when={evidenceLimits().models.size > 1}><p>Models differ across trials: {[...evidenceLimits().models].join(', ')}.</p></Show>
+            <Show when={evidenceLimits().hosts.size > 1}><p>Hosts differ across trials: {[...evidenceLimits().hosts].join(', ')}.</p></Show>
+            <Button label="Read assessment" icon="file-text" onClick={() => changeTab('assessment')} />
+          </DetailSection>
+        }>
+        <DetailSection title="Variants">
+          <For each={e().variants}>{(variant, index) => {
+            const summary = () => variant.summary ?? {};
+            const evaluator = () => e().primaryEvaluator ?? Object.keys(summary())[0];
+            const result = () => summary()[evaluator()];
+            return <KvRow label={variant.label ?? 'Variant'} meta={index() === 0 ? 'Baseline' : undefined}
+              value={result() ? scoreText(result()) : 'Score unavailable'} />;
+          }}</For>
+        </DetailSection>
+          <Show when={e().trials.find(t => t.id && t.comparable && t.state === 'succeeded')}>{t => (
+            <DetailSection title="Trial evidence">
+              <Button label={[t().cell.example, t().cell.variant].filter(Boolean).join(' · ') || 'View trial evidence'}
+                icon="file-text" returnKey={`compare-trial-${t().id}`} onClick={event => openTrial(t().id, event)} />
+            </DetailSection>
+          )}</Show>
+        <Disclosure summary="Variant configuration and promotion">
         <section class="panel"><header class="panel-h"><Icon name="sliders-horizontal" /><h2>Variants</h2></header>
           <DetailSection title="Spread across repeats">
             <For each={e().variants}>{(v, vi) => {
@@ -1271,6 +1347,20 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
                 render={v => <><span class="lead"><StateBadge family="execution" state={v.state as StateOf<'execution'>} compact /></span><span class="tt">Iteration {String(v.iteration)} · {v.output?.reason ?? problemText(v.problem) ?? 'pending'}</span></>} />
             </DetailSection>
           </Show>
+        </section>
+        </Disclosure>
+        </EvidenceLayout>
+        </Show>
+        <Show when={tab() === 'assessment'}>
+        <section class="panel">
+          <Show when={e().trials.some(t => t.projectAssessments?.length)}>
+            <DetailSection title="Retained assessments">
+              <For each={e().trials.filter(t => t.projectAssessments?.length)}>{t => (
+                <KvRow label={t.cell.example ?? 'Trial'} meta={t.cell.variant}
+                  value={<Button label="Read trial assessment" icon="file-text" onClick={event => openTrial(t.id, event)} />} />
+              )}</For>
+            </DetailSection>
+          </Show>
           <DetailSection title="Decision gate">
             <KvRow icon="check-check" label="Judge agrees with you" meta={e().agreement.compared ? `${e().agreement.matched} of ${e().agreement.compared} (${e().agreement.percent}%)` : 'no trial rated by both yet'} />
             <Show when={(e().agreement.byVersion ?? []).length > 0}>
@@ -1289,13 +1379,15 @@ function Experiment(props: { id: string; projectName: (projectId: string) => str
             <For each={ratings()}>{r => <Rating r={r} now={now} />}</For>
           </Show>
         </section>
-      </article>
-    )}</Show>
-  );
+        </Show>
+    </>;
+  }
 }
 
 // A scoped server read owns the plan; the matrix never reconstructs omitted work.
-function TrialPlan(props: { id: string; projectId: string; trialProblem?: string; assessments: ProjectAssessmentRef[]; onOpen: (runId: string) => void; onClose: () => void }) {
+function TrialPlan(props: {
+  id: string; projectId: string; trial?: LabTrialRecord; onOpen: (id: string, event: MouseEvent) => void; onClose: () => void;
+}) {
   const [pollMs, setPollMs] = createSignal<number | undefined>(5000, { ownedWrite: true });
   const runOp = useOp('pipeline_get', () => ({ runId: props.id, projectId: props.projectId }), { every: pollMs });
   const swarmBoard = useSwarmBoard('pipeline_run', () => props.id);
@@ -1316,10 +1408,34 @@ function TrialPlan(props: { id: string; projectId: string; trialProblem?: string
   });
   const reusedEntries = createMemo(() => (runOp.data?.plan.entries ?? []).filter(entry => entry.executionRef?.mode === 'reused'));
   return <>
+  <DetailHead crumb="Lab" title="Trial evidence" onClose={props.onClose} />
+  <EvidenceLayout evidence={
+    <DetailSection title="Execution provenance">
+      <KvRow icon="network" label="Trial run" value={<EntityCode id={props.id} kind="execution" />} />
+      <Show when={runOp.data?.definitions?.length} fallback={<Empty text="Definition revisions unavailable." />}>
+        <For each={runOp.data?.definitions ?? []}>{ref => (
+          <KvRow label={ref.id} meta={ref.kind} value={ref.revision ? `Revision ${ref.revision}${ref.draft ? ' · draft' : ''}` : 'Revision unavailable'} />
+        )}</For>
+      </Show>
+      <For each={runOp.data?.plan.entries.filter(entry => entry.execution?.executionId) ?? []}>{entry => (
+        <KvRow label={entry.id} value={<EntityCode id={entry.execution!.executionId} kind="execution" />} />
+      )}</For>
+    </DetailSection>
+  }>
+  <Show when={props.trial}>{t => (
+    <DetailSection title="Result">
+      <KvRow label="Example" value={t().cell.example} />
+      <KvRow label="Variant" value={t().cell.variant} />
+      <KvRow label="Status" value={<StateBadge family="trial" state={(t().observation === 'unconfirmed' ? 'unknown' : t().state) as StateOf<'trial'>} />} />
+      <KvRow label="Cost" value={<CostFigures cost={t().cost} showUnavailable empty="Unavailable" />} />
+      <For each={t().scores.filter(score => score.trialIds?.length === 1)}>{score => (
+        <KvRow label={evaluatorLabel(score.evaluator ?? '')} value={score.form === 'typed' ? String(typedValue(score.value).answer) : String(score.value)} />
+      )}</For>
+    </DetailSection>
+  )}</Show>
   <DetailSection title="Trial plan">
-    <KvRow icon="network" label="Trial" value={<><EntityCode id={props.id} kind="execution" /><Button label="Close trial plan" icon="x" iconOnly onClick={() => props.onClose()} /></>} />
     <OfflineMarker state={runOp.state} now={Date.now()} />
-    <Show when={props.trialProblem}>{tp => <ProblemRow title="Trial problem" facts={tp()} severity="failure" actions={[]} />}</Show>
+    <Show when={problemText(props.trial?.problem)}>{tp => <ProblemRow title="Trial problem" facts={tp()} severity="failure" actions={[]} />}</Show>
     <Show when={runOp.error}>{err => <ProblemRow title="Trial plan unavailable" facts={err()} severity="failure" actions={[]} />}</Show>
     <Show when={runOp.data}>{run => <KvRow icon="rows-3" label="Plan entries" meta={`${run().planSummary.planned} planned · ${run().planSummary.freshExecutions} fresh · ${run().planSummary.reusedExecutions} reused · ${run().planSummary.notSelected} not selected · ${run().planSummary.pending} pending · ${run().planSummary.blocked} blocked`} />}</Show>
     <Show when={runOp.data} fallback={<Empty text="Plan unavailable" />}><StepList label="Trial activation and execution" items={items()} /></Show>
@@ -1330,7 +1446,7 @@ function TrialPlan(props: { id: string; projectId: string; trialProblem?: string
         value={
           <span class="deps">
             <EntityCode id={entry.executionRef!.sourceRunId!} kind="execution" />
-            <Button label="Inspect source trial plan" icon="network" iconOnly kind="quiet" onClick={() => props.onOpen(entry.executionRef!.sourceRunId!)} />
+            <Button label="Inspect source trial plan" icon="network" iconOnly kind="quiet" onClick={event => props.onOpen(entry.executionRef!.sourceRunId!, event)} />
           </span>
         }
       />
@@ -1347,7 +1463,7 @@ function TrialPlan(props: { id: string; projectId: string; trialProblem?: string
         }
       />
     )}</Show>
-    <For each={props.assessments}>{assessment => (
+    <For each={props.trial?.projectAssessments ?? []}>{assessment => (
       <KvRow
         icon="file-text"
         label={`Project assessment · ${assessment.checkId}`}
@@ -1366,5 +1482,6 @@ function TrialPlan(props: { id: string; projectId: string; trialProblem?: string
       <SwarmPanel scopeKind="pipeline_run" scopeId={props.id} board={swarmBoard} />
     </DetailSection>
   </Show>
+  </EvidenceLayout>
   </>;
 }

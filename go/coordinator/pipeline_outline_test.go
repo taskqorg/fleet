@@ -22,9 +22,11 @@ func TestPipelineOutline(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, l := range pipelineOutline(d) {
+	lines := pipelineOutline(d)
+	for _, l := range lines {
 		got = append(got, strings.Repeat("  ", int(l.Depth))+l.Text)
 	}
+
 	want := []string{
 		"gpt-6.2-sol (create_response, openai-2)",
 		"if route.action is review",
@@ -34,6 +36,15 @@ func TestPipelineOutline(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("outline:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for i, want := range []string{"", "", "reviewer", "fixer", ""} {
+		var got string
+		if lines[i].Agent != nil {
+			got = *lines[i].Agent
+		}
+		if got != want {
+			t.Errorf("line %d agent = %q, want %q", i, got, want)
+		}
 	}
 }
 
