@@ -72,6 +72,8 @@ try {
   const outside = await questionsBadge.locator('.nav-out').textContent();
   assert.match(outside ?? '', /^·\d+$/);
   assert.equal(await questionsBadge.locator('.nav-in').count(), 0);
+  const questionsLink = page.locator('.rail [data-id=questions] a');
+  await questionsLink.focus();
   let newQuestion = '';
   seed.bulk(() => {
     newQuestion = seed.question({ kind: 'operator_decision', text: 'Check the navigation badge' });
@@ -81,13 +83,25 @@ try {
   assert.equal(await questionsBadge.locator('.nav-out').textContent(), outside);
   assert.equal(await questionsBadge.locator('.nav-in').textContent(), '1');
   assert.equal(await questionsBadge.locator('.icon').count(), 1);
+  assert.ok(await questionsLink.evaluate(link => document.activeElement === link));
   await page.getByText('Check the navigation badge', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Collapse navigation' }).click();
   await page.locator('.rail.mini [data-id=questions] .nav-in').waitFor();
   await questionsBadge.locator('.icon').waitFor({ state: 'hidden' });
   await questionsBadge.locator('.nav-out').waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Expand navigation' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const phoneQuestions = page.locator('.tab-menu [data-workspace=questions]');
+  const phoneBadge = phoneQuestions.locator('.nav-count');
+  await phoneBadge.waitFor();
+  assert.equal(await phoneBadge.textContent(), '1');
+  assert.equal(await phoneBadge.locator('.icon').count(), 0);
+  await phoneQuestions.focus();
   seed.sql(`UPDATE question SET state='withdrawn' WHERE id=${lit(newQuestion)}`);
+  await phoneBadge.waitFor({ state: 'detached', timeout: 12_000 });
+  assert.ok(await phoneQuestions.evaluate(button => document.activeElement === button));
+  await page.setViewportSize({ width: 1440, height: 900 });
   await questionsBadge.locator('.nav-in').waitFor({ state: 'detached', timeout: 12_000 });
   await page.getByText('No open questions.', { exact: true }).waitFor();
   assert.ok((await settings({ ignored: ['desiign', '-'] })).ok);
