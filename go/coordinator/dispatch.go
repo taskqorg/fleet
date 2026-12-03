@@ -302,22 +302,25 @@ type candidate struct {
 }
 
 type dispatchContext struct {
-	hostIDs       []string                // the ids of hosts in host order
-	hosts         map[string]dispatchHost // registered execution hosts (roles empty)
-	persistedSeen map[string]float64      // database fallback for live liveness checks
-	caps          map[string][]string
-	roots         map[string][]string
-	conns         map[string][]string             // git connection names each host reported; absent: unknown
-	loads         map[string]*hostLoadObservation // latest reported load/CPU/memory per host
-	running       map[string]int64                // active executions (preparing/running) per host, updated in-pass
-	runningAgents map[string]int64
-	updating      map[string]string // pending executor release by host
-	accounts      []dispatchAccountRec
-	readings      map[string][]Reading
-	localReadings map[string][]Reading
-	quotaAliases  map[string]string
-	quotaMembers  map[string]string
-	settings      map[string]contract.PersonSettings // directors’ placement settings, read once per pass
+	accountIntakeOverrides map[string]string // hypothetical intake for balance preview
+	projectPlacement       map[string]contract.BalanceOnly
+	accountPreferences     map[string]contract.BalancePreferenceSetting
+	hostIDs                []string                // the ids of hosts in host order
+	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
+	persistedSeen          map[string]float64      // database fallback for live liveness checks
+	caps                   map[string][]string
+	roots                  map[string][]string
+	conns                  map[string][]string             // git connection names each host reported; absent: unknown
+	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
+	running                map[string]int64                // active executions (preparing/running) per host, updated in-pass
+	runningAgents          map[string]int64
+	updating               map[string]string // pending executor release by host
+	accounts               []dispatchAccountRec
+	readings               map[string][]Reading
+	localReadings          map[string][]Reading
+	quotaAliases           map[string]string
+	quotaMembers           map[string]string
+	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -361,15 +364,16 @@ type hostSeen struct {
 
 // dispatchAccountRec: a subscription (managed_account) decoded once for dispatch.
 type dispatchAccountRec struct {
-	ID             string            `json:"-"`
-	ProjectID      *string           `json:"-"`
-	Intake         *string           `json:"-"`
-	Name           *string           `json:"-"`
-	Holder         *string           `json:"-"`
-	Harness        *string           `json:"-"`
-	SwitchPct      *float64          `json:"switchPct"`
-	Take           json.RawMessage   `json:"take"`
-	Bindings       []json.RawMessage `json:"bindings"`
+	Preference     *contract.BalancePreferenceSetting `json:"preference"`
+	ID             string                             `json:"-"`
+	ProjectID      *string                            `json:"-"`
+	Intake         *string                            `json:"-"`
+	Name           *string                            `json:"-"`
+	Holder         *string                            `json:"-"`
+	Harness        *string                            `json:"-"`
+	SwitchPct      *float64                           `json:"switchPct"`
+	Take           json.RawMessage                    `json:"take"`
+	Bindings       []json.RawMessage                  `json:"bindings"`
 	takeProjects   []string
 	parsedBindings []accountBinding
 }
@@ -464,6 +468,12 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		accounts = append(accounts, a)
 	}
 	k.accounts = accounts
+	k.accountPreferences = map[string]contract.BalancePreferenceSetting{}
+	for _, a := range accounts {
+		if a.Preference != nil {
+			k.accountPreferences[a.ID] = *a.Preference
+		}
+	}
 
 	advance("dispatch.context.quota-readings")
 	// Read links, proof, and readings on this transaction's connection and snapshot.
@@ -823,6 +833,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	} else if projectID != nil {
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
+	only, err := k.projectOnly(q, deref(projectID))
+	if err != nil {
+		return nil, err
+	}
 	requirements := settings.Execution
 	prof, _ := profileOf(e.AgentConfig)
 	design := fleetDesigner(deref(projectID), prof.ID)
@@ -945,6 +959,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			c.subscriptionRank.spare = k.spare(id)
 			out = append(out, c)
 			skip := func(reason, cause string) { c.Skipped, c.Cause = reason, cause }
+			if !placementHostAllowed(only, id) {
+				skip("Project placement excludes "+id, "placement:only:host")
+				continue
+			}
+			if !placementSubscriptionAllowed(only, s, k.quotaAliases) {
+				skip("Project placement excludes this subscription", "placement:only:subscription")
+				continue
+			}
 			if !ok {
 				skip(id+" is offline", "host:"+id+":offline")
 				continue
@@ -1043,7 +1065,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if s != nil {
 				name := deref(s.Name)
-				b, err := resolveAccount(q, &name, harness, id, optAny(e.DirectedBy), optAny(projectID))
+				b, err := resolveAccount(q, &name, harness, id, optAny(e.DirectedBy), optAny(projectID), k)
 				if err != nil {
 					var he *HTTPError
 					if !asHTTP(err, &he) {
@@ -1130,6 +1152,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	rankSubscriptionPreferences(out, k, limitNow)
 	// The director's order setting (section 8): soonest_reset uses limit about to reset first, with the terms warning.
 	if dir != "" {
 		ps, err := k.directorSettings(q, dir)
@@ -1260,6 +1283,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	}
 	var ids []string
 	var k *dispatchContext
+	balanceEpoch := a.balanceEpoch.Load()
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		_, queued := obs.Start(q.ctx(), "dispatch.queued-ids", obs.KindInternal)
 		rows, err := q.db().DispQueuedIDs(q.ctx())
@@ -1311,7 +1335,18 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 			span.End(nil)
 			return nil
 		}
-		err = a.store.Write(ectx, nil, locks, func(q *Request) error { return a.dispatchOne(q, id, k, polling, st) })
+		err = a.store.Write(ectx, nil, locks, func(q *Request) error {
+			pending, current := a.balancePending.Load(), a.balanceEpoch.Load()
+			if pending != 0 || current != balanceEpoch {
+				var err error
+				k, err = loadDispatchContext(q, q.ctx())
+				if err != nil {
+					return err
+				}
+				balanceEpoch = current
+			}
+			return a.dispatchOne(q, id, k, polling, st)
+		})
 		a.updateDrain.Leave()
 		span.End(err)
 		if err != nil {
@@ -1391,17 +1426,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
-		if d := e.Dispatch; d != nil && d.Last != nil && d.Homes == nil {
-			session, err := sessionByID(q, e.SessionID)
-			if err != nil {
-				return err
-			}
-			runs, err := q.db().ExecutionTurnsOfSession(q.ctx(), session.ID)
-			if err != nil {
-				return err
-			}
-			d.Homes = conversationHomes(&session, runs)
-			d.selectHarness(d.Harness)
+		if err := loadDispatchHomes(q, &e); err != nil {
+			return err
 		}
 		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
@@ -1410,18 +1436,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
 			return err
 		}
-		var best *candidate
-		var held *candidate
-		for _, c := range cs {
-			if c.HoldsHome {
-				held = c
-				break
-			}
-			if c.Skipped == "" {
-				best = c
-				break
-			}
-		}
+		best, first, held := dispatchChoice(cs)
 		if best != nil {
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) {
 				afterCommit(q, func() {
@@ -1524,18 +1539,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return nil
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
-		var first *candidate
-		if len(cs) > 0 {
-			first = cs[0]
-			if held != nil {
-				first = held
-				for _, c := range cs {
-					if c.Stop {
-						first = c
-						break
-					}
-				}
-			}
+		if first != nil {
 			if first.Skipped != "" {
 				reason = first.Skipped
 			}
@@ -2370,4 +2374,41 @@ func nullRaw(v json.RawMessage) json.RawMessage {
 		return json.RawMessage("null")
 	}
 	return v
+}
+
+func loadDispatchHomes(q *Request, e *dispatchExecution) error {
+	if d := e.Dispatch; d != nil && d.Last != nil && d.Homes == nil {
+		session, err := sessionByID(q, e.SessionID)
+		if err != nil {
+			return err
+		}
+		runs, err := q.db().ExecutionTurnsOfSession(q.ctx(), session.ID)
+		if err != nil {
+			return err
+		}
+		d.Homes = conversationHomes(&session, runs)
+		d.selectHarness(d.Harness)
+	}
+	return nil
+}
+
+// dispatchChoice returns the first startable route or the reason dispatch would wait.
+func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
+	for _, c := range cs {
+		if c.HoldsHome {
+			for _, blocked := range cs {
+				if blocked.Stop {
+					return nil, blocked, c
+				}
+			}
+			return nil, c, c
+		}
+		if c.Skipped == "" {
+			return c, nil, nil
+		}
+	}
+	if len(cs) > 0 {
+		wait = cs[0]
+	}
+	return nil, wait, nil
 }

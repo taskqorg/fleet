@@ -1323,6 +1323,34 @@ func (q *Queries) PipelineTaskProject(ctx context.Context, id string) (*string, 
 	return project_id, err
 }
 
+const pipelineWaitingScriptsDueForWake = `-- name: PipelineWaitingScriptsDueForWake :many
+SELECT w.run_id FROM pipeline_work w
+WHERE w.attempts=0 AND w.next_attempt_at>now()
+ AND EXISTS (SELECT 1 FROM execution e WHERE e.parent_execution_id=w.run_id
+   AND e.kind='pipeline_step' AND e.state='preparing' AND e.data ? 'placementWait')
+ORDER BY w.run_id
+`
+
+func (q *Queries) PipelineWaitingScriptsDueForWake(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, pipelineWaitingScriptsDueForWake)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var run_id string
+		if err := rows.Scan(&run_id); err != nil {
+			return nil, err
+		}
+		items = append(items, run_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pipelineWorkDelete = `-- name: PipelineWorkDelete :exec
 DELETE FROM pipeline_work WHERE run_id=$1
 `

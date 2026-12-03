@@ -507,6 +507,28 @@ func handoffPipelineCommand(q *Request, execution, command any) (bool, error) {
 	if paused, err := run.primaryTaskPaused(q); err != nil || paused {
 		return false, err
 	}
+	if cmd.Kind == string(contract.CommandKindScript) {
+		if _, err := run.scriptPlacement(q, cmd.HostID); err != nil {
+			var wait scriptPlacementWait
+			if !errors.As(err, &wait) {
+				return false, err
+			}
+			// This command never reached a host. Retire it and leave the
+			// same plan step ready to choose a route again.
+			if err := stopPipelineCommand(q, command, wait.Error()); err != nil {
+				return false, err
+			}
+			if _, err := executionTransition(q, e.ID, executionEvent{To: "cancelled", From: []string{"preparing", "waiting"}}); err != nil {
+				return false, err
+			}
+			entry.Dispatch = &contract.PipelineDispatch{Phase: contract.PipelineDispatchPhaseReserved}
+			run.Steps[index].ExecutionID = ""
+			if err := waitForScriptPlacement(q, run, index, wait); err != nil {
+				return false, err
+			}
+			return false, pipelineSoon(q, run.ID)
+		}
+	}
 	if len(connections) > 0 {
 		grants, err := mintGrantFor(q, mintRun{ExecutionID: agentOpt(e.ID), DirectedBy: agentOpt(run.actor()), ProjectID: run.ProjectID, ExperimentID: agentOpt(run.ExperimentID), PipelineRunID: &run.ID}, connections)
 		if err != nil {
@@ -995,8 +1017,8 @@ func (run *runRecord) planShape() error {
 func (run *runRecord) placementWait() *string {
 	if run.State == "running" {
 		for _, step := range run.Steps {
-			if step.placementWait != "" {
-				return ptr(step.placementWait)
+			if step.PlacementWait != "" && !executionEnds(step.State) {
+				return ptr(step.PlacementWait)
 			}
 		}
 	}
@@ -1025,8 +1047,8 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 		if entry.Activation == contract.PipelineActivationSelected {
 			step := &run.Steps[i]
 			execution := &contract.PipelineExecutionView{ExecutionId: refExecutionID(&entry), State: contract.ExecutionState(step.State), Observation: contract.PipelineObservationConfirmed}
-			if step.placementWait != "" {
-				execution.State, execution.WaitDetail = contract.ExecutionStateWaiting, &step.placementWait
+			if run.State == "running" && step.PlacementWait != "" && !executionEnds(step.State) {
+				execution.State, execution.WaitDetail = contract.ExecutionStateWaiting, &step.PlacementWait
 			}
 			if step.Observation != "" {
 				execution.Observation = contract.PipelineObservation(step.Observation)

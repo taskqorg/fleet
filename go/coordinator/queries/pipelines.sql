@@ -274,3 +274,10 @@ FROM execution WHERE kind='pipeline_run' AND data ? 'pipelineId' AND data->>'pro
 -- name: PipelineRunsByRerun :many
 SELECT (data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at))::jsonb AS record
 FROM execution WHERE kind='pipeline_run' AND data ? 'pipelineId' AND data->>'requestId'=sqlc.arg(request_id)::text AND data->>'rerunOf'=sqlc.arg(rerun_of)::text ORDER BY seq;
+
+-- name: PipelineWaitingScriptsDueForWake :many
+SELECT w.run_id FROM pipeline_work w
+WHERE w.attempts=0 AND w.next_attempt_at>now()
+ AND EXISTS (SELECT 1 FROM execution e WHERE e.parent_execution_id=w.run_id
+   AND e.kind='pipeline_step' AND e.state='preparing' AND e.data ? 'placementWait')
+ORDER BY w.run_id;

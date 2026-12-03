@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"os"
+	"slices"
 
 	"fleet/coordinator/db"
 	"fleet/obs"
@@ -232,17 +233,18 @@ func accountInspectionJob(q *Request, host string, p contract.AccountInspectPayl
 
 // accountPayload: the payload fields of managed_account stored in payload.
 type accountPayload struct {
-	Kind       *string           `json:"kind"`
-	Plan       *string           `json:"plan"`
-	Comment    *string           `json:"comment"`
-	Login      *string           `json:"login"`
-	Take       json.RawMessage   `json:"take"`
-	SwitchPct  json.RawMessage   `json:"switchPct"`
-	PlanWeight json.RawMessage   `json:"planWeight,omitempty"`
-	LowPct     json.RawMessage   `json:"lowPct,omitempty"`
-	CreatedAt  json.RawMessage   `json:"createdAt,omitempty"`
-	UpdatedAt  *int64            `json:"updatedAt,omitempty"`
-	Bindings   []json.RawMessage `json:"bindings"`
+	Preference *contract.BalancePreferenceSetting `json:"preference,omitempty"`
+	Kind       *string                            `json:"kind"`
+	Plan       *string                            `json:"plan"`
+	Comment    *string                            `json:"comment"`
+	Login      *string                            `json:"login"`
+	Take       json.RawMessage                    `json:"take"`
+	SwitchPct  json.RawMessage                    `json:"switchPct"`
+	PlanWeight json.RawMessage                    `json:"planWeight,omitempty"`
+	LowPct     json.RawMessage                    `json:"lowPct,omitempty"`
+	CreatedAt  json.RawMessage                    `json:"createdAt,omitempty"`
+	UpdatedAt  *int64                             `json:"updatedAt,omitempty"`
+	Bindings   []json.RawMessage                  `json:"bindings"`
 }
 
 // accountRec: a subscription (managed_account columns and payload fields). Bindings stay as stored; bindings() reads them.
@@ -1330,7 +1332,7 @@ func mayTakeAccount(q *Request, director, project string, takeProjects []string)
 
 // resolveAccount: the ready binding of a subscription on a host for this director; nil when none applies. director and
 // projectID are text or absent. dispatch.go keeps the reply on its candidate.
-func resolveAccount(q *Request, selection *string, harness, host string, director, projectID any) (*resolvedAccount, error) {
+func resolveAccount(q *Request, selection *string, harness, host string, director, projectID any, k *dispatchContext) (*resolvedAccount, error) {
 	requested := ""
 	if selection != nil {
 		requested = *selection
@@ -1365,7 +1367,13 @@ func resolveAccount(q *Request, selection *string, harness, host string, directo
 	if selection == nil && dir != "" && a.Holder != dir && !takes {
 		return nil, nil
 	}
-	if a.Intake == "paused" {
+	intake := func(account accountRec) string {
+		return firstString(k.accountIntakeOverrides[account.ID], account.Intake)
+	}
+	root := k.quotaAliases[a.ID]
+	if intake(*a) == "paused" || root != "" && slices.ContainsFunc(as, func(account accountRec) bool {
+		return account.ID == root && intake(account) == "paused"
+	}) {
 		return nil, fail(409, fmt.Sprintf("Subscription %s is Paused", a.Name))
 	}
 	taken := dir != "" && a.Holder != dir

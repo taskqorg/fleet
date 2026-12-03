@@ -107,7 +107,7 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = since > 0 && now-since >= continuationHostWait
 		case home.Cause == "host:"+host+":updating":
 			forced = e.HomeUpdateWaitSince != nil && now-*e.HomeUpdateWaitSince >= continuationHostWait
-		case home.Cause == "placement:home-login":
+		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
 		case strings.HasPrefix(home.Cause, "subscription:"):
 			for _, suffix := range []string{":not-ready", ":paused", ":refused", ":limit"} {

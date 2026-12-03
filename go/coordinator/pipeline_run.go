@@ -451,6 +451,7 @@ func (run *runRecord) finish(q *Request, state, problem string) error {
 	var stepErr json.RawMessage
 	for i := range run.Steps {
 		s := &run.Steps[i]
+		s.PlacementWait = ""
 		if jsonKind(s.Usage) == '{' && entryRefMode(run.entry(i)) != contract.PipelineRefModeReused {
 			used = true
 			var u struct {

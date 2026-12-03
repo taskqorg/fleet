@@ -386,6 +386,12 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 	if q.person == nil || (!fullAccess(q.person) && q.person.Email != h.holder()) {
 		return out, fail(403, "Only the holder or the owner changes this host")
 	}
+	placementEdit := b.Intake != nil || len(b.MaxConcurrent) > 0
+	if placementEdit {
+		if err := acquireTxLock(q, DISPATCH); err != nil {
+			return out, err
+		}
+	}
 	type setting struct {
 		field          string
 		previous, next json.RawMessage
@@ -458,6 +464,12 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 	}
 	if err := q.db().HostPatch(q.ctx(), db.HostPatchParams{ID: "host:" + h.ID, Intake: intake, Patch: jsonBytes(patch)}); err != nil {
 		return out, err
+	}
+	if len(changed) > 0 && placementEdit {
+		if err := wakeWaitingScripts(q); err != nil {
+			return out, err
+		}
+		invalidateBalanceDispatch(q)
 	}
 	wakeDispatchAfter(q)
 	if intake != nil {

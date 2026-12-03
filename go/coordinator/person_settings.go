@@ -25,6 +25,7 @@ func init() {
 	op("person_settings_get", personSettingsGet)
 	op("person_settings_set", personSettingsSet)
 	op("balance_set", balanceSet)
+	op("balance_undo", balanceUndo)
 }
 
 // settingsEmail: the caller, or another person for the owner only.

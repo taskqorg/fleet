@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -61,6 +62,80 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 		}
 	}
 	assertShared(limits(), 3)
+	t.Run("balance groups login and spend attribution", func(t *testing.T) {
+		e.registerHost(t, "mac")
+		e.registerHost(t, "windows")
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,code,title,state)
+		 VALUES ('balance-task','hello-world','T-BAL-1','Invented usage','queued')`)
+		var taskCode string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id='balance-task'").Scan(&taskCode); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,account_id,host_id,started_at,data) VALUES
+		 ('balance-active','agent_run','running','hello-world','balance-task','qa-alias','windows',now()-interval '1 minute','{}'),
+		 ('balance-older','agent_run','succeeded','hello-world','balance-task','qa-main','mac',now()-interval '2 days','{}'),
+		 ('balance-paid','tool_run','succeeded','hello-world','balance-task',null,'mac',now()-interval '1 minute','{"connection":"balance-api","keyFingerprint":"invented-fingerprint"}')`)
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,payload) VALUES ('connection:balance-api','balance-api','{}')`)
+		lifecycleSQL(t, e, `INSERT INTO connection_key(id,connection_id,fingerprint,payload) VALUES
+		 ('balance-key','balance-api','invented-fingerprint','{}')`)
+		lifecycleSQL(t, e, `INSERT INTO execution_spend(execution_id,project_id,started_at,kind,state,purpose,account_id,connection,tokens_input,cost_currency,cost_basis,cost_value)
+		 SELECT id,project_id,started_at,kind,state,'task',account_id,data->>'connection',100,'USD',
+		  CASE WHEN account_id IS NULL THEN 'measured' ELSE 'subscription' END,
+		  CASE id WHEN 'balance-active' THEN 2 WHEN 'balance-older' THEN 3 ELSE 4 END
+		 FROM execution WHERE id IN ('balance-active','balance-older','balance-paid')
+		 ON CONFLICT(execution_id) DO UPDATE SET tokens_input=excluded.tokens_input,cost_currency=excluded.cost_currency,
+		 cost_basis=excluded.cost_basis,cost_value=excluded.cost_value,stale=false,payload=null,cost_unpriced=0`)
+		lifecycleSQL(t, e, `INSERT INTO tool_call_receipt(id,project_id,connection,tool,started_at) VALUES
+		 ('balance-receipt','hello-world','balance-api','invented-tool',now()-interval '1 minute')`)
+		for _, tc := range []struct {
+			window   string
+			sub, api float64
+		}{
+			{"", 2, 4}, {"7d", 5, 4}, {"now", 2, 0},
+		} {
+			var got contract.BalanceViewReply
+			req := doc{"project": "hello-world"}
+			if tc.window != "" {
+				req["window"] = tc.window
+			}
+			e.opInto(t, "balance_view", req, e.ownerHeaders(), &got)
+			if len(got.Subscriptions) != 1 {
+				t.Fatalf("verified pool was not represented by one subscription: %+v", got.Subscriptions)
+			}
+			sub := got.Subscriptions[0]
+			if sub.Id != "qa-main" || len(sub.Logins) != 2 || len(sub.Periods) != 1 || len(sub.Usage) != 1 ||
+				deref(sub.Logins[1].Binding) != "alias" || sub.Logins[1].HostId != "windows" || sub.Logins[1].State != "ready" ||
+				deref(sub.Usage[0].TaskCode) != taskCode {
+				t.Fatalf("grouped balance read for %q: %+v", tc.window, sub)
+			}
+			if usd, _ := costUsdAndUnpriced(sub.Usage[0].Cost); usd != tc.sub {
+				t.Fatalf("subscription usage for %q: %v, want %v", tc.window, usd, tc.sub)
+			}
+			if len(got.Projects) != 1 || got.Projects[0].Running != 1 || !slices.Contains(got.Projects[0].SubscriptionIds, "qa-main") {
+				t.Fatalf("project attribution: %+v", got.Projects)
+			}
+			if usd, _ := costUsdAndUnpriced(got.Projects[0].Spend); usd != tc.sub+tc.api {
+				t.Fatalf("project USD for %q: %v, want %v", tc.window, usd, tc.sub+tc.api)
+			}
+			if tc.api != 0 && (len(got.Spend.ByApiKey) != 1 || got.Spend.ByApiKey[0].Key != "balance-key") {
+				t.Fatalf("observed key attribution: %+v", got.Spend.ByApiKey)
+			}
+			for _, host := range got.Hosts {
+				if host.Id == "windows" && (host.Running != 1 || len(host.Work) != 1 ||
+					deref(host.Work[0].TaskCode) != taskCode || !slices.Equal(host.Work[0].Running, []string{"balance-active"}) ||
+					host.Load.Cpus != nil) {
+					t.Fatalf("host attribution with unknown load: %+v", host)
+				}
+			}
+		}
+		var change contract.BalanceSetReply
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "subscription", "id": "qa-alias"}, "field": "preference",
+			"value": "prefer", "until": "reset", "reason": "Invented reset fixture"}, e.ownerHeaders(), &change)
+		if change.Item.Id != "qa-main" || change.ChangeId == nil || change.Setting.Until == nil || *change.Setting.Until <= nowMs() {
+			t.Fatalf("verified account reset: %+v", change)
+		}
+		e.opInto(t, "balance_undo", doc{"change": *change.ChangeId}, e.ownerHeaders(), &contract.BalanceUndoReply{})
+	})
 	if code, _ := e.callJSON(t, "POST", "/api/ops/account_quotas_link", doc{"links": []doc{{"accountId": "qa-alias"}}}, e.ownerHeaders()); code != 400 {
 		t.Fatalf("omitting the quota target is not an unlink: HTTP %d", code)
 	}

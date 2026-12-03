@@ -224,9 +224,27 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		base = head.Head
 		repo = head.RepoSha
 	}
+	var beforeOnly json.RawMessage
+	if head != nil {
+		beforeOnly = projectPlacementOnly(recOf(json.RawMessage(head.Content))["settings"])
+	}
+	afterOnly := projectPlacementOnly(bundle["settings"])
+	if !sameJSON(beforeOnly, afterOnly) {
+		if err := acquireTxLock(q, DISPATCH); err != nil {
+			return nil, err
+		}
+		if err := audit(q, "project:"+id, "only", beforeOnly, afterOnly, auditExtra{ProjectID: &id}); err != nil {
+			return nil, err
+		}
+	}
 	rev, err := appendRevision(q, "project", id, base, &text, repo, "editor", "Save project")
 	if err != nil {
 		return nil, err
+	}
+	if !sameJSON(beforeOnly, afterOnly) {
+		if err := wakeWaitingScripts(q); err != nil {
+			return nil, err
+		}
 	}
 	if create && q.agent != "" {
 		e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:"))
@@ -638,4 +656,8 @@ func withdrawConnectionRemovals(q *Request, conns []string) error {
 		}
 	}
 	return nil
+}
+
+func projectPlacementOnly(settings json.RawMessage) json.RawMessage {
+	return recOf(recOf(settings)["placement"])["only"]
 }

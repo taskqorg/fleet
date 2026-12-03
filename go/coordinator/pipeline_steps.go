@@ -76,6 +76,10 @@ func scriptHost(q *Request, projectID, director string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	only, err := k.projectOnly(q, projectID)
+	if err != nil {
+		return "", err
+	}
 	queued := map[string]int64{}
 	rows, err := q.db().DispQueuedHostJobsByHost(q.ctx())
 	if err != nil {
@@ -90,7 +94,7 @@ func scriptHost(q *Request, projectID, director string) (string, error) {
 		for _, id := range order {
 			h, ok := k.hosts[id]
 			switch {
-			case !ok || k.spare(id) != spare || deref(h.Intake) == "paused":
+			case !ok || !placementHostAllowed(only, id) || k.spare(id) != spare || deref(h.Intake) == "paused":
 			case !q.app.holderMayRun(deref(h.Holder), projectID, director): // the same trust gate as dispatch
 			case !k.hostOnline(q.app, id, now) || !inList(k.caps[id], "script"):
 			case hostOverloadReason(id, k.loads[id], now) != "":
@@ -102,19 +106,47 @@ func scriptHost(q *Request, projectID, director string) (string, error) {
 			}
 		}
 	}
+	if len(only.Hosts) > 0 {
+		return "", scriptPlacementWait("No host allowed by project placement can run this script")
+	}
 	return q.app.hostID, nil
 }
 
-// startScript: a script command for the executor, as its own execution: a host job (actor program-worker) of the run,
-// with no session (a host job is no conversation).
-func (run *runRecord) startScript(q *Request, stepExecutionID, command string, timeout json.RawMessage, hostID string, inputs []fileRef) (string, error) {
-	dir := run.director()
+type scriptPlacementWait string
+
+func (w scriptPlacementWait) Error() string { return string(w) }
+
+func (run *runRecord) scriptPlacement(q *Request, hostID string) (string, error) {
 	if hostID == "" {
-		h, err := scriptHost(q, run.project(), dir)
+		var err error
+		hostID, err = scriptHost(q, run.project(), run.director())
 		if err != nil {
 			return "", err
 		}
-		hostID = h
+	}
+	host, err := liveHost(q, hostID)
+	if err != nil {
+		return "", err
+	}
+	if host != nil && deref(host.Intake) == "paused" {
+		return "", scriptPlacementWait(hostID + " is paused")
+	}
+	only, err := (&dispatchContext{}).projectOnly(q, run.project())
+	if err != nil {
+		return "", err
+	}
+	if !placementHostAllowed(only, hostID) {
+		return "", scriptPlacementWait("Project placement excludes " + hostID)
+	}
+	return hostID, nil
+}
+
+// startScript reserves a script command as the run's own host job.
+func (run *runRecord) startScript(q *Request, stepExecutionID, command string, timeout json.RawMessage, hostID string, inputs []fileRef) (string, error) {
+	dir := run.director()
+	hostID, err := run.scriptPlacement(q, hostID)
+	if err != nil {
+		return "", err
 	}
 	// Use the server's project settings, like agent dispatch. Send only the data
 	// class: scripts use other project fields to select a repository.
@@ -283,6 +315,15 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 		return run.failStep(q, i, "step:unknown-kind", "Step kind "+kind+" is no longer run")
 	}
 	if s.State == "preparing" {
+		if kind == "script" && s.PlacementWait != "" {
+			if _, err := run.scriptPlacement(q, firstString(run.Overrides.host(), def.Host)); err != nil {
+				var wait scriptPlacementWait
+				if errors.As(err, &wait) {
+					return waitForScriptPlacement(q, run, i, wait)
+				}
+				return err
+			}
+		}
 		snapshot, revision := run, run.revision()
 		c.Call = func(ctx context.Context) any {
 			prepared, err := materializePipelineInputs(ctx, a, snapshot, i)
@@ -447,7 +488,7 @@ func pipelinePrepared(q *Request, c *kitClaim, run *runRecord, i int, prepared *
 		return err
 	}
 	started := nowMs()
-	s.State, s.StartedAt = "running", &started
+	s.State, s.StartedAt, s.PlacementWait = "running", &started, ""
 	if kind == "api" {
 		var submitTool *contract.GatewayTool
 		if def.Mode == "job" {
@@ -542,7 +583,38 @@ func pipelinePrepared(q *Request, c *kitClaim, run *runRecord, i int, prepared *
 	s.ExecutionID = ""
 	run.Plan.Revision = revision
 	run.entry(i).Dispatch = dispatchBefore
+	var wait scriptPlacementWait
+	if errors.As(err, &wait) {
+		return waitForScriptPlacement(q, run, i, wait)
+	}
 	return run.failStep(q, i, stepProblemWithDetail(problem, msg), msg)
+}
+
+func waitForScriptPlacement(q *Request, run *runRecord, i int, wait scriptPlacementWait) error {
+	s := &run.Steps[i]
+	if s.PlacementWait != string(wait) {
+		s.State, s.StartedAt, s.PlacementWait = "preparing", nil, string(wait)
+		if err := run.put(q); err != nil {
+			return err
+		}
+	}
+	return pipelineLater(q, run.ID)
+}
+
+func wakeWaitingScripts(q *Request) error {
+	return unscopedNoVal(q, func() error {
+		runs, err := q.db().PipelineWaitingScriptsDueForWake(q.ctx())
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		for _, id := range runs {
+			if err := kitWake(q, "pipeline", id, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // pipelineSubmit hands an api step's call off (claimPipelineAPI, committed with this step) and leaves the call.

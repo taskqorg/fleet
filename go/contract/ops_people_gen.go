@@ -6,6 +6,8 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+type BalanceCapValue = int64
+
 type BalanceChange struct {
 	Reason *string `json:"reason"`
 	SetAt  *int64  `json:"setAt"`
@@ -19,14 +21,16 @@ func (v *BalanceChange) Validate() error {
 }
 
 type BalanceHost struct {
-	Cap            *int64        `json:"cap"`
-	CapChange      BalanceChange `json:"capChange"`
-	Id             string        `json:"id"`
-	Intake         string        `json:"intake"`
-	IntakeChange   BalanceChange `json:"intakeChange"`
-	QueuedAffected int64         `json:"queuedAffected"`
-	Running        int64         `json:"running"`
-	Slots          *int64        `json:"slots"`
+	Cap            *int64          `json:"cap"`
+	CapChange      BalanceChange   `json:"capChange"`
+	Id             string          `json:"id"`
+	Intake         string          `json:"intake"`
+	IntakeChange   BalanceChange   `json:"intakeChange"`
+	Load           BalanceHostLoad `json:"load"`
+	QueuedAffected int64           `json:"queuedAffected"`
+	Running        int64           `json:"running"`
+	Slots          *int64          `json:"slots"`
+	Work           []BalanceWork   `json:"work"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -37,11 +41,62 @@ func (v *BalanceHost) Validate() error {
 	if err := Check(&v.IntakeChange, "intakeChange"); err != nil {
 		return err
 	}
+	if err := Check(&v.Load, "load"); err != nil {
+		return err
+	}
+	if v.Work == nil {
+		return Missing("work")
+	}
+	for i := range v.Work {
+		if err := Check(&v.Work[i], "work"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
+type BalanceHostLoad struct {
+	At           *int64   `json:"at"`
+	Cpus         *int64   `json:"cpus"`
+	DiskFree     *float64 `json:"diskFree"`
+	DiskSampleAt *int64   `json:"diskSampleAt"`
+	DiskTotal    *float64 `json:"diskTotal"`
+	Load1        *float64 `json:"load1"`
+	MemFree      *float64 `json:"memFree"`
+	MemTotal     *float64 `json:"memTotal"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceHostLoad) Validate() error {
+	return nil
+}
+
+type BalanceIntakeValue string
+
+const (
+	BalanceIntakeValueIn    BalanceIntakeValue = "in"
+	BalanceIntakeValueOut   BalanceIntakeValue = "out"
+	BalanceIntakeValueSpare BalanceIntakeValue = "spare"
+)
+
+// BalanceIntakeValueValues lists every BalanceIntakeValue in schema order.
+var BalanceIntakeValueValues = []BalanceIntakeValue{BalanceIntakeValueIn, BalanceIntakeValueOut, BalanceIntakeValueSpare}
+
+// Valid: v is one of the schema's values.
+func (v BalanceIntakeValue) Valid() bool {
+	for _, x := range BalanceIntakeValueValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type BalanceLogin struct {
+	AccountId  string  `json:"accountId"`
+	Binding    *string `json:"binding"`
 	HostId     string  `json:"hostId"`
+	Intake     string  `json:"intake"`
 	ObservedAt *int64  `json:"observedAt"`
 	Reason     *string `json:"reason"`
 	State      string  `json:"state"`
@@ -107,6 +162,19 @@ func (v *BalanceOnly) Validate() error {
 	}
 	return nil
 }
+
+type BalanceOnlySetting struct {
+	Hosts         []string `json:"hosts,omitempty"`
+	Subscriptions []string `json:"subscriptions,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceOnlySetting) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceOnlySetting) Closed() bool { return true }
 
 type BalancePeriod struct {
 	Burn           *float64            `json:"burn"`
@@ -214,11 +282,38 @@ func (v *BalancePreferenceView) Validate() error {
 	return nil
 }
 
+type BalancePreview struct {
+	After       *BalanceRoute `json:"after,omitempty"`
+	Before      *BalanceRoute `json:"before,omitempty"`
+	ExecutionId string        `json:"executionId"`
+	Reason      *string       `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalancePreview) Validate() error {
+	if v.After != nil {
+		if err := Check(v.After, "after"); err != nil {
+			return err
+		}
+	}
+	if v.Before != nil {
+		if err := Check(v.Before, "before"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type BalanceProject struct {
-	Change         BalanceChange `json:"change"`
-	Id             string        `json:"id"`
-	Only           BalanceOnly   `json:"only"`
-	QueuedAffected *int64        `json:"queuedAffected"`
+	Change          BalanceChange `json:"change"`
+	HostIds         []string      `json:"hostIds"`
+	Id              string        `json:"id"`
+	Only            BalanceOnly   `json:"only"`
+	Queued          int64         `json:"queued"`
+	QueuedAffected  *int64        `json:"queuedAffected"`
+	Running         int64         `json:"running"`
+	Spend           []CostFigure  `json:"spend"`
+	SubscriptionIds []string      `json:"subscriptionIds"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -226,9 +321,36 @@ func (v *BalanceProject) Validate() error {
 	if err := Check(&v.Change, "change"); err != nil {
 		return err
 	}
+	if v.HostIds == nil {
+		return Missing("hostIds")
+	}
 	if err := Check(&v.Only, "only"); err != nil {
 		return err
 	}
+	if v.Spend == nil {
+		return Missing("spend")
+	}
+	for i := range v.Spend {
+		if err := Check(&v.Spend[i], "spend"); err != nil {
+			return err
+		}
+	}
+	if v.SubscriptionIds == nil {
+		return Missing("subscriptionIds")
+	}
+	return nil
+}
+
+type BalanceRoute struct {
+	Effort         *string `json:"effort"`
+	Harness        *string `json:"harness"`
+	HostId         *string `json:"hostId"`
+	Model          *string `json:"model"`
+	SubscriptionId *string `json:"subscriptionId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceRoute) Validate() error {
 	return nil
 }
 
@@ -236,7 +358,9 @@ type BalanceSetReply struct {
 	ChangeId  *string                   `json:"changeId,omitempty"`
 	Effective BalancePreference         `json:"effective"`
 	Item      BalancePreferenceItem     `json:"item"`
+	Preview   []BalancePreview          `json:"preview"`
 	Setting   *BalancePreferenceSetting `json:"setting,omitempty"`
+	Value     *BalanceSettingValue      `json:"value,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -247,8 +371,21 @@ func (v *BalanceSetReply) Validate() error {
 	if err := Check(&v.Item, "item"); err != nil {
 		return err
 	}
+	if v.Preview == nil {
+		return Missing("preview")
+	}
+	for i := range v.Preview {
+		if err := Check(&v.Preview[i], "preview"); err != nil {
+			return err
+		}
+	}
 	if v.Setting != nil {
 		if err := Check(v.Setting, "setting"); err != nil {
+			return err
+		}
+	}
+	if v.Value != nil {
+		if err := Check(v.Value, "value"); err != nil {
 			return err
 		}
 	}
@@ -256,17 +393,23 @@ func (v *BalanceSetReply) Validate() error {
 }
 
 type BalanceSetRequest struct {
+	DryRun *bool                 `json:"dryRun,omitempty"`
 	Field  string                `json:"field"`
 	Item   BalancePreferenceItem `json:"item"`
 	Reason *string               `json:"reason,omitempty"`
-	Until  *int64                `json:"until,omitempty"`
-	Value  BalancePreference     `json:"value"`
+	Until  *BalanceUntil         `json:"until,omitempty"`
+	Value  BalanceSettingValue   `json:"value"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceSetRequest) Validate() error {
 	if err := Check(&v.Item, "item"); err != nil {
 		return err
+	}
+	if v.Until != nil {
+		if err := Check(v.Until, "until"); err != nil {
+			return err
+		}
 	}
 	if err := Check(&v.Value, "value"); err != nil {
 		return err
@@ -277,7 +420,54 @@ func (v *BalanceSetRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*BalanceSetRequest) Closed() bool { return true }
 
+type BalanceSettingValue = json.RawMessage
+
+type BalanceSpend struct {
+	ByApiKey       []SpendRow   `json:"byApiKey"`
+	ByProject      []SpendRow   `json:"byProject"`
+	BySubscription []SpendRow   `json:"bySubscription"`
+	Unattributed   []CostFigure `json:"unattributed"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceSpend) Validate() error {
+	if v.ByApiKey == nil {
+		return Missing("byApiKey")
+	}
+	for i := range v.ByApiKey {
+		if err := Check(&v.ByApiKey[i], "byApiKey"); err != nil {
+			return err
+		}
+	}
+	if v.ByProject == nil {
+		return Missing("byProject")
+	}
+	for i := range v.ByProject {
+		if err := Check(&v.ByProject[i], "byProject"); err != nil {
+			return err
+		}
+	}
+	if v.BySubscription == nil {
+		return Missing("bySubscription")
+	}
+	for i := range v.BySubscription {
+		if err := Check(&v.BySubscription[i], "bySubscription"); err != nil {
+			return err
+		}
+	}
+	if v.Unattributed == nil {
+		return Missing("unattributed")
+	}
+	for i := range v.Unattributed {
+		if err := Check(&v.Unattributed[i], "unattributed"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type BalanceSubscription struct {
+	AccountIds       []string          `json:"accountIds"`
 	CallerMayUse     bool              `json:"callerMayUse"`
 	Harness          *string           `json:"harness"`
 	Holder           *string           `json:"holder"`
@@ -289,14 +479,19 @@ type BalanceSubscription struct {
 	Periods          []BalancePeriod   `json:"periods"`
 	Preference       BalancePreference `json:"preference"`
 	PreferenceChange BalanceChange     `json:"preferenceChange"`
+	ProjectUsage     []BalanceUsage    `json:"projectUsage"`
 	QueuedAffected   int64             `json:"queuedAffected"`
 	QuotaAccountId   *string           `json:"quotaAccountId,omitempty"`
 	QuotaState       string            `json:"quotaState"`
 	TakeProjects     []string          `json:"takeProjects"`
+	Usage            []BalanceUsage    `json:"usage"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceSubscription) Validate() error {
+	if v.AccountIds == nil {
+		return Missing("accountIds")
+	}
 	if err := Check(&v.IntakeChange, "intakeChange"); err != nil {
 		return err
 	}
@@ -322,8 +517,24 @@ func (v *BalanceSubscription) Validate() error {
 	if err := Check(&v.PreferenceChange, "preferenceChange"); err != nil {
 		return err
 	}
+	if v.ProjectUsage == nil {
+		return Missing("projectUsage")
+	}
+	for i := range v.ProjectUsage {
+		if err := Check(&v.ProjectUsage[i], "projectUsage"); err != nil {
+			return err
+		}
+	}
 	if v.TakeProjects == nil {
 		return Missing("takeProjects")
+	}
+	if v.Usage == nil {
+		return Missing("usage")
+	}
+	for i := range v.Usage {
+		if err := Check(&v.Usage[i], "usage"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -345,7 +556,59 @@ func (v *BalanceSuggestion) Validate() error {
 	return nil
 }
 
+type BalanceUndoReply struct {
+	ChangeId string `json:"changeId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceUndoReply) Validate() error {
+	return nil
+}
+
+type BalanceUndoRequest struct {
+	Change string `json:"change"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceUndoRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceUndoRequest) Closed() bool { return true }
+
+type BalanceUntil = json.RawMessage
+
+// BalanceUntilAt: Future Unix timestamp in milliseconds.
+type BalanceUntilAt = int64
+
+// BalanceUntilReset: Resolve the subscription's next observed reset.
+type BalanceUntilReset = string
+
+type BalanceUsage struct {
+	Cost      []CostFigure `json:"cost"`
+	ProjectId *string      `json:"projectId"`
+	Runs      int64        `json:"runs"`
+	TaskCode  *string      `json:"taskCode"`
+	TaskId    *string      `json:"taskId"`
+	Tokens    *int64       `json:"tokens"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceUsage) Validate() error {
+	if v.Cost == nil {
+		return Missing("cost")
+	}
+	for i := range v.Cost {
+		if err := Check(&v.Cost[i], "cost"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type BalanceViewReply struct {
+	Budgets            []Budget              `json:"budgets"`
 	Hosts              []BalanceHost         `json:"hosts"`
 	ModelClasses       []BalanceModelClass   `json:"modelClasses"`
 	ModelClassesReason *string               `json:"modelClassesReason"`
@@ -353,12 +616,22 @@ type BalanceViewReply struct {
 	Projects           []BalanceProject      `json:"projects"`
 	RecentPicks        []BalancePick         `json:"recentPicks"`
 	ServerNow          int64                 `json:"serverNow"`
+	Spend              BalanceSpend          `json:"spend"`
 	Subscriptions      []BalanceSubscription `json:"subscriptions"`
 	Suggestions        []BalanceSuggestion   `json:"suggestions"`
+	Window             BalanceWindow         `json:"window"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceViewReply) Validate() error {
+	if v.Budgets == nil {
+		return Missing("budgets")
+	}
+	for i := range v.Budgets {
+		if err := Check(&v.Budgets[i], "budgets"); err != nil {
+			return err
+		}
+	}
 	if v.Hosts == nil {
 		return Missing("hosts")
 	}
@@ -391,6 +664,9 @@ func (v *BalanceViewReply) Validate() error {
 			return err
 		}
 	}
+	if err := Check(&v.Spend, "spend"); err != nil {
+		return err
+	}
 	if v.Subscriptions == nil {
 		return Missing("subscriptions")
 	}
@@ -407,20 +683,69 @@ func (v *BalanceViewReply) Validate() error {
 			return err
 		}
 	}
+	if err := Check(&v.Window, "window"); err != nil {
+		return err
+	}
 	return nil
 }
 
 type BalanceViewRequest struct {
-	Project *string `json:"project,omitempty"`
+	Project *string        `json:"project,omitempty"`
+	Window  *BalanceWindow `json:"window,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceViewRequest) Validate() error {
+	if v.Window != nil {
+		if err := Check(v.Window, "window"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*BalanceViewRequest) Closed() bool { return true }
+
+type BalanceWindow string
+
+const (
+	BalanceWindowNow BalanceWindow = "now"
+	BalanceWindow24h BalanceWindow = "24h"
+	BalanceWindow7d  BalanceWindow = "7d"
+)
+
+// BalanceWindowValues lists every BalanceWindow in schema order.
+var BalanceWindowValues = []BalanceWindow{BalanceWindowNow, BalanceWindow24h, BalanceWindow7d}
+
+// Valid: v is one of the schema's values.
+func (v BalanceWindow) Valid() bool {
+	for _, x := range BalanceWindowValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type BalanceWork struct {
+	ProjectId *string  `json:"projectId"`
+	Queued    []string `json:"queued"`
+	Running   []string `json:"running"`
+	TaskCode  *string  `json:"taskCode"`
+	TaskId    *string  `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceWork) Validate() error {
+	if v.Queued == nil {
+		return Missing("queued")
+	}
+	if v.Running == nil {
+		return Missing("running")
+	}
+	return nil
+}
 
 // BootPerson: unknown: signed in through Access, not in Fleet's people (they read nothing until added).
 type BootPerson string
@@ -1747,8 +2072,9 @@ func (v VisitPage) Valid() bool {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"balance_set":         {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Set a harness or model preference for your director’s new work. Use item {kind, id}, field preference, value prefer/default/avoid, and optionally until in Unix milliseconds and a reason.", InputSchema: json.RawMessage("{\"properties\":{\"field\":{\"enum\":[\"preference\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"type\":\"integer\"},\"value\":{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"balance_view":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible Fleet work allocation: host slots and intake, subscription access and quota projected to reset, model class order, project restrictions, recent picks and suggestions for queued work. Optional project narrows project-specific rows and work.", View: true, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_set":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, only on a project, or preference on a harness, model or subscription. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":1,\"type\":[\"integer\",\"null\"]},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_undo":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Restore the previous value of a current balance change by change id.", InputSchema: json.RawMessage("{\"properties\":{\"change\":{\"type\":\"string\"}},\"required\":[\"change\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_view":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible work allocation, grouped subscription logins and quota, project and task load, spend, and recent placement. Optional window is now, 24h (default) or 7d.", View: true, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"},\"window\":{\"enum\":[\"now\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"boot":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "no", Description: "The app's start in one request: who you are (me), your settings and the change stream's cursor, so the page opens after one round trip. A person signed in through Access whom Fleet does not know gets person unknown with their email, not a 403.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"focus_set":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Set a session's focus: projectIds (list in your grants) or \"*\"; with one project it is the default projectId of task_create and session_start, and task_page lists only the focus. Focus does not bind a repository checkout; use session_transition with projectId for that. Configure focus for the user’s intended granted project before project context reads", InputSchema: json.RawMessage("{\"$comment\":\"projectIds: a list of project ids in the caller's grants, or \\\"*\\\".\",\"additionalProperties\":true,\"properties\":{\"projectIds\":{},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"projectIds\"],\"type\":\"object\"}")},
 		"history_view":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "History: what happened in Fleet, newest first, one entry per thing (a run started or ended, a task created or moving state, a question asked or answered, an experiment created, moving or decided, a setting or access change). The same list for every scope: no filter is everything you may see; section (work, lab, system), projectIds ('-': outside projects) or one object (taskId, sessionId, hostId, botId, experimentId) narrows it; kinds, actor and outcome filter it. Consecutive entries of one subject, verb and outcome come as one entry with n and the oldest firstAt. Page older entries with before: the reply's nextCursor.", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor (a person's email, a bot id, a harness).\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned after folding (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},

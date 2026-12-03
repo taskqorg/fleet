@@ -583,6 +583,14 @@ func recoveryStopReason(now time.Time, r db.TaskRecovery, progress []string) str
 }
 
 func taskAutomaticStartAllowed(q *Request, executionID string) (bool, time.Time, error) {
+	n, err := q.db().TaskAutomaticStartLock(q.ctx(), executionID)
+	if err != nil || n == 0 {
+		return err == nil, time.Time{}, err
+	}
+	return taskAutomaticStartPreview(q, executionID)
+}
+
+func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time, error) {
 	check, err := q.db().TaskAutomaticStartAllowed(q.ctx(), executionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, time.Time{}, nil

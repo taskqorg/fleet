@@ -118,7 +118,7 @@ type runStep struct {
 	AdoptedAfter     string          `json:"adoptedAfter,omitempty"`
 	ReusedFrom       string          `json:"reusedFrom,omitempty"`
 	Calls            []pipelineCall  `json:"calls,omitempty"`
-	placementWait    string
+	PlacementWait    string          `json:"placementWait,omitempty"`
 	rest             recordRest
 }
 
@@ -746,7 +746,7 @@ func withSteps(q *Request, runs []*runRecord) ([]*runRecord, error) {
 			return nil, err
 		}
 		if s.State == "running" {
-			s.placementWait = r.PlacementWait
+			s.PlacementWait = r.PlacementWait
 		}
 		byID[r.ID] = stepRecord{r.ParentExecutionID, r.ProjectID, s}
 	}
