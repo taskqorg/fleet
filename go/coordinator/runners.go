@@ -258,9 +258,8 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 			WallMs: r.wallMs, CpuMs: r.cpuMs, PeakMemoryBytes: r.peakMemoryBytes, Tokens: r.tokens, Calls: r.calls, FailedCalls: r.failedCalls,
 			ParentExecutionId: r.parentID, Attempt: r.attempt, Cost: r.runCost(prices)})
 	}
-	// Spend today and this month per host, from execution_spend (spend_summary by host: the cost priced once per
-	// execution, read index-only), as rows of kind "all"; today's runs per host and kind come as rows of their kind
-	// without tokens or cost. Wall and CPU time per period are not summed here (pages/runners.md shows them per run).
+	// Spend today and this month comes from spend_summary by host as rows of kind "all".
+	// Today's counts by kind have no tokens or cost. Runners shows wall and CPU time per run.
 	now := time.Now().UTC()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)

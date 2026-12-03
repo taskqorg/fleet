@@ -1235,20 +1235,23 @@ type spendCostVal struct {
 }
 
 type spendBucketAcc struct {
-	runs     int64
-	failed   int64
-	tin      float64
-	tinHave  int64
-	tinSub   int64
-	tinEst   int64
-	tinExp   int64
-	tout     float64
-	toutHave int64
-	toutSub  int64
-	toutEst  int64
-	toutExp  int64
-	costs    map[spendCostKey]*spendCostVal
-	unpriced int64
+	runs         int64
+	failed       int64
+	tin          float64
+	tinHave      int64
+	tinSub       int64
+	tinEst       int64
+	tinExp       int64
+	tout         float64
+	toutHave     int64
+	toutSub      int64
+	toutEst      int64
+	toutExp      int64
+	activeMs     float64
+	activeHave   int64
+	wallFallback int64
+	costs        map[spendCostKey]*spendCostVal
+	unpriced     int64
 }
 
 func newSpendBucketAcc() *spendBucketAcc {
@@ -1268,6 +1271,9 @@ func (a *spendBucketAcc) add(row db.AnalyticsSpendSummaryRow) error {
 	a.toutSub += row.ToutSub
 	a.toutEst += row.ToutEst
 	a.toutExp += row.ToutExp
+	a.activeMs += row.ActiveMs
+	a.activeHave += row.ActiveHave
+	a.wallFallback += row.WallFallback
 	a.unpriced += row.Unpriced
 	if row.CostCurrency != nil && row.CostBasis != nil {
 		k := spendCostKey{currency: *row.CostCurrency, basis: contract.ResourceBasis(*row.CostBasis)}
@@ -1339,6 +1345,15 @@ func (a *spendBucketAcc) tokensInt() int64 {
 	return total
 }
 
+func (a *spendBucketAcc) duration() *float64 {
+	if a.activeHave == 0 {
+		return nil
+	}
+	return &a.activeMs
+}
+
+const spendCoordinatorKey = "@coordinator"
+
 func costUsdAndUnpriced(cost []contract.CostFigure) (float64, int64) {
 	var usd float64
 	var unpriced int64
@@ -1369,8 +1384,12 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 			Runs:     a.runs,
 			Failed:   a.failed,
 			Tokens:   a.tokensInt(),
+			ActiveMs: a.duration(),
 			Cost:     cost,
 			Unpriced: unpriced,
+		}
+		if key == spendCoordinatorKey {
+			sr.Label = "Coordinator"
 		}
 		if totalsUsd > 0 && usd > 0 {
 			s := usd / totalsUsd
@@ -1493,7 +1512,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 			return out, err
 		}
 		dimKey := row.DimKey
-		if r.By == contract.SpendGroupByCategory {
+		if r.By == contract.SpendGroupByCategory && dimKey != spendCoordinatorKey {
 			if c := catByProfile[dimKey]; c != "" {
 				dimKey = c
 			} else {
@@ -1533,6 +1552,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 			string(contract.AnalyticsMeasureFailed):       {Value: &failVal, Basis: contract.ResourceBasisMeasured},
 			string(contract.AnalyticsMeasureTokensInput):  pickMeasuredNumber(tinPtr, totalAcc.tinExp, totalAcc.tinHave, totalAcc.tinSub, totalAcc.tinEst),
 			string(contract.AnalyticsMeasureTokensOutput): pickMeasuredNumber(toutPtr, totalAcc.toutExp, totalAcc.toutHave, totalAcc.toutSub, totalAcc.toutEst),
+			string(contract.AnalyticsMeasureActiveMs):     pickMeasuredNumber(totalAcc.duration(), totalAcc.runs, totalAcc.activeHave, 0, totalAcc.wallFallback),
 		},
 		Cost: totalCost,
 	}

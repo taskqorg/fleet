@@ -698,6 +698,10 @@ stale_leaves AS MATERIALIZED (
   t.tokens_cache_read,
   t.tokens_cache_write,
   t.connection_cost,
+  coalesce(t.active_ms, t.wall_ms) AS active_ms,
+  (t.active_ms IS NULL AND t.wall_ms IS NOT NULL) AS wall_fallback,
+  (e.kind = 'tool_run' AND t.execution_id IS NOT NULL AND nullif(coalesce(t.model, e.model), '') IS NULL
+   AND t.connection_cost IS NULL AND num_nonnulls(t.tokens_input, t.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_reasoning) = 0) AS unmetered_tool,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
@@ -734,7 +738,7 @@ stale_leaves AS MATERIALIZED (
 ),
 stale_priced AS (
  SELECT
-  l.id, l.kind, l.state, l.project_id, l.bot_id, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
+  l.id, l.kind, l.state, l.project_id, l.bot_id, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
   pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
   po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
   pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
@@ -753,16 +757,17 @@ stale_cost_items AS (
   CASE $9::text
    WHEN 'purpose' THEN p.purpose
    WHEN 'project' THEN coalesce(nullif(p.project_id, ''), 'unknown')
-   WHEN 'profile' THEN coalesce(nullif(p.profile_id, ''), 'unknown')
-   WHEN 'category' THEN coalesce(nullif(p.profile_id, ''), '')
-   WHEN 'model' THEN coalesce(nullif(p.model, ''), 'unknown')
-   WHEN 'host' THEN coalesce(nullif(p.host_id, ''), 'unknown')
+   WHEN 'profile' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), 'unknown') END
+   WHEN 'category' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), '') END
+   WHEN 'model' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.model, ''), 'unknown') END
+   WHEN 'host' THEN coalesce(nullif(p.host_id, ''), CASE WHEN p.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
    WHEN 'bot' THEN coalesce(nullif(p.bot_id, ''), 'unknown')
    WHEN 'day' THEN coalesce(to_char(p.leaf_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'unknown')
   END AS dim_key,
   p.purpose,
   coalesce(p.project_id, '') AS proj_key,
   p.kind, p.state, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
+  p.active_ms, p.wall_fallback,
   ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced,
   row_number() OVER (PARTITION BY p.id ORDER BY ci.currency NULLS LAST, ci.cost_basis NULLS LAST, ci.price_id NULLS LAST) AS rn
  FROM stale_priced p
@@ -774,7 +779,7 @@ stale_cost_items AS (
    CASE WHEN p.direct_currency IS NULL THEN p.pc_id END AS price_id,
    CASE WHEN p.direct_currency IS NULL THEN p.pc_obs END AS obs_ms,
    CASE WHEN p.direct_currency IS NULL AND p.pc_id IS NULL THEN 1::bigint ELSE 0::bigint END AS unpriced
-  WHERE NOT p.by_tokens
+  WHERE NOT p.by_tokens AND NOT (p.unmetered_tool AND p.state = 'succeeded')
   UNION ALL
   SELECT p.pi_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pi_price * p.tokens_input::numeric, p.pi_id, p.pi_obs, CASE WHEN p.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
   WHERE p.by_tokens AND p.tokens_input > 0
@@ -792,19 +797,46 @@ stale_cost_items AS (
   WHERE p.kind IN ('agent_run', 'child_agent') AND p.connection_cost IS NULL AND coalesce(p.tokens_input, p.tokens_output, p.tokens_cache_read, p.tokens_cache_write) IS NULL
  ) ci ON true
 ),
-spend_items AS (
- -- Fast Index-Only Scan path
- SELECT
+cached_leaves AS NOT MATERIALIZED (
+ SELECT s.execution_id, s.project_id, s.started_at, s.kind, s.state, s.system_actor, s.purpose, s.profile_id, s.model, s.host_id, s.account_id, s.connection, s.conn_subject, s.conn_unit, s.conn_amount, s.has_conn_cost, s.has_direct_cost, s.is_sub, s.failed_i, s.tokens_input, s.tin_sub_i, s.tin_est_i, s.tin_exp_i, s.tokens_output, s.tout_sub_i, s.tout_est_i, s.tout_exp_i, s.stale, s.cost_currency, s.cost_basis, s.cost_value, s.cost_unpriced, s.cost_price_refs, s.payload, s.tombstoned_at, s.bot_id,
+  coalesce(t.active_ms, t.wall_ms) AS active_ms,
+  (t.active_ms IS NULL AND t.wall_ms IS NOT NULL) AS wall_fallback,
+  (s.kind = 'tool_run' AND t.execution_id IS NOT NULL AND nullif(s.model, '') IS NULL
+   AND NOT s.has_conn_cost AND num_nonnulls(s.tokens_input, s.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_reasoning) = 0) AS unmetered_tool
+ FROM execution_spend s
+ LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
+ WHERE NOT s.stale
+   AND s.started_at >= $1::pg_catalog.timestamptz
+   AND s.started_at < $2::pg_catalog.timestamptz
+   AND ($3::text IS NULL OR s.project_id = $3::text)
+   AND ($4::text[] IS NULL OR s.project_id = ANY($4::text[]) OR ($5::boolean AND s.project_id IS NULL))
+   AND NOT coalesce(s.project_id = ANY($6::text[]), false)
+   AND (NOT $7::boolean OR s.project_id IS NOT NULL)
+   AND (
+    $8::text = 'include'
+    OR ($8::text = 'only' AND s.system_actor IS NOT NULL)
+    OR ($8::text = 'exclude' AND s.system_actor IS NULL)
+   )
+),
+cached_items AS NOT MATERIALIZED (
+ SELECT l.execution_id, l.project_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id, l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, l.has_direct_cost, l.is_sub, l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i, l.stale, l.cost_currency, l.cost_basis, l.cost_value, l.cost_unpriced, l.cost_price_refs, l.payload, l.tombstoned_at, l.bot_id, l.active_ms, l.wall_fallback, l.unmetered_tool,
   CASE $9::text
-   WHEN 'purpose' THEN s.purpose
-   WHEN 'project' THEN coalesce(nullif(s.project_id, ''), 'unknown')
-   WHEN 'profile' THEN coalesce(nullif(s.profile_id, ''), 'unknown')
-   WHEN 'category' THEN coalesce(nullif(s.profile_id, ''), '')
-   WHEN 'model' THEN coalesce(nullif(s.model, ''), 'unknown')
-   WHEN 'host' THEN coalesce(nullif(s.host_id, ''), 'unknown')
-   WHEN 'bot' THEN coalesce(nullif(s.bot_id, ''), 'unknown')
-   WHEN 'day' THEN to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+   WHEN 'purpose' THEN l.purpose
+   WHEN 'project' THEN coalesce(nullif(l.project_id, ''), 'unknown')
+   WHEN 'profile' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.profile_id, ''), 'unknown') END
+   WHEN 'category' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.profile_id, ''), '') END
+   WHEN 'model' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.model, ''), 'unknown') END
+   WHEN 'host' THEN coalesce(nullif(l.host_id, ''), CASE WHEN l.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
+   WHEN 'bot' THEN coalesce(nullif(l.bot_id, ''), 'unknown')
+   WHEN 'day' THEN to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
   END AS dim_key,
+  CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
+ FROM cached_leaves l
+),
+spend_items AS (
+ -- Cached single-valuation path
+ SELECT
+  s.dim_key,
   s.purpose,
   coalesce(s.project_id, '') AS proj_key,
   s.cost_currency,
@@ -823,20 +855,12 @@ spend_items AS (
   s.tout_est_i::bigint AS tout_est,
   s.tout_exp_i::bigint AS tout_exp,
   s.cost_value::float8 AS cost_val,
-  s.cost_unpriced::bigint AS unpriced
- FROM execution_spend s
- WHERE NOT s.stale AND s.payload IS NULL
-   AND s.started_at >= $1::pg_catalog.timestamptz
-   AND s.started_at < $2::pg_catalog.timestamptz
-   AND ($3::text IS NULL OR s.project_id = $3::text)
-   AND ($4::text[] IS NULL OR s.project_id = ANY($4::text[]) OR ($5::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY($6::text[]), false)
-   AND (NOT $7::boolean OR s.project_id IS NOT NULL)
-   AND (
-    $8::text = 'include'
-    OR ($8::text = 'only' AND s.system_actor IS NOT NULL)
-    OR ($8::text = 'exclude' AND s.system_actor IS NULL)
-   )
+  s.unpriced,
+  s.active_ms,
+  (s.active_ms IS NOT NULL)::int AS active_have,
+  s.wall_fallback::int AS wall_fallback
+ FROM cached_items s
+ WHERE s.payload IS NULL
 
  UNION ALL
 
@@ -844,14 +868,17 @@ spend_items AS (
  SELECT CASE $9::text
    WHEN 'purpose' THEN 'system'
    WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
-   WHEN 'category' THEN ''
+   WHEN 'bot' THEN 'unknown'
    WHEN 'day' THEN to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-   ELSE 'unknown'
+   ELSE '@coordinator'
   END, 'system', coalesce(e.project_id, ''),
   NULL, NULL, NULL, count(*)::bigint, 0::bigint,
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
-  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, count(*)::bigint
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
+  sum(t.wall_ms)::bigint, count(t.wall_ms), 0
  FROM tool_call_receipt e
+ LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
+  AND t.started_at >= $1::timestamptz AND t.started_at < $2::timestamptz
  WHERE $8::text IN ('include','only')
    AND e.started_at >= $1::timestamptz AND e.started_at < $2::timestamptz
    AND ($3::text IS NULL OR e.project_id = $3::text)
@@ -864,16 +891,7 @@ spend_items AS (
 
  -- Multi-currency single-leaf overflow path (empty in normal workloads)
  SELECT
-  CASE $9::text
-   WHEN 'purpose' THEN s.purpose
-   WHEN 'project' THEN coalesce(nullif(s.project_id, ''), 'unknown')
-   WHEN 'profile' THEN coalesce(nullif(s.profile_id, ''), 'unknown')
-   WHEN 'category' THEN coalesce(nullif(s.profile_id, ''), '')
-   WHEN 'model' THEN coalesce(nullif(s.model, ''), 'unknown')
-   WHEN 'host' THEN coalesce(nullif(s.host_id, ''), 'unknown')
-   WHEN 'bot' THEN coalesce(nullif(s.bot_id, ''), 'unknown')
-   WHEN 'day' THEN to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-  END AS dim_key,
+  s.dim_key,
   s.purpose,
   coalesce(s.project_id, '') AS proj_key,
   ci.currency AS cost_currency,
@@ -892,8 +910,11 @@ spend_items AS (
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.tout_est_i::bigint ELSE 0::bigint END AS tout_est,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.tout_exp_i::bigint ELSE 0::bigint END AS tout_exp,
   ci.cost_value AS cost_val,
-  (CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.cost_unpriced ELSE 0::bigint END + coalesce(ci.unpriced, 0))::bigint AS unpriced
- FROM execution_spend s
+  (CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.unpriced ELSE 0::bigint END + coalesce(ci.unpriced, 0))::bigint AS unpriced,
+  CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.active_ms END AS active_ms,
+  (coalesce(ci.ord, 1) = 1 AND s.active_ms IS NOT NULL)::int AS active_have,
+  (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback
+ FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
    elem->>'currency' AS currency,
@@ -904,18 +925,7 @@ spend_items AS (
    ord
   FROM jsonb_array_elements(s.payload) WITH ORDINALITY AS x(elem, ord)
  ) ci ON true
- WHERE NOT s.stale AND s.payload IS NOT NULL
-   AND s.started_at >= $1::pg_catalog.timestamptz
-   AND s.started_at < $2::pg_catalog.timestamptz
-   AND ($3::text IS NULL OR s.project_id = $3::text)
-   AND ($4::text[] IS NULL OR s.project_id = ANY($4::text[]) OR ($5::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY($6::text[]), false)
-   AND (NOT $7::boolean OR s.project_id IS NOT NULL)
-   AND (
-    $8::text = 'include'
-    OR ($8::text = 'only' AND s.system_actor IS NOT NULL)
-    OR ($8::text = 'exclude' AND s.system_actor IS NULL)
-   )
+ WHERE s.payload IS NOT NULL
 
  UNION ALL
 
@@ -940,7 +950,10 @@ spend_items AS (
   CASE WHEN sc.rn = 1 AND sc.tokens_output IS NOT NULL AND sc.tokens_output_basis = 'estimated' THEN 1::bigint ELSE 0::bigint END AS tout_est,
   CASE WHEN sc.rn = 1 AND (sc.kind IN ('agent_run', 'child_agent') OR sc.tokens_output IS NOT NULL) THEN 1::bigint ELSE 0::bigint END AS tout_exp,
   sc.amount::float8 AS cost_val,
-  coalesce(sc.unpriced, 0)::bigint AS unpriced
+  coalesce(sc.unpriced, 0)::bigint AS unpriced,
+  CASE WHEN sc.rn = 1 THEN sc.active_ms END AS active_ms,
+  (sc.rn = 1 AND sc.active_ms IS NOT NULL)::int AS active_have,
+  (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback
  FROM stale_cost_items sc
 )
 SELECT
@@ -963,7 +976,10 @@ SELECT
  sum(tout_est)::bigint AS tout_est,
  sum(tout_exp)::bigint AS tout_exp,
  coalesce(sum(cost_val), 0)::float8 AS cost_val,
- sum(unpriced)::bigint AS unpriced
+ sum(unpriced)::bigint AS unpriced,
+ coalesce(sum(active_ms), 0)::float8 AS active_ms,
+ sum(active_have)::bigint AS active_have,
+ sum(wall_fallback)::bigint AS wall_fallback
 FROM spend_items
 GROUP BY 1, 2, 3, 4, 5, 6
 `
@@ -1001,10 +1017,12 @@ type AnalyticsSpendSummaryRow struct {
 	ToutExp       int64
 	CostVal       float64
 	Unpriced      int64
+	ActiveMs      float64
+	ActiveHave    int64
+	WallFallback  int64
 }
 
-// Single-pass spend_summary rollup over precomputed execution_spend (Index-Only Scan on fast path),
-// falling back to live LATERAL price_entry only for stale rows.
+// Spend uses retained valuations and durations, with live price lookup only for stale rows.
 func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendSummaryParams) ([]AnalyticsSpendSummaryRow, error) {
 	rows, err := q.db.Query(ctx, analyticsSpendSummary,
 		arg.WinFrom,
@@ -1045,6 +1063,9 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 			&i.ToutExp,
 			&i.CostVal,
 			&i.Unpriced,
+			&i.ActiveMs,
+			&i.ActiveHave,
+			&i.WallFallback,
 		); err != nil {
 			return nil, err
 		}
