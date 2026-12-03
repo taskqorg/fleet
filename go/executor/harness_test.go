@@ -24,6 +24,26 @@ func j(s string) M {
 	return v
 }
 
+func TestReviewHarnessCapabilities(t *testing.T) {
+	version := "1.2.3"
+	versions := []contract.HarnessVersion{
+		{Harness: "codex", Expected: version},
+		{Harness: "claude", Expected: version, Observed: &version},
+	}
+	if got := reviewHarnessCapabilities(versions, true); !slices.Equal(got, []string{"claude"}) {
+		t.Fatalf("capabilities with missing Codex = %v, want Claude", got)
+	}
+	versions[0].Observed = &version
+	if got := reviewHarnessCapabilities(versions, false); !slices.Equal(got, []string{"codex"}) {
+		t.Fatalf("capabilities without Claude placement = %v, want Codex", got)
+	}
+	wrong := "1.2.4"
+	versions[1].Observed = &wrong
+	if got := reviewHarnessCapabilities(versions, true); !slices.Equal(got, []string{"codex"}) {
+		t.Fatalf("capabilities with mismatched Claude = %v, want Codex", got)
+	}
+}
+
 func eq(t *testing.T, got any, want string) {
 	t.Helper()
 	var w any

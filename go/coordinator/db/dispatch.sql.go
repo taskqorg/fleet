@@ -993,6 +993,43 @@ func (q *Queries) DispReconciliationPut(ctx context.Context, arg DispReconciliat
 	return err
 }
 
+const dispReviewSiblings = `-- name: DispReviewSiblings :many
+SELECT parent.id AS caller_id, review.id AS review_id
+FROM execution parent
+JOIN session child ON child.created_by_execution_id=parent.id
+JOIN execution review ON review.session_id=child.id
+WHERE parent.host_id=$1::text AND parent.kind='agent_run' AND parent.state='running'
+  AND child.tombstoned_at IS NULL
+  AND review.kind='agent_run' AND review.state='preparing' AND review.host_id IS NULL
+  AND review.data->'dispatch'->>'reviewer'<>''
+`
+
+type DispReviewSiblingsRow struct {
+	CallerID string
+	ReviewID string
+}
+
+// Pending reviews whose callers occupy a full host. Placement follows those reviews across eligible hosts.
+func (q *Queries) DispReviewSiblings(ctx context.Context, hostID string) ([]DispReviewSiblingsRow, error) {
+	rows, err := q.db.Query(ctx, dispReviewSiblings, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DispReviewSiblingsRow
+	for rows.Next() {
+		var i DispReviewSiblingsRow
+		if err := rows.Scan(&i.CallerID, &i.ReviewID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dispRouteDecision = `-- name: DispRouteDecision :exec
 INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner)
 VALUES($1,$2,$3,$4,$5)

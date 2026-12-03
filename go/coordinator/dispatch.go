@@ -327,6 +327,7 @@ type dispatchContext struct {
 	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
+	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
@@ -371,13 +372,33 @@ type dispatchHost struct {
 
 // hostSeen: the fields dispatch reads of a host observation.
 type hostSeen struct {
-	Capabilities   []string              `json:"capabilities"`
-	GitConnections *[]string             `json:"gitConnections"`
-	ProjectRoots   *[]string             `json:"projectRoots"`
-	Load           *hostLoadObservation  `json:"load"`
-	Version        *string               `json:"version"`
-	Drain          *contract.DrainReport `json:"drain"`
-	Update         mergedUpdate          `json:"update"`
+	Platform        string                    `json:"platform"`
+	Capabilities    []string                  `json:"capabilities"`
+	HarnessVersions []contract.HarnessVersion `json:"harnessVersions"`
+	GitConnections  *[]string                 `json:"gitConnections"`
+	ProjectRoots    *[]string                 `json:"projectRoots"`
+	Load            *hostLoadObservation      `json:"load"`
+	Version         *string                   `json:"version"`
+	Drain           *contract.DrainReport     `json:"drain"`
+	Update          mergedUpdate              `json:"update"`
+}
+
+func (o hostSeen) reviewerHarnesses() []string {
+	if contract.HasCapability(o.Capabilities, contract.ReviewHarnessCapabilitiesV1) {
+		return o.Capabilities
+	}
+	// Previous executors advertise codex as a protocol capability and report installed CLI versions separately.
+	var observed []string
+	for _, v := range o.HarnessVersions {
+		// Only the previous executor's win32 report proves that its Claude placement check passed.
+		if v.Harness == reviewClaude && o.Platform != string(contract.PlatformWin32) {
+			continue
+		}
+		if v.Expected != "" && v.Observed != nil && *v.Observed == v.Expected {
+			observed = append(observed, v.Harness)
+		}
+	}
+	return observed
 }
 
 // dispatchAccountRec: a subscription (managed_account) decoded once for dispatch.
@@ -412,7 +433,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
@@ -432,6 +453,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 			return nil, err
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
+		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		upd := &o.Update.UpdateResult
 		if len(o.Update.Parts) > 0 {
@@ -657,8 +679,6 @@ func rawList(v any) []json.RawMessage {
 // causeOf: a skip reason's stall cause key. ponytail: keyed on resolve's messages; structured codes if they start to change.
 func causeOf(a dispatchAccountRec, host, message string) string {
 	switch {
-	case strings.Contains(message, "Paused"):
-		return "subscription:" + a.ID + ":paused"
 	case strings.Contains(message, "not allowed on host"):
 		return "placement:" + host + ":" + deref(a.Harness)
 	case strings.Contains(message, "held by"):
@@ -1079,7 +1099,17 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(fmt.Sprintf("%s is held by %s, who has no grant on %v", id, deref(hv.Holder), jsText(projectID)), "host:"+id+":trust")
 				continue
 			}
-			if deref(hv.Intake) == "paused" {
+			if x.Reviewer != "" {
+				if !contract.HasCapability(k.reviewHarnesses[id], harness) {
+					skip(id+" does not advertise the "+harness+" harness", "host:"+id+":review-harness")
+					continue
+				}
+				if !k.hostOnline(a, id, limitNow) {
+					skip(id+" is offline", "host:"+id+":offline")
+					continue
+				}
+			}
+			if x.Reviewer == "" && deref(hv.Intake) == "paused" {
 				skip(id+" is Paused", "host:"+id+":paused")
 				continue
 			}
@@ -1153,6 +1183,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				c.binding = b
 				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
+					continue
+				}
+				if b != nil && b.paused {
+					skip("Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
+					continue
+				}
+				if x.Reviewer != "" && deref(hv.Intake) == "paused" {
+					skip(id+" is Paused", "host:"+id+":paused")
 					continue
 				}
 				quota := quotaAccountID(s.ID, k.quotaAliases)
@@ -1435,30 +1473,40 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if !claimable(&e) {
 			return nil
 		}
-		if sid := e.SessionID; sid != "" && !txHasLock(q.tx, "session:"+sid) {
-			if canAcquireTxLock(q.tx, "session:"+sid) {
-				// Tried, not waited for: a wait here would hold DISPATCH (and every write queued behind it) until the session's
-				// writer commits; that writer wakes dispatch when it does, and the fallback pass comes back anyway.
-				if busy, err := trySessionLock(q, sid); err != nil || busy {
-					if busy {
-						st.skipped = true
-					}
-					return err
-				}
-				// Re-read after acquiring the session lock so any concurrent session write is visible (a stop does not take it:
-				// the row lock of claimRow serializes with that).
-				e, err = executionGetAs[dispatchExecution](q, id)
-				if err != nil {
-					return err
-				}
-				if !claimable(&e) {
-					return nil
-				}
-			} else {
+		var reviewerSession agentSession
+		sessions := []string{e.SessionID}
+		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
+			reviewerSession, err = sessionByID(q, e.SessionID)
+			if err != nil {
+				return err
+			}
+			// A refused child review must wake its caller even though no start command will report a receipt.
+			sessions = append(sessions, reviewerSession.CreatedBySessionID)
+			slices.Sort(sessions)
+		}
+		locked := false
+		for _, sid := range sessions {
+			if sid == "" || txHasLock(q.tx, "session:"+sid) {
+				continue
+			}
+			if !canAcquireTxLock(q.tx, "session:"+sid) {
 				afterCommit(q, func() {
 					a.wakeDispatch()
 				})
 				return nil
+			}
+			// Never wait for a session writer while holding DISPATCH.
+			if busy, err := trySessionLock(q, sid); err != nil || busy {
+				st.skipped = st.skipped || busy
+				return err
+			}
+			locked = true
+		}
+		if locked {
+			// Stops use the execution row lock in claimRow. Re-read to see concurrent session updates.
+			e, err = executionGetAs[dispatchExecution](q, id)
+			if err != nil || !claimable(&e) {
+				return err
 			}
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
@@ -1501,6 +1549,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
 			return err
+		}
+		var reviewerRefusal string
+		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
+			reviewerRefusal, err = reviewSessionRefusal(q, &e, reviewerSession.CreatedByExecutionID, k, cs)
+			if err != nil {
+				return err
+			}
 		}
 		if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
 			return err
@@ -1695,24 +1750,39 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return nil
 		}
-		if e.PipelineRunID != nil && e.Dispatch.Reviewer != "" && settingsRefuse(cs) {
+		if reviewerRefusal != "" || e.PipelineRunID != nil && e.Dispatch.Reviewer != "" && settingsRefuse(cs) {
 			claimed, err := claimRow(q, id)
 			if err != nil || claimed == nil {
 				return err
 			}
-			if err := raiseReviewerProblem(q, deref(e.projectID()), *e.PipelineRunID, "", reason); err != nil {
-				return err
+			if reviewerRefusal != "" {
+				reason = reviewerRefusal
+			}
+			if e.PipelineRunID != nil {
+				if err := raiseReviewerProblem(q, deref(e.projectID()), *e.PipelineRunID, "", reason); err != nil {
+					return err
+				}
 			}
 			claimed.State, claimed.StopDetail = "failed", reason
 			claimed.WaitReason, claimed.WaitDetail = nil, nil
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
-			claimed.rest["error"] = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+			claimed.rest["finishedAt"] = jsonBytes(nowMs())
+			if e.PipelineRunID != nil {
+				claimed.rest["error"] = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+			} else {
+				claimed.rest["error"] = jsonBytes(reason)
+			}
 			if err := executionPut(q, claimed); err != nil {
 				return err
 			}
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
+			}
+			if reviewerSession.CreatedBySessionID != "" {
+				if err := wake(q, &agentExecution{ID: id, SessionID: e.SessionID}, "failed to place the review. "+reason); err != nil {
+					return err
+				}
 			}
 			return recordDecision(q, claimed, polling, cs, nil)
 		}

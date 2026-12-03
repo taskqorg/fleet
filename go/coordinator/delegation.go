@@ -69,6 +69,7 @@ type delegationResult struct {
 	Events      json.RawMessage `json:"events"`    // the child's event records, passed through
 	ExecutionID string          `json:"executionId"`
 	State       string          `json:"state"`
+	StopDetail  string          `json:"stopDetail,omitempty"`
 }
 
 func delegationGet(q *Request, id string) (delegationRec, error) {
@@ -123,8 +124,10 @@ type delegationExecution struct {
 	ID                string          `json:"id"`
 	SessionID         string          `json:"sessionId,omitempty"`
 	State             string          `json:"state,omitempty"`
+	DirectedBy        string          `json:"directedBy,omitempty"`
 	AgentConfig       json.RawMessage `json:"agentConfig,omitempty"`
 	StopRequested     bool            `json:"stopRequested,omitempty"`
+	StopDetail        string          `json:"stopDetail,omitempty"`
 	ParentExecutionID *string         `json:"parentExecutionId,omitempty"`
 	ContinuationOf    *string         `json:"continuationOf,omitempty"`
 	ChildExecutionID  string          `json:"childExecutionId,omitempty"`
@@ -297,8 +300,12 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		session.Access, session.Branch = "read", new(false)
 	}
 	if reviewer != "" {
-		session.ProjectID, session.HostID, session.DirectedBy = ps.ProjectID, ps.HostID, ps.DirectedBy
+		session.ProjectID, session.HostID = ps.ProjectID, ps.HostID
+		session.DirectedBy = firstString(ps.DirectedBy, parent.DirectedBy, director(q))
 		session.ReviewChoice, session.ReviewPending = reviewer, true
+		if err := preflightReviewSession(q, &session, nil, ""); err != nil {
+			return nil, err
+		}
 	}
 	if err := sessionPut(q, &session); err != nil {
 		return nil, err
@@ -610,7 +617,7 @@ func (a *App) delegationReconcile(q *Request) error {
 			if err != nil {
 				return err
 			}
-			d.Result, d.State = jsonBytes(delegationResult{ExecutionID: child.ID, State: child.State, Events: jsonBytes(evs), Artifacts: jsonBytes(arts)}), "result-retained"
+			d.Result, d.State = jsonBytes(delegationResult{ExecutionID: child.ID, State: child.State, StopDetail: child.StopDetail, Events: jsonBytes(evs), Artifacts: jsonBytes(arts)}), "result-retained"
 			if err := delegationPut(q, &d); err != nil {
 				return err
 			}

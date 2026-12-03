@@ -244,6 +244,158 @@ func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) err
 	})
 }
 
+func preflightReviewSession(q *Request, s *agentSession, attachments []string, callerID string) error {
+	e := dispatchExecution{AgentConfig: s.AgentConfig, DirectedBy: optStr(s.DirectedBy), Dispatch: &dispatchSpec{
+		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
+		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(map[string][]string{"attachments": attachments}),
+	}}
+	var k *dispatchContext
+	// Dispatch can use projectless hosts and subscriptions held by another person. The ranking still applies the
+	// session director's project, host and account authority to every route.
+	cs, err := unscoped(q, func() ([]*candidate, error) {
+		var err error
+		k, err = loadDispatchContext(q, q.ctx())
+		if err != nil {
+			return nil, err
+		}
+		return q.app.reviewerCandidates(q, &e, k, nil, -1)
+	})
+	if err != nil {
+		return err
+	}
+	reason, err := reviewSessionRefusal(q, &e, callerID, k, cs)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return fail(409, reason)
+	}
+	return nil
+}
+
+// reviewSessionRefusal preserves waits that can clear on an online route.
+func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *dispatchContext, cs []*candidate) (string, error) {
+	now := nowMs()
+	for _, c := range cs {
+		if c.Skipped == "" {
+			return "", nil
+		}
+	}
+	routes := reviewRouteHosts(q.app, k, cs, now)
+	if len(routes) == 0 {
+		message := "No compatible online host and subscription for " + reviewLabel(e.Dispatch.Reviewer) + "."
+		if e.Dispatch.Reviewer == reviewClaude {
+			message += " Try codex-reviewer (reviewer: codex with the reviewer role)."
+		}
+		return message, nil
+	}
+	if callerID == "" {
+		return "", nil
+	}
+	caller, err := executionMaybe(q, callerID)
+	if err != nil || caller == nil || caller.State != "running" {
+		return "", err
+	}
+	blocked, err := unscoped(q, func() (bool, error) {
+		return reviewSlotsBlocked(q, k, callerID, deref(caller.HostID), routes, now)
+	})
+	if err != nil || !blocked {
+		return "", err
+	}
+	message := "Review callers occupy all slots on the eligible hosts."
+	if deref(e.Dispatch.Host) != "" {
+		message += " Omit hostId to let Fleet consider other hosts."
+	}
+	return message + " Retry once a calling turn releases a slot.", nil
+}
+
+func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64) []string {
+	var hosts []string
+	for _, c := range candidates {
+		if c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now) {
+			if !slices.Contains(hosts, c.Host) {
+				hosts = append(hosts, c.Host)
+			}
+		}
+	}
+	return hosts
+}
+
+type reviewSlotCaller struct {
+	host   string
+	routes []string
+}
+
+// Follow pending reviews through saturated hosts. A host can eventually free a slot if fewer than its slot
+// limit are held by callers that still need a review. Releasing those callers may free slots on other hosts.
+func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost string, routes []string, now int64) (bool, error) {
+	slots := func(host string) int64 { return hostConcurrencyLimit(k.hosts[host], k.loads[host], now) }
+	open := func(host string) bool { return slots(host) == 0 || k.running[host] < slots(host) }
+	if slices.ContainsFunc(routes, open) {
+		return false, nil
+	}
+	callers := map[string]*reviewSlotCaller{callerID: {host: callerHost, routes: routes}}
+	canFinish := map[string]bool{}
+	visited := map[string]bool{}
+	hosts := slices.Clone(routes)
+	for i := 0; i < len(hosts); i++ {
+		host := hosts[i]
+		if visited[host] || open(host) {
+			continue
+		}
+		visited[host] = true
+		siblings, err := q.db().DispReviewSiblings(q.ctx(), host)
+		if err != nil {
+			return false, err
+		}
+		for _, sibling := range siblings {
+			if sibling.CallerID == callerID || canFinish[sibling.CallerID] {
+				continue
+			}
+			run, err := executionGetAs[dispatchExecution](q, sibling.ReviewID)
+			if err != nil {
+				return false, err
+			}
+			if !claimable(&run) || run.Dispatch == nil || run.Dispatch.Reviewer == "" {
+				continue
+			}
+			cs, err := q.app.executionCandidates(q, &run, k)
+			if err != nil {
+				return false, err
+			}
+			otherRoutes := reviewRouteHosts(q.app, k, cs, now)
+			if len(otherRoutes) == 0 || slices.ContainsFunc(otherRoutes, open) {
+				canFinish[sibling.CallerID] = true
+				delete(callers, sibling.CallerID)
+				continue
+			}
+			c := callers[sibling.CallerID]
+			if c == nil {
+				c = &reviewSlotCaller{host: host}
+				callers[sibling.CallerID] = c
+			}
+			c.routes = append(c.routes, otherRoutes...)
+			hosts = append(hosts, otherRoutes...)
+		}
+	}
+	waiting := map[string]int64{}
+	for _, c := range callers {
+		waiting[c.host]++
+	}
+	canRelease := func(host string) bool { return open(host) || waiting[host] < slots(host) }
+	for changed := true; changed; {
+		changed = false
+		for id, c := range callers {
+			if slices.ContainsFunc(c.routes, canRelease) {
+				delete(callers, id)
+				waiting[c.host]--
+				changed = true
+			}
+		}
+	}
+	return !slices.ContainsFunc(routes, canRelease), nil
+}
+
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
 		return a.rankCandidates(q, e, k)
