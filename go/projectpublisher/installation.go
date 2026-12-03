@@ -471,6 +471,12 @@ func (i *installation) api(ctx context.Context, bearer, method, endpoint string,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusForbidden {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if GitHubRateLimited(resp.Header.Get("X-RateLimit-Remaining"), resp.Header.Get("Retry-After"), string(raw)) {
+				return errors.New("publisher-provider-rate-limited")
+			}
+		}
 		return fmt.Errorf("publisher-provider-http-%d", resp.StatusCode)
 	}
 	if out == nil {
@@ -480,4 +486,10 @@ func (i *installation) api(ctx context.Context, bearer, method, endpoint string,
 		return errors.New("publisher-provider-reply-invalid")
 	}
 	return nil
+}
+
+func GitHubRateLimited(remaining, retryAfter, diagnostic string) bool {
+	diagnostic = strings.ToLower(diagnostic)
+	return remaining == "0" || retryAfter != "" || strings.Contains(diagnostic, "rate limit exceeded") ||
+		strings.Contains(diagnostic, "secondary rate limit") || strings.Contains(diagnostic, "rate_limited")
 }

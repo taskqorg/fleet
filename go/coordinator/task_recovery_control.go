@@ -297,6 +297,12 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	if s.PendingTransition != nil {
 		return nil, fail(409, "A session transition is pending")
 	}
+	if problem, err := executionMergePermissionBlock(q, e); err != nil || problem != "" {
+		if err == nil {
+			err = fail(409, "Publishing is waiting for "+problem)
+		}
+		return nil, err
+	}
 	if reason, err := taskRecoveryConnectionBlock(q, t.ID, e, s); err != nil {
 		return nil, err
 	} else if reason != "" {

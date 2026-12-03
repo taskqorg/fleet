@@ -316,6 +316,7 @@ type candidate struct {
 	move             *placementMove
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
+	mergeProbe       *forgeMergeProbe
 }
 
 type dispatchContext struct {
@@ -567,9 +568,16 @@ type runSettings struct {
 		Forge    bool     `json:"forge"`
 		Tools    []string `json:"tools"`
 	} `json:"execution"`
-	Environments  []projectEnvironment `json:"environments"`
-	Subscriptions []string             `json:"subscriptions"`
-	Repos         []projectRepo        `json:"repos"`
+	Environments []projectEnvironment `json:"environments"`
+	Integration  *struct {
+		Mode        string                            `json:"mode"`
+		AutoMerge   bool                              `json:"autoMerge"`
+		AutoAccept  *bool                             `json:"autoAccept"`
+		MergeMethod string                            `json:"mergeMethod"`
+		CiRerun     *contract.PublishingCIRerunPolicy `json:"ciRerun"`
+	} `json:"integration"`
+	Subscriptions []string      `json:"subscriptions"`
+	Repos         []projectRepo `json:"repos"`
 }
 
 // repoConnection: the git connection of the repository a project runs on a host (its environment's repo, else the
@@ -860,6 +868,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if !design && requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
 		requirements = nil
 	}
+	var permissionProblems map[string]string
+	var mergeReadiness map[string]map[string]observedForgeCheck
+	needsMergeReadiness := requirements != nil && requirements.Forge && publishes(e) && deref(projectID) != "" &&
+		settings.Integration != nil && settings.Integration.Mode == "pr" && settings.Integration.AutoMerge
+	if needsMergeReadiness {
+		var err error
+		permissionProblems, err = projectMergePermissionProblems(q, *projectID)
+		if err != nil {
+			return nil, err
+		}
+		mergeReadiness, err = projectMergeReadiness(q, *projectID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cos := settings.Environments
 	accounts := []dispatchAccountRec{}
 	for _, s := range k.accounts {
@@ -988,9 +1011,27 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(id+" is offline", "host:"+id+":offline")
 				continue
 			}
+			if len(permissionProblems) > 0 {
+				if problem := mergePermissionBlock(permissionProblems, deref(projectID), settings, id); problem != "" {
+					skip(contract.ForgePermissionDenied+": see "+problem, contract.ForgePermissionDenied)
+					continue
+				}
+			}
+			if len(mergeReadiness) > 0 {
+				if reason := mergeReadinessBlock(mergeReadiness, settings, id); reason != "" {
+					skip(reason+". Recheck project readiness after updating access", contract.ForgePermissionDenied)
+					continue
+				}
+			}
 			if requirements != nil && requirements.Forge && publishes(e) && !hostHasProjectPublishingCapability(k.caps[id], settings, id, appReady) {
 				skip("project forge connection unavailable on "+id, "host:"+id+":forge")
 				continue
+			}
+			if needsMergeReadiness {
+				probe := mergeReadinessRoute(settings, id)
+				if probe != nil && mergeReadiness[probe.host][probe.target].Target == "" {
+					c.mergeProbe = probe
+				}
 			}
 			missingTool := ""
 			if requirements != nil {
@@ -1473,6 +1514,23 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					return err
 				}
 			}
+			if best.mergeProbe != nil {
+				waiting, err := ensureForgeMergeProbe(q, deref(e.projectID()), *best.mergeProbe)
+				if err != nil {
+					return err
+				}
+				if waiting {
+					reason, detail := "permission", "Waiting for forge merge permission check on "+best.mergeProbe.host
+					if deref(e.WaitDetail) == detail {
+						return nil
+					}
+					e.WaitReason, e.WaitDetail = &reason, &detail
+					if err := executionPut(q, &e); err != nil {
+						return err
+					}
+					return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: &reason})
+				}
+			}
 			// Lock the row and read it again before the claim: a stop (or any writer) committed since the read above
 			// wins, and none commits between here and this claim. Only before a write, never per candidate: a row lock
 			// gives the pass a transaction id, which holds back the change stream until it ends (stream.go visible).
@@ -1695,7 +1753,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if !isBackpressureCause(cause) && !(e.Dispatch != nil && e.Dispatch.Reviewer != "" && strings.HasSuffix(cause, ":limit")) {
+		if cause != contract.ForgePermissionDenied && !isBackpressureCause(cause) && !(e.Dispatch != nil && e.Dispatch.Reviewer != "" && strings.HasSuffix(cause, ":limit")) {
 			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
 			afterCommit(q, func() { st.add(cause, s) })
 		}

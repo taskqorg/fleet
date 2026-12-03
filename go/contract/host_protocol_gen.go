@@ -697,24 +697,25 @@ func (v *BrowserTargetRef) Validate() error {
 type Capability string
 
 const (
-	CapabilityCodex               Capability = "codex"
-	CapabilityGpt61Sol            Capability = "gpt-6.1-sol"
-	CapabilityLow                 Capability = "low"
-	CapabilityStaticOutput        Capability = "static-output"
-	CapabilitySteer               Capability = "steer"
-	CapabilityNativeFork          Capability = "native-fork"
-	CapabilityArtifactStore       Capability = "artifact-store"
-	CapabilityScript              Capability = "script"
-	CapabilityWorkspaceKeyV1      Capability = "workspace-key-v1"
-	CapabilityStartAccessV1       Capability = "start-access-v1"
-	CapabilityAttachments         Capability = "attachments"
-	CapabilityPublishingCiRerunV1 Capability = "publishing-ci-rerun-v1"
-	CapabilityAgentSiteAccessV1   Capability = "agent-site-access-v1"
-	CapabilityRetentionTeardownV1 Capability = "retention-teardown-v1"
+	CapabilityCodex                      Capability = "codex"
+	CapabilityGpt61Sol                   Capability = "gpt-6.1-sol"
+	CapabilityLow                        Capability = "low"
+	CapabilityStaticOutput               Capability = "static-output"
+	CapabilitySteer                      Capability = "steer"
+	CapabilityNativeFork                 Capability = "native-fork"
+	CapabilityArtifactStore              Capability = "artifact-store"
+	CapabilityScript                     Capability = "script"
+	CapabilityWorkspaceKeyV1             Capability = "workspace-key-v1"
+	CapabilityStartAccessV1              Capability = "start-access-v1"
+	CapabilityAttachments                Capability = "attachments"
+	CapabilityPublishingCiRerunV1        Capability = "publishing-ci-rerun-v1"
+	CapabilityPublishingMergeAdmissionV1 Capability = "publishing-merge-admission-v1"
+	CapabilityAgentSiteAccessV1          Capability = "agent-site-access-v1"
+	CapabilityRetentionTeardownV1        Capability = "retention-teardown-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -729,12 +730,13 @@ func (v Capability) Valid() bool {
 type CheckStatus string
 
 const (
-	CheckStatusOk     CheckStatus = "ok"
-	CheckStatusFailed CheckStatus = "failed"
+	CheckStatusOk      CheckStatus = "ok"
+	CheckStatusFailed  CheckStatus = "failed"
+	CheckStatusUnknown CheckStatus = "unknown"
 )
 
 // CheckStatusValues lists every CheckStatus in schema order.
-var CheckStatusValues = []CheckStatus{CheckStatusOk, CheckStatusFailed}
+var CheckStatusValues = []CheckStatus{CheckStatusOk, CheckStatusFailed, CheckStatusUnknown}
 
 // Valid: v is one of the schema's values.
 func (v CheckStatus) Valid() bool {
@@ -3432,6 +3434,17 @@ func (v *PublishingHostRecord) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*PublishingHostRecord) Closed() bool { return true }
 
+type PublishingHostRecordReply struct {
+	MergeScopeChecked *bool   `json:"mergeScopeChecked,omitempty"`
+	Ok                bool    `json:"ok"`
+	ProblemCode       *string `json:"problemCode,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PublishingHostRecordReply) Validate() error {
+	return nil
+}
+
 // Readiness: data of a readiness event
 type Readiness struct {
 	Checks []ReadinessCheck `json:"checks"`
@@ -4248,7 +4261,7 @@ var (
 	RoutePublishingApp           = HostRoute[PublishingAppRequest, PublishingAppReply]{Path: "/api/hosts/publishing/app", Long: true, Plain: false}
 	RoutePublishingCiClaim       = HostRoute[PublishingCIClaim, OkReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
 	RoutePublishingCiObservation = HostRoute[PublishingCIReport, OkReply]{Path: "/api/hosts/publishing/ci-observation", Long: false, Plain: false}
-	RoutePublishingRecord        = HostRoute[PublishingHostRecord, OkReply]{Path: "/api/hosts/publishing/record", Long: true, Plain: false}
+	RoutePublishingRecord        = HostRoute[PublishingHostRecord, PublishingHostRecordReply]{Path: "/api/hosts/publishing/record", Long: true, Plain: false}
 	RouteReceipts                = HostRoute[Receipt, ReceiptReply]{Path: "/api/hosts/receipts", Long: true, Plain: false}
 	RouteSpans                   = HostRoute[SpanBatchRequest, SpanBatchReply]{Path: "/api/hosts/spans", Long: true, Plain: true}
 	RouteStores                  = HostRoute[StoresRequest, StoresReply]{Path: "/api/hosts/stores", Long: true, Plain: false}

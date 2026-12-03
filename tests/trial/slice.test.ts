@@ -276,7 +276,7 @@ test('a failed host job retains the cause from its receipt or publishing record'
   }, contextFiles: [{path: 'rules.md', text: 'Test fixture.'}]}}));
   const h = await host(hostId);
   const poll = async (q = '') => ok(await h('/api/hosts/poll' + q, {
-    platform: 'linux', capabilities: [`publishing:gitlab:${forgeHost}:${repo}`], stores: [], problems: [],
+    platform: 'linux', capabilities: [`publishing:gitlab:${forgeHost}:${repo}`, 'publishing-merge-admission-v1'], stores: [], problems: [],
   }));
   await poll();
   for (const source of ['receipt', 'record before receipt', 'record after receipt']) {

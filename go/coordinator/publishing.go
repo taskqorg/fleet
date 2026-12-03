@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,13 +35,6 @@ type publishingProjectSettings struct {
 	Worktree *struct {
 		BranchPrefix string `json:"branchPrefix"`
 	} `json:"worktree"`
-	Integration *struct {
-		Mode        string                            `json:"mode"`
-		AutoMerge   bool                              `json:"autoMerge"`
-		AutoAccept  *bool                             `json:"autoAccept"`
-		MergeMethod string                            `json:"mergeMethod"`
-		CiRerun     *contract.PublishingCIRerunPolicy `json:"ciRerun"`
-	} `json:"integration"`
 }
 
 type publishingCmdOutcome struct {
@@ -846,8 +840,8 @@ func observedPublishingCheck(state string) contract.ThreadDeliveryStage {
 	}
 }
 
-func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contract.OkReply, error) {
-	var none contract.OkReply
+func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+	var none contract.PublishingHostRecordReply
 	if b.HostId != q.hostID() {
 		return none, fail(403, "Host rejected")
 	}
@@ -860,17 +854,20 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	if deref(b.Error) != "" {
 		outcome = "failed"
 	}
+	var problem string
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(wq *Request) error {
 		if !hostHolderAllowsProject(wq, wq.host.Holder, rec.ProjectId) {
 			return fail(403, "Publishing host project rejected")
 		}
 		sourceID := execID
 		commandResult := false
+		var command agentCommand
 		if cmdID != "" {
 			cmd, err := commandOf(wq, b.HostId, execID, cmdID, "Publishing record rejected")
 			if err != nil {
 				return err
 			}
+			command = cmd
 			if cmd.Kind == string(contract.CommandKindPublishing) {
 				commandResult = true
 				var payload contract.PublishingCommandPayload
@@ -903,8 +900,26 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				}
 			}
 		}
-		if err := observePublishingBlockers(wq, b); err != nil {
+		code, err := recordLegacyMergePermission(wq, b, command, sourceID)
+		if err != nil {
 			return err
+		}
+		problem = code
+		if action == contract.ForgeMergeScopeCheck {
+			return nil
+		}
+		mayObserve := true
+		if action == "request_merge" && outcome == "completed" {
+			var err error
+			mayObserve, err = mayObserveMergeReceipt(wq, b, command)
+			if err != nil {
+				return err
+			}
+		}
+		if mayObserve {
+			if err := observePublishingBlockers(wq, b); err != nil {
+				return err
+			}
 		}
 		if err := audit(wq, "publishing:"+b.Repo, action, nil, b, auditExtra{
 			ProjectID: b.ProjectId,
@@ -930,7 +945,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				pubCmdOutcomes[cmdID] = publishingCmdOutcome{
 					reported: true,
 					outcome:  outcome,
-					errMsg:   deref(b.Error),
+					errMsg:   contract.MergePermissionProblemDetail(deref(b.Error), problem),
 					result:   b.Result,
 				}
 			}
@@ -945,7 +960,11 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	if err != nil {
 		return none, err
 	}
-	return contract.OkReply{Ok: true}, nil
+	reply := contract.PublishingHostRecordReply{Ok: true, ProblemCode: optStr(problem)}
+	if action == contract.ForgeMergeScopeCheck {
+		reply.MergeScopeChecked = ptr(true)
+	}
+	return reply, nil
 }
 
 type publishingMutationParams struct {
@@ -1074,6 +1093,16 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return "", "", "", fail(404, "Repository is not granted by project")
 	}
 
+	if p.action == "request_merge" {
+		target := mergePermissionTarget(chosenRef, firstString(chosen.DefaultBranch, "main"))
+		code, err := openMergePermissionCode(q, projectID, target)
+		if err != nil {
+			return "", "", "", err
+		}
+		if code != "" {
+			return "", "", "", &mergeAdmissionHold{code: code, source: deref(p.sourceExecutionID)}
+		}
+	}
 	app := projectpublisher.Required(chosenRef)
 	if app && (p.action == "cancel_merge_request" || p.action == "request_merge") {
 		// Match the App callback's order: publishing lock before design's task lock.
@@ -1146,6 +1175,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return !p.excludeHosts[h.id] &&
 			(requireHost == "" || h.id == requireHost) &&
 			(len(envHosts) == 0 || envHosts[h.id]) &&
+			(p.action != "request_merge" || app || contract.HasCapability(h.caps, string(contract.CapabilityPublishingMergeAdmissionV1))) &&
 			hostHolderAllowsProject(q, h.holder, projectID)
 	})
 	if targetHost == "" {
@@ -1280,6 +1310,16 @@ func insertPublishingCommand(q *Request, targetHost, cmdID string, payload contr
 	return nil
 }
 
+// A hold must commit its execution association before returning the refusal.
+type mergeAdmissionHold struct {
+	code   string
+	source string
+}
+
+func (e *mergeAdmissionHold) Error() string {
+	return mergeOnHold(e.code)
+}
+
 func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep, error) {
 	var none Rep
 	if strings.TrimSpace(p.requestID) == "" {
@@ -1301,6 +1341,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 	for {
 		var projectID, targetHost, cmdID string
 		var cachedReply json.RawMessage
+		var permissionHold *mergeAdmissionHold
 		runWrite := func(wq *Request) error {
 			pid := deref(p.projectID)
 			if pid == "" && deref(p.sourceExecutionID) != "" {
@@ -1319,6 +1360,9 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 			}
 			var err error
 			projectID, targetHost, cmdID, err = resolvePublishingTarget(wq, p)
+			if errors.As(err, &permissionHold) {
+				return associateMergePermission(wq, permissionHold.source, permissionHold.code)
+			}
 			return err
 		}
 		if q.tx == nil && q.app != nil {
@@ -1335,6 +1379,9 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 				}
 				return none, err
 			}
+		}
+		if permissionHold != nil {
+			return none, fail(403, permissionHold.Error())
 		}
 		if len(cachedReply) > 0 {
 			if err := json.Unmarshal(cachedReply, &none); err == nil {
@@ -1361,6 +1408,9 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 			msg := out.errMsg
 			if msg == "" {
 				msg = "Publishing action failed"
+			}
+			if p.action == "request_merge" && strings.HasPrefix(msg, contract.ForgePermissionDenied+":") {
+				return none, fail(403, msg)
 			}
 			if strings.Contains(msg, "head changed") || strings.Contains(msg, "draft") || strings.Contains(msg, "not open") {
 				return none, fail(409, msg)

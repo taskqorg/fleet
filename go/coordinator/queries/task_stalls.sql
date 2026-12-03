@@ -42,6 +42,7 @@ WITH signals AS (
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
+      AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
       AND task_recovery_question_cause(qq.kind::text, qq.asked_by, qq.data) IS NULL
       AND qq.asked_at <= sqlc.arg(now_at)::timestamptz - interval '30 minutes'
     ORDER BY qq.asked_at, qq.seq LIMIT 1

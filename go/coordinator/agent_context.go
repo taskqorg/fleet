@@ -14,6 +14,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -1026,10 +1027,20 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 			HostID string `json:"hostId"`
 		} `json:"environments"`
 		Roles map[string]json.RawMessage `json:"roles"`
+		Repos []projectRepo              `json:"repos"`
 	}](project)
-	seen := map[string]bool{}
+	hosts := make([]string, 0, len(settings.Environments)+1)
 	for _, env := range settings.Environments {
-		hid := env.HostID
+		hosts = append(hosts, env.HostID)
+	}
+	if pid == "fleet" && slices.ContainsFunc(settings.Repos, func(r projectRepo) bool {
+		ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
+		return ok && projectpublisher.Required(ref)
+	}) {
+		hosts = append(hosts, projectpublisher.Executor)
+	}
+	seen := map[string]bool{}
+	for _, hid := range hosts {
 		if seen[hid] {
 			continue
 		}

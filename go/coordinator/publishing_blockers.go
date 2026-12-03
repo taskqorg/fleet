@@ -25,6 +25,7 @@ type deliveryBlocker struct {
 	Host        string `json:"host,omitempty"`
 	Repo        string `json:"repo,omitempty"`
 	Branch      string `json:"branch"`
+	Base        string `json:"baseBranch,omitempty"`
 	Number      int64  `json:"number,omitempty"`
 	Head        string `json:"headSha,omitempty"`
 	Run         int64  `json:"runId,omitempty"`
@@ -137,13 +138,19 @@ func (d deliveryBlocker) changeURL() string {
 }
 
 func (d deliveryBlocker) cause(project string) string {
+	if d.mergePermission() {
+		return "problem:publishing-merge-permission:" + frameHash([]string{project, d.Provider, d.Host, strings.ToLower(d.Repo), d.Base})
+	}
 	return "problem:publishing-blocker:" + sha256Text(fmt.Sprintf("%s|%s|%s|%s|%d|%s|%d|%d|%s|%s",
 		project, d.Host, strings.ToLower(d.Repo), d.Branch, d.Number, d.Head, d.Run, d.Attempt, d.Operation, d.Reason))
 }
 
 func raiseDeliveryBlocker(q *Request, project, taskCode string, d deliveryBlocker) (db.Problem, error) {
 	label := strings.ReplaceAll(d.Operation, "_", " ") + ": " + strings.ReplaceAll(d.Reason, "_", " ")
-	if change := d.changeLabel(); change != "" {
+	if d.mergePermission() {
+		label = "Forge merge permission denied for " + d.Repo + " @ " + d.Base
+	}
+	if change := d.changeLabel(); change != "" && !d.mergePermission() {
 		label += " on " + change
 	}
 	if taskCode != "" {
@@ -294,6 +301,9 @@ func deliveryAuthorityCurrent(q *Request, p db.Problem, data deliveryAuthorityQu
 	if policy != data.Policy {
 		return false, nil
 	}
+	if data.Target.mergePermission() {
+		return true, nil
+	}
 	t, err := taskLoad(q, data.Target.Task)
 	if errors.Is(err, errNotFound) {
 		return false, nil
@@ -347,13 +357,18 @@ func withdrawDeliveryAuthority(q *Request, p db.Problem, data deliveryAuthorityQ
 			return err
 		}
 	}
-	if _, err := settleTask(q, data.Target.Task, ""); err != nil && !errors.Is(err, errNotFound) {
-		return err
+	if data.Target.Task != "" {
+		if _, err := settleTask(q, data.Target.Task, ""); err != nil && !errors.Is(err, errNotFound) {
+			return err
+		}
 	}
 	return nil
 }
 
 func closeDeliveryBlocker(q *Request, p db.Problem, closeReason, reason string) error {
+	if err := requireMergePermissionRepair(q, p); err != nil {
+		return err
+	}
 	if p.QuestionID != nil {
 		qu, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -377,7 +392,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	if decision == nil || !deliveryAuthorityKind(r.Kind, decision.Authority) || len(r.Options) != 0 {
 		return contract.ProblemEscalateReply{}, fail(400, "A delivery problem requires structured owner authority. Keep diagnostics and routine retries with Problems duty")
 	}
-	if !contract.ValidPublishingSHA(target.Head) && (target.Number > 0 || decision.Authority != "project_grant") {
+	if !target.mergePermission() && !contract.ValidPublishingSHA(target.Head) && (target.Number > 0 || decision.Authority != "project_grant") {
 		return contract.ProblemEscalateReply{}, fail(409, "An authority decision needs an exact delivery head")
 	}
 	title := strings.TrimSpace(r.Text)
@@ -386,8 +401,10 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		return contract.ProblemEscalateReply{}, err
 	}
 	project := deref(p.ProjectID)
-	if err := validateReportedDelivery(q, project, target, p.SeenAt); err != nil {
-		return contract.ProblemEscalateReply{}, err
+	if !target.mergePermission() {
+		if err := validateReportedDelivery(q, project, target, p.SeenAt); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
 	}
 	rows, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{Host: optStr(target.Host), Repo: optStr(target.Repo), ProjectID: &project})
 	if err != nil {
@@ -419,11 +436,17 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	code := problemCode(p.Seq)
 	data := deliveryAuthorityQuestion{ProblemID: p.ID, Problem: code, Decision: *decision, Policy: policy, Target: target}
-	task, err := taskLoad(q, target.Task)
-	if err != nil {
-		return contract.ProblemEscalateReply{}, err
+	taskID, subject := "", target.Repo+" @ "+target.Base
+	if target.Task != "" {
+		task, err := taskLoad(q, target.Task)
+		if err != nil && (!target.mergePermission() || !errors.Is(err, errNotFound)) {
+			return contract.ProblemEscalateReply{}, err
+		}
+		if err == nil && deref(task.ProjectID) == project && deliveryTaskActive(task.State) {
+			taskID, subject = task.ID, firstString(deref(task.Code), task.Title)
+		}
 	}
-	if deref(task.ProjectID) != project || !deliveryTaskActive(task.State) {
+	if taskID == "" && !target.mergePermission() {
 		return contract.ProblemEscalateReply{}, fail(409, "The delivery task is no longer active")
 	}
 	botName, err := q.db().ProblemOwnerName(q.ctx(), bot)
@@ -431,18 +454,26 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		return contract.ProblemEscalateReply{}, err
 	}
 	text := fmt.Sprintf("%s\n\n%s · %s · %s → Fleet owner\n%s\nCheck: %s\n%s\nAttempts: %s\nStill unknown: %s\nWaiting: %s\n\n%s\nRecommended: %s",
-		title, deref(task.Code), code, botName, p.Text, decision.Check, decision.Diagnosis, decision.Attempts, decision.Uncertainty,
+		title, subject, code, botName, p.Text, decision.Check, decision.Diagnosis, decision.Attempts, decision.Uncertainty,
 		decision.Waiting, consequences, decision.Recommendation)
 	text += "\nAuthority: " + authority
 	if link := target.changeURL(); link != "" {
 		text += "\n" + link
 	}
 	by := actor(q, "fleet")
-	return askProblemDecision(q, p, questionAsk{
+	ask := questionAsk{
 		Kind: "operator_decision", Text: text, Options: jsonBytes(deliveryAuthorityOptions{Choices: choices, DeliveryAuthority: true}),
-		AskedBy: &by, ProjectID: project, TaskID: target.Task, SessionID: optStr(session), Data: jsonBytes(data),
+		AskedBy: &by, ProjectID: project, TaskID: taskID, SessionID: optStr(session), Data: jsonBytes(data),
 		DirectToOwner: true,
-	}, "")
+	}
+	if target.mergePermission() {
+		question, err := askQuestionAs(q, ask)
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		return linkProblemEscalation(q, p.ID, question)
+	}
+	return askProblemDecision(q, p, ask, "")
 }
 
 // The first choice is primary on every surface. Keep the recommendation and each
@@ -525,6 +556,9 @@ func checkDeliveryAuthorityAnswer(q *Request, id string, d deliveryAuthorityQues
 	}
 	if !current || deref(p.QuestionID) != id {
 		return fail(409, "This delivery authority decision is stale")
+	}
+	if d.Target.mergePermission() {
+		return nil
 	}
 	return validateReportedDelivery(q, deref(p.ProjectID), d.Target, p.SeenAt)
 }

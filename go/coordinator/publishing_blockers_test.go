@@ -33,7 +33,8 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	)
 	sha := strings.Repeat("a", 40)
 	settings := doc{"id": project, "name": "CI escalations", "contextFiles": []string{"rules.md"},
-		"repos": []doc{{"id": "main", "remote": "https://github.com/example/repo", "forge": "github"}}}
+		"repos":     []doc{{"id": "main", "remote": "https://github.com/example/repo", "forge": "github"}},
+		"execution": doc{"forge": true}, "integration": doc{"mode": "pr", "autoMerge": true}}
 	var roster contract.PeopleSetReply
 	e.opInto(t, "people_set", doc{"people": []doc{
 		{"email": testOwnerEmail, "name": "Owner", "roles": []string{"operator", "architect"}, "owner": true},
@@ -354,6 +355,228 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		}
 		return nil
 	})
+	t.Run("ForgeMergePermission", func(t *testing.T) {
+		const host = "merge-fixture-host"
+		started := time.Now()
+		for _, ref := range []contract.RepoRef{
+			{Provider: "github", Host: "github.com", Slug: "example/repo"},
+			{Provider: "gitlab", Host: "gitlab.example.test", Slug: "example/repo"},
+		} {
+			reports := make([]contract.PublishingHostRecord, 3)
+			for i := range reports {
+				sid, source, job, cmd := newID(), newID(), newID(), newID()
+				kind := string(contract.CommandKindPublishing)
+				var workspace string
+				if i == 2 && ref.Provider == "github" {
+					kind, workspace, job = string(contract.CommandKindStart), newID(), source
+				}
+				branch, base, head := "fleet/"+contract.WorkspaceSession(sid, workspace), "main", strings.Repeat(string(rune('b'+i)), 40)
+				number := int64(20 + i)
+				action, request := "request_merge", "fixture-"+cmd
+				write(func(q *Request) error {
+					if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: task, DirectedBy: memberEmail}); err != nil {
+						return err
+					}
+					if err := executionWrite(q, &agentExecution{ID: source, SessionID: sid, ProjectID: project, TaskID: task, State: "running", HostID: ptr(host)}); err != nil {
+						return err
+					}
+					if kind == string(contract.CommandKindStart) {
+						return commandPut(q, &agentCommand{ID: cmd, ExecutionID: source, SessionID: sid, ProjectID: project, HostID: host,
+							Kind: kind, Status: "started", Payload: jsonBytes(contract.StartPayload{WorkspaceKey: &workspace})})
+					}
+					if err := executionWrite(q, &agentExecution{ID: job, ProjectID: project, HostID: ptr(host), State: "preparing", Actor: "program-worker"}); err != nil {
+						return err
+					}
+					payload := contract.PublishingCommandPayload{ProjectId: project, Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug,
+						Action: action, RequestId: request, Number: &number, Branch: &branch, BaseBranch: base, ExpectedHeadSha: &head, SourceExecutionId: &source}
+					if i == 1 {
+						payload.Branch = nil // number-only merge request
+					}
+					return commandPut(q, &agentCommand{ID: cmd, ExecutionID: job, ProjectID: project, HostID: host,
+						Kind: "publishing", Status: "started", Payload: jsonBytes(payload)})
+				})
+				msg := contract.MergePermissionError(401+2*i, base, contract.ForgeMergePermission{
+					Actor: "invented-bot", Rule: "Maintainer", CanMerge: new(false),
+				}).Error()
+				reports[i] = contract.PublishingHostRecord{HostId: host, Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug,
+					ProjectId: ptr(project), Action: &action, RequestId: &request, CommandId: &cmd, ExecutionId: &job, SourceExecutionId: &source,
+					Branch: branch, BaseBranch: &base, HeadSha: head, Number: number, Error: &msg, State: "FAILED"}
+			}
+			req := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+			unauthorized := reports[0]
+			unauthorized.HeadSha = strings.Repeat("f", 40)
+			if _, err := publishingRecordRoute(req, &unauthorized); err == nil {
+				t.Fatal("accepted a refusal without a bound admission")
+			}
+			for _, report := range reports {
+				probe := report
+				probe.Action, probe.Error = ptr(contract.ForgeMergeScopeCheck), nil
+				ack, err := publishingRecordRoute(req, &probe)
+				if err != nil || !isTrue(ack.MergeScopeChecked) || ack.ProblemCode != nil {
+					t.Fatalf("valid merge was not admitted: %+v, %v", ack, err)
+				}
+			}
+			var codes [2]string
+			var failures [2]error
+			for i := range reports[:2] {
+				wg.Go(func() {
+					req := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+					reply, err := publishingRecordRoute(req, &reports[i])
+					codes[i], failures[i] = deref(reply.ProblemCode), err
+				})
+			}
+			wg.Wait()
+			if failures[0] != nil || failures[1] != nil || codes[0] == "" || codes[0] != codes[1] {
+				t.Fatalf("%s reports did not coalesce: %v, %v", ref.Provider, codes, failures)
+			}
+			replay, err := publishingRecordRoute(req, &reports[0])
+			if err != nil || deref(replay.ProblemCode) != codes[0] {
+				t.Fatalf("refusal replay did not read back the original Problem: %+v, %v", replay, err)
+			}
+			wrongBase := reports[0]
+			wrongBase.BaseBranch = ptr("unrelated")
+			if _, err := publishingRecordRoute(req, &wrongBase); err == nil {
+				t.Fatal("merge receipt accepted for an unauthorized base")
+			}
+			preflight := reports[1]
+			preflight.Action, preflight.Error = ptr(contract.ForgeMergeScopeCheck), nil
+			held, err := publishingRecordRoute(req, &preflight)
+			if err != nil || !isTrue(held.MergeScopeChecked) || deref(held.ProblemCode) != codes[0] {
+				t.Fatalf("a running worker missed the merge hold: %+v, %v", held, err)
+			}
+			write(func(q *Request) error {
+				p, err := problemFind(q, codes[0], "")
+				if err != nil {
+					return err
+				}
+				worker, err := getExecution(q, deref(reports[1].SourceExecutionId))
+				if err != nil {
+					return err
+				}
+				if blocker, err := executionMergePermissionBlock(q, &worker); err != nil || blocker != codes[0] {
+					t.Fatalf("durable retry hold missing: %q, %v", blocker, err)
+				}
+				if err := requireMergePermissionRepair(q, p); err == nil {
+					t.Fatal("permission hold could close before verified repair")
+				}
+				if p.Count != 2 || deref(p.OwnerBotID) != bot || p.SeenAt.Sub(started) > 5*time.Minute {
+					t.Fatalf("unexpected Problem aggregation or duty owner: %+v", p)
+				}
+				var evidence publishingBlockerData
+				if err := json.Unmarshal(p.Data, &evidence); err != nil {
+					return err
+				}
+				if !strings.Contains(evidence.Delivery.Observation, "invented-bot") || evidence.Delivery.Base != "main" {
+					t.Fatalf("lost refusal evidence: %+v", evidence)
+				}
+				targets, err := projectMergePermissionProblems(q, project)
+				if err != nil {
+					return err
+				}
+				settings := runSettings{Repos: []projectRepo{{Remote: "https://" + ref.Host + "/" + ref.Slug, Forge: ref.Provider}}}
+				if got := mergePermissionBlock(targets, project, settings, host); got != codes[0] {
+					t.Fatalf("publishing dispatch would repeat the refused target: %q", got)
+				}
+				if got := mergePermissionBlock(targets, "another-project", settings, host); got != "" {
+					t.Fatalf("blocked an unrelated project's dispatch: %q", got)
+				}
+				return nil
+			})
+			ask.Id, ask.Text = codes[0], "May the publishing actor receive merge access?"
+			var unrelated string
+			if ref.Provider == "github" {
+				write(func(q *Request) error {
+					var err error
+					unrelated, err = askQuestionAs(q, questionAsk{
+						Kind: "operator_decision", Text: "Choose an unrelated task option",
+						ProjectID: project, TaskID: task, DirectToOwner: true,
+					})
+					return err
+				})
+			}
+			question := escalate(ask)
+			if question == unrelated {
+				t.Fatal("merge permission reused an unrelated task question")
+			}
+			if _, err := asAgent(botRun, "problem_escalate", ask); err == nil {
+				t.Fatal("duplicate owner question accepted")
+			}
+			write(func(q *Request) error {
+				cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+				if err == nil && !slices.ContainsFunc(cards, func(card db.TelegramPrivateDecisionsRow) bool {
+					return card.ID == question && strings.Contains(card.Text, "→ Fleet owner")
+				}) {
+					t.Fatalf("question %s did not reach the owner-only channel", question)
+				}
+				return err
+			})
+			if ref.Provider == "github" {
+				assertStaleCIDoesNotResolve := func(q *Request, p db.Problem) error {
+					var data publishingBlockerData
+					if err := json.Unmarshal(p.Data, &data); err != nil {
+						return err
+					}
+					d := data.Delivery
+					row := db.PublishingCiRecovery{ProjectID: project, Repo: ref.Slug, Number: d.Number, HeadSha: d.Head}
+					target := ciRecoveryPayload{Target: contract.PublishingCommandPayload{Host: ref.Host, Branch: &d.Branch}}
+					if err := observeCIRecoveryBlockers(q, row, target, contract.PublishingCIObservation{Reason: "stale_head"}); err != nil {
+						return err
+					}
+					updated, err := q.db().ProblemGet(q.ctx(), p.ID)
+					if err == nil && updated.State != "open" {
+						t.Fatalf("stale CI resolved the permission Problem: %s", updated.State)
+					}
+					return err
+				}
+				// A check requested after the refusal is the close prerequisite.
+				readiness := contract.Readiness{HostId: host, Ok: true, Checks: []contract.ReadinessCheck{{
+					Check: "forge-merge", Target: contract.ForgeMergeTarget("https://github.com/example/repo", "main"), Status: contract.CheckStatusOk,
+				}}}
+				observe := func(requestedAt time.Time) {
+					job, cmd := newID(), newID()
+					write(func(q *Request) error {
+						if err := executionWrite(q, &agentExecution{ID: job, ProjectID: project, HostID: ptr(host), State: "succeeded",
+							Actor: "program-worker", CreatedAt: requestedAt.UnixMilli()}); err != nil {
+							return err
+						}
+						return commandPut(q, &agentCommand{ID: cmd, ExecutionID: job, ProjectID: project, HostID: host,
+							Kind: "readiness", Status: "completed", Payload: jsonBytes(doc{})})
+					})
+					exec(`INSERT INTO event(id, execution_id, project_id, type, event_seq, payload)
+						VALUES ($1,$2,$3,'readiness',0,$4)`, cmd+"-0", job, project, jsonBytes(doc{"data": readiness}))
+				}
+				observe(started.Add(-time.Second))
+				var seenAt time.Time
+				write(func(q *Request) error {
+					p, err := problemFind(q, codes[0], "")
+					if err != nil {
+						return err
+					}
+					seenAt = p.SeenAt
+					if err := requireMergePermissionRepair(q, p); err == nil {
+						t.Fatal("a delayed readiness check requested before the refusal cleared it")
+					}
+					return assertStaleCIDoesNotResolve(q, p)
+				})
+				observe(seenAt.Add(time.Millisecond))
+				write(func(q *Request) error {
+					p, err := problemFind(q, codes[0], "")
+					if err != nil {
+						return err
+					}
+					if err := assertStaleCIDoesNotResolve(q, p); err != nil {
+						return err
+					}
+					return closeDeliveryBlocker(q, p, "cleared", "Verified permission restored")
+				})
+				late, err := publishingRecordRoute(req, &reports[2])
+				if err != nil || late.ProblemCode != nil {
+					t.Fatalf("a refusal admitted before repair reopened the permission hold: %+v, %v", late, err)
+				}
+			}
+		}
+	})
+
 }
 
 // T-FLT-143: a replaced head pipeline withdraws its decision. A different

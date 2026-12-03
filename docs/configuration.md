@@ -235,18 +235,20 @@ A project whose toolchain the hosts do not carry (PHP, Composer, a database) dec
 
 ### Readiness
 
-`project_readiness` sends one read-only `readiness` command to each environment host (`go/executor/readiness.go`). Each check is `ok | failed` with a reason code; no raw stderr or secret leaves the host.
+`project_readiness` sends one read-only `readiness` command to each environment host and includes the repository GitHub App mediator when it is on another host (`go/executor/readiness.go`). Checks report `ok`, `failed`, or `unknown` with sanitized evidence or a reason.
 
 - `checkout`: `checkoutPath/.git` exists.
 - `remote`: `git ls-remote --exit-code <remote> HEAD` with the connection's credential; reasons `ls-remote-{network-unreachable|repo-missing-or-denied|auth-denied|repo-missing|head-missing|unclassified}-exit-<code>`, `invalid-remote`, `git-unavailable`, and the connection's own `connection-missing` (the host holds no key of that name), `connection-invalid`, `connection-path-invalid`, `connections-unconfigured` (no `FLEET_CONNECTIONS_DIR`) or `known-hosts-missing` (the shared `known_hosts` of the connections directory). `repo-missing-or-denied` is GitLab's single answer for a project that does not exist and for a deploy key not added to it.
 
 Readiness runs on the hosts, so it is the evidence for repository access. A network error in an agent's native shell is not: that shell is sandboxed and may have no network.
+- `forge-merge`: [publishing API visibility and merge authority for each repository’s default branch](contracts/execution-and-dispatch.md#readiness-and-placement).
+- `forge-pipeline`: [whether GitLab requires a successful, non-skipped pipeline](contracts/project-publishing.md#project-publishing).
 - `setup`: a setup script given as a path exists in the checkout.
 - `accounts`: each host account bound for a role harness is `ready`.
 - `claude-placement` and `claude-login` for projects with a Claude role ([Host settings: Claude placement](#host-settings-claude-placement)).
 - `harness:<harness>`, ok with reason `not-offered`, for a role's harness the host leaves off on purpose: no account of it in the host's registry, or Claude with no placement (PDS18). Dispatch never sends that harness there, so it is no failure and the harness gets no checks of its own.
 
-Not built: push dry-run or token permission check, `gh auth status`, registry and cloud whoami, toolchain versions, scratch worktree create and remove, coordinator-side checks that context files and role profiles resolve.
+Not built: push dry-run, `gh auth status`, registry and cloud whoami, toolchain versions, scratch worktree create and remove, coordinator-side checks that context files and role profiles resolve.
 
 ## Consistent preparation
 

@@ -35,7 +35,7 @@ func notOffered(harness, target string) contract.ReadinessCheck {
 func readinessFailure(r contract.Readiness) string {
 	var failed []string
 	for _, c := range r.Checks {
-		if c.Status != contract.CheckStatusFailed {
+		if c.Status == contract.CheckStatusOk {
 			continue
 		}
 		f := c.Check
@@ -300,6 +300,11 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 			forgeErr = "forge-repository-not-granted"
 		}
 		checks = append(checks, check("forge", host, forgeErr))
+	}
+	if execution.Forge != nil && *execution.Forge {
+		for _, repo := range project.Repos {
+			checks = append(checks, forgeReadinessChecks(repo, host)...)
+		}
 	}
 	for _, name := range sortedKeysOf(accounts) {
 		a := accounts[name]

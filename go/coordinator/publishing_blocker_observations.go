@@ -129,6 +129,9 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 		if err := json.Unmarshal(p.Data, &data); err != nil {
 			return err
 		}
+		if data.Delivery.mergePermission() {
+			continue
+		}
 		repo := s.repos[data.Delivery.repositoryKey()]
 		if repo != nil && slices.Contains(repo.projects, deref(p.ProjectID)) &&
 			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, true) {
@@ -175,6 +178,9 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 }
 
 func publishingBlockerResolution(d deliveryBlocker, b *contract.PublishingHostRecord) string {
+	if d.mergePermission() {
+		return "" // Problems duty verifies the publishing identity after the owner restores access.
+	}
 	if d.Provider != b.Provider || d.Branch != b.Branch || d.Number != 0 && d.Number != b.Number {
 		return ""
 	}
@@ -239,7 +245,7 @@ func observeCIRecoveryBlockers(q *Request, row db.PublishingCiRecovery, p ciReco
 			return err
 		}
 		d := data.Delivery
-		if d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
+		if d.mergePermission() || d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
 			continue
 		}
 		if o.Reason == "stale_head" || d.Run == row.RunNumber &&

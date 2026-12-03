@@ -322,6 +322,70 @@ func (q *Queries) HandoffsByState(ctx context.Context, state string) ([]Handoff,
 	return items, nil
 }
 
+const projectForgeReadiness = `-- name: ProjectForgeReadiness :many
+SELECT DISTINCT ON (c.host_id, item->>'target') c.host_id, item::jsonb AS data,
+ (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}$' THEN (e.data->>'createdAt')::bigint ELSE 0 END)::bigint AS requested_at_ms
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+JOIN event v ON v.execution_id = e.id AND NOT v.delta AND v.type = 'readiness'
+ AND v.payload->'data'->>'hostId' = c.host_id
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.payload->'data'->'checks') = 'array'
+ THEN v.payload->'data'->'checks' ELSE '[]'::jsonb END) item
+WHERE e.project_id = $1::text AND c.host_id IS NOT NULL AND
+ ((e.kind = 'host_job' AND c.kind = 'readiness' AND c.status IN ('completed', 'failed')) OR
+  (e.kind = 'agent_run' AND c.kind = 'start' AND c.status = 'failed'))
+ AND item->>'check' = 'forge-merge' AND item->>'status' IN ('ok', 'failed', 'unknown')
+ORDER BY c.host_id, item->>'target', (item->>'status' <> 'unknown') DESC, c.seq DESC, v.seq DESC
+`
+
+type ProjectForgeReadinessRow struct {
+	HostID        *string
+	Data          []byte
+	RequestedAtMs int64
+}
+
+// Unreadable checks cannot replace an observed permission decision for another
+// branch or an earlier definitive decision on the same publishing route.
+func (q *Queries) ProjectForgeReadiness(ctx context.Context, projectID string) ([]ProjectForgeReadinessRow, error) {
+	rows, err := q.db.Query(ctx, projectForgeReadiness, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectForgeReadinessRow
+	for rows.Next() {
+		var i ProjectForgeReadinessRow
+		if err := rows.Scan(&i.HostID, &i.Data, &i.RequestedAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectMergeProbe = `-- name: ProjectMergeProbe :one
+SELECT status::text AS status FROM command
+WHERE project_id = $1::text AND host_id = $2::text AND kind = 'readiness'
+ AND payload->'payload'->>'forgeMergeProbe' = $3::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type ProjectMergeProbeParams struct {
+	ProjectID string
+	HostID    string
+	Target    string
+}
+
+func (q *Queries) ProjectMergeProbe(ctx context.Context, arg ProjectMergeProbeParams) (string, error) {
+	row := q.db.QueryRow(ctx, projectMergeProbe, arg.ProjectID, arg.HostID, arg.Target)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const queuedActiveMessages = `-- name: QueuedActiveMessages :many
 SELECT id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload, seq, updated_at, tombstoned_at FROM queued_message
 WHERE state IN ('queued','steering') AND state = $1::text

@@ -337,6 +337,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		if err != nil {
 			return err
 		}
+		if problem, err := executionMergePermissionBlock(q, run); err != nil || problem != "" {
+			return err
+		}
 		if reason, err := taskRecoveryConnectionBlock(q, s.TaskID, run, nil); err != nil {
 			return err
 		} else if reason != "" {

@@ -8,6 +8,8 @@ The candidate executor reports startup health after an authenticated poll during
 
 New task-bound coding workers prefer lower-cost models for [declared routine work](../work-allocation.md#model-classes).
 
+For managed publishing, `project_readiness` checks repository visibility and merge authority for each configured repository's default branch with the same authenticated API identity as publishing. Fleet requests a host readiness check before dispatching the first automatic merge worker on a publishing route with no observation. The host reports the actor, branch rule and any unreadable evidence. Unknown observations include their reason. The latest known readiness denial for a publishing host, repository and target branch excludes the host from automatic merge work until a fresh check confirms access. Unknown and missing observations preserve the prior denial. The executor also checks before harness start when it hosts the publishing credential. Remote GitHub App writers use the mediator’s observation. An open [merge permission Problem](project-publishing.md#project-publishing) holds new automatic merge dispatch for its target while leaving diagnostics available.
+
 ## Handoff and turn recovery
 
 Host moves start fresh with the retained handoff. Check native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. Pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](../execution-continuity.md#codex-recovery) preserves queued work.

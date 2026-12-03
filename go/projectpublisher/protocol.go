@@ -60,17 +60,18 @@ func PushAction(action string) bool {
 }
 
 type Readiness struct {
-	Mode           string            `json:"mode"`
-	Actor          string            `json:"actor"`
-	Repo           string            `json:"repo"`
-	RepositoryID   int64             `json:"repositoryId"`
-	AppID          int64             `json:"appId,omitempty"`
-	InstallationID int64             `json:"installationId,omitempty"`
-	Ready          bool              `json:"ready"`
-	Reason         string            `json:"reason,omitempty"`
-	VerifiedAt     *time.Time        `json:"verifiedAt,omitempty"`
-	ExpiresAt      *time.Time        `json:"expiresAt,omitempty"`
-	Permissions    map[string]string `json:"permissions,omitempty"`
+	Mode            string                         `json:"mode"`
+	Actor           string                         `json:"actor"`
+	Repo            string                         `json:"repo"`
+	RepositoryID    int64                          `json:"repositoryId"`
+	AppID           int64                          `json:"appId,omitempty"`
+	InstallationID  int64                          `json:"installationId,omitempty"`
+	Ready           bool                           `json:"ready"`
+	Reason          string                         `json:"reason,omitempty"`
+	VerifiedAt      *time.Time                     `json:"verifiedAt,omitempty"`
+	ExpiresAt       *time.Time                     `json:"expiresAt,omitempty"`
+	Permissions     map[string]string              `json:"permissions,omitempty"`
+	MergePermission *contract.ForgeMergePermission `json:"mergePermission,omitempty"`
 }
 
 func Identity() Readiness {
@@ -105,8 +106,16 @@ var local = &http.Client{
 }
 
 func Probe(ctx context.Context) Readiness {
+	return probe(ctx, "/readiness")
+}
+
+func ProbeMerge(ctx context.Context) Readiness {
+	return probe(ctx, "/readiness?merge=main")
+}
+
+func probe(ctx context.Context, endpoint string) Readiness {
 	v := Identity()
-	if err := localCall(ctx, http.MethodGet, "/readiness", "", nil, &v); err != nil {
+	if err := localCall(ctx, http.MethodGet, endpoint, "", nil, &v); err != nil {
 		v.Reason = "publisher-service-unavailable"
 	}
 	return v
