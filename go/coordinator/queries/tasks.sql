@@ -80,8 +80,9 @@ WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
 
 -- name: TaskHasPendingWork :one
 SELECT (
- EXISTS (SELECT 1 FROM execution x WHERE x.task_id= @task_id AND x.kind NOT IN ('child_agent','tool_run')
- AND x.state IN ('preparing','running','waiting'))
+ EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+ AND x.state IN ('preparing','running','waiting') AND (x.task_id= @task_id OR (x.task_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= @task_id))))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL AND coalesce(nullif(qm.task_id,''),ss.task_id)= @task_id)
 )::boolean;
@@ -91,7 +92,7 @@ SELECT (
 -- The caller has already checked for pending work.
 SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l.state::text,'')::text AS latest,l.session_id AS latest_session
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
- WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
  AND NOT (x.state='cancelled' AND (
@@ -100,7 +101,7 @@ FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution
    SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
   ))
  )) ORDER BY x.seq DESC LIMIT 1) l ON true
-WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason='awaiting result'))
+WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
  AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id);
@@ -127,7 +128,7 @@ SELECT id FROM question WHERE task_id= @task_id AND execution_id= @execution_id 
 -- the director that started the worker (session_start with the task) from its own conversation.
 -- A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= @task_id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ WHERE x.task_id= @task_id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND (sqlc.narg(execution_id)::text IS NULL OR x.id = sqlc.narg(execution_id))
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))

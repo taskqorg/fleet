@@ -92,7 +92,7 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, tasks []string
+	var answers, tasks, inactive []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -100,17 +100,32 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 			return err
 		}
 		tasks, err = q.db().TaskWakeAuditTasks(q.ctx(), taskWakeCohort)
+		if err != nil {
+			return err
+		}
+		inactive, err = q.db().TaskInactiveInProgress(q.ctx(), taskWakeCohort)
 		return err
 	}); err != nil {
 		return err
 	}
-	if len(answers)+len(tasks) == 0 {
-		return nil
-	}
-	log.Printf("task lifecycle audit: missing wakes for %d answers and %d tasks (bounded scan)", len(answers), len(tasks))
 	var failed error
+	for _, id := range inactive {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				return err
+			}
+			_, err := settleTask(q, id, "")
+			if errors.Is(err, errNotFound) {
+				return nil
+			}
+			return err
+		}))
+	}
+	if len(answers)+len(tasks) > 0 {
+		log.Printf("task lifecycle audit: missing wakes for %d answers and %d tasks (bounded scan)", len(answers), len(tasks))
+	}
 	if len(tasks) > 0 {
-		failed = a.store.Write(ctx, nil, []string{GLOBAL}, restoreMissedTaskDeliveries)
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, restoreMissedTaskDeliveries))
 	}
 	for _, id := range answers {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -421,10 +436,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if pending {
 		return "", now.Add(15 * time.Second), nil
 	}
+	// Idle state follows retained work even when a reply, delivery, or existing Problem owns the next action.
+	if _, err := settleTask(q, t.ID, ""); err != nil {
+		return "", time.Time{}, err
+	}
 	if bindingFailure {
-		if _, err := settleTask(q, t.ID, ""); err != nil {
-			return "", time.Time{}, err
-		}
 		return "native binding recovery", time.Time{}, reportDeliveredBindingFailure(q, t, latest, proof)
 	}
 	e, err := executionMaybe(q, latest.ID)

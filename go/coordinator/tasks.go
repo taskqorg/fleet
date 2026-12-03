@@ -35,10 +35,15 @@ var listStates = append([]string{"held"}, taskStates...)
 
 var openTask = map[string]bool{"queued": true, "in_progress": true, "waiting": true, "paused": true}
 
-const awaitingResult = "awaiting result"
+const (
+	awaitingResult         = "awaiting result"
+	awaitingRecovery       = "awaiting recovery"
+	awaitingImplementation = "awaiting implementation"
+)
 
-func taskAwaitsResult(t db.Task) bool {
-	return t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult
+func taskCanReviewResult(t db.Task) bool {
+	reason := deref(t.WaitReason)
+	return t.State == db.TaskStateWaiting && (reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation)
 }
 
 type taskRule struct {
@@ -294,7 +299,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	}
 	if trigger == "accepted" {
-		if t.State == db.TaskStateWaiting && !taskAwaitsResult(t) {
+		if t.State == db.TaskStateWaiting && !taskCanReviewResult(t) {
 			return "", fail(409, "Task is still blocked")
 		}
 		dep, err := openDependency(q, id)
@@ -517,7 +522,7 @@ func settleTask(q *Request, id, target string) (string, error) {
 				return state, err
 			}
 		}
-		reason, err = taskResultWait(q, id)
+		reason, err = taskResultWait(q, id, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery)
 		if err != nil {
 			return "", err
 		}
@@ -555,18 +560,27 @@ func settleTask(q *Request, id, target string) (string, error) {
 	return state, err
 }
 
-func taskResultWait(q *Request, id string) (string, error) {
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil || latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun || latest.State != db.ExecutionStateSucceeded ||
-		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" || designStageExecution(latest) {
-		return "", err
-	}
+func taskResultWait(q *Request, id string, started bool) (string, error) {
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending {
 		return "", err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if started {
+			return awaitingRecovery, nil
+		}
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" ||
+		(latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun) {
+		return awaitingRecovery, nil
+	}
+	if designStageExecution(latest) {
+		return awaitingImplementation, nil
 	}
 	return awaitingResult, nil
 }
@@ -2578,7 +2592,7 @@ func init() {
 		if err != nil {
 			return none, err
 		}
-		if t.State != db.TaskStateInProgress && !taskAwaitsResult(t) {
+		if t.State != db.TaskStateInProgress && !taskCanReviewResult(t) {
 			if t.State != db.TaskStateQueued {
 				return none, fail(409, "Task is not in progress")
 			}

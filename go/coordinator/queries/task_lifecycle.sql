@@ -96,9 +96,20 @@ WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
  ))
 ORDER BY qq.answered_at,qq.id LIMIT $1;
 
+-- name: TaskInactiveInProgress :many
+-- Repair the stored state separately from wake admission; a Problem may already own recovery.
+SELECT t.id FROM task t
+WHERE t.state='in_progress' AND t.tombstoned_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
+  AND e.state IN ('preparing','running','waiting') AND (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
+   SELECT 1 FROM session s WHERE s.id=e.session_id AND s.task_id=t.id))))
+ AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+  WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
+ORDER BY t.updated_at,t.id LIMIT $1;
+
 -- name: TaskWakeAuditTasks :many
 SELECT t.id FROM task t
-WHERE t.state IN ('waiting','in_progress')
+WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition IS NULL)
  AND (
   (t.wait_reason='dependency' AND NOT EXISTS (
@@ -119,14 +130,16 @@ WHERE t.state IN ('waiting','in_progress')
    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
-   ) OR (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
+   ) OR (t.wait_reason='awaiting recovery' AND NOT EXISTS (
+    SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
+   )) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
      FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run')
       AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))) ORDER BY e.seq DESC LIMIT 1))
+  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))) ORDER BY e.seq DESC LIMIT 1)))
    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
      AND e.state IN ('preparing','running','waiting'))
    AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
-     WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.state IN ('queued','steering'))
+     WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   )
  )
 ORDER BY t.updated_at,t.id LIMIT $1;

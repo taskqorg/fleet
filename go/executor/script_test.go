@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/executor/supervise"
 )
 
 func scriptExecutor(t *testing.T) (*executor, string) {
@@ -597,6 +599,31 @@ func TestSignalRaceWithExit(t *testing.T) {
 	}
 	if !gone(cmd.Process.Pid, "x") || !gone(os.Getpid(), me+"-other") || gone(os.Getpid(), me) {
 		t.Fatal("gone misjudged an exited, a reused or a live process")
+	}
+}
+
+func TestSignalRaceWithUnreapedExit(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	pid := cmd.Process.Pid
+	if !supervise.WaitExited(pid) {
+		t.Fatal("could not observe child exit before reaping")
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("unreaped child no longer holds its PID: %v", err)
+	}
+	readIdentity := identity
+	defer func() { identity = readIdentity }()
+	// Simulate macOS libproc refusing the identity read for an unreaped child.
+	identity = func(int) (string, error) { return "", errors.New("process identity unavailable") }
+	if !gone(pid, "recorded") {
+		t.Fatal("a signal race with an unreaped exit would mark cleanup unknown")
+	}
+	if gone(os.Getpid(), "recorded") {
+		t.Fatal("an unreadable live process must remain unknown")
 	}
 }
 

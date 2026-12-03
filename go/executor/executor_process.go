@@ -362,15 +362,27 @@ func (l *live) aliveOwned() (bool, error) {
 	return false, nil
 }
 
-// gone: a signal failed because the recorded incarnation exited between the check and the signal: kill(pid, 0) says no
-// such process, or the pid now has another identity. An identity that cannot be read is not gone (W3-3): that failure
-// stays an error.
+// gone checks whether a failed signal raced with exit. A zombie can still hold
+// its PID even when libproc can no longer read its identity.
 func gone(pid int, ident string) bool {
 	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		return true
 	}
 	id, err := identity(pid)
-	return err == nil && id != ident
+	if err == nil && id != ident {
+		return true
+	}
+	table, err := processes()
+	if err != nil {
+		return false
+	}
+	for _, p := range table {
+		if p.pid == pid {
+			// An unreadable identity on a live process leaves cleanup unknown.
+			return strings.HasPrefix(p.stat, "Z")
+		}
+	}
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func running(table []proc, pid int) bool {

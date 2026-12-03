@@ -115,6 +115,8 @@ A blocker created with explicit inverse dependency intent atomically links to th
 
 A question wait requires an open blocking question. When an execution is abandoned, withdraw the agent questions that depended on that execution and settle the task against its remaining work and questions. An unconfirmed active execution retains its last observed state and shows the missing confirmation.
 
+When the last execution ends and no continuation is queued, the task waits for its result, implementation, or recovery under the existing task policy. The lifecycle audit repairs missed transitions from retained execution records, including tasks that already have a recovery Problem. Repair uses the same transition and recovery guards as live execution receipts.
+
 Show review, merge and deployment as operations or stages alongside task state. Merge, publication and deployment use project connections; track their state and results even without an active agent. Running CI or deployment counts as work.
 
 Projects define operations and transition conditions; shared state meanings do not change with the project or its providers.

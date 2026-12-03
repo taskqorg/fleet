@@ -57,6 +57,51 @@ func lifecycleTask(t *testing.T, e *testCoordEnv, taskID, sid, run, state string
 		CASE WHEN $2::execution_state='succeeded' THEN now() ELSE NULL END)`, run, state, taskID, sid, testOwnerEmail)
 }
 
+func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, state, change, wantState, wantReason string
+	}{
+		{"abandoned", "failed", "observation='unconfirmed',problem='unknown:abandoned'", "waiting", "awaiting recovery"},
+		{"reported incomplete", "succeeded", `data='{"report":{"outcome":"failed"}}'`, "waiting", "awaiting recovery"},
+		{"awaiting result", "succeeded", `data='{"report":{"outcome":"succeeded"}}'`, "waiting", "awaiting result"},
+		{"awaiting implementation", "succeeded", "project_id='fleet',profile_id='codex-designer'", "waiting", "awaiting implementation"},
+		{"active execution", "running", "", "in_progress", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, tc.state)
+			if tc.change != "" {
+				lifecycleSQL(t, e, "UPDATE execution SET "+tc.change+" WHERE id=$1", run)
+			}
+			if tc.name == "abandoned" {
+				// A known Problem and a previously settled wake must not hide the stale state.
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					task, err := taskLoad(q, taskID)
+					if err != nil {
+						return err
+					}
+					return taskRecoveryProblem(q, task, run, sid, "The last run was abandoned", "abandoned")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,disposition)
+					VALUES('task:'||$1,'task',$1,$1,'result or decision offered')`, taskID)
+			}
+			if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			var gotState, gotReason string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state,coalesce(wait_reason,'') FROM task WHERE id=$1", taskID).Scan(&gotState, &gotReason); err != nil {
+				t.Fatal(err)
+			}
+			if gotState != tc.wantState || gotReason != tc.wantReason {
+				t.Fatalf("task = %q / %q, want %q / %q", gotState, gotReason, tc.wantState, tc.wantReason)
+			}
+		})
+	}
+}
+
 func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const machine = "fixture-agent@trial.test"
