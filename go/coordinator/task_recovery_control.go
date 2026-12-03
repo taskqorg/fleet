@@ -559,8 +559,16 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == result.id }) {
 		return nil, fail(409, "The retained result was already rejected")
 	}
-	id, err := requestAcceptance(q, acceptTask{
-		ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, HumanOnly: true,
-	}, result.artifacts, nil, actor(q, "fleet"))
+	var autoAccept bool
+	var delivery *deliveryMergedPR
+	if !earlier && !result.humanOnly {
+		autoAccept, delivery, err = requestedAutoAcceptance(q, t)
+		if err != nil {
+			return nil, err
+		}
+	}
+	id, err := requestAcceptanceWithDelivery(q, acceptTask{
+		ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, HumanOnly: !autoAccept, AutoAccept: autoAccept,
+	}, result.artifacts, nil, actor(q, "fleet"), delivery)
 	return &id, err
 }

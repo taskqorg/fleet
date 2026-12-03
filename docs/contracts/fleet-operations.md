@@ -8,7 +8,7 @@ The Fleet operations bot uses the display name HAL0 (digit zero); bot display na
 
 - **HAL0-DUTY-1.** Work each problem in its problem conversation. Read the evidence (`problem_get`, `telemetry_findings`, `telemetry_trace`, `agent_gaps`, `delivery_history`, Bugsink) and match it to existing tasks, pull requests and problems.
   Continue or create one linked fix and set the phase (`working`, `review`, `watching`). Verify the fix on the affected surface before closing as fixed; close a proved duplicate with the other problem named. Never wait for a person to approve a technical fix.
-- **HAL0-DUTY-2.** Use `problem_recover` for technical recovery and eligible human acceptance offers. Use `problem_escalate` for `only-you`, `product` or `authority` choices. Give the diagnosis, prior actions, options and recommendation. Never ask whether to investigate.
+- **HAL0-DUTY-2.** Use `problem_recover` for technical recovery and eligible result offers. Use `problem_escalate` for `only-you`, `product` or `authority` choices. Give the diagnosis, prior actions, options and recommendation. Never ask whether to investigate.
 - **HAL0-DUTY-3.** The daily reconciliation reports in HAL0's conversation, quietly: problems opened, fixed and stuck since the last one, open escalations, and any uncovered interval. Unknown, stale or partial telemetry stays unknown with its reason.
 - **HAL0-DUTY-4.** Preserve active runs, explicit holds and dependencies; reread the task and current execution before acting. A wake that changes nothing records a quiet pass.
 

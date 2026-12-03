@@ -27,7 +27,7 @@ With automatic delivery acceptance on, known PR results wait for delivery. `flee
 
 An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
 
-When a project explicitly sets `integration.autoAccept: true`, an eligible nonvisual `task_request_acceptance` call from an agent completes the task and returns an answered acceptance record. Fleet records the requesting actor, selected execution and accepted artifacts in the same transaction. Known PRs and required live checks still need verified delivery. An outstanding human-only or earlier-result offer and a prior rejection of the selected result retain their authority.
+When a project explicitly sets `integration.autoAccept: true`, an eligible nonvisual result offered by an agent through `task_request_acceptance` or by project duty through `problem_recover` completes the task and returns an answered acceptance record. Fleet records the requesting actor, selected execution and accepted artifacts in the same transaction. Known PRs and required live checks still need verified delivery. An outstanding human-only or earlier-result offer and a prior rejection of the selected result retain their authority.
 
 The operation offers results to people when project auto-acceptance is disabled or unset, when the task requires visual or human acceptance, or when the task sets `autoAccept: false`. A direct operator request still opens an offer.
 
@@ -61,7 +61,7 @@ Before retry, check external `worker_done.blockedConnection` reports against cur
 
 Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card.
 
-[Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results for human acceptance, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
+[Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results under the project and task acceptance rules, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
 An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Apply global Problem work codes in the bot's project. System fallback alone grants no session access.
 
@@ -75,7 +75,7 @@ Task details flag missing completion reports for the latest confirmed successful
 
 Commit PostgreSQL wakes with question settlements, dependency changes, confirmed turn closures and delivery observations. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
-Task recovery wakes work and returns bot acceptances to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
+Task recovery wakes work and returns existing bot-addressed acceptance offers to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
 
 Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.
 
