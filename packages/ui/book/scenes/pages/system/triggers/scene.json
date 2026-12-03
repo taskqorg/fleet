@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/system.md",
+  "route": "/system",
+  "states": { "default": "/system/triggers" },
+  "landmark": "[aria-label='Triggers'] [role='table'][aria-label='Open findings']"
+}

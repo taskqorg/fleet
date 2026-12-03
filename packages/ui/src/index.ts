@@ -14,3 +14,4 @@ export * from './infinite.tsx';
 export * from './drafts.ts';
 export * from './patterns/live-indices.tsx';
 export * from './patterns/stall-recovery.tsx';
+export * from './patterns/trigger-overview.tsx';

@@ -92,7 +92,7 @@ func (q *Queries) TriggerDeleteIDs(ctx context.Context, ids []string) error {
 }
 
 const triggerDue = `-- name: TriggerDue :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.scheduled_fires
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id
 LEFT JOIN bot b ON b.id = t.bot_id
@@ -138,6 +138,7 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 			&i.LastError,
 			&i.LimitsSignaled,
 			&i.CreatedAt,
+			&i.ScheduledFires,
 		); err != nil {
 			return nil, err
 		}
@@ -151,7 +152,7 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 
 const triggerGet = `-- name: TriggerGet :one
 
-SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at FROM trigger WHERE id = $1
+SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at, scheduled_fires FROM trigger WHERE id = $1
 `
 
 // Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
@@ -184,12 +185,13 @@ func (q *Queries) TriggerGet(ctx context.Context, id string) (Trigger, error) {
 		&i.LastError,
 		&i.LimitsSignaled,
 		&i.CreatedAt,
+		&i.ScheduledFires,
 	)
 	return i, err
 }
 
 const triggerList = `-- name: TriggerList :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at,
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.scheduled_fires,
        coalesce(r.state, '')::text AS last_state,
        coalesce(r.observation, '')::text AS last_observation,
        coalesce(r.reason, '')::text AS last_reason,
@@ -261,6 +263,7 @@ func (q *Queries) TriggerList(ctx context.Context, arg TriggerListParams) ([]Tri
 			&i.Trigger.LastError,
 			&i.Trigger.LimitsSignaled,
 			&i.Trigger.CreatedAt,
+			&i.Trigger.ScheduledFires,
 			&i.LastState,
 			&i.LastObservation,
 			&i.LastReason,
@@ -295,6 +298,138 @@ func (q *Queries) TriggerLogSkip(ctx context.Context, arg TriggerLogSkipParams) 
 		arg.RequestID,
 		arg.ProjectID,
 		arg.Reason,
+	)
+	return err
+}
+
+const triggerMonitorWake = `-- name: TriggerMonitorWake :exec
+WITH published AS (
+  INSERT INTO change (kind, id, project_id, session_id, op)
+  SELECT DISTINCT 'trigger', coalesce(project_id, session_id), project_id,
+    CASE WHEN project_id IS NULL THEN session_id END, 'U'
+  FROM trigger
+  WHERE enabled AND when_kind <> 'manual'
+  RETURNING id
+)
+SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published)
+`
+
+// Signal coverage changes even when the scheduler had no fire or quiet check to write.
+func (q *Queries) TriggerMonitorWake(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, triggerMonitorWake)
+	return err
+}
+
+const triggerOverview = `-- name: TriggerOverview :many
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.scheduled_fires,
+       coalesce(nullif(s.title, ''), nullif(s.code, ''), nullif(br.name, ''), nullif(b.code, ''), 'Conversation')::text AS target_name,
+       coalesce(b.paused, false)::boolean AS bot_paused,
+       coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
+       coalesce(p.runaway_seq, 0)::bigint AS runaway_seq,
+       coalesce(p.overdue_owner, '')::text AS overdue_owner,
+       coalesce(p.runaway_owner, '')::text AS runaway_owner
+FROM trigger t
+LEFT JOIN session s ON s.id = t.session_id AND s.tombstoned_at IS NULL
+LEFT JOIN bot b ON b.id = t.bot_id AND b.tombstoned_at IS NULL
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+LEFT JOIN LATERAL (
+  SELECT max(p.seq) FILTER (WHERE p.rule = 'overdue') AS overdue_seq,
+         max(p.seq) FILTER (WHERE p.rule = 'runaway') AS runaway_seq,
+         max(obr.name) FILTER (WHERE p.rule = 'overdue') AS overdue_owner,
+         max(obr.name) FILTER (WHERE p.rule = 'runaway') AS runaway_owner
+  FROM problem p
+  LEFT JOIN bot ob ON ob.id = p.owner_bot_id AND ob.tombstoned_at IS NULL
+  LEFT JOIN bot_revision obr ON obr.bot_id = ob.id AND obr.revision = ob.revision
+  WHERE p.state = 'open' AND p.cause IN ('problem:trigger:overdue:' || t.id, 'problem:trigger:runaway:' || t.id)
+) p ON true
+WHERE s.id IS NOT NULL OR b.id IS NOT NULL
+ORDER BY lower(t.name), t.id
+`
+
+type TriggerOverviewRow struct {
+	Trigger      Trigger
+	TargetName   string
+	BotPaused    bool
+	OverdueSeq   int64
+	RunawaySeq   int64
+	OverdueOwner string
+	RunawayOwner string
+}
+
+// A visible trigger must also have a visible, live target. Do not return the trigger's message text to the client.
+func (q *Queries) TriggerOverview(ctx context.Context) ([]TriggerOverviewRow, error) {
+	rows, err := q.db.Query(ctx, triggerOverview)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TriggerOverviewRow
+	for rows.Next() {
+		var i TriggerOverviewRow
+		if err := rows.Scan(
+			&i.Trigger.ID,
+			&i.Trigger.SessionID,
+			&i.Trigger.BotID,
+			&i.Trigger.ProjectID,
+			&i.Trigger.Revision,
+			&i.Trigger.Name,
+			&i.Trigger.PresetID,
+			&i.Trigger.Text,
+			&i.Trigger.WhenKind,
+			&i.Trigger.EveryMs,
+			&i.Trigger.DailyTime,
+			&i.Trigger.DailyZone,
+			&i.Trigger.IfChanged,
+			&i.Trigger.Enabled,
+			&i.Trigger.EffectiveSince,
+			&i.Trigger.ChangeCursor,
+			&i.Trigger.NextAt,
+			&i.Trigger.LastSlot,
+			&i.Trigger.Fires,
+			&i.Trigger.LastFireAt,
+			&i.Trigger.QuietChecks,
+			&i.Trigger.QuietSince,
+			&i.Trigger.LastError,
+			&i.Trigger.LimitsSignaled,
+			&i.Trigger.CreatedAt,
+			&i.Trigger.ScheduledFires,
+			&i.TargetName,
+			&i.BotPaused,
+			&i.OverdueSeq,
+			&i.RunawaySeq,
+			&i.OverdueOwner,
+			&i.RunawayOwner,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const triggerRecordScheduledFire = `-- name: TriggerRecordScheduledFire :exec
+UPDATE trigger
+SET scheduled_fires = array_append(ARRAY(SELECT fired_at FROM unnest(scheduled_fires) AS fired_at WHERE fired_at > $1::timestamptz), $2::timestamptz)
+WHERE id = $3 AND effective_since = $4 AND NOT ($2::timestamptz = ANY(scheduled_fires))
+`
+
+type TriggerRecordScheduledFireParams struct {
+	Since          pgtype.Timestamptz
+	FiredAt        pgtype.Timestamptz
+	ID             string
+	EffectiveSince time.Time
+}
+
+// Keep only the monitoring window and fence a split send finishing after a schedule edit.
+func (q *Queries) TriggerRecordScheduledFire(ctx context.Context, arg TriggerRecordScheduledFireParams) error {
+	_, err := q.db.Exec(ctx, triggerRecordScheduledFire,
+		arg.Since,
+		arg.FiredAt,
+		arg.ID,
+		arg.EffectiveSince,
 	)
 	return err
 }
@@ -424,7 +559,8 @@ const triggerUpdate = `-- name: TriggerUpdate :execrows
 UPDATE trigger
 SET revision = revision + 1, name = $1, preset_id = $2, text = $3, when_kind = $4,
     every_ms = $5, daily_time = $6, daily_zone = $7, if_changed = $8::text[],
-    enabled = $9, effective_since = $10, change_cursor = $11, next_at = $12
+    enabled = $9, scheduled_fires = CASE WHEN effective_since = $10 THEN scheduled_fires ELSE '{}' END,
+    effective_since = $10, change_cursor = $11, next_at = $12
 WHERE id = $13 AND revision = $14
 `
 

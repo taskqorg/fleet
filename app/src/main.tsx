@@ -464,6 +464,7 @@ function PrivateRoutes() {
     let x: RegExpExecArray | null;
     if ((x = one(/^\/hosts\/limits(?:\/([^/]+))?\/?$/))) return { section: 'limits', id: x[1] ? decodeSegment(x[1]) : undefined };
     if ((x = one(/^\/(hosts|keys|humans)(?:\/([^/]+))?\/?$/))) return { section: x[1] === 'humans' ? 'people' : x[1] as InfraSection, id: x[2] ? decodeSegment(x[2]) : undefined };
+    if (p === '/system/triggers' || p === '/system/triggers/') return { section: 'triggers' };
     if ((x = one(/^\/(runners|spend|access)\/?$/))) return { section: x[1] as InfraSection };
     if ((x = one(/^\/agent-gaps(?:\/([^/]+))?\/?$/))) return { section: 'agents', id: x[1] ? decodeSegment(x[1]) : undefined };
     if ((x = one(/^\/problems(?:\/([^/]+))?\/?$/))) return { section: 'problems', id: x[1] ? decodeSegment(x[1]) : undefined };

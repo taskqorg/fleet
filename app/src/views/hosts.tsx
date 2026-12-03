@@ -4,13 +4,13 @@
 // The screens keep their earlier internal paths (/hosts, /hosts/limits, /keys, /runners, /spend, /humans); the address
 // bar shows /system/... (app/src/routes.ts). Staleness is decided on the client from lastSeenAt (no write happens when a
 // host stops polling), re-evaluated every 5 s.
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch, type Accessor } from 'solid-js';
+import { createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, type Accessor } from 'solid-js';
 import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
   actions, copyText, duration, harnesses, matchSearch, money,
-  type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type WorkerSlotProps,
+  type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type WorkerSlotProps, type VirtualListHandle,
   timeOf,
   useTick,
 } from '../../../packages/ui/src/index.ts';
@@ -28,6 +28,8 @@ import { Humans } from './humans.tsx';
 import { Access } from './access.tsx';
 import { AgentGaps } from './agent-gaps.tsx';
 import { Problems } from './problems.tsx';
+import { Triggers } from './triggers.tsx';
+import { restorePane } from '../route-return.ts';
 import { FINDING, SystemIdle, hostFailures, hostProblemTitle } from './system-idle.tsx';
 import { modelsText, useCompatProfiles } from './accounts.tsx';
 import { ConnectionAdd, HostAdd } from './system-add.tsx';
@@ -37,7 +39,7 @@ import { HostDisk } from './host-disk.tsx';
 import { HostDiskCapacity } from './host-disk-capacity.tsx';
 import { profileGaps, type CompatAccount } from '../compat.ts';
 
-export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'spend' | 'people' | 'access' | 'agents' | 'problems';
+export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'spend' | 'people' | 'access' | 'agents' | 'problems' | 'triggers';
 
 const INFRA_PINS = 'infrastructure';
 const INFRA_TREE_GROUPS = 'infrastructure:tree';
@@ -50,6 +52,7 @@ const NAV_ACCESS_ID = 'nav:access';
 const NAV_SPEND_ID = 'nav:spend';
 const NAV_AGENTS_ID = 'nav:agents';
 const NAV_PROBLEMS_ID = 'nav:problems';
+const NAV_TRIGGERS_ID = 'nav:triggers';
 const DAY = 864e5;
 
 const ms = (s: string) => timeOf(s, 0);
@@ -86,6 +89,24 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   const [q, setQ] = createSignal('');
   const [menu, setMenu] = createSignal<{ node: CatalogueTreeNode; at: { x: number; y: number } } | null>(null);
   const tick = useTick(5000);
+
+  const treeHandle: { current: VirtualListHandle | null } = { current: null };
+  let treePanel: HTMLElement | undefined;
+  let stopRestore: (() => void) | undefined;
+  let focusFrame = 0;
+  onCleanup(() => { cancelAnimationFrame(focusFrame); stopRestore?.(); });
+
+  function closeTriggers() {
+    setQ('');
+    go('/system');
+    stopRestore?.();
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      if (!treePanel || section() !== 'hosts' || props.id) return;
+      treeHandle.current?.scrollToKey(NAV_TRIGGERS_ID, 'center');
+      stopRestore = restorePane(treePanel, { panes: [], focus: `[data-node-id="${NAV_TRIGGERS_ID}"]` });
+    });
+  }
 
   const pins = usePins(INFRA_PINS);
   const treeFlipped = createMemo(() => listGroups(INFRA_TREE_GROUPS));
@@ -219,6 +240,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       // Runners and Spend are roots without children: a click opens their page; no state slot (open item of PR 844).
       // Agents (board drafts/agent-garden): what agents could not do and what fixes it; a root without children.
       { id: NAV_AGENTS_ID, label: 'Agents', icon: 'bot', root: true, href: '/agent-gaps', searchText: 'agents gaps failures findings tools sandbox' },
+      { id: NAV_TRIGGERS_ID, label: 'Triggers', icon: 'repeat', root: true, href: '/system/triggers', searchText: 'triggers schedules automation timer' },
       { id: NAV_RUNNERS_ID, label: 'Runners', icon: 'play', root: true, href: '/runners', searchText: 'runners executions ci' },
       { id: NAV_SPEND_ID, label: 'Spend', icon: 'chart-no-axes-column', root: true, href: '/spend', searchText: 'spend cost money',
         right: spendToday != null ? <Fact tip="Spend today (UTC)"><span class="muted">{money(spendToday).text} today</span></Fact> : undefined },
@@ -231,6 +253,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
     if (sec === 'runners') return NAV_RUNNERS_ID;
     if (sec === 'agents') return NAV_AGENTS_ID;
     if (sec === 'problems') return NAV_PROBLEMS_ID;
+    if (sec === 'triggers') return NAV_TRIGGERS_ID;
     if (sec === 'spend') return NAV_SPEND_ID;
     if (sec === 'access') return NAV_ACCESS_ID;
     if (sec === 'keys') return props.id ? `key:${props.id}` : ROOT_KEYS_ID;
@@ -290,10 +313,11 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         </span>
       </header>
       <Show when={loadError()}>{err => <ErrorBanner text={err()} onRetry={() => { void hostsOp.reload(); void connsOp.reload(); }} />}</Show>
-      <section class="panel">
+      <section class="panel" ref={el => { treePanel = el; }}>
         <Show when={!initialLoading()} fallback={<Skeleton rows={8} />}>
           <CatalogueTree
             fill
+            handle={treeHandle}
             nodes={infraNodes()}
             label="System"
             selectedId={selectedTreeId()}
@@ -341,7 +365,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   // The work area: Runners, Spend, Limits and People are pages of their own; a host, account or connection is an item.
   const detailKey = createMemo(() => {
     const sec = section();
-    if (sec === 'runners' || sec === 'spend' || sec === 'access') return sec;
+    if (sec === 'runners' || sec === 'spend' || sec === 'access' || sec === 'triggers') return sec;
     if (sec === 'people') return `people:${props.id ?? ''}`;
     if (sec === 'limits') return props.id ? `account:${props.id}` : 'limits';
     if (sec === 'keys') return props.id ? `key:${props.id}` : undefined;
@@ -358,6 +382,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       detail={
         detailKey() !== undefined ? (
           <Switch>
+            <Match when={section() === 'triggers'}><Triggers onClose={closeTriggers} /></Match>
             <Match when={section() === 'runners'}><Runners onClose={() => go('/hosts')} /></Match>
             <Match when={section() === 'spend'}><Spend /></Match>
             <Match when={section() === 'access'}><Access onOpen={go} /></Match>

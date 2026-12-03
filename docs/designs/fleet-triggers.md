@@ -59,6 +59,28 @@ An execution change wakes on entry into the current actionable state (`failed` o
 
 The source of a message is `source: trigger` plus `payload.triggerId`, not a request-id prefix. Queries that ask "is a trigger wake still queued" read `payload->>'triggerId'`.
 
+## Monitoring
+
+System › Triggers reads `trigger_overview` across the live bot and conversation targets visible to the caller under
+the same project and target access rules as scoped trigger reads. It shows schedule, last fire and evidence. A paused
+trigger or bot reads Paused. Manual triggers read Manual. Missing or stale scheduler observations read Unknown.
+
+- **Overdue:** a timed check is still due three pass intervals after its due time, and a scheduler pass observed
+  the schedule over at least that long. A queued wake holding the target is an expected delay. A quiet check
+  advances the schedule and is evidence of progress. A daily trigger uses the most recent local slot and the same
+  skipped-time rules as the scheduler.
+- **Firing too often:** at least six confirmed automatic firings in the last ten minutes and at least twice
+  the maximum implied by the schedule (allowing one boundary firing and the scheduler's early-check
+  allowance), or at least 60 automatic firings in that window. Daily triggers allow one firing in that window. An interval at or below the early-check allowance
+  has no time-based upper rate to compare against. Manual runs and individual subject messages within one
+  firing do not contribute. A saved schedule change starts a new observation window.
+- The scheduler's latest completed inventory pass establishes coverage. Coverage expires after three pass
+  intervals of silence or a failed inventory read. A separate minute pass reconciles confirmed findings with
+  System › Problems, one cause per trigger and finding type, assigned by project duty with system duty as fallback.
+  The change stream refreshes the overview when coverage is gained or lost. Unknown observations preserve open Problems. Confirmed recovery, pause, deletion and a move to manual clear
+  them after the standard consecutive clean observations. The monitor does not change a trigger's settings,
+  schedule, or ability to fire.
+
 ## Presets
 
 A preset is a JSON file `config/triggers/<id>.json` with the trigger fields except target, state and revision: `{id, name, description, text, when, ifChanged, target: session|bot}`. `trigger_save` copies the preset's values into the trigger when the request names `presetId` and omits a field. Changing a preset does not change triggers made from it.
@@ -76,6 +98,7 @@ Agents first ([R7](../../fleet.md#principles)); the UI moves later (the session 
 
 | Operation | Request | Reply |
 | --- | --- | --- |
+| `trigger_overview` | Empty | Visible triggers with state, schedule, recent evidence, and open Problem code and owner when available |
 | `trigger_list` | `sessionId` or `botId` | triggers with state, `canManage`, presets |
 | `trigger_save` | `id`, `baseRevision` (0 creates), target, `presetId?`, fields | the saved trigger |
 | `trigger_delete` | `id`, `baseRevision` | `{deleted}` |
