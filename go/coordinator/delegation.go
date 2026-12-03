@@ -69,6 +69,7 @@ type delegationResult struct {
 	Events      json.RawMessage `json:"events"`    // the child's event records, passed through
 	ExecutionID string          `json:"executionId"`
 	State       string          `json:"state"`
+	StopDetail  string          `json:"stopDetail,omitempty"`
 }
 
 func delegationGet(q *Request, id string) (delegationRec, error) {
@@ -125,6 +126,7 @@ type delegationExecution struct {
 	State             string          `json:"state,omitempty"`
 	AgentConfig       json.RawMessage `json:"agentConfig,omitempty"`
 	StopRequested     bool            `json:"stopRequested,omitempty"`
+	StopDetail        string          `json:"stopDetail,omitempty"`
 	ParentExecutionID *string         `json:"parentExecutionId,omitempty"`
 	ContinuationOf    *string         `json:"continuationOf,omitempty"`
 	ChildExecutionID  string          `json:"childExecutionId,omitempty"`
@@ -610,7 +612,7 @@ func (a *App) delegationReconcile(q *Request) error {
 			if err != nil {
 				return err
 			}
-			d.Result, d.State = jsonBytes(delegationResult{ExecutionID: child.ID, State: child.State, Events: jsonBytes(evs), Artifacts: jsonBytes(arts)}), "result-retained"
+			d.Result, d.State = jsonBytes(delegationResult{ExecutionID: child.ID, State: child.State, StopDetail: child.StopDetail, Events: jsonBytes(evs), Artifacts: jsonBytes(arts)}), "result-retained"
 			if err := delegationPut(q, &d); err != nil {
 				return err
 			}

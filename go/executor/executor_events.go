@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -252,10 +253,12 @@ func platform() string {
 	return runtime.GOOS
 }
 
-func capabilities(productionBrowserReady bool) []string {
-	c := []string{}
+func capabilities(productionBrowserReady bool, versions []contract.HarnessVersion) []string {
+	c := reviewHarnessCapabilities(versions)
 	for _, x := range contract.CapabilityValues {
-		c = append(c, string(x))
+		if x != contract.CapabilityCodex {
+			c = append(c, string(x))
+		}
 	}
 	if v := ffmpegVersion(); v != "" {
 		c = append(c, contract.FfmpegCapability(v))
@@ -325,6 +328,37 @@ func capabilities(productionBrowserReady bool) []string {
 		c = append(c, contract.ToolCapability("browser"))
 	}
 	return c
+}
+
+// A managed pin can launch only from its release path. A host running without CLI pins can still launch a
+// managed-subscription review using an executable from its local account registry.
+func reviewHarnessCapabilities(versions []contract.HarnessVersion) []string {
+	var caps []string
+	var legacy map[string]registryEntry
+	for _, harness := range []string{"codex", "claude"} {
+		i := slices.IndexFunc(versions, func(v contract.HarnessVersion) bool { return v.Harness == harness && v.Expected != "" })
+		if i >= 0 {
+			if v := versions[i]; v.Observed != nil && *v.Observed == v.Expected {
+				caps = append(caps, harness)
+			}
+			continue
+		}
+		if releaseHarnesses().err != nil {
+			continue
+		}
+		if legacy == nil {
+			legacy, _ = readRegistry()
+		}
+		for _, entry := range legacy {
+			if entry.Harness == harness && filepath.IsAbs(entry.Executable) {
+				if _, err := exec.LookPath(entry.Executable); err == nil {
+					caps = append(caps, harness)
+					break
+				}
+			}
+		}
+	}
+	return caps
 }
 
 func (e *executor) stores() []contract.StoreReport {

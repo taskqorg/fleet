@@ -487,13 +487,8 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	offsetMinutes := int64(offset / 60)
 	browserReady, browserProblems := e.productionBrowserStatus()
 	active := e.activeExecutions()
-	caps := capabilities(browserReady != nil && *browserReady)
 	harnessVersions := managedVersions()
-	for _, v := range harnessVersions {
-		if v.Harness == "claude" && v.Observed != nil && *v.Observed == v.Expected {
-			caps = append(caps, v.Harness)
-		}
-	}
+	caps := capabilities(browserReady != nil && *browserReady, harnessVersions)
 	platformID := contract.Platform(platform())
 	if platformID == contract.PlatformLinux {
 		caps = append(caps, e.captureStageCapabilities(active, captureStageReady)...)

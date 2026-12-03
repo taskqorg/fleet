@@ -1332,6 +1332,7 @@ type resolvedAccount struct {
 	ObservedAt          json.RawMessage `json:"observedAt"`
 	Holder              string          `json:"holder"`
 	Taken               bool            `json:"taken"`
+	paused              bool
 	verifyQuotaIdentity bool
 }
 
@@ -1382,11 +1383,6 @@ func resolveAccount(q *Request, selection *string, harness, host string, directo
 		return firstString(k.accountIntakeOverrides[account.ID], account.Intake)
 	}
 	root := k.quotaAliases[a.ID]
-	if intake(*a) == "paused" || root != "" && slices.ContainsFunc(as, func(account accountRec) bool {
-		return account.ID == root && intake(account) == "paused"
-	}) {
-		return nil, fail(409, fmt.Sprintf("Subscription %s is Paused", a.Name))
-	}
 	taken := dir != "" && a.Holder != dir
 	if taken && !takes {
 		return nil, fail(409, fmt.Sprintf("Subscription %s is held by %s; work directed by %s needs a take", a.Name, a.Holder, dir))
@@ -1401,7 +1397,10 @@ func resolveAccount(q *Request, selection *string, harness, host string, directo
 	if b == nil || deref(b.Readiness) != "ready" {
 		return nil, fail(409, "Selected account has no observed ready binding on this host")
 	}
-	return &resolvedAccount{AccountID: a.ID, AccountName: a.Name, Binding: b.Binding, HostID: host, ObservedAt: orNull(b.ObservedAt), Holder: a.Holder, Taken: taken}, nil
+	paused := intake(*a) == "paused" || root != "" && slices.ContainsFunc(as, func(account accountRec) bool {
+		return account.ID == root && intake(account) == "paused"
+	})
+	return &resolvedAccount{AccountID: a.ID, AccountName: a.Name, Binding: b.Binding, HostID: host, ObservedAt: orNull(b.ObservedAt), Holder: a.Holder, Taken: taken, paused: paused}, nil
 }
 
 func (p *Person) mayAccess(projectID string) bool {

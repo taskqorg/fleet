@@ -858,6 +858,30 @@ func (q *Queries) DispPendingSessions(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const dispPinnedReviewCallers = `-- name: DispPinnedReviewCallers :one
+SELECT count(*)::int FROM execution parent
+WHERE parent.host_id=$1::text AND parent.kind='agent_run' AND parent.state='running'
+  AND (parent.id=$2::text OR EXISTS (
+    SELECT 1 FROM session child JOIN execution review ON review.session_id=child.id
+    WHERE child.created_by_execution_id=parent.id AND child.tombstoned_at IS NULL
+      AND review.kind='agent_run' AND review.state='preparing' AND review.host_id IS NULL
+      AND review.data->'dispatch'->>'host'=$1::text AND review.data->'dispatch'->>'reviewer'<>''
+  ))
+`
+
+type DispPinnedReviewCallersParams struct {
+	HostID   string
+	CallerID string
+}
+
+// A running caller is dependent on the local slots if it is requesting this review or has a queued review pinned here.
+func (q *Queries) DispPinnedReviewCallers(ctx context.Context, arg DispPinnedReviewCallersParams) (int32, error) {
+	row := q.db.QueryRow(ctx, dispPinnedReviewCallers, arg.HostID, arg.CallerID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispProblemDismiss = `-- name: DispProblemDismiss :exec
 INSERT INTO problem_dismissal(execution_id, project_id, problem, reason, actor) VALUES ($1::text, $2::text, $3::text, $4::text, $5::text)
 `

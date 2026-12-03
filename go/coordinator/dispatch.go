@@ -657,8 +657,6 @@ func rawList(v any) []json.RawMessage {
 // causeOf: a skip reason's stall cause key. ponytail: keyed on resolve's messages; structured codes if they start to change.
 func causeOf(a dispatchAccountRec, host, message string) string {
 	switch {
-	case strings.Contains(message, "Paused"):
-		return "subscription:" + a.ID + ":paused"
 	case strings.Contains(message, "not allowed on host"):
 		return "placement:" + host + ":" + deref(a.Harness)
 	case strings.Contains(message, "held by"):
@@ -1089,7 +1087,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			if deref(hv.Intake) == "paused" {
+			if x.Reviewer == "" && deref(hv.Intake) == "paused" {
 				skip(id+" is Paused", "host:"+id+":paused")
 				continue
 			}
@@ -1163,6 +1161,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				c.binding = b
 				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
+					continue
+				}
+				if b != nil && b.paused {
+					skip("Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
+					continue
+				}
+				if x.Reviewer != "" && deref(hv.Intake) == "paused" {
+					skip(id+" is Paused", "host:"+id+":paused")
 					continue
 				}
 				quota := quotaAccountID(s.ID, k.quotaAliases)

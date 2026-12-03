@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 const (
@@ -249,11 +250,17 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string) e
 		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
 		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(map[string][]string{"attachments": attachments}),
 	}}
-	k, err := loadDispatchContext(q, q.ctx())
-	if err != nil {
-		return err
-	}
-	cs, err := q.app.reviewerCandidates(q, &e, k, nil, -1)
+	var k *dispatchContext
+	// Dispatch can use projectless hosts and subscriptions held by another person. The ranking still applies the
+	// session director's project, host and account authority to every route.
+	cs, err := unscoped(q, func() ([]*candidate, error) {
+		var err error
+		k, err = loadDispatchContext(q, q.ctx())
+		if err != nil {
+			return nil, err
+		}
+		return q.app.reviewerCandidates(q, &e, k, nil, -1)
+	})
 	if err != nil {
 		return err
 	}
@@ -281,12 +288,7 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		}
 	}
 	if len(onlineRoutes) == 0 {
-		label := reviewLabel(e.Dispatch.Reviewer)
-		message := "No compatible online host and subscription for " + label + "."
-		if len(cs) > 0 {
-			detail := strings.TrimPrefix(cs[0].Skipped, "Waiting for "+label+". ")
-			message += " " + strings.TrimSuffix(detail, ".") + "."
-		}
+		message := "No compatible online host and subscription for " + reviewLabel(e.Dispatch.Reviewer) + "."
 		if e.Dispatch.Reviewer == reviewClaude {
 			message += " Try codex-reviewer (reviewer: codex with the reviewer role)."
 		}
@@ -301,10 +303,18 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	}
 	host := deref(caller.HostID)
 	slots := hostConcurrencyLimit(k.hosts[host], k.loads[host], now)
-	if slots > 0 && k.running[host] >= slots && !slices.ContainsFunc(onlineRoutes, func(c *candidate) bool { return c.Host != host }) {
-		return "The caller occupies a slot on " + host + " and the host is full. Omit hostId to let Fleet place the review on another eligible host, or retry once an eligible slot is free.", nil
+	if slots == 0 || k.running[host] < slots || slices.ContainsFunc(onlineRoutes, func(c *candidate) bool { return c.Host != host }) {
+		return "", nil
 	}
-	return "", nil
+	if slots > 1 {
+		callers, err := unscoped(q, func() (int32, error) {
+			return q.db().DispPinnedReviewCallers(q.ctx(), db.DispPinnedReviewCallersParams{HostID: host, CallerID: callerID})
+		})
+		if err != nil || int64(callers) < slots {
+			return "", err
+		}
+	}
+	return "Review callers occupy all slots on " + host + ". Omit hostId to let Fleet place the review on another eligible host, or retry once an eligible slot is free.", nil
 }
 
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
