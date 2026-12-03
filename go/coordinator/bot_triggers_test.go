@@ -85,3 +85,51 @@ func TestBotScheduleObservationFollowsEffectiveSchedule(t *testing.T) {
 		t.Fatalf("new processed day = %q, want %q", deref(got.ObservedScheduleDay), want)
 	}
 }
+
+// A paused bot has a retained wake observation without an execution. It remains
+// readable by id, in the bot history and in the originating automation scope.
+func TestBotRunsIncludesLoggedSkips(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID, triggerID := newID(), newID()
+	var bot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Paused test bot", "purpose": "Observe skipped wakes", "profileId": "pm"}}, owner, &bot)
+	var saved contract.TriggerSaveReply
+	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": 0,
+		"settings": doc{"name": "Daily", "when": "daily", "dailyTime": "09:30", "dailyZone": "UTC", "enabled": true}}, owner, &saved)
+	var paused map[string]any
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, owner, &paused)
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(36 * time.Hour)
+	for i := range 2 {
+		if err := triggerPass(e.ctx, e.app, now.AddDate(0, 0, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(q doc) contract.BotRunsReply {
+		t.Helper()
+		q["botId"] = botID
+		var r contract.BotRunsReply
+		e.opInto(t, "bot_runs", q, owner, &r)
+		return r
+	}
+	first := list(doc{"limit": 1})
+	if len(first.Runs) != 1 || !first.HasMore || first.NextAfter == nil {
+		t.Fatalf("first wake page = %+v", first)
+	}
+	run := first.Runs[0]
+	if run.State != contract.BotRunStateSkipped || run.ExecutionId != nil || run.SessionId != nil ||
+		run.Automation == nil || run.Automation.Id != triggerID || run.Cause != contract.BotRunCauseSchedule || deref(run.Reason) != "paused" {
+		t.Fatalf("skipped wake = %+v", run)
+	}
+	next := list(doc{"limit": 1, "automationId": triggerID, "after": first.NextAfter})
+	if len(next.Runs) != 1 || next.HasMore || next.Runs[0].Id == run.Id {
+		t.Fatalf("scoped continuation = %+v", next)
+	}
+	if detail := list(doc{"automationId": triggerID, "runId": run.Id}); len(detail.Runs) != 1 || detail.Runs[0].Id != run.Id {
+		t.Fatalf("direct wake detail = %+v", detail)
+	}
+	if outside := list(doc{"automationId": "another-trigger", "runId": run.Id}); len(outside.Runs) != 0 {
+		t.Fatalf("wake escaped its automation scope: %+v", outside)
+	}
+}

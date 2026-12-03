@@ -94,9 +94,10 @@ SET paused = $2,
 WHERE id = $1;
 
 -- name: BotRunsList :many
--- A bot's runs: the agent runs of its conversations (fleet-conversations.md, migration step 4), newest first. The
--- wake's cause and quiet verdict are in the run's botContext (no cause: a message); who sent it in its first message.
-SELECT e.id, e.bot_id::text AS bot_id, coalesce(e.project_id, '')::text AS project_id, e.session_id,
+-- Include logged skips without inventing an execution. Both sources use the same
+-- creation-time key and project filters before paging.
+WITH wakes AS (
+SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_id, '')::text AS project_id, e.session_id,
        coalesce((e.data->'botContext'->>'botRevision')::bigint, 0)::bigint AS bot_revision,
        coalesce((e.data->'botContext'->>'memoryRevision')::bigint, 0)::bigint AS memory_revision,
        coalesce(e.data->'botContext'->>'cause', 'message')::text AS cause,
@@ -105,26 +106,38 @@ SELECT e.id, e.bot_id::text AS bot_id, coalesce(e.project_id, '')::text AS proje
        coalesce((e.data->'botContext'->>'quiet')::boolean, false)::boolean AS quiet,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
        coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
-       tr.id AS trigger_id, coalesce(tr.name, '')::text AS trigger_name, coalesce(tr.revision, 0)::int AS trigger_revision,
+       tr.id AS trigger_id, m.payload->>'triggerId' AS scope_trigger_id,
+       coalesce(tr.name, '')::text AS trigger_name, coalesce(tr.revision, 0)::int AS trigger_revision,
        coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at)::timestamptz AS created_at,
-       e.started_at, e.ended_at, e.seq
+       e.started_at, e.ended_at
 FROM execution e
 JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
 LEFT JOIN LATERAL (SELECT m.sent_by, m.source, m.payload FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1) m ON true
 LEFT JOIN trigger tr ON tr.id = m.payload->>'triggerId'
 WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-  AND (sqlc.narg(id)::text IS NULL OR e.id = sqlc.narg(id))
-  AND (sqlc.narg(bot_id)::text IS NULL OR e.bot_id = sqlc.narg(bot_id))
-  AND (sqlc.narg(trigger_id)::text IS NULL OR m.payload->>'triggerId' = sqlc.narg(trigger_id))
-  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
-  AND (coalesce(cardinality(sqlc.arg(project_ids)::text[]), 0) = 0 OR e.project_id = ANY (sqlc.arg(project_ids)))
-  AND NOT (coalesce(e.project_id, '') = ANY (coalesce(sqlc.arg(exclude_project_ids)::text[], ARRAY[]::text[])))
-  AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN e.state = 'preparing' THEN 'queued' ELSE e.state::text END) = sqlc.narg(state))
-  AND (sqlc.narg(cause)::text IS NULL OR coalesce(e.data->'botContext'->>'cause', 'message') = sqlc.narg(cause))
-  AND (sqlc.narg(observation)::text IS NULL OR e.observation::text = sqlc.narg(observation))
-  AND (sqlc.narg(quiet)::boolean IS NULL OR coalesce((e.data->'botContext'->>'quiet')::boolean, false) = sqlc.narg(quiet))
-  AND (sqlc.narg(after_seq)::bigint IS NULL OR (e.seq, e.id) < (sqlc.narg(after_seq)::bigint, sqlc.narg(after_id)::text))
-ORDER BY e.seq DESC, e.id DESC
+UNION ALL
+SELECT 'skip:' || length(t.id)::text || ':' || t.id || l.request_id, ''::text,
+       t.bot_id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'), 'skipped',
+       'confirmed', false, l.reason, '', 'trigger', NULL::text, NULL::text,
+       t.id, t.id, t.name, t.revision, l.at, NULL::timestamptz, NULL::timestamptz
+FROM trigger_log l JOIN trigger t ON t.id = l.trigger_id
+WHERE t.bot_id IS NOT NULL AND l.project_id IS NOT NULL
+), ordered AS (
+  SELECT wakes.*, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
+)
+SELECT * FROM ordered
+WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
+  AND (sqlc.narg(bot_id)::text IS NULL OR bot_id = sqlc.narg(bot_id))
+  AND (sqlc.narg(trigger_id)::text IS NULL OR scope_trigger_id = sqlc.narg(trigger_id))
+  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))
+  AND (coalesce(cardinality(sqlc.arg(project_ids)::text[]), 0) = 0 OR project_id = ANY (sqlc.arg(project_ids)))
+  AND NOT (coalesce(project_id, '') = ANY (coalesce(sqlc.arg(exclude_project_ids)::text[], ARRAY[]::text[])))
+  AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state))
+  AND (sqlc.narg(cause)::text IS NULL OR cause = sqlc.narg(cause))
+  AND (sqlc.narg(observation)::text IS NULL OR observation = sqlc.narg(observation))
+  AND (sqlc.narg(quiet)::boolean IS NULL OR quiet = sqlc.narg(quiet))
+  AND (sqlc.narg(after_seq)::bigint IS NULL OR (seq, id) < (sqlc.narg(after_seq)::bigint, sqlc.narg(after_id)::text))
+ORDER BY seq DESC, id DESC
 LIMIT sqlc.arg(lim)::int;
 
 -- name: BotRunByRequest :one

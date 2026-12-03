@@ -2413,6 +2413,7 @@ type TriggerLog struct {
 	ProjectID *string
 	Reason    string
 	At        time.Time
+	Cause     *string
 }
 
 type Upload struct {

@@ -52,7 +52,7 @@ export function ProjectEditor(props: {
   let baseline = JSON.stringify(untrack(bundle));
   let latest = untrack(bundle);
   type EditBase = { content: Bundle; revision: number; contentSha: string; repoSha: string | null };
-  type PendingSave = { name: 'project_update'; body: Ops['project_update']['request'] } | { name: 'project_create'; body: Ops['project_create']['request'] };
+  type PendingSave = ({ name: 'project_update'; body: Ops['project_update']['request'] } | { name: 'project_create'; body: Ops['project_create']['request'] }) & { acknowledged?: true };
   let draft: DraftPersistence | null = null;
   let editBase: EditBase | null = null;
   let pendingSave: PendingSave | null = null;
@@ -143,7 +143,7 @@ export function ProjectEditor(props: {
     if (!id || !isAccessCurrent(editorGeneration) || alive.aborted) return;
     try {
       if (JSON.stringify(latest) !== baseline) {
-        if (p.revision !== editBase?.revision) setConflict('Project definition changed while you were editing. Review your edits before saving; reload cannot discard them.');
+        if (!pendingSave && p.revision !== editBase?.revision) setConflict('Project definition changed while you were editing. Review your edits before saving; reload cannot discard them.');
         return;
       }
       // The target is freshly authorized before authored input for this actor is inspected.
@@ -161,7 +161,7 @@ export function ProjectEditor(props: {
       setAccess(p.initialAccess);
       setRepoSha(editBase.repoSha);
       setSourceState(p.sourceState ?? '');
-      setConflict(saved && saved.base.contentSha !== p.contentSha ? 'Project definition changed while you were editing. Review your edits before saving; reload cannot discard them.' : '');
+      setConflict(saved && !saved.pendingSave && saved.base.contentSha !== p.contentSha ? 'Project definition changed while you were editing. Review your edits before saving; reload cannot discard them.' : '');
       setLoaded(true);
     } catch (e) {
       if (!(e instanceof AccessChanged)) setError(e instanceof Error ? e.message : String(e));
@@ -198,12 +198,13 @@ export function ProjectEditor(props: {
     return { ...b, settings: value == null ? rest : { ...rest, [key]: value } };
   });
   const save = async () => {
-    if (saving || (props.retentionOnly && (conflict() || (!pendingSave && invalidRetention())))) return;
+    if (saving || (props.retentionOnly && !pendingSave && (conflict() || invalidRetention()))) return;
     saving = true;
     const id = untrack(() => props.id);
     const curBundle = untrack(bundle), curRev = untrack(revision), curRepoSha = untrack(repoSha);
     // Ordinary reads cannot replace the optimistic base or frozen request during a save (the reads' effect checks saving).
     const generation = accessGeneration();
+    const retrying = pendingSave !== null;
     const mutation: PendingSave = pendingSave ?? (id
       ? { name: 'project_update', body: { projectId: id, requestId, baseRevision: curRev, content: curBundle, repoSha: curRepoSha } }
       : { name: 'project_create', body: { id: str(curBundle.settings.id), requestId, content: curBundle } });
@@ -216,6 +217,8 @@ export function ProjectEditor(props: {
         : await writeOnce(mutation.name, mutation.body, unknown, { signal: alive });
       if (!isAccessCurrent(generation)) return;
       if (typeof p.projectId !== 'string' || typeof p.revision !== 'number' || !Number.isSafeInteger(p.revision) || typeof p.contentSha !== 'string') throw Error('Saved reply has no verifiable project version.');
+      mutation.acknowledged = true;
+      remember(latest);
       if (!id) { // created: the editor reopens on the new project and reads and checks it there
         pendingSave = null; setPriorSave(false); requestId = crypto.randomUUID();
         baseline = JSON.stringify(submitted); remember(latest); setError(''); props.onSaved(p.projectId); return;
@@ -233,6 +236,14 @@ export function ProjectEditor(props: {
       setConflict(''); props.onSaved(p.projectId);
     } catch (e) {
       if (isAccessCurrent(generation) && !alive.aborted) {
+        if (mutation.acknowledged) {
+          setError('Save acknowledged. Readback is unverified. Retry original save.');
+          return;
+        }
+        if (retrying && e instanceof OpError && (e.status === 403 || e.status === 404)) {
+          setError('Previous save is unverified. Retry original save when access is available.');
+          return;
+        }
         if (e instanceof OpError && [400, 403, 404, 409].includes(e.status)) {
           pendingSave = null; setPriorSave(false); requestId = crypto.randomUUID(); remember(latest);
         }
@@ -289,12 +300,17 @@ export function ProjectEditor(props: {
   const invalidRetention = () => editedRules().some(rule => !isRec(rule)
     || !Number.isSafeInteger(rule.older_than_days) || Number(rule.older_than_days) < 0
     || (rule.action === 'move' && (!recsOfStrings(rule.to).length || recsOfStrings(rule.to).some(host => !host.trim() || host !== host.trim()))));
+  const saveDisabled = () => {
+    if (!props.retentionOnly || priorSave()) return;
+    if (conflict()) return 'Review the current saved revision';
+    if (invalidRetention()) return 'Complete the retention rule fields';
+  };
   const recsOfStrings = (value: unknown) => Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [];
   const freshRetentionBase = () => {
     const current = doc();
     const saved = current.data;
     const changed = saved && (saved.revision !== revision() || (saved.repoSha ?? null) !== repoSha());
-    return conflict() && changed && !current.error && !current.stale && current.state === 'current' ? saved : null;
+    return !priorSave() && conflict() && changed && !current.error && !current.stale && current.state === 'current' ? saved : null;
   };
   const rebaseRetention = (saved: Detail) => {
     const rules = editedRules();
@@ -364,7 +380,7 @@ export function ProjectEditor(props: {
             <Show when={props.onClose}><Button label="Close" icon="x" iconOnly onClick={props.onClose!} /></Show>
             <Show when={!props.embedded}><h2 class="detail-title">{props.id ? str(bundle().settings.name) : 'Create project'}</h2></Show>
             <span class="grow" />
-            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} disabledReason={props.retentionOnly && conflict() ? 'Review the current saved revision' : props.retentionOnly && !priorSave() && invalidRetention() ? 'Complete the retention rule fields' : undefined} onClick={save} />
+            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} disabledReason={saveDisabled()} onClick={save} />
             <Show when={props.id}>
               <Button
                 label={conflict() ? 'Discard edits and reload' : 'Reload project'}

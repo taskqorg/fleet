@@ -1888,7 +1888,8 @@ CREATE TABLE trigger_log (
   "request_id" text NOT NULL,
   "project_id" text,
   "reason" text NOT NULL,
-  "at" timestamp with time zone NOT NULL
+  "at" timestamp with time zone NOT NULL,
+  "cause" text
 );
 CREATE TABLE upload (
   "id" text NOT NULL,

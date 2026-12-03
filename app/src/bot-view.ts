@@ -55,7 +55,7 @@ export function botStatusBadge(bot: Pick<BotListItem, 'paused' | 'activeRunId' |
 }
 
 /** What woke a bot run (BotRunCause), in words: a list never shows the stored value. */
-export const WAKE: Record<string, string> = { manual: 'Woken by hand', schedule: 'Daily schedule', needs_you: 'Needs you', message: 'New message' };
+export const WAKE: Record<string, string> = { manual: 'Woken by hand', schedule: 'Daily schedule', needs_you: 'Needs you', message: 'New message', trigger: 'Automation wake' };
 export const wakeLabel = (c: string) => WAKE[c] ?? 'Other wake';
 
 /** Why a wake did not run (BotRunRecord.reason): the two stored codes in words; any other reason is already a sentence. */

@@ -299,7 +299,7 @@ export function BotDetail(props: {
                           { label: 'Scope', value: [run.automation?.name, props.bot.settings.name, props.projectNames.get(run.projectId) ?? 'Project unavailable'].filter(Boolean).join(' · ') },
                           { label: 'Trigger', value: wakeLabel(run.cause) },
                           { label: 'Evidence', value: runEvidence(run, props.projectNames.get(run.projectId) ?? 'Project unavailable') },
-                          { label: 'Execution', value: <EntityCode kind="execution" id={run.executionId} /> },
+                          { label: 'Execution', value: run.executionId ? <EntityCode kind="execution" id={run.executionId} /> : 'No execution started' },
                           ...(run.sessionId ? [{ label: 'Conversation', value: <EntityCode kind="conversation" id={run.sessionId} /> }] : []),
                           ...(run.linkedTaskIds.length ? [{ label: 'Linked work', value: <For each={run.linkedTaskIds}>{id => <EntityCode kind="task" id={id} />}</For> }] : []),
                         ]} />}
