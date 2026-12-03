@@ -148,18 +148,21 @@ func resolvePreset(q *Request, p preset, settings rawObject) (role, profileID st
 	return role, profileID, profile, ""
 }
 
-// callerReadOnly: the call comes from an agent whose own session is read-only; the sessions it creates are read-only too.
-func callerReadOnly(q *Request) bool {
+// readOnlyCallerSession returns the calling agent's session when it has read-only access.
+func readOnlyCallerSession(q *Request) *agentSession {
 	id, ok := strings.CutPrefix(q.agent, "execution:")
 	if !ok {
-		return false
+		return nil
 	}
 	e, _ := executionMaybe(q, id)
 	if e == nil {
-		return false
+		return nil
 	}
 	s, _ := sessionMaybe(q, e.SessionID)
-	return s != nil && s.Access == "read"
+	if s != nil && s.Access == "read" {
+		return s
+	}
+	return nil
 }
 
 // profileInRoles: the project maps some role to this profile; an agent starts only such profiles.

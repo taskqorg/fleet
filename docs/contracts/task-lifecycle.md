@@ -43,7 +43,7 @@ Before continuing a task session, [reconcile](../designs/fleet-system-management
 
 Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
 
-Before retry, check `worker_done.blockedConnection` against current grants and the session profile. Tell the owner the project and missing connection or tool for confirmed gaps. Cross-project diagnosis needs its own read grant.
+Before retry, check external `worker_done.blockedConnection` reports against current grants and the session profile. An executor-provided server such as `fleet` follows normal bounded recovery and keeps its own operation-level access checks. Tell the owner the project and missing connection or tool for confirmed external gaps. Cross-project diagnosis needs its own read grant.
 
 Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card.
 

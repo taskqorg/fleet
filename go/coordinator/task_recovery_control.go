@@ -305,11 +305,15 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return s, nil
 }
 
-// Check only access that the worker identified as necessary for remaining work.
+// Check only external connection access that the worker identified as necessary for remaining work.
 // Use the same grant expansion and tool catalogue as dispatch, without minting a token.
 func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s *agentSession) (string, error) {
 	if e == nil || !e.terminal() || e.Observation != "confirmed" || e.Report == nil ||
 		e.Report.Outcome != "failed" || e.Report.BlockedConnection == nil || e.SessionID == "" {
+		return "", nil
+	}
+	blocked := e.Report.BlockedConnection
+	if slices.Contains(contract.ExecutorMCPServers, blocked.Connection) {
 		return "", nil
 	}
 	if s == nil {
@@ -322,7 +326,6 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	if s.ProjectID != e.ProjectID || s.TaskID != taskID || s.PipelineRunID != "" || s.BotID != "" {
 		return "", nil
 	}
-	blocked := e.Report.BlockedConnection
 	run := mintRun{DirectedBy: strPtr(s.DirectedBy), ProjectID: strPtr(s.ProjectID)}
 	project := firstString(s.ProjectID, "(no project)")
 	need := blocked.Connection
