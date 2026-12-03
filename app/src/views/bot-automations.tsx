@@ -345,7 +345,9 @@ function AutomationEditor(props: {
             { label: 'Name', value: current.settings.name },
             { label: 'Instructions', value: current.settings.text },
             { label: 'Trigger', value: triggerOptions.find(option => option.id === settingsOf(current).kind)?.label },
-            { label: 'Events', value: eventOptions.find(option => option.id === settingsOf(current).event)?.label ?? 'No event filter' },
+            { label: 'Events', value: current.settings.ifChanged.length
+              ? current.settings.ifChanged.map(kind => kind.charAt(0).toUpperCase() + kind.slice(1).replace(/[-_]/g, ' ')).join(', ')
+              : 'No event filter' },
             { label: 'Status', value: current.settings.enabled ? 'Enabled' : 'Paused' },
             { label: 'Daily time', value: [current.settings.dailyTime, current.settings.dailyZone].filter(Boolean).join(' · ') || 'No daily schedule' },
             { label: 'Revision', value: String(current.revision) },

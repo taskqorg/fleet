@@ -679,6 +679,9 @@ func init() {
 			return contract.ProjectContextReply{}, err
 		}
 		attachProjectSetup(q, r.ProjectId, p)
+		if err := attachChangedProjectSource(q, r.ProjectId, p); err != nil {
+			return contract.ProjectContextReply{}, err
+		}
 		p["canEdit"] = jsonBytes(mayEditProject(q))
 		policy, err := optionalRetentionPolicy(q, r.ProjectId, recOf(p["settings"]))
 		if err != nil {
@@ -1144,15 +1147,33 @@ func resourceGate(q *Request) error {
 	return nil
 }
 
+// An editor may inspect the recorded repository snapshot for the same project head and write fence.
+func attachChangedProjectSource(q *Request, id string, context rawObject) error {
+	if !mayEditProject(q) || rawText(context["sourceState"]) != string(contract.DefinitionStateRepositoryChanged) {
+		return nil
+	}
+	source, err := q.db().DefRepoContent(q.ctx(), db.DefRepoContentParams{Kind: "project", ID: id})
+	if err != nil {
+		return err
+	}
+	if source != nil {
+		context["repositorySource"] = jsonBytes(*source)
+	}
+	return nil
+}
+
 func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.ProjectDetailReply, error) {
 	p, err := projectContext(q, r.ProjectId)
 	if err != nil {
 		return contract.ProjectDetailReply{}, err
 	}
 	attachProjectSetup(q, r.ProjectId, p)
+	if err := attachChangedProjectSource(q, r.ProjectId, p); err != nil {
+		return contract.ProjectDetailReply{}, err
+	}
 	// Only this explicit shape reaches the new reader; legacy flattened settings stay legacy.
 	rec, out := recOf(p), pipelineRule{}
-	for _, k := range []string{"id", "name", "content", "settings", "unknownKeys", "context", "revision", "contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"} {
+	for _, k := range []string{"id", "name", "content", "settings", "unknownKeys", "context", "revision", "contentSha", "repoSha", "sourceState", "repositorySource", "initialAccess", "siteAccess", "setup"} {
 		if v, ok := rec[k]; ok {
 			out[k] = v
 		}

@@ -319,7 +319,18 @@ export function ProjectEditor(props: {
           <For each={retentionRules((saved.content as Bundle).settings.artifact_rules)} fallback={<Empty text="No saved retention rules." />}>
             {rule => <p>{retentionRuleLabel(rule)}</p>}
           </For>
-          <Button label="Keep draft rules and use this revision" onClick={() => rebaseRetention(saved)} />
+          <KvRow label="Saved Fleet revision" value={String(saved.revision)} />
+          <Show when={(saved.repoSha ?? null) !== repoSha()}>
+            <Show when={saved.repositorySource} fallback={<p role="status">Repository source changed. The recorded file is unavailable.</p>}>
+              <Disclosure summary="Inspect changed repository source">
+                <CodeEditor label="Recorded repository source" value={saved.repositorySource!} onChange={() => undefined}
+                  disabledReason="Repository snapshot" />
+              </Disclosure>
+            </Show>
+          </Show>
+          <Button label="Keep draft rules and use this revision"
+            disabledReason={(saved.repoSha ?? null) !== repoSha() && !saved.repositorySource ? 'Repository source unavailable' : undefined}
+            onClick={() => rebaseRetention(saved)} />
         </DetailSection>
       }</Show>
       <For each={editedRules()} keyed={false}>{(item, index) => {

@@ -979,6 +979,7 @@ type ProjectContextReply struct {
 	RecommendedMethod *string                       `json:"recommendedMethod,omitempty"`
 	RepoSha           *string                       `json:"repoSha,omitempty"`
 	Repos             json.RawMessage               `json:"repos,omitempty"`
+	RepositorySource  *string                       `json:"repositorySource,omitempty"`
 	Resources         *ResourceSummary              `json:"resources,omitempty"`
 	RetentionPolicy   []ProjectRetentionObservation `json:"retentionPolicy,omitempty"`
 	Revision          int64                         `json:"revision"`
@@ -1094,19 +1095,20 @@ func (v *ProjectDecision) Validate() error {
 }
 
 type ProjectDetailReply struct {
-	Content       ProjectBundle         `json:"content"`
-	ContentSha    string                `json:"contentSha"`
-	Context       []ProjectContextEntry `json:"context"`
-	Id            string                `json:"id"`
-	InitialAccess *ProjectInitialAccess `json:"initialAccess,omitempty"`
-	Name          string                `json:"name"`
-	RepoSha       *string               `json:"repoSha,omitempty"`
-	Revision      int64                 `json:"revision"`
-	Settings      ProjectBundleSettings `json:"settings"`
-	Setup         *ProjectSetup         `json:"setup,omitempty"`
-	SiteAccess    *ProjectSiteAccess    `json:"siteAccess,omitempty"`
-	SourceState   *string               `json:"sourceState,omitempty"`
-	UnknownKeys   []string              `json:"unknownKeys"`
+	Content          ProjectBundle         `json:"content"`
+	ContentSha       string                `json:"contentSha"`
+	Context          []ProjectContextEntry `json:"context"`
+	Id               string                `json:"id"`
+	InitialAccess    *ProjectInitialAccess `json:"initialAccess,omitempty"`
+	Name             string                `json:"name"`
+	RepoSha          *string               `json:"repoSha,omitempty"`
+	RepositorySource *string               `json:"repositorySource,omitempty"`
+	Revision         int64                 `json:"revision"`
+	Settings         ProjectBundleSettings `json:"settings"`
+	Setup            *ProjectSetup         `json:"setup,omitempty"`
+	SiteAccess       *ProjectSiteAccess    `json:"siteAccess,omitempty"`
+	SourceState      *string               `json:"sourceState,omitempty"`
+	UnknownKeys      []string              `json:"unknownKeys"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
