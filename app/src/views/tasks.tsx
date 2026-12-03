@@ -14,7 +14,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
 import { workFault } from '../work-return.tsx';
-import { useAnswers } from '../answers.ts';
+import { decisionEligibility, useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
 import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/ops.ts';
 import { HistoryFeed } from './history.tsx';
@@ -348,7 +348,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const [tab, setTab] = createSignal<'history' | 'details' | 'executions' | 'results' | 'swarm'>(resultImageReturnPending() ? 'results' : 'details', { ownedWrite: true });
   const [busy, setBusy] = createSignal<string | null>(null, { ownedWrite: true });
   const [failure, setFailure] = createSignal<string | null>(null, { ownedWrite: true });
-  const answers = useAnswers();
+  const answers = useAnswers(tDoc.reload);
   const [confirming, setConfirming] = createSignal(false, { ownedWrite: true });
   const pins = usePins('tasks');
   createEffect(
@@ -427,6 +427,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           {q => {
             const authority = () => deliveryAuthorityContent(q());
             const answer = () => answers.answered(q().id);
+            const eligibility = () => decisionEligibility(tDoc, q().answerEligibility);
             return (
               <Show when={q().choiceCard || q().blockedAnswers?.length || (q().answerEligibility && q().answerEligibility !== 'eligible')} fallback={<>
                 <DecisionBlock
@@ -444,12 +445,14 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                   options={answerChoices(q()).map((c, i) => ({ ...c, kbd: String(i + 1) }))}
                   answered={answer() ? { by: 'you', answer: answer()!.answer, at: answer()!.at, delivered: true } : undefined}
                   answering={answers.answering(q().id)}
+                  readOnly={eligibility() !== 'eligible'}
                   onAnswer={a => answers.send(q(), a)}
                   onSecret={keyConnection(q().options) ? v => answers.addKey(q(), v) : undefined}
                 />
-                <AnswerNote answers={answers} id={q().id} />
+                <Show when={eligibility() === 'unknown' && !answer()}><p class="muted">Answer eligibility is unavailable.</p></Show>
+                <AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />
               </>}>
-                <OpenQuestion q={q()} answers={answers} showImages />
+                <OpenQuestion q={{ ...q(), answerEligibility: eligibility() }} answers={answers} showImages />
               </Show>
             );
           }}

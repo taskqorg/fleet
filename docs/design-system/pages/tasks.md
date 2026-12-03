@@ -12,7 +12,7 @@
 
 | Inventory item | Shown by |
 |---|---|
-| Expected outcome, inputs, requirements, dependencies | Detail: [outcome block](../controls/outcome-block.md) above the tabs (B2) |
+| Expected outcome, inputs, requirements, dependencies | Details tab: [outcome block](../controls/outcome-block.md) after current work |
 | State with reason and release condition | [State icon](../controls/state-badge.md) in the list (reason in tooltip); badge with word and reason in the detail |
 | Executions and steps as a recursive tree (`parentExecutionId`) with summarized `tool_run` children, agent, host, account, time and multi-currency/`subscription` cost with basis | Detail, Executions tab: [execution tree](../controls/execution-tree.md) and [number](../controls/number.md) |
 | The task's conversations: the one that created it, its workers and reviewers, a bot's conversation about it ([conversation model](../../designs/fleet-conversations.md#entities)) | Detail, History tab ([`screens/history.bl`](../board/screens/history.bl)): the task's [history](history.md) (`history_view {taskId}`), newest first by day: its conversations' runs, questions and state moves interleaved; a row opens its conversation |
@@ -21,7 +21,7 @@
 | Accept, request rework, pause, continue, cancel, retry, change account, hand off | [Decision block](../controls/decision-block.md) (accept or rework); [split button](../controls/split-button.md) Pause with Cancel, Change account and Hand off; [problem row](../controls/problem-row.md) Retry |
 | Share the task or a result | Share icon in the detail head |
 
-Catalogue and Bot Tasks links open the canonical Projects task. Back and Close return to the originating list with its filters, scroll and selected row focus. Details leads with the outcome. Results lists the task’s artifacts and opens any retained image in the shared full-screen viewer. Keep History accessible.
+Catalogue and Bot Tasks links open the canonical Projects task. Back and Close return to the originating list with its filters, scroll and selected row focus. Results lists the task’s artifacts and opens any retained image in the shared full-screen viewer. Keep History accessible.
 
 **Current work first:** show the backend task state and reason, linked deliverable and open decision text/options before the full outcome. Show the latest execution problem separately, including when that execution has no report. Show the latest available stored worker report with its report time with its reported outcome and summary; an execution report does not establish task completion, verification or publication. Withdrawn questions are history, never answerable next steps. Label answered decisions as previous answers. Preserve the complete outcome in the shared inline disclosure.
 

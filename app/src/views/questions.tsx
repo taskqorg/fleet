@@ -1,10 +1,10 @@
-import { Match, Show, Switch, createEffect, createMemo } from 'solid-js';
+import { Match, Show, Switch, createMemo } from 'solid-js';
 import {
   Ago, AnswerNote, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
   OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch, reworkAnswer,
 } from '../../../packages/ui/src/index.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
-import { useAnswers } from '../answers.ts';
+import { decisionEligibility, useAnswers } from '../answers.ts';
 import { isCode } from '../codes.ts';
 import { prefsRead, scopeIds } from '../prefs.ts';
 import { hasWorkOrigin, useLocation, useSearch, useTalkContext, useWorkSelection } from '../router.ts';
@@ -76,11 +76,10 @@ function QuestionDetail(props: { id: string }) {
     if (resolved.status === 403 || resolved.status === 404) return undefined;
     return resolved.data?.type === 'Q' ? resolved.data.id : undefined;
   };
-  let taskId: string | undefined;
-  const read = useOp('questions_list', () => id() ? { questionId: id()! } : null, { scope: () => ({ taskId }) });
+  const read = useOp('questions_list', () => id() ? { questionId: id()! } : null);
   const answers = useAnswers(read.reload);
   const q = createMemo(() => id() && read.status !== 403 && read.status !== 404 ? read.data?.questions[0] : undefined);
-  createEffect(q, row => { taskId = row?.taskId ?? undefined; });
+  const eligibility = () => decisionEligibility(read, q()?.answerEligibility);
   const recipientBot = () => q()?.addressedTo?.startsWith('bot:') ? q()?.addressedTo?.slice(4) : undefined;
   const bot = useOp('bot_get', () => recipientBot() ? { botId: recipientBot()! } : null);
   useTalkContext(() => q() ? { project: q()?.projectId } : undefined);
@@ -100,8 +99,11 @@ function QuestionDetail(props: { id: string }) {
             {bot.status === 403 || bot.status === 404 ? 'Assigned bot' : bot.data?.bot.settings.name ?? 'Assigned bot'}
           </Show></p>}</Show>
           <Switch>
-            <Match when={row().state === 'open' && (row().answerEligibility === 'eligible' || row().answerEligibility === 'rework-only') && !read.error && !read.restored}>
-              <OpenQuestion q={row()} answers={answers} showImages evidenceAfterAnswer hideNote />
+            <Match when={row().state === 'open'}>
+              <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer hideNote />
+              <Show when={eligibility() === 'unknown' && read.error}>
+                <ErrorBanner text="The decision could not be refreshed." onRetry={read.reload} />
+              </Show>
             </Match>
             <Match when={row().state === 'answered'}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={answerChoices(row())}
@@ -111,15 +113,12 @@ function QuestionDetail(props: { id: string }) {
             <Match when={true}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={[]}
                 artifactIds={row().artifactIds} choiceCard={row().choiceCard} readOnly showImages />
-              <Show when={row().state === 'open' && (read.error || read.restored || (row().answerEligibility === undefined || row().answerEligibility === 'unknown'))}
-                fallback={<p>{row().state === 'withdrawn' ? 'Question withdrawn.' : row().answerEligibility === 'unavailable' ? 'This offer is no longer available.' : 'This decision is read-only for you.'}</p>}>
-                <ErrorBanner text="Answer eligibility is unavailable." onRetry={read.reload} />
-              </Show>
+              <p>Question withdrawn.</p>
             </Match>
           </Switch>
           <AnswerNote answers={answers} id={row().id}
-            readOnly={row().state !== 'open' || !['eligible', 'rework-only'].includes(row().answerEligibility ?? '') || !!read.error || read.restored}
-            retryOnly={row().answerEligibility === 'rework-only' ? reworkAnswer(row().kind) : undefined}
+            readOnly={row().state !== 'open' || !['eligible', 'rework-only'].includes(eligibility())}
+            retryOnly={eligibility() === 'rework-only' ? reworkAnswer(row().kind) : undefined}
             blockedAnswers={row().blockedAnswers} />
           <Show when={row().taskId || row().sessionId}><DetailSection title="Source">
             <Show when={row().taskId}>{task => <Button label="Open task" name="Open related task" icon="list" onClick={() => go('/tasks/' + encodeURIComponent(task()), { retainSource: true })} />}</Show>

@@ -13,7 +13,7 @@ import {
   type Timer, type Member, type PlanStep, type Automation, type RelatedTask,
 } from '../../../packages/ui/src/index.ts';
 import { op, online, writeOnce, prepareSending, submissionKey, sendingId, authorizedDraftScope, createDraftPersistence, unknownOutcome, AccessChanged, OpError, useAlive, type Ops } from '../api.ts';
-import { useAnswers } from '../answers.ts';
+import { decisionEligibility, useAnswers } from '../answers.ts';
 import { workFault } from '../work-return.tsx';
 import { access } from '../access.ts';
 import { useAttachments } from '../uploads.ts';
@@ -108,10 +108,7 @@ function Session(props: SessionProps) {
   // session's execution changes many times a second; the view rereads at most once a second.
   // The conversation's pin (nav-rail.md, Pinned): the Conversations pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.conversations);
-  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), {
-    quiet: 1000,
-    scope: (): Record<string, unknown> => ({ questionTasks: questionCards().map(q => q.taskId) }),
-  });
+  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), { quiet: 1000 });
   const [verifiedTarget, setVerifiedTarget] = createSignal<string | null>(null, { ownedWrite: true });
   createEffect(() => [sDoc.data, sDoc.restored, props.id] as const, ([s, restored, id]) => { if (s && !restored) setVerifiedTarget(id); });
   const s = () => sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;
@@ -539,7 +536,7 @@ function Session(props: SessionProps) {
             {/* Keyed by question: a live reread updates the card in place (its typed answer and focus stay). */}
             <div class="sv-questions" tabindex={0} aria-label="Questions">
               <For each={questionCards()} keyed={q => q.id}>
-                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()) }} answers={answers} showImages />}
+                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()), answerEligibility: decisionEligibility(sDoc, oq().answerEligibility) }} answers={answers} showImages />}
               </For>
               <Show when={life() === 'failed' && !hasOpenQuestion()}>
                 <QuestionCard tone="danger" question={`The last run failed${runError() ? `: ${runError()}` : ''}`} choices={[{ label: 'Retry', primary: true }]} onAnswer={retryLast} />
@@ -576,7 +573,7 @@ function Session(props: SessionProps) {
                         pickFrom ??= k;
                       }}
                       showSession={'task' in key()}
-                      onOpenResult={r => go('/results/' + encodeURIComponent(r), { retainSource: true })}
+                      onOpenResult={(r, opener) => go('/results/' + encodeURIComponent(r), { retainSource: true, opener })}
                       resultSrc={r => '/api/results/' + encodeURIComponent(r)}
                       loadToolCall={callId => op('tool_output', { callId }, { signal: alive })}
                       handle={handle}

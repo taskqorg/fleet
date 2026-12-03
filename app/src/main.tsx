@@ -409,17 +409,15 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     if (!on) return;
     const opener = props.frame.opener;
     const label = props.frame.openerLabel;
-    delete props.frame.opener;
-    delete props.frame.openerLabel;
     const url = props.frame.url.peek();
     const returning = props.frame.returning.peek();
+    if (returning?.url === url) return;
+    delete props.frame.opener;
+    delete props.frame.openerLabel;
     const route = url.split('?')[0];
-    if (!opener && !label && (returning?.url === url || !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route))) return;
+    if (!opener && !label && !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route)) return;
     const raf = requestAnimationFrame(() => {
       if (!active() || props.frame.url.peek() !== url) return;
-      // The history snapshot owns focus when it can find the source control again.
-      const restore = props.frame.returning.peek();
-      if (restore?.url === url && (restore.snapshot.focus || restore.snapshot.menu || restore.snapshot.spotlight)) return;
       const fallback = label && [...document.querySelectorAll<HTMLElement>('.shell-h button[aria-label]')]
         .find(el => el.getAttribute('aria-label') === label);
       const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane;
@@ -432,8 +430,11 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     let stopRestore: (() => void) | undefined;
     const raf = requestAnimationFrame(() => {
       if (!pane || !active() || props.frame.url.peek() !== url || props.frame.returning.peek() !== returning) return;
+      const opener = props.frame.opener;
+      delete props.frame.opener;
+      delete props.frame.openerLabel;
       if (document.activeElement === document.body) pane.focus({ preventScroll: true });
-      stopRestore = restorePane(pane, returning.snapshot);
+      stopRestore = restorePane(pane, returning.snapshot, opener);
     });
     return () => { cancelAnimationFrame(raf); stopRestore?.(); };
   });
