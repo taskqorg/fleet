@@ -44,7 +44,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "The project's settings and context. The host supplies the project; no arguments.",
+    "description": "Read the project's settings and context. No arguments. In a focus-aware session, this reads the single focused project. If focus is set to several projects, an empty list, or \"*\", call focus_set {projectIds: [\"<granted-project-id>\"]} before retrying. With no focus, this reads the session's checkout project. When project_detail is available, use it with an explicit projectId to read definition and context within the current focus and grants.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
