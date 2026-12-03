@@ -178,7 +178,8 @@ WHERE delta AND execution_id = ANY (@ids::text[]) AND payload->'data'->'fleetNor
 SELECT coalesce(a.legacy_id,a.id)::text AS id, a.name, a.media_type, a.size,
  coalesce((SELECT p.id FROM artifact p WHERE p.execution_id=a.execution_id AND p.derived_from_artifact_id=a.id AND p.state='stored' AND p.role IN ('thumbnail','poster')
   ORDER BY p.role='thumbnail' DESC, p.seq DESC LIMIT 1),'')::text AS preview_id
-FROM artifact a WHERE a.execution_id=$1 AND a.state='stored' AND a.role NOT IN ('thumbnail','poster','diagnostic') ORDER BY a.seq;
+FROM artifact a WHERE a.execution_id=$1 AND a.state='stored' AND a.role NOT IN ('thumbnail','poster','diagnostic')
+ AND a.name !~ '(^|/)mcp-lifecycle-' ORDER BY a.seq;
 
 -- name: ThreadQuestion :many
 -- Question @id when it belongs to one of executions @ids, as a thread row.

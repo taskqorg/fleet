@@ -1,7 +1,7 @@
 // Thread window state (docs/designs/fleet-conversations.md, Stage 2 item 17).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fromPage, prepend, append, fed, cmpKey, touches, type Block, type Page } from '../../app/src/threads.ts';
+import { fromPage, prepend, append, fed, cmpKey, touches, uniqueThreadAttachments, type Block, type Page } from '../../app/src/threads.ts';
 import type { Change } from '../../app/src/feed.ts';
 
 const b = (key: string, text = key): Block => ({ kind: 'text', key, role: 'agent', markdown: text });
@@ -61,4 +61,22 @@ test('late publishing replaces a delivery-only result at its execution end', () 
   assert.deepEqual(keys(merged), ['10:0', '11:0', '12:0']);
   assert.equal(merged.total, 3);
   assert.equal(merged.blocks[1]?.kind === 'result' && merged.blocks[1].deliveryStage, 'merged');
+});
+
+test('attachments appear once across transcript rows while distinct IDs and delivery updates remain', () => {
+  const file = { id: 'report-1', name: 'report.pdf', mediaType: 'application/pdf', size: 10 };
+  const other = { ...file, id: 'report-2' };
+  const result = (key: string, artifacts: typeof file[], deliveryStage?: 'merged'): Block => ({
+    kind: 'result', key, artifacts, artifactIds: artifacts.map(a => a.id), deliveryStage,
+  });
+  const message: Block = { key: '1:0', markdown: 'See report', kind: 'text', role: 'operator', attachments: [file, file] };
+  const output = result('2:0', [file, other, other]);
+  const repeat = result('3:0', [other]);
+  const delivery = result('4:0', [other], 'merged');
+  assert.deepEqual(uniqueThreadAttachments([message, output, repeat, delivery]), [
+    { ...message, attachments: [file] },
+    result('2:0', [other]),
+    result('4:0', [], 'merged'),
+  ]);
+  assert.deepEqual(message.attachments, [file, file]);
 });

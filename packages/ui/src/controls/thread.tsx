@@ -895,7 +895,7 @@ export function Thread(p: {
   /** The bytes URL of a result, for message image thumbnails. */ resultSrc?: (id: string) => string;
   /** Loads a tool call's input and output (tool_output) for a folded tool line that carries summaries. */ loadToolCall?: (callId: string) => Promise<ToolCallIO>;
   handle?: { current: VirtualListHandle | null }; pending?: { count: number; onJump: () => void };
-  onStart?: () => void; onEnd?: () => void; onStop?: (executionId: string) => void; stopReason?: string;
+  onStart?: () => void; onEnd?: () => void; startKey?: string; endKey?: string; onStop?: (executionId: string) => void; stopReason?: string;
   onAnswer?: (questionId: string, answer: string) => void; onCopyFail?: (e: unknown) => void;
   /** A key request row (its options name a connection): the owner's value goes here, never to onAnswer. */
   onSecret?: (questionId: string, connection: string, value: string) => Promise<unknown>;
@@ -1096,6 +1096,8 @@ export function Thread(p: {
         pending={p.pending}
         onStart={p.onStart}
         onEnd={p.onEnd}
+        startKey={p.startKey}
+        endKey={p.endKey}
         rowProps={b => p.focusMarked && b.key === markedRow() ? { tabindex: -1, 'aria-current': 'location' } : undefined}
         rowClass={b => [b.key === markedRow() ? 'marked' : '', p.selected?.(b.key) ? 'picked' : ''].join(' ')}
         render={b => (

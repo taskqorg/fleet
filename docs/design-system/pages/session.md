@@ -29,7 +29,7 @@ From top to bottom, then the context panel on the right:
    * a [message](../controls/transcript-viewer.md) per person or agent turn: author line and the age (OR-2), then the body as prose; codes become [entity cards](../controls/entity-card.md) ([OR-44](../owner-rules.md), UR-61);
    * consecutive tool calls and system events as one [tool line](../controls/tool-line.md): one chip per kind of call with its count, failures and time; a chip opens its calls, a call its input and output ([OR-52](../owner-rules.md), UR-57; Conversations v2, owner pick c2);
    * a run's results: pictures and videos as tiles with their preview, other files as chips; previews and diagnostic files never show ([transcript viewer](../controls/transcript-viewer.md); owner pick a2);
-   * heartbeats, repeated attachments and internal notices are never shown.
+   * heartbeats, lifecycle receipts and internal notices are never shown. Within the loaded transcript, an attachment appears at its first occurrence by artifact ID. Distinct files with the same name remain visible.
 4. **Composer** at the bottom, always reachable (UR-59). While a run works it says whether Enter queues the message or steers the run; Stop sits beside it. A `/trigger` command in it shows its preview above the text and applies instead of sending ([commands](../controls/composer.md#commands)).
 
 **Head, second line** (owner "ok" F1, 2026-11-26): Started by (the origin in words), About (the subject's title, a link to its task or host page) and Projects: the conversation's project set as chips and a `+` menu of the person's projects to check in or out (`session_update`); the first is the default for new tasks.

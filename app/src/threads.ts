@@ -52,6 +52,31 @@ export function fed(w: Win, entries: Block[], removed: string[] = []): Win {
   }
   return { ...w, blocks, first, last, total, fresh, freshKeys };
 }
+/** Show each artifact once in the loaded transcript, in reading order. */
+export function uniqueThreadAttachments(blocks: Block[]): Block[] {
+  const seen = new Set<string>();
+  const first = (artifact: { id: string }) => {
+    if (seen.has(artifact.id)) return false;
+    seen.add(artifact.id);
+    return true;
+  };
+  return blocks.flatMap((block): Block[] => {
+    if (block.kind === 'text' && block.attachments?.length) {
+      const attachments = block.attachments.filter(first);
+      if (attachments.length === block.attachments.length) return [block];
+      return block.markdown || attachments.length ? [{ ...block, attachments }] : [];
+    }
+    if (block.kind === 'result' && block.artifacts.length) {
+      const artifacts = block.artifacts.filter(first);
+      if (artifacts.length === block.artifacts.length) return [block];
+      return artifacts.length || block.deliveryStage
+        ? [{ ...block, artifacts, artifactIds: artifacts.map(a => a.id) }]
+        : [];
+    }
+    return [block];
+  });
+}
+
 /** Change-feed rows that can touch a session thread; thread_blocks checks membership on the server. */
 export const touches = (c: Change, sessionIds: Set<string>, taskId?: string) => {
   if (c.kind === 'setting-change') return c.settingTarget?.startsWith('publishing:') === true;

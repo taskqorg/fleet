@@ -10,6 +10,8 @@
 
 **Layout.** [List and detail](../patterns/list-detail.md): a [virtual list](../controls/data-list.md) of results on the left: copy [state icon](../controls/state-badge.md) first (OR-22), then the result's summary when its `output.json` carries one (`summary`, such as `KATARZYNA NOWAK · 5 files · 1 unreadable`), else its name, with task ID, project, size, the [work facts](../controls/work-facts.md) (the attempts of the result's task from two, `taskAttempts`, against the page's median; the agent of the run that made it, `harness`) and the Created age last ([OR-64](../owner-rules.md)). The type is read from the file name, so there is no Type column (OR-17) and the [result viewer shell](../controls/result-viewer.md) on the right.
 
+The list and its counts exclude lifecycle receipts, including older receipts stored as ordinary artifacts. A title uses the result summary when present, then a readable filename, then the result code or “Result”. A structured result with a summary shows the payload under Details. A direct link to a diagnostic receipt also keeps its payload under Details.
+
 | Inventory item | Shown by |
 |---|---|
 | Find results by project, task, type and time | List; the [list view](../patterns/list-view.md) [filter bar](../controls/filter-bar.md) applies (type, project, time) |
