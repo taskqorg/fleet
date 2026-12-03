@@ -30,8 +30,8 @@ export type CatalogueTreeNode = {
   right?: JSX.Element;
   /** Folder/collection children; when defined, the node is treated as a folder. */
   children?: CatalogueTreeNode[];
-  /** Explicit folder item count (otherwise derived from descendant leaves). */
-  count?: number;
+  /** Explicit folder item count. Omit to derive it from leaves, or pass null while it is unknown. */
+  count?: number | null;
   /** Folder starts collapsed when uncontrolled / absent from `collapsed` map. */
   defaultCollapsed?: boolean;
   /** Leaf is hoisted into the top Pinned section (OR-12). */
@@ -548,7 +548,9 @@ export function CatalogueTree(props: CatalogueTreeProps) {
           <Show when={node.sub} keyed>{sub => <span class="cat-sub muted">{sub}</span>}</Show>
           <span class="cat-right">
             {node.right}
-            <span class="cat-count num">{row.count.toLocaleString('en')}</span>
+            <Show when={node.count !== null}>
+              <span class="cat-count num">{row.count.toLocaleString('en')}</span>
+            </Show>
           </span>
         </Show>
       </div>
