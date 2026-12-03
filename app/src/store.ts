@@ -502,6 +502,7 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   const fresh = feedState.value === 'live' && !!v && v.data !== null && !v.error && !entry.dirty && entry.fetchedAt > 0 && (Date.now() - entry.fetchedAt < maxAge);
   // Another reader's read already on its way (started after any change this entry saw) answers this one too.
   const onItsWay = flight.scheduled || (flight.started > Math.max(flight.shown, flight.failed) && !entry.dirty);
+  if (!fresh && v?.data && !v.stale && configurationObservation(entry.name)) entry.signal.value = { ...v, stale: true };
   if (!fresh && !onItsWay) {
     if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
     readDoc(name);

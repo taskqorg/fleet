@@ -254,7 +254,7 @@ export function BotDetail(props: {
                 bot={props.bot}
                 projectNames={props.projectNames}
                 tasks={tasks()}
-                runs={runs()}
+                runs={runsOp.data?.runs ?? []}
                 runsRead={runsOp}
                 onOpenConversation={id => openConversation(id, true)}
                 onSelectTab={setTab}
