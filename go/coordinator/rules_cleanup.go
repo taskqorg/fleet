@@ -154,7 +154,7 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				out = append(out, f)
 			}
 			for project, n := range s.Personal {
-				f := contract.Finding{Rule: "personal-output", Subject: project, Value: float64(n), Cause: "problem:project:" + project + ":personal-output", ProjectId: ptr(project), HostId: ptr(h), Exemplars: []string{}}
+				f := contract.Finding{Rule: "personal-output", Subject: project, Value: float64(n), Cause: "problem:project:" + project + ":personal-output", ProjectId: ptr(project), HostId: ptr(h), Exemplars: append([]string{}, s.PersonalOutputTraces[project]...)}
 				msg := fmt.Sprintf("%d worktrees of personal project %s on %s still hold run results (output/).", n, project, h)
 				if failed := failedUploads[project]; failed > 0 {
 					msg += fmt.Sprintf(" Uploads failed for %d of the project's script jobs in the last day.", failed)

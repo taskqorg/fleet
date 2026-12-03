@@ -14,10 +14,12 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func init() {
@@ -28,13 +30,14 @@ func init() {
 // rule compares between two inventories.
 type inventorySummary struct {
 	contract.HostDiskReading
-	Leftovers           []string         `json:"leftovers,omitempty"` // teardown or unknown in this inventory
-	Repeated            int64            `json:"repeated"`            // of them, also leftovers in the previous inventory
-	Kept                int64            `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
-	Deferred            int64            `json:"deferred"`
-	TerminalKeep        *int64           `json:"terminalKeep,omitempty"`
-	OutputOnlyLeftovers *int64           `json:"outputOnlyLeftovers,omitempty"`
-	Personal            map[string]int64 `json:"personal,omitempty"` // personal projects: worktrees still holding output/
+	Leftovers            []string            `json:"leftovers,omitempty"` // teardown or unknown in this inventory
+	Repeated             int64               `json:"repeated"`            // of them, also leftovers in the previous inventory
+	Kept                 int64               `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
+	Deferred             int64               `json:"deferred"`
+	TerminalKeep         *int64              `json:"terminalKeep,omitempty"`
+	OutputOnlyLeftovers  *int64              `json:"outputOnlyLeftovers,omitempty"`
+	Personal             map[string]int64    `json:"personal,omitempty"`   // personal projects: worktrees still holding output/
+	PersonalOutputTraces map[string][]string `json:"personalOutputTraces"` // nil on reports without workspace evidence
 }
 
 // inventoryVerdict: what the coordinator answers for one session of the batch.
@@ -96,7 +99,16 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	}
 	var at, saved int64
 	var windows bool
+	var scans []personalOutputScan
+	var outputKeys map[string]map[string]string
+	if json.Unmarshal(b.PersonalOutputKeys, &outputKeys) != nil {
+		outputKeys = nil
+	}
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
+		scans = nil
+		if outputKeys != nil {
+			summary.PersonalOutputTraces = make(map[string][]string)
+		}
 		var prev inventorySummary
 		if r, err := q.db().HostObservationOf(q.ctx(), host); err == nil {
 			var p struct {
@@ -182,6 +194,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 					summary.Personal = map[string]int64{}
 				}
 				summary.Personal[r.ProjectID]++
+				for _, scan := range inventoryPersonalOutputScans(q, host, r, workspaces[r.ID], outputKeys[r.ID]) {
+					summary.PersonalOutputTraces[r.ProjectID] = append(summary.PersonalOutputTraces[r.ProjectID], scan.key)
+					scans = append(scans, scan)
+				}
 			}
 		}
 		for _, p := range projects {
@@ -201,6 +217,9 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		return err
 	})
 	if err == nil && saved > 0 {
+		for _, scan := range scans {
+			scan.record(host, at)
+		}
 		out.InventoryAt = &at
 		if windows {
 			out.RetainDiagnostic = ptr(true)
@@ -211,6 +230,67 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		out.Unknown = []string{}
 	}
 	return out, err
+}
+
+type personalOutputScan struct {
+	key, project, execution, state string
+}
+
+func inventoryPersonalOutputScans(q *Request, host string, row db.InventorySessionsRow, dirs []string, keys map[string]string) []personalOutputScan {
+	if len(dirs) == 0 || len(keys) == 0 {
+		return nil
+	}
+	var runs []agentExecution
+	if row.Known {
+		runs, _ = agentExecutions(q, row.ID)
+	}
+	var scans []personalOutputScan
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		key := keys[dir]
+		if len(key) == 32 && !seen[key] && strings.Trim(key, "0123456789abcdef") == "" && strings.Trim(key, "0") != "" {
+			seen[key] = true
+			execution, state := inventoryOutputRun(host, row.ProjectID, dir, runs)
+			scans = append(scans, personalOutputScan{key: key, project: row.ProjectID, execution: execution, state: state})
+		}
+	}
+	return scans
+}
+
+func inventoryOutputRun(host, project, dir string, runs []agentExecution) (execution, state string) {
+	state = "unknown"
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := runs[i]
+		if deref(r.HostID) != host || r.ProjectID != project {
+			continue
+		}
+		var workspace string
+		if r.Dispatch != nil {
+			workspace = deref(r.Dispatch.WorkspaceKey)
+		}
+		if contract.WorkspaceDirectory(workspace) != dir {
+			continue
+		}
+		switch r.State {
+		case "preparing", "running", "waiting":
+			return r.ID, r.State
+		case "succeeded", "failed", "cancelled":
+			if execution == "" {
+				execution, state = r.ID, r.State
+			}
+		}
+	}
+	return execution, state
+}
+
+func (s personalOutputScan) record(host string, at int64) {
+	ctx := obs.WithRun(context.Background(), obs.Run{ProjectID: s.project, ExecutionID: s.execution})
+	_, span := obs.Start(ctx, "personal-output.inventory", obs.KindCheck)
+	span.TraceID = s.key
+	span.HostID = host
+	span.Set("fleet.inventory.at", strconv.FormatInt(at, 10))
+	span.Set("fleet.run.state", s.state)
+	span.End(nil)
 }
 
 var inventoryDiagnosticKey = regexp.MustCompile(`^[0-9a-f]{64}$`)

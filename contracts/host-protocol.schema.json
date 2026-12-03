@@ -637,7 +637,8 @@
       "properties": {
         "sessions": { "type": "array", "items": { "$ref": "#/$defs/HostInventorySession" } },
         "disk": { "$ref": "#/$defs/HostDisk" },
-        "retentionTeardown": { "type": "boolean" }
+        "retentionTeardown": { "type": "boolean" },
+        "personalOutputKeys": { "$comment": "optional diagnostic map from reported session and output workspace directory to opaque trace key, decoded independently of the inventory" }
       }
     },
     "HostInventorySession": {

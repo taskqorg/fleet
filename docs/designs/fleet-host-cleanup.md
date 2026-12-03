@@ -155,6 +155,12 @@ Sessions without a cleanup trigger, bot worktrees already cleaned, and worktrees
 
 There is no per-worktree round trip. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
 
+#### Personal output attribution
+
+The personal-output finding links to a scoped telemetry trace for each observed output workspace in its counted inventory entries. The trace ID is the workspace key, a host-local keyed pseudonym of the physical worktree. A scan span records the inventory timestamp and the state of a matching run on that host and workspace when the coordinator classifies the report. Prefer an active matching run to an ended one. Missing run state reads unknown. The existing count remains one per reported session directory even when it contains several output workspaces.
+
+Personal agent run-end and ordinary teardown paths record observations in the same workspace trace. The outcome is `absent` when the worktree output is observed absent after the operation, `failed` for a known cleanup failure, `skipped` when cleanup is bypassed or guarded, and `unknown` when an attempted operation cannot be verified. Run and teardown observations carry their own timestamps and execution scope. A later absence establishes absence at that observation. Older inventory reports, missing keys, missing spans and cleanup paths without a matching observation leave attribution or outcome unknown. Upload and teardown receipts alone do not establish output absence. Diagnostic metadata contains no paths, names, raw errors, input or output content.
+
 #### Windows diagnostic comparison
 
 The Windows executor, including WSL reporting `win32`, records diagnostic metadata from its ordinary session-directory sweep and census. The census records each measured session directory's logical bytes, effective or legacy root class, and recognized-worktree state. A keyed host-local pseudonym identifies the same directory across passes and across sweep and census observations. The key stays on the executor. The projection carries no real paths, session identifiers or file content.

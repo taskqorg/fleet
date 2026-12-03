@@ -36,7 +36,7 @@ func dataStores(dir string) []string {
 		return nil
 	}
 	list := []string{}
-	for _, rel := range []string{"journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm", "runs", "spool", "accounts.json"} {
+	for _, rel := range []string{"journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm", "runs", "spool", "accounts.json", inventoryKeyFile} {
 		list = append(list, filepath.Join(dir, rel))
 	}
 	return list
