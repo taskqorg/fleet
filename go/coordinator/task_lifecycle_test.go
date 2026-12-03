@@ -469,7 +469,7 @@ func TestLegacyTaskResultRetry(t *testing.T) {
 			}
 			check()
 			if tc.archive {
-				assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "missing or archived")
+				assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "missing or archived")
 				var detail contract.TaskDetail
 				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
 				if detail.NextAction == nil || detail.NextAction.Kind != "reconcile" ||
@@ -480,14 +480,14 @@ func TestLegacyTaskResultRetry(t *testing.T) {
 			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 			check()
 			if tc.archive {
-				assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "can close the idle task with a reason")
+				assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "An authorized task operator can cancel the idle task")
 				lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
 					t.Fatal(err)
 				}
 				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 				check()
-				assertTaskRecoveryProblem(t, e, taskID, "missing_result", "offer an eligible result or close the idle task")
+				assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "Problems duty has no assigned bot")
 			}
 		})
 	}
@@ -575,28 +575,42 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, tc := range []struct{ name, cause, reason string }{
 		{"rejected result", "result", "latest result was rejected"},
-		{"design handoff missing", recoveryContinuationBlocked, "Ask the designer to supply a proposal"},
+		{"design handoff missing", recoveryRetryRefused, "Ask the designer to supply a proposal"},
+		{"pending session transition", recoveryRetryRefused, "A session transition is pending"},
+		{"stale retry decision", recoveryRetryRefused, "no longer matches the task's latest execution"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, taskID, sid, run, "succeeded")
 			var project *string
-			if tc.cause == "result" {
+			wantExecutions := 1
+			switch tc.name {
+			case "rejected result":
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,answer,answered_at)
 					VALUES($1,'acceptance','answered',$2,$3,$4,'fleet','Offer the result','rejected',now())`, newID(), taskID, sid, run)
-			} else {
+			case "design handoff missing":
 				project = ptr("fleet")
 				lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", taskID, project)
 				lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
 				lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,profile_id='codex-designer' WHERE id=$1", run, project)
+			case "pending session transition":
+				lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_build_object('pendingTransition',
+					jsonb_build_object('sessionId',id,'workingDirectory','invented-other-worktree')) WHERE id=$1`, sid)
+			case "stale retry decision":
+				newSession := newID()
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", newSession, taskID, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 minute',now())`, newID(), taskID, newSession, testOwnerEmail)
+				wantExecutions = 2
 			}
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data,project_id)
 				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','Retry the result?',
 				'["retry result","fail task"]','{"idle":true,"taskRecovery":"missing_result"}',$5)`, questionID, taskID, sid, run, project)
 			e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": idleRetryResult}, e.ownerHeaders(), &contract.QuestionRow{})
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 			var detail contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
-			if len(detail.Executions) != 1 || detail.NextAction == nil ||
+			if len(detail.Executions) != wantExecutions || detail.NextAction == nil ||
 				!strings.Contains(detail.NextAction.ReleaseCondition, tc.reason) {
 				t.Fatalf("retry did not preserve the original execution and reason: %+v", detail.NextAction)
 			}
@@ -654,22 +668,21 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	answer(retry.Id, idleRetryResult)
 	reconcile()
 	// A blocked continuation is one Problem per task: replays update it and ask the owner nothing.
-	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "different directing actors")
+	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "different directing actors")
 	reconcile()
-	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "retained result is eligible"); got != problem {
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "retained result is eligible"); got != problem {
 		t.Fatalf("replay replaced Problem %s with %s", problem, got)
 	}
 	var asked int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data->>'taskRecovery'=$2`,
-		taskID, recoveryContinuationBlocked).Scan(&asked); err != nil || asked != 0 {
+		taskID, recoveryRetryRefused).Scan(&asked); err != nil || asked != 0 {
 		t.Fatalf("blocked continuation asked %d owner questions, %v", asked, err)
 	}
-	// The Problem follows the task's state: a new reason rewrites it in place, and it closes once a later run
-	// settles another way.
+	// The refusal retains the original reason after another session change. A later run supersedes it.
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
 	reconcile()
-	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "missing or archived"); got != problem {
-		t.Fatalf("a new reason replaced Problem %s with %s", problem, got)
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "different directing actors"); got != problem {
+		t.Fatalf("a later wake replaced the refusal %s with %s", problem, got)
 	}
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
 	later := newID()
@@ -679,7 +692,7 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	reconcile()
 	var open int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
-		taskRecoveryCause(taskID, recoveryContinuationBlocked)).Scan(&open); err != nil || open != 0 {
+		taskRecoveryCause(taskID, recoveryRetryRefused)).Scan(&open); err != nil || open != 0 {
 		t.Fatalf("a Problem about an earlier run stayed open: %d, %v", open, err)
 	}
 	lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", later)

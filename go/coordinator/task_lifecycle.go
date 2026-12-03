@@ -23,6 +23,7 @@ const (
 	recoveryWindow = 90 * time.Minute
 
 	recoveryContinuationBlocked = "continuation_blocked"
+	recoveryRetryRefused        = "retry_refused"
 )
 
 func init() {
@@ -451,6 +452,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	default:
 		return "", now.Add(time.Minute), nil
 	}
+	if refused, err := taskRetryRefused(q, t.ID, latest.ID); err != nil || refused {
+		return "retry prerequisite", time.Time{}, err
+	}
 	opened, err := settleIdleTask(q, t.ID)
 	if err != nil || opened {
 		return "result or decision offered", time.Time{}, err
@@ -740,7 +744,7 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 			continue
 		}
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
-		case "stalled":
+		case "stalled", recoveryRetryRefused:
 			stale = append(stale, row.ID)
 		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result", "problem_unblocked":
 			if row.ExecutionID != "" {
@@ -753,6 +757,14 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 
 func taskRecoveryCause(id, kind string) string {
 	return "problem:task-recovery:" + id + ":" + kind
+}
+
+func taskRetryRefused(q *Request, taskID, executionID string) (bool, error) {
+	problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, recoveryRetryRefused))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && jsonPathString(problem.Data, "executionId") == executionID, err
 }
 
 func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, error) {
@@ -773,8 +785,15 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
 	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
 	switch kind {
-	case recoveryContinuationBlocked:
-		next = " Review the retained work with the project duty bot. If recovery is unavailable, the duty bot can close the idle task with a reason through problem_recover."
+	case recoveryContinuationBlocked, recoveryRetryRefused, "missing_result":
+		controls, err := taskRecoveryDutyAction(q, deref(t.ProjectID))
+		if err != nil {
+			return err
+		}
+		next = " " + controls
+		if kind == "missing_result" {
+			break
+		}
 		if _, err := retainedRecoveryResult(q, t.ID, eid); err == nil {
 			next += " The retained result is eligible: an authorized operator can request its acceptance."
 		} else if conflict := (*HTTPError)(nil); !errors.As(err, &conflict) || conflict.Code != 409 {
@@ -782,8 +801,6 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 		}
 	case "result":
 		next = " Check the retained report and required artifacts. The duty bot can offer a result that meets the task policy."
-	case "missing_result":
-		next = " Ask the project duty bot to review the retained work. The duty bot can offer an eligible result or close the idle task with a reason through problem_recover."
 	case "reply":
 		next = " Inspect the retained answer and its message receipt. Confirm any external effects before authorizing corrective work."
 	case "abandoned", "wake_failed":
