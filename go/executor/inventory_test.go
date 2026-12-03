@@ -252,11 +252,11 @@ func TestInventoryResponseFailure(t *testing.T) {
 // Requirement: docs/designs/fleet-host-cleanup.md#5-readings: a top consumer names its whole program even when its
 // path has spaces. Risk: "Google Chrome Helper" shows as "Google".
 func TestPsConsumer(t *testing.T) {
-	pid, user, rss, _, command, ok := psConsumer(" 812 fleet-ci-vm  16721196   13-11:57:19 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper")
-	if !ok || pid != 812 || user != "fleet-ci-vm" || rss != 16721196 || command != "Google Chrome Helper" {
-		t.Fatal(pid, user, rss, command, ok)
+	p, ok := psConsumer(" 812 fleet-ci-vm  16721196   13-11:57:19 1:23 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper")
+	if !ok || p.Pid != 812 || p.User != "fleet-ci-vm" || p.MemBytes != 16721196*1024 || p.Command != "Google Chrome Helper" || p.cpuSeconds != 83 {
+		t.Fatalf("consumer = %+v, ok=%v", p, ok)
 	}
-	if _, _, _, _, _, ok := psConsumer("812 kirs 10"); ok {
+	if _, ok := psConsumer("812 kirs 10"); ok {
 		t.Fatal("short row parsed")
 	}
 }

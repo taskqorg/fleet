@@ -129,7 +129,7 @@ func rulesPass(ctx context.Context, a *App) error {
 			txt = *f.Text
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule, Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -160,9 +160,9 @@ type ruleProblemData struct {
 
 func text(f *contract.Finding, s string) { f.Text = &s }
 
-var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, "host-saturation": true, "disk-growth": true, "orphan": true}
+var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
 
-// spanRules: absence-host, absence-pass, error-spike, host-saturation over the span table.
+// spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
 func spanRules(ctx context.Context) ([]contract.Finding, error) {
 	var out []contract.Finding
 	// absence-host: a host that ever sent a heartbeat and none for ruleHostSilent. Removed and paused hosts
@@ -254,47 +254,11 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		text(&f, fmt.Sprintf("%s %s%s: %d of %d calls failed in the last %d minutes.", s.Service, name, where, s.Errors, s.Calls, int(ruleSpikeWindow.Minutes())))
 		out = append(out, f)
 	}
-	// host-saturation: every heartbeat in the window crosses at least one pressure threshold.
-	// Count the thresholds independently for the text (docs/designs/fleet-host-cleanup.md#6-host-saturation).
-	var sat []struct {
-		HostID                   string
-		Beats, Hot               uint64
-		LoadHot, MemHot, SwapHot uint64
-		MaxLoad                  float64
-		Exemplar                 string
-		SwapUsed, SwapTotal      float64
-		Top                      string
-	}
-	if err := spanStore.Query(ctx, `WITH
-		load1 > toFloat64OrZero(attrs['fleet.cpus']) AS over_load,
-		mem_free < {m:Float64} * toFloat64OrZero(attrs['fleet.mem_total']) AS low_mem,
-		toFloat64OrZero(attrs['fleet.swap_used']) > {s:Float64} * toFloat64OrZero(attrs['fleet.swap_total'])
-			AND toFloat64OrZero(attrs['fleet.swap_total']) > 0 AS over_swap
-	SELECT host_id AS HostID, count() AS Beats, countIf(over_load OR low_mem OR over_swap) AS Hot,
-	countIf(over_load) AS LoadHot, countIf(low_mem) AS MemHot, countIf(over_swap) AS SwapHot,
-	max(ifNull(load1, 0)) AS MaxLoad, argMax(trace_id, start) AS Exemplar,
-	argMax(toFloat64OrZero(attrs['fleet.swap_used']), start) AS SwapUsed, argMax(toFloat64OrZero(attrs['fleet.swap_total']), start) AS SwapTotal,
-	argMax(attrs['fleet.top'], start) AS Top
-	FROM (SELECT * FROM span WHERE name = 'host.heartbeat' AND start >= now64() - toIntervalMinute(30) ORDER BY start DESC LIMIT {b:UInt32} BY host_id)
-	GROUP BY host_id`, map[string]string{"m": strconv.FormatFloat(ruleMemFreeShare, 'f', -1, 64), "s": strconv.FormatFloat(ruleSwapUsedShare, 'f', -1, 64), "b": strconv.Itoa(ruleSaturationBeats)}, &sat); err != nil {
+	pressure, err := readHostPressureFindings(ctx)
+	if err != nil {
 		return nil, err
 	}
-	for _, s := range sat {
-		if s.Beats >= uint64(ruleSaturationBeats) && s.Hot == s.Beats {
-			f := contract.Finding{Rule: "host-saturation", Subject: s.HostID, Value: s.MaxLoad, Cause: "problem:host:" + s.HostID + ":saturated", HostId: ptr(s.HostID), Exemplars: []string{s.Exemplar}}
-			t := fmt.Sprintf("Host %s is saturated. In the last %d heartbeats, one-minute load exceeded the CPU count in %d, free memory fell below %.3g%% in %d, and swap use exceeded %.3g%% in %d.",
-				s.HostID, s.Beats, s.LoadHot, ruleMemFreeShare*100, s.MemHot, ruleSwapUsedShare*100, s.SwapHot)
-			if s.SwapTotal > 0 && s.SwapUsed > ruleSwapUsedShare*s.SwapTotal {
-				t += fmt.Sprintf(" Latest swap use %s/%s GB.", gb(s.SwapUsed), gb(s.SwapTotal))
-			}
-			if c := topConsumers(parseHostTop(s.Top), 3); c != "" {
-				t += " Latest top memory consumers were " + c + "."
-			}
-			text(&f, t)
-			out = append(out, f)
-		}
-	}
-	return out, nil
+	return append(out, pressure...), nil
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.

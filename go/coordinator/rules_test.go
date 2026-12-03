@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,15 +103,31 @@ func TestPassAbsenceUsesLastCompletion(t *testing.T) {
 	})
 }
 
-// Requirement: one finding per saturated host gives threshold counts, latest swap and the top three memory consumers
-// (docs/designs/fleet-host-cleanup.md#6-host-saturation).
-// Risk: a mixed window hides the trigger or the reader treats the memory ranking as CPU evidence.
+// Requirement: a mixed pressure window gives threshold counts, latest swap and attributed CPU and RAM rankings.
+// Risk: the alert hides an active pressure source or misidentifies the consumer ranking.
 func TestHostSaturationNamesSwapAndTopConsumers(t *testing.T) {
+	beats := makeHostPressureBeats()
+	for i := range beats {
+		beats[i].SwapInPages = nil
+		beats[i].CPUAttrs = nil
+		if i < 4 {
+			beats[i].Load1, beats[i].Cpus = ptr(9.0), ptr(int64(8))
+		}
+		if i == 0 || i == 4 {
+			beats[i].SwapUsed, beats[i].SwapTotal = ptr(float64(37<<30)), ptr(float64(38<<30))
+		}
+	}
+	beats[0].CPUAttrs = consumerAttrs(contract.HostCPUConsumer{Command: "analysis", CpuPct: 97},
+		contract.HostCPUConsumer{Command: "postgres", CpuPct: 55, Fleet: true},
+		contract.HostCPUConsumer{Command: "node", CpuPct: 23}, contract.HostCPUConsumer{Command: "fourth", CpuPct: 10})
 	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(query), "AS Hot") {
-			fmt.Fprintf(w, "{\"HostID\":\"owner-mac\",\"Beats\":5,\"Hot\":5,\"LoadHot\":4,\"MemHot\":0,\"SwapHot\":2,\"MaxLoad\":9,\"Exemplar\":\"t1\",\"SwapUsed\":%d,\"SwapTotal\":%d,\"Top\":%q}\n",
-				37<<30, 38<<30, "com.apple.Virtualization.VirtualMachine:20480,postgres:2048*,node:1024,go:512")
+		if strings.Contains(string(query), "AS CPUAttrs") {
+			for _, b := range beats {
+				if err := json.NewEncoder(w).Encode(b); err != nil {
+					t.Error(err)
+				}
+			}
 		}
 	}))
 	t.Cleanup(ch.Close)
@@ -118,10 +135,10 @@ func TestHostSaturationNamesSwapAndTopConsumers(t *testing.T) {
 	spanStore = &obs.ClickHouse{URL: ch.URL}
 	t.Cleanup(func() { spanStore = oldStore })
 	findings, err := spanRules(context.Background())
-	if err != nil || len(findings) != 1 || findings[0].Rule != "host-saturation" || findings[0].Text == nil {
+	if err != nil || len(findings) != 1 || findings[0].Rule != hostSaturationRule || findings[0].Text == nil {
 		t.Fatalf("findings=%+v err=%v", findings, err)
 	}
-	want := "Host owner-mac is saturated. In the last 5 heartbeats, one-minute load exceeded the CPU count in 4, free memory fell below 5% in 0, and swap use exceeded 80% in 2. Latest swap use 37/38 GB. Latest top memory consumers were com.apple.Virtualization.VirtualMachine 20 GB, postgres 2 GB (fleet), node 1 GB."
+	want := "Host sample-host is saturated. In the last 5 heartbeats, one-minute load exceeded the CPU count in 4, free memory fell below 5% in 0, and swap use exceeded 80% in 2. Latest swap use 37/38 GB. Latest top CPU consumers: analysis 97% (external), postgres 55% (fleet), node 23% (external). Latest top RAM consumers: vm 20 GB (external), postgres 2 GB (fleet), node 1 GB (external)."
 	if *findings[0].Text != want {
 		t.Fatalf("text = %q, want %q", *findings[0].Text, want)
 	}

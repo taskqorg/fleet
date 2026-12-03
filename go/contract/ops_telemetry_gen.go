@@ -82,6 +82,82 @@ func (v *Finding) Validate() error {
 	return nil
 }
 
+// HostMetricsPoint: One retained executor heartbeat. Memory and swap occupancy are bytes. Swap paging is measured in Linux pages between heartbeats. Unknown readings are absent.
+type HostMetricsPoint struct {
+	At           string   `json:"at"`
+	Cpus         *int64   `json:"cpus,omitempty"`
+	Load1        *float64 `json:"load1,omitempty"`
+	MemFree      *float64 `json:"memFree,omitempty"`
+	MemTotal     *float64 `json:"memTotal,omitempty"`
+	SwapInPages  *int64   `json:"swapInPages,omitempty"`
+	SwapOutPages *int64   `json:"swapOutPages,omitempty"`
+	SwapTotal    *float64 `json:"swapTotal,omitempty"`
+	SwapUsed     *float64 `json:"swapUsed,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostMetricsPoint) Validate() error {
+	return nil
+}
+
+type HostMetricsSeriesReply struct {
+	HostId string             `json:"hostId"`
+	Points []HostMetricsPoint `json:"points"`
+	Window HostMetricsWindow  `json:"window"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostMetricsSeriesReply) Validate() error {
+	if v.Points == nil {
+		return Missing("points")
+	}
+	for i := range v.Points {
+		if err := Check(&v.Points[i], "points"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Window, "window"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type HostMetricsSeriesRequest struct {
+	HostId string             `json:"hostId"`
+	Window *HostMetricsWindow `json:"window,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostMetricsSeriesRequest) Validate() error {
+	if v.Window != nil {
+		if err := Check(v.Window, "window"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostMetricsWindow string
+
+const (
+	HostMetricsWindow1h  HostMetricsWindow = "1h"
+	HostMetricsWindow6h  HostMetricsWindow = "6h"
+	HostMetricsWindow24h HostMetricsWindow = "24h"
+)
+
+// HostMetricsWindowValues lists every HostMetricsWindow in schema order.
+var HostMetricsWindowValues = []HostMetricsWindow{HostMetricsWindow1h, HostMetricsWindow6h, HostMetricsWindow24h}
+
+// Valid: v is one of the schema's values.
+func (v HostMetricsWindow) Valid() bool {
+	for _, x := range HostMetricsWindowValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 // HostReading: The latest host.heartbeat check span of a host; at is its RFC 3339 start. memFree, memTotal and diskFree are bytes. Linux paging and memory stall fields are deltas in pages and microseconds, respectively. An unavailable delta is absent.
 type HostReading struct {
 	At                string   `json:"at"`
@@ -536,10 +612,11 @@ func (v *TelemetryWriterLoss) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"telemetry_disk":     {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"telemetry_findings": {Read: false, Long: true, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Telemetry findings, optionally of one project", InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"telemetry_summary":  {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "window defaults to 1h. Full-access callers can set payloadStorageDiagnostics to read recent payload-storage writer times and the latest absence SELECT.", InputSchema: json.RawMessage("{\"$comment\":\"window defaults to 1h.\",\"properties\":{\"payloadStorageDiagnostics\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"window\":{\"enum\":[\"5m\",\"1h\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\"}")},
-		"telemetry_trace":    {Read: false, Long: true, Errors: []int{400, 409, 503}, Auth: "person", Agent: "tool", Description: "Specify exactly one of traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup uses a full span name and RFC 3339 start window, selecting the slowest visible completed coordinator pass by default or the earliest visible completed root with order=earliest. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one selector: traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup returns empty spans and no traceId if no matching pass is visible and 503 if the span store is unavailable. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.\",\"properties\":{\"deliveryWindow\":{\"$comment\":\"A half-open delivery pass start window, in positive Unix milliseconds.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"executionId\":{\"type\":\"string\"},\"pass\":{\"$comment\":\"Full pass span name, such as pass.dispatch. Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"order\":{\"enum\":[\"slowest\",\"earliest\"],\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"name\",\"from\",\"until\"],\"type\":\"object\"},\"traceId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"host_metrics_series": {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy and Linux swap paging in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
+		"telemetry_disk":      {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"telemetry_findings":  {Read: false, Long: true, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Telemetry findings, optionally of one project", InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"telemetry_summary":   {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "window defaults to 1h. Full-access callers can set payloadStorageDiagnostics to read recent payload-storage writer times and the latest absence SELECT.", InputSchema: json.RawMessage("{\"$comment\":\"window defaults to 1h.\",\"properties\":{\"payloadStorageDiagnostics\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"window\":{\"enum\":[\"5m\",\"1h\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\"}")},
+		"telemetry_trace":     {Read: false, Long: true, Errors: []int{400, 409, 503}, Auth: "person", Agent: "tool", Description: "Specify exactly one of traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup uses a full span name and RFC 3339 start window, selecting the slowest visible completed coordinator pass by default or the earliest visible completed root with order=earliest. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one selector: traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup returns empty spans and no traceId if no matching pass is visible and 503 if the span store is unavailable. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.\",\"properties\":{\"deliveryWindow\":{\"$comment\":\"A half-open delivery pass start window, in positive Unix milliseconds.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"executionId\":{\"type\":\"string\"},\"pass\":{\"$comment\":\"Full pass span name, such as pass.dispatch. Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"order\":{\"enum\":[\"slowest\",\"earliest\"],\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"name\",\"from\",\"until\"],\"type\":\"object\"},\"traceId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)
 	}

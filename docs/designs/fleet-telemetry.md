@@ -145,7 +145,7 @@ Rules for the values:
 | Outbound calls | `client` span per ClickHouse, Garage, GitHub and provider call, via the `RoundTripper` wrapper |
 | Executor | each command, execution start and end, each artifact upload, each failed poll; polls that carry work are recorded each |
 | Project browser MCP | one `project-browser.call` executor span per forwarded tool reply. `bytes` counts the UTF-8 bytes of the adapter's JSON-RPC `result` or `error` value. The same count appears as `fleet.reply_bytes` in trace reads. The span records the tool name, explicit `includeText` request and execution attribution. |
-| Executor heartbeat | idle polls fold into one `check` span `host.heartbeat` per host per minute with load, memory, disk free of the data dir, worktree roots and releases dir, harness versions, reachable stores |
+| Executor heartbeat | idle polls fold into one `check` span `host.heartbeat` per host per minute with load, memory, swap, [top CPU and RAM consumers](fleet-host-cleanup.md#5-readings), disk free of the data dir, worktree roots and releases dir, harness versions, reachable stores |
 | Process readings | one `check` span `process.reading` per Fleet process per heartbeat, child of `host.heartbeat`, `attrs['fleet.process']` = `coordinator`, `gateway`, `executor`, `fleet-update`, `postgres`, `clickhouse`, `garage`, `cloudflared`: CPU seconds since the last beat, RSS, open files. See [Process readings](#process-readings) |
 | Execution resources | the execution end span carries `cpu_seconds` and `peak_rss_bytes` of the harness process tree |
 | Gateway | `client` span `gateway.call` per call (connection, provider, status, units); `internal` span per snapshot refresh |
@@ -170,6 +170,10 @@ The executor samples two Linux kernel files once per `host.heartbeat`. Each valu
 Each counter is tracked independently. The first valid sample and a decreased counter establish a baseline without emitting a delta. An unreadable file or absent or invalid counter clears that counter's baseline, so the first valid sample after a gap also emits no delta. The span records the reason under `missing.` with the same suffix. Equal consecutive valid values emit zero. Non-Linux executors omit these attributes and their missing markers.
 
 The summary exposes the fields from the latest heartbeat at the reported time and version under its existing system telemetry permission. An absent field is unknown for that heartbeat. The summary does not substitute values from earlier heartbeats. See [host readings](fleet-host-cleanup.md#5-readings) for swap occupancy and other pressure readings.
+
+### Host metrics series
+
+`host_metrics_series` reads one host's executor check heartbeats from ClickHouse. It requires full system access and takes `hostId` and an optional `window` of `1h` (default), `6h` or `24h`. Points are ordered by heartbeat start and report `load1`, `cpus`, `memFree`, `memTotal`, `swapUsed`, `swapTotal`, `swapInPages` and `swapOutPages`. Memory and swap occupancy use bytes. Swap-in and swap-out use Linux pages per interval. Absent metrics stay absent, measured zero stays zero, and intervals with no heartbeat have no point. An unavailable store returns 503.
 
 ### Process readings
 
@@ -293,7 +297,9 @@ One rules pass in the coordinator runs every minute (`pass.rules`). Each rule is
 | `error-spike` | 1 | an operation's error ratio over 5 minutes above 50% with at least 10 calls | operation (client spans: `server.address`) | `problem:error-spike:<service>:<name>` |
 | `unknown` | 1 | executions ended with no terminal span; `outbox_failed` rows; dropped spans above 0 | kind | `problem:unknown:<kind>` |
 | `orphan` | 1 | an execution end span with `fleet.orphans` above 0, or a `fleet-launch@…:<execution>` unit still running for an ended execution | execution | `problem:execution:<id>:orphans` |
-| `host-saturation` | 1 | `load1` above the CPU count, or `mem_free` below 5% of memory, for 5 beats in a row | host | `problem:host:<id>:saturated` |
+| `host-saturation` | 1 | each of 5 beats has load above core count, free memory below 5%, or swap occupancy above 80% | host | `problem:host:<id>:saturated` |
+| `host-cpu-hog` | 1 | same non-worker process sustains at least 80% of a logical CPU across 5 beats | host | `problem:host:<id>:cpu-hog` |
+| `host-swap-thrash` | 1 | Linux reports at least 1,024 pages in and 1,024 out in each of 5 beats | host | `problem:host:<id>:swap-thrash` |
 | `resource-failing` | 1 | a resource processor item whose retry pause reached its maximum ([prepared resources](fleet-analytics.md#publication-contract)); one system question names them all | resource processor | `problem:resource:failing` |
 | `work-stalled` | 1 | a work kit queue whose own selection or failure writes keep failing, at its maximum pause ([prepared resources](fleet-analytics.md#publication-contract)) | work kit | `problem:work:stalled` |
 | `process-cpu` | 2 | a process's CPU seconds per beat above 0.9 x the CPU count for 10 beats, or above 3 x its own 7-day median | process on host | `problem:process-cpu:<host>:<process>` |

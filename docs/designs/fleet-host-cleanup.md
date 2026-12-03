@@ -9,7 +9,7 @@
 
 ## Overview
 
-Each Fleet run carries one marker, its execution id, in the environment of every process it starts. It also gets its own temporary directory. When the run ends, and when the executor starts, the executor kills every process that carries the marker of a run that is no longer live, and removes the run's temporary directory. Every hour it removes session directories nothing needs any more; `fleet-update` keeps only the releases rollback needs. Each cleanup pass records what it removed. Host readings gain swap, compressed memory, `/tmp` use and the top memory consumers, and the existing `host-saturation` rule names those consumers.
+Each Fleet run carries one marker, its execution id, in the environment of every process it starts. It also gets its own temporary directory. When the run ends, and when the executor starts, the executor kills every process that carries the marker of a run that is no longer live, and removes the run's temporary directory. Every hour it removes session directories nothing needs any more; `fleet-update` keeps only the releases rollback needs. Each cleanup pass records what it removed. Host readings gain swap, compressed memory, `/tmp` use and the top memory and CPU consumers. Host pressure findings name both rankings.
 
 Tests use one long-lived PostgreSQL cluster per machine and one template database per schema version, so a test run never creates or leaves a cluster.
 
@@ -85,16 +85,26 @@ An `mcp connection` server checks once a minute whether its executable still exi
 | `memCompressed` | absent | `vm_stat` "Pages occupied by compressor" |
 | `tmpUsed`, `tmpTotal` | `statfs /tmp` when it is tmpfs | absent |
 | `top` | five processes by resident plus swapped memory (`/proc/<pid>/status` `VmSwap`) | five by resident memory |
+| `topCpu` | five processes by CPU used between samples | five processes by CPU used between samples |
 
 Each `top` entry is `{pid, user, command, memBytes, ageSeconds, fleet}`. Every field is filled on both platforms: `pid`, the full `user` name (not cut to eight characters) and `ageSeconds` come from the same `ps` row as the memory, and `command` is the executable's base name even when it contains spaces (`Google Chrome Helper`). `command` is the program base name only: no arguments or paths, under the telemetry no-content rule. `fleet` is true when the process carries a run marker, is a Fleet program from `fleetProcesses`, or runs as a dedicated Fleet user (a name starting with `fleet`: `fleet`, `fleet-agent`, `fleet-ci-vm` on pds18, where the CI guest of [pds18 CI](../../deploy/infrastructure/pds18-ci/README.md) holds 16 GiB by design). On macOS the Docker Desktop VM shows as its own process with its memory.
 
-The poll's `load` and the `host.heartbeat` span carry these readings. The heartbeat keeps them in `fleet.swap_used`, `fleet.swap_total`, `fleet.mem_compressed`, `fleet.tmp_used` and `fleet.top` (a short `command:memMB` list).
+Each `topCpu` entry adds `cpuPct` to the same fields. CPU time gained between samples divided by elapsed wall time gives the percentage of one logical CPU. Multithreaded processes can exceed 100%. Poll and heartbeat sampling keep separate baselines at their own cadence. A process needs two comparable samples to rank. Check PID, user, program and estimated start time from process age so a reused PID does not inherit CPU time.
 
-Linux heartbeats also report [paging and memory stalls](fleet-telemetry.md#linux-memory-activity). Swap occupancy is the space in use at sample time. Swap-in and swap-out deltas show activity during the interval, and stall deltas show time spent waiting for memory. These interval readings are diagnostic and do not feed saturation alerts or dispatch placement.
+The poll's `load` and the `host.heartbeat` span carry these readings. The heartbeat keeps them in `fleet.swap_used`, `fleet.swap_total`, `fleet.mem_compressed`, `fleet.tmp_used` and `fleet.top` (a short `command:memMB` list). The span stores `topCpu` as JSON in consecutive numbered `fleet.top_cpu.*` attributes, split at UTF-8 boundaries to fit the span attribute size. `fleet.top_cpu_workers` carries the PIDs in that list observed with a run marker. The marker value stays on the host.
+
+Linux heartbeats also report [paging and memory stalls](fleet-telemetry.md#linux-memory-activity). Swap occupancy is the space in use at sample time. Swap-in and swap-out deltas show activity during the interval, and stall deltas show time spent waiting for memory. The swap deltas feed the active swap-thrashing rule. Memory stalls remain diagnostic.
 
 ### 6. `host-saturation`
 
-The rule fires when each heartbeat in the configured consecutive window crosses at least one pressure threshold. The thresholds are one-minute load above the CPU count, free memory below `ruleMemFreeShare` (default 0.05) of total memory, and swap use above `ruleSwapUsedShare` (default 0.8) of positive swap capacity. The alert counts how many heartbeats crossed each threshold. One heartbeat can contribute to several counts. The exemplar points to the latest heartbeat, which supplies the swap reading when it exceeds the threshold and the top three memory consumers. Dispatch placement (`hostOverloadReason`) refuses a host on load or low free memory because macOS can retain swap after pressure passes. Its reason names swap and the top consumers.
+The rule fires when each heartbeat in the configured consecutive window crosses at least one pressure threshold. The thresholds are one-minute load above the CPU count, free memory below `ruleMemFreeShare` (default 0.05) of total memory, and swap use above `ruleSwapUsedShare` (default 0.8) of positive swap capacity. The alert counts how many heartbeats crossed each threshold. One heartbeat can contribute to several counts. The exemplar points to the latest heartbeat, which supplies the swap reading when it exceeds the threshold and the latest top three CPU and top three RAM consumers with Fleet or external attribution. Dispatch placement (`hostOverloadReason`) refuses a host on load or low free memory because macOS can retain swap after pressure passes. Its reason names swap and the top consumers.
+
+Two additional findings use the same five most recent heartbeats. Each adjacent pair must be at most 90 seconds apart and the latest heartbeat must be less than three minutes old.
+
+* `host-cpu-hog` fires when one process without an observed run marker ranks in `topCpu` and uses at least 80% of one logical CPU in every heartbeat. Match PID, user, program and estimated start time. Fleet infrastructure is eligible and retains its Fleet attribution.
+* `host-swap-thrash` fires when Linux reports at least 1,024 pages swapped in and 1,024 pages swapped out in every heartbeat. Unavailable activity cannot satisfy the rule.
+
+`FLEET_RULE_HOST_CPU_PCT` and `FLEET_RULE_HOST_SWAP_PAGES` configure the two activity thresholds. Each finding uses the latest heartbeat as its exemplar and names the latest top three CPU and top three RAM consumers with attribution.
 
 ### 7. Cleanup ledger
 
@@ -226,7 +236,7 @@ The problem saves this pair when it opens or reopens, independent of span retent
 ## Alternatives Considered
 
 *   **Kill by process group or cgroup only.** `setsid` leaves the group. Cgroups exist on Linux only. The environment marker works on both platforms and survives every fork.
-*   **A new rule for swap.** Rejected: one host problem is one finding. `host-saturation` already owns host pressure.
+*   **A separate rule for swap occupancy.** `host-saturation` owns occupancy. The active swap-thrashing rule observes swap movement in both directions.
 *   **Remove a session directory at teardown.** Rejected: a teardown comes only on delivery or archive, and most sessions without a worktree get neither, so their directories would never go, and a second removal path would be needed for them. The sweep covers both, and after teardown removes a worktree the next pass takes the directory.
 *   **A per-worktree check from each host.** Rejected: hundreds of requests an hour; the inventory batch asks once per host per hour.
 *   **Time-based worktree expiry.** Still rejected ([system management](fleet-system-management.md#time-based-worktree-expiry)): the Idle archive is a session rule, it acts on settled sessions only and `keepWhen` keeps unpushed work.

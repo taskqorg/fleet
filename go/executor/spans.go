@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/errtrack"
@@ -52,8 +53,9 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	errtrack.Go("telemetry.minute", func() {
 		prev := map[int]float64{}
 		var memoryActivity hostMemoryActivity
+		var cpu hostCPUSampler
 		for t := time.Now(); ; t = time.Now() {
-			heartbeat(root, prev, &memoryActivity)
+			heartbeat(root, prev, &memoryActivity, &cpu)
 			queueSpans(db)
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
@@ -339,7 +341,7 @@ func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
 
 // heartbeat writes host.heartbeat with host readings and, as its children, one process.reading per running Fleet
 // process. prev holds each Fleet pid's CPU seconds at the previous beat.
-func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity) {
+func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, cpu *hostCPUSampler) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
@@ -354,7 +356,7 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		hb.Set("missing.mem_free", "unreadable")
 	}
 	var pressure contract.HostLoad
-	hostPressure(&pressure)
+	workers := hostPressure(&pressure, cpu)
 	for k, v := range map[string]*float64{"fleet.swap_used": pressure.SwapUsed, "fleet.swap_total": pressure.SwapTotal,
 		"fleet.mem_compressed": pressure.MemCompressed, "fleet.tmp_used": pressure.TmpUsed, "fleet.tmp_total": pressure.TmpTotal} {
 		if v != nil {
@@ -364,6 +366,7 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	if len(pressure.Top) > 0 {
 		hb.Set("fleet.top", topAttr(pressure.Top))
 	}
+	recordHostCPU(hb, pressure.TopCpu, workers)
 	memoryActivity.sample(hb)
 	if free, _, source := readHostDisk(root); free != nil {
 		hb.DiskFree = free
@@ -497,4 +500,28 @@ func executionSpan(execution string, l *live) {
 	}
 	s.Set("fleet.orphans", strconv.Itoa(l.orphans))
 	s.End(nil)
+}
+
+// recordHostCPU keeps the JSON intact across the span attribute size boundary.
+func recordHostCPU(hb *obs.Span, top []contract.HostCPUConsumer, workers []int64) {
+	if len(top) == 0 {
+		return
+	}
+	data, err := json.Marshal(top)
+	if err != nil {
+		return
+	}
+	for i := 0; len(data) > 0; i++ {
+		n := min(len(data), obs.AttrMaxBytes)
+		for n > 0 && n < len(data) && !utf8.RuneStart(data[n]) {
+			n--
+		}
+		if n == 0 {
+			return
+		}
+		hb.Set("fleet.top_cpu."+strconv.Itoa(i), string(data[:n]))
+		data = data[n:]
+	}
+	ids, _ := json.Marshal(workers)
+	hb.Set("fleet.top_cpu_workers", string(ids))
 }
