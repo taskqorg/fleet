@@ -135,13 +135,14 @@ test('CatalogueTree fill modifier uses cat-tree-fill and 100% width instead of .
 // must stay unknown during loading or failure, and a retry must restore the progress state.
 test('Library keeps one tree mounted through loading and retry', () => {
   const source = readFileSync(new URL('../../app/src/views/agents.tsx', import.meta.url), 'utf8');
-  assert.match(source, /<ListFrame pending=\{initialLoading\(\)\} bar=\{null\}>\s*<CatalogueTree/);
+  assert.match(source, /<ListFrame pending=\{initialLoading\(\) \|\| retrying\(\)\} bar=\{null\}>\s*<CatalogueTree/);
   assert.match(source, /const count = view\.data \? undefined : null/);
   const tree = readFileSync(new URL('../../packages/ui/src/controls/catalogue-tree.tsx', import.meta.url), 'utf8');
   assert.match(tree, /<Show when=\{node\.count !== null\}>\s*<span class="cat-count num"/);
   assert.match(source, /query=\{view\.data \? treeQuery\(\) : ''\}/);
   assert.match(source, /<Show when=\{view\.data\} fallback=.*Loading items…/);
   assert.match(source, /<ErrorBanner[^>]+onRetry=\{retryTree\}/);
+  assert.match(source, /const loadError = \(\) => retrying\(\) \? null : view\.error/);
   assert.match(source, /setRetrying\(true\);\s*try \{\s*await view\.refresh\(\);/);
   assert.match(source, /finally \{\s*setRetrying\(false\);/);
 });

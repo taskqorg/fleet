@@ -354,7 +354,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
   const shownCount = createMemo(() => treeQuery().trim() ? countMatchingLeaves(libraryTreeNodes()) : totalCount());
 
   const [retrying, setRetrying] = createSignal(false);
-  const loadError = () => !view.data && !retrying() ? view.error : null;
+  const loadError = () => retrying() ? null : view.error;
   const initialLoading = () => !view.data && !loadError();
   const retryTree = async () => {
     setRetrying(true);
@@ -386,7 +386,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
       </header>
       <Show when={loadError()}>{err => <ErrorBanner text={`Library items could not load: ${err()}`} onRetry={retryTree} />}</Show>
       <section class="panel">
-        <ListFrame pending={initialLoading()} bar={null}>
+        <ListFrame pending={initialLoading() || retrying()} bar={null}>
           <CatalogueTree
             fill
             nodes={libraryTreeNodes()}
