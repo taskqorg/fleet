@@ -1494,7 +1494,7 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramSent(q, now, o, line, false)
 	}
 	if result, ok := c.Result.(telegramPhotoEditResult); ok {
-		return telegramSent(q, now, o, result.line, true)
+		return telegramSettlePhotoEdit(q, now, o, result)
 	}
 	photoCard := o.Kind == "photo" && telegramPrivateCardID(o.ID)
 	_, ref, _ := strings.Cut(o.ID, ":")

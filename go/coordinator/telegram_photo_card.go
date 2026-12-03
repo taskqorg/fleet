@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg" // Register both retained preview formats for image.Decode.
 	"math"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,16 +26,21 @@ import (
 
 type telegramPhotoCardPayload struct {
 	tgMarkup
-	Frames []telegramDecisionFrame `json:"frames"`
+	Frames       []telegramDecisionFrame        `json:"frames,omitempty"`
+	Presentation *contract.TelegramPhotoCaption `json:"presentation,omitempty"`
 }
 
 type telegramPhotoCardResult struct {
-	line     contract.CallLine
-	frames   []telegramDecisionFrame
-	fallback bool
+	line         contract.CallLine
+	frames       []telegramDecisionFrame
+	fallback     bool
+	presentation *contract.TelegramPhotoCaption
 }
 
-type telegramPhotoEditResult struct{ line contract.CallLine }
+type telegramPhotoEditResult struct {
+	line         contract.CallLine
+	presentation *contract.TelegramPhotoCaption
+}
 
 func telegramPhotoCardOriginal(q *Request, chat int64, message *int64) (db.TelegramOutbox, error) {
 	if message == nil {
@@ -104,10 +110,8 @@ func telegramSendPhotoCard(q *Request, now time.Time, c *kitClaim, o db.Telegram
 					ID: o.ID, State: "unknown", Error: ptr("incomplete photo card acknowledgment"),
 				})
 			}
-			payload.Frames = result.frames
-			if err := q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{
-				ID: o.ID, Text: o.Text, Payload: jsonBytes(payload),
-			}); err != nil {
+			payload.Frames, payload.Presentation = result.frames, result.presentation
+			if err := telegramRememberPhotoPresentation(q, o, payload); err != nil {
 				return err
 			}
 		}
@@ -132,7 +136,7 @@ func telegramSendPhotoCard(q *Request, now time.Time, c *kitClaim, o db.Telegram
 			return telegramPhotoCardResult{fallback: true}
 		}
 		caption := telegramPhotoPresentation(o, payload.tgMarkup, frames, questionID, person.Language, false)
-		return telegramPhotoCardResult{line: telegramUploadCardPhoto(ctx, app, caption, upload), frames: frames}
+		return telegramPhotoCardResult{line: telegramUploadCardPhoto(ctx, app, caption, upload), frames: frames, presentation: &caption}
 	}
 	return nil
 }
@@ -181,15 +185,12 @@ func telegramSendFrameEdit(q *Request, c *kitClaim, o db.TelegramOutbox, id stri
 		if card.ID != original.ID {
 			continue
 		}
-		person, err := q.db().TelegramPersonByUser(q.ctx(), o.ChatID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var visible telegramPhotoCardPayload
+		if err := json.Unmarshal(card.Payload, &visible); err != nil {
+			return err
+		}
+		if visible.Presentation == nil {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
-		}
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(card.Payload, &payload.tgMarkup); err != nil {
-			return err
 		}
 		view := payload.Frames
 		if index > 0 {
@@ -199,15 +200,15 @@ func telegramSendFrameEdit(q *Request, c *kitClaim, o db.TelegramOutbox, id stri
 		if err != nil {
 			return err
 		}
-		o.Text = card.Text
-		caption := telegramPhotoPresentation(o, payload.tgMarkup, payload.Frames, id, person.Language, false)
+		caption := *visible.Presentation
+		caption.MessageID = deref64(o.EditMessageID)
 		app := q.app
 		c.Call = func(ctx context.Context) any {
 			upload, frames := telegramCardPhoto(ctx, app, available)
 			if len(frames) != len(view) {
-				return telegramPhotoEditResult{contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("decision-frame-unavailable")}}
+				return telegramPhotoEditResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("decision-frame-unavailable")}}
 			}
-			return telegramPhotoEditResult{telegramUploadCardPhoto(ctx, app, caption, upload)}
+			return telegramPhotoEditResult{line: telegramUploadCardPhoto(ctx, app, caption, upload)}
 		}
 		return nil
 	}
@@ -234,9 +235,34 @@ func telegramEditPhotoCaption(q *Request, c *kitClaim, o, original db.TelegramOu
 	caption := telegramPhotoPresentation(o, keys, originalPayload.Frames, id, person.Language, closed)
 	app := q.app
 	c.Call = func(ctx context.Context) any {
-		return telegramPhotoEditResult{telegramCall(ctx, app, "edit_message_caption", caption)}
+		return telegramPhotoEditResult{line: telegramCall(ctx, app, "edit_message_caption", caption), presentation: &caption}
 	}
 	return nil
+}
+
+func telegramSettlePhotoEdit(q *Request, now time.Time, o db.TelegramOutbox, result telegramPhotoEditResult) error {
+	if result.presentation != nil {
+		reply, err := tgParse(result.line)
+		if err == nil || strings.Contains(reply.Description, "message is not modified") {
+			var payload telegramPhotoCardPayload
+			if len(o.Payload) > 0 {
+				if err := json.Unmarshal(o.Payload, &payload); err != nil {
+					return err
+				}
+			}
+			payload.Presentation = result.presentation
+			if err := telegramRememberPhotoPresentation(q, o, payload); err != nil {
+				return err
+			}
+		}
+	}
+	return telegramSent(q, now, o, result.line, true)
+}
+
+func telegramRememberPhotoPresentation(q *Request, o db.TelegramOutbox, payload telegramPhotoCardPayload) error {
+	return q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{
+		ID: o.ID, Text: o.Text, Payload: jsonBytes(payload),
+	})
 }
 
 func telegramPhotoPresentation(o db.TelegramOutbox, keys tgMarkup, frames []telegramDecisionFrame, id, lang string, closed bool) contract.TelegramPhotoCaption {
@@ -290,12 +316,15 @@ func telegramPhotoPresentation(o db.TelegramOutbox, keys tgMarkup, frames []tele
 		}
 		keys.InlineKeyboard = append(switcher, keys.InlineKeyboard...)
 	}
-	caption, mode := telegramFitPhotoCaption(strings.Join(body, "\n"), closed, deref(o.Error) == "html-refused")
+	text := strings.Join(body, "\n")
+	last := strings.LastIndex(text, "\n\n")
+	reminder := last >= 0 && strings.HasPrefix(text[last+2:], strings.TrimSpace(say(lang, "decisionReminder", "")))
+	caption, mode := telegramFitPhotoCaption(text, closed || reminder, deref(o.Error) == "html-refused")
 	return contract.TelegramPhotoCaption{ChatID: o.ChatID, MessageID: deref64(o.EditMessageID),
 		Caption: caption, ParseMode: mode, ReplyMarkup: jsonBytes(keys)}
 }
 
-func telegramFitPhotoCaption(body string, closed, plain bool) (string, string) {
+func telegramFitPhotoCaption(body string, keepEnding, plain bool) (string, string) {
 	body = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' {
 			return ' '
@@ -318,28 +347,40 @@ func telegramFitPhotoCaption(body string, closed, plain bool) (string, string) {
 	}
 	rest = strings.TrimSpace(rest)
 	var ending string
-	if closed {
+	if keepEnding {
 		if last := strings.LastIndex(rest, "\n\n"); last >= 0 {
 			ending = "\n\n" + telegramCaptionExcerpt(rest[last+2:], 250, mode)
 			rest = rest[:last]
 		}
 	}
 	budget := contract.TelegramCaptionLimit - contract.TelegramCaptionLength(header+ending, mode)
+	paragraphs := slices.DeleteFunc(strings.Split(rest, "\n\n"), func(p string) bool { return strings.TrimSpace(p) == "" })
+	// Share the space across the summary, option effects and waiting copy. Short paragraphs
+	// release their unused space so one long option cannot push later options out of the card.
+	paragraphs = paragraphs[:min(len(paragraphs), budget/3)]
+	budget -= 2 * len(paragraphs)
+	rendered := make([]string, len(paragraphs))
+	sizes := make([]int, len(paragraphs))
+	for i, paragraph := range paragraphs {
+		rendered[i] = render(paragraph)
+		sizes[i] = contract.TelegramCaptionLength(rendered[i], mode)
+	}
+	share := sort.Search(budget+1, func(n int) bool {
+		used := 0
+		for _, size := range sizes {
+			used += min(size, n)
+		}
+		return used > budget
+	}) - 1
 	var caption strings.Builder
 	caption.WriteString(header)
-	for _, paragraph := range strings.Split(rest, "\n\n") {
-		if budget <= 2 {
-			break
-		}
-		rendered := render(paragraph)
-		size := 2 + contract.TelegramCaptionLength(rendered, mode)
+	for i, paragraph := range paragraphs {
 		caption.WriteString("\n\n")
-		if size > budget {
-			caption.WriteString(telegramCaptionExcerpt(paragraph, budget-2, mode))
-			break
+		if sizes[i] > share {
+			caption.WriteString(telegramCaptionExcerpt(paragraph, share, mode))
+		} else {
+			caption.WriteString(rendered[i])
 		}
-		caption.WriteString(rendered)
-		budget -= size
 	}
 	caption.WriteString(ending)
 	return caption.String(), mode

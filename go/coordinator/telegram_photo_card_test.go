@@ -11,6 +11,7 @@ import (
 	"image/draw"
 	"image/png"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,19 @@ func TestTelegramPhotoCardCaptionLimit(t *testing.T) {
 	if caption, mode := telegramFitPhotoCaption(exact, false, false); mode != "HTML" || contract.TelegramCaptionText(caption, mode) != exact {
 		t.Fatal("escaped entities counted against the visible limit")
 	}
+	const reminder = "Still waiting for your decision · T-1"
+	long := strings.Join([]string{"Q-T1 · Fleet", "Where is the warning?",
+		"1. Sidebar " + strings.Repeat("inventory ", 200), "2. Header " + strings.Repeat("visibility ", 200),
+		"Without a decision the release waits.", reminder}, "\n\n")
+	caption, mode := telegramFitPhotoCaption(long, true, false)
+	for _, mustKeep := range []string{"Where is the warning?", "1. Sidebar", "2. Header", "Without a decision the release waits.", reminder} {
+		if !strings.Contains(caption, mustKeep) {
+			t.Fatalf("caption compaction lost %q", mustKeep)
+		}
+	}
+	if size := contract.TelegramCaptionLength(caption, mode); size > 1024 {
+		t.Fatalf("compacted decision caption has %d units", size)
+	}
 }
 
 func TestTelegramDesignPhotoCard(t *testing.T) {
@@ -50,6 +64,10 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
 			t.Fatal(err)
 		}
+	}
+	sameKeyboard := func(first, second json.RawMessage) bool {
+		var a, b tgMarkup
+		return json.Unmarshal(first, &a) == nil && json.Unmarshal(second, &b) == nil && reflect.DeepEqual(a, b)
 	}
 	type photo struct {
 		caption contract.TelegramPhotoCaption
@@ -191,13 +209,15 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 			if len(uploads) != 1 {
 				t.Fatal("a callback from another message changed the photo")
 			}
+			exec(`UPDATE telegram_person SET language='en' WHERE telegram_user_id=$1`, chat)
 			tap(707, message, "qf:"+id+":2")
 			tap(708, message, "qf:"+id+":0")
+			exec(`UPDATE telegram_person SET language='ru' WHERE telegram_user_id=$1`, chat)
 			if len(uploads) != 3 || !bytes.Equal(uploads[1].bytes, images[second]) || !bytes.Equal(uploads[2].bytes, initial.bytes) {
 				t.Fatal("callback did not switch to the original frame and back to the overview")
 			}
 			for _, edit := range uploads[1:] {
-				if edit.caption.MessageID != message || edit.caption.Caption != initial.caption.Caption || !bytes.Equal(edit.caption.ReplyMarkup, initial.caption.ReplyMarkup) {
+				if edit.caption.MessageID != message || edit.caption.Caption != initial.caption.Caption || !sameKeyboard(edit.caption.ReplyMarkup, initial.caption.ReplyMarkup) {
 					t.Fatal("switch changed the message, its caption or its buttons")
 				}
 			}
@@ -211,7 +231,7 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 			})
 			e.telegramPass(t, "telegram-send")
 			if len(captions) != 1 || !strings.Contains(captions[0].Caption, "Updated summary.") ||
-				!bytes.Equal(captions[0].ReplyMarkup, initial.caption.ReplyMarkup) {
+				!sameKeyboard(captions[0].ReplyMarkup, initial.caption.ReplyMarkup) {
 				t.Fatal("repair lost the refreshed text or the photo card actions")
 			}
 			tap(709, message, "qf:"+id+":1")

@@ -14,7 +14,7 @@ PilotQ uses one presentation contract for acceptance, choice and design selectio
 
 - Each option's button uses the same number and the form `1 · <label>`. Taps use the stored answer value. Stack long labels one per row and share a row for short options that fit. Put `Результат ↗` and `Открыть в Fleet ↗` together on the bottom row when both are available.
 - A private design-preview question with one available image uses that photo as the card. With multiple images, use a numbered overview collage and put the overview and frame buttons above the decision buttons. A frame button shows the original image in the same message and keeps its caption and actions. Keep unavailable frames linked by name and technical draft files behind the question link. When no photo is available or Telegram definitively rejects the photo, send the text card with its fallback links.
-- Fit photo captions within Telegram’s 1024-character limit after HTML parsing, counted conservatively in UTF-16 units. Preserve the question header, key summary and Fleet navigation when compacting.
+- Fit photo captions within Telegram’s 1024-character limit after HTML parsing, counted conservatively in UTF-16 units. Preserve the question header and Fleet navigation when compacting. Share the caption space among the key summary, option effects and the consequence of waiting. Keep the reminder or closing status visible when present.
 - A Fleet-only action retains its action link. A free-text question keeps its reply instruction.
 
 ## Answered and withdrawn cards
