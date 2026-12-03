@@ -42,7 +42,12 @@ var gatewayUses = []gatewayUse{
 	{"bugsink", bugsinkConn, "Bugsink resolution (go/coordinator/bugsink.go)", []string{"issue_get"}},
 	{"youtrack", youtrackConnection, "YouTrack handoff (go/coordinator/youtrack_setup.go)", []string{"projects", "issue_get", "issue_comments", "comment_add"}},
 	{"google-ai", titleConnection, "Session titles (go/coordinator/session_titles.go)", []string{titleTool}},
-	{"telegram", telegramConn, "Telegram channel (go/coordinator/telegram.go, telegram_commands.go)", []string{"get_me", "get_updates", "send_message", "send_photo", "send_rich_message", "send_rich_message_draft", "edit_message_text", "send_chat_action", "set_message_reaction", "answer_callback_query", "set_my_commands"}},
+	{"telegram", telegramConn, "Telegram channel (go/coordinator/telegram.go, telegram_commands.go)", []string{"get_me", "get_updates", "send_message", "send_photo", "edit_message_media", "edit_message_caption", "send_rich_message", "send_rich_message_draft", "edit_message_text", "send_chat_action", "set_message_reaction", "answer_callback_query", "set_my_commands"}},
+}
+
+// Coordinator-only tools use their declared prerequisite grant.
+func gatewayGrantTool(provider, tool string) string {
+	return firstString(deref(gatewayProviders[provider].Tools[tool].CoordinatorRequires), tool)
 }
 
 // grantsSeen: tools a coordinator call found ungranted (gateway unknown-tool on a catalogue tool) since the last pass
@@ -58,9 +63,7 @@ func grantRefused(conn, tool string, line contract.CallLine) {
 	if line.Outcome == contract.CallOutcomeOk || deref(line.ErrorCode) != "unknown-tool" {
 		return
 	}
-	if conn == youtrackConnection {
-		tool = firstString(deref(gatewayProviders[youtrackConnection].Tools[tool].CoordinatorRequires), tool)
-	}
+	tool = gatewayGrantTool(conn, tool)
 	if _, ok := grantsSeen.Load(grantKey{conn, tool}); ok {
 		return
 	}
@@ -196,7 +199,7 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 				continue
 			}
 			for _, t := range u.Tools {
-				need(t, u.User)
+				need(gatewayGrantTool(u.Provider, t), u.User)
 			}
 		}
 		for _, p := range profiles {

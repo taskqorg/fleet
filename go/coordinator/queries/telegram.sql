@@ -157,7 +157,7 @@ ON CONFLICT DO NOTHING;
 -- Legacy photos and albums may predate their card. Process them after the pending text.
 SELECT o.id, o.attempts FROM (
   SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
-  ORDER BY chat_id, (kind = 'photo' AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
+  ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qp:') AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
 ) o WHERE o.next_attempt_at <= sqlc.arg(now)::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT sqlc.arg(lim);
 
 -- name: TelegramOutboxGet :one
@@ -175,6 +175,10 @@ WHERE id = @id AND state='pending' AND jsonb_typeof(payload)='string';
 
 -- name: TelegramDecisionMediaPrepare :exec
 UPDATE telegram_outbox SET text = @text, payload = @payload WHERE id = @id AND state='pending';
+
+-- name: TelegramPhotoCardFallback :exec
+UPDATE telegram_outbox SET kind = 'text', payload = @payload, error = NULL
+WHERE id = @id AND state = 'pending' AND kind = 'photo';
 
 -- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = @state, telegram_message_id = sqlc.narg(telegram_message_id), sent_at = clock_timestamp(),
@@ -346,10 +350,10 @@ FROM telegram_outbox o
 LEFT JOIN LATERAL (
   SELECT edit.id, edit.text, edit.payload FROM telegram_outbox edit
   WHERE edit.chat_id=o.chat_id AND edit.kind='edit' AND edit.edit_message_id=o.telegram_message_id
-    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id
+    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id AND NOT starts_with(edit.id, 'qframe:')
   ORDER BY edit.sent_at DESC NULLS LAST, edit.created_at DESC, edit.id DESC LIMIT 1
 ) e ON true
-WHERE o.chat_id=sqlc.arg(chat_id)::bigint AND o.thread_id=0 AND o.kind='text'
+WHERE o.chat_id=sqlc.arg(chat_id)::bigint AND o.thread_id=0 AND (o.kind='text' OR o.kind='photo' AND starts_with(o.id, 'qp:'))
   AND (o.id IN ('q:' || @question_id::text, 'qp:' || @question_id::text)
        OR starts_with(o.id, 'q:' || @question_id::text || ':')
        OR starts_with(o.id, 'qp:' || @question_id::text || ':')

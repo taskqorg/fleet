@@ -1915,6 +1915,18 @@ func TestTelegramPhotoUpload(t *testing.T) {
 	data := []byte("invented frame bytes")
 	providerCalls := make(chan string, 4)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/editMessageCaption") {
+			var caption contract.TelegramPhotoCaption
+			if err := json.NewDecoder(r.Body).Decode(&caption); err != nil || caption.ChatID != 42 || caption.MessageID != 105 ||
+				caption.Caption != "<b>Closed</b>" || caption.ParseMode != "HTML" ||
+				string(caption.ReplyMarkup) != `{"inline_keyboard":[]}` {
+				t.Error("caption edit lost its target, HTML or empty keyboard")
+			}
+			providerCalls <- "caption edit"
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":105}}`)
+			return
+		}
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Error(err)
 			w.WriteHeader(400)
@@ -1967,11 +1979,37 @@ func TestTelegramPhotoUpload(t *testing.T) {
 		if err != nil || !bytes.Equal(got, data) {
 			t.Errorf("wrong photo bytes: %v", err)
 		}
-		if r.URL.Path != "/bot"+key+"/sendPhoto" || r.FormValue("chat_id") != "42" ||
-			r.FormValue("reply_parameters") != `{"message_id":104}` || r.FormValue("protect_content") != "true" {
-			t.Error("photo target, reply or content protection differs")
+		switch r.URL.Path {
+		case "/bot" + key + "/editMessageMedia":
+			var media struct {
+				Type, Media, Caption string
+				ParseMode            string `json:"parse_mode"`
+			}
+			if err := json.Unmarshal([]byte(r.FormValue("media")), &media); err != nil ||
+				media.Type != "photo" || media.Media != "attach://photo" || media.Caption != "<b>Title</b> &amp; summary" || media.ParseMode != "HTML" ||
+				r.FormValue("chat_id") != "42" || r.FormValue("message_id") != "105" || r.FormValue("reply_markup") != `{"inline_keyboard":[]}` {
+				t.Error("media edit lost its target, photo attachment, HTML or keyboard")
+			}
+			providerCalls <- "media edit"
+		case "/bot" + key + "/sendPhoto":
+			if r.FormValue("chat_id") != "42" || r.FormValue("protect_content") != "true" {
+				t.Error("photo target or content protection differs")
+			}
+			if r.FormValue("parse_mode") == "HTML" {
+				if r.FormValue("reply_parameters") != "" || r.FormValue("reply_markup") != `{"inline_keyboard":[]}` ||
+					r.FormValue("caption") != "<b>Title</b> &amp; summary" {
+					t.Error("sendPhoto did not send inline HTML and buttons on the photo card")
+				}
+				providerCalls <- "photo card"
+			} else {
+				if r.FormValue("reply_parameters") != `{"message_id":104}` {
+					t.Error("legacy photo reply target differs")
+				}
+				providerCalls <- r.FormValue("caption")
+			}
+		default:
+			t.Error("unexpected photo operation")
 		}
-		providerCalls <- r.FormValue("caption")
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":105,"photo":[{}]}}`)
 	}))
@@ -1990,6 +2028,10 @@ func TestTelegramPhotoUpload(t *testing.T) {
 			"send_photo": map[string]any{"method": "POST", "path": "/sendPhoto", "file": "upload", "unit": "calls"},
 			"send_media_group": map[string]any{"method": "POST", "path": "/sendMediaGroup", "file": "upload", "unit": "calls",
 				"coordinatorRequires": "send_photo", "serviceActor": "coordinator"},
+			"edit_message_media": map[string]any{"method": "POST", "path": "/editMessageMedia", "file": "upload", "unit": "calls",
+				"coordinatorRequires": "send_photo", "serviceActor": "coordinator"},
+			"edit_message_caption": map[string]any{"method": "POST", "path": "/editMessageCaption", "unit": "calls",
+				"coordinatorRequires": "send_photo", "serviceActor": "coordinator"},
 		}}}
 	snap["connections"] = map[string]any{"telegram": map[string]any{"provider": "telegram", "tools": []string{"send_photo"},
 		"intake": "all", "keys": []map[string]any{{"id": fp(key), "state": "active"}}}}
@@ -1997,7 +2039,7 @@ func TestTelegramPhotoUpload(t *testing.T) {
 	for _, token := range tokens {
 		token["connections"] = []string{"telegram"}
 	}
-	tokens[0]["systemActor"] = "coordinator"
+	tokens[0]["systemActor"], tokens[0]["projectId"] = "coordinator", ""
 	gw.write(snap)
 	gw.adoptWritten()
 	upload := func(token, caption string) contract.CallLine {
@@ -2013,6 +2055,38 @@ func TestTelegramPhotoUpload(t *testing.T) {
 		expect(t, caption, "A · Desktop dark", "caption")
 	default:
 		t.Fatal("no Telegram photo request")
+	}
+	markup := json.RawMessage(`{"inline_keyboard":[]}`)
+	caption := contract.TelegramPhotoCaption{ChatID: 42, Caption: "<b>Title</b> &amp; summary", ParseMode: "HTML", ReplyMarkup: markup}
+	card := func(token string, caption contract.TelegramPhotoCaption, edit bool) contract.CallLine {
+		send := contract.GatewayTelegramPhotoCard
+		if edit {
+			send = contract.GatewayTelegramEditMedia
+		}
+		return send(context.Background(), contract.GatewayTarget{URL: "http://" + gw.address, Token: token}, caption,
+			contract.Upload{File: bytes.NewReader(data), Size: int64(len(data)), Name: "frame.png", MediaType: "image/png", Sha256: shaHex(data)})
+	}
+	expect(t, card(testToken, caption, false).Outcome, contract.CallOutcomeOk, "authorized photo card")
+	caption.MessageID = 105
+	expect(t, card(unprivileged, caption, true).Outcome, contract.CallOutcomeError, "unprivileged media edit")
+	expect(t, card(testToken, caption, true).Outcome, contract.CallOutcomeOk, "authorized media edit")
+	caption.Caption = "<b>Closed</b>"
+	editCaption := func(token string) contract.CallLine {
+		body, _ := json.Marshal(caption)
+		return contract.GatewayCall(context.Background(), contract.GatewayTarget{URL: "http://" + gw.address, Token: token},
+			"telegram", "edit_message_caption", body)
+	}
+	expect(t, editCaption(unprivileged).Outcome, contract.CallOutcomeError, "unprivileged caption edit")
+	expect(t, editCaption(testToken).Outcome, contract.CallOutcomeOk, "authorized caption edit")
+	caption.Caption = strings.Repeat("&amp;", 1025)
+	expect(t, editCaption(testToken).Outcome, contract.CallOutcomeError, "oversized visible caption")
+	for _, want := range []string{"photo card", "media edit", "caption edit"} {
+		select {
+		case got := <-providerCalls:
+			expect(t, got, want, "provider request")
+		default:
+			t.Fatalf("missing %s request", want)
+		}
 	}
 	for _, count := range []int{3, 10} {
 		photos := make([]contract.TelegramMediaPhoto, 0, count)
