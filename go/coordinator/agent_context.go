@@ -1465,6 +1465,15 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if reviewer != "" {
 		s.ReviewRequestHash = reviewRequestHash(q, r)
 	}
+	ids, err := attachmentIDs(r.Attachments)
+	if err != nil {
+		return none, err
+	}
+	if reviewer != "" {
+		if err := preflightReviewSession(q, &s, ids); err != nil {
+			return none, err
+		}
+	}
 	presetID := ""
 	if pre != nil {
 		presetID, s.Preset = pre.ID, pre.ID
@@ -1498,10 +1507,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	out := contract.SessionStartReply{SessionId: s.ID, ProjectId: agentNullText(pid), TaskId: agentNullText(taskID), Role: agentNullText(role), ProfileId: agentNullText(agentView[agentProfile](profile).ID),
 		Account: agentNullText(account), Preset: agentNullText(presetID), Access: jsonBytes(access), Branch: jsonBytes(branch), ExecutionId: json.RawMessage("null"), HostId: json.RawMessage("null")}
-	ids, err := attachmentIDs(r.Attachments)
-	if err != nil {
-		return none, err
-	}
 	if t := deref(r.Text); t != "" || len(ids) > 0 {
 		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &t, Attachments: r.Attachments}, "")
 		if err != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +44,7 @@ func TestFleetReviewPlacement(t *testing.T) {
 	for _, host := range []string{"claude-host", "codex-host"} {
 		secret := e.registerHost(t, host)
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1)},
+			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), strings.TrimSuffix(host, "-host")},
 		}, map[string]string{"Authorization": "Bearer " + secret})
 		if code != 200 {
 			t.Fatalf("host observation: %d %v", code, body)
@@ -151,10 +152,12 @@ func TestFleetReviewPlacement(t *testing.T) {
 	assert(hostPin, "codex-host", codexReviewProfile, "")
 	assert(explicitCodex, "codex-host", codexReviewProfile, "")
 
-	incompatible := start("incompatible-host", "claude", "codex-host")
-	dispatch()
-	dispatch()
-	assert(incompatible, "", claudeReviewProfile, "Waiting for Claude Sonnet")
+	if code, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{
+		"projectId": fleetReviewProject, "preset": "review", "reviewer": "claude",
+		"hostId": "codex-host", "requestId": "incompatible-host", "text": "Review the invented candidate",
+	}, e.ownerHeaders()); code != 409 || !strings.Contains(string(jsonBytes(body)), codexReviewProfile) {
+		t.Fatalf("incompatible Claude pin should offer Codex immediately: %d %v", code, body)
+	}
 
 	subject := doc{"projectId": fleetReviewProject, "role": "reviewer", "subject": "pr:fixture#1", "access": "read", "requestId": "subject-legacy", "profileId": claudeReviewProfile}
 	var subjectReview contract.SessionStartReply
@@ -476,23 +479,34 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
 	}}, e.ownerHeaders(), &project)
 
-	const host = "review-host"
+	const host, alternate = "review-host", "alternate-review-host"
 	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-		HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1)},
-	}, hostHeaders)
-	if code != 200 {
-		t.Fatalf("host observation: %d %v", code, body)
+	for id, headers := range map[string]map[string]string{
+		host: hostHeaders, alternate: {"Authorization": "Bearer " + e.registerHost(t, alternate)},
+	} {
+		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: id, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+		}, headers)
+		if code != 200 {
+			t.Fatalf("host observation: %d %v", code, body)
+		}
 	}
 	binding := doc{"hostId": host, "binding": "review-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}
+	alternateBinding := doc{"hostId": alternate, "binding": "review-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-		VALUES ('review-account','review-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
-	reading := newID()
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
-		VALUES ($1,'agent_run','succeeded','review-account',$2,'{}')`, reading, host)
-	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
-		VALUES ($1,$2,false,'limit_reading',1,now(),$3)`, newID(), reading,
-		jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
+		VALUES ('review-account','review-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding, alternateBinding}}))
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('review-claude','review-claude','claude',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{
+		"hostId": alternate, "binding": "claude-login", "readiness": "ready", "models": []string{"sonnet"},
+	}}}))
+	for account, id := range map[string]string{"review-account": host, "review-claude": alternate} {
+		reading := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
+			VALUES ($1,'agent_run','succeeded',$2,$3,'{}')`, reading, account, id)
+		lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+			VALUES ($1,$2,false,'limit_reading',1,now(),$3)`, newID(), reading,
+			jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
+	}
 
 	caller, execution, command := newID(), newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by) VALUES ($1,$2,$3)`, caller, projectID, testOwnerEmail)
@@ -509,23 +523,48 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		}, hostHeaders)
 	}
 
+	var updated contract.HostsUpdateReply
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &updated)
+	if code, body := start(doc{"role": "reviewer", "hostId": host, "requestId": "capacity-changed", "text": "Review the invented candidate."}); code != 200 ||
+		strings.Contains(string(jsonBytes(body)), `"isError":true`) {
+		t.Fatalf("review with an available pinned slot = %d %v", code, body)
+	}
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 1}, e.ownerHeaders(), &updated)
+	for _, tc := range []struct {
+		args doc
+		want string
+	}{
+		{doc{"role": "reviewer", "reviewer": "claude", "requestId": "no-claude", "text": "Review the invented candidate."}, codexReviewProfile},
+		{doc{"role": "reviewer", "hostId": host, "requestId": "full-caller-host", "text": "Review the invented candidate."}, "Omit hostId"},
+	} {
+		code, body := start(tc.args)
+		if code != 409 || !strings.Contains(string(jsonBytes(body)), tc.want) {
+			t.Fatalf("review placement refusal = %d %v, want %q", code, body, tc.want)
+		}
+	}
+
 	var sessions []string
-	for key, value := range map[string]string{"role": "reviewer", "profileId": codexReviewProfile, "preset": "review"} {
-		code, body := start(doc{key: value, "requestId": "review-" + key, "text": "Review the invented candidate."})
+	for i, route := range []doc{{"role": "reviewer"}, {"profileId": codexReviewProfile}, {"preset": "review"}, {"role": "reviewer", "reviewer": "auto"}} {
+		route["requestId"], route["text"] = "review-"+strconv.Itoa(i), "Review the invented candidate."
+		code, body := start(route)
 		var response struct {
 			Result struct {
 				Content []struct{ Text string }
 			}
 		}
 		if err := json.Unmarshal(jsonBytes(body), &response); code != 200 || err != nil || len(response.Result.Content) != 1 {
-			t.Fatalf("session_start by %s: %d %v", key, code, body)
+			t.Fatalf("session_start by %v: %d %v", route, code, body)
 		}
 		var reply contract.SessionStartReply
 		if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &reply); err != nil {
 			t.Fatal(err)
 		}
+		profile := jsonBytes(codexReviewProfile)
+		if route["reviewer"] == "auto" {
+			profile = jsonBytes(nil)
+		}
 		if reply.SessionId == "" || string(reply.ProjectId) != string(jsonBytes(projectID)) ||
-			string(reply.ProfileId) != `"codex-reviewer"` || string(reply.Access) != `"read"` || string(reply.Branch) != "false" {
+			string(reply.ProfileId) != string(profile) || string(reply.Access) != `"read"` || string(reply.Branch) != "false" {
 			t.Fatalf("expected a detached read-only Codex review: %s", response.Result.Content[0].Text)
 		}
 		sessions = append(sessions, reply.SessionId)
@@ -536,7 +575,25 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 		t.Fatal(err)
 	}
+	var refusedID, failureState, failureDetail string
+	var notified, ended bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.id, e.state, e.data->>'stopDetail', e.ended_at IS NOT NULL,
+		EXISTS(SELECT 1 FROM queued_message WHERE session_id=$2 AND request_id='wake:' || e.id AND text LIKE '%Omit hostId%')
+		FROM execution e JOIN session s ON s.id=e.session_id WHERE s.payload->>'startRequest'=$1`,
+		projectID+":capacity-changed", caller).Scan(&refusedID, &failureState, &failureDetail, &ended, &notified); err != nil ||
+		failureState != "failed" || !strings.Contains(failureDetail, "Omit hostId") || !ended || !notified {
+		t.Fatalf("review refused after losing capacity = %s %q (%v), ended=%t, caller notified=%t", failureState, failureDetail, err, ended, notified)
+	}
+	var status contract.ExecutionStatusReply
+	e.opInto(t, "execution_status", doc{"executionId": refusedID}, e.ownerHeaders(), &status)
+	if deref(status.Reason) != failureDetail {
+		t.Fatalf("review execution status reason = %q, want %q", deref(status.Reason), failureDetail)
+	}
 	for _, session := range sessions {
+		var placedHost, profile string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id,profile_id FROM execution WHERE session_id=$1`, session).Scan(&placedHost, &profile); err != nil || placedHost != alternate || profile != codexReviewProfile {
+			t.Fatalf("reviewer placement = %q/%q (%v), want %s/%s", placedHost, profile, err, alternate, codexReviewProfile)
+		}
 		var raw []byte
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->'payload' FROM command WHERE session_id=$1 AND kind='start'`, session).Scan(&raw); err != nil {
 			t.Fatalf("reviewer start command for %s: %v", session, err)

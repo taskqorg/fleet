@@ -403,7 +403,9 @@ In any project, `session_start` accepts explicit Auto, Claude Sonnet and Codex G
 
 Standard reviewer delegation uses the same placement policy when the parent profile grants it. Profile and project grants apply in the assigned project. Managed reviewer placement uses a detached read-only checkout without a site target. Existing Review presets without a provider choice retain their saved checkout defaults and explicit overrides for profiles that previously allowed them. Project settings reject a missing or invalid reviewer profile, including a profile configured to publish.
 
-Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A reset requests a fresh quota reading. Dispatch retains one execution while waiting and atomically binds the selected profile and harness to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
+Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires an online host advertising the harness and current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A new review session with no compatible online route returns a placement error. For an unavailable Claude request, the error offers Codex. An unpinned child review can use any eligible host. When the calling execution occupies a slot on a full host and that host is the child's only route, Fleet refuses the placement and explains how to retry. Explicit host pins retain their scope.
+
+A reset requests a fresh quota reading. A temporary quota or capacity wait retains one execution. Dispatch rechecks placement and atomically binds the selected profile and harness to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
 
 ### Attachments
 

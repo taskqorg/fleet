@@ -244,6 +244,69 @@ func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) err
 	})
 }
 
+func preflightReviewSession(q *Request, s *agentSession, attachments []string) error {
+	e := dispatchExecution{AgentConfig: s.AgentConfig, DirectedBy: optStr(s.DirectedBy), Dispatch: &dispatchSpec{
+		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
+		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(map[string][]string{"attachments": attachments}),
+	}}
+	k, err := loadDispatchContext(q, q.ctx())
+	if err != nil {
+		return err
+	}
+	cs, err := q.app.reviewerCandidates(q, &e, k, nil, -1)
+	if err != nil {
+		return err
+	}
+	reason, err := reviewSessionRefusal(q, &e, s.CreatedByExecutionID, k, cs)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return fail(409, reason)
+	}
+	return nil
+}
+
+// reviewSessionRefusal preserves waits that can clear on an online route. A full host shared with the calling
+// execution cannot supply the child's only slot while the caller waits for it.
+func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *dispatchContext, cs []*candidate) (string, error) {
+	var onlineRoutes []*candidate
+	now := nowMs()
+	for _, c := range cs {
+		if c.Skipped == "" {
+			return "", nil
+		}
+		if passingCause(c.Cause) && k.hostOnline(q.app, c.Host, now) {
+			onlineRoutes = append(onlineRoutes, c)
+		}
+	}
+	if len(onlineRoutes) == 0 {
+		label := reviewLabel(e.Dispatch.Reviewer)
+		message := "No compatible online host and subscription for " + label + "."
+		if len(cs) > 0 {
+			detail := strings.TrimPrefix(cs[0].Skipped, "Waiting for "+label+". ")
+			message += " " + strings.TrimSuffix(detail, ".") + "."
+		}
+		if e.Dispatch.Reviewer == reviewClaude {
+			message += " Try codex-reviewer (reviewer: codex with the reviewer role)."
+		}
+		return message, nil
+	}
+	if callerID == "" {
+		return "", nil
+	}
+	caller, err := executionMaybe(q, callerID)
+	if err != nil || caller == nil || caller.State != "running" {
+		return "", err
+	}
+	host := deref(caller.HostID)
+	slots := hostConcurrencyLimit(k.hosts[host], k.loads[host], now)
+	if slots > 0 && k.running[host] >= slots && !slices.ContainsFunc(onlineRoutes, func(c *candidate) bool { return c.Host != host }) {
+		return "The caller occupies a slot on " + host + " and the host is full. Omit hostId to let Fleet place the review on another eligible host, or retry once an eligible slot is free.", nil
+	}
+	return "", nil
+}
+
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
 		return a.rankCandidates(q, e, k)

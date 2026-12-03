@@ -29,7 +29,7 @@ func TestDispatchBalancesCodingAndReviewWithHarnessHomes(t *testing.T) {
 	poll := func(host string, load float64) {
 		t.Helper()
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1)},
+			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex", "claude"},
 			Load: &contract.HostLoad{Cpus: ptr(int64(2)), Load1: &load},
 		}, headers[host])
 		if code != 200 {

@@ -1079,6 +1079,16 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(fmt.Sprintf("%s is held by %s, who has no grant on %v", id, deref(hv.Holder), jsText(projectID)), "host:"+id+":trust")
 				continue
 			}
+			if x.Reviewer != "" {
+				if !contract.HasCapability(k.caps[id], harness) {
+					skip(id+" does not advertise the "+harness+" harness", "host:"+id+":review-harness")
+					continue
+				}
+				if !k.hostOnline(a, id, limitNow) {
+					skip(id+" is offline", "host:"+id+":offline")
+					continue
+				}
+			}
 			if deref(hv.Intake) == "paused" {
 				skip(id+" is Paused", "host:"+id+":paused")
 				continue
@@ -1435,30 +1445,40 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if !claimable(&e) {
 			return nil
 		}
-		if sid := e.SessionID; sid != "" && !txHasLock(q.tx, "session:"+sid) {
-			if canAcquireTxLock(q.tx, "session:"+sid) {
-				// Tried, not waited for: a wait here would hold DISPATCH (and every write queued behind it) until the session's
-				// writer commits; that writer wakes dispatch when it does, and the fallback pass comes back anyway.
-				if busy, err := trySessionLock(q, sid); err != nil || busy {
-					if busy {
-						st.skipped = true
-					}
-					return err
-				}
-				// Re-read after acquiring the session lock so any concurrent session write is visible (a stop does not take it:
-				// the row lock of claimRow serializes with that).
-				e, err = executionGetAs[dispatchExecution](q, id)
-				if err != nil {
-					return err
-				}
-				if !claimable(&e) {
-					return nil
-				}
-			} else {
+		var reviewerSession agentSession
+		sessions := []string{e.SessionID}
+		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
+			reviewerSession, err = sessionByID(q, e.SessionID)
+			if err != nil {
+				return err
+			}
+			// A refused child review must wake its caller even though no start command will report a receipt.
+			sessions = append(sessions, reviewerSession.CreatedBySessionID)
+			slices.Sort(sessions)
+		}
+		locked := false
+		for _, sid := range sessions {
+			if sid == "" || txHasLock(q.tx, "session:"+sid) {
+				continue
+			}
+			if !canAcquireTxLock(q.tx, "session:"+sid) {
 				afterCommit(q, func() {
 					a.wakeDispatch()
 				})
 				return nil
+			}
+			// Never wait for a session writer while holding DISPATCH.
+			if busy, err := trySessionLock(q, sid); err != nil || busy {
+				st.skipped = st.skipped || busy
+				return err
+			}
+			locked = true
+		}
+		if locked {
+			// Stops use the execution row lock in claimRow. Re-read to see concurrent session updates.
+			e, err = executionGetAs[dispatchExecution](q, id)
+			if err != nil || !claimable(&e) {
+				return err
 			}
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
@@ -1501,6 +1521,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
 			return err
+		}
+		var reviewerRefusal string
+		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
+			reviewerRefusal, err = reviewSessionRefusal(q, &e, reviewerSession.CreatedByExecutionID, k, cs)
+			if err != nil {
+				return err
+			}
 		}
 		if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
 			return err
@@ -1695,24 +1722,39 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return nil
 		}
-		if e.PipelineRunID != nil && e.Dispatch.Reviewer != "" && settingsRefuse(cs) {
+		if reviewerRefusal != "" || e.PipelineRunID != nil && e.Dispatch.Reviewer != "" && settingsRefuse(cs) {
 			claimed, err := claimRow(q, id)
 			if err != nil || claimed == nil {
 				return err
 			}
-			if err := raiseReviewerProblem(q, deref(e.projectID()), *e.PipelineRunID, "", reason); err != nil {
-				return err
+			if reviewerRefusal != "" {
+				reason = reviewerRefusal
+			}
+			if e.PipelineRunID != nil {
+				if err := raiseReviewerProblem(q, deref(e.projectID()), *e.PipelineRunID, "", reason); err != nil {
+					return err
+				}
 			}
 			claimed.State, claimed.StopDetail = "failed", reason
 			claimed.WaitReason, claimed.WaitDetail = nil, nil
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
-			claimed.rest["error"] = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+			claimed.rest["finishedAt"] = jsonBytes(nowMs())
+			if e.PipelineRunID != nil {
+				claimed.rest["error"] = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+			} else {
+				claimed.rest["error"] = jsonBytes(reason)
+			}
 			if err := executionPut(q, claimed); err != nil {
 				return err
 			}
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
+			}
+			if reviewerSession.CreatedBySessionID != "" {
+				if err := wake(q, &agentExecution{ID: id, SessionID: e.SessionID}, "failed to place the review. "+reason); err != nil {
+					return err
+				}
 			}
 			return recordDecision(q, claimed, polling, cs, nil)
 		}

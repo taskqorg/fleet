@@ -488,6 +488,12 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	browserReady, browserProblems := e.productionBrowserStatus()
 	active := e.activeExecutions()
 	caps := capabilities(browserReady != nil && *browserReady)
+	harnessVersions := managedVersions()
+	for _, v := range harnessVersions {
+		if v.Harness == "claude" && v.Observed != nil && *v.Observed == v.Expected {
+			caps = append(caps, v.Harness)
+		}
+	}
 	platformID := contract.Platform(platform())
 	if platformID == contract.PlatformLinux {
 		caps = append(caps, e.captureStageCapabilities(active, captureStageReady)...)
@@ -496,7 +502,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
 	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
-		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: managedVersions(), ToolVersions: toolVersions(),
+		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, Load: e.sampleHostLoad()}
 	update := localUpdateState(e.root)
 	body.Update = update.Last
