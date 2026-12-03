@@ -378,6 +378,46 @@ func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionR
 	if err != nil {
 		return nil, err
 	}
+	return retryTaskRecoveryInSession(q, t, s)
+}
+
+func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question) error {
+	// Renewing the budget can remove a deadline-stopped turn from latest-run selection.
+	// Resolve the decision's target first, then apply it in the answer transaction.
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.ID != deref(decision.ExecutionID) ||
+		decision.SessionID != nil && deref(decision.SessionID) != deref(latest.SessionID)) {
+		return taskRecoveryProblem(q, t, latest.ID, "", "The retry decision no longer matches the task's latest execution.", recoveryContinuationBlocked)
+	}
+	if err != nil {
+		return err
+	}
+	if latest.Outcome == "succeeded" || designStageExecution(latest) {
+		// Reconcile a finished result or design-stage handoff through the normal task wake.
+		return nil
+	}
+	s, err := taskResultRetryReady(q, t, latest, "missing_result", true)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return taskRecoveryProblem(q, t, latest.ID, "", refusal.Msg, recoveryContinuationBlocked)
+		}
+		return err
+	}
+	if err := reauthorizeTaskRecovery(q, t); err != nil {
+		return err
+	}
+	if _, err := retryTaskRecoveryInSession(q, t, s); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return fail(refusal.Code, refusal.Msg+" Inspect the retained task session and resolve this prerequisite before retrying.")
+		}
+		return err
+	}
+	return errors.Join(closeTaskRecoveryKind(q, t.ID, "missing_result"), closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked))
+}
+
+func retryTaskRecoveryInSession(q *Request, t db.Task, s *agentSession) (*string, error) {
 	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err

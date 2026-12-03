@@ -769,7 +769,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
 	switch kind {
 	case recoveryContinuationBlocked:
-		// A question here would be withdrawn by the next run and asked again after it: one Problem per task instead.
+		next = " Resolve the prerequisite before asking the project duty bot to retry through problem_recover. If recovery is unavailable, ask the duty bot to review the retained work and close the task with a reason."
 		if _, err := retainedRecoveryResult(q, t.ID, eid); err == nil {
 			next += " The retained result is eligible: an authorized operator can request its acceptance."
 		} else if conflict := (*HTTPError)(nil); !errors.As(err, &conflict) || conflict.Code != 409 {
@@ -861,7 +861,7 @@ func taskRecoveryOperator(q *Request, id string) (db.Task, error) {
 		(!fullAccess(q.person) && q.person.Email != deref(t.DirectedBy)) {
 		return t, fail(403, "Only the task director or Fleet owner can authorize result recovery")
 	}
-	if t.State == db.TaskStatePaused || !openTask[string(t.State)] {
+	if t.State == db.TaskStatePaused || t.HeldBy != nil || !openTask[string(t.State)] {
 		return t, fail(409, "The task must be open and unpaused")
 	}
 	return t, nil
@@ -879,10 +879,16 @@ func authorizeTaskResultRetry(q *Request, id string) error {
 	if pending {
 		return fail(409, "The task still has pending work")
 	}
-	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{TaskID: id, Deadline: time.Now().Add(recoveryWindow)}); err != nil {
+	return reauthorizeTaskRecovery(q, t)
+}
+
+func reauthorizeTaskRecovery(q *Request, t db.Task) error {
+	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{
+		TaskID: t.ID, Deadline: time.Now().Add(recoveryWindow),
+	}); err != nil {
 		return err
 	}
-	return audit(q, "task:"+id, "recovery_reauthorized", nil, nil, auditExtra{ProjectID: t.ProjectID})
+	return audit(q, "task:"+t.ID, "recovery_reauthorized", nil, nil, auditExtra{ProjectID: t.ProjectID})
 }
 
 func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryResult) error {

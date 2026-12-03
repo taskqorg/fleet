@@ -412,6 +412,79 @@ func TestTaskRecoveryLimits(t *testing.T) {
 	}
 }
 
+func TestLegacyTaskResultRetry(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "hello-world"
+	for _, tc := range []struct {
+		name    string
+		archive bool
+	}{
+		{name: "archived session", archive: true},
+		{name: "eligible same session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run, questionID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", taskID, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,
+				payload='{"workspaceKey":"invented-recovery-worktree"}' WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,deadline,turns,execution_id,project_id)
+				VALUES($1,now()-interval '1 minute',1,$2,$3)`, taskID, run, project)
+			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled',data='{"automaticStop":"deadline"}',project_id=$2 WHERE id=$1`, run, project)
+			if tc.archive {
+				lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,options,data,project_id)
+				VALUES($1,'operator_decision','open',$2,$3,$4,'fleet','The recovery window ended.',
+				'["fail task","retry result"]','{"idle":true,"taskRecovery":"missing_result"}',$5)`, questionID, taskID, sid, run, project)
+
+			h := e.ownerHeaders()
+			for range 2 {
+				var answer contract.QuestionRow
+				e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": idleRetryResult}, h, &answer)
+				if answer.Id != questionID || answer.State != "answered" {
+					t.Fatalf("retry answer = %+v", answer)
+				}
+			}
+			wantExecutions, wantGeneration := 2, 2
+			if tc.archive {
+				wantExecutions, wantGeneration = 1, 1
+			}
+			check := func() {
+				t.Helper()
+				var questions, executions, matching, generation, turns int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM question WHERE task_id=r.task_id AND options ? 'retry result'),
+					(SELECT count(*) FROM execution WHERE task_id=r.task_id),
+					(SELECT count(*) FROM execution WHERE id=r.execution_id AND session_id=$2 AND directed_by=$3 AND project_id=$4
+					 AND (id=$5 OR data->'dispatch'->>'workspaceKey'='invented-recovery-worktree')),
+					r.generation,r.turns FROM task_recovery r WHERE r.task_id=$1`, taskID, sid, testOwnerEmail, project, run).
+					Scan(&questions, &executions, &matching, &generation, &turns); err != nil {
+					t.Fatal(err)
+				}
+				if questions != 1 || executions != wantExecutions || matching != 1 || generation != wantGeneration || turns != 1 {
+					t.Fatalf("questions=%d executions=%d matching=%d generation=%d turns=%d", questions, executions, matching, generation, turns)
+				}
+			}
+			check()
+			if tc.archive {
+				assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "missing or archived")
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
+				if detail.NextAction == nil || detail.NextAction.Kind != "reconcile" ||
+					!strings.Contains(detail.NextAction.ReleaseCondition, "missing or archived") || len(detail.Executions) != 1 {
+					t.Fatalf("missing concrete next action on the retained task: %+v", detail.NextAction)
+				}
+			}
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			check()
+			if tc.archive {
+				assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "ask the duty bot to review the retained work")
+			}
+		})
+	}
+}
+
 func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, sid, run, artifactID := newID(), newID(), newID(), newID()
@@ -545,8 +618,8 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only the three seeded compatibility cards were created.
-	if generation != 2 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
-		t.Fatalf("want one renewed budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
+	if generation != 1 || turns != 0 || runs != 1 || decisions != 3 || acceptedAt != nil {
+		t.Fatalf("want the original budget, no new work, one prerequisite, and an unaccepted offer, got generation=%d turns=%d runs=%d decisions=%d accepted=%v",
 			generation, turns, runs, decisions, acceptedAt)
 	}
 }

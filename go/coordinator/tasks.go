@@ -1526,11 +1526,20 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			data.ArtifactIds = ids
 		}
 	}
+	var retryTask db.Task
 	if cur.Kind == db.QuestionKindOperatorDecision && data.Idle {
 		switch {
-		case answer == idleRetryResult && data.TaskRecovery == "missing_result":
-			if err := authorizeTaskResultRetry(q, deref(cur.TaskID)); err != nil {
+		case answer == idleRetryResult && data.TaskRecovery == "missing_result" &&
+			deref(cur.AskedBy) == "fleet" && slices.Contains(jsonStrings(cur.Options), answer):
+			if err := kitLock(q, DISPATCH); err != nil {
 				return nil, err
+			}
+			retryTask, err = taskRecoveryOperator(q, deref(cur.TaskID))
+			if err != nil {
+				return nil, err
+			}
+			if deref(cur.ProjectID) != deref(retryTask.ProjectID) {
+				return nil, fail(409, "The retry decision no longer belongs to the task's project. Inspect the task's current recovery controls.")
 			}
 		case answer == idleOfferRetainedResult && data.TaskRecovery == recoveryContinuationBlocked &&
 			slices.Contains(jsonStrings(cur.Options), answer):
@@ -1570,6 +1579,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if err := runAnswerAfter(q, id); err != nil {
 		return nil, err
+	}
+	if retryTask.ID != "" {
+		if err := applyLegacyTaskResultRetry(q, retryTask, cur); err != nil {
+			return nil, err
+		}
 	}
 	if authority {
 		if err := continueDeliveryAuthority(q, cur, delivery, answer); err != nil {
