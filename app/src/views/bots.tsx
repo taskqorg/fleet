@@ -1,7 +1,7 @@
 // A persistent bot's definition in Library (pages/library.md, Bots root): runtime controls, automations, tasks, runs and
 // settings. Its open questions show on Home; its cost is a purpose on System > Spend (OR-54).
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, useContext, untrack } from 'solid-js';
-import { closeWork, useLocation, useWorkSelection } from '../router.ts';
+import { closeWork, RouteFrameContext, useLocation, useWorkSelection } from '../router.ts';
 import { botReturnView, openBotConversation } from '../bot-conversation-route.ts';
 import {
   Ago, Avatar, Button, Choice, ConfigurationFacts, ConfigurationSource, DataTable, FactCount, Fact, Icon, FilterBar, ListFrame, matchSearch, DetailSection, Empty, EntityCards, EntityCode, EntityPicker, ErrorBanner,
@@ -20,7 +20,8 @@ const asBotRunState = (s: string | null | undefined): StateOf<'botRun'> =>
   s && VALID_BOT_RUN_STATES.has(s) ? (s as StateOf<'botRun'>) : 'queued';
 const asTaskState = (s: string): StateOf<'task'> | undefined =>
   VALID_TASK_STATES.has(s) ? (s as StateOf<'task'>) : undefined;
-import { useOp } from '../store.ts';
+import { canonical, useOp } from '../store.ts';
+import { useConfigurationDraft } from '../configuration-draft.ts';
 import { usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
 import { useSearchBox } from '../url.ts';
@@ -109,6 +110,7 @@ export function BotDetail(props: {
   const openFrom = (url: string, opener: HTMLElement) => go(url, { retainSource: true, opener });
   const showTab = (tab: BotTab) => go(tabPath(tab));
   const setTab = (tab: BotTab) => showTab(tab);
+  const configurationTab = () => tab() === 'settings' || tab() === 'automations' || tab() === 'runs';
   const automationId = () => tab() === 'runs' ? params().get('automation') : null;
   const runId = () => tab() === 'runs' ? params().get('run') : null;
   const projectName = () => props.projectNames.get(props.bot.projectId) ?? 'Project unavailable';
@@ -209,7 +211,7 @@ export function BotDetail(props: {
       <div style={{ 'padding-inline': 'clamp(var(--space-3), calc(8% - var(--space-7)), var(--space-6))', 'padding-top': 'var(--space-3)' }}>
         <TabBar cls="detail-tabs" label="Bot sections" tabs={tabsWithCounts()} value={tab()} onChange={setTab} />
       </div>
-      <article ref={el => { pane = el; }} class="detail" data-ui="detail" tabindex={-1} aria-label={`${props.bot.settings.name} ${tab()}`}>
+      <article ref={el => { pane = el; }} class={configurationTab() ? 'detail configuration-pane' : 'detail'} data-ui="detail" tabindex={-1} aria-label={`${props.bot.settings.name} ${tab()}`}>
         <header class="detail-h">
           <Avatar letter={props.bot.settings.name} tone="success" size="lg" picture={botPicture(props.bot)} color={botColor(props.bot)} state={botAvatarState(props.bot)} />
           <div class="stack" style={{ gap: 'var(--space-1)', 'min-width': 0, flex: '1 1 auto' }}>
@@ -232,10 +234,10 @@ export function BotDetail(props: {
             <Show when={props.bot.conversationId}>
               {sid => <Button label="Talk to it" icon="messages-square" cls="bot-talk" onClick={() => openConversation(sid())} />}
             </Show>
-            <Button label={tab() === 'automations' ? 'Run bot now' : 'Run now'} icon="play" kind="primary" busy={actionBusy()} onClick={() => void runAction('run')} />
-            <Button label={(props.bot.paused ? 'Resume' : 'Pause') + (tab() === 'automations' ? ' bot' : '')} icon={props.bot.paused ? 'play' : 'pause'} busy={actionBusy()} onClick={() => void runAction('pause')} />
+            <Button label={tab() === 'automations' ? 'Run bot now' : 'Run now'} icon="play" iconOnly={configurationTab()} kind="primary" busy={actionBusy()} onClick={() => void runAction('run')} />
+            <Button label={(props.bot.paused ? 'Resume' : 'Pause') + (tab() === 'automations' ? ' bot' : '')} icon={props.bot.paused ? 'play' : 'pause'} iconOnly={configurationTab()} busy={actionBusy()} onClick={() => void runAction('pause')} />
             <Show when={props.bot.activeRunId}>
-              <Button label="Stop" icon="circle-slash" kind="danger" busy={actionBusy()} onClick={() => void runAction('stop')} />
+              <Button label="Stop" icon="circle-slash" iconOnly={configurationTab()} kind="danger" busy={actionBusy()} onClick={() => void runAction('stop')} />
             </Show>
             <Button label={pins.has('bot:' + props.bot.id) ? 'Unpin' : 'Pin to navigation'} icon="pin" iconOnly pressed={pins.has('bot:' + props.bot.id)} onClick={() => pins.toggle('bot:' + props.bot.id)} />
             <Button label="Close" icon="x" iconOnly onClick={closeDetail} />
@@ -287,9 +289,10 @@ export function BotDetail(props: {
                   onCloseScope={() => closeWork(tabPath('automations'))} />
               }>
                 <DetailSection title="Run observation" action={<Button label="Close run observation" icon="x" iconOnly onClick={() => closeWork(runsPath())} />}>
+                  <Show when={runDetail.data && (runDetail.stale || runDetail.state !== 'current')}><p class="muted" role="status">Showing the last run observation. Current outcome is unknown.</p></Show>
                   <Show when={!runDetail.error} fallback={<ErrorBanner text="Run observation unavailable." onRetry={runDetail.reload} />}>
                     <Show when={runDetail.data} fallback={<Skeleton rows={3} />}>
-                      <Show when={runDetail.data?.runs[0]} keyed fallback={<Empty text="This run is unavailable in the current scope." />}>
+                      <Show when={runDetail.data?.runs[0]} keyed fallback={<Empty text={runDetail.stale || runDetail.state !== 'current' ? 'Current run observation unavailable.' : 'This run is unavailable in the current scope.'} />}>
                         {run => <ConfigurationFacts rows={[
                           { label: 'Run', value: run.automation?.name ?? wakeLabel(run.cause) },
                           { label: 'State', value: <RunState run={run} /> },
@@ -308,7 +311,7 @@ export function BotDetail(props: {
             </Match>
             <Match when={tab() === 'settings'}>
               <BotConfiguration bot={props.bot} projects={props.projects} projectName={projectName()}
-                canEdit={props.canEdit} stale={props.botReadStale} params={params()} onSaved={reloadAll} />
+                canEdit={props.canEdit} stale={props.botReadStale} params={params()} onIdentitySaved={props.onReload} />
             </Match>
           </Switch>
         </div>
@@ -482,6 +485,14 @@ function BotRunsTab(props: {
   query: string; onSearch: (query: string) => void;
 }) {
   const [query, setQuery] = useSearchBox(() => props.query, props.onSearch);
+  const frame = useContext(RouteFrameContext);
+  const current = () => props.read.state === 'current' && !props.read.stale && !props.read.error;
+  createEffect(() => {
+    const focus = frame?.frame.returning.value?.snapshot.focus;
+    const missing = focus?.match(/data-return-key="run-([^"]+)"/)?.[1];
+    return !!(frame?.active() && missing && current() && props.read.data && !props.pages.loading && !props.pages.done
+      && !props.pages.error && !props.runs.some(run => CSS.escape(run.id) === missing));
+  }, load => { if (load) props.pages.more(); });
   const filtered = createMemo(() => {
     const query = props.query.trim();
     const state = /^state:(\w+)$/i.exec(query)?.[1].toLowerCase();
@@ -497,12 +508,13 @@ function BotRunsTab(props: {
       </div>
     }>
       <p class="muted">{props.automation ? 'This automation' : 'All wakes'} · {props.botName} within {props.projectName}</p>
+      <Show when={props.read.data && !current() && !props.read.error}><p class="muted" role="status">Showing the last observed runs. Current outcomes are unknown.</p></Show>
       <Show when={props.read.error}>
         <ErrorBanner text={props.runs.length ? 'Current run history unavailable. Showing the last observed runs.' : 'Run history unavailable. Current outcomes are unknown.'} onRetry={props.read.reload} />
       </Show>
       <Show when={props.read.data} fallback={<Show when={!props.read.error}><Skeleton rows={4} /></Show>}>
         <Show when={filtered().length} fallback={<Show when={!props.read.error}>
-          <Empty text={props.runs.length ? 'No loaded runs match this search.' : 'No wake runs recorded for this scope.'} />
+          <Empty text={!current() ? 'Current run history is unknown.' : props.runs.length ? 'No loaded runs match this search.' : 'No wake runs recorded for this scope.'} />
         </Show>}>
           <ul class="bot-run-history" aria-label="Bot runs">
             <For each={filtered()} keyed={row => row.id}>{row =>
@@ -512,8 +524,8 @@ function BotRunsTab(props: {
                 onOpen={opener => props.onOpen(row(), opener)} />
             }</For>
           </ul>
-          <ListEnd pages={props.pages} what="Older runs" />
         </Show>
+        <Show when={current()}><ListEnd pages={props.pages} what="Older runs" /></Show>
       </Show>
     </DetailSection>
   );
@@ -573,7 +585,7 @@ function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string>
 
 function BotConfiguration(props: {
   bot: Bot; projects: { id: string; label: string; icon: 'folder-open' }[]; projectName: string;
-  canEdit?: boolean; stale: boolean; params: URLSearchParams; onSaved: () => void;
+  canEdit?: boolean; stale: boolean; params: URLSearchParams; onIdentitySaved: () => void;
 }) {
   const [, go] = useLocation();
   const memory = () => props.params.get('section') === 'memory';
@@ -587,6 +599,11 @@ function BotConfiguration(props: {
   const presets = useOp('session_presets', () => ({ projectId: props.bot.projectId }));
   const profile = () => presets.data?.presets.find(p => p.profileId === props.bot.settings.profileId && !p.unavailable)?.name;
   const profileHref = () => '/library/agents/' + encodeURIComponent(props.bot.settings.profileId);
+  const profileLink = () => props.bot.settings.profileId ? <a href={profileHref()} onClick={e => {
+    if (e.button || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    go(profileHref(), { retainSource: true, opener: e.currentTarget });
+  }}>{profile() ?? 'Saved Fleet profile'}</a> : 'No profile selected';
   const projectSetup = () => projectFacetPath(props.bot.projectId, 'setup');
   const authority = () => props.stale ? 'Observation is stale. Refresh before relying on access.'
     : props.canEdit === undefined ? 'Access observation unavailable.'
@@ -621,11 +638,7 @@ function BotConfiguration(props: {
                 { label: 'Purpose', value: props.bot.settings.purpose || 'No purpose saved' },
                 { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
                 { label: 'Revision', value: String(props.bot.revision) },
-                { label: 'Profile', value: props.bot.settings.profileId ? <a href={profileHref()} onClick={e => {
-                  if (e.button || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-                  e.preventDefault();
-                  go(profileHref(), { retainSource: true, opener: e.currentTarget });
-                }}>{profile() ?? 'Saved Fleet profile'}</a> : 'No profile selected' },
+                { label: 'Profile', value: profileLink() },
                 { label: 'Instructions', value: props.bot.settings.instructions || 'No instructions saved' },
                 { label: 'Avatar', value: <Avatar letter={props.bot.settings.name} size="sm" picture={botPicture(props.bot)} color={botColor(props.bot)} /> },
               ]} />
@@ -636,9 +649,8 @@ function BotConfiguration(props: {
           <Show when={editing()}>
             <div ref={el => { editorRegion = el; }}>
               <BotSettingsForm bot={props.bot} memoryOnly={memory()} canEdit={props.canEdit && !props.stale}
-                projects={props.projects} onCancel={closeEditor} onIdentitySaved={props.onSaved} onSaved={() => {
+                projects={props.projects} onCancel={closeEditor} onIdentitySaved={props.onIdentitySaved} onSaved={() => {
                   setStatus('Confirmed readback. Saved value and revision match.');
-                  props.onSaved();
                   closeEditor();
                 }} />
             </div>
@@ -655,14 +667,16 @@ function BotConfiguration(props: {
               ]} />
             </DetailSection>
           </Show>
-          <Button label="Open project Setup" icon="folder-open" returnKey="bot-setup"
-            onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+          <div class="row">
+            <Button label="Open project Setup" icon="folder-open" returnKey="bot-setup"
+              onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+          </div>
         </>
       }>
         <ConfigurationSource onClose={() => closeWork(sectionPath())} rows={[
           { label: 'Source', value: sourceLabel() },
           { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
-          { label: 'Inherited from', value: memory() ? 'No shared memory' : profile() ?? 'Saved Fleet profile' },
+          { label: 'Inherited from', value: memory() ? 'No shared memory' : profileLink() },
         ]} />
       </Show>
     </div>
@@ -676,10 +690,10 @@ function BotSettingsForm(props: {
   const initial = untrack(() => props.bot);
   const botId = initial?.id ?? crypto.randomUUID();
   const [projectId, setProjectId] = createSignal(initial?.projectId ?? '');
-  const [settings, setSettings] = createSignal<Settings>(initial?.settings ?? blank);
-  const [revision, setRevision] = createSignal(initial?.revision ?? 0);
-  const [memory, setMemory] = createSignal(initial?.memory ?? '');
-  const [memoryRev, setMemoryRev] = createSignal(initial?.memoryRevision ?? 0);
+  const settingsDraft = useConfigurationDraft(untrack(() => props.bot && !props.memoryOnly ? 'bot-settings:' + botId : undefined), initial?.settings ?? blank, initial?.revision ?? 0);
+  const memoryDraft = useConfigurationDraft(untrack(() => props.bot && props.memoryOnly ? 'bot-memory:' + botId : undefined), initial?.memory ?? '', initial?.memoryRevision ?? 0);
+  const settings = () => settingsDraft.draft().value;
+  const memory = () => memoryDraft.draft().value;
   const [busy, setBusy] = createSignal(false);
   const [status, setStatus] = createSignal('');
   const [error, setError] = createSignal('');
@@ -700,7 +714,7 @@ function BotSettingsForm(props: {
     }
     return [...map.values()];
   });
-  const field = (key: keyof Settings, value: string) => setSettings(s => ({ ...s, [key]: value }));
+  const field = (key: keyof Settings, value: string) => settingsDraft.write({ ...settings(), [key]: value });
 
   const save = async (kind: 'settings' | 'memory') => {
     if (busy() || (props.bot && !props.canEdit) || conflict()) return;
@@ -709,8 +723,8 @@ function BotSettingsForm(props: {
     const submittedMemory = memory();
     try {
       const reply = kind === 'settings'
-        ? await writeOnce('bot_settings_save', { botId, projectId: projectId(), baseRevision: revision(), settings: submittedSettings }, () => setStatus('Confirming save…'), { signal })
-        : await writeOnce('bot_memory_save', { botId, baseRevision: memoryRev(), memory: submittedMemory }, () => setStatus('Confirming save…'), { signal });
+        ? await writeOnce('bot_settings_save', { botId, projectId: projectId(), baseRevision: settingsDraft.draft().revision, settings: submittedSettings }, () => setStatus('Confirming save…'), { signal })
+        : await writeOnce('bot_memory_save', { botId, baseRevision: memoryDraft.draft().revision, memory: submittedMemory }, () => setStatus('Confirming save…'), { signal });
       if (!props.bot) {
         props.onSaved(reply.bot);
         return;
@@ -718,7 +732,7 @@ function BotSettingsForm(props: {
       setStatus('Checking the saved revision…');
       const observed = (await readback.refresh()).bot;
       const match = kind === 'settings'
-        ? observed.revision === reply.bot.revision && Object.keys(settings()).every(key => observed.settings[key as keyof Settings] === reply.bot.settings[key as keyof Settings])
+        ? observed.revision === reply.bot.revision && canonical(observed.settings) === canonical(reply.bot.settings)
         : observed.memoryRevision === reply.bot.memoryRevision && observed.memory === reply.bot.memory;
       if (!match) {
         setConflict(observed);
@@ -727,13 +741,14 @@ function BotSettingsForm(props: {
         return;
       }
       if (signal.aborted) return;
-      if (props.bot && (kind === 'settings' ? settings() !== submittedSettings : memory() !== submittedMemory)) {
-        setRevision(observed.revision);
-        setMemoryRev(observed.memoryRevision);
-        props.onIdentitySaved?.(observed);
+      if (props.bot && (kind === 'settings' ? canonical(settings()) !== canonical(submittedSettings) : memory() !== submittedMemory)) {
+        if (kind === 'settings') settingsDraft.write(settings(), observed.revision);
+        else memoryDraft.write(memory(), observed.memoryRevision);
         setStatus('Confirmed readback for the submitted value. Your newer edits are still here.');
         return;
       }
+      if (kind === 'settings') settingsDraft.clear();
+      else memoryDraft.clear();
       props.onSaved(observed);
     } catch (e) {
       if (!signal.aborted) {
@@ -774,8 +789,8 @@ function BotSettingsForm(props: {
             { label: 'Revision', value: String(current.revision) },
           ]} />
           <Button label="Keep draft and use this revision" onClick={() => {
-            setRevision(current.revision);
-            setMemoryRev(current.memoryRevision);
+            if (props.memoryOnly) memoryDraft.write(memory(), current.memoryRevision);
+            else settingsDraft.write(settings(), current.revision);
             setConflict(undefined);
             setError('');
           }} />
@@ -783,7 +798,7 @@ function BotSettingsForm(props: {
       }</Show>
       <Show when={!props.memoryOnly} fallback={
         <DetailSection title="Edit project memory">
-          <TextField label="Memory" multiline value={memory()} onChange={setMemory} />
+          <TextField label="Memory" multiline value={memory()} onChange={value => memoryDraft.write(value)} />
           <Button label="Save memory" kind="primary" busy={busy()} disabledReason={saveDisabled()} onClick={() => void save('memory')} />
         </DetailSection>
       }>

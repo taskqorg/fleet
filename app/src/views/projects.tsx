@@ -435,12 +435,13 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const close = () => { props.onName(''); closeWork(setupPath()); };
   const edit = (section: string) => (
     <Show when={doc.data?.canEdit}>
-      <Button label={'Edit ' + section} icon="pencil" iconOnly kind="quiet" returnKey={'setup-edit-' + section}
+      <Button label={'Edit ' + section} icon="pencil" iconOnly kind="quiet" disabledReason={current() ? undefined : 'Configuration observation is stale'} returnKey={'setup-edit-' + section}
         onClick={e => go(setupPath() + '&edit=' + encodeURIComponent(section), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
     </Show>
   );
+  const current = () => doc.state === 'current' && !doc.stale && !doc.error;
   const status = (index: number) => {
-    if (doc.state !== 'current' || doc.stale || doc.error) return 'Observation is stale. Check policy before relying on it.';
+    if (!current()) return 'Observation is stale. Check policy before relying on it.';
     switch (doc.data?.retentionPolicy?.find(row => row.index === index)?.state) {
       case 'pending': return 'Saved · apply pending. The store has no confirmation for this rule.';
       case 'confirmed': return 'Confirmed store policy for this rule. Individual results are checked separately.';
@@ -458,11 +459,12 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
     <Show when={!editing() || !doc.data?.canEdit} fallback={
       <ProjectEditor id={props.projectId} retentionOnly={editing() === 'result retention'} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
     }>
-      <article class="detail" data-ui="project-setup" tabindex={-1} aria-label="Setup">
+      <article class="detail configuration-pane" data-ui="project-setup" tabindex={-1} aria-label="Setup">
         <Show when={editing() && doc.data && !doc.data.canEdit}>
           <ErrorBanner text="Access denied. This project setup is read-only." />
         </Show>
         <Show when={doc.data && !doc.data.canEdit && !editing()}><p role="status" class="muted">Read-only configuration</p></Show>
+        <Show when={doc.data && !current()}><p class="muted" role="status">Showing the last project settings. Current readiness and access are unknown.</p></Show>
         <Show when={ready()?.reason}>{r => <p class="t-attention pw-tone pw-setup-alert">{r()}</p>}</Show>
         <Switch>
           <Match when={doc.error && !doc.data}><ErrorBanner text={`Setup did not load: ${doc.error}`} onRetry={doc.reload} /></Match>
@@ -473,7 +475,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 <ConfigurationFacts rows={[
                   { label: 'Repository', value: <For each={repos()} fallback="No repository configured">{r => <div><a href={repoLink(r)}>{remoteParts(str(r.remote)).path || 'Repository'}</a></div>}</For> },
                   { label: 'Worker environment', value: envs().length ? `${envs().length} configured` : 'No environment configured' },
-                  { label: 'Task intake', value: view.error ? 'Observation unavailable' : !view.data ? 'Checking…' : view.data.pm?.code
+                  { label: 'Task intake', value: view.error || view.stale || view.state !== 'current' ? 'Observation unavailable' : !view.data ? 'Checking…' : view.data.pm?.code
                     ? <EntityCode kind="conversation" id={view.data.pm.id} code={view.data.pm.code} />
                     : 'No project PM conversation observed' },
                 ]} />
@@ -598,7 +600,8 @@ function retentionLabel(value: unknown) {
   if (!isRec(value) || typeof value.older_than_days !== 'number') return 'Unreadable rule';
   const scope = value.scope === 'prod' ? 'Project' : value.scope === 'lab' ? 'Lab' : 'Unknown scope';
   const action = value.action === 'move' ? 'Move' : value.action === 'delete' ? 'Delete' : 'Unknown action';
-  return `${scope} · ${action.toLowerCase()} after ${value.older_than_days} days`;
+  const destinations = value.action === 'move' && Array.isArray(value.to) ? value.to.filter((host): host is string => typeof host === 'string') : [];
+  return `${scope} · ${action.toLowerCase()} after ${value.older_than_days} days${destinations.length ? ' · ' + destinations.join(', ') : ''}`;
 }
 
 /* ---------- Setup's last block: settings as differences from the shared defaults (OR-45) ---------- */

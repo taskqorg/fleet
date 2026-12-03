@@ -467,8 +467,11 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false) {
     }
     if (awaitResult) {
       assertAccessGeneration(generation);
-      if (flights.get(name) !== f || read < f.failed) throw new Error('A newer read superseded this confirmation.');
-      if (read < f.shown) return s.peek()?.data;
+      const latest = s.peek();
+      if (flights.get(name) !== f || read < f.failed || latest?.stale || latest?.restored || latest?.error || !online.peek()) {
+        throw new Error('A fresh readback is unavailable. Review the saved value before retrying.');
+      }
+      if (read < f.shown) return latest?.data;
     }
     return d;
   } catch (e) {

@@ -2568,19 +2568,20 @@ func (v *TriggerPreset) Validate() error {
 }
 
 type TriggerRecord struct {
-	BotId       *string         `json:"botId,omitempty"`
-	Fires       int64           `json:"fires"`
-	Id          string          `json:"id"`
-	LastError   *string         `json:"lastError,omitempty"`
-	LastFireAt  *string         `json:"lastFireAt,omitempty"`
-	LastRun     *TriggerLastRun `json:"lastRun,omitempty"`
-	NextAt      *string         `json:"nextAt,omitempty"`
-	ProjectId   *string         `json:"projectId,omitempty"`
-	QuietChecks int64           `json:"quietChecks"`
-	QuietSince  *string         `json:"quietSince,omitempty"`
-	Revision    int64           `json:"revision"`
-	SessionId   *string         `json:"sessionId,omitempty"`
-	Settings    TriggerSettings `json:"settings"`
+	BotId               *string         `json:"botId,omitempty"`
+	Fires               int64           `json:"fires"`
+	Id                  string          `json:"id"`
+	LastError           *string         `json:"lastError,omitempty"`
+	LastFireAt          *string         `json:"lastFireAt,omitempty"`
+	LastRun             *TriggerLastRun `json:"lastRun,omitempty"`
+	NextAt              *string         `json:"nextAt,omitempty"`
+	ObservedScheduleDay *string         `json:"observedScheduleDay,omitempty"`
+	ProjectId           *string         `json:"projectId,omitempty"`
+	QuietChecks         int64           `json:"quietChecks"`
+	QuietSince          *string         `json:"quietSince,omitempty"`
+	Revision            int64           `json:"revision"`
+	SessionId           *string         `json:"sessionId,omitempty"`
+	Settings            TriggerSettings `json:"settings"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -141,6 +141,13 @@ func triggerRecord(t db.Trigger, now time.Time) contract.TriggerRecord {
 		Settings: triggerSettingsOf(t), Fires: t.Fires, LastFireAt: formatTimeOpt(t.LastFireAt), QuietChecks: t.QuietChecks,
 		QuietSince: formatTimeOpt(t.QuietSince), LastError: t.LastError}
 	r.NextAt = formatTimeOpt(triggerNext(t, now))
+	if t.WhenKind == "daily" {
+		// A saved daily date is evidence of a processed slot. The same local day as a
+		// settings change can belong to either schedule, so keep that observation unknown.
+		if effective, _, ok := dailyClock(t, t.EffectiveSince); ok && t.LastSlot > effective.Format(dailyDate) {
+			r.ObservedScheduleDay = &t.LastSlot
+		}
+	}
 	return r
 }
 

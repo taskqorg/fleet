@@ -30,7 +30,7 @@ export default function Scene(props: SceneProps) {
           ]} />
           <a href="#/library/wave-3-bot-scoped">Run history</a>
         </DetailSection>
-        <PolicyObservation><p>Scheduler’s next wake {mode() === '-confirmed' ? '10:15' : '09:30'}</p></PolicyObservation>
+        <PolicyObservation><p>{mode() === '-confirmed' ? 'Saved · schedule application unconfirmed.' : 'Last scheduled day processed · 2026-12-02'}</p></PolicyObservation>
       </Match>
       <Match when={mode() === '-run'}>
         <DetailSection title="Run observation" action={<Button label="Close run observation" icon="x" iconOnly onClick={() => { location.hash = '/library/wave-3-bot-scoped'; }} />}>

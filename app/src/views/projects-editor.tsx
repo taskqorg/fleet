@@ -335,7 +335,7 @@ export function ProjectEditor(props: {
   return (
     <Switch
       fallback={
-        <article class="detail" data-ui="detail" tabindex={-1}>
+        <article class={props.retentionOnly ? 'detail configuration-pane' : 'detail'} data-ui="detail" tabindex={-1}>
           <header class="detail-h">
             <Show when={props.onClose}><Button label="Close" icon="x" iconOnly onClick={props.onClose!} /></Show>
             <Show when={!props.embedded}><h2 class="detail-title">{props.id ? str(bundle().settings.name) : 'Create project'}</h2></Show>
@@ -444,7 +444,7 @@ export function ProjectEditor(props: {
       }
     >
       <Match when={!loaded()}>
-        <article class="detail" data-ui="detail" tabindex={-1}>
+        <article class={props.retentionOnly ? 'detail configuration-pane' : 'detail'} data-ui="detail" tabindex={-1}>
           <header class="detail-h"><Show when={props.onClose}><Button label="Close" icon="x" iconOnly onClick={props.onClose!} /></Show></header>
           <Show when={error()} fallback={<Skeleton rows={6} />}>
             {err => <ErrorBanner text={err()} onRetry={load} />}
