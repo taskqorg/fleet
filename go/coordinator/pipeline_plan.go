@@ -64,7 +64,7 @@ func (run *runRecord) initPlan() error {
 		if step.Kind == "api" {
 			kind, id = contract.PipelineCapabilityKindConnection, step.Connection
 		} else if step.Kind == "agent" {
-			kind, id = contract.PipelineCapabilityKindProfile, step.Profile
+			kind, id = contract.PipelineCapabilityKindProfile, run.agentStepProfileID(step)
 			if override := run.Overrides.Profile; override != "" {
 				id = override
 			}
@@ -242,7 +242,7 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 		// Placement, command preparation and handoff also check the actual reviewer's authority.
 		if !autoReviewStep(run, definition) || selected != nil || native != "" {
 			var profile rawObject
-			profileID := firstString(run.Overrides.Profile, definition.Profile)
+			profileID := firstString(run.Overrides.Profile, run.agentStepProfileID(definition))
 			if selected != nil {
 				profile, profileID = selected, selected.text("id")
 			} else if autoReviewStep(run, definition) {
@@ -264,13 +264,13 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 				return "", nil, err
 			}
 			if profile == nil {
-				_, profile, err = stepProfile(q, definition, &run.Overrides)
+				_, profile, err = stepProfile(q, profileID, &run.Overrides)
 				if err != nil {
 					return "", nil, err
 				}
 			}
 			if native != "" && !autoReviewStep(run, definition) {
-				same, err := sameAgentStep(q, native, definition, &run.Overrides)
+				same, err := sameAgentStep(q, native, profileID, &run.Overrides)
 				if err != nil {
 					return "", nil, err
 				}

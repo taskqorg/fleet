@@ -401,6 +401,8 @@ The page `/conversations/new` ([conversations page](../design-system/pages/conve
 
 The standard Fleet Review preset and reviewer role offer Auto, Claude Sonnet and Codex GPT-6.2 Sol. The Fleet-only reviewer delegation uses the same placement policy. In the built-in `coding-task-reviewed` pipeline, this applies to new Fleet runs of the designated read-only review step. Explicit profile, model, account and host pins retain their scope.
 
+Outside Fleet, a project that maps `roles.reviewer` to `codex-reviewer` can start it via the role, the review preset, or the explicit profile. The session uses a detached read-only checkout. The `reviewer` provider picker remains specific to standard Fleet Review.
+
 Auto considers the actual checkout, grant, subscription, model, host load and slot. It requires current quota evidence. Among eligible active hosts it prefers Claude Sonnet to Codex GPT-6.2 Sol. Standby hosts take work when no active host can. A reset requests a fresh quota reading. Dispatch retains one execution while waiting and atomically binds the selected profile to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
 
 ### Attachments

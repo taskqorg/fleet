@@ -5,6 +5,8 @@ Pipeline lineage, history and response bounds, activation, persistence, and reru
 ## Invocation and history
 
 - Agent-started pipelines retain the calling execution as lineage and record whose grants authorized the call as initiating actor, even when dispatch uses another person's subscription.
+- An agent step may name a project `role`. Fleet resolves it from the run’s project snapshot and uses the step’s `profile` if the role has no mapping. An explicit profile override takes precedence.
+- The `coding-task-reviewed` review step uses the project’s `reviewer` role with `codex-reviewer` as its fallback. Steps using this role run in detached read-only checkouts. Standard Fleet Review retains its [Auto placement](../designs/fleet-conversations.md#fleet-review-placement).
 - An agent step can return a review in its final reply. Fleet validates and retains the review outputs for downstream steps, so the reviewer can work with read-only tools.
 - Pipeline history returns oldest-first pages. Request 1–100 runs (default 25) and pass the returned `nextCursor` to continue. A page may end early to keep the MCP reply below 16 MiB.
   Oversized history entries and `pipeline_run` replies carry `truncated: true`, run identity, state, a plan summary and the canonical result artifact reference when available. Read the full stored run through the HTTP `pipeline_get` operation.

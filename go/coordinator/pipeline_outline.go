@@ -64,6 +64,9 @@ func stepRuns(s pipelineDefStep) string {
 		}
 		return via
 	case "agent":
+		if s.Role != "" {
+			return "project " + s.Role + " (fallback " + s.Profile + ")"
+		}
 		return "agent " + s.Profile
 	case "script":
 		var cmd string

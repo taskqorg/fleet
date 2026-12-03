@@ -266,6 +266,7 @@ type pipelineDefStep struct {
 	StatusTool  string          `json:"status_tool,omitempty"`
 	RecentTool  string          `json:"recent_tool,omitempty"`
 	Profile     string          `json:"profile,omitempty"`
+	Role        string          `json:"role,omitempty"`
 	Prompt      json.RawMessage `json:"prompt,omitempty"`
 	Command     json.RawMessage `json:"command,omitempty"`
 	TimeoutMs   json.RawMessage `json:"timeout_ms,omitempty"`

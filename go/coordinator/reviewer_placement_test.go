@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,5 +305,185 @@ func TestReviewQuotaSignals(t *testing.T) {
 				t.Fatalf("wait %q, probe %v, want wait %v", reason, probe, tc.wait)
 			}
 		})
+	}
+}
+
+// Requirement: a configured reviewer starts through session_start outside Fleet.
+// Risk: admission succeeds but dispatch still refuses the reviewer or grants a writable checkout.
+func TestProjectCodexReviewerSessionStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const projectID = "review-fixture"
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "review-project", "id": projectID, "content": doc{
+		"settings":     doc{"id": projectID, "name": "Review fixture", "roles": doc{"reviewer": codexReviewProfile}, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
+	}}, e.ownerHeaders(), &project)
+
+	const host = "review-host"
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1)},
+	}, hostHeaders)
+	if code != 200 {
+		t.Fatalf("host observation: %d %v", code, body)
+	}
+	binding := doc{"hostId": host, "binding": "review-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('review-account','review-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
+
+	caller, execution, command := newID(), newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by) VALUES ($1,$2,$3)`, caller, projectID, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,host_id,project_id,session_id,directed_by,data)
+		VALUES ($1,'agent_run','running',$2,$3,$4,$5,'{}')`, execution, host, projectID, caller, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO command (id,execution_id,host_id,project_id,kind,status,payload,handed_out)
+		VALUES ($1,$2,$3,$4,'start','started','{}',true)`, command, execution, host, projectID)
+	start := func(arguments doc) (int, doc) {
+		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: host, CommandId: command, ExecutionId: &execution,
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
+				"name": "session_start", "arguments": arguments,
+			}}),
+		}, hostHeaders)
+	}
+
+	var sessions []string
+	for key, value := range map[string]string{"role": "reviewer", "profileId": codexReviewProfile, "preset": "review"} {
+		code, body := start(doc{key: value, "requestId": "review-" + key, "text": "Review the invented candidate."})
+		var response struct {
+			Result struct {
+				Content []struct{ Text string }
+			}
+		}
+		if err := json.Unmarshal(jsonBytes(body), &response); code != 200 || err != nil || len(response.Result.Content) != 1 {
+			t.Fatalf("session_start by %s: %d %v", key, code, body)
+		}
+		var reply contract.SessionStartReply
+		if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.SessionId == "" || string(reply.ProjectId) != string(jsonBytes(projectID)) ||
+			string(reply.ProfileId) != `"codex-reviewer"` || string(reply.Access) != `"read"` || string(reply.Branch) != "false" {
+			t.Fatalf("expected a detached read-only Codex review: %s", response.Result.Content[0].Text)
+		}
+		sessions = append(sessions, reply.SessionId)
+	}
+	if code, body := start(doc{"projectId": "desiign", "role": "reviewer", "requestId": "foreign-project"}); code != 403 {
+		t.Fatalf("cross-project reviewer start: %d %v", code, body)
+	}
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range sessions {
+		var raw []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->'payload' FROM command WHERE session_id=$1 AND kind='start'`, session).Scan(&raw); err != nil {
+			t.Fatalf("reviewer start command for %s: %v", session, err)
+		}
+		var payload contract.StartPayload
+		if err := json.Unmarshal(raw, &payload); err != nil || !isTrue(payload.ReadOnly) || payload.Branch == nil || *payload.Branch {
+			t.Fatalf("expected read-only detached start command for %s: %v", session, err)
+		}
+	}
+	for _, tc := range []struct {
+		body doc
+		want int
+	}{
+		{doc{"projectId": "desiign", "profileId": codexReviewProfile, "requestId": "unmapped"}, 403},
+		{doc{"projectId": projectID, "role": "reviewer", "requestId": "write", "access": "write"}, 400},
+		{doc{"projectId": projectID, "role": "reviewer", "requestId": "picker", "reviewer": "auto"}, 400},
+	} {
+		if code, body := e.callJSON(t, "POST", "/api/ops/session_start", tc.body, e.ownerHeaders()); code != tc.want {
+			t.Fatalf("session_start %v = %d %v, want %d", tc.body, code, body, tc.want)
+		}
+	}
+}
+
+// Requirement: the reviewed pipeline queues its mapped reviewer, or Codex when no role is mapped.
+// Risk: reservation checks one profile while dispatch starts a different one.
+func TestPipelineProjectReviewer(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	q := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
+	for _, tc := range []struct {
+		id      string
+		mapped  string
+		profile string
+	}{
+		{id: "mapped-review", mapped: claudeReviewProfile, profile: claudeReviewProfile},
+		{id: "codex-review", mapped: codexReviewProfile, profile: codexReviewProfile},
+		{id: "fallback-review", profile: codexReviewProfile},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			roles := doc{}
+			if tc.mapped != "" {
+				roles["reviewer"] = tc.mapped
+			}
+			var project projectWriteResult
+			e.opInto(t, "project_create", doc{"requestId": tc.id, "id": tc.id, "content": doc{
+				"settings":     doc{"id": tc.id, "name": tc.id, "roles": roles, "contextFiles": []string{"rules.md"}},
+				"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
+			}}, e.ownerHeaders(), &project)
+			if err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
+				if err := apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: "youtrack", Provider: "youtrack",
+					Intake: "all", Tools: toolNames("youtrack"), Access: connAccess{Projects: []string{tc.id}}}); err != nil {
+					return err
+				}
+				run, err := startRun(q, pipelineStartOptions{File: "coding-task-reviewed.json", ProjectID: &tc.id})
+				if err != nil {
+					return err
+				}
+				const reviewIndex = 1
+				if err := run.selectStep(q, reviewIndex); err != nil {
+					return err
+				}
+				if !slices.Contains(run.Authority.RequestedCapabilities, contract.PipelineCapabilityRef{
+					Kind: contract.PipelineCapabilityKindProfile, Id: tc.profile,
+				}) {
+					t.Fatalf("run authority does not include the selected profile %s", tc.profile)
+				}
+				before, _, err := pipelineAuthorityStamp(q, run, reviewIndex, "", "", "")
+				if err != nil {
+					return err
+				}
+				id, err := startAgentStep(q, run, run.def(reviewIndex), run.row(reviewIndex), "Review the invented candidate", nil)
+				if err != nil {
+					return err
+				}
+				run.Steps[reviewIndex].ExecutionID = id
+				after, _, err := pipelineAuthorityStamp(q, run, reviewIndex, "", "", "")
+				if err != nil {
+					return err
+				}
+				if before != after {
+					t.Fatal("reviewer authority changed between reservation and enqueue")
+				}
+				execution, err := executionGetAs[dispatchExecution](q, id)
+				if err != nil {
+					return err
+				}
+				session, err := sessionByID(q, execution.SessionID)
+				if err != nil {
+					return err
+				}
+				profile, _ := session.profile()
+				if profile.ID != tc.profile || session.Access != "read" || session.Branch == nil || *session.Branch || session.ReviewPending {
+					t.Fatalf("queued reviewer = %s, access = %s, branch = %v, auto = %v", profile.ID, session.Access, session.Branch, session.ReviewPending)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Both the pinned legacy step and the role-based replacement retain Fleet's Auto placement.
+func TestFleetReviewPipelineRole(t *testing.T) {
+	run := &runRecord{FleetReview: true, ProjectID: new(fleetReviewProject)}
+	for _, step := range []pipelineDefStep{
+		{ID: "review", Profile: claudeReviewProfile, Output: jsonBytes(pipelineReviewReply)},
+		{ID: "review", Role: "reviewer", Profile: codexReviewProfile, Output: jsonBytes(pipelineReviewReply)},
+	} {
+		if !autoReviewStep(run, &step) {
+			t.Fatalf("Fleet review step with fallback %s lost Auto placement", step.Profile)
+		}
 	}
 }
