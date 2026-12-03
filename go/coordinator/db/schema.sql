@@ -1892,7 +1892,8 @@ CREATE TABLE trigger_log (
   "cause" text,
   "state" text,
   "trigger_name" text,
-  "trigger_revision" integer
+  "trigger_revision" integer,
+  "bot_id" text
 );
 CREATE TABLE upload (
   "id" text NOT NULL,

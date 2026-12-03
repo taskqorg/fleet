@@ -568,6 +568,8 @@ type messagePayload struct {
 	TriggerID         string          `json:"triggerId,omitempty"`
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
+
+	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
 
 func messageOf(r db.Message) (agentMessage, error) {
@@ -637,7 +639,9 @@ func messagePut(q *Request, m *agentMessage) error {
 	if m.ID == "" {
 		return fmt.Errorf("message record without an id")
 	}
-	payload, err := restEncode(messagePayload{TriggerID: m.TriggerID, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest}, m.rest)
+	payload, err := restEncode(messagePayload{
+		TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
+	}, m.rest)
 	if err != nil {
 		return err
 	}

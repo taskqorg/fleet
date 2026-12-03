@@ -2417,6 +2417,7 @@ type TriggerLog struct {
 	State           *string
 	TriggerName     *string
 	TriggerRevision *int32
+	BotID           *string
 }
 
 type Upload struct {

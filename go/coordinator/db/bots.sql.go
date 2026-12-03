@@ -611,32 +611,34 @@ SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_
        coalesce((e.data->'botContext'->>'quiet')::boolean, false)::boolean AS quiet,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
        coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
-       tr.id AS trigger_id, m.payload->>'triggerId' AS scope_trigger_id,
-       coalesce(tr.name, '')::text AS trigger_name, coalesce(tr.revision, 0)::int AS trigger_revision,
+       coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
+       coalesce(m.payload->'botWake'->>'name', '')::text AS trigger_name,
+       coalesce((m.payload->'botWake'->>'revision')::int, 0)::int AS trigger_revision,
        coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at)::timestamptz AS created_at,
        e.started_at, e.ended_at
 FROM execution e
 JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
 LEFT JOIN LATERAL (SELECT m.sent_by, m.source, m.payload FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1) m ON true
-LEFT JOIN trigger tr ON tr.id = m.payload->>'triggerId'
 WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
 UNION ALL
-SELECT 'skip:' || length(t.id)::text || ':' || t.id || l.request_id, ''::text,
-       t.bot_id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'),
+SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id, ''::text,
+       b.id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'),
        coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
          WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
        CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
          THEN 'confirmed' ELSE 'unconfirmed' END, false, l.reason, '', 'trigger', NULL::text, NULL::text,
-       t.id, t.id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz
-FROM trigger_log l JOIN trigger t ON t.id = l.trigger_id
-WHERE t.bot_id IS NOT NULL AND l.project_id IS NOT NULL
+       l.trigger_id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz
+FROM trigger_log l
+LEFT JOIN trigger t ON t.id = l.trigger_id
+JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
+WHERE l.project_id IS NOT NULL
 ), ordered AS (
-  SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.quiet, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.scope_trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
+  SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.quiet, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
 )
-SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_revision, cause, state, observation, quiet, reason, sent_by, source, host_id, problem, trigger_id, scope_trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq FROM ordered
+SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_revision, cause, state, observation, quiet, reason, sent_by, source, host_id, problem, trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq FROM ordered
 WHERE ($1::text IS NULL OR id = $1)
   AND ($2::text IS NULL OR bot_id = $2)
-  AND ($3::text IS NULL OR scope_trigger_id = $3)
+  AND ($3::text IS NULL OR nullif(trigger_id, '') = $3)
   AND ($4::text IS NULL OR project_id = $4)
   AND (coalesce(cardinality($5::text[]), 0) = 0 OR project_id = ANY ($5))
   AND NOT (coalesce(project_id, '') = ANY (coalesce($6::text[], ARRAY[]::text[])))
@@ -682,8 +684,7 @@ type BotRunsListRow struct {
 	Source          string
 	HostID          *string
 	Problem         *string
-	TriggerID       *string
-	ScopeTriggerID  interface{}
+	TriggerID       string
 	TriggerName     string
 	TriggerRevision int32
 	CreatedAt       pgtype.Timestamptz
@@ -735,7 +736,6 @@ func (q *Queries) BotRunsList(ctx context.Context, arg BotRunsListParams) ([]Bot
 			&i.HostID,
 			&i.Problem,
 			&i.TriggerID,
-			&i.ScopeTriggerID,
 			&i.TriggerName,
 			&i.TriggerRevision,
 			&i.CreatedAt,

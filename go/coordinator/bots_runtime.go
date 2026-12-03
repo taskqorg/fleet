@@ -548,8 +548,8 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 		failure = contract.PlainCause(deref(r.Problem), r.Reason)
 	}
 	var automation *contract.BotAutomationRef
-	if r.TriggerID != nil {
-		automation = &contract.BotAutomationRef{Id: *r.TriggerID, Name: r.TriggerName}
+	if r.TriggerID != "" {
+		automation = &contract.BotAutomationRef{Id: r.TriggerID, Name: r.TriggerName}
 		if r.TriggerRevision > 0 {
 			automation.Revision = ptr(int64(r.TriggerRevision))
 		}
@@ -603,6 +603,13 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	return botRunRowToContract(rows[0], taskIDs), nil
 }
 
+// botWakeProvenance is captured on admission and carried through queued turns.
+type botWakeProvenance struct {
+	Cause    string `json:"cause"`
+	Name     string `json:"name,omitempty"`
+	Revision int32  `json:"revision,omitempty"`
+}
+
 type botWakeReq struct {
 	Cause      string
 	DedupKey   string
@@ -630,8 +637,10 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	triggerID := ""
+	wake := &botWakeProvenance{Cause: req.Cause}
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
+		wake.Name, wake.Revision = t.Name, t.Revision
 	}
 	if req.CheckPause && b.Paused {
 		if req.Trigger == nil {
@@ -639,7 +648,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 		return nil, "", false, q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{TriggerID: triggerID,
 			RequestID: firstString(req.DedupKey, newID()), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),
-			TriggerName: &req.Trigger.Name, TriggerRevision: &req.Trigger.Revision})
+			TriggerName: &wake.Name, TriggerRevision: &wake.Revision, BotID: &b.Id})
 	}
 	s, err := botConversation(q, b, req.Thread)
 	if err != nil {
@@ -680,7 +689,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	if activeExec != nil {
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID)
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
 		return nil, s.ID, err == nil, err
 	}
 	if err := botAuthorityCheck(q, b); err != nil {
@@ -691,7 +700,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	}
 	e, err := agentEnqueue(q, &s, text, rid, nil, struct {
 		BotContext *botExecutionContext `json:"botContext,omitempty"`
-	}{botContextOf(b, req.Cause)}, "", &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID})
+	}{botContextOf(b, req.Cause)}, "", &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID, BotWake: wake})
 	if err != nil {
 		return nil, "", false, err
 	}

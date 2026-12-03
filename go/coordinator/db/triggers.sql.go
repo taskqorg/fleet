@@ -284,8 +284,9 @@ func (q *Queries) TriggerList(ctx context.Context, arg TriggerListParams) ([]Tri
 }
 
 const triggerLogSkip = `-- name: TriggerLogSkip :exec
-INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision)
-VALUES ($1, $2, $3, $4, $5, 'skipped', $6, $7)
+INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision, bot_id)
+VALUES ($1, $2, $3, $4, $5, 'skipped',
+        $6, $7, $8)
 ON CONFLICT (trigger_id, request_id) DO NOTHING
 `
 
@@ -297,6 +298,7 @@ type TriggerLogSkipParams struct {
 	Cause           *string
 	TriggerName     *string
 	TriggerRevision *int32
+	BotID           *string
 }
 
 // A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
@@ -309,6 +311,7 @@ func (q *Queries) TriggerLogSkip(ctx context.Context, arg TriggerLogSkipParams) 
 		arg.Cause,
 		arg.TriggerName,
 		arg.TriggerRevision,
+		arg.BotID,
 	)
 	return err
 }

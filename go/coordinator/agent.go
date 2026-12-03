@@ -434,6 +434,8 @@ type agentMessage struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	rest              recordRest
+
+	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
 
 func (m *agentMessage) UnmarshalJSON(b []byte) error {
@@ -467,6 +469,8 @@ type agentQueued struct {
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
 	rest              recordRest
+
+	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
 
 func (m *agentQueued) UnmarshalJSON(b []byte) error {
@@ -623,6 +627,8 @@ type queuedMessagePayload struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
+
+	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
 
 func queuedOf(r db.QueuedMessage) (agentQueued, error) {
@@ -674,6 +680,7 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		Traceparent:       m.Traceparent,
 		TraceActor:        m.TraceActor,
 		TriggerID:         m.TriggerID,
+		BotWake:           m.BotWake,
 		Attachments:       m.Attachments,
 		AttachmentRequest: m.AttachmentRequest,
 		Error:             m.Error,

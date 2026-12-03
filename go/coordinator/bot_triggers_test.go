@@ -136,8 +136,8 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	if outside := list(doc{"automationId": "another-trigger", "runId": run.Id}); len(outside.Runs) != 0 {
 		t.Fatalf("wake escaped its automation scope: %+v", outside)
 	}
-	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO trigger_log(trigger_id, request_id, project_id, reason)
-		VALUES ($1, 'invented-legacy-failure', 'specq', 'failed'), ($1, 'invented-legacy-unknown', 'specq', 'old message')`, triggerID); err != nil {
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, bot_id)
+		VALUES ($1, 'invented-legacy-failure', 'specq', 'failed', $2), ($1, 'invented-legacy-unknown', 'specq', 'old message', $2)`, triggerID, botID); err != nil {
 		t.Fatal(err)
 	}
 	failed := list(doc{"automationId": triggerID, "state": "failed"})
@@ -147,5 +147,45 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 	unconfirmed := list(doc{"automationId": triggerID, "observation": "unconfirmed"})
 	if len(unconfirmed.Runs) != 1 || unconfirmed.Runs[0].State != contract.BotRunStateUnknown {
 		t.Fatalf("ambiguous legacy wake was presented as a known outcome: %+v", unconfirmed)
+	}
+
+	start := func(id string) contract.BotRunReply {
+		t.Helper()
+		var r contract.BotRunReply
+		e.opInto(t, "bot_run", doc{"botId": botID, "automationId": triggerID, "requestId": id}, owner, &r)
+		return r
+	}
+	started, queued := start("started-wake"), start("queued-wake")
+	if started.Run == nil || started.Run.ExecutionId == nil || queued.Run != nil || queued.SessionId != started.SessionId {
+		t.Fatalf("fixture did not start and queue separate wakes: %+v %+v", started, queued)
+	}
+	previousRevision, previousName := saved.Trigger.Revision, saved.Trigger.Settings.Name
+	e.opInto(t, "trigger_save", doc{"id": triggerID, "botId": botID, "baseRevision": previousRevision,
+		"settings": doc{"name": "Renamed before queued turn starts"}}, owner, &saved)
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", *started.Run.ExecutionId)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return agentPromoteOnly(q, started.SessionId)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var deleted contract.TriggerDeleteReply
+	e.opInto(t, "trigger_delete", doc{"id": triggerID, "baseRevision": saved.Trigger.Revision}, owner, &deleted)
+	manual := list(doc{"automationId": triggerID, "cause": "manual"})
+	if len(manual.Runs) != 2 {
+		t.Fatalf("executed wakes did not survive automation removal: %+v", manual)
+	}
+	for _, run := range manual.Runs {
+		if run.ExecutionId == nil || run.Automation == nil || run.Automation.Name != previousName ||
+			run.Automation.Revision == nil || *run.Automation.Revision != previousRevision {
+			t.Fatalf("executed wake lost its admission metadata: %+v", run)
+		}
+	}
+	lifecycleSQL(t, e, "UPDATE message SET payload=payload-'botWake' WHERE execution_id=$1", *started.Run.ExecutionId)
+	if legacy := list(doc{"automationId": triggerID, "runId": started.Run.Id}); len(legacy.Runs) != 1 ||
+		legacy.Runs[0].Automation == nil || legacy.Runs[0].Automation.Revision != nil {
+		t.Fatalf("older execution must remain scoped with an unavailable revision: %+v", legacy)
+	}
+	if detail := list(doc{"automationId": triggerID, "runId": run.Id}); len(detail.Runs) != 1 || detail.Runs[0].Id != run.Id {
+		t.Fatalf("skipped wake did not survive automation removal: %+v", detail)
 	}
 }

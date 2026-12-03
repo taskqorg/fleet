@@ -919,7 +919,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
 		}
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID)
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, nil)
 		return err == nil, err
 	}
 	b := target.bot

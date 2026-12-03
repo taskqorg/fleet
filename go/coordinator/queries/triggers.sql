@@ -94,8 +94,9 @@ SELECT EXISTS (SELECT 1 FROM queued_message WHERE session_id = $1 AND state = 'q
 
 -- name: TriggerLogSkip :exec
 -- A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
-INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision)
-VALUES (@trigger_id, @request_id, sqlc.narg(project_id), @reason, sqlc.narg(cause), 'skipped', sqlc.narg(trigger_name), sqlc.narg(trigger_revision))
+INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision, bot_id)
+VALUES (@trigger_id, @request_id, sqlc.narg(project_id), @reason, sqlc.narg(cause), 'skipped',
+        sqlc.narg(trigger_name), sqlc.narg(trigger_revision), sqlc.narg(bot_id))
 ON CONFLICT (trigger_id, request_id) DO NOTHING;
 
 -- name: TriggerSubjectScope :one

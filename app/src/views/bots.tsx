@@ -298,6 +298,7 @@ export function BotDetail(props: {
                           { label: 'State', value: <RunState run={run} /> },
                           { label: 'Scope', value: [run.automation?.name, props.bot.settings.name, props.projectNames.get(run.projectId) ?? 'Project unavailable'].filter(Boolean).join(' · ') },
                           { label: 'Trigger', value: wakeLabel(run.cause) },
+                          ...(run.automation ? [{ label: 'Automation revision', value: run.automation.revision ?? 'Unavailable' }] : []),
                           { label: 'Evidence', value: runEvidence(run, props.projectNames.get(run.projectId) ?? 'Project unavailable') },
                           { label: 'Execution', value: run.executionId ? <EntityCode kind="execution" id={run.executionId} /> : 'No execution started' },
                           ...(run.sessionId ? [{ label: 'Conversation', value: <EntityCode kind="conversation" id={run.sessionId} /> }] : []),
@@ -519,7 +520,11 @@ function BotRunsTab(props: {
           <ul class="bot-run-history" aria-label="Bot runs">
             <For each={filtered()} keyed={row => row.id}>{row =>
                 <RunHistoryRow state={<RunState run={row()} />} title={row().automation?.name || wakeLabel(row().cause)}
-                summary={[wakeLabel(row().cause), runEvidence(row(), props.projectName)].filter(Boolean).join(' · ')}
+                summary={[
+                  wakeLabel(row().cause),
+                  row().automation ? `Revision ${row().automation?.revision ?? 'unavailable'}` : undefined,
+                  runEvidence(row(), props.projectName),
+                ].filter(Boolean).join(' · ')}
                 href={props.href(row())} returnKey={'run-' + row().id} at={ms(row().startedAt ?? row().createdAt)!}
                 onOpen={opener => props.onOpen(row(), opener)} />
             }</For>
