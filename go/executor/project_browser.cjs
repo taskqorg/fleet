@@ -54,6 +54,7 @@ function bounded(promise, onTimeout) {
  },timeout);})]).finally(()=>clearTimeout(timer));
 }
 const previews = new Set(cfg.previewOrigins);
+const matrixEnabled = cfg.captureMatrix === true && previews.size > 0 && !damOrigin;
 const allowed = new Set(previews);
 if (cfg.production) allowed.add(cfg.production.origin);
 const secrets = new Set();
@@ -492,6 +493,20 @@ const damTools = [
   tools.find(tool=>tool.name==='close'),
 ];
 const projectTools = !damOrigin ? [...tools] : previews.size ? [damTools[0],...tools.slice(1),damTools[1]] : damTools;
+if (matrixEnabled) projectTools.push({
+  name:'capture_matrix',
+  description:'Fleet Lab trial. Assert and capture ordered frames on granted loopback previews. An identical candidate, fixture and recipe resume in the same execution.',
+  inputSchema:{type:'object',additionalProperties:false,required:['candidateSha','dataSha256','frames'],properties:{
+    candidateSha:{type:'string',pattern:'^[0-9a-f]{40}$'},
+    dataSha256:{type:'string',pattern:'^[0-9a-f]{64}$'},
+    frames:{type:'array',minItems:1,items:{type:'object',additionalProperties:false,
+      required:['url','viewport','colorScheme','assertExpr','capture'],properties:{
+        url:{type:'string'}, viewport:{enum:['desktop','mobile']}, colorScheme:{enum:['dark','light']},
+        assertExpr:{type:'string',minLength:1},
+        capture:tools.find(tool=>tool.name==='screenshot').inputSchema,
+      }}},
+  }},
+});
 if (cfg.privateScenes) projectTools.push({
   name:'open_scene',description:'Open a private built scene from the current run. Build with preview:scene --build-only under FLEET_SCENE_DIR, then pass the directory name and the two recipe hashes. Use read, evaluate, emulate and screenshot on the opened document. Close before navigating to a project URL.',
   inputSchema:{type:'object',properties:{name:{type:'string'},recipeDigest:{type:'string'},htmlSha256:{type:'string'}},
@@ -591,14 +606,17 @@ async function emulate(args) {
   if(current !== page || current.url()!=='about:blank') requireScopedPage(current);
   return textResult({...size,colorScheme,deviceScaleFactor:1});
 }
+function loopbackPreview(raw) {
+  if (!previews.has(requestOrigin(raw))) return false;
+  const origin = new URL(raw);
+  return origin.protocol === 'http:' && ['localhost','127.0.0.1'].includes(origin.hostname);
+}
 function requirePreview(current, beforeCapture = false) {
   requireScopedPage(current);
   if (activeScene) return;
-  const origin = new URL(current.url());
-  if(usedProduction || !previews.has(origin.origin) || origin.protocol!=='http:' ||
-      !['localhost','127.0.0.1'].includes(origin.hostname)) throw new BrowserProblem('deniedCapture', beforeCapture);
+  if(usedProduction || !loopbackPreview(current.url())) throw new BrowserProblem('deniedCapture', beforeCapture);
 }
-function savePNG(png) {
+function savePNG(png, checkpoint) {
   const root = cfg.captureDir;
   if(!root || !path.isAbsolute(root) || !fs.lstatSync(root).isDirectory()) throw Error('capture directory unavailable');
   if(png.length < 33 || png.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
@@ -610,37 +628,127 @@ function savePNG(png) {
   const file = path.join(dir,'screenshot.png');
   try {
     fs.writeFileSync(file,png,{flag:'wx',mode:0o600});
+    if (checkpoint) fs.renameSync(file, checkpoint);
   } catch(error) {
     fs.rmSync(dir,{recursive:true,force:true});
     throw error;
   }
-  return textResult({path:file,width,height});
+  if (checkpoint) fs.rmdirSync(dir);
+  return textResult({path:checkpoint ?? file,width,height});
 }
-async function screenshot(current, args) {
+function validCapture(args) {
+  return args && typeof args === 'object' && !Array.isArray(args) &&
+    Object.keys(args).every(key=>key==='selector') &&
+    (args.selector === undefined || (typeof args.selector === 'string' && Boolean(args.selector.trim())));
+}
+async function screenshot(current, args, signal, checkpoint, assert) {
+  if (!validCapture(args)) throw new BrowserProblem('invalid', true);
   const {selector} = args;
-  if(Object.keys(args).some(key=>key!=='selector') ||
-      (selector !== undefined && (typeof selector !== 'string' || !selector.trim()))) throw new BrowserProblem('invalid', true);
   requirePreview(current, true);
   let navigated = false;
   const onNavigation = frame => {if(frame === current.mainFrame()) navigated = true;};
   current.on('framenavigated',onNavigation);
   try {
+    if (assert) {
+      const passed = await assert();
+      signal.throwIfAborted();
+      requirePreview(current);
+      if (navigated) throw new BrowserProblem('scope');
+      if (!passed) return;
+    }
     // Playwright waits for fonts in the captured frame and settles CSS/Web Animations for the PNG.
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
     const png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
     requirePreview(current);
     if(navigated) throw Error('page navigated during capture');
     // Publish bytes only after the final scope check. No asynchronous write can outlive a timed-out call.
-    return savePNG(png);
+    signal.throwIfAborted();
+    return savePNG(png, checkpoint);
   } finally {
     current.off('framenavigated',onNavigation);
   }
 }
-async function call(req, signal) {
+async function captureMatrix(args, signal, progress) {
+  const {candidateSha, dataSha256, frames} = args;
+  if (Object.keys(args).length !== 3 ||
+      typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/.test(candidateSha) ||
+      typeof dataSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(dataSha256) ||
+      !Array.isArray(frames) || !frames.length) throw new BrowserProblem('invalid', true);
+  // Normalize the frame object order, while preserving the caller's frame order.
+  const recipe = frames.map(frame => {
+    if (!frame || Object.keys(frame).length !== 5) throw new BrowserProblem('invalid', true);
+    const {url, viewport, colorScheme, assertExpr, capture} = frame;
+    if (typeof url !== 'string' || !['desktop','mobile'].includes(viewport) ||
+        !['dark','light'].includes(colorScheme) || typeof assertExpr !== 'string' ||
+        !assertExpr.trim() || !validCapture(capture)) throw new BrowserProblem('invalid', true);
+    if (!loopbackPreview(url)) throw new BrowserProblem('deniedOrigin', true);
+    return {url, viewport, colorScheme, assertExpr, capture};
+  });
+  if (activeScene || productionContext || usedProduction) throw new BrowserProblem('deniedCapture', true);
+
+  const key = createHash('sha256').update(JSON.stringify(['capture_matrix:v1',candidateSha,dataSha256,recipe])).digest('hex');
+  const directory = path.join(cfg.captureDir, 'matrix-' + key);
+  fs.mkdirSync(directory,{recursive:true,mode:0o700});
+  if (!fs.lstatSync(directory).isDirectory()) throw new BrowserProblem('capture', true);
+  const results = recipe.map(() => ({status:'not_checked'}));
+  progress.frames = results;
+  let resumed = true;
+  for (const [index, frame] of recipe.entries()) {
+    const checkpoint = path.join(directory, index + '.png');
+    const saved = resumed && fs.lstatSync(checkpoint,{throwIfNoEntry:false});
+    if (saved && saved.isFile() && saved.nlink === 1) {
+      results[index] = {status:'resumed',path:checkpoint};
+      continue;
+    }
+    if (resumed) {
+      // A hole invalidates later checkpoints, including across an interrupted retry.
+      for (let later = index; later < recipe.length; later++) {
+        fs.rmSync(path.join(directory,later + '.png'),{force:true});
+      }
+      resumed = false;
+    }
+    let operation = 'emulate';
+    progress.index = index;
+    try {
+      signal.throwIfAborted();
+      await emulate({viewport:frame.viewport,colorScheme:frame.colorScheme});
+      signal.throwIfAborted();
+      const current = page;
+      operation = 'navigate';
+      const response = await current.goto(frame.url,{waitUntil:'domcontentloaded'});
+      requirePreview(current);
+      // A fragment-only navigation stays in the current document and has no response.
+      if ((response && !response.ok()) || requestOrigin(current.url()) !== requestOrigin(frame.url)) {
+        throw new BrowserProblem('navigation');
+      }
+      signal.throwIfAborted();
+      operation = 'evaluate';
+      const output = await screenshot(current,frame.capture,signal,checkpoint,async () => {
+        const passed = await current.evaluate(frame.assertExpr);
+        operation = 'screenshot';
+        return passed === true;
+      });
+      if (!output) {
+        results[index] = {status:'assertion_failed'};
+        break;
+      }
+      results[index] = {status:'captured',path:checkpoint};
+    } catch (error) {
+      signal.throwIfAborted();
+      const problem = describeFailure(error, operation, page);
+      if (!problem.beforeAction) await close();
+      results[index] = {status:problems[problem.reason][1]};
+      break;
+    }
+  }
+  return textResult(results);
+}
+async function call(req, signal, progress = {}) {
   if(req.method==='initialize') return {protocolVersion:req.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'project-browser',version:'1'},instructions:'Use these tools for browser checks. Shell Chromium is unsupported in the native sandbox. Granted origins: '+[...allowed].join(', ')};
   if(req.method==='tools/list') return {tools:projectTools};
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
+  if(name==='capture_matrix' && matrixEnabled) return captureMatrix(a,signal,progress);
   if(name==='open_scene') return openScene(a,signal);
   if(name==='close') {
     await close();
@@ -669,7 +777,7 @@ async function call(req, signal) {
   if(!tools.some(t=>t.name===name)) throw new BrowserProblem('deniedTool', true);
   if(name==='emulate') return emulate(a);
   if(name!=='navigate' && (!page || page.url() === 'about:blank')) throw new BrowserProblem('noPage', true);
-  if(name==='screenshot') return screenshot(page,a);
+  if(name==='screenshot') return screenshot(page,a,signal);
   if(name==='navigate') await prepareBrowser(production);
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   const current = page;
@@ -796,15 +904,21 @@ async function checkProduction(grant) {
    if(!('id' in req))continue;
    let reply={jsonrpc:'2.0',id:req.id};
    const abort = new AbortController();
+   const progress = {};
    const previousPage = page;
    try {
-     reply.result=await bounded(call(req,abort.signal),()=>abort.abort());
+     reply.result=await bounded(call(req,abort.signal,progress),()=>abort.abort());
    } catch (error) {
      const problem = describeFailure(error, req.params?.name, previousPage);
      if (!problem.beforeAction) try {await close();} catch {}
      const [outcome, reason, next] = problems[problem.reason];
-     const effect = problem.beforeAction ? 'Action refused before dispatch.' : 'Outcome unknown. No replay performed.';
-     reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}`};
+     if (abort.signal.aborted && progress.index !== undefined) {
+       progress.frames[progress.index] = {status:reason};
+       reply.result = textResult(progress.frames);
+     } else {
+       const effect = problem.beforeAction ? 'Action refused before dispatch.' : 'Outcome unknown. No replay performed.';
+       reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}`};
+     }
    } finally {
      browserFault = undefined;
    }

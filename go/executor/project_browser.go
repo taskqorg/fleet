@@ -50,6 +50,9 @@ func projectBrowserServer(config M, managed bool) M {
 		dependencies[sceneChromium] = dependencies["fleet-browser-chromium"]
 		owned = append(owned, sceneChromium)
 	}
+	if jIsTrue(config, "captureMatrix") && len(jArr(config, "previewOrigins")) > 0 {
+		tools = append(tools, "capture_matrix")
+	}
 	return M{
 		"command":           exe(),
 		"args":              []any{"mcp", "project-browser", arg},
@@ -103,6 +106,9 @@ func browserConfig(payload any, origin string) (M, error) {
 		return nil, errors.New("browser-runtime-unready")
 	}
 	config := M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": os.Getenv("FLEET_BROWSER_EXECUTABLE"), "ownedExecutor": exe(), "previewOrigins": previews, "timeoutMs": probeWait.Milliseconds()}
+	if projectID == contract.ProductionBrowserProject && len(previews) > 0 {
+		config["captureMatrix"] = true
+	}
 	if origin != "" {
 		config["production"] = M{"origin": origin}
 		if projectID == "dam" && origin == "https://revilio.com" {
