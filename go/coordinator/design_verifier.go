@@ -13,6 +13,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -139,6 +140,14 @@ func getDesignVerifierStatus(q *Request, _ *contract.DesignVerifierStatusRequest
 	return out, nil
 }
 
+func designVerifierEvidenceAbsent(r *contract.DesignVerifierEvidenceRequest) error {
+	if r.Original != nil {
+		return errNotFound
+	}
+	// The deployed verifier expects a 404. Mark only confirmed initial absences as non-errors.
+	return &HTTPError{Code: http.StatusNotFound, Msg: errNotFound.Error(), Refused: true}
+}
+
 func getDesignVerifierEvidence(q *Request, r *contract.DesignVerifierEvidenceRequest) (contract.DesignVerifierEvidenceReply, error) {
 	var out contract.DesignVerifierEvidenceReply
 	if !designVerifierCaller(q) && !(q.person != nil && q.person.Owner && !q.person.machine() && q.agent == "" && q.caller == nil) {
@@ -147,6 +156,7 @@ func getDesignVerifierEvidence(q *Request, r *contract.DesignVerifierEvidenceReq
 	if r.Number < 1 || !forgeSHAPattern.MatchString(r.Head) || !validForgeBranch(r.Branch) {
 		return out, fail(400, "Provide an exact PR number, head and branch")
 	}
+	lookup := "initial"
 	if f := r.Original; f != nil {
 		if !designVerifierCaller(q) {
 			return out, fail(403, "The protected Fleet verifier identity is required for original bytes")
@@ -154,14 +164,19 @@ func getDesignVerifierEvidence(q *Request, r *contract.DesignVerifierEvidenceReq
 		if !validDesignHash(f.Decision) || !validDesignHash(f.Sha256) || f.ArtifactId == "" {
 			return out, fail(400, "Provide the decision, artifact and original hash")
 		}
+		lookup = "selected_original"
 	}
+	obs.From(q.ctx()).Set("fleet.design_verifier.lookup", lookup)
 	rows, err := q.db().DesignVerifierPublishingSources(q.ctx(), db.DesignVerifierPublishingSourcesParams{
 		Number: strconv.FormatInt(r.Number, 10), Head: r.Head, Branch: r.Branch,
 	})
 	if err != nil {
 		return out, err
 	}
-	if len(rows) == 0 || rows[0].Task == "" {
+	if !slices.ContainsFunc(rows, func(row db.DesignVerifierPublishingSourcesRow) bool { return row.Task != "" }) {
+		return out, designVerifierEvidenceAbsent(r)
+	}
+	if rows[0].Task == "" {
 		return out, errNotFound
 	}
 	task := rows[0].Task
@@ -179,8 +194,11 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 	if err != nil {
 		return out, err
 	}
-	if deref(t.ProjectID) != "fleet" || !needsDesignSelection(t) {
+	if deref(t.ProjectID) != "fleet" {
 		return out, errNotFound
+	}
+	if !needsDesignSelection(t) {
+		return out, designVerifierEvidenceAbsent(r)
 	}
 	if t.State == db.TaskStatePaused || t.State == db.TaskStateCancelled ||
 		t.State == db.TaskStateFailed || t.State == db.TaskStateCompleted {
@@ -188,7 +206,7 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 	}
 	row, err := q.db().LatestDesignOffer(q.ctx(), &task)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return out, errNotFound
+		return out, designVerifierEvidenceAbsent(r)
 	}
 	if err != nil {
 		return out, err
