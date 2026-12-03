@@ -1210,6 +1210,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
       coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
       AND (q.kind IN ('acceptance','secret')
+        OR q.data @> '{"humanOnly":true}'::jsonb
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
         OR q.data->>'escalation' IN ('only-you','product','authority')
         OR (q.kind IN ('agent_question','operator_decision') AND nullif(q.addressed_to, '') IS NOT NULL)

@@ -15,6 +15,7 @@ import (
 )
 
 type telegramDecisionData struct {
+	HumanOnly             bool                                   `json:"humanOnly"`
 	StallEscalation       bool                                   `json:"stallEscalation"`
 	StallActions          []string                               `json:"stallActions"`
 	StallTaskCode         string                                 `json:"stallTaskCode"`
@@ -53,7 +54,10 @@ func telegramOnlyAct(kind string, data telegramDecisionData) bool {
 func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData) *Person {
 	people := q.peopleSnapshot()
 	p := people.person(firstString(row.Holder, ownerEmail(q)))
-	if (row.OutsideProject || row.TaskID == nil) && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
+	if deref(row.AddressedTo) == "" && row.TaskDirector != "" && row.Holder == row.TaskDirector &&
+		p != nil && p.machine() && data.Approval == nil && (row.Kind == "acceptance" || data.HumanOnly) {
+		p = people.person(ownerEmail(q))
+	} else if (row.OutsideProject || row.TaskID == nil) && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
 		p = nil
 		for _, director := range []string{row.TaskDirector, row.SessionDirector} {
 			if candidate := people.person(director); candidate != nil && !candidate.machine() {
@@ -62,7 +66,7 @@ func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data
 			}
 		}
 		if p == nil && (row.Kind != "operator_decision" || data.ProductChoice != nil || data.DesignOffer != nil ||
-			telegramOnlyAct(row.Kind, data) || data.Escalation == "product" || data.Escalation == "authority") {
+			data.HumanOnly || telegramOnlyAct(row.Kind, data) || data.Escalation == "product" || data.Escalation == "authority") {
 			p = people.person(ownerEmail(q))
 		}
 	}

@@ -118,6 +118,17 @@ SELECT (EXISTS (
     AND (e.data->'report'->>'outcome') IS DISTINCT FROM 'failed'
 ))::boolean;
 
+-- name: WorkStallSourceQuestionOpen :one
+-- An overdue inbox question already carries the human decision for its stall.
+SELECT EXISTS (
+  SELECT 1 FROM question source
+  WHERE source.id = sqlc.arg(question_id)::text
+    AND source.state = 'open' AND source.tombstoned_at IS NULL
+    AND coalesce(source.addressed_to, '') NOT LIKE 'bot:%'
+    AND NOT (source.data ? 'stallEscalation')
+    AND task_recovery_question_cause(source.kind::text, source.asked_by, source.data) IS NULL
+)::boolean;
+
 -- name: WorkStallDecisionSeen :one
 -- Old cards had no source key. Their task code or linked Problem and creation
 -- time are the evidence available for matching them to the current stall.

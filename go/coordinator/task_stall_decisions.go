@@ -90,6 +90,12 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if err != nil || seen {
 		return "", err
 	}
+	if d.Key.Kind == "question" {
+		open, err := q.db().WorkStallSourceQuestionOpen(q.ctx(), d.Key.QuestionID)
+		if err != nil || open {
+			return "", err
+		}
+	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		return "", errors.New("work stall: Fleet owner is unavailable")
