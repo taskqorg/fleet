@@ -61,7 +61,7 @@ An execution change wakes on entry into the current actionable state (`failed` o
 
 The delivery pass records each observed entry into a delivery stage in the change log, in the same transaction as its saved snapshot. Each event identifies the project, canonical pull or merge request URL and entered stage. A change in title, head or metadata within the same stage does not wake a watcher. A failed provider read does not establish a transition. An unreadable previous snapshot leaves its transitions unknown until a valid snapshot establishes the baseline. Delivery filters match all three fields. A watched request belongs to one conversation subject within the project.
 
-A problem phase update within 30 seconds of the same problem’s last automatic batch wake stays pending for the next eligible pass. Further updates use the latest phase. New and reopened problems may wake immediately. Direct questions and refusal routing keep their existing admission paths.
+A problem phase update within 30 seconds of the same problem’s last automatic batch wake stays pending for the next eligible pass. Further updates use the latest phase. New and reopened problems and work stalls awaiting their manager or system pass may wake immediately. Direct questions and refusal routing keep their existing admission paths.
 
 The source of a message is `source: trigger` plus `payload.triggerId`, not a request-id prefix. Queries that ask "is a trigger wake still queued" read `payload->>'triggerId'`.
 
