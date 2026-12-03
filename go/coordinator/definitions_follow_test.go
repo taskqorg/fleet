@@ -63,3 +63,48 @@ func TestDefinitionsFollowTheRepository(t *testing.T) {
 		t.Fatalf("an edited head stays: %d -> %d %s", mid.Revision, last.Revision, last.State)
 	}
 }
+
+// A repository-only change must reach Setup's recovery panel even when authored
+// settings contain a spelling that folds to a coordinator-owned response key.
+func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "setup-write-fence"
+	owner := e.ownerHeaders()
+	files, broken := shippedDefinitions()
+	bundle := func(settings doc) doc {
+		settings["id"], settings["name"] = project, "Setup write fence"
+		settings["contextFiles"] = []string{}
+		return doc{"settings": settings, "contextFiles": []doc{}}
+	}
+	first := jsonBytes(bundle(doc{"description": "Initial repository revision"}))
+	release := func(raw []byte) {
+		t.Helper()
+		snapshot := append(files[:len(files):len(files)], definitionFile{
+			kind: "project", id: project, path: "config/projects/setup-write-fence.json", raw: raw,
+		})
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return reconcileDefinitions(q, snapshot, broken, "setup-write-fence-test")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release(first)
+	var saved projectWriteResult
+	e.opInto(t, "project_update", doc{
+		"projectId": project, "requestId": "edit-setup-write-fence", "baseRevision": 1, "baseRepoSha": gitBlobSha(first),
+		"content": bundle(doc{"description": "Stored draft rules", "reposha": gitBlobSha(first), "ReViSiOn": "authored"}),
+	}, owner, &saved)
+
+	next := jsonBytes(bundle(doc{"description": "Changed repository revision"}))
+	release(next)
+	var context contract.ProjectContextReply
+	e.opInto(t, "project_context", doc{"projectId": project}, owner, &context)
+	wantSource, err := canonicalText([]byte(next))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if context.Revision != saved.Revision || deref(context.RepoSha) != gitBlobSha(next) ||
+		deref(context.SourceState) != string(contract.DefinitionStateRepositoryChanged) || deref(context.RepositorySource) != wantSource {
+		t.Fatalf("Setup recovery read the wrong revision, repository SHA, state, or source: %+v", context)
+	}
+}
