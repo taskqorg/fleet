@@ -669,9 +669,13 @@ func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Tr
 			return "", err
 		}
 		outcome := "Coordinate the verified YouTrack handoff for " + issue.Key + ". Keep issue content and attachments under project data policy and obtain Fleet result acceptance before closing YouTrack."
+		var requirements json.RawMessage
+		if !deliveryPolicyForProject(q, b.ProjectID).autoAccept {
+			requirements = json.RawMessage(`{"acceptance":"human"}`)
+		}
 		taskID, err = createTask(q, newTask{ProjectID: &b.ProjectID, BotID: &b.BotID, Held: true,
 			Title: "YouTrack " + issue.Key, ExpectedOutcome: &outcome, CreatedBy: "youtrack", DirectedBy: b.ReviewerPerson,
-			CompletionRequirements: json.RawMessage(`{"acceptance":"human"}`)})
+			CompletionRequirements: requirements})
 		if err != nil {
 			return "", err
 		}
@@ -697,7 +701,7 @@ func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Tr
 			return "", err
 		}
 	}
-	msg := fmt.Sprintf("Fleet verified a YouTrack %s for %s (https://%s/issue/%s), correlated with Fleet task %s. Check current assignment and project policy before acting. Fleet owns task correlation and the YouTrack link notice. Reuse the linked Fleet task and use youtrack_comment_sync for question and result notices and require Fleet human acceptance before closing the issue.", action.kind(), issue.Key, b.Instance, issue.Key, taskID)
+	msg := fmt.Sprintf("Fleet verified a YouTrack %s for %s (https://%s/issue/%s), correlated with Fleet task %s. Check current assignment and project policy before acting. Fleet owns task correlation and the YouTrack link notice. Reuse the linked Fleet task and use youtrack_comment_sync for question and result notices. Verify Fleet result acceptance under project and task policy before closing the issue.", action.kind(), issue.Key, b.Instance, issue.Key, taskID)
 	_, _, sent, err := admitBotWake(q, bot, botWakeReq{Cause: "needs_you", DedupKey: "youtrack:" + b.ID + ":" + sha256hex([]byte(issue.ID+" "+action.ID)),
 		Text: msg, SentBy: "Fleet", Source: "trigger", CheckPause: true, Trigger: &trigger, Thread: "task:" + taskID})
 	if err != nil {

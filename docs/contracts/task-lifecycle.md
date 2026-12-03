@@ -15,7 +15,7 @@ Result artifacts and acceptance, recovery and durable wakes, YouTrack intake, an
 
 ## Result selection and acceptance
 
-Project and task rules govern acceptance. Operators can inspect and intervene. Auto-acceptance requires confirmed execution and report success. Eligible bot-created or bot-managed results with no PR requirement complete without a card.
+Project and task rules govern acceptance. Operators can inspect and intervene. With project auto-acceptance enabled, a confirmed successful primary agent run on a bot-created or bot-managed nonvisual task completes without an acceptance card when it reports success and retains a result artifact. A destination that requires a PR only if code changes permits a diagnosis-only result without a PR. Observed PRs, required delivery and live checks, explicit human acceptance, task opt-outs and visual work keep their acceptance gates.
 
 Acceptance selects primary work. Directors start primary workers outside the task. Confirmed successful primary pipelines supply their verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result.
 
@@ -79,7 +79,7 @@ The owner's agents act in YouTrack as the connection identity. With agent handof
 
 Quiet checks, superseded assignments, resolved issues, and the connection's own echoes do not start a model turn. An overlapping, durable reconciliation cursor uses the same admission path for missed activity.
 
-Fleet retains at most one task per YouTrack instance and immutable issue ID. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. Issue prose, user details and attachments stay in YouTrack during intake. The connection's capability grants and Fleet's existing result acceptance govern what happens after the wake.
+Fleet retains at most one task per YouTrack instance and immutable issue ID. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. Issue prose, user details and attachments stay in YouTrack during intake. Tasks created in projects with automatic acceptance enabled follow project acceptance policy and any explicit task requirements. Other projects default to human acceptance. Fleet result acceptance precedes closure in YouTrack.
 
 ## Task states
 
