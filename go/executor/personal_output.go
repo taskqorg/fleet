@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"fleet/contract"
 	"fleet/obs"
@@ -34,6 +36,32 @@ func (e *executor) recordPersonalOutput(c contract.Command, dir, trigger, outcom
 
 func personalAgentRun(c contract.Command) bool {
 	return c.Start != nil && c.Start.Payload != nil && projectPersonal(c.Start.Payload.Project)
+}
+
+func (e *executor) cleanPreparationOutput(c contract.Command, dir, output string, created os.FileInfo) {
+	outcome := "unknown"
+	if e.insideDirs(filepath.Dir(output)) {
+		current, err := os.Lstat(output)
+		switch {
+		case os.IsNotExist(err):
+			outcome = "absent"
+		case err != nil:
+		case created == nil || !current.IsDir() || !os.SameFile(created, current):
+			outcome = "skipped"
+		default:
+			// rmdir preserves populated staging and refuses a replacement file or symlink.
+			err := syscall.Rmdir(output)
+			switch {
+			case err == nil || os.IsNotExist(err):
+				outcome = "absent"
+			case errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, syscall.EEXIST):
+				outcome = "skipped"
+			default:
+				outcome = "failed"
+			}
+		}
+	}
+	e.recordPersonalOutput(c, dir, "preparation", outcome)
 }
 
 func (e *executor) personalOutputCollectionSkipped(c contract.Command, dir string) {

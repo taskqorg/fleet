@@ -350,7 +350,20 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	// Output collected when the run ends, and the folder artifact_get downloads into.
 	outputDir, inputDir := filepath.Join(work, "output"), filepath.Join(dir, "input")
-	os.MkdirAll(outputDir, 0o755)
+	handedOff := false
+	if projectPersonal(sp.Project) {
+		var created os.FileInfo
+		if os.Mkdir(outputDir, 0o755) == nil {
+			created, _ = os.Lstat(outputDir)
+		}
+		defer func() {
+			if !handedOff {
+				e.cleanPreparationOutput(c, dir, outputDir, created)
+			}
+		}()
+	} else {
+		os.MkdirAll(outputDir, 0o755)
+	}
 	os.MkdirAll(inputDir, 0o755)
 	setEnvKV(cmd, "FLEET_OUTPUT_DIR="+outputDir, "FLEET_INPUT_DIR="+inputDir)
 	if err := e.stageArtifactInputs(sp.Inputs, inputDir, execution, nil); err != nil {
@@ -762,6 +775,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		InitialSeq:   harnessLaunchSeq,
 		ObserveSpawn: sp.ObserveNativeSpawn != nil && *sp.ObserveNativeSpawn,
 	}
+	handedOff = true // The worker may start even when its reply does not arrive.
 	l, err := e.spawnWorker(c, spec, browserAccess)
 	if err != nil {
 		removeWorkerDir(e.root, execution)
