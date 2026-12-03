@@ -139,6 +139,11 @@ func init() {
 	op("subscription_limits", subscriptionLimits)
 	// changes_since: the stream's read for the app's catch-up and polling fallback; no cursor is the head.
 	op("changes_since", func(q *Request, r *contract.ChangesSinceRequest) (contract.ChangesSinceReply, error) {
+		if q.person != nil && q.person.MachineProjects != nil {
+			if err := q.db().StreamSetMachineScope(q.ctx()); err != nil {
+				return contract.ChangesSinceReply{}, err
+			}
+		}
 		limit := 500
 		if r.Limit != nil {
 			limit = max(1, min(1000, int(*r.Limit)))
