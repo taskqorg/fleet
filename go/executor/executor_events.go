@@ -255,6 +255,7 @@ func platform() string {
 
 func capabilities(productionBrowserReady bool, versions []contract.HarnessVersion) []string {
 	c := reviewHarnessCapabilities(versions)
+	c = append(c, contract.ReviewHarnessCapabilitiesV1)
 	for _, x := range contract.CapabilityValues {
 		if x != contract.CapabilityCodex {
 			c = append(c, string(x))

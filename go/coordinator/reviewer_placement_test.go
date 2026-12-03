@@ -43,8 +43,10 @@ func TestFleetReviewPlacement(t *testing.T) {
 
 	for _, host := range []string{"claude-host", "codex-host"} {
 		secret := e.registerHost(t, host)
+		version := "1.2.3"
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), strings.TrimSuffix(host, "-host")},
+			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			HarnessVersions: []contract.HarnessVersion{{Harness: strings.TrimSuffix(host, "-host"), Expected: version, Observed: &version}},
 		}, map[string]string{"Authorization": "Bearer " + secret})
 		if code != 200 {
 			t.Fatalf("host observation: %d %v", code, body)
@@ -236,6 +238,15 @@ func TestFleetReviewPlacement(t *testing.T) {
 			t.Fatal("cross-provider delegation accepted an incompatible inherited account")
 		}
 		session.Account = ""
+		session.HostID = "codex-host"
+		if err := sessionPut(q, &session); err != nil {
+			return err
+		}
+		request.ProfileId = claudeReviewProfile
+		if _, err := e.app.delegationChild(q, request, command); err == nil || !strings.Contains(err.Error(), codexReviewProfile) {
+			t.Fatalf("unplaceable Claude delegation should fail immediately and offer Codex: %v", err)
+		}
+		session.HostID = ""
 		if err := sessionPut(q, &session); err != nil {
 			return err
 		}
@@ -540,7 +551,7 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		host: hostHeaders, alternate: {"Authorization": "Bearer " + e.registerHost(t, alternate)},
 	} {
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: id, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			HostId: id, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
 		}, headers)
 		if code != 200 {
 			t.Fatalf("host observation: %d %v", code, body)
@@ -556,7 +567,9 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		VALUES ('review-claude','review-claude','claude',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{
 		"hostId": alternate, "binding": "claude-login", "readiness": "ready", "models": []string{"sonnet"},
 	}}}))
-	for account, id := range map[string]string{"review-account": host, "review-claude": alternate} {
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('review-local','review-local','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
+	for account, id := range map[string]string{"review-account": host, "review-claude": alternate, "review-local": host} {
 		reading := newID()
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 			VALUES ($1,'agent_run','succeeded',$2,$3,'{}')`, reading, account, id)
@@ -696,11 +709,11 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO command (id,execution_id,host_id,project_id,kind,status,payload,handed_out)
 		VALUES ($1,$2,$3,$4,'start','started','{}',true)`, otherCommand, other, host, projectID)
 	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &updated)
-	pinned := doc{"role": "reviewer", "hostId": host, "requestId": "unrelated-can-finish", "text": "Review the invented candidate."}
-	if code, body := start(pinned); code != 200 {
+	unpinned := doc{"role": "reviewer", "account": "review-local", "requestId": "unrelated-can-finish", "text": "Review the invented candidate."}
+	if code, body := start(unpinned); code != 200 {
 		t.Fatalf("unrelated active run can free a slot: %d %v", code, body)
 	}
-	pinned["requestId"] = "both-callers"
+	pinned := doc{"role": "reviewer", "hostId": host, "requestId": "both-callers", "text": "Review the invented candidate."}
 	if code, body := startFrom(other, otherCommand, pinned); code != 409 || !strings.Contains(string(jsonBytes(body)), "Omit hostId") {
 		t.Fatalf("callers occupying both slots should be refused: %d %v", code, body)
 	}

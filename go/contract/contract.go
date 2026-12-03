@@ -226,6 +226,9 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	return "", false
 }
 
+// ReviewHarnessCapabilitiesV1 marks polls whose codex and claude capabilities represent executable availability.
+const ReviewHarnessCapabilitiesV1 = "review-harness-capabilities-v1"
+
 // HasCapability: caps holds c (a Capability or a prefixed one: ToolCapability, ForgeCapability, PublishingHostCapability).
 func HasCapability(caps []string, c string) bool {
 	for _, x := range caps {

@@ -283,7 +283,7 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		if c.Skipped == "" {
 			return "", nil
 		}
-		if passingCause(c.Cause) && k.hostOnline(q.app, c.Host, now) {
+		if reviewRouteOpen(q.app, k, c, now) {
 			onlineRoutes = append(onlineRoutes, c)
 		}
 	}
@@ -307,14 +307,56 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		return "", nil
 	}
 	if slots > 1 {
-		callers, err := unscoped(q, func() (int32, error) {
-			return q.db().DispPinnedReviewCallers(q.ctx(), db.DispPinnedReviewCallersParams{HostID: host, CallerID: callerID})
+		full, err := unscoped(q, func() (bool, error) {
+			return reviewCallersFillHost(q, k, host, callerID, slots, now)
 		})
-		if err != nil || int64(callers) < slots {
+		if err != nil || !full {
 			return "", err
 		}
 	}
 	return "Review callers occupy all slots on " + host + ". Omit hostId to let Fleet place the review on another eligible host, or retry once an eligible slot is free.", nil
+}
+
+func reviewRouteOpen(a *App, k *dispatchContext, c *candidate, now int64) bool {
+	return c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now)
+}
+
+func reviewCallersFillHost(q *Request, k *dispatchContext, host, callerID string, slots, now int64) (bool, error) {
+	siblings, err := q.db().DispReviewSiblings(q.ctx(), db.DispReviewSiblingsParams{HostID: host, CallerID: callerID})
+	if err != nil {
+		return false, err
+	}
+	callers := map[string]bool{callerID: true}
+	for _, sibling := range siblings {
+		if callers[sibling.CallerID] {
+			continue
+		}
+		run, err := executionGetAs[dispatchExecution](q, sibling.ReviewID)
+		if err != nil {
+			return false, err
+		}
+		if !claimable(&run) || run.Dispatch == nil || run.Dispatch.Reviewer == "" {
+			continue
+		}
+		candidates, err := q.app.executionCandidates(q, &run, k)
+		if err != nil {
+			return false, err
+		}
+		local, elsewhere := false, false
+		for _, c := range candidates {
+			if reviewRouteOpen(q.app, k, c, now) {
+				local = local || c.Host == host
+				elsewhere = elsewhere || c.Host != host
+			}
+		}
+		if local && !elsewhere {
+			callers[sibling.CallerID] = true
+			if int64(len(callers)) >= slots {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {

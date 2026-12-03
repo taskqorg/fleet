@@ -327,6 +327,7 @@ type dispatchContext struct {
 	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
+	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
@@ -371,13 +372,28 @@ type dispatchHost struct {
 
 // hostSeen: the fields dispatch reads of a host observation.
 type hostSeen struct {
-	Capabilities   []string              `json:"capabilities"`
-	GitConnections *[]string             `json:"gitConnections"`
-	ProjectRoots   *[]string             `json:"projectRoots"`
-	Load           *hostLoadObservation  `json:"load"`
-	Version        *string               `json:"version"`
-	Drain          *contract.DrainReport `json:"drain"`
-	Update         mergedUpdate          `json:"update"`
+	Capabilities    []string                  `json:"capabilities"`
+	HarnessVersions []contract.HarnessVersion `json:"harnessVersions"`
+	GitConnections  *[]string                 `json:"gitConnections"`
+	ProjectRoots    *[]string                 `json:"projectRoots"`
+	Load            *hostLoadObservation      `json:"load"`
+	Version         *string                   `json:"version"`
+	Drain           *contract.DrainReport     `json:"drain"`
+	Update          mergedUpdate              `json:"update"`
+}
+
+func (o hostSeen) reviewerHarnesses() []string {
+	if contract.HasCapability(o.Capabilities, contract.ReviewHarnessCapabilitiesV1) {
+		return o.Capabilities
+	}
+	// Previous executors advertise codex as a protocol capability and report installed CLI versions separately.
+	var observed []string
+	for _, v := range o.HarnessVersions {
+		if v.Expected != "" && v.Observed != nil && *v.Observed == v.Expected {
+			observed = append(observed, v.Harness)
+		}
+	}
+	return observed
 }
 
 // dispatchAccountRec: a subscription (managed_account) decoded once for dispatch.
@@ -412,7 +428,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
@@ -432,6 +448,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 			return nil, err
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
+		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		upd := &o.Update.UpdateResult
 		if len(o.Update.Parts) > 0 {
@@ -1078,7 +1095,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				continue
 			}
 			if x.Reviewer != "" {
-				if !contract.HasCapability(k.caps[id], harness) {
+				if !contract.HasCapability(k.reviewHarnesses[id], harness) {
 					skip(id+" does not advertise the "+harness+" harness", "host:"+id+":review-harness")
 					continue
 				}

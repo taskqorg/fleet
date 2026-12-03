@@ -124,6 +124,7 @@ type delegationExecution struct {
 	ID                string          `json:"id"`
 	SessionID         string          `json:"sessionId,omitempty"`
 	State             string          `json:"state,omitempty"`
+	DirectedBy        string          `json:"directedBy,omitempty"`
 	AgentConfig       json.RawMessage `json:"agentConfig,omitempty"`
 	StopRequested     bool            `json:"stopRequested,omitempty"`
 	StopDetail        string          `json:"stopDetail,omitempty"`
@@ -299,8 +300,12 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		session.Access, session.Branch = "read", new(false)
 	}
 	if reviewer != "" {
-		session.ProjectID, session.HostID, session.DirectedBy = ps.ProjectID, ps.HostID, ps.DirectedBy
+		session.ProjectID, session.HostID = ps.ProjectID, ps.HostID
+		session.DirectedBy = firstString(ps.DirectedBy, parent.DirectedBy, director(q))
 		session.ReviewChoice, session.ReviewPending = reviewer, true
+		if err := preflightReviewSession(q, &session, nil); err != nil {
+			return nil, err
+		}
 	}
 	if err := sessionPut(q, &session); err != nil {
 		return nil, err
