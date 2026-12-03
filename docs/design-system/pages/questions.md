@@ -6,6 +6,8 @@
 
 **Detail.** A named question resolves in the actor’s scope and reads independently by question ID. A direct link can show an open, read-only, answered or withdrawn question. It uses the shared [decision block](../controls/decision-block.md) and opens the related task or conversation when one exists. A refusal hides the record. Unavailable reads offer retry when supported. A stale authorized read keeps its freshness marker.
 
+Show the addressed recipient and preserve the prompt and readable attachments in read-only and answered states. A receipt shows the stored answer, actor and time with exact source links. Show answer controls only while the current offer is eligible. A failed write keeps the draft and its original answer for retry.
+
 **Return.** Back or Close restores the source, including queue filters, focus and scroll. A direct link without a source offers Questions as its parent.
 
 **Data.** `questions_list` reads the queue or an exact record. The shared decision block sends eligible answers through `questions_answer`.

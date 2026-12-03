@@ -1,10 +1,10 @@
 import { Match, Show, Switch, createMemo } from 'solid-js';
 import {
-  Ago, Button, DetailHead, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, Markdown, OfflineMarker,
-  OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch,
+  Ago, AnswerNote, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
+  OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch, reworkAnswer,
 } from '../../../packages/ui/src/index.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
-import { useAnswers } from '../answers.ts';
+import { decisionEligibility, useAnswers } from '../answers.ts';
 import { isCode } from '../codes.ts';
 import { prefsRead, scopeIds } from '../prefs.ts';
 import { hasWorkOrigin, useLocation, useSearch, useTalkContext, useWorkSelection } from '../router.ts';
@@ -16,10 +16,10 @@ const sorts = [['asked', 'Asked']] as const;
 const ordinary = (q: QuestionRow) => !q.cause;
 
 export function Questions(props: { id?: string }) {
-  return <Show when={props.id} keyed fallback={<QuestionQueue />}>{id => <QuestionDetail id={id} />}</Show>;
+  return <QuestionQueue detail={props.id} />;
 }
 
-function QuestionQueue() {
+function QuestionQueue(props: { detail?: string }) {
   const search = useSearch(), [, go] = useLocation();
   const params = createMemo(() => new URLSearchParams(search()));
   const query = () => params().get('q') ?? '';
@@ -27,7 +27,7 @@ function QuestionQueue() {
   const change = (key: string, value: string) => {
     const q = new URLSearchParams(params());
     if (value) q.set(key, value); else q.delete(key);
-    go('/questions' + (q.size ? '?' + q : ''), { replace: true });
+    go('/questions' + (props.detail ? '/' + encodeURIComponent(props.detail) : '') + (q.size ? '?' + q : ''), { replace: true });
   };
   const [selected, select] = useWorkSelection();
   const [text, setText] = useSearchBox(query, value => change('q', value));
@@ -36,8 +36,8 @@ function QuestionQueue() {
   const rows = createMemo(() => all().filter(q => matchSearch(query(), q.text + ' ' + (q.code ?? ''), { project: q.projectId, state: q.state }))
     .sort((a, b) => (sort() === 'asked' ? 1 : -1) * a.askedAt.localeCompare(b.askedAt)));
   const error = () => workFault('Questions', read.status);
-  return <>{hasWorkOrigin() && <WorkReturn parent="/home" />}
-  <ListDetail list={<ListFrame pending={!read.data && !read.error} bar={
+  return <>{hasWorkOrigin() && !props.detail && <WorkReturn parent="/home" />}
+  <ListDetail detailKey={props.detail} detail={props.detail ? <Show when={props.detail} keyed>{id => <QuestionDetail id={id} />}</Show> : undefined} list={<ListFrame pending={!read.data && !read.error} bar={
     <FilterBar query={text()} onQuery={setText} placeholder="Search questions" shown={rows().length} total={all().length}
       tools={<><SortControl value={sort()} fields={sorts} onChange={value => change('sort', value)} /><OfflineMarker state={read.state} now={Date.now()} /></>} />
   }>
@@ -55,7 +55,7 @@ function QuestionQueue() {
               <span role="gridcell"><StateBadge family="question" state="open" compact /></span>
               <span role="gridcell" class="tt">
                 <Button label={q.text} name={q.code ? q.code + ' · ' + q.text : undefined} kind="quiet" rowLink cls="title"
-                  onClick={() => { select(q.id); go('/questions/' + encodeURIComponent(q.code ?? q.id)); }} />
+                  onClick={() => { select(q.id); go('/questions/' + encodeURIComponent(q.code ?? q.id) + (params().size ? '?' + params() : '')); }} />
                 <Show when={q.code}><EntityCode kind="question" id={q.id} code={q.code} form="code" cls="id" /></Show>
               </span>
               <span role="gridcell"><Ago t={Date.parse(q.askedAt)} /></span>
@@ -77,43 +77,55 @@ function QuestionDetail(props: { id: string }) {
     return resolved.data?.type === 'Q' ? resolved.data.id : undefined;
   };
   const read = useOp('questions_list', () => id() ? { questionId: id()! } : null);
-  const me = useOp('me', {});
-  const answers = useAnswers();
+  const answers = useAnswers(read.reload);
   const q = createMemo(() => id() && read.status !== 403 && read.status !== 404 ? read.data?.questions[0] : undefined);
+  const eligibility = () => decisionEligibility(read, q()?.answerEligibility);
+  const recipientBot = () => q()?.addressedTo?.startsWith('bot:') ? q()?.addressedTo?.slice(4) : undefined;
+  const bot = useOp('bot_get', () => recipientBot() ? { botId: recipientBot()! } : null);
   useTalkContext(() => q() ? { project: q()?.projectId } : undefined);
   const failed = () => resolved.error ? resolved : read.error ? read : undefined;
   const error = () => workFault('Question', failed() ? failed()!.status : 404);
-  const addressed = (row: QuestionRow) => !row.addressedTo || row.addressedTo.toLowerCase() === me.data?.email?.toLowerCase();
   return <>
     <WorkReturn parent="/questions" />
     <article class="detail" data-ui="detail" aria-label="Question" tabindex={-1}>
-      <Show when={!q()}><DetailHead title="Question" /></Show>
+      <DetailHead title={q()?.text.split("\n", 1)[0] || "Question"} />
       <Switch fallback={<Skeleton rows={3} />}>
         <Match when={!q() && (failed() || read.data || (resolved.data && !id()))}>
           <ErrorBanner text={error().text} onRetry={error().retry ? failed()?.reload : undefined} />
         </Match>
         <Match when={q()}>{row => <>
           <OfflineMarker state={read.state} now={Date.now()} />
+          <Show when={row().addressedTo}>{recipient => <p class="muted">Addressed to <Show when={recipient().startsWith('bot:')} fallback={actor(recipient())}>
+            {bot.status === 403 || bot.status === 404 ? 'Assigned bot' : bot.data?.bot.settings.name ?? 'Assigned bot'}
+          </Show></p>}</Show>
           <Switch>
-            <Match when={row().state === 'open' && addressed(row()) && me.data}>
-              <OpenQuestion q={row()} answers={answers} showImages />
+            <Match when={row().state === 'open'}>
+              <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer hideNote />
+              <Show when={eligibility() === 'unknown' && read.error}>
+                <ErrorBanner text="The decision could not be refreshed." onRetry={read.reload} />
+              </Show>
             </Match>
             <Match when={row().state === 'answered'}>
-              <QuestionCard questionId={row().id} question={row().text} choices={[]}
-                artifactIds={row().artifactIds} showImages
-                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? '') }} />
+              <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={answerChoices(row())}
+                artifactIds={row().artifactIds} evidenceAfterAnswer choiceCard={row().choiceCard}
+                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: actor(row().answeredBy) }} />
             </Match>
-            <Match when={row().state === 'open' && !me.data && !me.error}><Skeleton rows={2} /></Match>
-            <Match when={row().state === 'open' && me.error}><ErrorBanner text="Answer eligibility is unavailable." onRetry={me.reload} /></Match>
             <Match when={true}>
-              <Markdown text={row().text} />
-              <p>{row().state === 'withdrawn' ? 'Question withdrawn.' : 'This question is read-only for you.'}</p>
+              <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={[]}
+                artifactIds={row().artifactIds} choiceCard={row().choiceCard} readOnly showImages />
+              <p>Question withdrawn.</p>
             </Match>
           </Switch>
-          <Show when={row().taskId}>{task => <Button label="Open task" name="Open related task" icon="list" onClick={() => go('/tasks/' + encodeURIComponent(task()), { retainSource: true })} />}</Show>
-          <Show when={row().sessionId}>{session =>
-            <Button label="Open conversation" name="Open related conversation" icon="messages-square" onClick={() => go('/conversations/' + encodeURIComponent(session()))} />
-          }</Show>
+          <AnswerNote answers={answers} id={row().id}
+            readOnly={row().state !== 'open' || !['eligible', 'rework-only'].includes(eligibility())}
+            retryOnly={eligibility() === 'rework-only' ? reworkAnswer(row().kind) : undefined}
+            blockedAnswers={row().blockedAnswers} />
+          <Show when={row().taskId || row().sessionId}><DetailSection title="Source">
+            <Show when={row().taskId}>{task => <Button label="Open task" name="Open related task" icon="list" onClick={() => go('/tasks/' + encodeURIComponent(task()), { retainSource: true })} />}</Show>
+            <Show when={row().sessionId}>{session =>
+              <Button label="Open conversation" name="Open related conversation" icon="messages-square" onClick={() => go('/conversations/' + encodeURIComponent(session()))} />
+            }</Show>
+          </DetailSection></Show>
         </>}</Match>
       </Switch>
     </article>

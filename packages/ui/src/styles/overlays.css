@@ -302,7 +302,7 @@ dialog.side-sheet:has(> .qiv)::backdrop { background: transparent; overflow: hid
   .qiv-header { inset:8px 8px auto; flex-wrap:wrap; padding:6px; }
   .qiv-header > .btn { min-height:44px; min-width:44px; }
   .qiv-title { min-width:120px; }
-  .qiv-tools { width:100%; justify-content:center; gap:3px; }
+  .qiv-tools { width:100%; justify-content:center; flex-wrap:wrap; gap:3px; }
   .qiv-tools .btn { min-height:44px; min-width:44px; }
   .qiv-tools .btn:last-child { font-size:11px; padding-inline:5px; }
 }

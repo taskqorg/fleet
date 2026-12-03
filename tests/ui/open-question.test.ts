@@ -51,6 +51,24 @@ test('useAnswer: a key goes to addKey only, never to the answer write', async ()
   assert.equal(a.answered('k')?.answer, 'key added');
 });
 
+test('useAnswer: rework-only retry preserves the original action and note', async () => {
+  const submissions: (string | undefined)[][] = [];
+  const a = useAnswer(io({ answer: async (_id, choice, _unknown, note) => {
+    submissions.push([choice, note]);
+    if (submissions.length < 3) throw new Error('refused');
+    return choice;
+  } }));
+  await a.send(q, 'accepted');
+  assert.equal(a.retry(q.id, 'rejected'), undefined);
+  await a.send(q, 'rejected', 'Supply the missing evidence');
+  await a.retry(q.id, 'rejected')?.();
+  assert.deepEqual(submissions, [
+    ['accepted', undefined],
+    ['rejected', 'Supply the missing evidence'],
+    ['rejected', 'Supply the missing evidence'],
+  ]);
+});
+
 test('answerLabels: an acceptance with an empty option list still has its two answers', () => {
   assert.deepEqual(answerLabels({ kind: 'acceptance', options: [] }), ['accepted', 'rejected']);
 });

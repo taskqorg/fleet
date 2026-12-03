@@ -1,8 +1,8 @@
 // Results (docs/design-system/pages/results.md): stored results and other artifacts with shared list-page controls,
 // cursor pagination, newest first, state icon first (OR-22); the focused one opens in the result viewer (OR-27).
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { Match, Switch, createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import {
-  EntityCode, ListDetail, StateBadge, Button, ResultViewer, ArtifactView, Empty, ErrorBanner, Skeleton,
+  EntityCode, DetailHead, ListDetail, StateBadge, Button, ResultViewer, ArtifactView, Empty, ErrorBanner, Skeleton,
   AgeChip, ShellStatus, OfflineMarker, RowFacts, Fact, DetailSection, Totals, Icon, KvRow, Num,
   bytes, fileLabel, formatLabel, splitTerms, viewOf, states, actions, ARTIFACT_STATES,
   type StateOf, type Chip, type IconName, type SortField, type TotalItem,
@@ -14,7 +14,8 @@ import { closedGroups, flipGroup } from '../lists.ts';
 import { useOp } from '../store.ts';
 import { useUrlView } from '../url.ts';
 import { useListPage, ListPagePanel, type LocalList, type ListPage, type ListItem, type Frame } from '../list-page.tsx';
-import { useTalkContext } from '../router.ts';
+import { closeWork, hasWorkOrigin, useLocation, useTalkContext } from '../router.ts';
+import { WorkReturn, workFault } from '../work-return.tsx';
 import { useItemId } from '../codes.ts';
 import type { View } from '../../../packages/view-url/view-url.ts';
 
@@ -415,7 +416,7 @@ export function Results(props: { id?: string; project?: string; frame?: Frame })
     list={list}
     detailKey={props.id}
     idle={<ResultsIdle rows={allRows()} counts={replyCounts()} hasMore={tailNextBefore() != null} busy={page.list.pending && !allRows().length} />}
-    detail={props.id ? <Show when={resultId()} keyed fallback={<article class="detail" data-ui="detail" tabindex={-1}><Skeleton rows={6} /></article>}>{id => <Result id={id} onClose={() => set({ focus: undefined })} onFilter={(field, value) => set({ extra: { ...basePage.view.extra, [field]: value } })} />}</Show> : undefined}
+    detail={props.id ? <Show when={resultId()} keyed fallback={<article class="detail" data-ui="detail" tabindex={-1}><Skeleton rows={6} /></article>}>{id => <Result id={id} onClose={() => hasWorkOrigin() ? closeWork('/results') : set({ focus: undefined })} onFilter={(field, value) => set({ extra: { ...basePage.view.extra, [field]: value } })} />}</Show> : undefined}
   />;
 }
 
@@ -474,35 +475,112 @@ function ResultsIdle(props: { rows: ArtifactRow[]; counts?: Record<string, numbe
 }
 
 function Result(props: { id: string; onClose: () => void; onFilter: (field: string, value: string) => void }) {
+  const [, go] = useLocation();
   const artOp = useOp('artifact_get', () => ({ artifactId: props.id }));
   useTalkContext(() => artOp.data ? { project: artOp.data.projectId } : undefined);
   const [tab, setTab] = createSignal('');
-  return (
-    <Show when={!(artOp.error && !artOp.data)} fallback={<article class="detail" data-ui="detail" tabindex={-1}><ErrorBanner text={`Result did not load: ${artOp.error}`} /></article>}>
-      <Show when={artOp.data} fallback={<article class="detail" data-ui="detail" tabindex={-1}><Skeleton rows={6} /></article>}>{a => {
-        const src = () => `/api/results/${encodeURIComponent(a().id)}`;
-        const meta = () => ({ id: a().id, name: a().name, mediaType: a().mediaType, size: Number(a().size) || 0 });
-        // The name as people read it (OR-38): no UUID or hash from the writer's file name; the code names it otherwise.
-        const label = () => a().summary || fileLabel(a().name) || a().code || 'Result';
-        return (
-          <article class="detail" data-ui="detail" tabindex={-1} aria-label={label()}>
-            <header class="detail-h">
-              <Button label="Close" icon="x" iconOnly onClick={() => props.onClose()} />
-              <Show when={a().projectId}>{pid => <EntityCode code={pid()} id={pid()} kind="project" />}</Show>
-              <Show when={a().taskId}>{tid => <EntityCode code={a().taskCode} id={tid()} kind="task" />}</Show>
-              <span class="grow" />
-              <Show when={a().taskId}>{tid => <Button label="Results of this task" icon="list-filter" iconOnly onClick={() => props.onFilter('task', tid())} />}</Show>
-            </header>
+  const fault = () => workFault('Result', artOp.status);
+  const result = () => artOp.status === 403 || artOp.status === 404 ? undefined : artOp.data;
+  return <>
+    <Show when={hasWorkOrigin()}><WorkReturn parent="/results" close={false} /></Show>
+    <article class="detail" data-ui="detail" tabindex={-1} aria-label="Result">
+      <header class="detail-h">
+        <Button label="Close" icon="x" iconOnly onClick={props.onClose} />
+        <span class="grow" />
+        <Show when={result()?.taskId}>{tid => <Button label="Results of this task" icon="list-filter" iconOnly onClick={() => props.onFilter('task', tid())} />}</Show>
+      </header>
+      <Switch fallback={<Skeleton rows={6} />}>
+        <Match when={artOp.error && !result()}>
+          <ErrorBanner text={fault().text} onRetry={fault().retry ? artOp.reload : undefined} />
+        </Match>
+        <Match when={result()}>{a => {
+          const canRead = () => a().state === 'stored' && a().availability === 'available';
+          const src = () => `/api/results/${encodeURIComponent(a().id)}`;
+          const meta = () => ({ id: a().id, name: a().name, mediaType: a().mediaType, size: Number(a().size) || 0 });
+          const label = () => a().summary || fileLabel(a().name) || a().code || 'Result';
+          const run = () => <Show when={a().executionId} fallback={<span class="muted">Unknown</span>}>
+            {eid => {
+              const href = () => '/executions/' + encodeURIComponent(eid());
+              return <a href={href()} class="btn quiet" onClick={event => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                go(href(), { retainSource: true, opener: event.currentTarget });
+              }}><Icon name="play" />Run</a>;
+            }}
+          </Show>;
+          const copyState = (state: string): StateOf<'copy'> | undefined => {
+            switch (state) {
+              case 'verified': return 'stored';
+              case 'placed': return 'placed';
+              case 'pending':
+              case 'copying': return 'pending';
+              case 'failed':
+              case 'deleted':
+              case 'purge_pending': return 'unavailable';
+              default: return undefined;
+            }
+          };
+          return <>
+            <OfflineMarker state={artOp.state} now={Date.now()} />
+            <DetailSection title="Ownership">
+              <KvRow label="Project" value={<Show when={a().projectId} fallback="No project">{pid => <EntityCode code={pid()} id={pid()} kind="project" />}</Show>} />
+              <KvRow label="Owning task" value={<Show when={a().taskId} fallback="No task">{tid => <EntityCode code={a().taskCode} id={tid()} kind="task" form="full" />}</Show>} />
+              <KvRow label="Producing run" value={run()} />
+            </DetailSection>
             <ResultViewer name={label()} code={a().code} id={a().id} download={a().name} type={formatLabel(a().mediaType, a().name)} size={meta().size}
-              source={<Show when={a().executionId} fallback="no run">{eid => <>from <EntityCode id={eid()} kind="execution" /></>}</Show>} href={a().state === 'stored' ? src() : undefined}
-              copies={a().copies.map(c => ({ where: c.storeId, state: c.state === 'verified' ? 'stored' : ['failed', 'deleted', 'purge_pending'].includes(c.state) ? 'unavailable' : 'pending' }))} tabs={[]} tab={tab()} onTab={setTab}>
-              <Show when={a().state === 'stored'} fallback={<Empty text={`This result is ${a().state}.`} />}>
-                <ArtifactView a={meta()} src={src()} />
+              href={canRead() ? src() : undefined} copies={[]} tabs={[]} tab={tab()} onTab={setTab}>
+              <Show when={canRead()} fallback={<Empty text={a().state === 'stored' ? 'No verified copy is currently available.' : `This result is ${states.artifact[a().state as StateOf<'artifact'>]?.label.toLowerCase() ?? 'unavailable'}.`}
+                action={<Button label="Check again" onClick={artOp.reload} />} />}>
+                <ArtifactView a={meta()} src={src()} fullscreenImage />
               </Show>
             </ResultViewer>
-          </article>
-        );
-      }}</Show>
-    </Show>
-  );
+            <DetailSection title="Copies">
+              <Show when={a().copies.length} fallback={<p class="muted">Copy state unknown.</p>}>
+                <For each={a().copies}>{c => <KvRow label={c.storeId} value={<Show when={copyState(c.state)} fallback={<span class="muted">Unknown</span>}>{state => <StateBadge family="copy" state={state()} />}</Show>} />}</For>
+              </Show>
+            </DetailSection>
+            <DetailSection title="Provenance">
+              <KvRow label="Role" value={({ original: 'Original', thumbnail: 'Thumbnail', poster: 'Poster', diagnostic: 'Diagnostic' } as Record<string, string>)[a().role] ?? 'Unknown'} />
+              <Show when={a().derivedFromArtifactId}>{id => <KvRow label="Derived from" value={<EntityCode kind="result" id={id()} form="full" />} />}</Show>
+              <Show when={a().previousArtifactId}>{id => <KvRow label="Previous result" value={<EntityCode kind="result" id={id()} form="full" />} />}</Show>
+            </DetailSection>
+          </>;
+        }}</Match>
+      </Switch>
+    </article>
+  </>;
+}
+
+/** Exact readback for the run that produced a stored result. */
+export function ProducingRun(props: { id: string }) {
+  const run = useOp('entity_card', () => ({ kind: 'execution', id: props.id }));
+  const result = () => run.status === 403 || run.status === 404 ? undefined : run.data;
+  const state = () => {
+    const value = result()?.state;
+    return value && value in states.execution ? value as StateOf<'execution'> : undefined;
+  };
+  const fault = () => workFault('Run', run.status);
+  return <>
+    <WorkReturn parent="/results" />
+    <article class="detail" data-ui="detail" aria-label="Producing run" tabindex={-1}>
+      <DetailHead title={result()?.title ?? 'Producing run'} />
+      <Switch fallback={<Skeleton rows={4} />}>
+        <Match when={run.error && !result()}>
+          <ErrorBanner text={fault().text} onRetry={fault().retry ? run.reload : undefined} />
+        </Match>
+        <Match when={result()}>{row => <>
+          <OfflineMarker state={run.state} now={Date.now()} />
+          <Show when={state()} fallback={<p class="muted">Run state unknown.</p>}>
+            {state => <StateBadge family="execution" state={state()} />}
+          </Show>
+          <Show when={row().at}>{at => <KvRow label="Observed" value={<AgeChip t={Date.parse(at())} />} />}</Show>
+          <For each={row().facts.filter(f => f.label === 'Task' || f.label === 'Conversation' || f.label === 'Model')}>{fact =>
+            <KvRow label={fact.label} value={fact.label === 'Task' || fact.label === 'Conversation'
+              ? <EntityCode code={fact.value} kind={fact.label === 'Task' ? 'task' : 'conversation'} />
+              : fact.value} />
+          }</For>
+        </>}</Match>
+      </Switch>
+    </article>
+  </>;
 }

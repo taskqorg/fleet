@@ -8,6 +8,8 @@
 
 **Routes:** `/conversations` (idle), `/conversations/C-FLT-12` (one session in the [session view](session.md)), `/conversations/new` (start). Old `/conversations/<uuid>` links redirect (UR-69).
 
+The `message` query parameter selects an exact transcript entry. A cold link scrolls to and focuses that entry in its owning conversation. A missing entry leaves the conversation readable. The composer continues to identify its actual recipient.
+
 ### Layout
 
 Three columns ([OR-24](../owner-rules.md)): navigation, control column, work area. The shell header holds the title, New conversation (`plus`), the focus chip and search ([OR-43](../owner-rules.md)).

@@ -31,7 +31,7 @@ type Entry = {
   pageError: boolean; fetchedAt: number; affected: Set<string>; lastMembershipAt: number;
   reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
 };
-type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean };
+type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean };
 type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; dirty: boolean; dirtySeq: number; name?: OpName; request?: unknown };
 
 const FRESH_MS = 30_000;
@@ -441,6 +441,13 @@ function restoreDoc(name: string, made: DocEntry) {
   });
 }
 function docSignal(name: string) { return docEntry(name).signal; }
+const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
+function invalidateDoc(entry: DocEntry) {
+  entry.dirty = true;
+  entry.dirtySeq++;
+  const cached = entry.signal.peek();
+  if (cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
+}
 async function startDoc(name: string, f: DocFlight) {
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
@@ -452,7 +459,8 @@ async function startDoc(name: string, f: DocFlight) {
       f.shown = read;
       // Patch, not replace: parts equal to what is on screen keep their objects (share.ts), so a live reread never
       // remounts the rows, cards and inputs it did not change.
-      s.value = { data: share(s.value?.data ?? d, d), error: f.failed > read ? s.value?.error ?? null : null };
+      s.value = { data: share(s.value?.data ?? d, d), error: f.failed > read ? s.value?.error ?? null : null,
+        ...(entry.dirtySeq !== dirtyAtStart ? { stale: true } : {}) };
       persist(name, d);
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
@@ -461,7 +469,7 @@ async function startDoc(name: string, f: DocFlight) {
     if (!newest() || read < f.failed) return;
     f.failed = read;
     entry.fetchedAt = 0;
-    s.value = { data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null, restored: s.value?.restored };
+    s.value = { ...s.value, data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null };
   }
 }
 /** Ask for a fresh read of a mounted doc; every ask in the same task sends one request. */
@@ -481,7 +489,10 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   const fresh = feedState.value === 'live' && !!v && v.data !== null && !v.error && !entry.dirty && entry.fetchedAt > 0 && (Date.now() - entry.fetchedAt < maxAge);
   // Another reader's read already on its way (started after any change this entry saw) answers this one too.
   const onItsWay = flight.scheduled || (flight.started > Math.max(flight.shown, flight.failed) && !entry.dirty);
-  if (!fresh && !onItsWay) readDoc(name);
+  if (!fresh && !onItsWay) {
+    if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
+    readDoc(name);
+  }
   return () => { flight.readers.delete(reader); queueMicrotask(() => { if (!flight.readers.size && flights.get(name) === flight) { flights.delete(name); evictDocs(); } }); };
 }
 function discardDocReads() { for (const f of flights.values()) { f.shown = f.failed = f.started; f.cleared++; } }
@@ -521,6 +532,18 @@ export function setIdentity(read: () => string | undefined) { identityKey = read
 export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (!c.touches?.includes(name)) return false;
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
+  if (name === 'questions_list' && c.kind !== 'question') {
+    const task = c.kind === 'task' ? c.id : c.taskId;
+    return typeof r.questionId === 'string' && typeof r.taskId === 'string' && task === r.taskId;
+  }
+  if (name === 'session_view' && (c.kind === 'artifact' || c.kind === 'task')) {
+    const task = c.kind === 'task' ? c.id : c.taskId;
+    return !!task && Array.isArray(r.questionTasks) && r.questionTasks.includes(task);
+  }
+  if (name === 'session_view' && c.kind === 'question' && Array.isArray(r.questionSessions)) {
+    return (!!c.sessionId && r.questionSessions.includes(c.sessionId)) ||
+      (Array.isArray(r.questionIds) && r.questionIds.includes(c.id));
+  }
   if (name === 'entity_card' && typeof r.kind === 'string') {
     if (typeof r.id !== 'string') return false;
     if (CARD_OWN[r.kind]) return CARD_OWN[r.kind](c, r.id);
@@ -535,6 +558,22 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (c.kind === 'setting-change' && me && t && t.startsWith('person:') && t !== 'person:' && t !== 'person:' + me) return false;
   if (c.kind === 'setting-change' && name.startsWith('person_') && t && t !== 'person:' && !t.startsWith('person:')) return false;
   return true;
+}
+
+// An exact decision read learns its task dependencies from the reply. Keep them available after the view closes.
+function decisionRequest(name: OpName, request: unknown, data: unknown): unknown {
+  if (name === 'session_view') {
+    const reply = data as Ops['session_view']['reply'] | null;
+    const sessionId = (request as Ops['session_view']['request']).sessionId;
+    return { ...(request as object), questionTasks: reply?.questions?.map(question => question.taskId),
+      questionIds: reply?.questions?.map(question => question.id),
+      questionSessions: [sessionId, reply?.composer?.sessionId] };
+  }
+  if (name === 'questions_list' && (request as Ops['questions_list']['request'])?.questionId) {
+    const reply = data as Ops['questions_list']['reply'] | null;
+    return { ...(request as object), taskId: reply?.questions?.[0]?.taskId };
+  }
+  return request;
 }
 
 type Mounted = { name: OpName; request: () => unknown; read: () => void; key?: string };
@@ -558,14 +597,34 @@ function watch(m: Mounted) {
   }
   opFeed ??= subscribe({
     resync: () => {
-      // A read still on its way started after the new cursor (reads wait for the gate), so it is current already;
-      // every other mounted read, a failed one included, reads again.
-      for (const x of mounted) { const f = x.key ? flights.get(x.key) : undefined; if (!f || f.started <= Math.max(f.shown, f.failed)) readOrDefer(x); }
-      for (const [k, d] of docs) if (!flights.get(k)?.readers.size) { d.dirty = true; d.dirtySeq++; }
+      for (const x of mounted) {
+        const f = x.key ? flights.get(x.key) : undefined;
+        const d = x.key ? docs.get(x.key) : undefined;
+        if (d && decisionRead(x.name)) {
+          // A same-identity rebase can keep a read from before the new cursor in flight.
+          invalidateDoc(d);
+          readOrDefer(x);
+        } else if (!f || f.started <= Math.max(f.shown, f.failed)) {
+          readOrDefer(x);
+        }
+      }
+      for (const [k, d] of docs) if (!flights.get(k)?.readers.size) invalidateDoc(d);
     },
     changes: cs => {
-      for (const x of mounted) { const r = x.request(); if (cs.some(c => touchedBy(c, x.name, r))) readOrDefer(x); }
-      for (const [k, d] of docs) if (!flights.get(k)?.readers.size && d.name && d.request !== undefined && cs.some(c => touchedBy(c, d.name!, d.request))) { d.dirty = true; d.dirtySeq++; }
+      for (const x of mounted) {
+        const d = x.key ? docs.get(x.key) : undefined;
+        const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
+        const relevant = cs.filter(c => touchedBy(c, x.name, r));
+        if (!relevant.length) continue;
+        if (d && decisionRead(x.name) &&
+          relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task')) invalidateDoc(d);
+        readOrDefer(x);
+      }
+      for (const [k, d] of docs) {
+        if (flights.get(k)?.readers.size || !d.name || d.request === undefined) continue;
+        const r = decisionRequest(d.name, d.request, d.signal.peek()?.data);
+        if (cs.some(c => touchedBy(c, d.name!, r))) invalidateDoc(d);
+      }
     },
   });
   return () => { mounted.delete(m); deferred.delete(m); };
@@ -599,7 +658,7 @@ export type OpOptions = {
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
 };
-export type OpRead<T> = { data: T | null; restored: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void };
+export type OpRead<T> = { data: T | null; restored: boolean; stale: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void };
 
 /**
  * The one way a view reads an operation: useOp(name, request). The cache key is the operation and its canonical request,
@@ -628,7 +687,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       }
       const maxAge = every ? Math.min(FRESH_MS, every) : FRESH_MS;
       const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge });
-      reloadFn = () => readDoc(k);
+      reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
       const t = sharedThrottle(k, () => readDoc(k), quiet);
       const off = watch({ name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k });
       // A hidden tab polls nothing; the next tick after it shows again reads (no burst on return).
@@ -636,9 +695,18 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
     },
   );
+  if (decisionRead(name)) {
+    let wasOffline = false;
+    createEffect(() => [key(), online.value] as const, ([k, connected]) => {
+      if (k && !connected) invalidateDoc(docEntry(k));
+      if (k && connected && wasOffline) readDoc(k);
+      wasOffline = !connected;
+    });
+  }
   return {
     get data() { return (s()?.value?.data ?? null) as Ops[K]['reply'] | null; },
     get restored() { return !!s()?.value?.restored; },
+    get stale() { return !!s()?.value?.stale; },
     get error() { return s()?.value?.error ?? null; },
     get status() { return s()?.value?.status ?? null; },
     get state() { return freshness(!!s()?.value?.restored); },
@@ -652,8 +720,8 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
  * once per quiet ms), and never polls: a view has no `every`. A new screen adds a view operation to the contract and reads
  * it here; useOp stays for the reads of screens not moved yet and for one-off detail reads.
  */
-export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: { quiet?: MaybeAccessor<number | undefined> } = {}): OpRead<Ops[K]['reply']> {
-  return useOp(name, request, { quiet: opts.quiet });
+export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope'> = {}): OpRead<Ops[K]['reply']> {
+  return useOp(name, request, opts);
 }
 
 /** For tests: the stored list under key and a doc. */

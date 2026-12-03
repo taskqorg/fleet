@@ -2,7 +2,7 @@
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { Button } from './primitives.tsx';
 
-export function QuestionImageViewer(p: { src: string; title: string; onClose: () => void }) {
+export function QuestionImageViewer(p: { src: string; title: string; backLabel?: string; onClose: () => void }) {
   const [failed, setFailed] = createSignal(false);
   const [controls, setControls] = createSignal(false);
   const [scale, setScale] = createSignal(1);
@@ -96,7 +96,7 @@ export function QuestionImageViewer(p: { src: string; title: string; onClose: ()
   };
   return <section class="qiv th-dark" ref={el => { viewer = el; }} onKeyDown={key}>
     <header class={['qiv-header', { compact: !controls() }]}>
-      <Button label="Back to question" icon="arrow-left" iconOnly onClick={p.onClose} />
+      <Button label={p.backLabel ?? "Back to question"} icon={p.backLabel ? "x" : "arrow-left"} iconOnly onClick={p.onClose} />
       <Show when={controls()}>
         <div class="qiv-title"><strong>{p.title}</strong></div>
         <div class="qiv-tools">
@@ -114,7 +114,7 @@ export function QuestionImageViewer(p: { src: string; title: string; onClose: ()
       ref={el => { stage = el; observer = new ResizeObserver(measure); observer.observe(el); }}
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
       onWheel={e => { e.preventDefault(); zoom(scale() + (e.deltaY < 0 ? 0.15 : -0.15)); }}>
-      <Show when={failed()}><div role="alert">Image could not be loaded. Return to the question to open the original.</div></Show>
+      <Show when={failed()}><div role="alert">Image could not be loaded. Return to the source to open the original.</div></Show>
       <img ref={el => { picture = el; }} onLoad={() => { setFailed(false); measure(); }} onError={() => setFailed(true)}
         draggable={false} src={p.src} alt={p.title} style={{ width: `${fitWidth() * scale()}px`, transform: `translate(${offset().x}px, ${offset().y}px)` }} />
     </div>

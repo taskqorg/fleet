@@ -122,7 +122,7 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 			return out, err
 		}
 		question := contract.SessionViewQuestion{ChoiceCard: choice, Id: x.ID, Code: x.Code, SessionId: x.SessionID, Kind: x.Kind, Text: decisionCardCopy(x.Text),
-			Options: choiceLabels(x.Options), ExecutionId: x.ExecutionID}
+			Options: choiceLabels(x.Options), ExecutionId: x.ExecutionID, TaskId: x.TaskID}
 		var artifactIDs []string
 		// A null array element decodes as an empty string. Omit the entire malformed list.
 		if len(x.ArtifactIds) > 0 && json.Unmarshal(x.ArtifactIds, &artifactIDs) == nil && !slices.Contains(artifactIDs, "") {
@@ -137,6 +137,9 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 		var authority deliveryAuthorityOptions
 		if json.Unmarshal(x.Options, &authority) == nil && authority.DeliveryAuthority {
 			question.Options, question.DeliveryAuthority = authority.Choices, ptr(true)
+		}
+		if question.MachineAnswer == nil {
+			question.AnswerEligibility = observeQuestionEligibility(q, x.ID, &question.BlockedAnswers)
 		}
 		out.Questions = append(out.Questions, question)
 	}

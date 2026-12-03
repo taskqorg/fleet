@@ -110,7 +110,7 @@ func (q *Queries) SessionViewLastMessage(ctx context.Context, sessionID string) 
 }
 
 const sessionViewOpenQuestions = `-- name: SessionViewOpenQuestions :many
-SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id,
+SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id, x.task_id,
  (CASE WHEN $1::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
  CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data,
  x.answer, x.answered_at
@@ -136,6 +136,7 @@ type SessionViewOpenQuestionsRow struct {
 	Text        string
 	Options     []byte
 	ExecutionID *string
+	TaskID      *string
 	ArtifactIds []byte
 	ChoiceData  []byte
 	Answer      *string
@@ -160,6 +161,7 @@ func (q *Queries) SessionViewOpenQuestions(ctx context.Context, arg SessionViewO
 			&i.Text,
 			&i.Options,
 			&i.ExecutionID,
+			&i.TaskID,
 			&i.ArtifactIds,
 			&i.ChoiceData,
 			&i.Answer,

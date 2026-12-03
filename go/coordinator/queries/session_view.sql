@@ -46,7 +46,7 @@ FROM execution e LEFT JOIN task t ON t.id = e.task_id WHERE e.id = ANY (@executi
 
 -- name: SessionViewOpenQuestions :many
 -- Open questions and the latest machine enrollment outcome of each session, oldest first.
-SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id,
+SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id, x.task_id,
  (CASE WHEN sqlc.arg(include_question_artifact_ids)::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
  CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data,
  x.answer, x.answered_at

@@ -4,22 +4,31 @@ import { onSettled, Show } from 'solid-js';
 import { AcceptanceEvidence } from './acceptance-evidence.tsx';
 import { ErrorBanner } from './primitives.tsx';
 import { QuestionCard } from './question-card.tsx';
+import { actor } from '../format.ts';
 import { Markdown } from './thread.tsx';
-import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, type Answers, type OpenQuestionRow } from '../answer.ts';
+import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, reworkAnswer, type Answers, type OpenQuestionRow } from '../answer.ts';
 
 /** The outcome of an answer written under a question that is not a card (a full decision block). */
-export function AnswerNote(p: { answers: Answers<unknown>; id: string }) {
-  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} />}</Show>;
+export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean; retryOnly?: string; blockedAnswers?: readonly string[] }) {
+  return <Show when={p.answers.note(p.id)} keyed>{t => <ErrorBanner text={t} onRetry={p.readOnly ? undefined : p.answers.retry(p.id, p.retryOnly, p.blockedAnswers)} />}</Show>;
 }
 
 /**
  * One open question as a card: its choices, a typed answer, or for a key request a password field with Add key and
  * decline. `title` replaces the question's text (a list names the asking session first).
  */
-export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean }) {
+export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean; hideNote?: boolean }) {
   const authority = () => deliveryAuthorityContent(p.q);
   const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
-  const answered = () => p.answers.answered(p.q.id) ?? p.q.machineAnswer;
+  const reworkOnly = () => p.q.answerEligibility === 'rework-only';
+  const blocked = () => p.q.answerEligibility !== undefined && p.q.answerEligibility !== 'eligible' && !reworkOnly();
+  const blockedAnswers = () => reworkOnly()
+    ? p.q.choiceCard?.options.filter(option => option.value !== reworkAnswer(p.q.kind)).map(option => option.value)
+    : p.q.blockedAnswers;
+  const answered = () => {
+    const receipt = p.answers.answered(p.q.id);
+    return receipt ? { ...receipt, by: actor(receipt.by) } : p.q.machineAnswer;
+  };
   let resolution: HTMLParagraphElement | undefined;
   const text = () => machine()?.title ?? (authority()
     ? (p.title?.split('\n\n', 1)[0] ?? authority()!.title)
@@ -31,6 +40,10 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         questionId={p.q.id}
         artifactIds={p.q.artifactIds}
         showImages={p.showImages}
+        readOnly={blocked()}
+        blockedAnswers={blockedAnswers()}
+        allowTyped={p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
+        evidenceAfterAnswer={p.evidenceAfterAnswer}
         question={text()}
         choiceCard={p.q.choiceCard}
         context={
@@ -45,7 +58,10 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
             <p>{m().reason}</p>
           </div>}</Show>
         }
-        choices={answerChoices(p.q).filter(choice => !machine() || choice.label !== 'Request changes')}
+        choices={answerChoices(p.q).filter(choice => (!machine() || choice.label !== 'Request changes') && (!reworkOnly() || choice.label === reworkAnswer(p.q.kind))).map(choice =>
+          p.q.kind === 'acceptance' && choice.label === 'accepted' ? { ...choice, label: 'Accept result', value: 'accepted' }
+            : p.q.kind === 'acceptance' && choice.label === 'rejected' ? { ...choice, label: 'Request rework', value: 'rejected' }
+              : choice)}
         answering={p.answers.answering(p.q.id)}
         answered={answered()}
         onAnswer={a => void p.answers.send(p.q, a)}
@@ -59,7 +75,12 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         });
         return <p ref={resolution} role="status" tabindex={-1}>{machineEnrollmentOutcome(a().answer)}</p>;
       }}</Show>
-      <AnswerNote answers={p.answers} id={p.q.id} />
+      <Show when={(blocked() || reworkOnly()) && !answered()}>
+        <p class="muted">{p.q.answerEligibility === 'unknown' ? 'Answer eligibility is unavailable.'
+          : reworkOnly() ? (p.q.kind === 'acceptance' ? 'This result is unavailable for acceptance.' : 'The design evidence is unavailable for selection.')
+          : p.q.answerEligibility === 'unavailable' ? 'This offer is no longer available.' : 'This decision is read-only for you.'}</p>
+      </Show>
+      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked()} retryOnly={reworkOnly() ? reworkAnswer(p.q.kind) : undefined} blockedAnswers={p.q.blockedAnswers} /></Show>
     </>
   );
 }

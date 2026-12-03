@@ -11,7 +11,7 @@ import { author, clipMessage, writeClip } from '../clip.ts';
 import { isSubmitEnter } from '../keys.ts';
 import tokens from '../../tokens.json';
 import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, HarnessMark, Empty, ErrorBanner, copyText, SearchBox, ProblemRow } from './primitives.tsx';
-import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
+import { EntityCode, linkCodes, openResultImage, QuestionImages } from './overlays.tsx';
 import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
 import { ToolLine, type ToolCallIO } from './tool-line.tsx';
@@ -33,6 +33,7 @@ type DecisionProps = {
   answering?: string;
   /** false: only the option buttons answer (a decision the server accepts by option only); default true. */
   typed?: boolean;
+  readOnly?: boolean;
   /** A returned promise that rejects shows its reason under the answers. */
   onAnswer?: (answer: string) => void | Promise<unknown>;
   /** A key request: a write-only password field replaces the typed answer; the value goes to onSecret only, never to onAnswer. */
@@ -42,7 +43,7 @@ export function DecisionBlock(p: DecisionProps) {
   const [text, setText] = createSignal('');
   const [failed, setFailed] = createSignal<string | null>(null);
   const send = (s: string) => {
-    if (!s.trim() || p.answering) return;
+    if (!s.trim() || p.answering || p.readOnly) return;
     setFailed(null);
     const r = p.onAnswer?.(s.trim());
     if (r) r.catch(e => setFailed(String((e as Error | null)?.message ?? e)));
@@ -79,7 +80,7 @@ export function DecisionBlock(p: DecisionProps) {
             <Show when={p.waits} keyed>{w => <> · {w}</>}</Show>
           </div>
           <Show when={p.context} keyed>{ctx => <div class="ctx">{ctx}</div>}</Show>
-          <div class="answers">
+          <Show when={!p.readOnly}><div class="answers">
             <For each={p.options}>
               {o => <Button label={o.label} kbd={o.kbd} kind={o.primary ? 'primary' : 'default'} busy={p.answering === o.label} disabledReason={p.answering && p.answering !== o.label ? 'Sending the answer' : undefined} onClick={() => send(o.label)} />}
             </For>
@@ -109,7 +110,7 @@ export function DecisionBlock(p: DecisionProps) {
               />
               <Button label="Add key" icon="shield" kind="primary" disabledReason={text().trim() ? undefined : 'paste the key first'} onClick={secret} />
             </Show>
-          </div>
+          </div></Show>
           <Show when={failed()} keyed>{err => <div class="error" role="alert">{err}</div>}</Show>
         </div>
       }
@@ -142,7 +143,7 @@ export function DecisionBlock(p: DecisionProps) {
 
 type ResultProps = {
   /** The name as people read it (fileLabel: no UUID or hash, OR-38); the stored file name stays the download name. */
-  name: string; type: string; size: number; source: JSX.Element; href?: string;
+  name: string; type: string; size: number; source?: JSX.Element; href?: string;
   /** The result's D17 code and id: the code shows beside the name, the id only as its copy tooltip (OR-38). */
   code?: string | null; id?: string; download?: string;
   copies: { where: string; state: StateOf<'copy'> }[];
@@ -154,19 +155,21 @@ export function ResultViewer(p: ResultProps) {
       <header class="rv-h">
         <Icon name="file-text" /><b class="nm">{p.name}</b>
         <Show when={p.code}>{c => <EntityCode code={c()} id={p.id} kind="result" />}</Show>
-        <span class="muted">{p.type} · {bytes(p.size).text} · {p.source}</span>
+        <span class="muted">{p.type} · {bytes(p.size).text}<Show when={p.source}> · {p.source}</Show></span>
         <For each={p.copies}>{c => <StateBadge family="copy" state={c.state} reason={c.where} compact />}</For>
         <span class="grow" />
         <TabBar label={`${p.name} views`} tabs={p.tabs.map(t => ({ id: t, label: t }))} value={p.tab} onChange={p.onTab} />
-        <Button label="Compare" icon="list" iconOnly kbd="c" />
+        <Button label="Compare" icon="list" iconOnly kbd="c" disabledReason="Select two versions to compare" />
         <Show
           when={p.href}
           keyed
-          fallback={<Button label="Download" icon={actions.download} iconOnly />}
+          fallback={<Button label="Download" icon={actions.download} iconOnly disabledReason="File unavailable" />}
         >
           {href => <a class="btn default icon-only" data-ui="button" href={href} download={p.download ?? p.name} aria-label="Download" data-tip="Download"><Icon name={actions.download} /></a>}
         </Show>
-        <Button label="Share" icon={actions.share} iconOnly />
+        <Show when={p.code || p.id}><Button label="Copy result link" icon={actions.share} iconOnly onClick={() => {
+          void copyText(new URL(`/projects/results/${encodeURIComponent(p.code || p.id!)}`, location.origin).href).catch(() => {});
+        }} /></Show>
       </header>
       <div class="rv-b" role="tabpanel">{p.children}</div>
     </section>
@@ -217,9 +220,13 @@ const PAGE_BYTES = 65536;
  * HTML runs in a sandboxed frame without same-origin access (scripts on an opaque origin, no network), SVG as an image
  * (no scripts), Markdown as nodes, JSON indented, CSV as a table. Copy and download always take the source. Bytes come from `src`.
  */
-export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
+export function ArtifactView(p: { a: ArtifactMeta; src: string; fullscreenImage?: boolean }) {
   const kind = createMemo(() => viewOf(p.a.mediaType));
   const fmt = createMemo(() => kind() === 'text' ? renderOf(p.a.mediaType, p.a.name) : null);
+  const [mediaFailed, setMediaFailed] = createSignal(false);
+  const [mediaAttempt, retryMedia] = createSignal(0);
+  const mediaFault = (type: string) => <Show when={mediaFailed()}><ErrorBanner text={type + ' could not be loaded.'}
+    onRetry={() => { setMediaFailed(false); retryMedia(n => n + 1); }} /></Show>;
   const [text, setText] = createSignal('', { ownedWrite: true });
   const [next, setNext] = createSignal(0, { ownedWrite: true });
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
@@ -314,10 +321,23 @@ export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
   return (
     <div class="av" data-ui="artifact-view">
       <Show when={kind() === 'image'}>
-        <div class="av-frame"><img src={p.src} alt={p.a.name} loading="lazy" /></div>
+        <div class="av-frame">
+          {mediaFault('Image')}
+          <For each={[mediaAttempt()]}>{() =>
+            <Show when={p.fullscreenImage} fallback={<img src={p.src} alt={p.a.name} loading="lazy" onError={() => setMediaFailed(true)} />}>
+              <a href={p.src} class="av-image-link" aria-label={`Open image: ${p.a.name}`} onClick={e => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                if (openResultImage(p.src, fileLabel(p.a.name) || 'Image', e.currentTarget)) e.preventDefault();
+              }}><img src={p.src} alt={p.a.name} loading="lazy" onError={() => setMediaFailed(true)} /></a>
+            </Show>
+          }</For>
+        </div>
       </Show>
       <Show when={kind() === 'video'}>
-        <div class="av-frame video"><video src={p.src} controls preload="metadata" /></div>
+        {mediaFault('Video')}
+        <For each={[mediaAttempt()]}>{() =>
+          <div class="av-frame video"><video src={p.src} controls preload="metadata" onError={() => setMediaFailed(true)} /></div>
+        }</For>
       </Show>
       <Show when={kind() === 'text'}>
         <div class="bar">
@@ -330,7 +350,10 @@ export function ArtifactView(p: { a: ArtifactMeta; src: string }) {
             icon={actions.copy}
             iconOnly
             kind="quiet"
-            onClick={() => (next() < p.a.size ? fetch(p.src, { credentials: 'same-origin' }).then(r => r.text()) : Promise.resolve(text())).then(copyText).catch(e => setErr((e as Error).message))}
+            onClick={() => (next() < p.a.size ? fetch(p.src, { credentials: 'same-origin' }).then(r => {
+              if (!r.ok) throw new Error('Source is unavailable.');
+              return r.text();
+            }) : Promise.resolve(text())).then(copyText).catch(e => setErr((e as Error).message))}
           />
         </div>
         {fmt() && mode() === 'preview' ? rendered() : scroller(<pre><code>{text()}</code></pre>)}
@@ -530,7 +553,7 @@ function ThreadService(p: {
 export function TextRow(p: {
   selectable?: boolean; bounds?: TextBounds; who: 'operator' | 'agent'; markdown: string; mark?: Mark; by?: string | null; at?: number | null; now?: number; onCopyFail?: (e: unknown) => void;
   /** The files the message carried; images show a thumbnail from src, every one opens in the result viewer. */
-  attachments?: ArtifactMeta[]; onOpen?: (id: string) => void; src?: (id: string) => string;
+  attachments?: ArtifactMeta[]; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string;
   /** The one session view (OR-51, OR-54): no service row; the operator's words carry the accent stripe on the left. */
   quiet?: boolean;
 }) {
@@ -583,7 +606,7 @@ function namedFiles(files: ArtifactMeta[], fallback: string) {
 }
 
 /** A message's files: an image as a fixed-size thumbnail, any other file as a chip with its name and size (controls/composer.md). */
-export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string) => void; src?: (id: string) => string }) {
+export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string }) {
   const items = createMemo(() => namedFiles(p.files, 'Attachment'));
   return (
     <div class="msg-files" aria-label="Attachments">
@@ -591,11 +614,16 @@ export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string) =
         {({ file: a, name, position, total }) => {
           const image = createMemo(() => viewOf(a.mediaType) === 'image' && !!p.src);
           return (
+            <div class="msg-file">
             <a
               class={['att', { img: image() }]}
               href={`/results/${encodeURIComponent(a.id)}`}
               data-tip={`${a.name} · ${bytes(a.size).text}`}
-              onClick={e => { if (p.onOpen && !e.metaKey && !e.ctrlKey) { e.preventDefault(); p.onOpen(a.id); } }}
+              onClick={e => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                if (image() && openResultImage(p.src!(a.id), name, e.currentTarget)) { e.preventDefault(); return; }
+                if (p.onOpen) { e.preventDefault(); p.onOpen(a.id, e.currentTarget); }
+              }}
             >
               <Show
                 when={image()}
@@ -613,6 +641,10 @@ export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string) =
                 <span class="th-file-index muted" aria-label={`File ${position} of ${total}`}>{position}</span>
               </Show>
             </a>
+            <Show when={image() && p.onOpen}>
+              <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
+            </Show>
+            </div>
           );
         }}
       </For>
@@ -726,10 +758,14 @@ export function QuestionRow(p: {
  * The results of one run: pictures and videos as tiles showing their preview (a video's poster, an image's thumbnail or
  * itself), every other file as a chip. Previews and diagnostic files never reach here (the coordinator leaves them out).
  */
-export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string })[]; deliveryStage?: ThreadDeliveryStage; onOpen?: (id: string) => void; src?: (id: string) => string }) {
+export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string })[]; deliveryStage?: ThreadDeliveryStage; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string }) {
   const items = createMemo(() => namedFiles(p.artifacts, 'Result'));
   const stage = () => p.deliveryStage === 'unknown' ? undefined : p.deliveryStage;
-  const open = (id: string) => (e: MouseEvent) => { if (p.onOpen && !e.metaKey && !e.ctrlKey) { e.preventDefault(); p.onOpen(id); } };
+  const open = (e: MouseEvent & { currentTarget: HTMLAnchorElement }, a: ArtifactMeta, name: string) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (p.src && viewOf(a.mediaType) === 'image' && openResultImage(p.src(a.id), name, e.currentTarget)) { e.preventDefault(); return; }
+    if (p.onOpen) { e.preventDefault(); p.onOpen(a.id, e.currentTarget); }
+  };
   const picture = (a: ArtifactMeta & { previewId?: string }) => {
     const kind = viewOf(a.mediaType);
     if (!p.src || (kind !== 'image' && kind !== 'video')) return null;
@@ -749,7 +785,7 @@ export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string }
               const pic = createMemo(() => picture(a));
               return (
                 <li class={['res', { media: !!pic() }]}>
-                  <a href={`/results/${encodeURIComponent(a.id)}`} data-tip={`${a.name} · ${a.mediaType} · ${bytes(a.size).text}`} onClick={open(a.id)}>
+                  <a href={`/results/${encodeURIComponent(a.id)}`} data-tip={`${a.name} · ${a.mediaType} · ${bytes(a.size).text}`} onClick={e => open(e, a, name)}>
                     <Show
                       when={pic()}
                       fallback={<span class="att"><span class="att-thumb"><Icon name="file-text" /></span><span class="att-name">{name}</span><span class="att-size">{bytes(a.size).text}</span></span>}
@@ -762,6 +798,9 @@ export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string }
                       )}
                     </Show>
                   </a>
+                  <Show when={pic() && !pic()?.video && p.onOpen}>
+                    <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
+                  </Show>
                   <Show when={total > 1}>
                     <span class="th-file-index muted" aria-label={`File ${position} of ${total}`}>{position}</span>
                   </Show>
@@ -848,11 +887,11 @@ export type { ThreadBlock };
  * newer ones downward (onEnd), and jumps through `handle`. Open tool and reasoning rows are kept by key across the window.
  */
 export function Thread(p: {
-  blocks: ThreadBlock[]; label: string; now: number; marked?: string | null;
+  blocks: ThreadBlock[]; label: string; now: number; marked?: string | null; focusMarked?: boolean;
   /** Cross-message selection: rows in it are tinted; a click on a row (Shift extends) selects it, buttons and links excepted. */
   selected?: (key: string) => boolean; textBounds?: (key: string) => TextBounds | undefined;
   onTextRange?: (anchor: ThreadTextPoint, focus: ThreadTextPoint) => void;
-  onRowClick?: (key: string, shift: boolean) => void; showSession?: boolean; onOpenResult?: (id: string) => void;
+  onRowClick?: (key: string, shift: boolean) => void; showSession?: boolean; onOpenResult?: (id: string, opener: HTMLElement) => void;
   /** The bytes URL of a result, for message image thumbnails. */ resultSrc?: (id: string) => string;
   /** Loads a tool call's input and output (tool_output) for a folded tool line that carries summaries. */ loadToolCall?: (callId: string) => Promise<ToolCallIO>;
   handle?: { current: VirtualListHandle | null }; pending?: { count: number; onJump: () => void };
@@ -1011,6 +1050,28 @@ export function Thread(p: {
     }
   };
 
+  createEffect(() => p.focusMarked ? markedRow() : null, key => {
+    if (!key || !root) return;
+    const selector = `.vl-row[data-key="${CSS.escape(key)}"]`;
+    const focus = () => {
+      const target = root?.querySelector<HTMLElement>(selector);
+      if (!target) return false;
+      target.focus({ preventScroll: true });
+      return document.activeElement === target;
+    };
+    if (focus()) return;
+    const observer = new MutationObserver(() => { if (focus()) observer.disconnect(); });
+    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['tabindex'] });
+    const cancel = () => observer.disconnect();
+    addEventListener('pointerdown', cancel, { once: true, capture: true });
+    addEventListener('keydown', cancel, { once: true, capture: true });
+    return () => {
+      observer.disconnect();
+      removeEventListener('pointerdown', cancel, true);
+      removeEventListener('keydown', cancel, true);
+    };
+  }, { defer: true });
+
   return (
     <div
       class="transcript"
@@ -1035,6 +1096,7 @@ export function Thread(p: {
         pending={p.pending}
         onStart={p.onStart}
         onEnd={p.onEnd}
+        rowProps={b => p.focusMarked && b.key === markedRow() ? { tabindex: -1, 'aria-current': 'location' } : undefined}
         rowClass={b => [b.key === markedRow() ? 'marked' : '', p.selected?.(b.key) ? 'picked' : ''].join(' ')}
         render={b => (
           <div

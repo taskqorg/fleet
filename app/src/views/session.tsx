@@ -13,7 +13,7 @@ import {
   type Timer, type Member, type PlanStep, type Automation, type RelatedTask,
 } from '../../../packages/ui/src/index.ts';
 import { op, online, writeOnce, prepareSending, submissionKey, sendingId, authorizedDraftScope, createDraftPersistence, unknownOutcome, AccessChanged, OpError, useAlive, type Ops } from '../api.ts';
-import { useAnswers } from '../answers.ts';
+import { decisionEligibility, useAnswers } from '../answers.ts';
 import { workFault } from '../work-return.tsx';
 import { access } from '../access.ts';
 import { useAttachments } from '../uploads.ts';
@@ -121,9 +121,10 @@ function Session(props: SessionProps) {
 
   // Thread: a session that got a task shows the task's thread; Thread quiet folds its blocks (tool-fold.ts).
   const openThread = createMemo(() => !!s());
-  const thread = useThread(() => openThread() ? { session: props.id } : null, () => props.message);
+  const messageKey = () => /^\d+:\d+$/.test(props.message ?? '') ? props.message : undefined;
+  const thread = useThread(() => openThread() ? { session: props.id } : null, messageKey);
   const key = createMemo<ThreadKey>(() => thread.win?.key ?? { session: props.id });
-  const answers = useAnswers();
+  const answers = useAnswers(sDoc.reload);
   const execStates = createMemo(() => new Map((view()?.executions.rows ?? []).map(e => [e.id, e.state])));
   // An answer given here shows in its place in the transcript at once (UR-58).
   const blocks = createMemo(() => {
@@ -208,15 +209,19 @@ function Session(props: SessionProps) {
   const [marked, setMarked] = createSignal<string | null>(null);
   const [jumpTo, setJumpTo] = createSignal<string | null>(null, { ownedWrite: true });
   let foundTarget: string | undefined;
-  createEffect(() => [props.message, thread.win] as const, ([target, win]) => {
-    if (!target || foundTarget === target || !win?.blocks.some(b => b.key === target)) return;
+  createEffect(() => [props.message, thread.win, thread.targetMissing] as const, ([target, win, missing]) => {
+    if (!target) { foundTarget = undefined; return; }
+    if (missing || foundTarget === target || !win?.blocks.some(b => b.key === target)) return;
     foundTarget = target;
     setMarked(target);
     setJumpTo(target);
   }, { defer: true });
   // The hit is scrolled to once the replaced window is on screen; a hit inside a folded line marks that line (Thread quiet).
   createEffect(() => [thread.win, jumpTo()] as const, ([win, jt]) => {
-    if (jt && win?.blocks.some(b => b.key === jt)) { handle.current?.scrollToKey(jt, 'center'); setJumpTo(null); }
+    if (jt && win?.blocks.some(b => b.key === jt)) {
+      const frame = requestAnimationFrame(() => { handle.current?.scrollToKey(jt, 'center'); setJumpTo(null); });
+      return () => cancelAnimationFrame(frame);
+    }
   });
   const openHit = async (list: { key: string }[], i: number) => {
     const hitKey = list[i]?.key;
@@ -432,7 +437,7 @@ function Session(props: SessionProps) {
       fallback={
         <article ref={el => { page = el; if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.frame} tabindex={-1} aria-label={title()}>
           <div class="sv-main">
-            <Show when={props.message && thread.targetMissing}><ErrorBanner text="Message not found in this conversation." /></Show>
+            <Show when={props.message && (!messageKey() || thread.targetMissing)}><ErrorBanner text="Message not found in this conversation." /></Show>
             <header class="sv-head">
               <Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
               <Avatar {...avatar()} state={avatarState()} tip={bot()?.name} />
@@ -531,7 +536,7 @@ function Session(props: SessionProps) {
             {/* Keyed by question: a live reread updates the card in place (its typed answer and focus stay). */}
             <div class="sv-questions" tabindex={0} aria-label="Questions">
               <For each={questionCards()} keyed={q => q.id}>
-                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()) }} answers={answers} showImages />}
+                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()), answerEligibility: decisionEligibility(sDoc, oq().answerEligibility) }} answers={answers} showImages />}
               </For>
               <Show when={life() === 'failed' && !hasOpenQuestion()}>
                 <QuestionCard tone="danger" question={`The last run failed${runError() ? `: ${runError()}` : ''}`} choices={[{ label: 'Retry', primary: true }]} onAnswer={retryLast} />
@@ -558,7 +563,7 @@ function Session(props: SessionProps) {
                       blocks={blocks()}
                       label="Transcript"
                       now={now()}
-                      marked={marked()}
+                      marked={marked()} focusMarked={!thread.targetMissing && !!messageKey() && marked() === messageKey()}
                       selected={k => inside(sel(), k) && !textBounds(sel(), k)}
                       textBounds={k => textBounds(sel(), k)}
                       onTextRange={(anchor, focus) => { pickFrom = anchor.key; setSel(drag(anchor, focus)); }}
@@ -568,7 +573,7 @@ function Session(props: SessionProps) {
                         pickFrom ??= k;
                       }}
                       showSession={'task' in key()}
-                      onOpenResult={r => go('/results/' + encodeURIComponent(r))}
+                      onOpenResult={(r, opener) => go('/results/' + encodeURIComponent(r), { retainSource: true, opener })}
                       resultSrc={r => '/api/results/' + encodeURIComponent(r)}
                       loadToolCall={callId => op('tool_output', { callId }, { signal: alive })}
                       handle={handle}
@@ -584,6 +589,9 @@ function Session(props: SessionProps) {
                   <SwarmPanel scopeKind="session" scopeId={props.id} board={board} />
                 </section>
               </Show>
+              <Show when={targetID() !== props.id && targetID()}>{id =>
+                <p class="muted type-sm">Reply to <EntityCode kind="conversation" id={id()} form="full" /></p>
+              }</Show>
               <Composer
                 draftPersistence={draftPersistence()}
                 disabledReason={composerReason()}

@@ -246,6 +246,10 @@ func activeDesignTask(q *Request, id, project string) error {
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
+	return readActiveDesignTask(q, id, project)
+}
+
+func readActiveDesignTask(q *Request, id, project string) error {
 	t, err := taskLoad(q, id)
 	if err != nil {
 		return err
@@ -430,13 +434,14 @@ func designQuestion(q *Request, r *contract.DesignOfferRequest) (string, []strin
 	return b.String(), append(keys, designRework), nil
 }
 
-func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) error {
-	if q.agent != "" || q.caller != nil || q.person == nil || !q.person.Owner || q.person.machine() || deref(row.AddressedTo) != q.person.Email {
+func designDecisionRecipient(q *Request, row db.Question) error {
+	if !humanFleetOwner(q) || deref(row.AddressedTo) != q.person.Email {
 		return fail(403, "Only the addressed Fleet owner can choose a design")
 	}
-	if err := activeDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
-		return err
-	}
+	return nil
+}
+
+func checkCurrentDesignDecision(q *Request, row db.Question, answer string) error {
 	latest, err := q.db().LatestDesignOffer(q.ctx(), row.TaskID)
 	if err != nil {
 		return err
@@ -445,17 +450,23 @@ func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) 
 		return fail(409, "Design decision has already changed")
 	}
 	if latest.State == db.QuestionStateOpen {
-		if err := unsealedWriterStopped(q, deref(row.TaskID)); err != nil {
-			return err
-		}
+		return unsealedWriterStopped(q, deref(row.TaskID))
 	}
-	if answer == designRework {
-		return nil
+	return nil
+}
+
+func observeDesignDecision(q *Request, row db.Question) error {
+	if err := designDecisionRecipient(q, row); err != nil {
+		return err
 	}
-	if !slices.ContainsFunc(s.Request.Options, func(o contract.DesignReviewOption) bool { return o.Key == answer }) {
-		return fail(400, "Choose an offered design option or request changes")
+	if err := readActiveDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
+		return err
 	}
-	digest, err := designDigest(q, &s.Request, deref(row.ProjectID), deref(row.TaskID), deref(row.ExecutionID), true, false)
+	return checkCurrentDesignDecision(q, row, designRework)
+}
+
+func checkDesignEvidence(q *Request, row db.Question, s *designSeal, lock bool) error {
+	digest, err := designDigest(q, &s.Request, deref(row.ProjectID), deref(row.TaskID), deref(row.ExecutionID), lock, false)
 	if err != nil {
 		return err
 	}
@@ -463,6 +474,25 @@ func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) 
 		return fail(409, "The reviewed evidence has changed")
 	}
 	return nil
+}
+
+func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) error {
+	if err := designDecisionRecipient(q, row); err != nil {
+		return err
+	}
+	if err := activeDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
+		return err
+	}
+	if err := checkCurrentDesignDecision(q, row, answer); err != nil {
+		return err
+	}
+	if answer == designRework {
+		return nil
+	}
+	if !slices.ContainsFunc(s.Request.Options, func(o contract.DesignReviewOption) bool { return o.Key == answer }) {
+		return fail(400, "Choose an offered design option or request changes")
+	}
+	return checkDesignEvidence(q, row, s, true)
 }
 
 func getDesignReview(q *Request, r *contract.DesignReviewGetRequest) (contract.DesignReviewGetReply, error) {

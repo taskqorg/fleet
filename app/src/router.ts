@@ -109,7 +109,7 @@ export const pathname: Accessor<string> = () => locCell.value;
 export const currentUrl = () => (typeof location !== 'undefined' ? readInternal() : locCell.value + (searchCell.value ? '?' + searchCell.value : ''));
 export const search: Accessor<string> = () => searchCell.value;
 
-export function navigate(to: string, opts?: { replace?: boolean; state?: unknown; retainSource?: boolean }) {
+export function navigate(to: string, opts?: { replace?: boolean; state?: unknown; retainSource?: boolean; opener?: HTMLElement }) {
   if (typeof location === 'undefined' || typeof history === 'undefined') {
     const [pathPart, ...rest] = internalUrl(to.split('#')[0] || '/').split('?');
     locCell.value = pathPart || '/';
@@ -128,7 +128,7 @@ export function navigate(to: string, opts?: { replace?: boolean; state?: unknown
     if (opts?.replace && old?.parent) {
       history.replaceState({ ...state, [marker]: old }, '', next);
     } else if (!opts?.replace) {
-      top.opener = typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+      top.opener = opts?.opener ?? (typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : undefined);
       top.openerLabel = top.opener?.getAttribute('aria-label');
       const snapshot = typeof document === 'undefined' ? undefined : capturePane(top.opener, top.selection.peek());
       history.replaceState({ ...history.state, [marker]: { ...frameState(current.map(f => f.id), old?.parent), snapshot } }, '');

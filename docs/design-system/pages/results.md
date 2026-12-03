@@ -19,4 +19,4 @@
 
 **Stub.** The viewer body in the mockup is a placeholder; real viewers are specified in [result viewer](../controls/result-viewer.md).
 
-**Open.** None.
+The Producing run link opens the exact retained run at `/executions/<id>`. Back and Close return to the original result. Missing or denied run records keep their return actions visible.

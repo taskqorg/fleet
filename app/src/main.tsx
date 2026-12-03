@@ -30,6 +30,7 @@ declare global {
   }
 }
 
+const ProducingRun = lazy(() => import('./views/results.tsx'), { export: 'ProducingRun' });
 const Projects = lazy(() => import('./views/projects.tsx'), { export: 'Projects' });
 const Home = lazy(() => import('./views/home.tsx'), { export: 'Home' });
 const Conversations = lazy(() => import('./views/conversations.tsx'), { export: 'Conversations' });
@@ -163,7 +164,7 @@ const toggleFocus = (id: string) => { const f = prefs.peek().focus; setFocus(f.i
 // after; a failed one is not reused. The server puts each kind's hits in the focus first and counts what its list shows.
 type Reply = Ops['search']['reply'];
 let last: { key: string; at: number; reply: Promise<Reply> } | null = null;
-const found = (kind: Hit['kind'], go: (to: string) => void): SpotlightProvider => {
+const found = (kind: Hit['kind'], go: ReturnType<typeof useLocation>[1]): SpotlightProvider => {
   const w = KINDS[kind];
   return { id: kind, label: w.label, find: async (query, signal) => {
     // The focus without ignored projects, as lists apply it; the server leaves ignored projects out itself.
@@ -182,7 +183,7 @@ const found = (kind: Hit['kind'], go: (to: string) => void): SpotlightProvider =
         state: w.family && h.state ? { family: w.family, state: h.state } : undefined, at: Number.isFinite(at) ? at : undefined, outside, snippet: h.snippet ?? undefined,
         // An ignored project (found by naming it) cannot join the focus until it is restored, so it offers no focus action.
         action: kind === 'project' && !ignored.includes(h.id) ? { label: pinned ? 'Remove from focus' : 'Add to focus', icon: 'focus' as const, pressed: pinned, run: () => toggleFocus(h.id) } : undefined,
-        run: () => go(w.path(h)) };
+        run: opener => go(w.path(h), { retainSource: kind === 'task' || kind === 'result', opener }) };
     });
     // "All N in <Section>": the list holds more than the focused rows shown; it opens with the same query (OR-36).
     const total = r.counts[kind] ?? 0, shown = items.filter(i => !i.outside).length;
@@ -194,7 +195,7 @@ const found = (kind: Hit['kind'], go: (to: string) => void): SpotlightProvider =
 function App() {
   const [loc, go] = useLocation();
   const query = useSearch();
-  const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().split('/')[1] || 'overview');
+  const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().startsWith('/executions/') ? 'results' : loc().split('/')[1] || 'overview');
   const activeNav = createMemo(() => sectionOf(current()));
   const shellTitle = createMemo(() => NAV.find(w => w.id === activeNav())?.label ?? '');
   const me = useOp('me', {});
@@ -356,7 +357,7 @@ function App() {
     return NAV.filter(n => !viewer() || n.id === 'live').map(n => c[COUNTER[n.id]] ? { ...n, count: { ...c[COUNTER[n.id]], icon: counterGlyph(n.id, c[COUNTER[n.id]].label) } } : n);
   });
   // Entity cards (EntityCode) read entity_card through the store; their Open goes to the in-app path.
-  const cards = entityCards(go);
+  const cards = entityCards(path => go(path, { retainSource: /^\/(?:tasks|results)\/[^/?]+/.test(path) }));
   const isOpen = createMemo(() => access.value.state === 'open');
   // While the person is validated, a tab that kept a read mirror shows its pages from it at once (operator-app D3);
   // their reads wait for the gate, and another person's copy is cleared before it opens.
@@ -408,17 +409,15 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     if (!on) return;
     const opener = props.frame.opener;
     const label = props.frame.openerLabel;
-    delete props.frame.opener;
-    delete props.frame.openerLabel;
     const url = props.frame.url.peek();
     const returning = props.frame.returning.peek();
+    if (returning?.url === url) return;
+    delete props.frame.opener;
+    delete props.frame.openerLabel;
     const route = url.split('?')[0];
-    if (!opener && !label && (returning?.url === url || !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route))) return;
+    if (!opener && !label && !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route)) return;
     const raf = requestAnimationFrame(() => {
       if (!active() || props.frame.url.peek() !== url) return;
-      // More removed the original opener. The history snapshot reopens its menu and owns the return focus.
-      const restore = props.frame.returning.peek();
-      if (restore?.url === url && restore.snapshot.menu) return;
       const fallback = label && [...document.querySelectorAll<HTMLElement>('.shell-h button[aria-label]')]
         .find(el => el.getAttribute('aria-label') === label);
       const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane;
@@ -431,8 +430,11 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     let stopRestore: (() => void) | undefined;
     const raf = requestAnimationFrame(() => {
       if (!pane || !active() || props.frame.url.peek() !== url || props.frame.returning.peek() !== returning) return;
+      const opener = props.frame.opener;
+      delete props.frame.opener;
+      delete props.frame.openerLabel;
       if (document.activeElement === document.body) pane.focus({ preventScroll: true });
-      stopRestore = restorePane(pane, returning.snapshot);
+      stopRestore = restorePane(pane, returning.snapshot, opener);
     });
     return () => { cancelAnimationFrame(raf); stopRestore?.(); };
   });
@@ -476,6 +478,7 @@ function PrivateRoutes() {
     return botConversationRoute(path) ? botConversationOrigin() ?? previous ?? null : null;
   });
   const conversation = createMemo(() => /^\/(conversations|overview)\/([^/]+)\/?$/.exec(loc()));
+  const run = createMemo(() => /^\/executions\/([^/]+)\/?$/.exec(loc())?.[1]);
   const infraSection = createMemo(() => infraRoute()?.section ?? null);
   const infraId = createMemo(() => infraRoute()?.id);
   // Projects (pages/projects.md): the catalogue and its facets render in one view.
@@ -507,6 +510,7 @@ function PrivateRoutes() {
         <Match when={conversation()} keyed>{m =>
           <StandaloneConversation id={decodeSegment(m[2])} home={m[1] === 'overview'} />
         }</Match>
+        <Match when={run()} keyed>{id => <ProducingRun id={decodeSegment(id)} />}</Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}
         </Match>
