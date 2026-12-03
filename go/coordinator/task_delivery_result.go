@@ -185,6 +185,17 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	return len(refs) != 0, err
 }
 
+func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, error) {
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	req, err := taskAcceptancePolicy(t)
+	if !policy.autoAccept || !policy.autoAcceptConfigured || err != nil ||
+		taskRequiresHuman(t) || needsDesignSelection(t) || minorUITask(t) || req.AutoAccept != nil && !*req.AutoAccept {
+		return false, nil, nil
+	}
+	delivery, err := requestedAcceptanceDelivery(q, t, req, policy)
+	return err == nil, delivery, err
+}
+
 // Explicit automatic acceptance waits for the same retained delivery and live evidence as the reducer.
 func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) (*deliveryMergedPR, error) {
 	liveCheck, err := taskLiveCheck(t)

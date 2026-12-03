@@ -2600,15 +2600,9 @@ func init() {
 		offer := acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}
 		var delivery *deliveryMergedPR
 		if q.agent != "" {
-			policy := deliveryPolicyForProject(q, deref(t.ProjectID))
-			req, policyErr := taskAcceptancePolicy(t)
-			offer.AutoAccept = policy.autoAccept && policy.autoAcceptConfigured && policyErr == nil &&
-				!taskRequiresHuman(t) && !needsDesignSelection(t) && !minorUITask(t) && (req.AutoAccept == nil || *req.AutoAccept)
-			if offer.AutoAccept {
-				delivery, err = requestedAcceptanceDelivery(q, t, req, policy)
-				if err != nil {
-					return none, err
-				}
+			offer.AutoAccept, delivery, err = requestedAutoAcceptance(q, t)
+			if err != nil {
+				return none, err
 			}
 		}
 		qid, err := requestAcceptanceWithDelivery(q, offer, r.ArtifactIds, r.Text, actor(q, "operator"), delivery)
