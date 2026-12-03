@@ -342,6 +342,7 @@ type callData struct {
 	Outcome                 contract.CallOutcome   `json:"outcome"`
 	ErrorCode               *string                `json:"errorCode"`
 	Status                  int64                  `json:"status"`
+	RetriedAfterStatus      *int64                 `json:"retriedAfterStatus,omitempty"`
 	KeyFingerprint          *string                `json:"keyFingerprint"`
 	Usage                   *contract.CallUsage    `json:"usage"`
 	DirectedBy              *string                `json:"directedBy"`
@@ -391,7 +392,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if l.Outcome == contract.CallOutcomeOk {
 		state = "succeeded"
 	}
-	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, Status: l.Status,
+	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted && isUpload(l) {

@@ -107,6 +107,7 @@
       "keyFingerprint": {"type": "string"},
       "usageKey": {"$comment": "<connection>:<usageOnce value>; set with usage on a usageOnce tool.", "type": "string"},
       "status": {"type": "integer"},
+      "retriedAfterStatus": {"$comment": "Spool only: the upstream HTTP status that triggered one GitHub GET retry within this call.", "type": "integer"},
       "errorCode": {"type": "string"},
       "outcome": {"$ref": "#/$defs/CallOutcome"},
       "usage": {"$ref": "#/$defs/CallUsage"},

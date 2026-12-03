@@ -14,6 +14,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	randv2 "math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -36,17 +37,18 @@ import (
 
 // answer is the outcome of one call, ready for the caller and for the spool.
 type answer struct {
-	status      int
-	body        []byte
-	retryAfter  string
-	outcome     string
-	err         string
-	key         string
-	usage       *int64
-	tokens      *contract.CallTokens // a model tool's split (usageFields), with model
-	model       string
-	disabled    int // HTTP status that disabled `key`, or 0
-	attemptedAt int64
+	status             int
+	body               []byte
+	retryAfter         string
+	outcome            string
+	err                string
+	key                string
+	usage              *int64
+	tokens             *contract.CallTokens // a model tool's split (usageFields), with model
+	model              string
+	disabled           int // HTTP status that disabled `key`, or 0
+	attemptedAt        int64
+	retriedAfterStatus *int64
 	// A provider 403 on this key, or a plan or credit limit (432, 433): the provider's message and status. Recorded, never
 	// disabling (one bad body must not take out keys; credits come back with a top-up or the next billing cycle).
 	problem       *string
@@ -374,7 +376,9 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 	return out, 0
 }
 
-func (g *gateway) call(ctx context.Context, name string, c connection, p provider, t tool, path string, b body) *answer {
+func (g *gateway) call(ctx context.Context, name string, c connection, p provider, t tool, path string, b body) (result *answer) {
+	retryDeadline := time.Now().Add(g.config.requestTimeout)
+	retried := false
 	keys, retryAfterSec := g.orderedKeys(name, c)
 	if len(keys) == 0 {
 		if retryAfterSec > 0 {
@@ -393,7 +397,32 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			continue
 		}
 		attemptedAt := nowMs()
-		response, data, err := g.send(ctx, t.Method, providerURL(p, value, path), deref(p.KeyHeader), keyInHeader(p, value), b, t.Headers)
+		send := func(ctx context.Context) (*http.Response, []byte, error) {
+			return g.send(ctx, t.Method, providerURL(p, value, path), deref(p.KeyHeader), keyInHeader(p, value), b, t.Headers)
+		}
+		response, data, err := send(ctx)
+		if !retried && err == nil && b.open == nil && githubReadRetry(c, t, response) {
+			retryCtx, cancel := context.WithDeadline(ctx, retryDeadline)
+			delay := 200*time.Millisecond + randv2.N(200*time.Millisecond)
+			if time.Until(retryDeadline) > delay && waitForRetry(retryCtx, delay) {
+				retried = true
+				status := int64(response.StatusCode)
+				defer func() {
+					if result != nil {
+						result.retriedAfterStatus = &status
+					}
+				}()
+				retryAt := nowMs()
+				if reply, payload, retryErr := send(retryCtx); retryErr == nil {
+					response, data, attemptedAt = reply, payload, retryAt
+				} else {
+					err = ctx.Err()
+				}
+			} else {
+				err = ctx.Err()
+			}
+			cancel()
+		}
 		var cut errBody
 		switch {
 		case errors.Is(err, errNoBody) && ctx.Err() != nil:
@@ -511,6 +540,26 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		return a
 	}
 	return refusal(502, "error", "provider-unreachable", "no key reached the provider; last failure: "+lastFailure)
+}
+
+func githubReadRetry(c connection, t tool, response *http.Response) bool {
+	status := response.StatusCode
+	return (c.Provider == "github" || c.Provider == "github-pins") &&
+		t.Method == http.MethodGet && t.Idempotent && t.File == nil &&
+		(status == http.StatusInternalServerError || status == http.StatusBadGateway || status == http.StatusGatewayTimeout) &&
+		!hasFailoverStatus(c.KeyPolicy, status) && response.Header.Get("Retry-After") == "" &&
+		response.Header.Get("X-RateLimit-Remaining") != "0"
+}
+
+func waitForRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
 }
 
 func isInsufficientScope401(resp *http.Response, body []byte) bool {
@@ -695,7 +744,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 // line is the spool record of an answered call.
 func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	line := contract.CallLine{CallId: q.id, Connection: q.connection, Tool: q.tool, Status: int64(a.status),
-		Outcome: contract.CallOutcome(a.outcome), StartedAt: q.startedMs, Ms: time.Since(q.begun).Milliseconds()}
+		RetriedAfterStatus: a.retriedAfterStatus, Outcome: contract.CallOutcome(a.outcome), StartedAt: q.startedMs, Ms: time.Since(q.begun).Milliseconds()}
 	if q.run != nil {
 		line.ExecutionId, line.TokenSha256 = &q.run.ExecutionId, &q.run.Sha256
 	}

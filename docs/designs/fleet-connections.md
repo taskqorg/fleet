@@ -94,6 +94,12 @@ The `anthropic` catalogue entry uses native [Messages](https://platform.claude.c
 *   The gateway spool is the accounting record; an agent-authored local call file is not accounting authority.
 *   **Built-in web** stays off unless the profile says `web_route: builtin` (fleet-lab.md R3.4).
 
+#### GitHub read recovery
+
+The gateway can repeat an idempotent GitHub or GitHub Pins GET once, using the same key, after a complete upstream HTTP 500, 502 or 504 reply. It waits 200–400 ms and uses only the time left in the gateway request timeout measured from the start of the call. Cancellation ends the wait or the request. A configured status failover, a `Retry-After` header or exhausted GitHub quota takes precedence. Transport errors and incomplete replies follow the existing gateway rules.
+
+The retry's complete reply follows normal response and key handling. If the retry gets no complete reply before its deadline, the gateway returns the original provider error unless the caller cancelled. The gateway records one logical call and retains the original status in `retriedAfterStatus` when it attempts a retry. The extra outbound GET consumes GitHub request quota.
+
 #### GitHub combined commit status
 
 `github.commit_status` reads [GitHub's combined status](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference) for `{owner, repo, ref}`. Use the repository that contains the ref. For a pull request, use its full `head.sha` and `head.repo` from `pull_get`. A named ref can use `heads/main`, `tags/v1.0.0`, or a slash-containing branch such as `heads/automation/tool-pins`. Send the raw ref as a string. Fleet accepts letters, digits, `_`, `.`, `/` and `-` for this field, rejects `.` and `..` path segments, and encodes the ref once.
@@ -271,7 +277,7 @@ run its connections (§4), whatever the host's own harness settings say.
 
 - Gateway or PDS18 unavailable: calls fail; agent execution may continue without them. A separate gateway avoids coupling calls to coordinator restarts.
 - Missing/invalid snapshot: keep the last valid snapshot and expose its age in `/healthz`; new tokens cannot work until adopted. Ended runs may retain tokens while the coordinator is down, until reconciliation publishes revocation.
-- Uncertain charged calls are not replayed. Failover requires an idempotent tool and no HTTP answer.
+- Uncertain charged calls are not replayed. Default key failover requires an idempotent tool and no HTTP answer. See [configured key failover](#2-keys) and [GitHub read recovery](#github-read-recovery) for handling known HTTP replies.
 - A spool write failure increments the persistent loss counter. Unimportable past-day records are kept for inspection.
 - The same OS user can read another live run's token; see the per-run threat model. Token attribution is not per-run OS isolation.
 - Budget overshoot includes ingest delay and in-flight calls, and is unbounded while the coordinator is down.
