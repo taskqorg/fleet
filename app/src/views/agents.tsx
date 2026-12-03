@@ -7,7 +7,7 @@ import { closeWork, useLocation, hasWorkOrigin } from '../router.ts';
 import { botReturnView } from '../bot-conversation-route.ts';
 import {
   Ago, Avatar, Button, CatalogueTree, Choice, ContextMenu, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, HarnessMark,
-  KvRow, ListDetail, LiveRow, OfflineMarker, ProblemRow, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
+  KvRow, ListDetail, ListFrame, LiveRow, OfflineMarker, ProblemRow, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
   actions, copyText, harnesses, matchSearch,
   type CatalogueTreeNode, type Harness, type IconName, type StateOf,
   plural,
@@ -301,12 +301,13 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
         };
       });
 
+    const count = view.data ? undefined : null;
     return [
-      { id: ROOT_METHODS_ID, label: 'Methods', icon: 'rows-3', defaultCollapsed: false, children: methodLeaves },
-      { id: ROOT_PIPELINES_ID, label: 'Pipelines', icon: 'network', defaultCollapsed: false, children: pipelineLeaves },
-      { id: ROOT_AGENTS_ID, label: 'Agents', icon: 'bot', defaultCollapsed: false, children: agentFolders },
-      { id: ROOT_BOTS_ID, label: 'Bots', icon: 'bot', defaultCollapsed: false, children: botLeaves },
-      { id: ROOT_SKILLS_ID, label: 'Skills', icon: 'file-text', defaultCollapsed: true, children: skillLeaves },
+      { id: ROOT_METHODS_ID, label: 'Methods', icon: 'rows-3', count, defaultCollapsed: false, children: methodLeaves },
+      { id: ROOT_PIPELINES_ID, label: 'Pipelines', icon: 'network', count, defaultCollapsed: false, children: pipelineLeaves },
+      { id: ROOT_AGENTS_ID, label: 'Agents', icon: 'bot', count, defaultCollapsed: false, children: agentFolders },
+      { id: ROOT_BOTS_ID, label: 'Bots', icon: 'bot', count, defaultCollapsed: false, children: botLeaves },
+      { id: ROOT_SKILLS_ID, label: 'Skills', icon: 'file-text', count, defaultCollapsed: true, children: skillLeaves },
       // Changes is one page, not a folder: its drift count is the root's counter (OR-29, hidden at zero).
       {
         id: CHANGES_ID, label: 'Changes', icon: 'git-pull-request', href: '/library/changes', searchText: 'changes drift repository store hosts',
@@ -352,10 +353,19 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
   const totalCount = createMemo(() => catalogueItems().length + pipelineItems().length + agentItems().length + botItems().length + skillItems().length);
   const shownCount = createMemo(() => treeQuery().trim() ? countMatchingLeaves(libraryTreeNodes()) : totalCount());
 
-  const lists = [agentsOp, pipelinesOp, catalogueOp, skillsOp, botsOp] as const;
-  const initialLoading = createMemo(() => lists.every(o => !o.data && !o.error));
-  const loadError = createMemo(() => lists.map(o => (o.error && !o.data ? o.error : null)).find(Boolean) ?? null);
-  const reloadAll = () => view.reload();
+  const [retrying, setRetrying] = createSignal(false);
+  const loadError = () => retrying() ? null : view.error;
+  const initialLoading = () => !view.data && !loadError();
+  const retryTree = async () => {
+    setRetrying(true);
+    try {
+      await view.refresh();
+    } catch {
+      // The view read retains the error for the tree's banner.
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const listPane = (
     <>
@@ -368,19 +378,21 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
       <header class="page-h">
         <SearchField label="Find in library" value={q()} onInput={setQ} onSearch={() => {}} />
         <span class="grow" />
-        <span class="muted mono" aria-label={`${shownCount()} of ${totalCount()} library items`}>
-          {shownCount() < totalCount() ? `${shownCount()} of ${totalCount()}` : totalCount()}
-        </span>
+        <Show when={view.data} fallback={<Show when={initialLoading()}><span class="muted">Loading items…</span></Show>}>
+          <span class="muted mono" aria-label={`${shownCount()} of ${totalCount()} library items`}>
+            {shownCount() < totalCount() ? `${shownCount()} of ${totalCount()}` : totalCount()}
+          </span>
+        </Show>
       </header>
-      <Show when={loadError()}>{err => <ErrorBanner text={err()} onRetry={reloadAll} />}</Show>
+      <Show when={loadError()}>{err => <ErrorBanner text={`Library items could not load: ${err()}`} onRetry={retryTree} />}</Show>
       <section class="panel">
-        <Show when={!initialLoading()} fallback={<Skeleton rows={8} />}>
+        <ListFrame pending={initialLoading() || retrying()} bar={null}>
           <CatalogueTree
             fill
             nodes={libraryTreeNodes()}
             label="Library"
             selectedId={selectedTreeId()}
-            query={treeQuery()}
+            query={view.data ? treeQuery() : ''}
             collapsed={collapsedMap()}
             emptyText="No matching items."
             onToggle={toggleTreeFolder}
@@ -393,7 +405,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
               if (!Array.isArray(node.children) && node.id !== CHANGES_ID) setMenu({ node, at });
             }}
           />
-        </Show>
+        </ListFrame>
         <Show when={menu()}>{m => (
           <ContextMenu
             at={m().at}
@@ -459,12 +471,8 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
         />
       )}</Show>
 
-      <Show when={changesOp.error || takeable().length > 0 || notInRepo().length > 0}>
+      <Show when={takeable().length > 0 || notInRepo().length > 0}>
         <DetailSection title="Needs a look">
-          <Show when={changesOp.error}>{err => (
-            <ProblemRow severity="failure" title="Changes could not be read" facts={err()}
-              actions={[{ label: 'Retry', icon: actions.retry, primary: true, onClick: () => void changesOp.reload() }]} />
-          )}</Show>
           <Show when={takeable().length > 0}>
             <ProblemRow
               severity="warning"
@@ -487,12 +495,8 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
         </DetailSection>
       </Show>
 
-      <Show when={recentRecs.error || (recentRecs.data?.changes.length ?? 0) > 0}>
+      <Show when={(recentRecs.data?.changes.length ?? 0) > 0}>
         <DetailSection title={`Recommendations this week · ${recentRecs.data?.changes.length ?? 0}`}>
-          <Show when={recentRecs.error}>{err => (
-            <ProblemRow severity="failure" title="Recommendations could not be read" facts={err()}
-              actions={[{ label: 'Retry', icon: actions.retry, primary: true, onClick: () => void recentRecs.reload() }]} />
-          )}</Show>
           <ul class="live-list" aria-label="Recommendations this week">
             <For each={recentRecs.data?.changes ?? []}>{c => {
               const name = c.methodName ?? c.methodId;
@@ -506,14 +510,16 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
         </DetailSection>
       </Show>
 
-      <div class="ftiles">
-        <FigureTile label="Agents active in 30 days" value={{ value: agentsActive(), basis: 'measured' }} of={agentItems().length}
-          trend={[]} trendLabel="Agents active in 30 days" />
-        <FigureTile label="Pipelines that ran" value={{ value: pipelinesRan(), basis: 'measured' }} of={pipelineItems().length}
-          trend={[]} trendLabel="Pipelines that ran in 30 days" />
-        <FigureTile label="Bots awake" value={{ value: botsAwake(), basis: 'measured' }} of={botItems().length}
-          trend={[]} trendLabel="Bots awake" />
-      </div>
+      <Show when={view.data}>
+        <div class="ftiles">
+          <FigureTile label="Agents active in 30 days" value={{ value: agentsActive(), basis: 'measured' }} of={agentItems().length}
+            trend={[]} trendLabel="Agents active in 30 days" />
+          <FigureTile label="Pipelines that ran" value={{ value: pipelinesRan(), basis: 'measured' }} of={pipelineItems().length}
+            trend={[]} trendLabel="Pipelines that ran in 30 days" />
+          <FigureTile label="Bots awake" value={{ value: botsAwake(), basis: 'measured' }} of={botItems().length}
+            trend={[]} trendLabel="Bots awake" />
+        </div>
+      </Show>
     </article>
   );
 

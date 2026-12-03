@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestLibraryView(t *testing.T) {
 		updated time.Time
 		pin     string
 	}{
-		{"lv-1", now.Add(-time.Hour), now, `[{"kind":"agent","id":"baseline","revision":"1"}]`},
+		{"lv-1", now.Add(-time.Hour), now, `[{"kind":"agent","id":"baseline","revision":"1"},{"kind":"pipeline","id":"lv-pipeline","revision":1}]`},
 		{"lv-2", nil, now, `[{"kind":"agent","id":"baseline","revision":"1"}]`},
 		{"lv-old", now.Add(-40 * 24 * time.Hour), now.Add(-40 * 24 * time.Hour), `[{"kind":"agent","id":"baseline","revision":"1"}]`},
 		{"lv-draft", now.Add(-time.Hour), now, `[{"kind":"agent","id":"baseline","revision":"1","draft":true}]`},
@@ -39,6 +40,10 @@ func TestLibraryView(t *testing.T) {
 			}
 		}
 	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO execution_totals (execution_id, tokens_input, tokens_output, wall_ms)
+	 VALUES ('lv-1', 13, 7, 1234), ('lv-old', 100, 100, 9999), ('lv-draft', 100, 100, 9999)`); err != nil {
+		t.Fatal(err)
+	}
 	var got contract.LibraryViewReply
 	e.opInto(t, "library_view", map[string]any{}, e.ownerHeaders(), &got)
 	var agents contract.DefinitionListReply
@@ -54,8 +59,8 @@ func TestLibraryView(t *testing.T) {
 		if a.Last30.Runs != runs[a.Id] || a.Last30.Succeeded > a.Last30.Runs {
 			t.Fatalf("%s: %d runs in the view, %d in definition_list", a.Id, a.Last30.Runs, runs[a.Id])
 		}
-		if a.Id == "baseline" && a.Last30.Runs != 2 {
-			t.Fatalf("baseline: the started and the unstarted run of the window, not the old or the draft one: %d", a.Last30.Runs)
+		if a.Id == "baseline" && (a.Last30.Runs != 2 || a.Last30.Tokens != 20 || a.Last30.WallMsMedian == nil || *a.Last30.WallMsMedian != 1234) {
+			t.Fatalf("baseline: expected both recent runs, with usage from the one that has totals: %+v", a.Last30)
 		}
 		if r := a.Last30.Resources; r == nil || r.Tokens.Total != nil || len(r.Cost) != 0 {
 			t.Fatalf("%s: last30 carries a resource rollup: %+v", a.Id, r)
@@ -64,4 +69,21 @@ func TestLibraryView(t *testing.T) {
 	if got.Pipelines == nil || got.Methods == nil || got.Skills == nil || got.Bots == nil || got.Recommendations == nil || got.Changes.Versions.Hosts == nil {
 		t.Fatalf("every list is present (empty, not null): %+v", got)
 	}
+}
+
+// The recent usage query must not spool the wide pinned execution rows before aggregating under app RLS.
+func TestLibraryUsagePlan(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	var got contract.DbExplainReply
+	e.opInto(t, "db_explain", map[string]any{"view": "library_view"}, e.ownerHeaders(), &got)
+	for _, s := range got.Statements {
+		if !strings.Contains(s.Sql, "jsonb_array_elements(e.definitions)") {
+			continue
+		}
+		if s.Plan == "" || s.Error != nil || strings.Contains(s.Plan, "CTE Scan") {
+			t.Fatalf("expected recent usage to stream pin rows under RLS: %+v", s)
+		}
+		return
+	}
+	t.Fatal("library_view did not explain its recent usage query")
 }

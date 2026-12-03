@@ -62,6 +62,8 @@ Three columns ([OR-24](../owner-rules.md)). Shell header: title, New (`plus`, a 
 
 The tree and the idle page read one view, `library_view` ([data layer](../../designs/fleet-data-layer.md)): the agents, pipelines and methods with their 30-day runs (no resource rollup; an opened definition reads `definition_usage`), the skills, the focus's bots, the drift of Changes (`system_changes`) and this week's recommendations. It rereads on definition, recommendation, bot and question changes, at most once in 2 s; host observations do not reread it. An opened item reads as its root's spec says: `catalogue`, `definition_get`, `definition_usage`, `pipeline_get`, `bot_get`, `definition_take_repository`, `definition_export`. The tree stays mounted while a definition loads ([OR-47](../owner-rules.md)).
 
+The roots and search appear while the scoped view loads. The shared list progress strip and loading label stay visible until the item rows and counts are available. Search text entered during loading applies when the rows arrive. A failed read keeps the roots and any cached rows visible and offers Retry in the tree. Quiet refreshes keep the cached tree usable. A manual retry shows the progress strip while keeping any cached rows visible.
+
 ## Review of the current build
 
 Checked against the [product map](../product-map.md) rows for Library and Bots.
