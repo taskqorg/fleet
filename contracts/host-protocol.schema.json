@@ -3161,6 +3161,7 @@
         "hostId": {"type": "string"},
         "commandId": {"type": "string"},
         "executionId": {"type": "string"},
+        "agentToolKey": {"type": "string", "description": "Executor journal key for records that wait for a coordinator reply."},
         "requestId": {"type": "string"},
         "action": {"type": "string"},
         "projectId": {"type": "string"},

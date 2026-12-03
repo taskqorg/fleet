@@ -3398,6 +3398,7 @@ func (v *PublishingCommandPayload) Validate() error {
 // PublishingHostRecord: Host report of a confirmed publishing observation or command result.
 type PublishingHostRecord struct {
 	Action            *string         `json:"action,omitempty"`
+	AgentToolKey      *string         `json:"agentToolKey,omitempty"`
 	AutoMergeEnabled  *bool           `json:"autoMergeEnabled,omitempty"`
 	BaseBranch        *string         `json:"baseBranch,omitempty"`
 	Branch            string          `json:"branch"`

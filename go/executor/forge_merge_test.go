@@ -1,14 +1,116 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
+
+// Exercise the native worker's journal and outbox with invented forge and coordinator replies.
+func TestLegacyGitLabAutoMergeReceivesAdmission(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", dir)
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const glab = `#!/bin/sh
+case "$*" in
+  *"/merge_requests/7/merge"*)
+    case "$*" in
+      *"--method PUT"*"sha=` + head + `") echo '{"iid":7,"state":"merged"}' ;;
+      *) exit 2 ;;
+    esac ;;
+  *"/merge_requests/7")
+    echo '{"iid":7,"state":"opened","target_branch":"main","source_branch":"fleet/invented","sha":"` + head + `","head_pipeline":{"status":"success","sha":"` + head + `"}}' ;;
+  *"/statuses")
+    echo '[{"name":"code-review","status":"success","sha":"` + head + `"}]' ;;
+  *) exit 2 ;;
+esac
+`
+	for name, body := range map[string]string{"glab": glab, "config.yml": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, problemCode, wantError string
+		checked                      bool
+	}{
+		{name: "admitted", checked: true},
+		{name: "held", checked: true, problemCode: "P-1", wantError: "merge is waiting for P-1"},
+		{name: "unconfirmed", wantError: "Fleet merge permission preflight unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetRetryRows(t)
+			db := journal(t)
+			defer db.Close()
+			ctx := forgeContext{
+				Provider: "gitlab", Host: "gitlab.example.test", Repo: "invented/project",
+				Repositories: "gitlab.example.test/invented/project",
+				Base:         "main", Branch: "fleet/invented", Number: 7, AutoMerge: true, MergeMethod: "squash",
+				HostId: "fixture-host", ProjectId: "fixture-project", CommandId: "fixture-command", ExecutionId: "fixture-execution",
+				Store: dir, Home: dir, CredentialHome: dir, Journal: filepath.Join(journalDir(db), "journal.sqlite"),
+				SkipWorktreeHead: true, ReportPublishing: true,
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var rec contract.PublishingHostRecord
+				decoder := json.NewDecoder(r.Body)
+				decoder.DisallowUnknownFields()
+				if r.URL.Path != contract.RoutePublishingRecord.Path || decoder.Decode(&rec) != nil ||
+					str0(rec.Action) != contract.ForgeMergeScopeCheck || rec.HeadSha != head ||
+					rec.Branch != ctx.Branch || str0(rec.BaseBranch) != ctx.Base || rec.Number != ctx.Number {
+					t.Errorf("unexpected admission request: %+v", rec)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{
+					Ok: true, MergeScopeChecked: new(tc.checked), ProblemCode: optStr(tc.problemCode),
+				})
+			}))
+			defer srv.Close()
+			type result struct {
+				value M
+				err   error
+			}
+			done := make(chan result, 1)
+			go func() {
+				v, err := executePublishingAction(ctx, "request_merge", publishingArgs{ExpectedHeadSha: new(head)})
+				done <- result{v, err}
+			}()
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			deadline := time.After(5 * time.Second)
+			for count(db, "outbox") == 0 {
+				select {
+				case r := <-done:
+					t.Fatalf("merge ended before asking for admission: %v", r.err)
+				case <-deadline:
+					t.Fatal("executor did not journal merge admission")
+				case <-ticker.C:
+				}
+			}
+			if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil {
+				t.Fatal(err)
+			}
+			got := <-done
+			if tc.wantError != "" {
+				if got.err == nil || !strings.Contains(got.err.Error(), tc.wantError) {
+					t.Fatalf("merge did not stop at preflight: %+v, %v", got.value, got.err)
+				}
+			} else if got.err != nil || got.value["requested"] != true || got.value["headSha"] != head {
+				t.Fatalf("admitted GitLab merge did not reach the provider: %+v, %v", got.value, got.err)
+			}
+		})
+	}
+}
 
 // Invented provider responses exercise the same host credential route used by
 // readiness and merge. No network or real credential store is needed.
