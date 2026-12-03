@@ -300,6 +300,16 @@ func TestFleetReviewPlacement(t *testing.T) {
 	if string(reply.Access) != `"write"` || string(reply.Branch) != "true" {
 		t.Fatalf("the legacy preset's explicit checkout override changed: %+v", reply)
 	}
+	var saved projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "legacy-saved", "id": "legacy-saved", "content": doc{
+		"settings": doc{"id": "legacy-saved", "name": "Invented saved preset", "roles": doc{"reviewer": claudeReviewProfile},
+			"contextFiles": []string{"rules.md"}, "presets": []doc{{"id": "review", "name": "Review", "role": "reviewer", "access": "write"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review preset fixture."}},
+	}}, e.ownerHeaders(), &saved)
+	e.opInto(t, "session_start", doc{"projectId": "legacy-saved", "preset": "review", "requestId": "legacy-saved-checkout"}, e.ownerHeaders(), &reply)
+	if string(reply.Access) != `"write"` || string(reply.Branch) != "true" {
+		t.Fatalf("the legacy preset's saved checkout defaults changed: %+v", reply)
+	}
 	var canaryPresets contract.SessionPresetsReply
 	e.opInto(t, "session_presets", doc{"projectId": canary}, e.ownerHeaders(), &canaryPresets)
 	for _, preset := range canaryPresets.Presets {

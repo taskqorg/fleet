@@ -149,11 +149,17 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 	}
 	if pipelineEvery <= 0 {
 		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
-			n, err := q.db().PipelineWakeReviewerWaits(q.ctx(), time.Now())
-			if err != nil || n == 0 {
+			now := time.Now()
+			runs, err := q.db().PipelineReviewerWaitsDueForWake(q.ctx(), now)
+			if err != nil {
 				return err
 			}
-			return kitNotify(q, "pipeline")
+			for _, run := range runs {
+				if err := kitWake(q, "pipeline", run, now); err != nil {
+					return err
+				}
+			}
+			return nil
 		}); err != nil {
 			return err
 		}

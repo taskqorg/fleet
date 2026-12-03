@@ -1270,8 +1270,12 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		(pre == nil || fleetReviewPreset(pid, *pre, role, profileID))
 	// The older preset exposes checkout overrides for Claude and custom profiles. Explicit provider choices and
 	// Codex still use managed, detached review regardless of any legacy presentation.
-	legacyCheckout := pre != nil && pre.ID == "review" && !given["reviewer"] && fixedReview != reviewCodex &&
-		(r.Access != nil && *r.Access == "write" || isTrue(r.Branch))
+	legacyCheckout := false
+	if pre != nil && pre.ID == "review" && !given["reviewer"] && fixedReview != reviewCodex {
+		savedWrite := r.Access == nil && pre.Access == "write"
+		savedBranch := r.Access == nil && r.Branch == nil && pre.Branch
+		legacyCheckout = savedWrite || savedBranch || r.Access != nil && *r.Access == "write" || isTrue(r.Branch)
+	}
 	if given["reviewer"] && (!scopedReview || reviewer != reviewAuto && reviewProfileID(reviewer) == "") {
 		return none, fail(400, "Reviewer choice requires the standard Fleet Review")
 	}
