@@ -419,11 +419,6 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	if err != nil || p.State != "open" || p.StallStage == nil || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
 		return err
 	}
-	if previous.TaskID != "" {
-		if refused, err := taskRetryRefused(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil || refused {
-			return err
-		}
-	}
 	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
 		return problemsCloseIDs(q, []string{p.ID}, "cleared")
 	}
@@ -453,6 +448,11 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if e.ExecutionID != latest.ID || !p.StallSince.Equal(idleStallSince(t, latest, taskIdleInterval())) ||
 			e.Key != nil && *e.Key != e.stallKey(t, *p.StallSince) {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
+	}
+	if previous.TaskID != "" {
+		if refused, err := taskRetryRefused(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil || refused {
+			return err
 		}
 	}
 	if p.QuestionID != nil {

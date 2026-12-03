@@ -670,7 +670,21 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 					}
 					for _, stall := range stalls {
 						if stall.TaskID == taskID {
-							return advanceWorkStall(q, now, stall, true, false)
+							if err := advanceWorkStall(q, now, stall, true, false); err != nil {
+								return err
+							}
+							item, err := q.db().ProblemGet(q.ctx(), stall.ID)
+							if err != nil || item.State != "open" || item.QuestionID != nil {
+								return fmt.Errorf("refused retry escalated the stall: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							}
+							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
+								return err
+							}
+							item, err = q.db().ProblemGet(q.ctx(), stall.ID)
+							if err != nil || item.State != "closed" {
+								return fmt.Errorf("obsolete stall cleanup was skipped: state=%s error=%v", item.State, err)
+							}
+							return nil
 						}
 					}
 					return errors.New("missing seeded stall")
