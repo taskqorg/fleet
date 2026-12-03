@@ -428,22 +428,16 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 		}
 	}
 	for _, k := range keys {
-		switch k.State {
-		case "active":
-			// With one active key, a call that succeeded after the complaint (a top-up, a new billing cycle) went through
-			// that key, so the complaint is over; with several, the success may be another key's.
-			if k.Problem != nil && problem == "" && (active > 1 || k.Problem.At > call.OkStartedAt) {
-				problem = fmt.Sprintf("Key %s: HTTP %d", k.Fingerprint, k.Problem.Status)
-				if creditStatus(k.Problem.Status) {
-					// An account problem, not a bad key: the plan or the credits ran out (Tavily 432 and 433).
-					problem, credits = fmt.Sprintf("Key %s: the plan's credits are used up (HTTP %d)", k.Fingerprint, k.Problem.Status), true
-				}
-			}
-		case "disabled":
-			if problem == "" {
-				problem = "Key " + k.Fingerprint + " disabled: " + deref(k.DisabledReason)
-			}
+		// Disabled keys are history. A newer success clears the complaint with one active key; with several,
+		// the success may belong to another key.
+		if k.State != "active" || k.Problem == nil || (active == 1 && k.Problem.At <= call.OkStartedAt) {
+			continue
 		}
+		problem = fmt.Sprintf("Key %s: HTTP %d", k.Fingerprint, k.Problem.Status)
+		if creditStatus(k.Problem.Status) {
+			problem, credits = fmt.Sprintf("Key %s: the plan's credits are used up (HTTP %d)", k.Fingerprint, k.Problem.Status), true
+		}
+		break
 	}
 	n := int64(active)
 	it := contract.AccessItem{Id: "connection:" + c.Name, Group: g.group, Name: c.Name, Provider: c.Provider, Kind: "key",
