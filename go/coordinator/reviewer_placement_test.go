@@ -293,6 +293,13 @@ func TestFleetReviewPlacement(t *testing.T) {
 	if code, body := create(canary, codexReviewProfile); code != 200 {
 		t.Fatalf("mapped Codex reviewer rejected: %d %v", code, body)
 	}
+	if code, body := create("legacy-review", claudeReviewProfile); code != 200 {
+		t.Fatalf("mapped Claude reviewer rejected: %d %v", code, body)
+	}
+	e.opInto(t, "session_start", doc{"projectId": "legacy-review", "preset": "review", "requestId": "legacy-write", "access": "write"}, e.ownerHeaders(), &reply)
+	if string(reply.Access) != `"write"` || string(reply.Branch) != "true" {
+		t.Fatalf("the legacy preset's explicit checkout override changed: %+v", reply)
+	}
 	var canaryPresets contract.SessionPresetsReply
 	e.opInto(t, "session_presets", doc{"projectId": canary}, e.ownerHeaders(), &canaryPresets)
 	for _, preset := range canaryPresets.Presets {
@@ -412,6 +419,12 @@ func TestFleetReviewPlacement(t *testing.T) {
 	}, e.ownerHeaders(), &reply)
 	dispatch()
 	assert(reply.SessionId, "codex-host", codexReviewProfile, "")
+
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE session_id=$1`, reply.SessionId)
+	lifecycleSQL(t, e, `UPDATE definition SET retired_at=now() WHERE kind='agent' AND id=$1`, claudeReviewProfile)
+	missingClaude := start("fallback-missing-claude-profile", "", "")
+	dispatch()
+	assert(missingClaude, "codex-host", codexReviewProfile, "")
 }
 
 // Status-only provider events and expired windows must not be confused with a current numeric observation.

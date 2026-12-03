@@ -1248,7 +1248,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}](project).Roles[role])
 	} else if !givenProfile && pre != nil {
 		r, id, _, unavailable := resolvePreset(q, *pre, project)
-		if unavailable != "" {
+		if unavailable != "" && !fleetReviewPreset(pid, *pre, r, id) {
 			return none, fail(400, unavailable)
 		}
 		role, profileID = r, id
@@ -1268,10 +1268,14 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	fixedReview := standardReviewChoice(profileID)
 	scopedReview := mappedReviewer && role == "reviewer" && !givenProfile && fixedReview != "" &&
 		(pre == nil || fleetReviewPreset(pid, *pre, role, profileID))
+	// The older preset exposes checkout overrides for Claude and custom profiles. Explicit provider choices and
+	// Codex still use managed, detached review regardless of any legacy presentation.
+	legacyCheckout := pre != nil && pre.ID == "review" && !given["reviewer"] && fixedReview != reviewCodex &&
+		(r.Access != nil && *r.Access == "write" || isTrue(r.Branch))
 	if given["reviewer"] && (!scopedReview || reviewer != reviewAuto && reviewProfileID(reviewer) == "") {
 		return none, fail(400, "Reviewer choice requires the standard Fleet Review")
 	}
-	if pid != "" && reviewer == "" && fixedReview != "" {
+	if pid != "" && reviewer == "" && fixedReview != "" && !legacyCheckout {
 		reviewer = fixedReview
 		if scopedReview && pid == fleetReviewProject && fixedReview == reviewClaude && deref(r.Account) == "" {
 			reviewer = reviewAuto // preserve the default of the existing Fleet Review picker
@@ -1283,7 +1287,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if profileID == codexReviewProfile && pid != fleetReviewProject && presetSettingsOf(project).Roles["reviewer"] != codexReviewProfile {
 		return none, fail(403, "Codex reviewer requires the project reviewer role")
 	}
-	if mappedReviewer {
+	if mappedReviewer && reviewer != reviewAuto {
 		if err := validateReviewerProfile(roleProfile(q, profileID)); err != nil {
 			return none, err
 		}
@@ -1348,7 +1352,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		branch = *r.Branch
 	}
-	if reviewer != "" || mappedReviewer {
+	if reviewer != "" || mappedReviewer && !legacyCheckout {
 		if given["access"] && access != "read" || given["branch"] && branch || given["siteTargetId"] {
 			return none, fail(400, "Reviewers use a detached read-only checkout")
 		}

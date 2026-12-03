@@ -469,7 +469,7 @@ func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, 
 		return fail(409, "Review pipeline step is unavailable")
 	}
 	if !fleetReviewStep(run, run.def(index)) {
-		return nil
+		return fail(403, "Pipeline evidence must come from its native reviewer step")
 	}
 	if taskID != "" && firstString(run.DeliveryID, run.TaskID) != taskID {
 		return fail(403, "Pipeline review belongs to another task or has no task binding")

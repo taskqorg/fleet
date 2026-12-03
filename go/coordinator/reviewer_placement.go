@@ -273,7 +273,7 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchContext, pipeline *runRecord, index int) ([]*candidate, error) {
 	if pipeline != nil {
 		mapped := presetSettingsOf(projectSettingsOf(q, pipeline.project())).Roles["reviewer"]
-		if mapped != "" {
+		if mapped != "" && standardReviewChoice(mapped) == "" {
 			profile, err := readTrustedProfile(q, mapped)
 			if err == nil {
 				err = validateReviewerProfile(profile)
