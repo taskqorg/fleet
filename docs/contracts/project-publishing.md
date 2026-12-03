@@ -28,6 +28,7 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
   Only the duty bot may ask the owner. Include delivery, evidence, needed authority, options, consequences and recommendation. Show the question in the task, bot conversation, Needs you and authorized private Telegram.
   Confirmed head or run changes, closure, resolution or relevant grant changes withdraw it. Admit one answer to the ordinary bot queue under current authority. Answers grant no credentials, CI run or policy bypass.
 - **Fencing.** Mutations carry `requestId`, retain `sourceExecutionId`, fence moved heads with `expectedHeadSha` and enforce review, CI and merge policy without admin bypass.
+  The GitHub App merge preflight returns HTTP 409 when it finds no open PR on the expected head. Read PR status before retrying. Failures to read the provider or publisher remain errors.
 - **Provider polling.** Three identical consecutive HTTP 400, 403 or 404 failures open one Problem per target for Delivery repository polls, shared Runners workflow lists and Telegram command menus.
   Persist cooldowns across restarts. For continued refusals, retry on the first eligible poll after 1, 5, 15 and then 60 minutes.
   A different response resets the streak. Success clears the Problem. Explicitly unavailable Telegram chats or members are skipped and clear their Problems. Required Delivery reads retain last observed data and age during cooldowns.

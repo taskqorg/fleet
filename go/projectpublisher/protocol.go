@@ -43,6 +43,9 @@ const (
 	DraftPackPrefix          = "draft-pack-"
 )
 
+// MergeTargetConflict is the operation reply's error text for a rejected merge preflight.
+const MergeTargetConflict = "merge target is not open on the expected head; read PR status before retrying"
+
 func DraftPackID(execution, request string) string {
 	return fmt.Sprintf("%s%x", DraftPackPrefix, sha256.Sum256([]byte(execution+"\x00"+request)))
 }
