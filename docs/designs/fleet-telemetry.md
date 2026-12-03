@@ -173,7 +173,7 @@ The summary exposes the fields from the latest heartbeat at the reported time an
 
 ### Host metrics series
 
-`host_metrics_series` reads one host's executor check heartbeats from ClickHouse. It requires full system access and takes `hostId` and an optional `window` of `1h` (default), `6h` or `24h`. Points are ordered by heartbeat start and report `load1`, `cpus`, `memFree`, `memTotal`, `swapUsed`, `swapTotal`, `swapInPages` and `swapOutPages`. Memory and swap occupancy use bytes. Swap-in and swap-out use Linux pages per interval. Absent metrics stay absent, measured zero stays zero, and intervals with no heartbeat have no point. An unavailable store returns 503.
+`host_metrics_series` reads one host's executor check heartbeats from ClickHouse. It requires full system access and takes `hostId` and an optional `window` of `1h` (default), `6h` or `24h`. The reply includes the end of the query window in Unix milliseconds as `to`. Points are ordered by heartbeat start and report `load1`, `cpus`, `memFree`, `memTotal`, `swapUsed`, `swapTotal`, `swapInPages` and `swapOutPages`. Memory and swap occupancy use bytes. Swap-in and swap-out use Linux pages per interval. Absent metrics stay absent, measured zero stays zero, and intervals with no heartbeat have no point. An unavailable store returns 503.
 
 ### Process readings
 

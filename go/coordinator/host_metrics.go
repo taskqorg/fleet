@@ -40,10 +40,12 @@ func hostMetricsSeries(q *Request, r *contract.HostMetricsSeriesRequest) (contra
 	if spanStore == nil {
 		return contract.HostMetricsSeriesReply{}, fail(503, "Span store unavailable")
 	}
+	to := nowMs()
 	var points []contract.HostMetricsPoint
 	if err := spanStore.Query(q.ctx(), `SELECT `+hostMetricColumns+` FROM span WHERE `+executorHeartbeat+`
-	AND host_id = {host:String} AND start >= now64() - toIntervalHour({hours:UInt32}) AND start <= now64()
-	ORDER BY start, trace_id, span_id`, map[string]string{"host": r.HostId, "hours": hours}, &points); err != nil {
+	AND host_id = {host:String} AND start >= fromUnixTimestamp64Milli({to:Int64}) - toIntervalHour({hours:UInt32})
+	AND start <= fromUnixTimestamp64Milli({to:Int64})
+	ORDER BY start, trace_id, span_id`, map[string]string{"host": r.HostId, "hours": hours, "to": strconv.FormatInt(to, 10)}, &points); err != nil {
 		return contract.HostMetricsSeriesReply{}, fail(503, "Span store unavailable")
 	}
 	if points == nil {
@@ -52,7 +54,7 @@ func hostMetricsSeries(q *Request, r *contract.HostMetricsSeriesRequest) (contra
 	for i := range points {
 		points[i].At = chTime(points[i].At)
 	}
-	return contract.HostMetricsSeriesReply{HostId: r.HostId, Window: window, Points: points}, nil
+	return contract.HostMetricsSeriesReply{HostId: r.HostId, Window: window, Points: points, To: to}, nil
 }
 
 const (
@@ -105,7 +107,7 @@ func hostPressureFindings(beats []hostPressureBeat, now time.Time) []contract.Fi
 		return nil
 	}
 	latest := beats[0]
-	topCPU := latest.topCPU()
+	topCPU := parseHostTopCPU(latest.CPUAttrs)
 	consumers := hostConsumerSummary(topCPU, parseHostTop(latest.Top))
 	finding := func(rule, cause string, value float64, message string) contract.Finding {
 		return contract.Finding{Rule: rule, Subject: latest.HostID, Value: value,
@@ -185,10 +187,10 @@ func consecutiveHostBeats(beats []hostPressureBeat, now time.Time) ([]time.Time,
 	return starts, true
 }
 
-func (b hostPressureBeat) topCPU() []contract.HostCPUConsumer {
+func parseHostTopCPU(attrs map[string]string) []contract.HostCPUConsumer {
 	var data strings.Builder
 	for i := 0; ; i++ {
-		part, ok := b.CPUAttrs["fleet.top_cpu."+strconv.Itoa(i)]
+		part, ok := attrs["fleet.top_cpu."+strconv.Itoa(i)]
 		if !ok {
 			break
 		}
@@ -210,7 +212,7 @@ func sustainedHostCPU(beats []hostPressureBeat, starts []time.Time, latest []con
 		}
 		top := latest
 		if i > 0 {
-			top = b.topCPU()
+			top = parseHostTopCPU(b.CPUAttrs)
 		}
 		elapsed := starts[0].Sub(starts[i]).Seconds()
 		candidates = slices.DeleteFunc(candidates, func(c contract.HostCPUConsumer) bool {
