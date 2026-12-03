@@ -114,7 +114,7 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 				}
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,profile_id,started_at,ended_at)
 					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,'fleet','codex-designer',now(),now())`, newID(), taskID, sid)
-				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 					t.Fatal(err)
 				}
 				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
