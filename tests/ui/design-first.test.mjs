@@ -144,6 +144,9 @@ test('impact spots shared dependencies, unmapped app edits and removed scenes', 
   assert.equal(designImpact([token], scenes).affected.length, scenes.length);
   const deleted = taskScene.replace('tasks', 'removed');
   assert.deepEqual(designImpact([deleted, 'app/src/views/tasks.tsx'], scenes).unknown, ['app/src/views/tasks.tsx', deleted]);
+  const protectedPaths = ['contracts/ops.schema.json', 'docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go',
+    'go/update/ui.go', 'scripts/app-originals-fixture.ts', 'standalone.txt'];
+  assert.deepEqual(designImpact(protectedPaths, scenes).unknown, protectedPaths);
 });
 
 test('managed capture stops on a missing frame or stored receipt and still closes the browser', async () => {

@@ -159,6 +159,8 @@ For idle executors, worst case from enable-auto-merge to the last executor, PDS1
 
 `design_verifier_status` exposes the Fleet issuer registration and authenticated provider and check observations. The service reports using the project-scoped `fleet-design-verifier` machine identity. `design_verifier_evidence` resolves candidate task and writer identity from Fleet's exact-head managed publishing records and revalidates the active sealed decision and original bytes. The GitHub issuer key stays in its protected systemd credential. Installation, rotation and readiness are in the [verifier runbook](../../deploy/design-verifier/README.md).
 
+The verifier classifies backend Go and SQL, ordinary Markdown documentation, and known nonvisual repository scripts and tests from the exact candidate diff. A diff containing only those paths passes without a normal-route policy. App and shared browser inputs, design-system inputs, browser asset serving and unknown paths still require protected impact review.
+
 Managed publishing has its own host mediator and project grant. `project-publishing/capabilities` and `project-publishing/status` read that path without exposing credentials. Its exact-head `code-review` status and the protected App's `design-approval` check establish different facts.
 
 For the [minor UI fast-track](../design-system/README.md#minor-ui-fast-track), managed publishing requires retained evidence before readiness and merge. Review checks scope and exact-head screenshots and regression results. Qualify trusted fast-track verification for both PR heads and merge-group trees before enrolling `design-approval` in the main ruleset.
