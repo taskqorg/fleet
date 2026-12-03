@@ -462,10 +462,11 @@ function BotTasksTable(props: { tasks: BotTask[]; projectNames: Map<string, stri
   </ul>;
 }
 
-function RunState(props: { run: BotRun }) {
+function RunState(props: { run: BotRun; lastObserved?: boolean }) {
   return (
     <Show when={props.run.observation === 'unconfirmed' || !VALID_BOT_RUN_STATES.has(props.run.state)} fallback={
       <><StateBadge family="botRun" state={asBotRunState(props.run.state)} />
+        <Show when={props.lastObserved}><span class="muted">Last observed</span></Show>
         <Show when={props.run.quiet}><span class="muted">Quiet</span></Show></>
     }>
       <span class="badge t-attention bot-run-unknown"><Icon name="circle-dashed" /> Unknown outcome</span>
@@ -488,6 +489,7 @@ function BotRunsTab(props: {
   const [query, setQuery] = useSearchBox(() => props.query, props.onSearch);
   const frame = useContext(RouteFrameContext);
   const current = () => props.read.state === 'current' && !props.read.stale && !props.read.error;
+  const currentRuns = createMemo(() => new Set(current() ? props.read.data?.runs.map(run => run.id) : []));
   createEffect(() => {
     const focus = frame?.frame.returning.value?.snapshot.focus;
     const missing = focus?.match(/data-return-key="run-([^"]+)"/)?.[1];
@@ -519,7 +521,7 @@ function BotRunsTab(props: {
         </Show>}>
           <ul class="bot-run-history" aria-label="Bot runs">
             <For each={filtered()} keyed={row => row.id}>{row =>
-                <RunHistoryRow state={<RunState run={row()} />} title={row().automation?.name || wakeLabel(row().cause)}
+                <RunHistoryRow state={<RunState run={row()} lastObserved={!currentRuns().has(row().id)} />} title={row().automation?.name || wakeLabel(row().cause)}
                 summary={[
                   wakeLabel(row().cause),
                   row().automation ? `Revision ${row().automation?.revision ?? 'unavailable'}` : undefined,
