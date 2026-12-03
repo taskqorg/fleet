@@ -692,6 +692,13 @@ func init() {
 		for key := range p {
 			if strings.EqualFold(key, "canEdit") || strings.EqualFold(key, "retentionPolicy") || strings.EqualFold(key, "repositorySource") {
 				delete(p, key)
+				continue
+			}
+			for _, observed := range []string{"revision", "contentSha", "repoSha", "sourceState"} {
+				if key != observed && strings.EqualFold(key, observed) {
+					delete(p, key)
+					break
+				}
 			}
 		}
 		res, err := optionalContextResources(q, r.ProjectId)
