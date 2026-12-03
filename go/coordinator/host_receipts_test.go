@@ -10,6 +10,47 @@ import (
 	"fleet/coordinator/db"
 )
 
+// A workspace teardown on a reused execution ID owns only its command status.
+// An early busy refusal must leave the turn and its eventual start receipt in control.
+func TestTeardownReceiptPreservesActiveTurn(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, run, start, teardown = "windows", "fixture-run", "fixture-start", "fixture-teardown"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO session (id) VALUES ('fixture-session');
+	 INSERT INTO execution (id,kind,state,observation,session_id,host_id,harness,started_at,data)
+	 VALUES ('fixture-run','agent_run','running','confirmed','fixture-session','windows','codex',now(),'{}');
+	 INSERT INTO command (id,execution_id,session_id,host_id,kind,status) VALUES
+	 ('fixture-start','fixture-run','fixture-session','windows','start','started'),
+	 ('fixture-teardown','fixture-run','fixture-session','windows','teardown','pending');`)
+	check := func(stage, wantState, wantCommand string, wantEnded bool) {
+		t.Helper()
+		var state, observation, problem, command string
+		var ended, endEvent bool
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.state::text,e.observation::text,coalesce(e.problem,''),c.status::text,
+		 e.ended_at IS NOT NULL, EXISTS (SELECT 1 FROM event WHERE id='ended:'||e.id)
+		 FROM execution e JOIN command c ON c.execution_id=e.id WHERE e.id=$1 AND c.id=$2`, run, teardown).
+			Scan(&state, &observation, &problem, &command, &ended, &endEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state != wantState || observation != "confirmed" || problem != "" || command != wantCommand || ended != wantEnded || endEvent != wantEnded {
+			t.Errorf("%s: state=%s observation=%s problem=%q teardown=%s ended=%t endEvent=%t", stage, state, observation, problem, command, ended, endEvent)
+		}
+	}
+	replayLaunchReceipt(t, e, headers, host, teardown, run, contract.ReceiptStatusAccepted, "")
+	check("teardown accepted", "running", "accepted", false)
+	replayNativeEvent(t, e, headers, host, run, "teardown", 1000, `{"reason":"busy-launch-and-command","removed":false}`)
+	for range 2 {
+		replayLaunchReceipt(t, e, headers, host, teardown, run, contract.ReceiptStatusFailed, "")
+		check("teardown refused", "running", "failed", false)
+	}
+	replayNativeEvent(t, e, headers, host, run, "turn.completed", 1, `{"type":"turn.completed","fleetNormalized":{"lifecycle":"turn.completed","completed":true}}`)
+	replayNativeEvent(t, e, headers, host, run, "process.closed", 2, `{"exitCode":0,"stdoutClosed":true,"cleanupUnknown":false,"observedOwnedProcessesRemaining":false}`)
+	check("terminal events ingested", "running", "failed", false)
+	replayLaunchReceipt(t, e, headers, host, start, run, contract.ReceiptStatusCompleted, "")
+	check("start completed", "succeeded", "failed", true)
+}
+
 // T-FLT-141: after an unbound host move, dispatch must hand off the retained
 // context. The new thread binds to its own primary run and fences subsequent receipts.
 func TestHostMoveNativeReceipt(t *testing.T) {

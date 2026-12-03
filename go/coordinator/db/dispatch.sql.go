@@ -570,7 +570,7 @@ WITH flagged AS (
     WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='outbox.failed'
      AND ev.payload->'data'->>'route'='/api/hosts/receipts'
      AND ev.payload->'data'->>'receiptStatus' IN ('completed','failed','stopped')
-     AND c.kind NOT IN ('input','steer','stop'))) AS is_outbox_failed,
+     AND c.kind NOT IN ('input','steer','stop','teardown'))) AS is_outbox_failed,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='process.closed'
     AND ev.updated_at < now() - make_interval(secs => $1::float8))) AS is_process_closed,
@@ -581,6 +581,7 @@ WITH flagged AS (
     SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script') AND c2.status IN ('pending','accepted','started','unknown'))) AS is_terminal_cmd,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='teardown'
+    AND ev.payload->'data'->>'removed'='true'
     AND ev.updated_at < now() - make_interval(secs => $1::float8))) AS is_teardown,
   (kind IN ('agent_run','host_job') AND host_id IS NOT NULL AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM host h WHERE h.host_id=execution.host_id AND h.state='removed'
@@ -675,7 +676,7 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = $1 AND state IN ('pre
    WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='outbox.failed'
     AND ev.payload->'data'->>'route'='/api/hosts/receipts'
     AND ev.payload->'data'->>'receiptStatus' IN ('completed','failed','stopped')
-    AND c.kind NOT IN ('input','steer','stop')))
+    AND c.kind NOT IN ('input','steer','stop','teardown')))
  OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
   SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='process.closed'
    AND ev.updated_at < now() - make_interval(secs => $3::float8)))
@@ -685,6 +686,7 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = $1 AND state IN ('pre
   AND NOT EXISTS (SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script') AND c2.status IN ('pending','accepted','started','unknown')))
  OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
   SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='teardown'
+   AND ev.payload->'data'->>'removed'='true'
    AND ev.updated_at < now() - make_interval(secs => $3::float8)))
  OR (kind IN ('agent_run','host_job') AND host_id IS NOT NULL AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
   SELECT 1 FROM host h WHERE h.host_id=execution.host_id AND h.state='removed'
