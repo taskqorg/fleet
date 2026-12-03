@@ -603,11 +603,17 @@ func waitForScriptPlacement(q *Request, run *runRecord, i int, wait scriptPlacem
 
 func wakeWaitingScripts(q *Request) error {
 	return unscopedNoVal(q, func() error {
-		n, err := q.db().PipelineWakeWaitingScripts(q.ctx())
-		if err != nil || n == 0 {
+		runs, err := q.db().PipelineWaitingScriptsDueForWake(q.ctx())
+		if err != nil {
 			return err
 		}
-		return kitNotify(q, "pipeline")
+		now := time.Now()
+		for _, id := range runs {
+			if err := kitWake(q, "pipeline", id, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
