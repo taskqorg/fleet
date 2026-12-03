@@ -3,9 +3,143 @@ package main
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
+
+// A policy blocker can look like an incomplete worker turn. Keep the recovery budget untouched until
+// the addressed party answers, then deliver one ordinary continuation even if the answer is replayed.
+func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, pm = "hello-world", "invented-project-pm"
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
+		VALUES ($1, 1, 'PM', 'Routing', 'pm', '', '', '', 'UTC', false)`, pm)
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ('invented-other-pm', $1, $2, 1)`, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
+		VALUES ('invented-other-pm', 1, 'Other PM', 'Routing', 'pm', '', '', '', 'UTC', false)`)
+	lifecycleSQL(t, e, `INSERT INTO youtrack_binding (id, project_id, bot_id, instance, remote_project_id, remote_project_key,
+		issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms)
+		VALUES ('invented-binding', $1, $2, 'example.test', 'invented-project', 'INV', '{}',
+		'invented-bot-user', 'invented-reviewer', $3, 'invented-digest', 0, 0)`, project, pm, testOwnerEmail)
+	pmSession, pmRun := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, directed_by, bot_id) VALUES ($1, $2, $3, $4)`, pmSession, project, testOwnerEmail, pm)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id) VALUES ($1, $2, 'agent_run', 'running', $3, $4)`,
+		pmRun, project, pmSession, pm)
+
+	for _, kind := range []string{"technical", "product", "authority", "access"} {
+		t.Run(kind, func(t *testing.T) {
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "running")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, taskID, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
+			if kind == "technical" {
+				lifecycleSQL(t, e, `INSERT INTO youtrack_task (instance, issue_id, binding_id, project_id, task_id,
+					decision_ms, assignment_ms, assignment_authorized, issue_updated_ms)
+					VALUES ('example.test', 'invented-issue', 'invented-binding', $1, $2, 0, 0, true, 0)`, project, taskID)
+			}
+			var reply contract.QuestionAskReply
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
+				args := jsonBytes(doc{
+					"projectId": project, "taskId": taskID, "requestId": "invented-blocker-" + kind,
+					"blocker": kind, "text": "Which prerequisite should this invented task use?",
+				})
+				out, err := e.app.runOp(q, "question_ask", args, nil)
+				if err != nil {
+					return err
+				}
+				reply = out.(contract.QuestionAskReply)
+				replay, err := e.app.runOp(q, "question_ask", args, nil)
+				if err == nil && replay.(contract.QuestionAskReply).Id != reply.Id {
+					t.Error("replaying the blocker request created another question")
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			holder, humanOnly := testOwnerEmail, kind != "technical"
+			if !humanOnly {
+				holder = "bot:" + pm
+			}
+			var storedHolder, storedTask string
+			var storedHumanOnly bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, task_id, (data->>'humanOnly')::boolean
+				FROM question WHERE id=$1`, reply.Id).Scan(&storedHolder, &storedTask, &storedHumanOnly); err != nil ||
+				storedHolder != holder || deref(reply.AddressedTo) != holder || storedTask != taskID || storedHumanOnly != humanOnly {
+				t.Fatalf("stored route = (%q, %q, %t), reply = %q, error = %v", storedHolder, storedTask, storedHumanOnly, deref(reply.AddressedTo), err)
+			}
+			var pmWakes int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message m JOIN session s ON s.id=m.session_id
+				WHERE m.request_id=$1 AND s.bot_id=$2 AND s.subject=$3`, "blocker:"+reply.Id, pm, "task:"+taskID).Scan(&pmWakes); err != nil ||
+				(humanOnly && pmWakes != 0) || (!humanOnly && pmWakes != 1) {
+				t.Fatalf("direct PM wakes = %d, owner-only=%t, %v", pmWakes, humanOnly, err)
+			}
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				_, err := q.db().OpenQuestionTask(q.ctx(), db.OpenQuestionTaskParams{ID: reply.Id, BotTarget: true})
+				if err == nil {
+					t.Error("project-wide bot trigger would send another wake for the blocker")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				ex, err := getExecution(q, run)
+				if err != nil {
+					return err
+				}
+				ex.State, ex.FinishedAt = "succeeded", jsonBytes(nowMs())
+				return executionPut(q, &ex)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			var state string
+			var turns, runs int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state::text, coalesce(r.turns,0),
+				(SELECT count(*) FROM execution WHERE task_id=t.id) FROM task t LEFT JOIN task_recovery r ON r.task_id=t.id
+				WHERE t.id=$1`, taskID).Scan(&state, &turns, &runs); err != nil || state != "waiting" || turns != 0 || runs != 1 {
+				t.Fatalf("open blocker = (%s, %d recovery turns, %d executions), %v", state, turns, runs, err)
+			}
+
+			args := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
+			answerAsPM := func() error {
+				return e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+pmRun
+					_, err := e.app.runOp(q, "questions_answer", jsonBytes(args), nil)
+					return err
+				})
+			}
+			if humanOnly {
+				if err := answerAsPM(); err == nil {
+					t.Fatal("the PM bot answered an owner blocker")
+				}
+				e.opInto(t, "question_answer", args, e.ownerHeaders(), &map[string]any{})
+				e.opInto(t, "question_answer", args, e.ownerHeaders(), &map[string]any{})
+			} else {
+				for range 2 {
+					if err := answerAsPM(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			rid := "reply:" + reply.Id
+			runLifecycleWake(t, e, rid, time.Now().Add(time.Second))
+			var count int
+			var disposition string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition,
+				(SELECT count(*) FROM message WHERE request_id=$1 AND session_id=$2)
+				FROM task_wake WHERE id=$1`, rid, sid).Scan(&disposition, &count); err != nil ||
+				disposition != "ordinary message admitted" || count != 1 {
+				t.Fatalf("answer wake = (%q, %d ordinary continuations), %v", disposition, count, err)
+			}
+		})
+	}
+}
 
 // Requirement: when a worker execution on a bot-managed task calls question_ask instead of ask, the coordinator binds
 // its task, session, execution and agent asker so addressToManagingBot routes the question to that managing bot
@@ -14,7 +148,7 @@ func TestAgentQuestionAskRoutesToManagingBot(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	var created map[string]any
 	e.opInto(t, "project_create", map[string]any{"requestId": "qr-proj-1", "id": "fleet", "content": map[string]any{
-		"settings": map[string]any{"id": "fleet", "name": "Fleet", "contextFiles": []any{"rules.md"}},
+		"settings":     map[string]any{"id": "fleet", "name": "Fleet", "contextFiles": []any{"rules.md"}},
 		"contextFiles": []any{map[string]any{"path": "rules.md", "text": "Rules."}}}}, e.ownerHeaders(), &created)
 	exec := func(sql string, args ...any) {
 		t.Helper()

@@ -45,6 +45,12 @@ Before continuing a task session, [reconcile](../designs/fleet-system-management
 
 Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
 
+Before ending on a blocker that needs an answer, the worker records one addressed blocking question for the task with `question_ask`. Use the task ID and a stable request ID for the blocker. Use `blocker: "technical"` for technical and routing questions. Fleet addresses the project PM bot that manages the task, the PM from its linked YouTrack handoff, or the sole project PM, in that order. Fleet wakes the addressed PM in its task conversation under the bot's existing authority and pause controls. If Fleet cannot identify a PM, the worker asks the owner to resolve the routing prerequisite with an authority or access blocker. Use `blocker: "product"`, `"authority"` or `"access"` for decisions reserved to the Fleet owner. Fleet records these as `humanOnly`.
+
+An open blocker question fences automatic recovery. An authorized answer uses the existing durable reply wake to continue the asking session once when eligible. Transient failures remain eligible for bounded recovery.
+
+Artifact progress requires stored, required original deliverables linked to the task. Workers mark actual deliverables as required and keep diagnostic material, including blocker reports, optional. Verified review, delivery, answers and completed dependencies can also establish progress.
+
 Before retry, check external `worker_done.blockedConnection` reports against current grants and the session profile. An executor-provided server such as `fleet` follows normal bounded recovery and keeps its own operation-level access checks. Tell the owner the project and missing connection or tool for confirmed external gaps. Cross-project diagnosis needs its own read grant.
 
 Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card.

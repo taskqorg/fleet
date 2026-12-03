@@ -596,6 +596,62 @@ type questionAsk struct {
 	DirectToOwner                              bool
 }
 
+func configureTaskBlocker(q *Request, r *contract.QuestionAskRequest, ask *questionAsk) (string, error) {
+	if r.Choice != nil || r.AddressedTo != nil || ask.ExecutionID == nil || ask.TaskID == "" || deref(r.TaskId) != ask.TaskID {
+		return "", fail(400, "A blocker requires the asking execution's taskId. Omit choice and addressedTo.")
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
+		return "", err
+	}
+	task, err := taskLoad(q, ask.TaskID)
+	if err != nil {
+		return "", err
+	}
+	if deref(task.ProjectID) != ask.ProjectID || !openTask[string(task.State)] {
+		return "", fail(409, "The blocker requires an open task in this project")
+	}
+	data := questionData{Blocker: deref(r.Blocker)}
+	var holder string
+	switch data.Blocker {
+	case "technical":
+		profile := firstString(presetSettingsOf(projectSettingsOf(q, ask.ProjectID)).Roles["pm"], "pm")
+		bots, err := q.db().ProjectBlockerPMs(q.ctx(), db.ProjectBlockerPMsParams{
+			TaskID: task.ID, ProjectID: ask.ProjectID, ProfileID: profile,
+		})
+		if err != nil {
+			return "", err
+		}
+		if len(bots) == 0 || len(bots) > 1 && bots[0].Affinity == bots[1].Affinity {
+			return "", fail(409, "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite.")
+		}
+		holder = "bot:" + bots[0].ID
+	case "product", "authority", "access":
+		holder = ownerEmail(q)
+		if holder == "" {
+			return "", fail(409, "Fleet owner unavailable")
+		}
+		data.HumanOnly = true
+	default:
+		return "", fail(400, "Use technical, product, authority or access for blocker")
+	}
+	ask.Data = jsonBytes(data)
+	ask.DirectToOwner = true
+	return holder, nil
+}
+
+func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
+	bot, err := readBotFull(q, botID)
+	if err != nil {
+		return err
+	}
+	_, _, _, err = admitBotWake(q, &bot, botWakeReq{
+		Cause: "needs_you", DedupKey: "blocker:" + row.ID, Thread: "task:" + deref(row.TaskID),
+		Text:   fmt.Sprintf("Fleet assigned technical blocker %s to you. Read the task question and answer through questions_answer when you can resolve it within your authority.", deref(row.Code)),
+		SentBy: "Fleet", Source: "trigger", CheckPause: true,
+	})
+	return err
+}
+
 // askQuestionAs asks a; a task's question (but an acceptance) settles its task.
 func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	if a.TaskID == "" && deref(a.ExecutionID) != "" {
@@ -1135,6 +1191,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
+	Blocker         string            `json:"blocker,omitempty"`
 	EarlierResult   bool              `json:"earlierResult"`
 	HumanOnly       bool              `json:"humanOnly"`
 	Idle            bool              `json:"idle"`
@@ -1286,6 +1343,22 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		p := q.peopleSnapshot().person(by)
 		if q.agent != "" || q.caller != nil || q.person == nil || by != q.person.Email || p == nil || p.machine() {
 			return nil, fail(403, "This question requires a person. Answer in your own Fleet session or use the Telegram button.")
+		}
+		if data.Blocker != "" && (by != deref(cur.AddressedTo) || !humanFleetOwner(q)) {
+			return nil, fail(403, "Only the addressed Fleet owner can answer this blocker")
+		}
+	}
+	if data.Blocker == "technical" && !humanFleetOwner(q) {
+		eid, ok := strings.CutPrefix(q.agent, "execution:")
+		if !ok {
+			return nil, fail(403, "Only the addressed project PM bot or Fleet owner can answer this blocker")
+		}
+		bot, err := q.db().ExecutionBotID(q.ctx(), eid)
+		if err != nil {
+			return nil, err
+		}
+		if bot == "" || "bot:"+bot != deref(cur.AddressedTo) {
+			return nil, fail(403, "Only the addressed project PM bot or Fleet owner can answer this blocker")
 		}
 	}
 	if err := productChoiceMayAnswer(q, cur, answer); err != nil {

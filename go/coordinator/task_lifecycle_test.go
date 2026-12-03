@@ -347,8 +347,24 @@ func TestTaskMissingResultRecovery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state,required)
+		VALUES($1,'prod',$2,5,'text/plain','Invented policy blocker report',$3,$4,'stored',false)`,
+		newID(), sha256hex([]byte("block")), *recovery.ExecutionID, taskID)
 	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 	assertTaskRecoveryProblem(t, e, taskID, "missing_result", "without new verified progress")
+	deliverable := newID()
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state,required)
+		VALUES($1,'prod',$2,6,'text/plain','Invented deliverable',$3,$4,'stored',true)`,
+		deliverable, sha256hex([]byte("result")), *recovery.ExecutionID, taskID)
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		progress, err := q.db().TaskRecoveryProgress(q.ctx(), &taskID)
+		if err == nil && !slices.Equal(progress, []string{"artifact:" + deliverable}) {
+			t.Errorf("recovery progress = %v, want only the stored required deliverable", progress)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// A missed historic answer is repaired by the independent source scan.
 	taskID, sid, run = newID(), newID(), newID()

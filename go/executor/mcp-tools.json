@@ -241,7 +241,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Ask a project question. For a decision between options, fill choice in English with decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and a recommendation with option and reason. For draft choices put actual consequences in effect, name retained preview images in imageArtifactIds, and use unsealedArtifacts for owner-selectable drafts. Fleet adds Rework automatically, so omit rework options. Reuse requestId on retry and read the answer with question_history. Report persistent delivery blockers with publishing_report_blocker.",
+    "description": "Ask a project question. For a task blocker, set taskId and blocker. Technical and routing blockers go to the project PM bot. Product, authority and access blockers go to the Fleet owner as humanOnly. For a decision between options, fill choice in English with decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and a recommendation with option and reason. For draft choices put actual consequences in effect, name retained preview images in imageArtifactIds, and use unsealedArtifacts for owner-selectable drafts. Fleet adds Rework automatically, so omit rework options. Reuse requestId on retry and read the answer with question_history. Report persistent delivery blockers with publishing_report_blocker.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -250,7 +250,8 @@
         "text"
       ],
       "properties": {
-        "taskId": {"type": "string", "description": "Task waiting for this choice"},
+        "taskId": {"type": "string", "description": "Task waiting for this choice or blocker"},
+        "blocker": {"type": "string", "enum": ["technical", "product", "authority", "access"], "description": "Route a blocking question on the task. Use without choice or addressedTo."},
         "addressedTo": {"type": "string", "description": "Fleet person's email for a product choice; defaults to the task director or Fleet owner"},
         "choice": {
           "type": "object",

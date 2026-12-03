@@ -132,11 +132,18 @@ func (q *Queries) LegacyTaskWakeDelivered(ctx context.Context, arg LegacyTaskWak
 }
 
 const openQuestionTask = `-- name: OpenQuestionTask :one
-SELECT coalesce(task_id, '')::text AS task_id FROM question WHERE id=$1 AND state='open'
+SELECT coalesce(task_id, '')::text AS task_id FROM question
+WHERE id=$1 AND state='open'
+ AND (NOT $2::boolean OR NOT (data ? 'blocker'))
 `
 
-func (q *Queries) OpenQuestionTask(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, openQuestionTask, id)
+type OpenQuestionTaskParams struct {
+	ID        string
+	BotTarget bool
+}
+
+func (q *Queries) OpenQuestionTask(ctx context.Context, arg OpenQuestionTaskParams) (string, error) {
+	row := q.db.QueryRow(ctx, openQuestionTask, arg.ID, arg.BotTarget)
 	var task_id string
 	err := row.Scan(&task_id)
 	return task_id, err

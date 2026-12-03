@@ -123,7 +123,12 @@ func classify(q *Request, c change, target triggerTarget) (string, error) {
 		if c.Op != "I" {
 			return "", nil
 		}
-		task, err := q.db().OpenQuestionTask(q.ctx(), c.Id)
+		botID := target.botID
+		if target.session != nil {
+			botID = deref(target.session.BotID)
+		}
+		// Worker blockers already have an addressed bot wake or an owner inbox entry.
+		task, err := q.db().OpenQuestionTask(q.ctx(), db.OpenQuestionTaskParams{ID: c.Id, BotTarget: botID != ""})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}
