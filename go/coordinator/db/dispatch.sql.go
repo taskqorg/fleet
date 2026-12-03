@@ -999,25 +999,19 @@ FROM execution parent
 JOIN session child ON child.created_by_execution_id=parent.id
 JOIN execution review ON review.session_id=child.id
 WHERE parent.host_id=$1::text AND parent.kind='agent_run' AND parent.state='running'
-  AND parent.id<>$2::text AND child.tombstoned_at IS NULL
+  AND child.tombstoned_at IS NULL
   AND review.kind='agent_run' AND review.state='preparing' AND review.host_id IS NULL
   AND review.data->'dispatch'->>'reviewer'<>''
-  AND coalesce(review.data->'dispatch'->>'host', parent.host_id)=parent.host_id
 `
-
-type DispReviewSiblingsParams struct {
-	HostID   string
-	CallerID string
-}
 
 type DispReviewSiblingsRow struct {
 	CallerID string
 	ReviewID string
 }
 
-// Pending reviews whose callers share a full host. Placement checks which reviews need one of its slots.
-func (q *Queries) DispReviewSiblings(ctx context.Context, arg DispReviewSiblingsParams) ([]DispReviewSiblingsRow, error) {
-	rows, err := q.db.Query(ctx, dispReviewSiblings, arg.HostID, arg.CallerID)
+// Pending reviews whose callers occupy a full host. Placement follows those reviews across eligible hosts.
+func (q *Queries) DispReviewSiblings(ctx context.Context, hostID string) ([]DispReviewSiblingsRow, error) {
+	rows, err := q.db.Query(ctx, dispReviewSiblings, hostID)
 	if err != nil {
 		return nil, err
 	}

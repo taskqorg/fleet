@@ -547,8 +547,9 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 
 	const host, alternate = "review-host", "alternate-review-host"
 	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	alternateHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, alternate)}
 	for id, headers := range map[string]map[string]string{
-		host: hostHeaders, alternate: {"Authorization": "Bearer " + e.registerHost(t, alternate)},
+		host: hostHeaders, alternate: alternateHeaders,
 	} {
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
 			HostId: id, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
@@ -584,15 +585,15 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		VALUES ($1,'agent_run','running',$2,$3,$4,$5,'{}')`, execution, host, projectID, caller, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO command (id,execution_id,host_id,project_id,kind,status,payload,handed_out)
 		VALUES ($1,$2,$3,$4,'start','started','{}',true)`, command, execution, host, projectID)
-	startFrom := func(execution, command string, arguments doc) (int, doc) {
+	startFrom := func(host, execution, command string, headers map[string]string, arguments doc) (int, doc) {
 		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
 			HostId: host, CommandId: command, ExecutionId: &execution,
 			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
 				"name": "session_start", "arguments": arguments,
 			}}),
-		}, hostHeaders)
+		}, headers)
 	}
-	start := func(arguments doc) (int, doc) { return startFrom(execution, command, arguments) }
+	start := func(arguments doc) (int, doc) { return startFrom(host, execution, command, hostHeaders, arguments) }
 
 	var updated contract.HostsUpdateReply
 	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &updated)
@@ -714,8 +715,27 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		t.Fatalf("unrelated active run can free a slot: %d %v", code, body)
 	}
 	pinned := doc{"role": "reviewer", "hostId": host, "requestId": "both-callers", "text": "Review the invented candidate."}
-	if code, body := startFrom(other, otherCommand, pinned); code != 409 || !strings.Contains(string(jsonBytes(body)), "Omit hostId") {
+	if code, body := startFrom(host, other, otherCommand, hostHeaders, pinned); code != 409 || !strings.Contains(string(jsonBytes(body)), "Omit hostId") {
 		t.Fatalf("callers occupying both slots should be refused: %d %v", code, body)
+	}
+
+	// Both hosts are saturated. The first reviewer can wait while the alternate caller has no pending review.
+	// The second request would close the cycle across both hosts, so refuse it before creating a session.
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now()
+		WHERE (host_id=$1 AND state='preparing') OR session_id=(SELECT id FROM session WHERE payload->>'startRequest'=$2)`,
+		alternate, projectID+":unrelated-can-finish")
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, other, alternate)
+	lifecycleSQL(t, e, `UPDATE command SET host_id=$2 WHERE id=$1`, otherCommand, alternate)
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 1}, e.ownerHeaders(), &updated)
+	e.opInto(t, "hosts_update", doc{"id": alternate, "maxConcurrent": 1}, e.ownerHeaders(), &updated)
+	crossHost := doc{"role": "reviewer", "requestId": "cross-host-first", "text": "Review the invented candidate."}
+	if code, body := start(crossHost); code != 200 {
+		t.Fatalf("a slot can still be freed on the alternate host: %d %v", code, body)
+	}
+	crossHost["requestId"] = "cross-host-second"
+	if code, body := startFrom(alternate, other, otherCommand, alternateHeaders, crossHost); code != 409 ||
+		!strings.Contains(string(jsonBytes(body)), "Review callers occupy all slots") {
+		t.Fatalf("cross-host review cycle should be refused: %d %v", code, body)
 	}
 }
 

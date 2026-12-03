@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 const (
@@ -274,20 +273,16 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string) e
 	return nil
 }
 
-// reviewSessionRefusal preserves waits that can clear on an online route. A full host shared with the calling
-// execution cannot supply the child's only slot while the caller waits for it.
+// reviewSessionRefusal preserves waits that can clear on an online route.
 func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *dispatchContext, cs []*candidate) (string, error) {
-	var onlineRoutes []*candidate
 	now := nowMs()
 	for _, c := range cs {
 		if c.Skipped == "" {
 			return "", nil
 		}
-		if reviewRouteOpen(q.app, k, c, now) {
-			onlineRoutes = append(onlineRoutes, c)
-		}
 	}
-	if len(onlineRoutes) == 0 {
+	routes := reviewRouteHosts(q.app, k, cs, now)
+	if len(routes) == 0 {
 		message := "No compatible online host and subscription for " + reviewLabel(e.Dispatch.Reviewer) + "."
 		if e.Dispatch.Reviewer == reviewClaude {
 			message += " Try codex-reviewer (reviewer: codex with the reviewer role)."
@@ -301,62 +296,104 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	if err != nil || caller == nil || caller.State != "running" {
 		return "", err
 	}
-	host := deref(caller.HostID)
-	slots := hostConcurrencyLimit(k.hosts[host], k.loads[host], now)
-	if slots == 0 || k.running[host] < slots || slices.ContainsFunc(onlineRoutes, func(c *candidate) bool { return c.Host != host }) {
-		return "", nil
+	blocked, err := unscoped(q, func() (bool, error) {
+		return reviewSlotsBlocked(q, k, callerID, deref(caller.HostID), routes, now)
+	})
+	if err != nil || !blocked {
+		return "", err
 	}
-	if slots > 1 {
-		full, err := unscoped(q, func() (bool, error) {
-			return reviewCallersFillHost(q, k, host, callerID, slots, now)
-		})
-		if err != nil || !full {
-			return "", err
-		}
+	message := "Review callers occupy all slots on the eligible hosts."
+	if deref(e.Dispatch.Host) != "" {
+		message += " Omit hostId to let Fleet consider other hosts."
 	}
-	return "Review callers occupy all slots on " + host + ". Omit hostId to let Fleet place the review on another eligible host, or retry once an eligible slot is free.", nil
+	return message + " Retry once a calling turn releases a slot.", nil
 }
 
-func reviewRouteOpen(a *App, k *dispatchContext, c *candidate, now int64) bool {
-	return c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now)
-}
-
-func reviewCallersFillHost(q *Request, k *dispatchContext, host, callerID string, slots, now int64) (bool, error) {
-	siblings, err := q.db().DispReviewSiblings(q.ctx(), db.DispReviewSiblingsParams{HostID: host, CallerID: callerID})
-	if err != nil {
-		return false, err
-	}
-	callers := map[string]bool{callerID: true}
-	for _, sibling := range siblings {
-		if callers[sibling.CallerID] {
-			continue
-		}
-		run, err := executionGetAs[dispatchExecution](q, sibling.ReviewID)
-		if err != nil {
-			return false, err
-		}
-		if !claimable(&run) || run.Dispatch == nil || run.Dispatch.Reviewer == "" {
-			continue
-		}
-		candidates, err := q.app.executionCandidates(q, &run, k)
-		if err != nil {
-			return false, err
-		}
-		local, elsewhere := false, false
-		for _, c := range candidates {
-			if reviewRouteOpen(q.app, k, c, now) {
-				local = local || c.Host == host
-				elsewhere = elsewhere || c.Host != host
-			}
-		}
-		if local && !elsewhere {
-			callers[sibling.CallerID] = true
-			if int64(len(callers)) >= slots {
-				return true, nil
+func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64) []string {
+	var hosts []string
+	for _, c := range candidates {
+		if c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now) {
+			if !slices.Contains(hosts, c.Host) {
+				hosts = append(hosts, c.Host)
 			}
 		}
 	}
-	return false, nil
+	return hosts
+}
+
+type reviewSlotCaller struct {
+	host   string
+	routes []string
+}
+
+// Follow pending reviews through saturated hosts. A host can eventually free a slot if fewer than its slot
+// limit are held by callers that still need a review. Releasing those callers may free slots on other hosts.
+func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost string, routes []string, now int64) (bool, error) {
+	slots := func(host string) int64 { return hostConcurrencyLimit(k.hosts[host], k.loads[host], now) }
+	open := func(host string) bool { return slots(host) == 0 || k.running[host] < slots(host) }
+	if slices.ContainsFunc(routes, open) {
+		return false, nil
+	}
+	callers := map[string]*reviewSlotCaller{callerID: {host: callerHost, routes: routes}}
+	canFinish := map[string]bool{}
+	visited := map[string]bool{}
+	hosts := slices.Clone(routes)
+	for i := 0; i < len(hosts); i++ {
+		host := hosts[i]
+		if visited[host] || open(host) {
+			continue
+		}
+		visited[host] = true
+		siblings, err := q.db().DispReviewSiblings(q.ctx(), host)
+		if err != nil {
+			return false, err
+		}
+		for _, sibling := range siblings {
+			if sibling.CallerID == callerID || canFinish[sibling.CallerID] {
+				continue
+			}
+			run, err := executionGetAs[dispatchExecution](q, sibling.ReviewID)
+			if err != nil {
+				return false, err
+			}
+			if !claimable(&run) || run.Dispatch == nil || run.Dispatch.Reviewer == "" {
+				continue
+			}
+			cs, err := q.app.executionCandidates(q, &run, k)
+			if err != nil {
+				return false, err
+			}
+			otherRoutes := reviewRouteHosts(q.app, k, cs, now)
+			if len(otherRoutes) == 0 || slices.ContainsFunc(otherRoutes, open) {
+				canFinish[sibling.CallerID] = true
+				delete(callers, sibling.CallerID)
+				continue
+			}
+			c := callers[sibling.CallerID]
+			if c == nil {
+				c = &reviewSlotCaller{host: host}
+				callers[sibling.CallerID] = c
+			}
+			c.routes = append(c.routes, otherRoutes...)
+			hosts = append(hosts, otherRoutes...)
+		}
+	}
+	waiting := map[string]int64{}
+	for _, c := range callers {
+		waiting[c.host]++
+	}
+	canRelease := func(host string) bool { return open(host) || waiting[host] < slots(host) }
+	for changed := true; changed; {
+		changed = false
+		for id, c := range callers {
+			if slices.ContainsFunc(c.routes, canRelease) {
+				delete(callers, id)
+				waiting[c.host]--
+				changed = true
+			}
+		}
+	}
+	return !slices.ContainsFunc(routes, canRelease), nil
 }
 
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {

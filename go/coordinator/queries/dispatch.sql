@@ -363,16 +363,15 @@ WHERE host_id IS NOT NULL AND kind IN ('agent_run','host_job') AND state IN ('pr
 GROUP BY 1;
 
 -- name: DispReviewSiblings :many
--- Pending reviews whose callers share a full host. Placement checks which reviews need one of its slots.
+-- Pending reviews whose callers occupy a full host. Placement follows those reviews across eligible hosts.
 SELECT parent.id AS caller_id, review.id AS review_id
 FROM execution parent
 JOIN session child ON child.created_by_execution_id=parent.id
 JOIN execution review ON review.session_id=child.id
 WHERE parent.host_id=sqlc.arg(host_id)::text AND parent.kind='agent_run' AND parent.state='running'
-  AND parent.id<>sqlc.arg(caller_id)::text AND child.tombstoned_at IS NULL
+  AND child.tombstoned_at IS NULL
   AND review.kind='agent_run' AND review.state='preparing' AND review.host_id IS NULL
-  AND review.data->'dispatch'->>'reviewer'<>''
-  AND coalesce(review.data->'dispatch'->>'host', parent.host_id)=parent.host_id;
+  AND review.data->'dispatch'->>'reviewer'<>'';
 
 -- name: DispQueuedHostJobsByHost :many
 -- Host jobs handed to a host that do not run yet: no slot (DispRunningByHost), but scriptHost spreads new unpinned
