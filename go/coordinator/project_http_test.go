@@ -47,6 +47,15 @@ func TestProjectHTTPEnrollment(t *testing.T) {
 	e.opInto(t, "connections_key_add", contract.ConnectionsKeyAddRequest{Connection: name, Value: retiringKey}, h, &retiredKeyReply)
 	e.opInto(t, "connections_key_state", contract.ConnectionsKeyStateRequest{KeyId: retiredKeyReply.Fingerprint, State: contract.KeyStateRetired}, h, &retiredKeyReply)
 
+	other := create
+	other.Name = "test-other-http"
+	e.opInto(t, "connections_create", other, h, &c)
+	if code, _ := e.callJSON(t, "POST", "/api/ops/connections_key_move", contract.ConnectionsKeyMoveRequest{
+		Connection: name, Key: keyReply.Fingerprint, To: other.Name,
+	}, h); code != 409 {
+		t.Fatalf("project HTTP key move: %d", code)
+	}
+
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		// A system-created connection cannot bind the HTTP name and its key to a different provider.
 		return apiConnectionPut(q, apiConnection{ID: "connection:" + name, Name: name, Provider: "github"})

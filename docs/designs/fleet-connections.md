@@ -52,7 +52,8 @@ connection row and published in the gateway snapshot. For example:
 
 - `baseUrl` is a fixed HTTPS origin with an optional base path. Userinfo, query strings and fragments are refused.
   `auth: "bearer"` sends `Authorization: Bearer <key>`. `auth: "header"` takes a `header` name and sends the
-  key as its value. Supply the value separately through `connections_key_add`.
+  key as its value. Supply the value separately through `connections_key_add`. Project HTTP keys stay bound to
+  their enrolled connection. Use a separate key for a second enrollment and rotate the first key on its own connection.
 - `connections_set_access {connection, access: {projects: [...]}}` grants concrete project IDs. An empty list
   suspends use. Person grants, experiment grants and the wildcard are refused. See [project HTTP access](fleet-project-access.md#project-http-access).
 - The `http_request` tool accepts `{method, path, body?}`. Methods are GET, HEAD, POST, PUT, PATCH and DELETE.
