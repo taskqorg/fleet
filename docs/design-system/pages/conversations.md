@@ -2,7 +2,7 @@
 
 ## Target
 
-**Status.** Target, rail section Conversations ([information architecture](../../designs/fleet-ia-and-journeys.md#1-closed-information-architecture)). Built (FLT-51): the default view, the rows and the idle work area. Not yet: the [session view](session.md) in the work area (FLT-49; the current conversation detail stands in) and URLs by human code (UR-69). The sections after **Current build** describe the rest of the page as it runs today.
+**Status.** Target, rail section Conversations ([information architecture](../../designs/fleet-ia-and-journeys.md#1-closed-information-architecture)). Built (FLT-51): the default view, the rows and the idle work area. Not yet: the [session view](session.md) in the work area (FLT-49; the current conversation detail stands in). Conversation links use human codes (UR-69). The sections after **Current build** describe the rest of the page as it runs today.
 
 **Purpose.** Every conversation, past and present: find one and continue it. Pipeline and Lab agent steps are hidden conversations ([conversation model](../../designs/fleet-conversations.md#entities)): their run and trial pages open them, the list and its counts leave them out. Approved board for the conversation model (owner "ok", 2026-11-26): [`screens/conversation-model.bl`](../board/screens/conversation-model.bl), D1 at 1440, D2 at 390, D3 task history. Home shows the sessions that are active now; Conversations keeps all of them ([OR-50](../owner-rules.md)).
 
@@ -55,7 +55,7 @@ Canvas [screens/conversations.bl](../board/screens/conversations.bl): idle with 
 
 ## Current build
 
-**App routes.** `/conversations` is the catalogue. `/conversations/:code` and `/home/:code` open a standalone conversation through `entity_resolve` and `session_view`, including archived records. Retained ID links work as well. The transcript reads independently and `?message=<block key>` opens a window around that message. A cold link offers the named parent. An in-app open preserves the source route, filter, selected row, focused opener and scroll in each source pane. Back or Close restores that source. Unknown and scope-hidden records use the coordinator’s opaque not-found response. Explicit refusal and retryable unavailability have separate treatments.
+**App routes.** `/conversations` is the catalogue. `/conversations/:code` and `/home/:code` open a standalone conversation through `entity_resolve` and `session_view`, including archived records. Retained ID links replace the address with the current conversation code after the session is authorized. The replacement keeps the query, fragment and return history. The transcript reads independently and `?message=<block key>` opens a window around that message. A cold link offers the named parent. An in-app open preserves the source route, filter, selected row, focused opener and scroll in each source pane. Back or Close restores that source. Unknown and scope-hidden records use the coordinator’s opaque not-found response. Explicit refusal and retryable unavailability have separate treatments.
 
 **Layout.** The shared [app shell](../patterns/app-shell.md) hosts the catalogue, the standalone conversation and the New work area.
 * **Catalogue.** The [list view](../patterns/list-view.md) uses [state counters](../controls/state-counters.md) and keeps its selected view while a standalone conversation is open.

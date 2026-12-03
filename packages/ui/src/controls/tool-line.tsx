@@ -4,7 +4,7 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { duration } from '../format.ts';
 import { Icon, useTick } from './primitives.tsx';
-import { toolChips, type ToolKind } from './tool-fold.ts';
+import { displayToolText, toolChips, type ToolKind } from './tool-fold.ts';
 
 /** One call inside a line; repeats aggregate as ×N (OR-58). input and output are the harness's own values. */
 export type ToolCall = {
@@ -57,7 +57,7 @@ export function ToolLine(p: {
     p.loadCall(id).then(r => setIO(m => ({ ...m, [id]: r })), e => setIO(m => ({ ...m, [id]: { error: e instanceof Error ? e.message : String(e) } })));
   };
   return (
-    <div class={['tool-line', p.state ?? 'done', { open: !!shown() }]} data-ui="tool-line" role="group" aria-label={`${p.words}, ${time().long}`}>
+    <div class={['tool-line', p.state ?? 'done', { open: !!shown() }]} data-ui="tool-line" role="group" aria-label={`${displayToolText(p.words)}, ${time().long}`}>
       <div class="tool-line-head">
         <Show when={running()}><i class="tool-line-dot" aria-hidden="true" /></Show>
         <For each={chips()}>
@@ -106,17 +106,17 @@ export function ToolLine(p: {
                   return (
                     <li class={['tool-call', { failed: !!call.failed, open: isOpen() }]}>
                       <button type="button" class="tool-call-row" disabled={!hasIO} aria-expanded={hasIO ? (isOpen() ? 'true' : 'false') : undefined} onClick={() => openOne(call)}>
-                        <span class="tool-call-name">{call.name}</span>
-                        <span class="tool-call-target">{call.target}{call.n && call.n > 1 ? ` ×${call.n}` : ''}</span>
-                        <Show when={call.error}><span class="tool-call-error">{call.error}</span></Show>
+                        <span class="tool-call-name">{displayToolText(call.name)}</span>
+                        <span class="tool-call-target">{displayToolText(call.target)}{call.n && call.n > 1 ? ` ×${call.n}` : ''}</span>
+                        <Show when={call.error}>{error => <span class="tool-call-error">{displayToolText(error())}</span>}</Show>
                         <span class="num">{duration(call.secs).text}</span>
                       </button>
                       <Show when={isOpen()}>
                         <div class="tool-call-io" aria-busy={state() === 'loading' ? 'true' : undefined}>
                           <Show when={state() === 'loading'}><span class="label">Loading…</span></Show>
-                          <Show when={(() => { const x = state(); return x && x !== 'loading' && 'error' in x ? x.error : null; })()}>{e => <span class="tool-call-error">Not loaded: {e()}</span>}</Show>
-                          <Show when={got().input != null}><span class="label">Input</span><pre>{raw(got().input)}</pre></Show>
-                          <Show when={got().output != null}><span class="label">Output</span><pre>{raw(got().output)}</pre></Show>
+                          <Show when={(() => { const x = state(); return x && x !== 'loading' && 'error' in x ? x.error : null; })()}>{e => <span class="tool-call-error">Not loaded: {displayToolText(e())}</span>}</Show>
+                          <Show when={got().input != null}><span class="label">Input</span><pre>{displayToolText(raw(got().input))}</pre></Show>
+                          <Show when={got().output != null}><span class="label">Output</span><pre>{displayToolText(raw(got().output))}</pre></Show>
                         </div>
                       </Show>
                     </li>

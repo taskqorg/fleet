@@ -105,6 +105,7 @@ CREATE OR REPLACE TRIGGER resource_capture_totals AFTER INSERT OR DELETE OR UPDA
 CREATE OR REPLACE TRIGGER experiment_activity AFTER INSERT OR UPDATE OF state, decision ON experiment FOR EACH ROW EXECUTE FUNCTION fleet_activity();
 CREATE OR REPLACE TRIGGER experiment_change AFTER INSERT OR DELETE OR UPDATE ON experiment FOR EACH ROW EXECUTE FUNCTION fleet_change();
 CREATE OR REPLACE TRIGGER experiment_record BEFORE UPDATE ON experiment FOR EACH ROW EXECUTE FUNCTION fleet_experiment_record();
+CREATE OR REPLACE TRIGGER experiment_zcode BEFORE INSERT OR UPDATE OF project_id, code ON experiment FOR EACH ROW EXECUTE FUNCTION fleet_entity_code();
 
 -- experiment_note
 CREATE OR REPLACE TRIGGER experiment_note_append_only BEFORE DELETE OR UPDATE ON experiment_note FOR EACH ROW EXECUTE FUNCTION fleet_note_append_only();

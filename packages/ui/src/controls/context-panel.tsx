@@ -88,13 +88,13 @@ export function TimerChip(p: { every: string; nextAt?: number; paused?: boolean;
   );
 }
 
-const inApp = (href: string, open?: (href: string) => void) => (e: MouseEvent) => {
-  if (open && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); open(href); }
+const inApp = (href: string | undefined, open?: (href: string) => void) => (e: MouseEvent) => {
+  if (href && open && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); open(href); }
 };
 
 /** An agent of the session's swarm: avatar, role and target, its plan steps done (`1 of 2 steps`), state dot and word; it
  *  opens its own session view. */
-export function SwarmMember(p: { name: string; avatar: AvatarMark; state: Life; href: string; progress?: string; onOpen?: (href: string) => void }) {
+export function SwarmMember(p: { name: string; avatar: AvatarMark; state: Life; href?: string; progress?: string; onOpen?: (href: string) => void }) {
   return (
     <a class="swarm-member" data-ui="swarm-member" href={p.href} onClick={inApp(p.href, p.onOpen)}>
       <Avatar {...p.avatar} size="sm" />
@@ -106,7 +106,7 @@ export function SwarmMember(p: { name: string; avatar: AvatarMark; state: Life; 
 }
 
 /** A task related to the session: its code and title, state dot and word; it opens the task. */
-export function TaskLink(p: { code?: string; title: string; state: Life; href: string; onOpen?: (href: string) => void }) {
+export function TaskLink(p: { code?: string; title: string; state: Life; href?: string; onOpen?: (href: string) => void }) {
   return (
     <a class="swarm-member ctx-task" data-ui="task-link" href={p.href} onClick={inApp(p.href, p.onOpen)}>
       <span class="swarm-name"><Show when={p.code}><span class="ctx-code">{p.code}</span> </Show>{p.title}</span>
@@ -128,8 +128,8 @@ function Part(p: { title: string; children: JSX.Element }) {
 export type PlanStep = { text: string; done?: boolean };
 export type Timer = { id: string; schedule: string; text?: string; nextAt?: number; paused?: boolean; quiet?: string; readOnly?: boolean; selected?: boolean };
 export type Automation = { rule: string; when: string };
-export type Member = { id: string; name: string; avatar: AvatarMark; state: Life; href: string; progress?: string };
-export type RelatedTask = { id: string; code?: string; title: string; state: Life; href: string };
+export type Member = { id: string; name: string; avatar: AvatarMark; state: Life; href?: string; progress?: string };
+export type RelatedTask = { id: string; code?: string; title: string; state: Life; href?: string };
 
 /**
  * Sections in this order, each hidden when empty (OR-29): Plan (`Plan · 3 of 5`), Timers, Automations, Swarm

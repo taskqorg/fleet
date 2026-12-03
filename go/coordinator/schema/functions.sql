@@ -381,7 +381,7 @@ CREATE OR REPLACE FUNCTION public.fleet_entity_code()
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
-DECLARE t text := CASE TG_TABLE_NAME WHEN 'task' THEN 'T' WHEN 'session' THEN 'C' WHEN 'artifact' THEN 'R' WHEN 'bot' THEN 'B' ELSE 'Q' END; prev text;
+DECLARE t text := CASE TG_TABLE_NAME WHEN 'task' THEN 'T' WHEN 'session' THEN 'C' WHEN 'artifact' THEN 'R' WHEN 'experiment' THEN 'E' WHEN 'bot' THEN 'B' ELSE 'Q' END; prev text;
 BEGIN
  IF t = 'R' THEN
   IF NEW.role <> 'original' THEN
@@ -396,7 +396,7 @@ BEGIN
  ELSIF NEW.code IS NOT NULL AND NEW.code IS DISTINCT FROM OLD.code THEN
   RAISE EXCEPTION 'codes are issued, never written (set code to NULL to reissue)';
  ELSIF NEW.project_id IS DISTINCT FROM OLD.project_id OR NEW.code IS NULL THEN
-  IF t <> 'B' AND NEW.project_id IS NOT DISTINCT FROM OLD.project_id THEN
+  IF t NOT IN ('B', 'E') AND NEW.project_id IS NOT DISTINCT FROM OLD.project_id THEN
    NEW.updated_at := OLD.updated_at;
   END IF;
   NEW.code := fleet_issue_code(t, NEW.project_id, NEW.id);
@@ -696,6 +696,7 @@ BEGIN
  FOR r IN SELECT id FROM question WHERE project_id=p_project ORDER BY asked_at, id LOOP UPDATE question SET code=NULL WHERE id=r.id; END LOOP;
  FOR r IN SELECT id FROM session WHERE project_id=p_project ORDER BY seq LOOP UPDATE session SET code=NULL WHERE id=r.id; END LOOP;
  FOR r IN SELECT id FROM artifact WHERE project_id=p_project AND role='original' ORDER BY created_at, seq LOOP UPDATE artifact SET code=NULL WHERE id=r.id; END LOOP;
+ FOR r IN SELECT id FROM experiment WHERE project_id=p_project ORDER BY created_at, id LOOP UPDATE experiment SET code=NULL WHERE id=r.id; END LOOP;
  FOR r IN SELECT id FROM bot WHERE project_id=p_project ORDER BY id LOOP UPDATE bot SET code=NULL WHERE id=r.id; END LOOP;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN p_code;

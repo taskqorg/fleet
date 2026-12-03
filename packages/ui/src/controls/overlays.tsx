@@ -90,6 +90,18 @@ export type EntityCardSource = {
   src?: (resultId: string) => string;
 };
 export const EntityCards = createContext<EntityCardSource | null>(null);
+
+/** Read the code for a visible reference through the card registry's existing batches. */
+export function useReferencedCode(kind: EntityKind, id: () => string | undefined) {
+  const source = useContext(EntityCards);
+  const holder = createMemo(() => {
+    const value = id();
+    return value && source?.live ? untrack(() => source.live!({ kind, id: value })) : null;
+  });
+  createEffect(holder, h => () => h?.release());
+  return () => holder()?.read()?.code ?? undefined;
+}
+
 /** The forms of a reference (entity-card.md "Forms"): code and copy; icon in its state's tone and code (default); icon, code, title and state. */
 export type EntityForm = 'code' | 'chip' | 'full';
 

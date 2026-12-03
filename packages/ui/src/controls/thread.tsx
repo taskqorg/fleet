@@ -11,7 +11,7 @@ import { author, clipMessage, writeClip } from '../clip.ts';
 import { isSubmitEnter } from '../keys.ts';
 import tokens from '../../tokens.json';
 import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, HarnessMark, Empty, ErrorBanner, copyText, SearchBox, ProblemRow } from './primitives.tsx';
-import { EntityCode, linkCodes, openResultImage, QuestionImages } from './overlays.tsx';
+import { EntityCode, linkCodes, openResultImage, QuestionImages, useReferencedCode } from './overlays.tsx';
 import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
 import { ToolLine, type ToolCallIO } from './tool-line.tsx';
@@ -553,7 +553,7 @@ function ThreadService(p: {
 export function TextRow(p: {
   selectable?: boolean; bounds?: TextBounds; who: 'operator' | 'agent'; markdown: string; mark?: Mark; by?: string | null; at?: number | null; now?: number; onCopyFail?: (e: unknown) => void;
   /** The files the message carried; images show a thumbnail from src, every one opens in the result viewer. */
-  attachments?: ArtifactMeta[]; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string;
+  attachments?: ArtifactMeta[]; canonicalResults?: boolean; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string;
   /** The one session view (OR-51, OR-54): no service row; the operator's words carry the accent stripe on the left. */
   quiet?: boolean;
 }) {
@@ -565,7 +565,7 @@ export function TextRow(p: {
           <Markdown text={p.markdown} onCopyFail={p.onCopyFail} selectable={p.selectable} bounds={p.bounds} />
         </Show>
         <Show when={p.attachments?.length}>
-          <MessageFiles files={p.attachments!} onOpen={p.onOpen} src={p.src} />
+          <MessageFiles files={p.attachments!} canonicalResults={p.canonicalResults} onOpen={p.onOpen} src={p.src} />
         </Show>
       </div>
       <Show when={!p.quiet}>
@@ -606,23 +606,26 @@ function namedFiles(files: ArtifactMeta[], fallback: string) {
 }
 
 /** A message's files: an image as a fixed-size thumbnail, any other file as a chip with its name and size (controls/composer.md). */
-export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string }) {
+export function MessageFiles(p: { files: ArtifactMeta[]; canonicalResults?: boolean; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string }) {
   const items = createMemo(() => namedFiles(p.files, 'Attachment'));
   return (
     <div class="msg-files" aria-label="Attachments">
       <For each={items()}>
         {({ file: a, name, position, total }) => {
           const image = createMemo(() => viewOf(a.mediaType) === 'image' && !!p.src);
+          const code = useReferencedCode('result', () => p.canonicalResults ? a.id : undefined);
+          const item = () => p.canonicalResults ? code() : a.id;
           return (
             <div class="msg-file">
             <a
               class={['att', { img: image() }]}
-              href={`/results/${encodeURIComponent(a.id)}`}
+              href={item() ? `/results/${encodeURIComponent(item()!)}` : undefined}
               data-tip={`${a.name} · ${bytes(a.size).text}`}
               onClick={e => {
                 if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 if (image() && openResultImage(p.src!(a.id), name, e.currentTarget)) { e.preventDefault(); return; }
-                if (p.onOpen) { e.preventDefault(); p.onOpen(a.id, e.currentTarget); }
+                const target = item();
+                if (p.onOpen && target) { e.preventDefault(); p.onOpen(target, e.currentTarget); }
               }}
             >
               <Show
@@ -642,7 +645,7 @@ export function MessageFiles(p: { files: ArtifactMeta[]; onOpen?: (id: string, o
               </Show>
             </a>
             <Show when={image() && p.onOpen}>
-              <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
+              <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(item()!, e.currentTarget as HTMLElement)} />
             </Show>
             </div>
           );
@@ -758,13 +761,13 @@ export function QuestionRow(p: {
  * The results of one run: pictures and videos as tiles showing their preview (a video's poster, an image's thumbnail or
  * itself), every other file as a chip. Previews and diagnostic files never reach here (the coordinator leaves them out).
  */
-export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string })[]; deliveryStage?: ThreadDeliveryStage; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string }) {
+export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string })[]; canonicalResults?: boolean; deliveryStage?: ThreadDeliveryStage; onOpen?: (id: string, opener: HTMLElement) => void; src?: (id: string) => string }) {
   const items = createMemo(() => namedFiles(p.artifacts, 'Result'));
   const stage = () => p.deliveryStage === 'unknown' ? undefined : p.deliveryStage;
-  const open = (e: MouseEvent & { currentTarget: HTMLAnchorElement }, a: ArtifactMeta, name: string) => {
+  const open = (e: MouseEvent & { currentTarget: HTMLAnchorElement }, a: ArtifactMeta, name: string, item: string | undefined) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     if (p.src && viewOf(a.mediaType) === 'image' && openResultImage(p.src(a.id), name, e.currentTarget)) { e.preventDefault(); return; }
-    if (p.onOpen) { e.preventDefault(); p.onOpen(a.id, e.currentTarget); }
+    if (p.onOpen && item) { e.preventDefault(); p.onOpen(item, e.currentTarget); }
   };
   const picture = (a: ArtifactMeta & { previewId?: string }) => {
     const kind = viewOf(a.mediaType);
@@ -783,9 +786,11 @@ export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string }
           <For each={items()}>
             {({ file: a, name, position, total }) => {
               const pic = createMemo(() => picture(a));
+              const code = useReferencedCode('result', () => p.canonicalResults ? a.id : undefined);
+              const item = () => p.canonicalResults ? code() : a.id;
               return (
                 <li class={['res', { media: !!pic() }]}>
-                  <a href={`/results/${encodeURIComponent(a.id)}`} data-tip={`${a.name} · ${a.mediaType} · ${bytes(a.size).text}`} onClick={e => open(e, a, name)}>
+                  <a href={item() ? `/results/${encodeURIComponent(item()!)}` : undefined} data-tip={`${a.name} · ${a.mediaType} · ${bytes(a.size).text}`} onClick={e => open(e, a, name, item())}>
                     <Show
                       when={pic()}
                       fallback={<span class="att"><span class="att-thumb"><Icon name="file-text" /></span><span class="att-name">{name}</span><span class="att-size">{bytes(a.size).text}</span></span>}
@@ -798,8 +803,8 @@ export function ResultRow(p: { artifacts: (ArtifactMeta & { previewId?: string }
                       )}
                     </Show>
                   </a>
-                  <Show when={pic() && !pic()?.video && p.onOpen}>
-                    <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(a.id, e.currentTarget as HTMLElement)} />
+                  <Show when={pic() && !pic()?.video && p.onOpen && item()}>
+                    <Button label="Open result" name={`Open result: ${name}`} returnKey={`${a.id}:${position}`} icon="external-link" kind="quiet" onClick={e => p.onOpen?.(item()!, e.currentTarget as HTMLElement)} />
                   </Show>
                   <Show when={total > 1}>
                     <span class="th-file-index muted" aria-label={`File ${position} of ${total}`}>{position}</span>
@@ -891,7 +896,7 @@ export function Thread(p: {
   /** Cross-message selection: rows in it are tinted; a click on a row (Shift extends) selects it, buttons and links excepted. */
   selected?: (key: string) => boolean; textBounds?: (key: string) => TextBounds | undefined;
   onTextRange?: (anchor: ThreadTextPoint, focus: ThreadTextPoint) => void;
-  onRowClick?: (key: string, shift: boolean) => void; showSession?: boolean; onOpenResult?: (id: string, opener: HTMLElement) => void;
+  onRowClick?: (key: string, shift: boolean) => void; showSession?: boolean; canonicalResults?: boolean; onOpenResult?: (id: string, opener: HTMLElement) => void;
   /** The bytes URL of a result, for message image thumbnails. */ resultSrc?: (id: string) => string;
   /** Loads a tool call's input and output (tool_output) for a folded tool line that carries summaries. */ loadToolCall?: (callId: string) => Promise<ToolCallIO>;
   handle?: { current: VirtualListHandle | null }; pending?: { count: number; onJump: () => void };
@@ -993,7 +998,7 @@ export function Thread(p: {
       }
       case 'text': {
         const selectable = canSelectText() && (!r.plain || r.plain === r.markdown);
-        return <TextRow quiet who={r.role === 'operator' ? 'operator' : 'agent'} markdown={r.markdown ?? ''} selectable={selectable} bounds={p.textBounds?.(r.key)} by={r.by} at={r.at} now={p.now} onCopyFail={p.onCopyFail} attachments={r.attachments} onOpen={p.onOpenResult} src={p.resultSrc} />;
+        return <TextRow quiet who={r.role === 'operator' ? 'operator' : 'agent'} markdown={r.markdown ?? ''} selectable={selectable} bounds={p.textBounds?.(r.key)} by={r.by} at={r.at} now={p.now} onCopyFail={p.onCopyFail} attachments={r.attachments} canonicalResults={p.canonicalResults} onOpen={p.onOpenResult} src={p.resultSrc} />;
       }
       default: return row(r);
     }
@@ -1004,7 +1009,7 @@ export function Thread(p: {
       (!b.plain || b.plain === b.markdown);
     const bounds = p.textBounds?.(b.key);
     switch (b.kind) {
-      case 'text': return <TextRow who={b.role === 'operator' ? 'operator' : 'agent'} markdown={b.markdown ?? ''} selectable={selectable} bounds={bounds} mark={markOf(b)} by={b.by} at={b.at} now={p.now} onCopyFail={p.onCopyFail} attachments={b.attachments} onOpen={p.onOpenResult} src={p.resultSrc} />;
+      case 'text': return <TextRow who={b.role === 'operator' ? 'operator' : 'agent'} markdown={b.markdown ?? ''} selectable={selectable} bounds={bounds} mark={markOf(b)} by={b.by} at={b.at} now={p.now} onCopyFail={p.onCopyFail} attachments={b.attachments} canonicalResults={p.canonicalResults} onOpen={p.onOpenResult} src={p.resultSrc} />;
       case 'tool': return <ToolRow name={b.name} input={b.input} output={b.output} state={b.state} startedAt={b.startedAt} endedAt={b.endedAt} open={open().has(b.key)} onToggle={() => toggle(b.key)} onCopyFail={p.onCopyFail} />;
       case 'reasoning': return <ReasoningRow markdown={b.markdown ?? ''} selectable={selectable} bounds={bounds} at={b.at} open={open().has(b.key)} onToggle={() => toggle(b.key)} onCopyFail={p.onCopyFail} />;
       case 'question': {
@@ -1025,7 +1030,7 @@ export function Thread(p: {
           />
         );
       }
-      case 'result': return <ResultRow artifacts={b.artifacts} deliveryStage={b.deliveryStage} onOpen={p.onOpenResult} src={p.resultSrc} />;
+      case 'result': return <ResultRow artifacts={b.artifacts} deliveryStage={b.deliveryStage} canonicalResults={p.canonicalResults} onOpen={p.onOpenResult} src={p.resultSrc} />;
       case 'boundary': {
         if (b.reviewPending && b.waitDetail) {
           const [title, ...facts] = b.waitDetail.split('. ');

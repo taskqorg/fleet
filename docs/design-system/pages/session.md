@@ -1,6 +1,6 @@
 # Session view
 
-**Status.** Built ([FLT-49](https://youtrack.ufobe.com/issue/FLT-49)). Home, Conversations and Library bot entry use [`SessionView`](../../../app/src/views/session.tsx). Its transcript is `Thread quiet`, folded by [`tool-fold.ts`](../../../packages/ui/src/controls/tool-fold.ts). The `/conversations/<uuid>` redirect to the code URL comes with the Conversations rebuild.
+**Status.** Built ([FLT-49](https://youtrack.ufobe.com/issue/FLT-49)). Home, Conversations and Library bot entry use [`SessionView`](../../../app/src/views/session.tsx). Its transcript is `Thread quiet`, folded by [`tool-fold.ts`](../../../packages/ui/src/controls/tool-fold.ts). Legacy Home and Conversations URLs resolve to the current conversation code in their original frame. Open tool lines replace internal UUIDs with a plain-language placeholder.
 
 **App routes:**
 * `/home/C-FLT-12`: opened from Home; the rail keeps Home highlighted.
