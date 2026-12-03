@@ -37,6 +37,8 @@ System › Access shows role, scope, expiry, last provider use and enrollment st
 
 A machine identifies itself at Access with the client-ID and client-secret headers on each Fleet API call. It uses the Fleet origin for writes. A live authenticated call proves credential installation, while Cloudflare's last-use timestamp shows provider activity. Use [machine PM authority](fleet-people-access.md#machine-pm-authority) for allowed operations. In production, verify scoped task and conversation work, explicit refusals, anonymous Access denial and the reported grant state.
 
+An external PM can use [`fleet-watch`](../../go/watch/README.md) to read one page of its scoped `changes_since` feed. The caller owns scheduling, deciding whether changes need attention, and checkpointing Fleet's cursor after it processes the page. A `resync` reply requires the caller to reread its current Fleet scope before it checkpoints the replacement cursor.
+
 Revoke the exact identity in System › Access. Fleet removes its roster authority immediately, revokes its managed run credentials and queues cleanup of its exact Cloudflare policy and token. A cleanup error leaves Fleet access revoked. After cleanup the owner opens Restore and approves the previous role and scope in one confirmation. Fleet records a new approval and provisions a fresh enrollment. A scope change needs a separate enrollment request. The prior credential remains revoked and the new credential follows the same designated-store handoff.
 
 ### Existing viewer grants

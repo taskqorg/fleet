@@ -18,6 +18,7 @@ This module builds Fleet's coordinator, executor, connection gateway, updater, s
 - [harnessrelease](harnessrelease/README.md): shared CLI release manifest and executable paths.
 - [updatedrain](updatedrain/README.md): local admission fence for native updates.
 - [update](update/README.md): verified native and UI release installer.
+- [watch](watch/README.md): standalone reader of the scoped Fleet change feed for external machine PMs.
 
 ## Invariants
 
