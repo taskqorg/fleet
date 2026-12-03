@@ -16,6 +16,7 @@ func TestProjectHTTPEnrollment(t *testing.T) {
 	h := e.ownerHeaders()
 	const name = "test-reports-http"
 	const key = "invented-http-key-for-enrollment"
+	const retiringKey = "invented-http-key-to-retire"
 	project := "fleet"
 
 	cfg := contract.ProjectHTTPConfig{
@@ -40,8 +41,11 @@ func TestProjectHTTPEnrollment(t *testing.T) {
 		t.Fatalf("wildcard project grant: %d", code)
 	}
 	setAccess([]string{project})
-	var keyReply connKey
+	var keyReply, retiredKeyReply connKey
 	e.opInto(t, "connections_key_add", contract.ConnectionsKeyAddRequest{Connection: name, Value: key}, h, &keyReply)
+
+	e.opInto(t, "connections_key_add", contract.ConnectionsKeyAddRequest{Connection: name, Value: retiringKey}, h, &retiredKeyReply)
+	e.opInto(t, "connections_key_state", contract.ConnectionsKeyStateRequest{KeyId: retiredKeyReply.Fingerprint, State: contract.KeyStateRetired}, h, &retiredKeyReply)
 
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		// A system-created connection cannot bind the HTTP name and its key to a different provider.
@@ -89,7 +93,8 @@ func TestProjectHTTPEnrollment(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(jsonBytes(s), []byte(key)) {
+		raw := jsonBytes(s)
+		if bytes.Contains(raw, []byte(key)) || bytes.Contains(raw, []byte(retiringKey)) {
 			t.Fatal("gateway snapshot contains a key value")
 		}
 		return s
@@ -105,7 +110,11 @@ func TestProjectHTTPEnrollment(t *testing.T) {
 	}
 	s := snapshot()
 	gc := s.Connections[name]
-	if gc.Http == nil || !slices.Equal(gc.Http.Allow, cfg.Allow) || len(gc.Keys) != 1 || gc.Keys[0].Id != keyReply.Fingerprint || !hasGrant(s) {
+	hasKey := func(fp, state string) bool {
+		return slices.ContainsFunc(gc.Keys, func(key contract.GatewayKey) bool { return key.Id == fp && key.State == state })
+	}
+	if gc.Http == nil || !slices.Equal(gc.Http.Allow, cfg.Allow) || !hasKey(keyReply.Fingerprint, "active") ||
+		!hasKey(retiredKeyReply.Fingerprint, "retired") || !hasGrant(s) {
 		t.Fatal("updated policy, fingerprint or scoped token missing from snapshot")
 	}
 	setAccess([]string{})

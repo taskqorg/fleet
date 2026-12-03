@@ -190,7 +190,7 @@ func readSnapshot(path string) ([]byte, *snapshot, error) {
 func (g *gateway) loadValues(s *snapshot) {
 	for name, c := range s.Connections {
 		for _, k := range c.Keys {
-			if _, ok := g.values.Load(k.Id); ok {
+			if _, ok := g.values.Load(k.Id); ok || k.State == "retired" {
 				continue
 			}
 			text, err := os.ReadFile(filepath.Join(g.config.KeysDir, name, k.Id))

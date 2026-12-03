@@ -21,6 +21,8 @@ func TestProjectHTTPGateway(t *testing.T) {
 	const key = "invented-project-api-key"
 	const previousKey = "123456789012" // invented numeric key to exercise Retry-After redaction
 	const connectionName = "reports-http"
+	const unrelatedName = "inventory-http"
+	const unrelatedKey = "invented-other-project-api-key"
 	var hits atomic.Int64
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -41,6 +43,8 @@ func TestProjectHTTPGateway(t *testing.T) {
 			w.Header().Set("X-Debug-Key", key)
 			w.WriteHeader(http.StatusBadRequest)
 			io.WriteString(w, `{"echo":"\u003123456789012"}`)
+		case "/prefix/api/unrelated":
+			io.WriteString(w, `{"sample":"`+unrelatedKey+`"}`)
 		case "/prefix/api/quota":
 			w.WriteHeader(432)
 			io.WriteString(w, `{"diagnostic":"provider-only-details"}`)
@@ -55,15 +59,20 @@ func TestProjectHTTPGateway(t *testing.T) {
 	f := &fixture{t: t, dir: t.TempDir()}
 	c := &config{Snapshot: filepath.Join(f.dir, "snapshot.json"), KeysDir: filepath.Join(f.dir, "keys"),
 		StateDir: filepath.Join(f.dir, "state"), requestTimeout: 3 * time.Second}
-	keyDir := filepath.Join(c.KeysDir, connectionName)
-	if err := os.MkdirAll(keyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range []string{key, previousKey} {
-		if err := os.WriteFile(filepath.Join(keyDir, fp(value)), []byte(value), 0o600); err != nil {
+	storeKeys := func(name string, values ...string) {
+		t.Helper()
+		keyDir := filepath.Join(c.KeysDir, name)
+		if err := os.MkdirAll(keyDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		for _, value := range values {
+			if err := os.WriteFile(filepath.Join(keyDir, fp(value)), []byte(value), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+	storeKeys(connectionName, key, previousKey)
+	storeKeys(unrelatedName, unrelatedKey)
 	cfg := contract.ProjectHTTPConfig{BaseUrl: upstream.URL + "/prefix/", Auth: "bearer", Allow: []contract.ProjectHTTPRule{
 		{Method: "GET", Path: "/api/**"}, {Method: "POST", Path: "/api/post"},
 	}}
@@ -75,6 +84,9 @@ func TestProjectHTTPGateway(t *testing.T) {
 		Connections: map[string]connection{connectionName: {
 			Provider: contract.ProjectHTTPProvider, Intake: "all", Tools: []string{"http_request"}, Http: &cfg,
 			Keys: []contract.GatewayKey{{Id: fp(key), State: "active"}, {Id: fp(previousKey), State: "draining"}},
+		}, unrelatedName: {
+			Provider: contract.ProjectHTTPProvider, Intake: "all", Tools: []string{"http_request"}, Http: &cfg,
+			Keys: []contract.GatewayKey{{Id: fp(unrelatedKey), State: "active"}},
 		}},
 		Tokens: []contract.GatewayRunToken{
 			{Sha256: sha(testToken), ExecutionId: "exec-reports", ProjectId: "reports", Connections: []string{connectionName}},
@@ -127,7 +139,7 @@ func TestProjectHTTPGateway(t *testing.T) {
 	last := lines[len(lines)-1]
 	if last["executionId"] != "exec-reports" || last["keyFingerprint"] != fp(key) ||
 		last["errorCode"] != "provider-400" || last["callId"] != header.Get("X-Fleet-Call-Id") ||
-		last["connection"] != connectionName || last["tool"] != "http_request" ||
+		last["connection"] != connectionName || last["tool"] != "http_request" || last["detail"] != "GET" ||
 		strings.Contains(spool, key) || strings.Contains(spool, previousKey) || lines[0]["errorCode"] != "not-granted" || lines[len(lines)-2]["usage"] != nil {
 		t.Fatalf("unexpected audit for allowed and refused calls: %+v", last)
 	}
@@ -141,6 +153,26 @@ func TestProjectHTTPGateway(t *testing.T) {
 	}
 
 	call(testToken, `{"method":"GET","path":"/api/redirect"}`, 502, "provider-redirect")
+
+	// A response containing a caller-known sample must not reveal that the
+	// same value is cached for a different connection.
+	if _, ok := g.value(fp(unrelatedKey)); !ok {
+		t.Fatal("the unrelated key fixture was not loaded")
+	}
+	status, _, unrelated := f.raw("POST", path, "Bearer "+testToken, `{"method":"GET","path":"/api/unrelated"}`)
+	if status != 200 || unrelated["sample"] != unrelatedKey {
+		t.Fatal("redaction exposed a match against a different connection")
+	}
+	s.Connections[connectionName].Keys[1].State = "retired"
+	if err := os.Remove(filepath.Join(c.KeysDir, connectionName, fp(previousKey))); err != nil {
+		t.Fatal(err)
+	}
+	f.write(s)
+	g.refresh(true)
+	_, header, result = f.raw("POST", path, "Bearer "+testToken, `{"method":"GET","path":"/api/echo"}`)
+	if result["redacted"] == nil || header.Get("Retry-After") != "" {
+		t.Fatal("cached credential escaped redaction after retirement")
+	}
 
 	cfg.Auth, cfg.Header = "header", new("X-API-Key")
 	f.write(s)
@@ -159,7 +191,7 @@ func TestProjectHTTPGateway(t *testing.T) {
 	f.write(s)
 	g.refresh(true)
 	call(testToken, `{"method":"GET","path":"/api/report"}`, 503, "http-policy-unavailable")
-	if hits.Load() != 5 {
-		t.Fatalf("upstream call count = %d, want 5", hits.Load())
+	if hits.Load() != 7 {
+		t.Fatalf("upstream call count = %d, want 7", hits.Load())
 	}
 }

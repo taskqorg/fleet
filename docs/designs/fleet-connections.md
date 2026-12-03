@@ -63,9 +63,10 @@ connection row and published in the gateway snapshot. For example:
   Callers cannot supply headers, a host or a URL. Redirects are refused.
 - Each call uses the normal per-run admission, limits, key handling and spool. Refusals and upstream failures are
   visible. The audit records the method on upstream attempts and excludes bodies and headers. The gateway suppresses
-  literal echoes of gateway-held keys, including escaped JSON strings and keys still cached after rotation. It passes
-  through only a valid `Retry-After` header after checking it for those keys. Enroll trusted APIs and grant routes
-  that honor the declared methods and paths. The gateway never replays writes.
+  literal echoes of keys listed for the connection in the admitted snapshot, including escaped JSON strings.
+  The snapshot keeps retired fingerprints for redacting cached keys. The gateway skips retired keys when loading or
+  selecting a key. It checks the same keys before passing through a valid `Retry-After` header. Enroll trusted APIs and
+  grant routes that honor the declared methods and paths. The gateway never replays writes.
 
 ### Anthropic operations
 
@@ -101,11 +102,11 @@ The `anthropic` catalogue entry uses native [Messages](https://platform.claude.c
 *   **No database on the request path.** The gateway reads `snapshot.json` every second, and once more at once when a call carries a token hash it does not know, before refusing it with `unauthenticated` (this closes the gap between minting and adoption). At most one such reread runs at a time, so junk tokens cannot force a reread storm. The coordinator writes the file atomically on every change of tokens, access lists or key states. A missing or invalid file keeps the last valid one; `/healthz` reports its age. Schema (`GatewaySnapshot` in [`contracts/gateway.schema.json`](../../contracts/gateway.schema.json), one Go type in `go/contract` for the writer and the reader):
 
     ```text
-    {schema: 2, generated_ms, providers: {<id>: {baseUrl, tools, usage?}},
+    {schema: 2, generated_ms, providers: {<id>: {baseUrl, transport?, tools, usage?}},
      connections: {<name>: {provider, tools, intake, http?, keys: [{id, state, enabledAt?}], blocked: [<scope>]}},
      tokens: [{sha256, executionId, directedBy, projectId, experimentId, connections: [<name>]}], usageTokenSha256}
     ```
-*   **Spool.** `<FLEET_GATEWAY_DIR>/state/spool/<day>.jsonl` (UTC day), append-only; a past day's file is deleted after the coordinator has ingested every line of it; a past day's file with a line that cannot be imported (not a `CallLine`) is kept and logged on each pass, for the owner to inspect and remove. One JSON line per call (`CallLine` in the same contract; absent fields are omitted): `{callId, tokenSha256?, executionId?, connection, tool, keyFingerprint?, status, errorCode?, outcome: ok | error | unknown, usage?: {unit, amount}, disabled?: {key, status}, keyProblem?: {key, status, message}, providerAttemptAt?, transfer?: {direction, bytes, mediaType, name, sha256?}, phase?: started | completed, startedAt, ms}`. A file call carries `transfer`; a download or resumable upload commit writes two lines with one `callId` ([§9](#9-files)), and ingest updates the row by `callId` when the `completed` line arrives. The coordinator's in-process call (`api` steps) returns the same type, with `output` (the provider's reply) added. The coordinator ingests it every few seconds and at step completion. Successful unmetered background calls use [compact system telemetry](fleet-analytics.md#system-activity). Other calls use `tool_run` execution rows with `connection_cost` where measured. Ingest is idempotent by `callId`; a persistent `lost` counter shows lines that could not be written.
+*   **Spool.** `<FLEET_GATEWAY_DIR>/state/spool/<day>.jsonl` (UTC day), append-only; a past day's file is deleted after the coordinator has ingested every line of it; a past day's file with a line that cannot be imported (not a `CallLine`) is kept and logged on each pass, for the owner to inspect and remove. One JSON line per call (`CallLine` in the same contract; absent fields are omitted): `{callId, tokenSha256?, executionId?, connection, tool, keyFingerprint?, status, errorCode?, detail?, outcome: ok | error | unknown, usage?: {unit, amount}, disabled?: {key, status}, keyProblem?: {key, status, message}, providerAttemptAt?, transfer?: {direction, bytes, mediaType, name, sha256?}, phase?: started | completed, startedAt, ms}`. A file call carries `transfer`; a download or resumable upload commit writes two lines with one `callId` ([§9](#9-files)), and ingest updates the row by `callId` when the `completed` line arrives. The coordinator's in-process call (`api` steps) returns the same type, with `output` (the provider's reply) added. The coordinator ingests it every few seconds and at step completion. Successful unmetered background calls use [compact system telemetry](fleet-analytics.md#system-activity). Other calls use `tool_run` execution rows with `connection_cost` where measured. Ingest is idempotent by `callId`; a persistent `lost` counter shows lines that could not be written.
 *   **Reach.** Loopback `127.0.0.1:8742` on PDS18. Other hosts call `https://fleet.ufobe.com/v1/call/...`: the Access app "Fleet gateway" (path `/v1/call`) admits only the `fleet-machines` service token, and Caddy sends the path to the gateway, which checks the run token.
 
 ### 4. Per-run tokens

@@ -498,7 +498,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			}
 		}
 		if c.Provider == contract.ProjectHTTPProvider {
-			return g.projectHTTPAnswer(response, data, id, attemptedAt, b.uncertainOnServerError)
+			return g.projectHTTPAnswer(response, data, c, id, attemptedAt, b.uncertainOnServerError)
 		}
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
@@ -1130,14 +1130,10 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, mediaChat: mediaChat, mediaReply: mediaReply}, nil
 }
 
-func (g *gateway) keyPatterns() [][]byte {
-	var patterns [][]byte
+func (g *gateway) uploadSecrets(q *request) [][]byte {
+	patterns := [][]byte{[]byte(q.bearer)}
 	g.values.Range(func(_, v any) bool { patterns = append(patterns, []byte(v.(string))); return true })
 	return patterns
-}
-
-func (g *gateway) uploadSecrets(q *request) [][]byte {
-	return append(g.keyPatterns(), []byte(q.bearer))
 }
 
 func (g *gateway) uploadHasSecret(q *request, meta uploadMetadata, file *os.File, scanned [][]byte) bool {

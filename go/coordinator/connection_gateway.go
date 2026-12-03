@@ -67,7 +67,9 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		}
 		keys := []contract.GatewayKey{}
 		for _, k := range ks {
-			if k.State == "retired" {
+			// A retired HTTP key can still be in the gateway's cache. Its
+			// fingerprint scopes response redaction without making it usable.
+			if k.State == "retired" && c.Provider != contract.ProjectHTTPProvider {
 				continue
 			}
 			e := contract.GatewayKey{Id: strings.TrimPrefix(k.ID, "key:"), State: k.State}

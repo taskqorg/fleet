@@ -52,11 +52,16 @@ func (g *gateway) callProjectHTTP(ctx context.Context, q *request, args map[stri
 }
 
 // projectHTTPAnswer retains status and accounting without recording upstream
-// payloads as key diagnostics. Scan cached values, including keys left in the
-// cache after rotation, before sending a provider reply.
-func (g *gateway) projectHTTPAnswer(response *http.Response, data []byte, id string, attemptedAt int64, write bool) *answer {
+// payloads as key diagnostics. The admitted connection's fingerprints scope
+// redaction, including retired keys already held in the cache.
+func (g *gateway) projectHTTPAnswer(response *http.Response, data []byte, c connection, id string, attemptedAt int64, write bool) *answer {
 	status := response.StatusCode
-	keys := g.keyPatterns()
+	keys := make([][]byte, 0, len(c.Keys))
+	for _, key := range c.Keys {
+		if value, ok := g.value(key.Id); ok {
+			keys = append(keys, []byte(value))
+		}
+	}
 	a := &answer{status: status, body: projectHTTPReply(data, keys), key: id, attemptedAt: attemptedAt,
 		retryAfter: projectHTTPRetryAfter(response.Header.Get("Retry-After"), keys), outcome: "ok"}
 	switch {
