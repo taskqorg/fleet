@@ -8,7 +8,7 @@ Account switching and method substitution are distinct. Another eligible account
 
 ## Glossary
 
-- **API key connection:** a named provider binding with holder, access, intake, tools and budgets.
+- **API key connection:** a named provider binding with holder, access, intake, tools and budgets. An existing name stays bound to its provider.
 - **Key:** a secret identified by fingerprint; state `active`, `draining`, `disabled` or `retired`.
 - **Gateway:** the separate `fleet-gateway` process on PDS18; only it sends provider key values to providers.
 - **Snapshot:** coordinator-published token hashes, access lists, provider catalogue and key states; no key values.
@@ -31,6 +31,40 @@ Agents reach `fleet-executor mcp connection`, coordinator API steps call HTTP in
 *   **`connection-key`** document kind: `{id, connectionId, fingerprint (first 12 hex of SHA-256), state, addedAt, addedBy, disabledReason?, disabledAt?}`. No value. The key's id is its fingerprint (document id `key:<fingerprint>`), so the gateway's disabled-key file and the spool name keys the same way.
 *   **Delete.** `connections_delete {connection}` (owner or full-access person; agents are denied it) removes a connection once every key is retired: the connection row, its key rows, its history (an audit row `deleted-connection:<name>` stays) and its value directory. Run tokens drop its name and open key requests for it are withdrawn, so a new connection of the same name inherits nothing. An active, draining or disabled key refuses it (409).
 *   The connection carries `holder`; key operations resolve it through `connectionId`, using the same holder/owner and audit model as subscriptions.
+
+### Project HTTP
+
+`project-http` lets projects enroll REST APIs through connection operations. The owner or a full-access person
+creates the connection with `connections_create {name, provider: "project-http", http}` and replaces its policy
+with `connections_set_http {connection, http}`. Both take the same non-secret `http` object, stored in the
+connection row and published in the gateway snapshot. For example:
+
+```json
+{
+  "baseUrl": "https://api.example.com",
+  "auth": "bearer",
+  "allow": [
+    {"method": "GET", "path": "/api/**"},
+    {"method": "POST", "path": "/jobs"}
+  ]
+}
+```
+
+- `baseUrl` is a fixed HTTPS origin with an optional base path. Userinfo, query strings and fragments are refused.
+  `auth: "bearer"` sends `Authorization: Bearer <key>`. `auth: "header"` takes a `header` name and sends the
+  key as its value. Supply the value separately through `connections_key_add`.
+- `connections_set_access {connection, access: {projects: [...]}}` grants concrete project IDs. An empty list
+  suspends use. Person grants, experiment grants and the wildcard are refused. See [project HTTP access](fleet-project-access.md#project-http-access).
+- The `http_request` tool accepts `{method, path, body?}`. Methods are GET, HEAD, POST, PUT, PATCH and DELETE.
+  POST, PUT, PATCH and DELETE can send a JSON body. The path starts with one slash and is appended to the fixed base
+  path. Paths use ASCII letters, digits, `-`, `_`, `.`, `~` and slash. Dot segments, repeated slashes, percent
+  escapes and raw URLs are refused. Each rule matches the method and exact path, or a subtree with a final `/**`
+  (for example `/api/**` matches `/api/items` and `/api/`). Missing policy and an empty allowlist authorize no calls.
+  Callers cannot supply headers, a host or a URL. Redirects are refused.
+- Each call uses the normal per-run admission, limits, key handling and spool. Refusals and upstream failures are
+  visible. The audit records the method on upstream attempts and excludes bodies and headers. The gateway suppresses
+  literal credential echoes, including escaped JSON strings, and passes through only a valid `Retry-After` header. Enroll trusted APIs and grant routes that honor the declared methods and paths.
+  Writes are never replayed by the gateway.
 
 ### Anthropic operations
 
@@ -67,7 +101,7 @@ The `anthropic` catalogue entry uses native [Messages](https://platform.claude.c
 
     ```text
     {schema: 2, generated_ms, providers: {<id>: {baseUrl, tools, usage?}},
-     connections: {<name>: {provider, tools, intake, keys: [{id, state, enabledAt?}], blocked: [<scope>]}},
+     connections: {<name>: {provider, tools, intake, http?, keys: [{id, state, enabledAt?}], blocked: [<scope>]}},
      tokens: [{sha256, executionId, directedBy, projectId, experimentId, connections: [<name>]}], usageTokenSha256}
     ```
 *   **Spool.** `<FLEET_GATEWAY_DIR>/state/spool/<day>.jsonl` (UTC day), append-only; a past day's file is deleted after the coordinator has ingested every line of it; a past day's file with a line that cannot be imported (not a `CallLine`) is kept and logged on each pass, for the owner to inspect and remove. One JSON line per call (`CallLine` in the same contract; absent fields are omitted): `{callId, tokenSha256?, executionId?, connection, tool, keyFingerprint?, status, errorCode?, outcome: ok | error | unknown, usage?: {unit, amount}, disabled?: {key, status}, keyProblem?: {key, status, message}, providerAttemptAt?, transfer?: {direction, bytes, mediaType, name, sha256?}, phase?: started | completed, startedAt, ms}`. A file call carries `transfer`; a download or resumable upload commit writes two lines with one `callId` ([§9](#9-files)), and ingest updates the row by `callId` when the `completed` line arrives. The coordinator's in-process call (`api` steps) returns the same type, with `output` (the provider's reply) added. The coordinator ingests it every few seconds and at step completion. Successful unmetered background calls use [compact system telemetry](fleet-analytics.md#system-activity). Other calls use `tool_run` execution rows with `connection_cost` where measured. Ingest is idempotent by `callId`; a persistent `lost` counter shows lines that could not be written.

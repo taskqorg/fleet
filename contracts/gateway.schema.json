@@ -59,8 +59,17 @@
       "blocked": {"$comment": "Reached pause/stop budgets: \"connection\" (every call) or a run scope (person:, project:, experiment:).", "type": "array", "items": {"type": "string"}},
       "limits": {"$ref": "#/$defs/GatewayLimits"},
       "keyPolicy": {"$ref": "#/$defs/GatewayKeyPolicy"},
-      "access": {"$ref": "#/$defs/GatewayAccess"}}},
-    "GatewayTransport": {"type": "string", "enum": ["mysql", "postgres", "files"]},
+      "access": {"$ref": "#/$defs/GatewayAccess"},
+      "http": {"$ref": "#/$defs/ProjectHTTPConfig"}}},
+    "ProjectHTTPConfig": {"type": "object", "unevaluatedProperties": false, "required": ["baseUrl", "auth", "allow"], "properties": {
+      "baseUrl": {"type": "string"},
+      "auth": {"type": "string", "enum": ["bearer", "header"]},
+      "header": {"type": "string"},
+      "allow": {"type": "array", "items": {"$ref": "#/$defs/ProjectHTTPRule"}}}, "additionalProperties": false},
+    "ProjectHTTPRule": {"type": "object", "unevaluatedProperties": false, "required": ["method", "path"], "properties": {
+      "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]},
+      "path": {"type": "string", "$comment": "Exact request path or a subtree with a terminal /**."}}, "additionalProperties": false},
+    "GatewayTransport": {"type": "string", "enum": ["mysql", "postgres", "files", "http"]},
     "GatewayAccess": {"$comment": "The project access grant a transport connection serves: the way to the server (each hop's address and pinned host key; every hop but the last is passed as fleet-jump), the OS user, the credential files relative to the access directory (<FLEET_SECRET_DIR>/access, never values), and the scope.", "type": "object", "required": ["grant", "level", "hops", "user", "key"], "properties": {
       "grant": {"type": "string"},
       "level": {"$ref": "#/$defs/GatewayAccessLevel"},

@@ -1714,6 +1714,24 @@ const providersJSON = `
    }
   }
  },
+ "project-http": {
+  "baseUrl": "https://project-http.invalid",
+  "transport": "http",
+  "instructions": "Call a project's enrolled REST API. The connection's policy grants specific methods and paths. Use the API's documented paths and JSON body fields.",
+  "tools": {
+   "http_request": {
+    "path": "/",
+    "unit": "calls",
+    "idempotent": false,
+    "description": "Send an HTTP request to a method and path allowed by this connection.",
+    "inputSchema": {"type": "object", "required": ["method", "path"], "additionalProperties": false, "properties": {
+     "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]},
+     "path": {"type": "string", "description": "Path relative to the API base, starting with /."},
+     "body": {"description": "Optional JSON value for POST, PUT, PATCH or DELETE."}
+    }}
+   }
+  }
+ },
  "project-mysql": {
   "baseUrl": "ssh://project-server",
   "transport": "mysql",

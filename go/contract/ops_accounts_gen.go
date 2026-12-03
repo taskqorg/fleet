@@ -1280,6 +1280,7 @@ type ConnectionView struct {
 	CreatedAt float64                      `json:"createdAt"`
 	History   []map[string]json.RawMessage `json:"history,omitempty"`
 	Holder    string                       `json:"holder"`
+	Http      *ProjectHTTPConfig           `json:"http,omitempty"`
 	Id        string                       `json:"id"`
 	Intake    string                       `json:"intake"`
 	KeyPolicy *GatewayKeyPolicy            `json:"keyPolicy,omitempty"`
@@ -1296,6 +1297,11 @@ type ConnectionView struct {
 func (v *ConnectionView) Validate() error {
 	if err := Check(&v.Access, "access"); err != nil {
 		return err
+	}
+	if v.Http != nil {
+		if err := Check(v.Http, "http"); err != nil {
+			return err
+		}
 	}
 	if v.KeyPolicy != nil {
 		if err := Check(v.KeyPolicy, "keyPolicy"); err != nil {
@@ -1324,14 +1330,20 @@ type ConnectionsCreateReply = ConnectionView
 
 // ConnectionsCreateRequest: holder: the owner may create a key for another person.
 type ConnectionsCreateRequest struct {
-	Comment  *string `json:"comment,omitempty"`
-	Holder   *string `json:"holder,omitempty"`
-	Name     string  `json:"name"`
-	Provider string  `json:"provider"`
+	Comment  *string            `json:"comment,omitempty"`
+	Holder   *string            `json:"holder,omitempty"`
+	Http     *ProjectHTTPConfig `json:"http,omitempty"`
+	Name     string             `json:"name"`
+	Provider string             `json:"provider"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ConnectionsCreateRequest) Validate() error {
+	if v.Http != nil {
+		if err := Check(v.Http, "http"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1540,6 +1552,24 @@ func (v *ConnectionsSetAccessRequest) Validate() error {
 	}
 	return nil
 }
+
+type ConnectionsSetHttpReply = ConnectionView
+
+type ConnectionsSetHttpRequest struct {
+	Connection string            `json:"connection"`
+	Http       ProjectHTTPConfig `json:"http"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ConnectionsSetHttpRequest) Validate() error {
+	if err := Check(&v.Http, "http"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ConnectionsSetHttpRequest) Closed() bool { return true }
 
 type ConnectionsSetIntakeReply = ConnectionView
 
@@ -2663,7 +2693,7 @@ func init() {
 		"budget_delete":               {Read: false, Long: false, Errors: []int{403, 404}, Auth: "owner", Agent: "tool", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"budget_set":                  {Read: false, Long: false, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner only. No id: a new budget. action defaults to warn.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. No id: a new budget. action defaults to warn.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"period\":{\"type\":[\"string\",\"null\"]},\"scope\":{\"type\":\"string\"},\"scopeId\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"scope\",\"scopeId\",\"unit\",\"limit\"],\"type\":\"object\"}")},
 		"budgets_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Budgets with their current spend", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
-		"connections_create":          {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "architect", Agent: "tool", Description: "holder: the owner may create a key for another person.", InputSchema: json.RawMessage("{\"$comment\":\"holder: the owner may create a key for another person.\",\"additionalProperties\":false,\"properties\":{\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"provider\":{\"type\":\"string\"}},\"required\":[\"name\",\"provider\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"connections_create":          {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "architect", Agent: "tool", Description: "Create a connection. The owner may set another holder. A project-http connection requires http {baseUrl, auth, header?, allow} from the owner or a full-access person.", InputSchema: json.RawMessage("{\"$comment\":\"holder: the owner may create a key for another person.\",\"additionalProperties\":false,\"properties\":{\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"http\":{\"additionalProperties\":false,\"properties\":{\"allow\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"type\":\"string\"},\"path\":{\"$comment\":\"Exact request path or a subtree with a terminal /**.\",\"type\":\"string\"}},\"required\":[\"method\",\"path\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"auth\":{\"enum\":[\"bearer\",\"header\"],\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"},\"header\":{\"type\":\"string\"}},\"required\":[\"baseUrl\",\"auth\",\"allow\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"name\":{\"type\":\"string\"},\"provider\":{\"type\":\"string\"}},\"required\":[\"name\",\"provider\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_delete":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner or full-access person (an agent acts with its director's rights). Deletes a connection whose keys are all retired: the connection, its key rows, history and value directory; run tokens drop its name; open key requests for it are withdrawn.", InputSchema: json.RawMessage("{\"$comment\":\"Owner or full-access person (not agents). Deletes a connection whose keys are all retired: the connection, its key rows, history and value directory; run tokens drop its name; open key requests for it are withdrawn.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"}},\"required\":[\"connection\"],\"type\":\"object\"}")},
 		"connections_drift":           {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Grants drift: per connection the granted tools, the catalogue tools Fleet uses on it and who uses each (coordinator code path or agent profile), missing and stale grants, key policy and pool, and the last settings change. A missing tool is fixed with connections_set_tools.", Changes: []string{"api-connection", "connection-key", "setting-change", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"connections_key_add":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Owner only. The value goes to the secret file; the reply has its fingerprint only. questionId: the open key request (connections_key_request) this value answers with {connection, fingerprint, state}.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. The value goes to the secret file; the reply has its fingerprint only. questionId: the open key request (connections_key_request) this value answers with {connection, fingerprint, state}.\",\"additionalProperties\":true,\"properties\":{\"connection\":{\"type\":\"string\"},\"questionId\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"connection\",\"value\"],\"type\":\"object\"}")},
@@ -2672,6 +2702,7 @@ func init() {
 		"connections_key_state":       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "state active, draining or retired.", InputSchema: json.RawMessage("{\"$comment\":\"state active, draining or retired.\",\"additionalProperties\":true,\"properties\":{\"keyId\":{\"type\":\"string\"},\"state\":{\"$comment\":\"A key state a holder sets (disabled is Fleet's own).\",\"enum\":[\"active\",\"draining\",\"retired\"],\"type\":\"string\"}},\"required\":[\"keyId\",\"state\"],\"type\":\"object\"}")},
 		"connections_list":            {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Connections visible to the caller: provider, tools, access, intake, limits and key state, never key values", Changes: []string{"api-connection", "connection-key", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"connections_set_access":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "access: {people, projects, experiments}, each a list of ids.", InputSchema: json.RawMessage("{\"$comment\":\"access: {people, projects, experiments}, each a list of ids.\",\"additionalProperties\":true,\"properties\":{\"access\":{\"$comment\":\"Who besides the holder may use the API key: people (emails), projects and experiments.\",\"additionalProperties\":false,\"properties\":{\"experiments\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"people\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},\"connection\":{\"type\":\"string\"}},\"required\":[\"connection\",\"access\"],\"type\":\"object\"}")},
+		"connections_set_http":        {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "no", Description: "Owner or full-access person. Replace a project-http policy in full: HTTPS baseUrl, bearer or header auth, and method/path allow rules. Keep the key value in connections_key_add.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"http\":{\"additionalProperties\":false,\"properties\":{\"allow\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"type\":\"string\"},\"path\":{\"$comment\":\"Exact request path or a subtree with a terminal /**.\",\"type\":\"string\"}},\"required\":[\"method\",\"path\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"auth\":{\"enum\":[\"bearer\",\"header\"],\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"},\"header\":{\"type\":\"string\"}},\"required\":[\"baseUrl\",\"auth\",\"allow\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"http\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_set_intake":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "intake all or paused.", InputSchema: json.RawMessage("{\"$comment\":\"intake all or paused.\",\"additionalProperties\":true,\"properties\":{\"connection\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"}},\"required\":[\"connection\",\"intake\"],\"type\":\"object\"}")},
 		"connections_set_key_policy":  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "Holder or owner. keyPolicy replaces the stored key balancing and failover policy as a whole; an omitted field returns to its default.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner. keyPolicy replaces the stored key balancing and failover policy as a whole; an omitted field returns to its default.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"keyPolicy\":{\"$comment\":\"Key balancing and failover policy of a connection (connections_set_key_policy); an absent field takes its default: strategy sticky, no failover statuses, cooldownSeconds 60, quotaCooldownSeconds 3600.\",\"additionalProperties\":false,\"properties\":{\"cooldownSeconds\":{\"$comment\":\"Cooldown duration in seconds after a failover status.\",\"minimum\":1,\"type\":\"integer\"},\"failoverStatuses\":{\"$comment\":\"HTTP status codes (400..599) that cool down the key and fail over to the next candidate.\",\"items\":{\"minimum\":400,\"type\":\"integer\"},\"type\":\"array\"},\"quotaCooldownSeconds\":{\"$comment\":\"Cooldown duration in seconds after a quota exhaustion status (HTTP 432).\",\"minimum\":1,\"type\":\"integer\"},\"strategy\":{\"$comment\":\"Key selection strategy for a connection.\",\"enum\":[\"sticky\",\"round_robin\",\"least_used\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"keyPolicy\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_set_limits":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "Holder or owner. limits replaces the stored file tool limits as a whole; an omitted field returns to its default; each given value is a positive integer.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner. limits replaces the stored file tool limits as a whole; an omitted field returns to its default; each given value is a positive integer.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"limits\":{\"$comment\":\"File tool limits of a connection (connections_set_limits); an absent field takes its default: fileBytes and replyBytes no cap, stallMs 60000, answerMs 120000.\",\"additionalProperties\":false,\"properties\":{\"answerMs\":{\"$comment\":\"Wait from the last byte sent to the provider's response headers (file tools).\",\"minimum\":1,\"type\":\"integer\"},\"fileBytes\":{\"$comment\":\"Largest upload in bytes.\",\"minimum\":1,\"type\":\"integer\"},\"replyBytes\":{\"$comment\":\"Largest download in bytes.\",\"minimum\":1,\"type\":\"integer\"},\"stallMs\":{\"$comment\":\"Longest time without progress in either direction.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"limits\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

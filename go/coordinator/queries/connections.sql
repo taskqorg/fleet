@@ -115,11 +115,13 @@ SELECT * FROM api_connection WHERE id=$1 FOR UPDATE;
 -- name: APIConnections :many
 SELECT * FROM api_connection ORDER BY seq;
 
--- name: APIConnectionPut :exec
+-- name: APIConnectionPut :execrows
+-- Keep an existing name bound to its provider, including when an SSH grant or key import races enrollment.
 INSERT INTO api_connection(id, name, provider, holder, project_id, payload)
 VALUES (@id, @name, sqlc.narg(provider), sqlc.narg(holder), sqlc.narg(project_id), @payload)
 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
- name=excluded.name, provider=excluded.provider, holder=excluded.holder, project_id=excluded.project_id;
+ name=excluded.name, holder=excluded.holder, project_id=excluded.project_id
+WHERE api_connection.provider IS NOT DISTINCT FROM excluded.provider;
 
 -- name: ConnectionKeyByID :one
 SELECT * FROM connection_key WHERE id=$1;

@@ -297,7 +297,9 @@ func (x *exchange) answerJSON() CallLine {
 	}
 	res := x.res
 	ok := res.StatusCode/100 == 2
-	if json.Valid(body) {
+	if res.StatusCode == http.StatusNoContent && len(body) == 0 {
+		x.line.Output = json.RawMessage("null")
+	} else if json.Valid(body) {
 		x.line.Output = body
 	} else {
 		x.line.Output = textOf(body)

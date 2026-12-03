@@ -245,14 +245,15 @@ func (v GatewayAccessLevel) Valid() bool {
 }
 
 type GatewayConnection struct {
-	Access    *GatewayAccess    `json:"access,omitempty"`
-	Blocked   []string          `json:"blocked"`
-	Intake    string            `json:"intake"`
-	KeyPolicy *GatewayKeyPolicy `json:"keyPolicy,omitempty"`
-	Keys      []GatewayKey      `json:"keys"`
-	Limits    *GatewayLimits    `json:"limits,omitempty"`
-	Provider  string            `json:"provider"`
-	Tools     []string          `json:"tools"`
+	Access    *GatewayAccess     `json:"access,omitempty"`
+	Blocked   []string           `json:"blocked"`
+	Http      *ProjectHTTPConfig `json:"http,omitempty"`
+	Intake    string             `json:"intake"`
+	KeyPolicy *GatewayKeyPolicy  `json:"keyPolicy,omitempty"`
+	Keys      []GatewayKey       `json:"keys"`
+	Limits    *GatewayLimits     `json:"limits,omitempty"`
+	Provider  string             `json:"provider"`
+	Tools     []string           `json:"tools"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -264,6 +265,11 @@ func (v *GatewayConnection) Validate() error {
 	}
 	if v.Blocked == nil {
 		return Missing("blocked")
+	}
+	if v.Http != nil {
+		if err := Check(v.Http, "http"); err != nil {
+			return err
+		}
 	}
 	if v.KeyPolicy != nil {
 		if err := Check(v.KeyPolicy, "keyPolicy"); err != nil {
@@ -567,10 +573,11 @@ const (
 	GatewayTransportMysql    GatewayTransport = "mysql"
 	GatewayTransportPostgres GatewayTransport = "postgres"
 	GatewayTransportFiles    GatewayTransport = "files"
+	GatewayTransportHttp     GatewayTransport = "http"
 )
 
 // GatewayTransportValues lists every GatewayTransport in schema order.
-var GatewayTransportValues = []GatewayTransport{GatewayTransportMysql, GatewayTransportPostgres, GatewayTransportFiles}
+var GatewayTransportValues = []GatewayTransport{GatewayTransportMysql, GatewayTransportPostgres, GatewayTransportFiles, GatewayTransportHttp}
 
 // Valid: v is one of the schema's values.
 func (v GatewayTransport) Valid() bool {
@@ -621,3 +628,39 @@ type GatewayUsageWhen struct {
 func (v *GatewayUsageWhen) Validate() error {
 	return nil
 }
+
+type ProjectHTTPConfig struct {
+	Allow   []ProjectHTTPRule `json:"allow"`
+	Auth    string            `json:"auth"`
+	BaseUrl string            `json:"baseUrl"`
+	Header  *string           `json:"header,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectHTTPConfig) Validate() error {
+	if v.Allow == nil {
+		return Missing("allow")
+	}
+	for i := range v.Allow {
+		if err := Check(&v.Allow[i], "allow"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ProjectHTTPConfig) Closed() bool { return true }
+
+type ProjectHTTPRule struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectHTTPRule) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ProjectHTTPRule) Closed() bool { return true }

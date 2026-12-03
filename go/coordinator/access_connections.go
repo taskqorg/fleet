@@ -80,7 +80,7 @@ func accessConnectionDown(q *Request, g accessGrant) error {
 		return nil
 	}
 	c, err := apiConnectionMaybe(q, "connection:"+name)
-	if err != nil || c == nil {
+	if err != nil || c == nil || c.Provider != accessProvider(g.Kind) {
 		return err
 	}
 	c.Intake = "paused"
@@ -154,7 +154,7 @@ func accessExpand(q *Request, run mintRun, requested []string) ([]string, error)
 	var accessNames, gitlabNames []string
 	if hasAccess && run.ProjectID != nil && *run.ProjectID != "" {
 		for _, c := range all {
-			if c.Intake == "all" && isAccessProvider(c.Provider) && connAllowedFor(c, run) {
+			if c.Intake == "all" && (isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider) && connAllowedFor(c, run) {
 				accessNames = append(accessNames, c.Name)
 			}
 		}
