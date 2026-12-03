@@ -256,7 +256,7 @@ Visible Fleet UI changes follow the [visual delivery contract](docs/contracts/op
 
 Every change passes `scripts/check.sh` (`pnpm run check`), the same in CI and locally ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 
-The `go` part runs `go generate` (no diff), `go vet`, four builds with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic and schema drift), and `node tests/trial/run.ts` (11 coordinator binary checks over HTTP and SSE on a fresh database). The `app` part typechecks, bundles and runs unit tests.
+The `go` part runs `go generate` (no diff), `go vet`, builds with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic and schema drift), and `node tests/trial/run.ts` (11 coordinator binary checks over HTTP and SSE on a fresh database). The `app` part typechecks, bundles and runs unit tests.
 
 Smoke and schema drift checks start PostgreSQL test servers from `PATH` or `/usr/lib/postgresql`.
 
@@ -264,7 +264,7 @@ CI requires `go` and `app` on every PR and merge group, about a minute each, wit
 
 After merge, the [release train](docs/designs/fleet-delivery-pipeline.md#4-automatic-release) batches unreleased runtime changes every 20 minutes, with manual dispatch for urgent releases. Documentation and other non-runtime changes alone skip publication and host updates. Native releases build archives and run Linux selftests and the migration check.
 
-`pnpm run build` runs `app:build` (typecheck and bundle) and `go:build` (the four Go binaries in `go/bin/`).
+`pnpm run build` runs `app:build` (typecheck and bundle) and `go:build` (Go binaries in `go/bin/`, including the standalone [fleet-watch](go/watch/README.md) client).
 
 For behavior changes, the task names the check (`Landing: wait — live check: <what>`) and the worker runs it on `https://fleet.ufobe.com` after landing.
 
