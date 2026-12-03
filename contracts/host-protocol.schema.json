@@ -1742,6 +1742,7 @@
         "script.personal-cleanup",
         "trial.removed",
         "process.closed",
+        "process.cleanup_unknown",
         "process.reconciled",
         "resource.observation",
         "protocol.write",

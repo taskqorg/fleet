@@ -294,14 +294,14 @@ func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
 	}
 	checkAwaitingImplementation := func() {
 		t.Helper()
-		var state string
+		var state, reason string
 		var offers int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, (SELECT count(*) FROM question WHERE task_id=$1 AND kind='acceptance')
-			FROM task WHERE id=$1`, task.Id).Scan(&state, &offers); err != nil {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, coalesce(wait_reason,''), (SELECT count(*) FROM question WHERE task_id=$1 AND kind='acceptance')
+			FROM task WHERE id=$1`, task.Id).Scan(&state, &reason, &offers); err != nil {
 			t.Fatal(err)
 		}
-		if state != "in_progress" || offers != 0 {
-			t.Fatalf("after draft acceptance, task state = %s, final acceptance offers = %d", state, offers)
+		if state != "waiting" || reason != awaitingImplementation || offers != 0 {
+			t.Fatalf("after draft acceptance, task state = %s, wait reason = %q, final acceptance offers = %d", state, reason, offers)
 		}
 	}
 	checkAwaitingImplementation()

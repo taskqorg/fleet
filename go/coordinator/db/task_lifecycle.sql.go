@@ -547,6 +547,38 @@ func (q *Queries) TaskGeneratedRecoveryDecisions(ctx context.Context, taskID *st
 	return items, nil
 }
 
+const taskInactiveInProgress = `-- name: TaskInactiveInProgress :many
+SELECT t.id FROM task t
+WHERE t.state='in_progress' AND t.tombstoned_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
+  AND e.state IN ('preparing','running','waiting') AND (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
+   SELECT 1 FROM session s WHERE s.id=e.session_id AND s.task_id=t.id))))
+ AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+  WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
+ORDER BY t.updated_at,t.id LIMIT $1
+`
+
+// Repair the stored state even when a Problem already owns recovery.
+func (q *Queries) TaskInactiveInProgress(ctx context.Context, limit int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskInactiveInProgress, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskLandedProblems = `-- name: TaskLandedProblems :many
 SELECT DISTINCT p.id,p.work FROM problem p
 LEFT JOIN task_wake prev ON prev.id='problem:'||p.id||':'||(p.reopened-1)||':closed'
@@ -663,6 +695,19 @@ type TaskLivenessWakePendingParams struct {
 
 func (q *Queries) TaskLivenessWakePending(ctx context.Context, arg TaskLivenessWakePendingParams) (bool, error) {
 	row := q.db.QueryRow(ctx, taskLivenessWakePending, arg.TaskID, arg.Offering)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskNeedsRecoveryWake = `-- name: TaskNeedsRecoveryWake :one
+SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||$1::text AND w.disposition IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=$1::text))::boolean
+`
+
+// A newly settled recovery wait needs one wake unless its recovery is already owned.
+func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskNeedsRecoveryWake, taskID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1174,7 +1219,19 @@ func (q *Queries) TaskWakeAuditAnswers(ctx context.Context, limit int32) ([]stri
 
 const taskWakeAuditTasks = `-- name: TaskWakeAuditTasks :many
 SELECT t.id FROM task t
-WHERE t.state IN ('waiting','in_progress')
+LEFT JOIN LATERAL (
+ SELECT e.kind,e.state,e.observation
+ FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
+ AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))
+ AND NOT (e.state='cancelled' AND (
+  coalesce(e.data->>'automaticStop','')='superseded' OR (coalesce(e.data->>'automaticStop','')='deadline' AND EXISTS (
+   SELECT 1 FROM task_recovery r WHERE r.task_id=e.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM e.id
+  ))
+ ))
+ ORDER BY e.seq DESC LIMIT 1
+) latest ON true
+WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition IS NULL)
  AND (
   (t.wait_reason='dependency' AND NOT EXISTS (
@@ -1188,21 +1245,25 @@ WHERE t.state IN ('waiting','in_progress')
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))))
   )
   OR (
-   NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
-   AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
-    ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
-    WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)
-   AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
-   AND (t.wait_reason='awaiting result' OR EXISTS (
-    SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
-   ) OR (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
-     FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run')
-      AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))) ORDER BY e.seq DESC LIMIT 1))
+   ((
+    latest.state IN ('succeeded','failed','cancelled')
+    AND EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':missing_result'
+     AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
+   ) OR (
+    NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
+     ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
+     WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
+    AND (t.wait_reason='awaiting result' OR EXISTS (
+     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
+    ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
+     AND latest.state='succeeded' AND latest.kind IN ('agent_run','pipeline_run') AND latest.observation='confirmed'))
+   ))
    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
      AND e.state IN ('preparing','running','waiting'))
    AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
-     WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.state IN ('queued','steering'))
+     WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   )
  )
 ORDER BY t.updated_at,t.id LIMIT $1

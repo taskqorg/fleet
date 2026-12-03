@@ -158,7 +158,7 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND ($2::text IS NULL OR x.id = $2)
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
@@ -938,8 +938,9 @@ func (q *Queries) TaskHasOpenDependency(ctx context.Context, taskID string) (boo
 
 const taskHasPendingWork = `-- name: TaskHasPendingWork :one
 SELECT (
- EXISTS (SELECT 1 FROM execution x WHERE x.task_id= $1 AND x.kind NOT IN ('child_agent','tool_run')
- AND x.state IN ('preparing','running','waiting'))
+ EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+ AND x.state IN ('preparing','running','waiting') AND (x.task_id= $1 OR (x.task_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= $1))))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL AND coalesce(nullif(qm.task_id,''),ss.task_id)= $1)
 )::boolean
@@ -1047,7 +1048,7 @@ func (q *Queries) TaskHistory(ctx context.Context, id string) ([]TaskHistoryRow,
 const taskIdle = `-- name: TaskIdle :one
 SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l.state::text,'')::text AS latest,l.session_id AS latest_session
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
- WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run')
+ WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
  AND NOT (x.state='cancelled' AND (
@@ -1056,7 +1057,7 @@ FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution
    SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
   ))
  )) ORDER BY x.seq DESC LIMIT 1) l ON true
-WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason='awaiting result'))
+WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
  AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id)

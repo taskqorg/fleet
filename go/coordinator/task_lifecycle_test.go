@@ -57,6 +57,79 @@ func lifecycleTask(t *testing.T, e *testCoordEnv, taskID, sid, run, state string
 		CASE WHEN $2::execution_state='succeeded' THEN now() ELSE NULL END)`, run, state, taskID, sid, testOwnerEmail)
 }
 
+func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, state, change, wantState, wantReason string
+	}{
+		{"abandoned", "failed", "observation='unconfirmed',problem='unknown:abandoned'", "waiting", "awaiting recovery"},
+		{"reported incomplete", "succeeded", `data='{"report":{"outcome":"failed"}}'`, "waiting", "awaiting recovery"},
+		{"awaiting result", "succeeded", `data='{"report":{"outcome":"succeeded"}}'`, "waiting", "awaiting result"},
+		{"awaiting implementation", "succeeded", "project_id='fleet',profile_id='codex-designer'", "waiting", "awaiting implementation"},
+		{"missing primary execution", "succeeded", "task_id=NULL", "waiting", "awaiting recovery"},
+		{"active execution", "running", "", "in_progress", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, tc.state)
+			if tc.change != "" {
+				lifecycleSQL(t, e, "UPDATE execution SET "+tc.change+" WHERE id=$1", run)
+			}
+			if tc.name == "abandoned" {
+				// A known Problem and a previously settled wake must not hide the stale state.
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					task, err := taskLoad(q, taskID)
+					if err != nil {
+						return err
+					}
+					return taskRecoveryProblem(q, task, run, sid, "The last run was abandoned", "abandoned")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,disposition)
+					VALUES('task:'||$1,'task',$1,$1,'result or decision offered')`, taskID)
+			} else if tc.name == "missing primary execution" {
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,disposition)
+					VALUES('task:'||$1,'task',$1,$1,'existing task lifecycle')`, taskID)
+			}
+			if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			var gotState, gotReason string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state,coalesce(wait_reason,'') FROM task WHERE id=$1", taskID).Scan(&gotState, &gotReason); err != nil {
+				t.Fatal(err)
+			}
+			if gotState != tc.wantState || gotReason != tc.wantReason {
+				t.Fatalf("task = %q / %q, want %q / %q", gotState, gotReason, tc.wantState, tc.wantReason)
+			}
+			if tc.name == "missing primary execution" {
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				problem := assertTaskRecoveryProblem(t, e, taskID, "missing_result", "no retained primary execution")
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				var disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1", "task:"+taskID).Scan(&disposition); err != nil || disposition != "recovery problem" {
+					t.Fatalf("repaired task wake = %q, %v, want a settled recovery Problem", disposition, err)
+				}
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,profile_id,started_at,ended_at)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,'fleet','codex-designer',now(),now())`, newID(), taskID, sid)
+				// A restart can settle the wait reason before the audit finds the stale Problem.
+				settleStartupTasks(e.ctx, e.app)
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				var problemState, newReason string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state,t.wait_reason FROM problem p JOIN task t ON t.id=$2 WHERE p.id=$1`, problem, taskID).Scan(&problemState, &newReason)
+				if err != nil || problemState != "closed" || newReason != awaitingImplementation {
+					t.Fatalf("after design result: Problem = %q, task wait = %q, err = %v", problemState, newReason, err)
+				}
+			}
+		})
+	}
+}
+
 func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const machine = "fixture-agent@trial.test"
