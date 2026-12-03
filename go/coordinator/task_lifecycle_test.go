@@ -88,6 +88,9 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 				}
 				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,disposition)
 					VALUES('task:'||$1,'task',$1,$1,'result or decision offered')`, taskID)
+			} else if tc.name == "missing primary execution" {
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,disposition)
+					VALUES('task:'||$1,'task',$1,$1,'existing task lifecycle')`, taskID)
 			}
 			if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 				t.Fatal(err)
@@ -100,17 +103,25 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 				t.Fatalf("task = %q / %q, want %q / %q", gotState, gotReason, tc.wantState, tc.wantReason)
 			}
 			if tc.name == "missing primary execution" {
-				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
-					t.Fatal(err)
-				}
 				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-				assertTaskRecoveryProblem(t, e, taskID, "missing_result", "no retained primary execution")
+				problem := assertTaskRecoveryProblem(t, e, taskID, "missing_result", "no retained primary execution")
 				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 					t.Fatal(err)
 				}
 				var disposition string
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1", "task:"+taskID).Scan(&disposition); err != nil || disposition != "recovery problem" {
 					t.Fatalf("repaired task wake = %q, %v, want a settled recovery Problem", disposition, err)
+				}
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,profile_id,started_at,ended_at)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,'fleet','codex-designer',now(),now())`, newID(), taskID, sid)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+				var problemState, newReason string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state,t.wait_reason FROM problem p JOIN task t ON t.id=$2 WHERE p.id=$1`, problem, taskID).Scan(&problemState, &newReason)
+				if err != nil || problemState != "closed" || newReason != awaitingImplementation {
+					t.Fatalf("after design result: Problem = %q, task wait = %q, err = %v", problemState, newReason, err)
 				}
 			}
 		})

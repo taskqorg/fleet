@@ -342,6 +342,14 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		return "", err
 	}
 	switch trigger {
+	case "blocked":
+		if reason == awaitingRecovery {
+			var needed bool
+			needed, err = q.db().TaskNeedsRecoveryWake(q.ctx(), id)
+			if err == nil && needed {
+				err = wakeTask(q, id)
+			}
+		}
 	case "accepted", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
 		if err := closeUnescalatedTaskRecovery(q, id); err != nil {

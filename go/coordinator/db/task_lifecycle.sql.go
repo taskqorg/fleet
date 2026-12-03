@@ -700,6 +700,19 @@ func (q *Queries) TaskLivenessWakePending(ctx context.Context, arg TaskLivenessW
 	return column_1, err
 }
 
+const taskNeedsRecoveryWake = `-- name: TaskNeedsRecoveryWake :one
+SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||$1::text AND w.disposition IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=$1::text))::boolean
+`
+
+// A newly settled recovery wait needs one wake unless its recovery is already owned.
+func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskNeedsRecoveryWake, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskProblemDependentWake = `-- name: TaskProblemDependentWake :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id,created_at)
 SELECT 'problem-task:'||w.source_id||':'||split_part(w.id,':',3)||':'||t.id,'problem-task',w.source_id,t.id,t.project_id,w.created_at
@@ -1227,9 +1240,6 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
-   ) OR (t.wait_reason='awaiting recovery'
-    AND NOT EXISTS (SELECT 1 FROM task_wake checked WHERE checked.id='task:'||t.id AND checked.disposition IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id)
    ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
     AND (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
      FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run')

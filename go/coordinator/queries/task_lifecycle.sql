@@ -107,6 +107,11 @@ WHERE t.state='in_progress' AND t.tombstoned_at IS NULL
   WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
 ORDER BY t.updated_at,t.id LIMIT $1;
 
+-- name: TaskNeedsRecoveryWake :one
+-- A newly settled recovery wait needs one wake unless its recovery is already owned.
+SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||sqlc.arg(task_id)::text AND w.disposition IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=sqlc.arg(task_id)::text))::boolean;
+
 -- name: TaskWakeAuditTasks :many
 SELECT t.id FROM task t
 WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
@@ -130,9 +135,6 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':stalled')
    AND (t.wait_reason='awaiting result' OR EXISTS (
     SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
-   ) OR (t.wait_reason='awaiting recovery'
-    AND NOT EXISTS (SELECT 1 FROM task_wake checked WHERE checked.id='task:'||t.id AND checked.disposition IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id)
    ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
     AND (SELECT e.state='succeeded' AND e.kind IN ('agent_run','pipeline_run') AND e.observation='confirmed'
      FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run')

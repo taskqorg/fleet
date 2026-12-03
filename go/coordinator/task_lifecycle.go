@@ -772,9 +772,9 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 			continue
 		}
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
-		case "stalled", recoveryRetryRefused:
+		case "stalled", recoveryRetryRefused, "missing_result":
 			stale = append(stale, row.ID)
-		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "missing_result", "problem_unblocked":
+		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "problem_unblocked":
 			if row.ExecutionID != "" {
 				stale = append(stale, row.ID)
 			}
