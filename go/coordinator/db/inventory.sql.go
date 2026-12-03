@@ -177,22 +177,36 @@ func (q *Queries) InventorySessions(ctx context.Context, ids []string) ([]Invent
 }
 
 const keptTeardownWorkspaces = `-- name: KeptTeardownWorkspaces :many
-SELECT DISTINCT ON (execution_id) execution_id::text AS run_id,
-  coalesce(payload->'data'->>'reason', '')::text AS reason,
-  coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
-FROM event
-WHERE execution_id = ANY($1::text[]) AND type = 'teardown'
-ORDER BY execution_id, at DESC NULLS LAST, seq DESC
+WITH latest AS (
+  SELECT DISTINCT ON (execution_id) execution_id, id, event_seq,
+    coalesce(payload->'data'->>'reason', '')::text AS reason,
+    coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
+  FROM event
+  WHERE execution_id = ANY($1::text[]) AND type = 'teardown'
+  ORDER BY execution_id, at DESC NULLS LAST, seq DESC
+)
+SELECT l.execution_id::text AS run_id, l.reason, l.merged_head,
+  (CASE WHEN c.id IS NOT NULL THEN
+    CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
+      THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
+      ELSE '[]'::jsonb END
+  END)::jsonb AS prior_output_proof
+FROM latest l
+LEFT JOIN command c ON l.reason = 'output-unverified'
+  AND c.id = left(split_part(l.id, ':', 3), -length(l.event_seq::text) - 1)
+  AND c.execution_id = l.execution_id AND c.kind = 'teardown'
+  AND l.id = 'event:' || c.execution_id || ':' || c.id || '-' || l.event_seq::text
 `
 
 type KeptTeardownWorkspacesRow struct {
-	RunID      string
-	Reason     string
-	MergedHead string
+	RunID            string
+	Reason           string
+	MergedHead       string
+	PriorOutputProof []byte
 }
 
-// A keep is scoped to the last execution of each workspace. Old uncommitted
-// keeps can be retried with retention and recovery evidence.
+// A keep is scoped to the last execution of each workspace. Recover the
+// effective proof from the command that produced the latest refusal.
 func (q *Queries) KeptTeardownWorkspaces(ctx context.Context, ids []string) ([]KeptTeardownWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, keptTeardownWorkspaces, ids)
 	if err != nil {
@@ -202,7 +216,12 @@ func (q *Queries) KeptTeardownWorkspaces(ctx context.Context, ids []string) ([]K
 	var items []KeptTeardownWorkspacesRow
 	for rows.Next() {
 		var i KeptTeardownWorkspacesRow
-		if err := rows.Scan(&i.RunID, &i.Reason, &i.MergedHead); err != nil {
+		if err := rows.Scan(
+			&i.RunID,
+			&i.Reason,
+			&i.MergedHead,
+			&i.PriorOutputProof,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

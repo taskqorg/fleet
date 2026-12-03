@@ -29,14 +29,27 @@ LEFT JOIN task t ON t.id = coalesce(s.task_id, (
 ));
 
 -- name: KeptTeardownWorkspaces :many
--- A keep is scoped to the last execution of each workspace. Old uncommitted
--- keeps can be retried with retention and recovery evidence.
-SELECT DISTINCT ON (execution_id) execution_id::text AS run_id,
-  coalesce(payload->'data'->>'reason', '')::text AS reason,
-  coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
-FROM event
-WHERE execution_id = ANY(@ids::text[]) AND type = 'teardown'
-ORDER BY execution_id, at DESC NULLS LAST, seq DESC;
+-- A keep is scoped to the last execution of each workspace. Recover the
+-- effective proof from the command that produced the latest refusal.
+WITH latest AS (
+  SELECT DISTINCT ON (execution_id) execution_id, id, event_seq,
+    coalesce(payload->'data'->>'reason', '')::text AS reason,
+    coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
+  FROM event
+  WHERE execution_id = ANY(@ids::text[]) AND type = 'teardown'
+  ORDER BY execution_id, at DESC NULLS LAST, seq DESC
+)
+SELECT l.execution_id::text AS run_id, l.reason, l.merged_head,
+  (CASE WHEN c.id IS NOT NULL THEN
+    CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
+      THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
+      ELSE '[]'::jsonb END
+  END)::jsonb AS prior_output_proof
+FROM latest l
+LEFT JOIN command c ON l.reason = 'output-unverified'
+  AND c.id = left(split_part(l.id, ':', 3), -length(l.event_seq::text) - 1)
+  AND c.execution_id = l.execution_id AND c.kind = 'teardown'
+  AND l.id = 'event:' || c.execution_id || ':' || c.id || '-' || l.event_seq::text;
 
 -- name: SessionTeardownOutputs :many
 SELECT DISTINCT a.name, a.size, a.content_hash FROM artifact a

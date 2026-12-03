@@ -153,6 +153,8 @@ The hourly pass of section 9 also lists every session directory that still holds
 
 Sessions without a cleanup trigger, bot worktrees already cleaned, and worktrees with an observed teardown keep reason stay in place. The coordinator retains confirmed merges by project, session and branch beyond the delivery display window. Fleet rebuilds historical merge evidence from its paginated delivery history. Other repositories retain the merges observed by their delivery pass. Forcing deletion of a merged branch requires the original workspace branch and a local HEAD covered by the recorded merge head. The inventory routes each workspace to the host and launch settings that own it.
 
+When teardown reports `output-unverified`, inventory counts the workspace as kept and delivery also skips dispatch while the last launch and the output proof supplied to teardown stay the same. Teardown can retry when the effective proof changes, the host confirms there is no remaining output, or a later run supplies a new workspace launch. An older refusal without its original command can be retried to establish that evidence. Every retry applies the same workspace ownership and local byte checks before any removal.
+
 There is no per-worktree round trip. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
 
 #### Personal output attribution

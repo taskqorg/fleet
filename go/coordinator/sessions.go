@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -913,6 +914,7 @@ type teardownFlags struct {
 	merges                                            map[string]sessionMergeEvidence
 	mergeRequired                                     bool
 	priorKeep                                         db.KeptTeardownWorkspacesRow
+	outputAbsent                                      bool
 }
 
 // legacyTeardownWorkspace recovers the launch settings for a project run that predates dispatch snapshots.
@@ -1000,6 +1002,15 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 		payload.OutputProof = append(payload.OutputProof, contract.TeardownOutput{Name: row.Name, Size: row.Size, Sha256: row.ContentHash})
 	}
 	payload.OutputsStored = f.outputsStored && len(payload.OutputProof) > 0
+	if f.priorKeep.Reason == "output-unverified" && !f.outputAbsent && len(f.priorKeep.PriorOutputProof) > 0 {
+		var prior, effective []contract.TeardownOutput
+		if payload.OutputsStored {
+			effective = payload.OutputProof
+		}
+		if json.Unmarshal(f.priorKeep.PriorOutputProof, &prior) == nil && slices.Equal(prior, effective) {
+			return teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: "output-unverified"}, nil
+		}
+	}
 	if len(f.merges) > 0 && (payload.Branch == nil || *payload.Branch) {
 		var project contract.ProjectContext
 		if json.Unmarshal(payload.Project, &project) == nil {
@@ -1037,7 +1048,7 @@ func deliveredTeardown(q *Request, taskID string) error {
 		return err
 	}
 	for _, r := range rows {
-		if _, err := inventoryTeardownOf(q, "", r, nil); err != nil {
+		if _, err := inventoryTeardownOf(q, "", r, nil, false); err != nil {
 			return err
 		}
 	}
