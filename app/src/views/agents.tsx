@@ -3,7 +3,7 @@
 // work area. Library speaks its target routes (/library/<root>/<id>, routes.ts).
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { closeWork, useLocation, workParent } from '../router.ts';
+import { closeWork, useLocation, hasWorkOrigin } from '../router.ts';
 import { botReturnView } from '../bot-conversation-route.ts';
 import {
   Ago, Avatar, Button, CatalogueTree, Choice, ContextMenu, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, HarnessMark,
@@ -518,7 +518,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
   );
 
   const close = () => {
-    if (section() === 'agents' && /^\/library\/bots\//.test(workParent(''))) closeWork('/library');
+    if (hasWorkOrigin()) closeWork('/library');
     else go('/library');
   };
   const detail = createMemo(() => {

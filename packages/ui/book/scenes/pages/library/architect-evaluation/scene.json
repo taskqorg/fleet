@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/library.md",
+  "route": "/library",
+  "states": {
+    "default": "/library/agents/antigravity-researcher",
+    "pipeline": "/projects/FLT/pipelines/research-agent",
+    "experiment": "/lab/exp-research",
+    "trial": "/lab/exp-research/trials/trial-07"
+  },
+  "landmark": "[data-architect-view]",
+  "stateLandmarks": {
+    "default": "[data-architect-view=agent]",
+    "pipeline": "[data-architect-view=pipeline]",
+    "experiment": "[data-architect-view=experiment]",
+    "trial": "[data-architect-view=trial]"
+  }
+}

@@ -22,6 +22,19 @@ func TestCodingModelClassPlacement(t *testing.T) {
 	var draft contract.DefinitionDraftPutReply
 	e.opInto(t, "definition_draft_put", doc{"kind": "model-class", "id": "coding", "baseRevision": class.Revision,
 		"content": class.Content}, h, &draft)
+	var own, other contract.DefinitionGetReply
+	readback := doc{"kind": "model-class", "id": "coding"}
+	e.opInto(t, "definition_get", readback, h, &own)
+	if own.Draft == nil || own.Draft.BaseRevision != class.Head || own.Text != class.Text {
+		t.Fatal("the owner's draft metadata must accompany the saved head")
+	}
+	otherHeaders := e.ownerHeaders()
+	otherHeaders["X-Fleet-Person"] = "agents@trial.test"
+	e.opInto(t, "definition_get", readback, otherHeaders, &other)
+	if other.Draft != nil || other.Text != class.Text {
+		t.Fatal("another architect must see only the saved definition")
+	}
+
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "balance-fixture", "id": "balance-fixture", "content": doc{
 		"settings": doc{"id": "balance-fixture", "name": "Model class placement fixture",

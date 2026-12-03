@@ -26,6 +26,8 @@ Settings & Memory distinguishes the saved bot definition, the selected Fleet pro
 Automations show their saved time, zone and calculated next wake separately from the recorded scheduler observation. Run history opens the selected automation's scope. Runs distinguish unavailable history, empty history, and an unconfirmed wake outcome. Each wake shows its recorded automation revision or marks it unavailable. Run observations show the source execution when one started and any linked work. A retained wake without an execution shows that state directly and remains in history after removing the automation. Browser Back and the in-app return restore the route, scope, opener focus and scroll. Direct entry or a missing origin returns to the matching parent route. See the [Library scene](../../../packages/ui/book/scenes/pages/library/wave-3-bot).
 
 
+The [architect evaluation scene](../../../packages/ui/book/scenes/pages/library/architect-evaluation/) connects definition use, scoped pipeline evaluation and trial evidence. The Library agent facets retain their tab in the URL. Project use lists pipelines present in the selected project that reference the saved definition. The project pipeline's Definition links to the saved Library definition and the experiments that ran the pipeline. Experiment Compare surfaces evidence limits before comparison, Trials opens retained evidence, and Assessment groups the recorded conclusions. Promotion remains a separate authorized action. Cross-surface returns restore the source route, scroll and opener focus.
+
 ## Layout
 
 Three columns ([OR-24](../owner-rules.md)). Shell header: title, New (`plus`, a short menu: agent, pipeline, bot), focus chip, search.

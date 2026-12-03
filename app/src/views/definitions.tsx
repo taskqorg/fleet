@@ -1,10 +1,10 @@
 // A Library definition (docs/designs/fleet-definition-editors.md, patterns/definition-editor.md): an agent, pipeline or
 // catalogue entry in the coordinator's store, edited as a draft and saved as revisions in Library's work area.
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
-import { useLocation } from '../router.ts';
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { useLocation, useSearch } from '../router.ts';
 import {
-  DefinitionEditor, DiffRow, DraftBar, DetailSection, InheritedRows, ProblemRow, Disclosure, EntityCode, EntityPicker, KvRow, ProjectPick, RowCheck,
-  StateBadge, Empty, SettingField, CodeEditor, CopyButton, DiffText, StepList, AgeChip, Choice, Button, DataTable,
+  DefinitionEditor, EvidenceLayout, DiffRow, DraftBar, DetailSection, InheritedRows, ProblemRow, Disclosure, EntityCode, EntityPicker, KvRow, ProjectPick, RowCheck,
+  StateBadge, Empty, SettingField, CodeEditor, CopyButton, DiffText, StepList, AgeChip, Choice, Button, DataTable, TextField,
   Totals, CostFigures, Num, Icon, duration, msMeasured, matchSearch, SearchField,
   type CostFigureLike, type IconName, type PickProject, type StateOf, type StepItem, type TotalItem,
   basisOf,
@@ -12,6 +12,7 @@ import {
 import { op, writeOnce, useAlive, type Ops } from '../api.ts';
 import { usePins } from '../prefs.ts';
 import { useOp } from '../store.ts';
+import { Go, pipelinePath, useProjectView } from './project-overview.tsx';
 import { resourceTotals } from './resources.tsx';
 import { buildUseCaseTree, isArchivedUseCase } from './use-cases.ts';
 import type { DefinitionListItem } from '../../../contracts/generated/ops.ts';
@@ -66,7 +67,23 @@ export function DefinitionDetail(props: {
   agentById?: ReadonlyMap<string, DefinitionListItem>;
   onClose: () => void;
 }) {
-  const [tab, setTab] = createSignal(untrack(() => props.kind === 'catalogue' ? 'Methods' : 'Configuration'));
+  const [path, go] = useLocation();
+  const search = useSearch();
+  const query = createMemo(() => new URLSearchParams(search()));
+  const tab = () => tabs().find(t => t.toLowerCase() === query().get('tab')?.toLowerCase()) ?? tabs()[0];
+  const setTab = (next: string) => {
+    const params = new URLSearchParams(search());
+    params.set('tab', next.toLowerCase());
+    go(path() + '?' + params, { replace: true });
+  };
+  const [project, setProject] = createSignal<string | null | undefined>();
+  const projectList = useOp('project_list', () => props.kind === 'agent' ? {} : null);
+  const projects = createMemo(() => projectOptions(projectList.data));
+  const selectedProject = () => {
+    const requested = project() === undefined ? query().get('project') : project();
+    if (project() === null) return '';
+    return requested ? projects().find(p => p.id === requested)?.id ?? '' : projects()[0]?.id ?? '';
+  };
   const got = useOp('definition_get', () => ({ kind: props.kind, id: props.id }));
   const drafted = useOp('definition_draft_get', () => (got.data?.draft ? { kind: props.kind, id: props.id } : null));
   const [draft, setDraft] = createSignal<Draft | null>(null, { ownedWrite: true });
@@ -145,6 +162,47 @@ export function DefinitionDetail(props: {
     : ['Configuration', 'Usage', 'Diff', 'History'],
   );
 
+  const draftActions = (def: () => Get) => (
+    <Show when={draft()}>{d => (
+      <DraftBar changes={d().changes} base={`r${d().base}`} note={d().stale ? `The saved revision moved to r${def().head}: look at the diff before saving.` : 'Only you can see this draft. New executions use the saved revision by default.'}
+        actions={[
+          ...(props.kind === 'pipeline' ? [{ label: 'Run', icon: 'play' as const, onClick: busy() || d().problems.length ? undefined : runDraft }] : []),
+          { label: 'Diff', onClick: () => setTab('Diff') },
+          { label: 'Discard', icon: 'x' as const, onClick: discard },
+          { label: 'Save as commit', icon: 'save' as const, primary: true, onClick: busy() || d().problems.length ? undefined : save },
+        ]} />
+    )}</Show>
+  );
+
+  const sections = (def: () => Get) => <>
+    {draftActions(def)}
+    <Show when={tab() === 'Configuration'}>
+      <Show when={draft()}><SettingField label="Message" value={message()} help="Says what the revision changes; shown in History." now={Date.now()} status={{ kind: 'pending' }} onSave={setMessage} /></Show>
+      <Show when={props.kind === 'pipeline'}><PipelineFacts text={text()} def={def()} /></Show>
+      <Show when={props.kind === 'pipeline'}><Steps text={text()} /></Show>
+      <Show when={props.kind === 'agent'}>
+        <AgentFacts text={text()} def={def()} agentById={props.agentById} />
+        <Show when={parseJsonObj<Profile>(text())}>{profile => (
+          <DetailSection title="Draft instructions">
+            <TextField label="Instructions" value={profile().instructions ?? ''} multiline
+              help={draft() ? undefined : "Only you can see your draft. New executions use the saved revision."}
+              disabledReason={busy() ? 'Saving definition' : undefined}
+              onChange={instructions => edit(JSON.stringify({ ...profile(), instructions }, null, 2))} />
+          </DetailSection>
+        )}</Show>
+      </Show>
+      <Disclosure summary="Definition JSON" summaryClass="muted">
+        <CodeEditor label={def().path} value={text()} onChange={edit} problems={draft()?.problems ?? []} />
+      </Disclosure>
+    </Show>
+    <Show when={tab() === 'Methods' && props.kind === 'catalogue'}><CatalogueMethods /></Show>
+    <Show when={tab() === 'Diff'}><DiffTab kind={props.kind} id={props.id} hasDraft={!!draft()} head={def().head} /></Show>
+    <Show when={tab() === 'History'}><HistoryTab kind={props.kind} id={props.id} /></Show>
+    <Show when={tab() === 'Usage' && (props.kind === 'agent' || props.kind === 'pipeline')}><UsageTab kind={props.kind as 'agent' | 'pipeline'} id={props.id} /></Show>
+    <Show when={tab() === 'Effective'}><EffectiveTab id={props.id} draft={!!draft()} version={draft()?.text ?? ''} project={selectedProject()} /></Show>
+    <Show when={tab() === 'Compatibility'}><CompatibilityTab id={props.id} /></Show>
+  </>;
+
   return (
     <Show when={got.data} fallback={
       <article class="detail stack" data-ui="detail" tabindex={-1} aria-label={props.id}>
@@ -160,7 +218,7 @@ export function DefinitionDetail(props: {
         actions={<Show when={def().state === 'repository-changed'}>
           <Button label="Take repository version" icon="download" busy={busy()} onClick={() => void takeRepo(true)} />
         </Show>}
-        tabs={tabs()} tab={tab()} onTab={setTab} onClose={() => props.onClose()}>
+        tabs={tabs()} tab={tab()} onTab={setTab} onClose={async () => { await flush(); props.onClose(); }}>
         <Show when={error()}>{err => <div class="error" role="alert">{err()}</div>}</Show>
         <Show when={repoPreview()}>{facts => (
           <ProblemRow severity="warning" title="Preview: take the repository version" facts={facts()}
@@ -169,33 +227,38 @@ export function DefinitionDetail(props: {
               { label: 'Dismiss', onClick: () => setRepoPreview(null) },
             ]} />
         )}</Show>
-        <Show when={draft()}>{d => (
-          <DraftBar changes={d().changes} base={`r${d().base}`} note={d().stale ? `The saved revision moved to r${def().head}: look at the diff before saving.` : 'New executions keep using the saved revision.'}
-            actions={[
-              ...(props.kind === 'pipeline' ? [{ label: 'Run', icon: 'play' as const, onClick: busy() || d().problems.length ? undefined : runDraft }] : []),
-              { label: 'Diff', onClick: () => setTab('Diff') },
-              { label: 'Discard', icon: 'x' as const, onClick: discard },
-              { label: 'Save as commit', icon: 'save' as const, primary: true, onClick: busy() || d().problems.length ? undefined : save },
-            ]} />
-        )}</Show>
-        <Show when={tab() === 'Configuration'}>
-          <Show when={draft()}><SettingField label="Message" value={message()} help="Says what the revision changes; shown in History." now={Date.now()} status={{ kind: 'pending' }} onSave={setMessage} /></Show>
-          <Show when={props.kind === 'pipeline'}><PipelineFacts text={text()} def={def()} /></Show>
-          <Show when={props.kind === 'pipeline'}><Steps text={text()} /></Show>
-          <Show when={props.kind === 'agent'}><AgentFacts text={text()} def={def()} agentById={props.agentById} /></Show>
-          <Disclosure summary="Definition JSON" summaryClass="muted">
-            <CodeEditor label={def().path} value={text()} onChange={edit} problems={draft()?.problems ?? []} />
-          </Disclosure>
+        <Show when={props.kind === 'agent'} fallback={sections(def)}>
+          <EvidenceLayout evidence={
+            <DetailSection title="Project use">
+              <Show when={projectList.error}><div class="error" role="alert">{projectList.error}</div></Show>
+              <Show when={projects().length} fallback={<Empty text={projectList.data ? 'No projects available.' : 'Project scope unavailable.'} />}>
+                <ProjectPick projects={projects()} value={selectedProject() || null} onChange={setProject} />
+              </Show>
+              <Show when={selectedProject()} keyed>{id => (
+                <AgentProjectUse projectId={id} agentId={props.id} />
+              )}</Show>
+            </DetailSection>
+          }>{sections(def)}</EvidenceLayout>
         </Show>
-        <Show when={tab() === 'Methods' && props.kind === 'catalogue'}><CatalogueMethods /></Show>
-        <Show when={tab() === 'Diff'}><DiffTab kind={props.kind} id={props.id} hasDraft={!!draft()} head={def().head} /></Show>
-        <Show when={tab() === 'History'}><HistoryTab kind={props.kind} id={props.id} /></Show>
-        <Show when={tab() === 'Usage' && (props.kind === 'agent' || props.kind === 'pipeline')}><UsageTab kind={props.kind as 'agent' | 'pipeline'} id={props.id} /></Show>
-        <Show when={tab() === 'Effective'}><EffectiveTab id={props.id} draft={!!draft()} version={draft()?.text ?? ''} /></Show>
-        <Show when={tab() === 'Compatibility'}><CompatibilityTab id={props.id} /></Show>
       </DefinitionEditor>
     )}</Show>
   );
+}
+
+function AgentProjectUse(props: { projectId: string; agentId: string }) {
+  const view = useProjectView(() => props.projectId);
+  const usage = useOp('definition_usage', () => ({ kind: 'agent', id: props.agentId, days: 30 }));
+  const pipelines = createMemo(() => {
+    const scoped = new Set(view.data?.pipelines.flatMap(group => group.pipelines.map(p => p.pipelineId)));
+    return usage.data?.usedBy?.filter(ref => ref.kind === 'pipeline' && scoped.has(ref.id)) ?? [];
+  });
+  return <Show when={!view.error && !usage.error} fallback={<div class="error" role="alert">{view.error ?? usage.error}</div>}>
+    <Show when={view.data && usage.data} fallback={<Empty text="Loading project use…" />}>
+      <Show when={pipelines().length} fallback={<Empty text="No pipeline in this project references the saved profile." />}>
+        <For each={pipelines()}>{p => <Go retainSource to={pipelinePath(props.projectId, p.id, 'definition')}>{p.id}</Go>}</For>
+      </Show>
+    </Show>
+  </Show>;
 }
 
 // reads: what a step's arguments or prompt reference (${example.x}, ${steps.<id>.output…}).
@@ -662,13 +725,8 @@ function HistoryTab(props: { kind: Kind; id: string }) {
   </DetailSection>;
 }
 
-function EffectiveTab(props: { id: string; draft: boolean; version: string }) {
-  const list = useOp('project_list', {});
-  const projects = createMemo(() => projectOptions(list.data));
-  const [chosen, setProject] = createSignal<string | null | undefined>(undefined);
-  const project = createMemo(() => chosen() === undefined ? (projects()[0]?.id ?? '') : (chosen() ?? ''));
-  const effective = useOp('agent_effective', () => (project() ? { id: props.id, projectId: project(), draft: props.draft } : null));
-  const error = createMemo(() => list.error ?? effective.error);
+function EffectiveTab(props: { id: string; draft: boolean; version: string; project: string }) {
+  const effective = useOp('agent_effective', () => props.project ? { id: props.id, projectId: props.project, draft: props.draft } : null);
   // The draft's text changed: read the effective settings again once typing pauses.
   createEffect(() => props.version, version => {
     if (!version) return;
@@ -676,13 +734,8 @@ function EffectiveTab(props: { id: string; draft: boolean; version: string }) {
     return () => clearTimeout(t);
   });
   return <>
-    <Show when={projects().length > 0}>
-      <DetailSection title="Project">
-        <ProjectPick projects={projects()} value={project() || null} onChange={p => setProject(p)} />
-      </DetailSection>
-    </Show>
-    <Show when={error()}>{err => <div class="error" role="alert">{err()}</div>}</Show>
-    <Show when={!project() && projects().length > 0}><Empty text="Pick a project to preview effective layers." /></Show>
+    <Show when={effective.error}>{err => <div class="error" role="alert">{err()}</div>}</Show>
+    <Show when={!props.project}><Empty text="Select a project to preview effective layers." /></Show>
     <Show when={effective.data}>{e => <>
       <DetailSection title="Layers, in the order the agent receives them">
         <For each={e().layers}>{l => (

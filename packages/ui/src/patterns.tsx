@@ -794,6 +794,14 @@ export function ListFrame(p: { bar: JSX.Element; children: JSX.Element; pending?
 }
 
 /** The work area for a definition kept in git: path and revision, name, tabs, then the tab's sections (patterns/definition-editor.md). */
+/** Evidence precedes the record in the reading order at every width. */
+export function EvidenceLayout(p: { evidence: JSX.Element; children: JSX.Element }) {
+  return <div class="evidence-layout">
+    <div class="evidence-context">{p.evidence}</div>
+    <div class="stack">{p.children}</div>
+  </div>;
+}
+
 export function DefinitionEditor(p: {
   label: string; crumb: string; title: JSX.Element; tabs: string[]; tab: string; onTab: (t: string) => void; onClose?: () => void;
   actions?: JSX.Element; state?: JSX.Element; children: JSX.Element;
