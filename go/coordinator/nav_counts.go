@@ -4,7 +4,8 @@ package main
 // the caller, an agent's for its director. Each section counts the view its person setting navCounters names (a system
 // preset or a saved view of that list; the section's default when unset or when the saved view is gone) with its list's
 // own filters: taskWhere for Tasks, sessionWhere for Conversations, the delivery_status rows for Delivery, the
-// artifact_list conditions for Results, hosts_list liveness for Hosts. With a project focus each count splits into the
+// artifact_list conditions for Results, hosts_list liveness for Hosts. Questions counts its fixed open inbox.
+// With a project focus each count splits into the
 // items in it and the rest; ignored projects are never counted, also when a saved view names one (OR-34).
 
 import (
@@ -171,6 +172,16 @@ func navCounts(q *Request, _ *contract.NavCountsRequest) (contract.NavCountsRepl
 		}
 	}
 	out.Focused = len(s.focus) > 0
+	questions, err := q.db().NavQuestionsCount(q.ctx(), db.NavQuestionsCountParams{
+		Focus: nonNilStrs(s.focus), Ignored: nonNilStrs(s.ignored),
+	})
+	if err != nil {
+		return out, err
+	}
+	out.Sections["questions"] = contract.NavCount{
+		View: "Open", Label: "open", InFocus: questions.InFocus,
+		Outside: questions.Total - questions.InFocus, Split: out.Focused,
+	}
 	for _, section := range []string{"tasks", "conversations", "delivery", "results", "hosts"} {
 		name := ps.NavCounters[section]
 		if name == navCounterOff {

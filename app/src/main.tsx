@@ -126,11 +126,16 @@ const sectionOf = (screen: string): string => workspaces.find(w => w.id === scre
 const PAGES = workspaces.filter(w => !w.nav);
 const ROOT: Record<string, string> = Object.fromEntries(workspaces.filter(w => w.nav).map(w => [w.id, (w as { root?: string }).root ?? w.id]));
 // The counter each section shows (nav-rail.md, Counters): Projects its Tasks facet, System its Hosts.
-const COUNTER: Record<string, string> = { conversations: 'conversations', projects: 'tasks', system: 'hosts' };
-// The fact glyph of each counter on its default view (OR-73): running conversations, tasks in flight, hosts offline; a
+const COUNTER: Record<string, string> = { conversations: 'conversations', questions: 'questions', projects: 'tasks', system: 'hosts' };
+// The fact glyph of each counter on its default view (OR-73); a
 // counter the person set to another view keeps its plain number (its glyph would say the wrong thing).
-const COUNTER_GLYPH: Record<string, { view: string; kind: FactKind }> = { conversations: { view: 'Running', kind: 'working' }, projects: { view: 'Running', kind: 'inFlight' }, system: { view: 'Offline', kind: 'failed' } };
-const counterGlyph = (section: string, label: string) => { const g = COUNTER_GLYPH[section]; return g && g.view.toLowerCase() === label.toLowerCase() ? factKinds[g.kind].icon : undefined; };
+const COUNTER_GLYPH: Record<string, { label: string; kind: FactKind }> = {
+  conversations: { label: 'Running', kind: 'working' },
+  questions: { label: 'Open', kind: 'questions' },
+  projects: { label: 'Running', kind: 'inFlight' },
+  system: { label: 'Offline', kind: 'failed' },
+};
+const counterGlyph = (section: string, label: string) => { const g = COUNTER_GLYPH[section]; return g && g.label.toLowerCase() === label.toLowerCase() ? factKinds[g.kind].icon : undefined; };
 // Each kind the server finds: its group label, icon, the registry state family of its hits, where a hit opens (a question
 // opens its task) and the list section that takes the same query (the "All N" row).
 type Hit = Ops['search']['reply']['hits'][number];

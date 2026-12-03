@@ -10,6 +10,35 @@ import (
 	"time"
 )
 
+const navQuestionsCount = `-- name: NavQuestionsCount :one
+SELECT (count(*) FILTER (WHERE cardinality($1::text[])=0 OR coalesce(project_id,'-')=ANY($1::text[])))::bigint AS in_focus,
+ count(*)::bigint AS total
+FROM question
+WHERE state='open' AND NOT coalesce(project_id,'-')=ANY($2::text[])
+ AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
+ AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
+ AND nullif(data->'cause', 'null'::jsonb) IS NULL
+`
+
+type NavQuestionsCountParams struct {
+	Focus   []string
+	Ignored []string
+}
+
+type NavQuestionsCountRow struct {
+	InFocus int64
+	Total   int64
+}
+
+// Match TaskQuestions with people_only, plus the Questions page's exclusion of operational problems (cause).
+// Read under the caller's question policies, including the direct addressee's visibility.
+func (q *Queries) NavQuestionsCount(ctx context.Context, arg NavQuestionsCountParams) (NavQuestionsCountRow, error) {
+	row := q.db.QueryRow(ctx, navQuestionsCount, arg.Focus, arg.Ignored)
+	var i NavQuestionsCountRow
+	err := row.Scan(&i.InFocus, &i.Total)
+	return i, err
+}
+
 const navResultsCount = `-- name: NavResultsCount :one
 
 SELECT (count(*) FILTER (WHERE cardinality($1::text[])=0 OR coalesce(project_id,'-')=ANY($1::text[])))::bigint AS in_focus,

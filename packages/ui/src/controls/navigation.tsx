@@ -1,5 +1,5 @@
 // Navigation rail, global project focus control, and Spotlight search palette.
-import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack, type Accessor } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { Input, Popover, PopoverContent, PopoverTrigger } from '@ui-sdk/solid';
 import { type IconName, type Family, type StateDef, type Tone, states, actions } from '../registry.ts';
@@ -313,31 +313,32 @@ export function NavRail(p: {
   });
   const act = (f: () => void) => () => { setMenu(null); f(); };
 
-  const renderItem = (it: NavItem, inPinned: boolean) => {
-    const isPinned = createMemo(() => pinned().includes(it.id));
-    const idx = createMemo(() => pinned().indexOf(it.id));
-    const menuKey = () => `${inPinned ? 'p' : 'g'}:${it.id}`;
+  const renderItem = (it: Accessor<NavItem>, inPinned: boolean) => {
+    const id = it().id;
+    const isPinned = createMemo(() => pinned().includes(id));
+    const idx = createMemo(() => pinned().indexOf(id));
+    const menuKey = () => `${inPinned ? 'p' : 'g'}:${id}`;
     return (
       <li
-        data-id={it.id}
-        class={['nav-i', { cur: it.id === p.current, pinned: isPinned() }]}
-        {...(inPinned ? reorder.item(it.id) : {})}
+        data-id={id}
+        class={['nav-i', { cur: id === p.current, pinned: isPinned() }]}
+        {...(inPinned ? reorder.item(id) : {})}
         onContextMenu={e => { e.preventDefault(); setMenu(menuKey()); }}
       >
         <a
-          href={`#/${it.id}`}
-          aria-current={it.id === p.current ? 'page' : undefined}
+          href={`#/${id}`}
+          aria-current={id === p.current ? 'page' : undefined}
           aria-roledescription={inPinned ? 'draggable item' : undefined}
           aria-description={inPinned ? 'Space to reorder' : undefined}
-          onClick={e => { e.preventDefault(); p.onGo(it.id); }}
+          onClick={e => { e.preventDefault(); p.onGo(id); }}
           onKeyDown={e => {
-            if (e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(it.id, inPinned); }
+            if (e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(id, inPinned); }
             else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); setMenu(menuKey()); }
           }}
         >
-          <span data-tip={it.label} data-tip-narrow class="nav-ic"><Icon name={it.icon} /></span>
-          <span class="nm">{it.label}</span>
-          <Show when={it.count} keyed>{c => <NavCounter c={c} />}</Show>
+          <span data-tip={it().label} data-tip-narrow class="nav-ic"><Icon name={it().icon} /></span>
+          <span class="nm">{it().label}</span>
+          <Show when={it().count} keyed>{c => <NavCounter c={c} />}</Show>
         </a>
         {/* OR-37, no exceptions: no pin appears on hover. A pinned item always shows its pin, pressed, and a click unpins;
             pinning is in the item's menu and on `p`. */}
@@ -347,16 +348,16 @@ export function NavRail(p: {
             type="button"
             class="nav-pin on"
             aria-pressed="true"
-            aria-label={`Unpin ${it.label}`}
+            aria-label={`Unpin ${it().label}`}
             data-tip="Unpin"
-            onClick={() => toggle(it.id, inPinned)}
+            onClick={() => toggle(id, inPinned)}
           >
             <Icon name="pin" />
           </button>
         </Show>
         <Show when={menu() === menuKey()}>
-          <span class="menu rail-menu" role="menu" aria-label={it.label}>
-            <button type="button" role="menuitem" ref={focusOnMount} onClick={act(() => toggle(it.id, inPinned))}>
+          <span class="menu rail-menu" role="menu" aria-label={it().label}>
+            <button type="button" role="menuitem" ref={focusOnMount} onClick={act(() => toggle(id, inPinned))}>
               <Icon name={idx() < 0 ? 'pin' : 'pin-off'} />{idx() < 0 ? 'Pin' : 'Unpin'}
             </button>
             <Show when={p.pinnedZone} keyed>
@@ -380,7 +381,7 @@ export function NavRail(p: {
       <Show when={p.head} keyed>{h => <div class="rail-head">{h}</div>}</Show>
       <Show when={pins().length > 0}>
         <ul class="rail-g pinned" aria-label="Pinned" ref={el => { pinnedRef = el; }}>
-          <For each={pins()}>{i => renderItem(i, true)}</For>
+          <For each={pins()} keyed={i => i.id}>{i => renderItem(i, true)}</For>
         </ul>
         {reorder.view()}
       </Show>
@@ -388,7 +389,7 @@ export function NavRail(p: {
         {g => (
           <ul class="rail-g" aria-label={g ?? 'All sections'}>
             <Show when={g}><li class="rail-h">{g}</li></Show>
-            <For each={p.items.filter(i => i.group === g)}>{i => renderItem(i, false)}</For>
+            <For each={p.items.filter(i => i.group === g)} keyed={i => i.id}>{i => renderItem(i, false)}</For>
           </ul>
         )}
       </For>
@@ -398,10 +399,18 @@ export function NavRail(p: {
   );
 }
 
+function CompactNavCounter(p: { count?: NavCount; tab?: boolean }) {
+  return (
+    <Show when={p.count && p.count.n > 0 ? p.count : null} keyed>
+      {c => <span class={['nav-count', `t-${c.tone}`, { 'tab-count': p.tab }]} aria-label={`${c.n} ${c.label}`}>{c.n.toLocaleString('en')}</span>}
+    </Show>
+  );
+}
+
 /**
  * The phone navigation (OR-60): below 760 px a bottom bar of five replaces the rail. Four sections are tabs (`tabs`), the
  * fifth tab, More, opens a short menu above it (OR-14) with the other sections and `foot` (the user block). The tab of the
- * current section, or More when the current one is in its menu, is marked. Counters show as the in-focus badge.
+ * current section, or More when the current one is in its menu, is marked. Tabs and More rows show the in-focus badge.
  */
 export function BottomBar(p: {
   items: NavItem[]; current: string; onGo: (id: string) => void; foot?: JSX.Element;
@@ -429,16 +438,16 @@ export function BottomBar(p: {
   const go = (id: string) => { p.onGo(id); setOpen(false); };
   return (
     <nav class="bottom-bar" data-ui="bottom-bar" aria-label="Sections" ref={el => { ref = el; }}>
-      <For each={tabs()}>
+      <For each={tabs()} keyed={it => it.id}>
         {it => (
           <a
-            class={['tab-i', { cur: it.id === p.current }]}
-            href={`#/${it.id}`}
-            aria-current={it.id === p.current ? 'page' : undefined}
-            onClick={e => { e.preventDefault(); go(it.id); }}
+            class={['tab-i', { cur: it().id === p.current }]}
+            href={`#/${it().id}`}
+            aria-current={it().id === p.current ? 'page' : undefined}
+            onClick={e => { e.preventDefault(); go(it().id); }}
           >
-            <span class="tab-ic"><Icon name={it.icon} /><Show when={it.count && it.count.n > 0 ? it.count : null} keyed>{c => <span class={['nav-count', 'tab-count', `t-${c.tone}`, { glyph: !!c.icon }]} aria-label={`${c.n} ${c.label}`}><Show when={c.icon} keyed>{ic => <Icon name={ic} />}</Show>{c.n.toLocaleString('en')}</span>}</Show></span>
-            <span class="nm">{it.label}</span>
+            <span class="tab-ic"><Icon name={it().icon} /><CompactNavCounter count={it().count} tab /></span>
+            <span class="nm">{it().label}</span>
           </a>
         )}
       </For>
@@ -457,10 +466,10 @@ export function BottomBar(p: {
         <Show when={open()}>
           <div class="menu tab-menu" role="menu" aria-label="More sections">
             {p.extra?.(() => setOpen(false))}
-            <For each={more()}>
+            <For each={more()} keyed={it => it.id}>
               {(it, i) => (
-                <button type="button" role="menuitem" data-workspace={it.id} class={{ cur: it.id === p.current }} aria-current={it.id === p.current ? 'page' : undefined} ref={el => { if (i() === 0 && !p.extra) focusOnMount(el); }} onClick={() => go(it.id)}>
-                  <Icon name={it.icon} />{it.label}
+                <button type="button" role="menuitem" data-workspace={it().id} class={{ cur: it().id === p.current }} aria-current={it().id === p.current ? 'page' : undefined} ref={el => { if (i() === 0 && !p.extra) focusOnMount(el); }} onClick={() => go(it().id)}>
+                  <Icon name={it().icon} />{it().label}<CompactNavCounter count={it().count} />
                 </button>
               )}
             </For>
