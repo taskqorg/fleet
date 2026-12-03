@@ -295,6 +295,63 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 	}
 }
 
+// Repeated inventories keep an output refusal visible without dispatching
+// the same removal. A verified copy or confirmed absence permits a new attempt.
+func TestInventoryRetriesOutputTeardownWithNewEvidence(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "output-retry-fixture"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "win32"}, headers); code != 200 {
+		t.Fatalf("fixture poll returned %d", code)
+	}
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "failed")
+	lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", task)
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+
+	inventory := func(output, only *bool, want bool) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/hosts/inventory", contract.HostInventoryRequest{
+			RetentionTeardown: ptr(true),
+			Sessions:          []contract.HostInventorySession{{Id: sid, Workspaces: []string{""}, Output: output, OutputOnly: only}},
+		}, headers)
+		queued, ok := reply["teardown"].([]any)
+		if code != 200 || !ok || (len(queued) == 1) != want {
+			t.Fatalf("inventory = %d %v, want teardown queued = %t", code, reply, want)
+		}
+	}
+	refuse := func(seq int64) {
+		t.Helper()
+		var command string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM command WHERE execution_id=$1 AND kind='teardown' AND status='pending'", run).Scan(&command); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "UPDATE command SET status='failed' WHERE id=$1", command)
+		lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,session_id,type,event_seq,payload)
+			VALUES('event:' || $1 || ':' || $3 || '-' || $4::bigint, $1, $2, 'teardown', $4,
+			'{"data":{"reason":"output-unverified","removed":false}}')`, run, sid, command, seq)
+	}
+
+	inventory(ptr(true), ptr(true), true)
+	refuse(101)
+	inventory(ptr(true), ptr(true), false)
+	var kept int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT (payload #>> '{inventory,kept}')::int FROM host_observation WHERE id=$1", host).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("retained worktree count = %d, err = %v", kept, err)
+	}
+	inventory(ptr(false), nil, false) // output absence could not be verified
+
+	const store = "output-retry-store"
+	art := newID()
+	lifecycleSQL(t, e, "INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ($1,$2,'fleet','http://127.0.0.1','reachable')", store, host)
+	lifecycleSQL(t, e, "INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state) VALUES($1,'prod',$2,5,'text/plain','result.txt',$3,$4,'stored')", art, sha256hex([]byte("bytes")), run, task)
+	lifecycleSQL(t, e, "INSERT INTO artifact_copy(artifact_id,store_id,state,verified_at) VALUES($1,$2,'verified',now())", art, store)
+	inventory(ptr(true), ptr(true), true)
+	refuse(102) // the proven bytes may differ from the remaining local output
+	inventory(ptr(true), ptr(true), false)
+	inventory(ptr(false), ptr(false), true)
+}
+
 // A later snapshot, session update, or a pull request of a fork must not make
 // a previously observed same-repository merge disappear or switch projects.
 func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {
