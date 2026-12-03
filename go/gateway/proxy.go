@@ -593,7 +593,9 @@ func (g *gateway) resolve(q *request) {
 		}
 	}
 	q.t, q.offered = q.p.Tools[q.tool]
-	if isTelegramMediaGroup(q) || isTelegramPhotoEdit(q) || isTelegramCaptionEdit(q) {
+	if isTelegramMediaGroup(q) {
+		q.offered = q.offered && known && contains(c.Tools, "send_photo")
+	} else if isTelegramPhotoEdit(q) || isTelegramCaptionEdit(q) {
 		// PilotQ uses a global coordinator token for private delivery.
 		q.offered = q.offered && known && contains(c.Tools, "send_photo") && q.run != nil &&
 			q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""

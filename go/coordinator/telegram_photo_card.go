@@ -50,7 +50,7 @@ func telegramPhotoCardOriginal(q *Request, chat int64, message *int64) (db.Teleg
 	return q.db().TelegramOutboxGet(q.ctx(), ref.ID)
 }
 
-func telegramFrameTap(q *Request, updateID string, cb *tgCallback, questionID, value string) error {
+func telegramFrameTap(q *Request, now time.Time, updateID string, cb *tgCallback, questionID, value string) error {
 	index, err := strconv.Atoi(value)
 	if err != nil || index < 0 || cb.Message == nil || cb.Message.Chat.Type != "private" || cb.Message.Chat.ID != cb.From.ID {
 		return telegramDone(q, updateID, "tap-ignored", "")
@@ -66,7 +66,7 @@ func telegramFrameTap(q *Request, updateID string, cb *tgCallback, questionID, v
 		len(payload.Frames) < 2 || index > len(payload.Frames) {
 		return telegramDone(q, updateID, "tap-stale", "")
 	}
-	allowed, err := telegramPrivateSendAllowed(q, edit, questionID, time.Now())
+	allowed, err := telegramPrivateSendAllowed(q, edit, questionID, now)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,12 @@ func telegramSendPhotoCard(q *Request, now time.Time, c *kitClaim, o db.Telegram
 	}
 	if result, ok := c.Result.(telegramPhotoCardResult); ok {
 		r, sendErr := tgParse(result.line)
-		if result.fallback || (deref(result.line.ErrorCode) == "http-400" && (strings.Contains(r.Description, "PHOTO_INVALID") || strings.Contains(r.Description, "IMAGE_PROCESS_FAILED"))) {
+		code := deref(result.line.ErrorCode)
+		plain := strings.TrimPrefix(deref(o.Error), telegramSendInFlight) == "html-refused"
+		retryPlain := !plain && strings.Contains(r.Description, "can't parse entities")
+		rejectedPhoto := result.line.Outcome == contract.CallOutcomeError &&
+			(code == "http-400" && !retryPlain || code == "http-413" || code == "file-too-large")
+		if result.fallback || rejectedPhoto {
 			if err := q.db().TelegramPhotoCardFallback(q.ctx(), db.TelegramPhotoCardFallbackParams{ID: o.ID, Payload: jsonBytes(payload.tgMarkup)}); err != nil {
 				return err
 			}
@@ -177,6 +182,9 @@ func telegramSendFrameEdit(q *Request, c *kitClaim, o db.TelegramOutbox, id stri
 			continue
 		}
 		person, err := q.db().TelegramPersonByUser(q.ctx(), o.ChatID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
 		if err != nil {
 			return err
 		}
@@ -234,20 +242,19 @@ func telegramEditPhotoCaption(q *Request, c *kitClaim, o, original db.TelegramOu
 func telegramPhotoPresentation(o db.TelegramOutbox, keys tgMarkup, frames []telegramDecisionFrame, id, lang string, closed bool) contract.TelegramPhotoCaption {
 	lines := strings.Split(o.Text, "\n")
 	shown := map[string]int{}
-	if !closed {
-		for i, frame := range frames {
-			shown[telegramFleetLink("/results/", frame.ID)] = i + 1
-		}
+	for i, frame := range frames {
+		shown[telegramFleetLink("/results/", frame.ID)] = i + 1
 	}
 	var fallbackRows [][]map[string]string
 	var body []string
 	for _, line := range lines {
 		if link := telegramFrameLinkURL(line); link != "" {
 			label := mdLink.FindStringSubmatch(line)[1]
-			if n := shown[link]; n != 0 {
-				body = append(body, say(lang, "decisionFrame", "")+" "+strconv.Itoa(n)+" · "+label)
-			} else {
+			switch n := shown[link]; {
+			case n == 0:
 				fallbackRows = append(fallbackRows, []map[string]string{{"text": label, "url": link}})
+			case !closed:
+				body = append(body, say(lang, "decisionFrame", "")+" "+strconv.Itoa(n)+" · "+label)
 			}
 		} else {
 			body = append(body, line)
@@ -305,7 +312,10 @@ func telegramFitPhotoCaption(body string, closed, plain bool) (string, string) {
 		return caption, mode
 	}
 	title, rest, _ := strings.Cut(body, "\n")
-	title = telegramCaptionExcerpt(title, 200, mode)
+	header := render(title)
+	if contract.TelegramCaptionLength(header, mode) > 200 {
+		header = telegramCaptionExcerpt(title, 200, mode)
+	}
 	rest = strings.TrimSpace(rest)
 	var ending string
 	if closed {
@@ -314,8 +324,25 @@ func telegramFitPhotoCaption(body string, closed, plain bool) (string, string) {
 			rest = rest[:last]
 		}
 	}
-	budget := contract.TelegramCaptionLimit - contract.TelegramCaptionLength(title+ending, mode) - 2
-	return title + "\n\n" + telegramCaptionExcerpt(rest, budget, mode) + ending, mode
+	budget := contract.TelegramCaptionLimit - contract.TelegramCaptionLength(header+ending, mode)
+	var caption strings.Builder
+	caption.WriteString(header)
+	for _, paragraph := range strings.Split(rest, "\n\n") {
+		if budget <= 2 {
+			break
+		}
+		rendered := render(paragraph)
+		size := 2 + contract.TelegramCaptionLength(rendered, mode)
+		caption.WriteString("\n\n")
+		if size > budget {
+			caption.WriteString(telegramCaptionExcerpt(paragraph, budget-2, mode))
+			break
+		}
+		caption.WriteString(rendered)
+		budget -= size
+	}
+	caption.WriteString(ending)
+	return caption.String(), mode
 }
 
 func telegramCaptionExcerpt(body string, budget int, mode string) string {

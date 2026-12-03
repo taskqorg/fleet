@@ -78,8 +78,15 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 		return images[id], nil
 	}
 	var uploads []photo
+	var rejected int
+	refusePhoto := false
 	var captions []contract.TelegramPhotoCaption
 	telegramUploadCardPhoto = func(_ context.Context, _ *App, caption contract.TelegramPhotoCaption, upload contract.Upload) contract.CallLine {
+		if refusePhoto {
+			rejected++
+			return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("http-400"),
+				Output: json.RawMessage(`{"ok":false,"description":"Bad Request: wrong file identifier"}`)}
+		}
 		b, err := io.ReadAll(io.NewSectionReader(upload.File, 0, upload.Size))
 		if err != nil {
 			t.Fatal(err)
@@ -125,8 +132,9 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 		e.telegramPass(t, "telegram-intake")
 		e.telegramPass(t, "telegram-send")
 	}
-	for i, ids := range [][]string{{first}, {first, second, missing}, {missing}} {
+	for i, ids := range [][]string{{first}, {first, second, missing}, {missing}, {first, missing}} {
 		uploads, captions = nil, nil
+		refusePhoto = i == 3
 		var question contract.QuestionAskReply
 		e.opInto(t, "question_ask", doc{
 			"projectId": "hello-world", "requestId": fmt.Sprintf("photo-card-%d", i), "text": "Choose the warning placement.",
@@ -149,12 +157,13 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id='qalbum:'||$1`, id).Scan(&albums); err != nil || albums != 0 {
 			t.Fatalf("new card queued an album: %d, %v", albums, err)
 		}
-		if i == 2 {
+		if i >= 2 {
 			e.telegramPass(t, "telegram-send")
-			if len(uploads) != 0 || textCalls != 1 {
-				t.Fatal("unavailable previews should send exactly one text card")
+			if len(uploads) != 0 || textCalls != i-1 || rejected != i-2 {
+				t.Fatal("unavailable or refused previews should send exactly one text card")
 			}
-			break
+			exec(`UPDATE telegram_outbox SET telegram_message_id=telegram_message_id+1000 WHERE telegram_message_id=$1`, message)
+			continue
 		}
 		if len(uploads) != 1 || textCalls != 0 || uploads[0].caption.MessageID != 0 || uploads[0].caption.ParseMode != "HTML" {
 			t.Fatalf("expected one initial photo with an HTML caption, got %d uploads and %d text calls", len(uploads), textCalls)
@@ -219,7 +228,8 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 		write(telegramCloseDecisions)
 		e.telegramPass(t, "telegram-send")
 		if len(captions) != 1 || captions[0].MessageID != message || !strings.Contains(captions[0].Caption, "Выбрано") ||
-			strings.Contains(string(captions[0].ReplyMarkup), "callback_data") {
+			strings.Contains(string(captions[0].ReplyMarkup), "callback_data") ||
+			strings.Contains(string(captions[0].ReplyMarkup), "/results/"+first) {
 			t.Fatalf("closing did not update the photo caption and clear actions: %+v", captions)
 		}
 		if i == 1 {
