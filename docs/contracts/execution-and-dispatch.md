@@ -18,6 +18,8 @@ Host moves start fresh with the retained handoff. Check native identity against 
 
 The executor drains native turn output and closes owned processes before reporting the outcome. If a rejected host event leaves an ended turn active past shutdown grace, Fleet asks the owning host to clean up without cancelling queued turns. Host receipts and reconciliation determine the outcome.
 
+Workspace teardown reuses a run's execution ID. Its receipt settles the cleanup command only. Lost-run reconciliation uses a teardown event only when it confirms workspace removal. A rejected teardown receipt provides no evidence that the run ended.
+
 When a process exits between ownership verification and a cleanup signal, a fresh process snapshot can confirm it is a zombie even if the OS still reserves its PID. An unreadable live process remains unconfirmed.
 
 Native updates [fence new work and drain active turns and callbacks](../designs/fleet-self-update.md#33-restarts) within a bounded grace.

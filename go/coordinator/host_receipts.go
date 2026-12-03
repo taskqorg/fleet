@@ -282,6 +282,14 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 	if cur == 3 { // a repeated terminal receipt (an outbox retry) changes nothing: the gate and onReceipt ran once
 		return contract.ReceiptReply{Ok: true}, "", nil
 	}
+	if c.Kind == string(contract.CommandKindTeardown) {
+		// Cleanup reuses the execution ID. Its receipt settles only the cleanup command.
+		c.Status = status
+		if err := commandPut(q, &c); err != nil {
+			return nil, "", err
+		}
+		return contract.ReceiptReply{Ok: true}, "", nil
+	}
 	e, err := getExecution(q, b.ExecutionId)
 	if err != nil {
 		return nil, "", err

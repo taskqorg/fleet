@@ -21,22 +21,30 @@ func TestReconcileRejectedWorkReceipt(t *testing.T) {
 	 VALUES ('legacy','agent_run','running','confirmed','windows',NULL,'{}'),
 	        ('started','agent_run','running','confirmed','windows',NULL,'{}'),
 	        ('control','agent_run','running','confirmed','windows',NULL,'{}'),
+	        ('teardown-rejected','agent_run','running','confirmed','windows',NULL,'{}'),
+	        ('teardown-busy','agent_run','running','confirmed','windows',NULL,'{}'),
+	        ('teardown-removed','agent_run','running','confirmed','windows','terminal-session','{}'),
 	        ('terminal','agent_run','running','confirmed','windows','terminal-session','{}')`)
 	exec(`INSERT INTO command (id,execution_id,host_id,kind,status)
 	 VALUES ('started-cmd','started','windows','start','started'),
 	        ('control-cmd','control','windows','steer','accepted'),
+	        ('teardown-cmd','teardown-rejected','windows','teardown','accepted'),
 	        ('terminal-cmd','terminal','windows','start','started')`)
 	exec(`INSERT INTO event (id,execution_id,delta,type,event_seq,payload)
 	 VALUES ('legacy-rejected','legacy',false,'outbox.failed',1,'{"data":{"route":"/api/hosts/receipts"}}'),
 	        ('start-rejected','started',false,'outbox.failed',1,'{"data":{"route":"/api/hosts/receipts","commandId":"started-cmd","receiptStatus":"started"}}'),
 	        ('steer-rejected','control',false,'outbox.failed',1,'{"data":{"route":"/api/hosts/receipts","commandId":"control-cmd","receiptStatus":"completed"}}'),
+	        ('cleanup-rejected','teardown-rejected',false,'outbox.failed',1,'{"data":{"route":"/api/hosts/receipts","commandId":"teardown-cmd","receiptStatus":"failed"}}'),
 	        ('work-rejected','terminal',false,'outbox.failed',1,'{"data":{"route":"/api/hosts/receipts","commandId":"terminal-cmd","receiptStatus":"failed"}}')`)
+	exec(`INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
+	 VALUES ('cleanup-busy','teardown-busy',false,'teardown',1,now()-interval '2 hours','{"data":{"removed":false,"reason":"busy-launch-and-command"}}'),
+	        ('cleanup-removed','teardown-removed',false,'teardown',1,now()-interval '2 hours','{"data":{"removed":true}}')`)
 	var rep struct {
 		Reconciled []string `json:"reconciled"`
 	}
 	e.opInto(t, "executions_reconcile", map[string]any{}, e.ownerHeaders(), &rep)
-	if !slices.Equal(rep.Reconciled, []string{"terminal"}) {
-		t.Fatalf("reconciled %v, want only the rejected terminal work receipt", rep.Reconciled)
+	if !slices.Equal(rep.Reconciled, []string{"teardown-removed", "terminal"}) {
+		t.Fatalf("reconciled %v, want only workspace removal and the rejected terminal work receipt", rep.Reconciled)
 	}
 }
 
