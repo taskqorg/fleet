@@ -255,7 +255,7 @@ export function BotDetail(props: {
                 projectNames={props.projectNames}
                 tasks={tasks()}
                 runs={runs()}
-                runsLastObserved={runsOp.stale || !!runsOp.error || runsOp.state !== 'current'}
+                runsRead={runsOp}
                 onOpenConversation={id => openConversation(id, true)}
                 onSelectTab={setTab}
                 tabHref={t => path(props.bot) + '?' + new URLSearchParams({ tab: t })}
@@ -327,12 +327,14 @@ function BotOverviewTab(props: {
   projectNames: Map<string, string>;
   tasks: BotTask[];
   runs: BotRun[];
-  runsLastObserved: boolean;
+  runsRead: ReturnType<typeof useOp<'bot_runs'>>;
   onOpenConversation: (id: string) => void;
   onSelectTab: (tab: BotTab) => void;
   tabHref: (tab: BotTab) => string;
 }) {
   const [, go] = useLocation();
+  const currentRunHistory = () => !!props.runsRead.data && props.runsRead.state === 'current'
+    && !props.runsRead.stale && !props.runsRead.error;
   const activeOrWaitingTasks = createMemo(() => props.tasks.filter(t => classifyBotTaskBucket(t.state) !== 'history'));
   const failedOrUnconf = createMemo(() =>
     props.runs.filter(r => r.state === 'failed' || r.observation === 'unconfirmed' || !!r.problem),
@@ -395,8 +397,14 @@ function BotOverviewTab(props: {
       </DetailSection>
 
       <DetailSection title="Recent runs" href={props.tabHref('runs')} onOpen={() => props.onSelectTab('runs')}>
-        <Show when={props.runs.length > 0} fallback={<Empty text="No wake runs recorded yet." />}>
-          <BotRunsTable runs={props.runs.slice(0, 8)} projectNames={props.projectNames} lastObserved={props.runsLastObserved} />
+        <Show when={props.runs.length > 0} fallback={
+          <Switch>
+            <Match when={props.runsRead.error}><ErrorBanner text="Run history unavailable." onRetry={props.runsRead.reload} /></Match>
+            <Match when={!props.runsRead.data && props.runsRead.state === 'current'}><Skeleton rows={3} /></Match>
+            <Match when={true}><Empty text={currentRunHistory() ? 'No wake runs recorded yet.' : 'Current run history is unknown.'} /></Match>
+          </Switch>
+        }>
+          <BotRunsTable runs={props.runs.slice(0, 8)} projectNames={props.projectNames} lastObserved={!currentRunHistory()} />
         </Show>
       </DetailSection>
     </div>
