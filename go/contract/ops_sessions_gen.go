@@ -2477,6 +2477,76 @@ func (v *TriggerListRequest) Validate() error {
 	return nil
 }
 
+type TriggerMonitorState string
+
+const (
+	TriggerMonitorStateRunaway   TriggerMonitorState = "runaway"
+	TriggerMonitorStateOverdue   TriggerMonitorState = "overdue"
+	TriggerMonitorStateScheduled TriggerMonitorState = "scheduled"
+	TriggerMonitorStateUnknown   TriggerMonitorState = "unknown"
+	TriggerMonitorStateManual    TriggerMonitorState = "manual"
+	TriggerMonitorStatePaused    TriggerMonitorState = "paused"
+)
+
+// TriggerMonitorStateValues lists every TriggerMonitorState in schema order.
+var TriggerMonitorStateValues = []TriggerMonitorState{TriggerMonitorStateRunaway, TriggerMonitorStateOverdue, TriggerMonitorStateScheduled, TriggerMonitorStateUnknown, TriggerMonitorStateManual, TriggerMonitorStatePaused}
+
+// Valid: v is one of the schema's values.
+func (v TriggerMonitorState) Valid() bool {
+	for _, x := range TriggerMonitorStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type TriggerOverviewReply struct {
+	Rows []TriggerOverviewRow `json:"rows"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TriggerOverviewReply) Validate() error {
+	if v.Rows == nil {
+		return Missing("rows")
+	}
+	for i := range v.Rows {
+		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type TriggerOverviewRequest = map[string]json.RawMessage
+
+type TriggerOverviewRow struct {
+	DailyTime   *string             `json:"dailyTime,omitempty"`
+	DailyZone   *string             `json:"dailyZone,omitempty"`
+	EveryMs     *int64              `json:"everyMs,omitempty"`
+	Evidence    string              `json:"evidence"`
+	Id          string              `json:"id"`
+	LastFireAt  *string             `json:"lastFireAt,omitempty"`
+	Name        string              `json:"name"`
+	NextAt      *string             `json:"nextAt,omitempty"`
+	Owner       *string             `json:"owner,omitempty"`
+	ProblemCode *string             `json:"problemCode,omitempty"`
+	State       TriggerMonitorState `json:"state"`
+	Target      string              `json:"target"`
+	When        TriggerWhen         `json:"when"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TriggerOverviewRow) Validate() error {
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	if err := Check(&v.When, "when"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // TriggerPreset: config/triggers/<id>.json: the values trigger_save copies into a new trigger.
 type TriggerPreset struct {
 	Description string               `json:"description"`
@@ -2805,6 +2875,7 @@ func init() {
 		"tool_output":             {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "The input and output of one tool call (callId from a thread_entries tool block), loaded when the call is opened.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"callId\":{\"type\":\"string\"}},\"required\":[\"callId\"],\"type\":\"object\"}")},
 		"trigger_delete":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Delete a trigger (id) at its current revision (baseRevision).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"minimum\":1,\"type\":\"integer\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\",\"baseRevision\"],\"type\":\"object\"}")},
 		"trigger_list":            {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "The triggers of a session (sessionId) or a bot (botId): what each sends, when (every, daily, manual), its change condition (ifChanged), state (next time, fires, quiet checks since the last fire, last error), whether you may manage them, and the presets (config/triggers).", Changes: []string{"trigger", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"trigger_overview":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Visible bot and conversation triggers across projects, with their schedules, last fires, current monitoring evidence and open Problem owners.", View: true, Changes: []string{"trigger", "session", "bot", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"type\":\"object\"}")},
 		"trigger_run":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Fire a trigger (id) now, whatever its time and change condition say.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"trigger_save":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Create (baseRevision 0, a new UUID id, sessionId or botId) or change a trigger. settings fields left out come from the preset (presetId) on create, else stay. A trigger puts its text into the session, or wakes the bot, at its time (when: every everyMs, daily dailyTime dailyZone, manual); with ifChanged (task, question, execution, host, limits) it fires only when something in its focus changed since it last fired and otherwise only counts a quiet check. Pause: enabled false.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"minimum\":0,\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"presetId\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"settings\":{\"$comment\":\"A field left out comes from the preset on create, else keeps its value.\",\"additionalProperties\":false,\"properties\":{\"dailyTime\":{\"type\":\"string\"},\"dailyZone\":{\"type\":\"string\"},\"enabled\":{\"type\":\"boolean\"},\"everyMs\":{\"minimum\":1,\"type\":\"integer\"},\"ifChanged\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"name\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"when\":{\"enum\":[\"every\",\"daily\",\"manual\"],\"type\":\"string\"}},\"type\":\"object\"}},\"required\":[\"id\",\"baseRevision\"],\"type\":\"object\"}")},
 		"worker_done":             {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "bound:session", Description: "Report the current execution done (checked against the current execution; captures native session)", InputSchema: json.RawMessage("{\"$comment\":\"outcome succeeded or failed; anything else is recorded as rejected (invalid_outcome). summary: a string; any other value is stored as null.\",\"additionalProperties\":true,\"properties\":{\"blockedConnection\":{\"properties\":{\"connection\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"}},\"required\":[\"connection\"],\"type\":\"object\"},\"executionId\":{\"type\":\"string\"},\"liveCheck\":{\"$comment\":\"Exact delivery verification key from Fleet. With liveCheckGap, this identifies the unverified check.\",\"type\":\"string\"},\"liveCheckGap\":{\"enum\":[\"missing_fixture\",\"expired_observation_window\",\"unavailable_evidence\"],\"type\":\"string\"},\"nativeSessionId\":{\"type\":\"string\"},\"outcome\":{},\"summary\":{}},\"required\":[\"executionId\"],\"type\":\"object\"}")},

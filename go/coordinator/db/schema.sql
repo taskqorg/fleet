@@ -1879,7 +1879,8 @@ CREATE TABLE trigger (
   "quiet_since" timestamp with time zone,
   "last_error" text,
   "limits_signaled" text[] NOT NULL,
-  "created_at" timestamp with time zone NOT NULL
+  "created_at" timestamp with time zone NOT NULL,
+  "scheduled_fires" timestamp with time zone[] NOT NULL
 );
 CREATE TABLE trigger_log (
   "trigger_id" text NOT NULL,

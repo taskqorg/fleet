@@ -34,6 +34,7 @@ var triggerKinds = []string{"task", "question", "execution", "host", "limits", "
 
 func init() {
 	op("trigger_list", triggerList)
+	op("trigger_overview", triggerOverview)
 	op("trigger_save", triggerSaveOp)
 	op("trigger_delete", triggerDeleteOp)
 	op("trigger_run", triggerRunOp)
@@ -41,6 +42,10 @@ func init() {
 		a.ensureRuntime()
 		everyWake(ctx, "triggers", time.Duration(triggerTickMs())*time.Millisecond, a.botWakeCh, true, func(ctx context.Context, _ bool) error {
 			return triggerPass(ctx, a, time.Now())
+		})
+		var published time.Time
+		every(ctx, "trigger-monitor", time.Minute, func(ctx context.Context) error {
+			return triggerMonitorProblems(ctx, a, &published)
 		})
 	})
 }
@@ -585,6 +590,7 @@ func triggerPass(ctx context.Context, a *App, now time.Time) error {
 		}
 		return err
 	}); err != nil {
+		a.triggerCoverage.Store(nil)
 		log.Printf("triggers: %v", err)
 		return err
 	}
@@ -610,6 +616,7 @@ func triggerPass(ctx context.Context, a *App, now time.Time) error {
 			})
 		}
 	}
+	a.observeTriggerPass(now, time.Now())
 	return errs
 }
 
@@ -647,18 +654,18 @@ func triggerOne(q *Request, id string, now time.Time) error {
 
 // triggerBusy: the session still has a trigger message queued, or the bot is running a turn: the next pass
 // covers everything, so the state stays.
-func triggerBusy(q *Request, t db.Trigger, target triggerTarget) (bool, error) {
-	if target.bot == nil {
-		return q.db().TriggerWakeQueued(q.ctx(), target.sessionID)
+func triggerBusy(q *Request, t db.Trigger) (bool, error) {
+	if t.BotID == nil {
+		return q.db().TriggerWakeQueued(q.ctx(), deref(t.SessionID))
 	}
 	// A bot's conversations run in parallel: only this trigger's own message still queued holds it.
-	return q.db().BotTriggerWakeQueued(q.ctx(), db.BotTriggerWakeQueuedParams{BotID: &target.botID, Column2: t.ID})
+	return q.db().BotTriggerWakeQueued(q.ctx(), db.BotTriggerWakeQueuedParams{BotID: t.BotID, Column2: t.ID})
 }
 
 // triggerCheck: one check of t; manual fires whatever the time and the condition say. Reports whether it sent.
 func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time, manual bool) (bool, error) {
 	if !manual {
-		if busy, err := triggerBusy(q, t, target); err != nil || busy {
+		if busy, err := triggerBusy(q, t); err != nil || busy {
 			return false, err
 		}
 	}
@@ -721,14 +728,21 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 			return false, err
 		}
 	}
-	if sent { // a paused bot's skipped wake is in the trigger's log (trigger_log), not a fire
-		st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = st.Fires+1, &now, 0, nil
-	}
 	share := len(t.IfChanged) > 0
 	sessionID, botID := target.ref()
-	commit := func(q *Request) error {
+	commit := func(q *Request, sent bool) error {
+		if sent {
+			st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = t.Fires+1, &now, 0, nil
+		}
 		if err := q.db().TriggerState(q.ctx(), st); err != nil {
 			return err
+		}
+		if sent && !manual {
+			if err := q.db().TriggerRecordScheduledFire(q.ctx(), db.TriggerRecordScheduledFireParams{
+				ID: t.ID, EffectiveSince: t.EffectiveSince, FiredAt: tstz(now), Since: tstz(now.Add(-triggerFireWindow)),
+			}); err != nil {
+				return err
+			}
 		}
 		if !share {
 			return nil
@@ -739,7 +753,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		q.later.state = commit // after the wakes (sendLaterWakes)
 		return sent, nil
 	}
-	return sent, commit(q)
+	return sent, commit(q, sent)
 }
 
 // triggerTargetChanges: t widened to every enabled change trigger of its target: the union of their kinds from the
@@ -830,7 +844,7 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 // laterPass: a pass's wakes to send one transaction each, then its trigger state.
 type laterPass struct {
 	wakes []laterWake
-	state func(*Request) error
+	state func(*Request, bool) error
 }
 
 // laterWake: one subject's wake of a pass, sent after the pass's own transaction (sendLaterWakes).
@@ -847,7 +861,9 @@ type laterWake struct {
 // wakes already sent are the same turns again (their dedup keys), the rest go.
 func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) error {
 	var errs error
+	sent := false
 	for _, w := range later.wakes {
+		delivered := false
 		err := a.store.Write(ctx, nil, []string{lock}, func(q *Request) error {
 			target, err := triggerTargetOfRow(q, w.trigger)
 			if errors.Is(err, errNotFound) {
@@ -856,17 +872,19 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 			if err != nil {
 				return err
 			}
-			_, err = triggerSendOne(q, w.trigger, target, w.slot, w.parts, w.thread, w.manual)
+			delivered, err = triggerSendOne(q, w.trigger, target, w.slot, w.parts, w.thread, w.manual)
 			return err
 		})
-		if err != nil {
+		if err == nil {
+			sent = sent || delivered
+		} else {
 			errs = errors.Join(errs, fmt.Errorf("wake %s: %w", w.thread, err))
 		}
 	}
 	if errs != nil || later.state == nil {
 		return errs // the state stays: the next pass sends the same wakes again, each once (dedup key)
 	}
-	return a.store.Write(ctx, nil, []string{lock}, later.state)
+	return a.store.Write(ctx, nil, []string{lock}, func(q *Request) error { return later.state(q, sent) })
 }
 
 // triggerSendOne: the trigger's message to its target for one thread ("" the main thread).
@@ -914,9 +932,10 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if subject == "" {
 		subject = "trigger:" + t.ID // a timed wake or Run now: the trigger's own conversation
 	}
-	_, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, Text: head, SentBy: "Fleet", Source: "trigger",
+	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, Text: head, SentBy: "Fleet", Source: "trigger",
 		CheckPause: !manual, Trigger: &t, Thread: subject})
-	return sent, err
+	// A retry of a partially committed slot can confirm a wake from its retained run.
+	return sent || run != nil, err
 }
 
 func triggerChangeText(project string, parts []string) string {

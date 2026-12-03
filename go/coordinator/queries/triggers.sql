@@ -50,7 +50,8 @@ ON CONFLICT (id) DO NOTHING;
 UPDATE trigger
 SET revision = revision + 1, name = @name, preset_id = @preset_id, text = @text, when_kind = @when_kind,
     every_ms = sqlc.narg(every_ms), daily_time = @daily_time, daily_zone = @daily_zone, if_changed = @if_changed::text[],
-    enabled = @enabled, effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at)
+    enabled = @enabled, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
+    effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at)
 WHERE id = @id AND revision = @revision;
 
 -- name: TriggerDelete :execrows
@@ -96,3 +97,47 @@ SELECT coalesce(bot_id, '')::text AS bot_id, coalesce(subject, '')::text AS subj
 
 -- name: TriggerSubjectTasks :many
 SELECT task_id FROM bot_task WHERE session_id = $1 AND tombstoned_at IS NULL;
+
+-- name: TriggerOverview :many
+-- A visible trigger must also have a visible, live target. Do not return the trigger's message text to the client.
+SELECT sqlc.embed(t),
+       coalesce(nullif(s.title, ''), nullif(s.code, ''), nullif(br.name, ''), nullif(b.code, ''), 'Conversation')::text AS target_name,
+       coalesce(b.paused, false)::boolean AS bot_paused,
+       coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
+       coalesce(p.runaway_seq, 0)::bigint AS runaway_seq,
+       coalesce(p.overdue_owner, '')::text AS overdue_owner,
+       coalesce(p.runaway_owner, '')::text AS runaway_owner
+FROM trigger t
+LEFT JOIN session s ON s.id = t.session_id AND s.tombstoned_at IS NULL
+LEFT JOIN bot b ON b.id = t.bot_id AND b.tombstoned_at IS NULL
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+LEFT JOIN LATERAL (
+  SELECT max(p.seq) FILTER (WHERE p.rule = 'overdue') AS overdue_seq,
+         max(p.seq) FILTER (WHERE p.rule = 'runaway') AS runaway_seq,
+         max(obr.name) FILTER (WHERE p.rule = 'overdue') AS overdue_owner,
+         max(obr.name) FILTER (WHERE p.rule = 'runaway') AS runaway_owner
+  FROM problem p
+  LEFT JOIN bot ob ON ob.id = p.owner_bot_id AND ob.tombstoned_at IS NULL
+  LEFT JOIN bot_revision obr ON obr.bot_id = ob.id AND obr.revision = ob.revision
+  WHERE p.state = 'open' AND p.cause IN ('problem:trigger:overdue:' || t.id, 'problem:trigger:runaway:' || t.id)
+) p ON true
+WHERE s.id IS NOT NULL OR b.id IS NOT NULL
+ORDER BY lower(t.name), t.id;
+
+-- name: TriggerRecordScheduledFire :exec
+-- Keep only the monitoring window and fence a split send finishing after a schedule edit.
+UPDATE trigger
+SET scheduled_fires = array_append(ARRAY(SELECT fired_at FROM unnest(scheduled_fires) AS fired_at WHERE fired_at > @since::timestamptz), @fired_at::timestamptz)
+WHERE id = @id AND effective_since = @effective_since AND NOT (@fired_at::timestamptz = ANY(scheduled_fires));
+
+-- name: TriggerMonitorWake :exec
+-- Signal coverage changes even when the scheduler had no fire or quiet check to write.
+WITH published AS (
+  INSERT INTO change (kind, id, project_id, session_id, op)
+  SELECT DISTINCT 'trigger', coalesce(project_id, session_id), project_id,
+    CASE WHEN project_id IS NULL THEN session_id END, 'U'
+  FROM trigger
+  WHERE enabled AND when_kind <> 'manual'
+  RETURNING id
+)
+SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published);

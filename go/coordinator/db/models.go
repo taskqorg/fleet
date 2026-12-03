@@ -2404,6 +2404,7 @@ type Trigger struct {
 	LastError      *string
 	LimitsSignaled []string
 	CreatedAt      time.Time
+	ScheduledFires []time.Time
 }
 
 type TriggerLog struct {

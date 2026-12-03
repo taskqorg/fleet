@@ -73,6 +73,7 @@ type App struct {
 	artifactWaitsCh     chan struct{}
 	botWakeCh           chan struct{}
 	taskStallWake       chan struct{}
+	triggerCoverage     atomic.Pointer[triggerPassCoverage]
 
 	envCacheGen  atomic.Uint64
 	envMu        sync.RWMutex
