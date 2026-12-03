@@ -1629,7 +1629,11 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	}
 	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
-	if err := journalOnce(db, key, enc(rec), contract.RoutePublishingRecord.Path, ""); err != nil || failure == nil && action != contract.ForgeMergeScopeCheck {
+	awaitReply := action == contract.ForgeMergeScopeCheck || failure != nil
+	if awaitReply {
+		rec.AgentToolKey = &key
+	}
+	if err := journalOnce(db, key, enc(rec), contract.RoutePublishingRecord.Path, ""); err != nil || !awaitReply {
 		return contract.PublishingHostRecordReply{}
 	}
 	reply, err := wait(db, "delegation_requests", key, 35, false)
