@@ -926,7 +926,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if target.bot != nil || (target.session != nil && deref(target.session.BotID) != "") {
 		sessionID, botID := target.ref()
 		legacy, err := q.db().TriggerLegacyWakeExists(q.ctx(), db.TriggerLegacyWakeExistsParams{
-			RequestID: &legacyKey, CreatedAt: t.CreatedAt, SessionID: sessionID, BotID: botID,
+			RequestID: &legacyKey, CreatedAt: &t.CreatedAt, SessionID: sessionID, BotID: botID,
 		})
 		if err != nil {
 			return false, err
