@@ -1055,17 +1055,34 @@ func stepPublishes(step *pipelineDefStep, profile rawObject) bool {
 
 func fleetReviewStep(run *runRecord, step *pipelineDefStep) bool {
 	output, _ := jsonString(step.Output)
-	if !run.FleetReview || run.project() != fleetReviewProject || step.ID != "review" || output != pipelineReviewReply || step.Publishes {
+	if step.Kind != "agent" || step.ID != "review" || output != pipelineReviewReply || step.Publishes {
 		return false
 	}
-	profileID := run.agentStepProfileID(step)
-	return profileID == claudeReviewProfile || step.Role == "reviewer" && profileID == codexReviewProfile
+	if run.ReviewerChoice != "" {
+		return step.Profile == claudeReviewProfile || step.Role == "reviewer" && step.Profile == codexReviewProfile
+	}
+	profile := run.agentStepProfileID(step)
+	return run.FleetReview && run.project() == fleetReviewProject &&
+		(profile == claudeReviewProfile || step.Role == "reviewer" && profile == codexReviewProfile)
 }
 
-func autoReviewStep(run *runRecord, step *pipelineDefStep) bool {
+func pipelineReviewerChoice(run *runRecord, step *pipelineDefStep) string {
+	if !fleetReviewStep(run, step) {
+		return ""
+	}
+	if run.ReviewerChoice != "" {
+		return run.ReviewerChoice
+	}
 	o := run.Overrides
-	return fleetReviewStep(run, step) && o.Profile == "" && len(o.Model) == 0 &&
-		len(o.Skills) == 0 && len(o.Candidate) == 0 && o.Account == ""
+	if o.Profile == "" && len(o.Model) == 0 && len(o.Skills) == 0 && len(o.Candidate) == 0 && o.Account == "" {
+		return reviewAuto
+	}
+	return ""
+}
+
+func (run *runRecord) reviewHead() string {
+	head, _ := jsonString(pipelineRuleOf(run.Example)["reviewHeadSha"])
+	return head
 }
 
 func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecutionID, prompt string, inputs []fileRef) (string, error) {
@@ -1080,8 +1097,8 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	}
 	overrides := &run.Overrides
 	var profile rawObject
-	auto := autoReviewStep(run, step)
-	if !auto {
+	choice := pipelineReviewerChoice(run, step)
+	if choice == "" {
 		var err error
 		_, profile, err = stepProfile(q, firstString(overrides.Profile, run.agentStepProfileID(step)), overrides)
 		if err != nil {
@@ -1102,18 +1119,23 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), PipelineRunID: run.ID, DirectedBy: run.director(), Account: overrides.Account,
 		ProjectID: run.project()}
-	fleetReview := fleetReviewStep(run, step)
-	if profile.text("id") == codexReviewProfile && step.Role != "reviewer" && !fleetReview {
+	reviewStep := fleetReviewStep(run, step)
+	if profile.text("id") == codexReviewProfile && step.Role != "reviewer" && !reviewStep {
 		return "", fail(403, "Codex reviewer requires a reviewer step")
 	}
-	if step.Role == "reviewer" || fleetReview {
+	if step.Role == "reviewer" || reviewStep {
 		s.Access, s.Branch = "read", new(false)
 	}
-	if auto {
-		s.ReviewChoice, s.ReviewPending = reviewAuto, true
+	if choice != "" {
+		s.Account, s.ReviewChoice, s.ReviewPending = "", choice, true
 	}
-	if fleetReview { // older pinned definitions name Claude-specific tools
+	if reviewStep { // Older pinned definitions name Claude-specific tools.
 		prompt = strings.Replace(prompt, "inspect the staged files with Read, Glob and Grep", "inspect the staged files using your granted read-only tools", 1)
+	}
+	if head := run.reviewHead(); reviewStep && run.ReviewerChoice != "" && head != "" {
+		prompt += "\n\nReview the supplied exact candidate " + head +
+			". Only if the supplied evidence verifies that head, include a line head_sha: " + head +
+			" before the ## Verdict section. For a passing candidate, return verdict \"pass\" and start the Markdown verdict with Pass."
 	}
 	if err := sessionPut(q, &s); err != nil {
 		return "", err

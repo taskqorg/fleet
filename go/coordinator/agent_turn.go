@@ -137,9 +137,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw}}
-	if s.ReviewPending && s.ProjectID == fleetReviewProject && s.Access == "read" && s.Branch != nil && !*s.Branch {
+	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
-		if s.ReviewChoice == reviewAuto {
+		if !hasProfile {
 			e.Dispatch.Harness, e.Model, e.Effort = "", "", nil
 		}
 	}

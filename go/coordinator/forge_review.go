@@ -40,6 +40,7 @@ type forgeAuditEntry struct {
 	ArtifactSha256    string `json:"artifactSha256"`
 	ReviewExecutionID string `json:"reviewExecutionId"`
 	ReviewSessionID   string `json:"reviewSessionId"`
+	ReviewHarness     string `json:"reviewHarness,omitempty"`
 	SourceExecutionID string `json:"sourceExecutionId,omitempty"`
 	RequestID         string `json:"requestId,omitempty"`
 	GithubActor       string `json:"githubActor"`
@@ -367,6 +368,17 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	}
 
 	var recordedActor string
+	var reviewHarness string
+	if jsonIsObject(revExec.AgentConfig) {
+		reviewHarness = harnessOfProfile(revExec.AgentConfig)
+	}
+	if jsonGiven(revExec.rest["pipelineRunId"]) {
+		if err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
+			return verifyPipelineReviewEvidence(rq, revExec, taskID, b.HeadSha, string(content))
+		}); err != nil {
+			return none, err
+		}
+	}
 	err = q.app.store.Write(q.ctx(), q, []string{"execution:" + b.ExecutionId}, func(wq *Request) error {
 		c, err := commandOf(wq, b.HostId, b.ExecutionId, b.CommandId, "Command rejected")
 		if err != nil {
@@ -398,6 +410,7 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 			ArtifactSha256:    art.ContentHash,
 			ReviewExecutionID: revExec.ID,
 			ReviewSessionID:   revExec.SessionID,
+			ReviewHarness:     reviewHarness,
 			SourceExecutionID: deref(b.SourceExecutionId),
 			RequestID:         deref(b.RequestId),
 			GithubActor:       providerActor,
@@ -434,4 +447,38 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		Host:              optStr(repoRef.Host),
 		ProviderActor:     optStr(providerActor),
 	}, nil
+}
+
+func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, head, content string) error {
+	native := agentView[pipelineNativeRecord](execution)
+	if native.PipelineRunID == "" {
+		return nil
+	}
+	run, err := getRun(q, native.PipelineRunID)
+	if err != nil {
+		return err
+	}
+	if run == nil {
+		return fail(409, "Review pipeline is unavailable")
+	}
+	if run.ReviewerChoice == "" {
+		return nil
+	}
+	index := pipelineStepIndex(run, native.PipelineStepID)
+	if index < 0 {
+		return fail(409, "Review pipeline step is unavailable")
+	}
+	if !fleetReviewStep(run, run.def(index)) {
+		return fail(403, "Pipeline evidence must come from its native reviewer step")
+	}
+	if taskID != "" && firstString(run.DeliveryID, run.TaskID) != taskID {
+		return fail(403, "Pipeline review belongs to another task or has no task binding")
+	}
+	step := &run.Steps[index]
+	verdict, _ := jsonString(pipelineRuleOf(step.Output)["verdict"])
+	if step.ExecutionID != execution.ID || step.State != "succeeded" || step.unconfirmed() ||
+		!strings.EqualFold(strings.TrimSpace(verdict), "pass") || run.reviewHead() != head || !passingRepublishReview(content, head) {
+		return fail(409, "Pipeline review requires passing native evidence bound to the exact head")
+	}
+	return nil
 }

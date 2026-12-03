@@ -189,9 +189,15 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			return nil, fail(403, "Host binding is not granted")
 		}
 	}
-	for _, profile := range settings.Roles {
-		if _, err := readTrustedProfile(q, rawText(profile)); err != nil {
-			return nil, fail(400, "Unknown role configuration")
+	for role, id := range settings.Roles {
+		profile, err := readTrustedProfile(q, rawText(id))
+		if err != nil {
+			return nil, fail(400, "Unknown "+role+" role configuration")
+		}
+		if role == "reviewer" {
+			if err := validateReviewerProfile(profile); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// A preset starts with its role's profile or its own: both must be trusted profiles, so a saved preset can start.

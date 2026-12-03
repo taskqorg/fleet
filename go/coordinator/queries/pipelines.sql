@@ -4,6 +4,12 @@
 -- name: PipelineWorkDue :many
 SELECT run_id,attempts FROM pipeline_work WHERE next_attempt_at<=sqlc.arg(now)::pg_catalog.timestamptz ORDER BY next_attempt_at,run_id LIMIT sqlc.arg(lim);
 
+-- name: PipelineReviewerWaitsDueForWake :many
+-- No native execution exists yet. A dispatch wake also makes reviewer preflight due in wake-only mode.
+SELECT w.run_id FROM pipeline_work w
+JOIN execution e ON e.id=w.run_id WHERE e.kind='pipeline_run' AND e.state='running' AND e.tombstoned_at IS NULL
+ AND e.data ? 'reviewWait' AND w.attempts=0 AND w.next_attempt_at>sqlc.arg(now)::pg_catalog.timestamptz;
+
 -- name: PipelineWorkEnsure :execrows
 -- A running run has its row; nothing when it has one.
 INSERT INTO pipeline_work(run_id) VALUES($1) ON CONFLICT DO NOTHING;

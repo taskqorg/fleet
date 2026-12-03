@@ -707,6 +707,33 @@ func (q *Queries) PipelineQuestion(ctx context.Context, id string) (PipelineQues
 	return i, err
 }
 
+const pipelineReviewerWaitsDueForWake = `-- name: PipelineReviewerWaitsDueForWake :many
+SELECT w.run_id FROM pipeline_work w
+JOIN execution e ON e.id=w.run_id WHERE e.kind='pipeline_run' AND e.state='running' AND e.tombstoned_at IS NULL
+ AND e.data ? 'reviewWait' AND w.attempts=0 AND w.next_attempt_at>$1::pg_catalog.timestamptz
+`
+
+// No native execution exists yet. A dispatch wake also makes reviewer preflight due in wake-only mode.
+func (q *Queries) PipelineReviewerWaitsDueForWake(ctx context.Context, now time.Time) ([]string, error) {
+	rows, err := q.db.Query(ctx, pipelineReviewerWaitsDueForWake, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var run_id string
+		if err := rows.Scan(&run_id); err != nil {
+			return nil, err
+		}
+		items = append(items, run_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pipelineRevokeRunTokens = `-- name: PipelineRevokeRunTokens :execrows
 UPDATE run_token SET revoked_at=to_timestamp($1::float8/1000), updated_at=now()
 WHERE starts_with(execution_id, $2::text || ':step:') AND revoked_at IS NULL

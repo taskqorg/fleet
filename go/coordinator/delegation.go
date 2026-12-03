@@ -253,7 +253,7 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		return nil, err
 	}
 	reviewer := ""
-	if ps.ProjectID == fleetReviewProject && inList(pcfg.DelegationProfiles, claudeReviewProfile) {
+	if ps.ProjectID != "" && inList(pcfg.DelegationProfiles, claudeReviewProfile) {
 		switch req.ProfileId {
 		case "review-auto":
 			reviewer = reviewAuto
@@ -262,6 +262,9 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		case codexReviewProfile:
 			reviewer = reviewCodex
 		}
+	}
+	if ps.ProjectID != "" && reviewer == "" && inList(pcfg.DelegationProfiles, req.ProfileId) {
+		reviewer = standardReviewChoice(req.ProfileId)
 	}
 	if reviewer == "" && !inList(pcfg.DelegationProfiles, req.ProfileId) {
 		return nil, fail(403, "Child profile not granted")
@@ -294,7 +297,7 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		session.Access, session.Branch = "read", new(false)
 	}
 	if reviewer != "" {
-		session.ProjectID, session.HostID = ps.ProjectID, ps.HostID
+		session.ProjectID, session.HostID, session.DirectedBy = ps.ProjectID, ps.HostID, ps.DirectedBy
 		session.ReviewChoice, session.ReviewPending = reviewer, true
 	}
 	if err := sessionPut(q, &session); err != nil {

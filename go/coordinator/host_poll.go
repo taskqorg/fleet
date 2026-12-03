@@ -982,9 +982,17 @@ func (a *App) refusePollCommand(wq *Request, c pollGateCommand, reason string) e
 	if d := run.entry(index).Dispatch; d == nil || d.Phase != contract.PipelineDispatchPhasePrepared || deref(d.CommandId) != cmd.ID {
 		return nil
 	}
+	state := "cancelled"
+	if strings.HasPrefix(reason, "refused: ") && fleetReviewStep(run, run.def(index)) {
+		if err := raiseReviewerProblem(wq, run.project(), run.ID, firstString(run.DeliveryID, run.TaskID), reason); err != nil {
+			return err
+		}
+		state = "failed"
+		e["error"] = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+	}
 	now := nowMs()
 	ex := e
-	ex["state"], ex["stopDetail"], ex["finishedAt"], ex["updatedAt"] = jsonBytes("cancelled"), jsonBytes(reason), jsonBytes(now), jsonBytes(now)
+	ex["state"], ex["stopDetail"], ex["finishedAt"], ex["updatedAt"] = jsonBytes(state), jsonBytes(reason), jsonBytes(now), jsonBytes(now)
 	delete(ex, "waitReason")
 	delete(ex, "waitDetail")
 	if err := executionPutRaw(wq, ex); err != nil {

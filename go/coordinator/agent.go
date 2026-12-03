@@ -259,6 +259,7 @@ type agentSession struct {
 	BotID                   string                 `json:"botId,omitempty"`
 	AgentConfig             json.RawMessage        `json:"agentConfig,omitempty"`
 	ReviewChoice            string                 `json:"reviewChoice,omitempty"`
+	ReviewPicker            bool                   `json:"reviewPicker,omitempty"`
 	ReviewRequestHash       string                 `json:"reviewRequestHash,omitempty"`
 	ReviewPending           bool                   `json:"reviewPending,omitempty"`
 	StartRequest            string                 `json:"startRequest,omitempty"`

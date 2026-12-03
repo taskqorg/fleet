@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -20,8 +21,8 @@ const (
 )
 
 func fleetReviewPreset(project string, p preset, role, profile string) bool {
-	return project == fleetReviewProject && p.ID == "review" && p.Role == "reviewer" &&
-		p.Access == "read" && !p.Branch && role == "reviewer" && profile == claudeReviewProfile
+	return project != "" && p.ID == "review" && p.Role == "reviewer" &&
+		p.Access == "read" && !p.Branch && role == "reviewer" && standardReviewChoice(profile) != ""
 }
 
 func reviewProfileID(choice string) string {
@@ -32,6 +33,38 @@ func reviewProfileID(choice string) string {
 		return codexReviewProfile
 	}
 	return ""
+}
+
+func standardReviewChoice(profile string) string {
+	switch profile {
+	case claudeReviewProfile:
+		return reviewClaude
+	case codexReviewProfile:
+		return reviewCodex
+	default:
+		return ""
+	}
+}
+
+// validateReviewerProfile is shared by settings writes and reviewer admission.
+func validateReviewerProfile(profile rawObject) error {
+	if profile == nil {
+		return fail(400, "Reviewer profile is unavailable")
+	}
+	publishing, _ := jsonBool(profile["publishing"])
+	if profile.text("id") == designProfileID || publishing {
+		return fail(400, "Reviewer role requires a profile that does not design or publish")
+	}
+	if choice := standardReviewChoice(profile.text("id")); choice != "" && !approvedReviewProfile(profile, choice) {
+		return fail(400, "The approved "+reviewLabel(choice)+" profile is unavailable")
+	}
+	return nil
+}
+
+func approvedReviewProfile(profile rawObject, choice string) bool {
+	return profile.text("harness") == choice && profile.text("modelClass") == "" &&
+		(choice == reviewClaude && profile.text("model") == "sonnet" ||
+			choice == reviewCodex && profile.text("model") == "gpt-6.2-sol")
 }
 
 func reviewLabel(choice string) string {
@@ -50,10 +83,8 @@ func reviewProfile(q *Request, choice string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
-	if profile.text("harness") != choice ||
-		choice == reviewClaude && profile.text("model") != "sonnet" ||
-		choice == reviewCodex && profile.text("model") != "gpt-6.2-sol" {
-		return nil, fail(400, "The approved "+reviewLabel(choice)+" profile is unavailable")
+	if err := validateReviewerProfile(profile); err != nil {
+		return nil, err
 	}
 	return profile, nil
 }
@@ -120,7 +151,7 @@ func reviewQuota(switchPct *float64, readings []Reading, now int64, interval tim
 	return "", time.Time{}
 }
 
-func pinnedAutoReviewer(q *Request, native string) (rawObject, error) {
+func pinnedPipelineReviewer(q *Request, native, requested string) (rawObject, error) {
 	raw, err := q.db().PipelineExecutionPins(q.ctx(), native)
 	if err != nil {
 		return nil, err
@@ -133,17 +164,16 @@ func pinnedAutoReviewer(q *Request, native string) (rawObject, error) {
 		if pin.Kind != contract.DefinitionKindAgent {
 			continue
 		}
-		choice := ""
-		switch pin.Id {
-		case claudeReviewProfile:
-			choice = reviewClaude
-		case codexReviewProfile:
-			choice = reviewCodex
-		default:
-			return nil, fail(409, "Pipeline review profile is not approved")
+		choice := standardReviewChoice(pin.Id)
+		if choice == "" || requested != reviewAuto && choice != requested {
+			return nil, fail(403, "Pipeline review profile is not approved")
 		}
 		profile, err := reviewProfile(q, choice)
 		if err != nil {
+			var he *HTTPError
+			if asHTTP(err, &he) && he.Code < 500 {
+				return nil, fail(403, he.Msg)
+			}
 			return nil, err
 		}
 		current, err := definitionRef(q, "agent", pin.Id, profile)
@@ -151,21 +181,72 @@ func pinnedAutoReviewer(q *Request, native string) (rawObject, error) {
 			return nil, err
 		}
 		if current.ContentSha != pin.ContentSha {
-			return nil, fail(409, "Pipeline pinned reviewer profile changed")
+			return nil, fail(403, "Pipeline pinned reviewer profile changed")
 		}
 		return profile, nil
 	}
-	return nil, fail(409, "Pipeline reviewer placement is missing")
+	return nil, fail(403, "Pipeline reviewer placement is missing")
+}
+
+func preflightPipelineReviewer(q *Request, run *runRecord) error {
+	review := slices.IndexFunc(run.Definition.Steps, func(step pipelineDefStep) bool {
+		return fleetReviewStep(run, &step)
+	})
+	if review < 0 {
+		return nil
+	}
+	e := dispatchExecution{DirectedBy: optStr(run.director()), ProjectSnapshot: run.ProjectSnapshot, Dispatch: &dispatchSpec{
+		Reviewer: run.ReviewerChoice, ProjectID: run.ProjectID, Host: optStr(run.Overrides.host()),
+		Access: ptr("read"), Branch: new(false),
+	}}
+	k, err := loadDispatchContext(q, context.Background())
+	if err != nil {
+		return err
+	}
+	candidates, err := q.app.reviewerCandidates(q, &e, k, run, review)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return failReviewerPreflight(q, run, "No compatible reviewer host and subscription")
+	}
+	first := candidates[0]
+	if first.Skipped == "" {
+		run.ReviewWait = ""
+		return nil
+	}
+	if settingsRefuse(candidates) {
+		return failReviewerPreflight(q, run, first.Skipped)
+	}
+	if err := refreshPlacementLimits(q, candidates, k.persistedSeen, k.quotaAliases); err != nil {
+		return err
+	}
+	if run.ReviewWait == first.Skipped {
+		return nil
+	}
+	run.ReviewWait = first.Skipped
+	return run.put(q)
+}
+
+func failReviewerPreflight(q *Request, run *runRecord, reason string) error {
+	if err := raiseReviewerProblem(q, run.project(), run.ID, firstString(run.DeliveryID, run.TaskID), reason); err != nil {
+		return err
+	}
+	run.failure = jsonBytes(pipelineStepError{Code: "reviewer-setup", Message: reason})
+	return run.finish(q, "failed", "reviewer-setup")
+}
+
+func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) error {
+	return problemRaise(q, "reviewer-placement", Problem{
+		Cause: "reviewer-setup:" + project, ProjectID: project, RefreshText: true,
+		Text: "Independent review is blocked in " + project + ". " + strings.TrimSuffix(reason, ".") + ". Check the reviewer profile, grants and subscription bindings.",
+		Data: map[string]string{"executionId": runID, "taskId": taskID},
+	})
 }
 
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
 		return a.rankCandidates(q, e, k)
-	}
-	choice := e.Dispatch.Reviewer
-	choices := []string{choice}
-	if choice == reviewAuto {
-		choices = []string{reviewClaude, reviewCodex}
 	}
 	var pipeline *runRecord
 	index := -1
@@ -182,14 +263,39 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if pipeline != nil {
 			index = pipelineStepIndex(pipeline, deref(e.PipelineStepID))
 		}
-		if index < 0 || !autoReviewStep(pipeline, pipeline.def(index)) {
-			return []*candidate{{Skipped: "Pipeline review placement no longer applies", Cause: "placement:review:authority", Stop: true}}, nil
+		if index < 0 || !fleetReviewStep(pipeline, pipeline.def(index)) {
+			return []*candidate{{Skipped: "Pipeline review placement no longer applies", Cause: "placement:review:authority"}}, nil
 		}
+	}
+	return a.reviewerCandidates(q, e, k, pipeline, index)
+}
+
+func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchContext, pipeline *runRecord, index int) ([]*candidate, error) {
+	if pipeline != nil {
+		mapped := presetSettingsOf(projectSettingsOf(q, pipeline.project())).Roles["reviewer"]
+		if mapped != "" && standardReviewChoice(mapped) == "" {
+			profile, err := readTrustedProfile(q, mapped)
+			if err == nil {
+				err = validateReviewerProfile(profile)
+			}
+			if err != nil {
+				var he *HTTPError
+				if !asHTTP(err, &he) || he.Code >= 500 {
+					return nil, err
+				}
+				return []*candidate{{Skipped: "Project reviewer role " + mapped + ": " + he.Msg, Cause: "placement:review:profile"}}, nil
+			}
+		}
+	}
+	choice := e.Dispatch.Reviewer
+	choices := []string{choice}
+	if choice == reviewAuto {
+		choices = []string{reviewClaude, reviewCodex}
 	}
 	var candidates []*candidate
 	for _, reviewer := range choices {
-		profile := e.AgentConfig
-		if choice == reviewAuto {
+		profile := rawObject(recOf(e.AgentConfig))
+		if pipeline != nil || choice == reviewAuto {
 			cfg, err := reviewProfile(q, reviewer)
 			if err != nil {
 				var he *HTTPError
@@ -199,22 +305,23 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				candidates = append(candidates, &candidate{Reviewer: reviewer, Skipped: "Reviewer profile unavailable", Cause: "placement:review:profile"})
 				continue
 			}
-			if pipeline != nil {
-				if _, _, err := pipelineAuthorityForProfile(q, pipeline, index, "", "", "", cfg); err != nil {
-					var he *HTTPError
-					if !asHTTP(err, &he) || he.Code >= 500 {
-						return nil, err
-					}
-					candidates = append(candidates, &candidate{Reviewer: reviewer, Skipped: "Pipeline reviewer authority is unavailable", Cause: "placement:review:authority"})
-					continue
-				}
-			}
-			profile = jsonBytes(cfg)
+			profile = cfg
 		}
-		cfg, _ := profileOf(profile)
+		if pipeline != nil {
+			if _, _, err := pipelineAuthorityForProfile(q, pipeline, index, "", "", "", profile); err != nil {
+				var he *HTTPError
+				if !asHTTP(err, &he) || he.Code >= 500 {
+					return nil, err
+				}
+				candidates = append(candidates, &candidate{Reviewer: reviewer, Skipped: reviewLabel(reviewer) + ": " + he.Msg, Cause: "placement:review:authority"})
+				continue
+			}
+		}
+		raw := jsonBytes(profile)
+		cfg, _ := profileOf(raw)
 		trial, spec := *e, *e.Dispatch
-		trial.Dispatch, trial.AgentConfig, trial.Model = &spec, profile, cfg.Model
-		spec.selectHarness(cfg.Harness)
+		trial.Dispatch, trial.AgentConfig, trial.Model, trial.Effort = &spec, raw, cfg.Model, cfg.Effort
+		spec.selectHarness(harnessOfProfile(raw))
 		ranked, err := a.rankCandidates(q, &trial, k)
 		if err != nil {
 			return nil, err
@@ -223,7 +330,10 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			ranked = []*candidate{{Skipped: "No compatible host and subscription", Cause: "placement:review:binding"}}
 		}
 		for _, item := range ranked {
-			item.Reviewer, item.reviewProfile = reviewer, profile
+			item.Reviewer, item.reviewProfile = reviewer, raw
+			if item.Harness != "" {
+				item.Reviewer = item.Harness
+			}
 		}
 		candidates = append(candidates, ranked...)
 	}
@@ -231,6 +341,9 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	slices.SortStableFunc(candidates, func(a, b *candidate) int {
 		return reviewPlacementRank(a, k) - reviewPlacementRank(b, k)
 	})
+	if pipeline != nil && settingsRefuse(candidates) {
+		return candidates, nil
+	}
 	for _, item := range candidates {
 		if item.Skipped == "" {
 			continue
@@ -274,8 +387,10 @@ func reviewPlacementRank(c *candidate, k *dispatchContext) int {
 		return 3
 	case strings.HasSuffix(c.Cause, ":limit"):
 		return 4
-	default:
+	case passingCause(c.Cause):
 		return 5
+	default:
+		return 6
 	}
 }
 
@@ -287,7 +402,7 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 		if err != nil {
 			return none, err
 		}
-		if !session.ReviewPending || session.ProjectID != fleetReviewProject || session.Access != "read" ||
+		if !session.ReviewPending || session.ProjectID == "" || session.ProjectID != deref(e.projectID()) || session.Access != "read" ||
 			session.Branch == nil || *session.Branch || session.NativeSessionID != "" || len(session.NativeSessions) != 0 ||
 			session.ReviewChoice != e.Dispatch.Reviewer {
 			return none, fail(409, "Review routing changed before placement")
@@ -308,7 +423,7 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 		}
 		payload["skills"] = jsonBytes(skills)
 		spec := *e.Dispatch
-		spec.selectHarness(profile.Harness)
+		spec.selectHarness(harnessOfProfile(selected.reviewProfile))
 		spec.Reviewer, spec.Payload = "", jsonBytes(payload)
 		e.Dispatch = &spec
 		e.AgentConfig, e.Model, e.Effort = selected.reviewProfile, profile.Model, profile.Effort

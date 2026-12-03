@@ -202,9 +202,14 @@ func sessionPresets(q *Request, r *contract.SessionPresetsRequest) (contract.Ses
 	}
 	for _, p := range ps {
 		role, profileID, profile, unavailable := resolvePreset(q, p, settings) // ponytail: one profile read per preset (five); cache by id if presets grow
-		reviewerPicker := fleetReviewPreset(deref(r.ProjectId), p, role, profileID)
+		reviewerPicker := deref(r.ProjectId) == fleetReviewProject && profileID == claudeReviewProfile &&
+			fleetReviewPreset(deref(r.ProjectId), p, role, profileID)
 		if reviewerPicker {
-			unavailable = ""
+			unavailable = "" // Auto can use Codex if the mapped Claude profile is unavailable.
+		} else if unavailable == "" && role == "reviewer" {
+			if err := validateReviewerProfile(profile); err != nil {
+				unavailable = err.Error()
+			}
 		}
 		if unavailable == "" && deref(r.ProjectId) == "fleet" && p.ID == "design" && (role != "designer" || profileID != designProfileID) {
 			unavailable = "Fleet Design requires the codex-designer profile in the designer role"

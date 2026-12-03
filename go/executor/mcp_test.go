@@ -14,6 +14,19 @@ import (
 	"fleet/obs"
 )
 
+func TestReviewerDelegationProfiles(t *testing.T) {
+	for _, project := range []string{"fleet", "cs", ""} {
+		ctx := contextOf(M{"projectId": project, "profiles": []any{"claude-reviewer"}})
+		want := []string{"claude-reviewer"}
+		if project != "" {
+			want = append(want, "review-auto", "codex-reviewer")
+		}
+		if got := ctx.profiles(); !slices.Equal(got, want) {
+			t.Fatalf("project %q reviewer delegation: got %v, want %v", project, got, want)
+		}
+	}
+}
+
 // Risk: a provider charge is reported as a plain error (or the reverse), so an agent repeats a paid call
 // (fleet-connections.md §5). Fake gateway; one case per outcome rule.
 func TestConnectionCallOutcomes(t *testing.T) {

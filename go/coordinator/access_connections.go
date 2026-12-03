@@ -154,7 +154,7 @@ func accessExpand(q *Request, run mintRun, requested []string) ([]string, error)
 	var accessNames, gitlabNames []string
 	if hasAccess && run.ProjectID != nil && *run.ProjectID != "" {
 		for _, c := range all {
-			if isAccessProvider(c.Provider) && connAllowedFor(c, run) {
+			if c.Intake == "all" && isAccessProvider(c.Provider) && connAllowedFor(c, run) {
 				accessNames = append(accessNames, c.Name)
 			}
 		}

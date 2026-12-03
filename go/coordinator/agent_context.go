@@ -1263,16 +1263,26 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if err := machineRequestProfile(q, project, profileID, r); err != nil {
 		return none, err
 	}
-	scopedReview := pid == fleetReviewProject && !givenProfile && role == "reviewer" &&
-		profileID == claudeReviewProfile && (pre == nil || fleetReviewPreset(pid, *pre, role, profileID))
+	mappedReviewer := pid != "" && (role == "" || role == "reviewer") &&
+		profileID != "" && presetSettingsOf(project).Roles["reviewer"] == profileID
+	fixedReview := standardReviewChoice(profileID)
+	scopedReview := mappedReviewer && role == "reviewer" && !givenProfile && fixedReview != "" &&
+		(pre == nil || fleetReviewPreset(pid, *pre, role, profileID))
+	// The older preset exposes checkout overrides for Claude and custom profiles. Explicit provider choices and
+	// Codex still use managed, detached review regardless of any legacy presentation.
+	legacyCheckout := false
+	if pre != nil && pre.ID == "review" && !given["reviewer"] && fixedReview != reviewCodex {
+		savedWrite := r.Access == nil && pre.Access == "write"
+		savedBranch := r.Access == nil && r.Branch == nil && pre.Branch
+		legacyCheckout = savedWrite || savedBranch || r.Access != nil && *r.Access == "write" || isTrue(r.Branch)
+	}
 	if given["reviewer"] && (!scopedReview || reviewer != reviewAuto && reviewProfileID(reviewer) == "") {
 		return none, fail(400, "Reviewer choice requires the standard Fleet Review")
 	}
-	if scopedReview && reviewer == "" && (r.Access == nil || *r.Access == "read") &&
-		!isTrue(r.Branch) && !given["siteTargetId"] {
-		reviewer = reviewAuto
-		if deref(r.Account) != "" {
-			reviewer = reviewClaude // the pre-existing account pin was on the role's Claude profile
+	if pid != "" && reviewer == "" && fixedReview != "" && !legacyCheckout {
+		reviewer = fixedReview
+		if scopedReview && pid == fleetReviewProject && fixedReview == reviewClaude && deref(r.Account) == "" {
+			reviewer = reviewAuto // preserve the default of the existing Fleet Review picker
 		}
 	}
 	if reviewer != "" && (r.Access != nil && *r.Access != "read" || isTrue(r.Branch) || given["siteTargetId"]) {
@@ -1280,6 +1290,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	if profileID == codexReviewProfile && pid != fleetReviewProject && presetSettingsOf(project).Roles["reviewer"] != codexReviewProfile {
 		return none, fail(403, "Codex reviewer requires the project reviewer role")
+	}
+	if mappedReviewer && reviewer != reviewAuto {
+		if err := validateReviewerProfile(roleProfile(q, profileID)); err != nil {
+			return none, err
+		}
 	}
 	design := fleetDesigner(pid, profileID)
 	if pid == "fleet" && (role == "designer" || pre != nil && pre.ID == "design") && !design {
@@ -1341,7 +1356,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		branch = *r.Branch
 	}
-	if reviewer != "" || profileID == codexReviewProfile {
+	if reviewer != "" || mappedReviewer && !legacyCheckout {
 		if given["access"] && access != "read" || given["branch"] && branch || given["siteTargetId"] {
 			return none, fail(400, "Reviewers use a detached read-only checkout")
 		}
@@ -1396,16 +1411,16 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, "subject is task:, question:, pr:, host:, delivery: or trigger: and an id")
 		}
 		pp := strPtr(agentView[agentProfile](profile).ID)
-		reviewSubject := pid == fleetReviewProject && (reviewer != "" || deref(pp) == claudeReviewProfile || deref(pp) == codexReviewProfile)
+		reviewSubject := pid != "" && reviewer != ""
 		lockProfile := deref(pp)
 		if reviewSubject {
-			lockProfile = "fleet-review"
+			lockProfile = "fleet-review:" + pid
 		}
 		if err := acquireTxLock(q, "session-subject:"+lockProfile+":"+role+":"+subject); err != nil {
 			return none, err
 		}
 		id, err := q.db().SessionOpenBySubject(q.ctx(), db.SessionOpenBySubjectParams{
-			Subject: subject, ProfileID: pp, Role: role, FleetReview: reviewSubject, AutoReview: reviewer == reviewAuto,
+			Subject: subject, ProfileID: pp, Role: role, ProjectID: pid, FleetReview: reviewSubject, AutoReview: reviewer == reviewAuto,
 		})
 		if err == nil {
 			return none, fail(409, "Conversation "+id+" is open about "+subject+": message it, or archive it first")
@@ -1435,7 +1450,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus, ReviewChoice: reviewer, ReviewPending: reviewer != ""}
+		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != ""}
 	if reviewer != "" {
 		s.ReviewRequestHash = reviewRequestHash(q, r)
 	}

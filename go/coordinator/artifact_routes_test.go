@@ -82,7 +82,10 @@ func TestRawResultMediaType(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run := &runRecord{ID: "raw-result-test", ProjectID: ptr("hello-world"), Steps: []runStep{{}}}
+	const nativeReview = "raw-native-review-fixture"
+	var task contract.TaskCreateReply
+	e.opInto(t, "task_create", doc{"title": "Invented review report", "projectId": "hello-world", "held": true}, e.ownerHeaders(), &task)
+	run := &runRecord{ID: "raw-result-test", ProjectID: ptr("hello-world"), TaskID: task.Id, Steps: []runStep{{ExecutionID: nativeReview}}}
 	const report = "Привет, мир!"
 	review := &pipelineReview{Report: report}
 	if _, _, err := pipelineAgentOutput(e.ctx, e.app, run, 0, nil, review); err != nil {
@@ -90,7 +93,7 @@ func TestRawResultMediaType(t *testing.T) {
 	}
 	var reportID, hash string
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT id, content_hash FROM artifact WHERE execution_id=$1 AND name='review.md'`, run.row(0)).Scan(&reportID, &hash); err != nil {
+		`SELECT id, content_hash FROM artifact WHERE execution_id=$1 AND task_id=$2 AND name='review.md'`, nativeReview, task.Id).Scan(&reportID, &hash); err != nil {
 		t.Fatal(err)
 	}
 	if hash != sha256hex([]byte(report)) {

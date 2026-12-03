@@ -99,8 +99,9 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
 -- (fleet-conversations.md#entities; a bot's is BotConversationBySubject).
 SELECT id FROM session
 WHERE subject = @subject::text AND bot_id IS NULL AND archived_at IS NULL AND tombstoned_at IS NULL
+ AND (NOT @fleet_review::boolean OR project_id = @project_id::text)
  AND ((NOT @auto_review::boolean AND payload->'agentConfig'->>'id' IS NOT DISTINCT FROM sqlc.narg(profile_id)::text)
-   OR (@fleet_review::boolean AND project_id='fleet' AND (
+   OR (@fleet_review::boolean AND (
       (payload->>'reviewChoice'='auto' AND payload->'reviewPending'='true'::jsonb)
       OR (@auto_review::boolean AND payload->'agentConfig'->>'id' IN ('claude-reviewer','codex-reviewer')))))
  AND coalesce(payload->>'role','') = @role::text

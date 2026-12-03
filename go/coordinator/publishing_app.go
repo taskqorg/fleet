@@ -728,7 +728,11 @@ func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artif
 	if !passingRepublishReview(string(content), op.Head) {
 		return fail(409, "Rebase recovery requires a passing review with head_sha and a Verdict section; save exact-head approval before retrying")
 	}
-	return nil
+	reviewer, err := getExecution(q, deref(art.ExecutionID))
+	if err != nil {
+		return err
+	}
+	return verifyPipelineReviewEvidence(q, reviewer, taskID, op.Head, string(content))
 }
 
 const appRecoveryLock = "publishing:fleet"
