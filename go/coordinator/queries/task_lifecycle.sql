@@ -252,8 +252,18 @@ UNION
 SELECT 'dependency:'||b.id FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.task_id=sqlc.arg(task_id) AND d.kind='blocks' AND b.state='completed';
 
+-- name: TaskAutomaticStartLock :execrows
+-- The task lock precedes the execution lock used by handout and stop.
+SELECT t.id FROM task t JOIN (
+ SELECT r.task_id FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
+ UNION ALL
+ SELECT v.task_id FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
+) a ON t.id=a.task_id
+FOR SHARE OF t;
+
 -- name: TaskAutomaticStartAllowed :one
--- The task lock precedes the execution lock used by handout and stop. Absence means an ordinary (non-automatic) turn.
+-- Absence means an ordinary (non-automatic) turn. Preview can read this
+-- predicate in its snapshot, while dispatch first locks the task row.
 SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NULL THEN dr.task_id IS NULL
           ELSE dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true' END
@@ -267,8 +277,7 @@ FROM (
  UNION ALL
  SELECT v.task_id,v.deadline,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
 ) a JOIN task t ON t.id=a.task_id
-LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
-FOR SHARE OF t;
+LEFT JOIN task_delivery_result dr ON dr.task_id=t.id;
 
 -- name: TaskLifecycleLock :exec
 SELECT 1 FROM task WHERE id=$1 FOR UPDATE;

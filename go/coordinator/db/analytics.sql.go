@@ -658,15 +658,16 @@ WITH stale_ids AS MATERIALIZED (
  FROM execution_spend s
  WHERE s.stale
    AND s.started_at >= $1::pg_catalog.timestamptz
-   AND s.started_at < $2::pg_catalog.timestamptz
-   AND ($3::text IS NULL OR s.project_id = $3::text)
-   AND ($4::text[] IS NULL OR s.project_id = ANY($4::text[]) OR ($5::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY($6::text[]), false)
-   AND (NOT $7::boolean OR s.project_id IS NOT NULL)
+   AND ($2::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
+   AND s.started_at < $3::pg_catalog.timestamptz
+   AND ($4::text IS NULL OR s.project_id = $4::text)
+   AND ($5::text[] IS NULL OR s.project_id = ANY($5::text[]) OR ($6::boolean AND s.project_id IS NULL))
+   AND NOT coalesce(s.project_id = ANY($7::text[]), false)
+   AND (NOT $8::boolean OR s.project_id IS NOT NULL)
    AND (
-    $8::text = 'include'
-    OR ($8::text = 'only' AND s.system_actor IS NOT NULL)
-    OR ($8::text = 'exclude' AND s.system_actor IS NULL)
+    $9::text = 'include'
+    OR ($9::text = 'only' AND s.system_actor IS NOT NULL)
+    OR ($9::text = 'exclude' AND s.system_actor IS NULL)
    )
 ),
 stale_conn AS MATERIALIZED (
@@ -678,7 +679,7 @@ stale_leaves AS MATERIALIZED (
   e.kind::text AS kind,
   e.state::text AS state,
   e.project_id,
-  e.bot_id,
+  e.bot_id, e.task_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
   CASE
    WHEN e.system_actor IS NOT NULL THEN 'system'
    WHEN e.experiment_id IS NOT NULL THEN 'lab'
@@ -738,7 +739,7 @@ stale_leaves AS MATERIALIZED (
 ),
 stale_priced AS (
  SELECT
-  l.id, l.kind, l.state, l.project_id, l.bot_id, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
+  l.id, l.kind, l.state, l.project_id, l.bot_id, l.task_id, l.account_id, l.connection, l.key_fingerprint, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
   pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
   po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
   pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
@@ -754,13 +755,15 @@ stale_priced AS (
 stale_cost_items AS (
  SELECT
   p.id,
-  CASE $9::text
+  CASE $2::text
    WHEN 'purpose' THEN p.purpose
    WHEN 'project' THEN coalesce(nullif(p.project_id, ''), 'unknown')
    WHEN 'profile' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), 'unknown') END
    WHEN 'category' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), '') END
    WHEN 'model' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.model, ''), 'unknown') END
    WHEN 'host' THEN coalesce(nullif(p.host_id, ''), CASE WHEN p.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
+   WHEN 'balance' THEN jsonb_build_array(p.account_id, p.connection, p.task_id, p.key_fingerprint)::text
+   WHEN 'balance-now' THEN jsonb_build_array(p.account_id, p.connection, p.task_id, p.key_fingerprint)::text
    WHEN 'bot' THEN coalesce(nullif(p.bot_id, ''), 'unknown')
    WHEN 'day' THEN coalesce(to_char(p.leaf_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'unknown')
   END AS dim_key,
@@ -806,32 +809,36 @@ cached_leaves AS NOT MATERIALIZED (
  FROM execution_spend s
  LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
  WHERE NOT s.stale
+   AND ($2::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
    AND s.started_at >= $1::pg_catalog.timestamptz
-   AND s.started_at < $2::pg_catalog.timestamptz
-   AND ($3::text IS NULL OR s.project_id = $3::text)
-   AND ($4::text[] IS NULL OR s.project_id = ANY($4::text[]) OR ($5::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY($6::text[]), false)
-   AND (NOT $7::boolean OR s.project_id IS NOT NULL)
+   AND s.started_at < $3::pg_catalog.timestamptz
+   AND ($4::text IS NULL OR s.project_id = $4::text)
+   AND ($5::text[] IS NULL OR s.project_id = ANY($5::text[]) OR ($6::boolean AND s.project_id IS NULL))
+   AND NOT coalesce(s.project_id = ANY($7::text[]), false)
+   AND (NOT $8::boolean OR s.project_id IS NOT NULL)
    AND (
-    $8::text = 'include'
-    OR ($8::text = 'only' AND s.system_actor IS NOT NULL)
-    OR ($8::text = 'exclude' AND s.system_actor IS NULL)
+    $9::text = 'include'
+    OR ($9::text = 'only' AND s.system_actor IS NOT NULL)
+    OR ($9::text = 'exclude' AND s.system_actor IS NULL)
    )
 ),
 cached_items AS NOT MATERIALIZED (
  SELECT l.execution_id, l.project_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id, l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, l.has_direct_cost, l.is_sub, l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i, l.stale, l.cost_currency, l.cost_basis, l.cost_value, l.cost_unpriced, l.cost_price_refs, l.payload, l.tombstoned_at, l.bot_id, l.active_ms, l.wall_fallback, l.unmetered_tool,
-  CASE $9::text
+  CASE $2::text
    WHEN 'purpose' THEN l.purpose
    WHEN 'project' THEN coalesce(nullif(l.project_id, ''), 'unknown')
    WHEN 'profile' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.profile_id, ''), 'unknown') END
    WHEN 'category' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.profile_id, ''), '') END
    WHEN 'model' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.model, ''), 'unknown') END
    WHEN 'host' THEN coalesce(nullif(l.host_id, ''), CASE WHEN l.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
+   WHEN 'balance' THEN jsonb_build_array(l.account_id, l.connection, e.task_id, e.data->>'keyFingerprint')::text
+   WHEN 'balance-now' THEN jsonb_build_array(l.account_id, l.connection, e.task_id, e.data->>'keyFingerprint')::text
    WHEN 'bot' THEN coalesce(nullif(l.bot_id, ''), 'unknown')
    WHEN 'day' THEN to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
   END AS dim_key,
   CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
  FROM cached_leaves l
+ LEFT JOIN execution e ON $2::text IN ('balance', 'balance-now') AND e.id = l.execution_id
 ),
 spend_items AS (
  -- Cached single-valuation path
@@ -865,7 +872,7 @@ spend_items AS (
  UNION ALL
 
  -- Receipts keep system counts through the requested window after detailed telemetry expires.
- SELECT CASE $9::text
+ SELECT CASE $2::text
    WHEN 'purpose' THEN 'system'
    WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
    WHEN 'bot' THEN 'unknown'
@@ -878,13 +885,14 @@ spend_items AS (
   sum(t.wall_ms)::bigint, count(t.wall_ms), 0
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
-  AND t.started_at >= $1::timestamptz AND t.started_at < $2::timestamptz
- WHERE $8::text IN ('include','only')
-   AND e.started_at >= $1::timestamptz AND e.started_at < $2::timestamptz
-   AND ($3::text IS NULL OR e.project_id = $3::text)
-   AND ($4::text[] IS NULL OR e.project_id = ANY($4::text[]) OR ($5::boolean AND e.project_id IS NULL))
-   AND NOT coalesce(e.project_id = ANY($6::text[]), false)
-   AND (NOT $7::boolean OR e.project_id IS NOT NULL)
+  AND t.started_at >= $1::timestamptz AND t.started_at < $3::timestamptz
+ WHERE $9::text IN ('include','only')
+   AND $2::text <> 'balance-now'
+   AND e.started_at >= $1::timestamptz AND e.started_at < $3::timestamptz
+   AND ($4::text IS NULL OR e.project_id = $4::text)
+   AND ($5::text[] IS NULL OR e.project_id = ANY($5::text[]) OR ($6::boolean AND e.project_id IS NULL))
+   AND NOT coalesce(e.project_id = ANY($7::text[]), false)
+   AND (NOT $8::boolean OR e.project_id IS NOT NULL)
  GROUP BY 1,3
 
  UNION ALL
@@ -986,6 +994,7 @@ GROUP BY 1, 2, 3, 4, 5, 6
 
 type AnalyticsSpendSummaryParams struct {
 	WinFrom        time.Time
+	GroupBy        string
 	WinTo          time.Time
 	ProjectID      *string
 	ProjectIds     []string
@@ -993,7 +1002,6 @@ type AnalyticsSpendSummaryParams struct {
 	ExcludeIds     []string
 	ExcludeNull    bool
 	SystemMode     string
-	GroupBy        string
 }
 
 type AnalyticsSpendSummaryRow struct {
@@ -1026,6 +1034,7 @@ type AnalyticsSpendSummaryRow struct {
 func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendSummaryParams) ([]AnalyticsSpendSummaryRow, error) {
 	rows, err := q.db.Query(ctx, analyticsSpendSummary,
 		arg.WinFrom,
+		arg.GroupBy,
 		arg.WinTo,
 		arg.ProjectID,
 		arg.ProjectIds,
@@ -1033,7 +1042,6 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 		arg.ExcludeIds,
 		arg.ExcludeNull,
 		arg.SystemMode,
-		arg.GroupBy,
 	)
 	if err != nil {
 		return nil, err

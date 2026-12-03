@@ -422,6 +422,7 @@ WITH stale_ids AS MATERIALIZED (
  FROM execution_spend s
  WHERE s.stale
    AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
+   AND (sqlc.arg(group_by)::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
    AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
    AND (sqlc.narg(project_id)::text IS NULL OR s.project_id = sqlc.narg(project_id)::text)
    AND (sqlc.narg(project_ids)::text[] IS NULL OR s.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND s.project_id IS NULL))
@@ -442,7 +443,7 @@ stale_leaves AS MATERIALIZED (
   e.kind::text AS kind,
   e.state::text AS state,
   e.project_id,
-  e.bot_id,
+  e.bot_id, e.task_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
   CASE
    WHEN e.system_actor IS NOT NULL THEN 'system'
    WHEN e.experiment_id IS NOT NULL THEN 'lab'
@@ -525,6 +526,8 @@ stale_cost_items AS (
    WHEN 'category' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), '') END
    WHEN 'model' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.model, ''), 'unknown') END
    WHEN 'host' THEN coalesce(nullif(p.host_id, ''), CASE WHEN p.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
+   WHEN 'balance' THEN jsonb_build_array(p.account_id, p.connection, p.task_id, p.key_fingerprint)::text
+   WHEN 'balance-now' THEN jsonb_build_array(p.account_id, p.connection, p.task_id, p.key_fingerprint)::text
    WHEN 'bot' THEN coalesce(nullif(p.bot_id, ''), 'unknown')
    WHEN 'day' THEN coalesce(to_char(p.leaf_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'unknown')
   END AS dim_key,
@@ -570,6 +573,7 @@ cached_leaves AS NOT MATERIALIZED (
  FROM execution_spend s
  LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
  WHERE NOT s.stale
+   AND (sqlc.arg(group_by)::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
    AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
    AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
    AND (sqlc.narg(project_id)::text IS NULL OR s.project_id = sqlc.narg(project_id)::text)
@@ -591,11 +595,14 @@ cached_items AS NOT MATERIALIZED (
    WHEN 'category' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.profile_id, ''), '') END
    WHEN 'model' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.model, ''), 'unknown') END
    WHEN 'host' THEN coalesce(nullif(l.host_id, ''), CASE WHEN l.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
+   WHEN 'balance' THEN jsonb_build_array(l.account_id, l.connection, e.task_id, e.data->>'keyFingerprint')::text
+   WHEN 'balance-now' THEN jsonb_build_array(l.account_id, l.connection, e.task_id, e.data->>'keyFingerprint')::text
    WHEN 'bot' THEN coalesce(nullif(l.bot_id, ''), 'unknown')
    WHEN 'day' THEN to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
   END AS dim_key,
   CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
  FROM cached_leaves l
+ LEFT JOIN execution e ON sqlc.arg(group_by)::text IN ('balance', 'balance-now') AND e.id = l.execution_id
 ),
 spend_items AS (
  -- Cached single-valuation path
@@ -644,6 +651,7 @@ spend_items AS (
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
  WHERE sqlc.arg(system_mode)::text IN ('include','only')
+   AND sqlc.arg(group_by)::text <> 'balance-now'
    AND e.started_at >= sqlc.arg(win_from)::timestamptz AND e.started_at < sqlc.arg(win_to)::timestamptz
    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
    AND (sqlc.narg(project_ids)::text[] IS NULL OR e.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND e.project_id IS NULL))

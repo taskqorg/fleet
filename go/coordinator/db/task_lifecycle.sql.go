@@ -92,7 +92,6 @@ FROM (
  SELECT v.task_id,v.deadline,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
-FOR SHARE OF t
 `
 
 type TaskAutomaticStartAllowedRow struct {
@@ -100,12 +99,31 @@ type TaskAutomaticStartAllowedRow struct {
 	Deadline time.Time
 }
 
-// The task lock precedes the execution lock used by handout and stop. Absence means an ordinary (non-automatic) turn.
+// Absence means an ordinary (non-automatic) turn. Preview can read this
+// predicate in its snapshot, while dispatch first locks the task row.
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
 	err := row.Scan(&i.Allowed, &i.Deadline)
 	return i, err
+}
+
+const taskAutomaticStartLock = `-- name: TaskAutomaticStartLock :execrows
+SELECT t.id FROM task t JOIN (
+ SELECT r.task_id FROM task_recovery r WHERE r.execution_id=$1::text
+ UNION ALL
+ SELECT v.task_id FROM task_delivery_verification v WHERE v.execution_id=$1::text
+) a ON t.id=a.task_id
+FOR SHARE OF t
+`
+
+// The task lock precedes the execution lock used by handout and stop.
+func (q *Queries) TaskAutomaticStartLock(ctx context.Context, executionID string) (int64, error) {
+	result, err := q.db.Exec(ctx, taskAutomaticStartLock, executionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskBindingFailureQuestions = `-- name: TaskBindingFailureQuestions :many

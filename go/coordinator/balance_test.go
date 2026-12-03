@@ -40,3 +40,38 @@ func TestBalanceExpectedUnused(t *testing.T) {
 		})
 	}
 }
+
+func TestBalanceHostLoad(t *testing.T) {
+	const now int64 = 2 * hostLoadStaleMs
+	sample := &hostLoadObservation{
+		UpdatedAt: now, Cpus: ptr(int64(8)), Load1: ptr(0.0), MemTotal: ptr(32.0),
+		DiskFree: ptr(15.0), DiskTotal: ptr(40.0), DiskSampleAt: now - hostLoadStaleMs,
+	}
+	got := balanceHostLoad(sample, now)
+	if got.Cpus == nil || *got.Cpus != 8 || got.Load1 == nil || *got.Load1 != 0 || got.MemTotal == nil ||
+		got.MemFree != nil || got.DiskFree != nil || got.DiskTotal != nil {
+		t.Fatalf("load lost observed zero or used stale disk data: %+v", got)
+	}
+	sample.DiskSampleAt++
+	if got := balanceHostLoad(sample, now); got.DiskFree == nil || *got.DiskFree != 15 || got.DiskSampleAt == nil {
+		t.Fatalf("fresh disk sample unavailable: %+v", got)
+	}
+	if got := balanceHostLoad(sample, now+hostLoadStaleMs); got.At != nil || got.Cpus != nil || got.DiskFree != nil {
+		t.Fatalf("stale host observation reported as current: %+v", got)
+	}
+}
+
+func TestBalancePreviewScopesWaitDetails(t *testing.T) {
+	k := &dispatchContext{hosts: map[string]dispatchHost{"visible": {ID: "visible"}}}
+	before := []*candidate{{Host: "visible", Harness: "claude"}}
+	after := []*candidate{{Host: "visible", Harness: "claude", Skipped: "Subscription is bound elsewhere on hidden-host",
+		Cause: "host:visible:subscription:claude"}}
+	scoped, changed := balancePlacementPreview("queued", before, after, k, true)
+	if !changed || scoped.After != nil || deref(scoped.Reason) != "No eligible route" {
+		t.Fatalf("scoped wait exposed routing details: %+v", scoped)
+	}
+	full, _ := balancePlacementPreview("queued", before, after, k, false)
+	if deref(full.Reason) != after[0].Skipped {
+		t.Fatalf("full access lost the wait reason: %+v", full)
+	}
+}

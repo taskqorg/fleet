@@ -68,6 +68,8 @@ type App struct {
 	dispatchCh          chan struct{}
 	dispatchDoneCh      chan struct{}
 	dispatchReqGen      uint64
+	balanceEpoch        atomic.Uint64
+	balancePending      atomic.Int64
 	dispatchDoneGen     uint64
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}

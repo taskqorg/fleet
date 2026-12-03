@@ -121,7 +121,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	"scripts": {"setup": null, "teardown": null}, "setupStart": "wait",
 	"execution": {"tools": [], "forge": false, "profiles": [], "environment": null},
 	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "syncCheckoutAfterMerge": true, "ciRerun": null},
-	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [],
+	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
 	"errors": {"bugsink": [], "ignore": []},
 	"presets": [], "data": "internal", "risks": {}, "approvals": {}}`), &d); err != nil {
 		panic(err)
@@ -134,7 +134,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	return d
 }()
 
-var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "cleanup", "identity", "subscriptions", "execution", "errors", "presets", "data", "risks", "approvals"}
+var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "risks", "approvals"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
@@ -160,6 +160,11 @@ var domainPattern = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\
 // absent, null or empty means none. Checked on write only (project_create, project_update), so a stored head written
 // before the check still reads.
 func projectHeadText(in map[string]json.RawMessage) error {
+	if placement, ok := in["placement"]; ok {
+		if err := checkProjectPlacement(placement); err != nil {
+			return err
+		}
+	}
 	for _, k := range []string{"description", "domain"} {
 		v, present := in[k]
 		if !present || isNull(v) {
@@ -280,6 +285,11 @@ func projectSettings(p any) (rawObject, []string, error) {
 						return nil, nil, bad(k)
 					}
 				}
+			}
+			out[k] = v
+		case k == "placement":
+			if err := checkProjectPlacement(v); err != nil {
+				return nil, nil, err
 			}
 			out[k] = v
 		case k == "subscriptions":

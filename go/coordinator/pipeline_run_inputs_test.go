@@ -245,6 +245,33 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 	noScript()
 	taskAction("resume")
 
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "host", "id": host}, "field": "intake", "value": "out"},
+		owner, &contract.BalanceSetReply{})
+	tick(launch.RunId)
+	waiting := read(launch.RunId)
+	if waiting.State != "running" || waiting.Plan.Entries[0].Execution == nil ||
+		waiting.Plan.Entries[0].Execution.State != contract.ExecutionStateWaiting ||
+		deref(waiting.Plan.Entries[0].Execution.WaitDetail) != host+" is paused" {
+		t.Fatalf("script did not retain its pipeline and placement wait: %+v", waiting.Plan)
+	}
+	noScript()
+	e.opInto(t, "hosts_update", doc{"id": host, "intake": "all"}, owner, &contract.HostsUpdateReply{})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT next_attempt_at<=now() FROM pipeline_work WHERE run_id=$1`, launch.RunId).Scan(&due); err != nil || !due {
+		t.Fatalf("host intake did not wake the waiting script: due=%t err=%v", due, err)
+	}
+
+	tick(launch.RunId)
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "host", "id": host}, "field": "intake", "value": "out"},
+		owner, &contract.BalanceSetReply{})
+	noScript()
+	waiting = read(launch.RunId)
+	if waiting.State != "running" || waiting.Plan.Entries[0].Execution == nil ||
+		waiting.Plan.Entries[0].Execution.State != contract.ExecutionStateWaiting ||
+		waiting.Plan.Entries[0].Execution.NativeExecutionId != nil {
+		t.Fatalf("script reservation was not retired before first handoff: %+v", waiting.Plan)
+	}
+	e.opInto(t, "hosts_update", doc{"id": host, "intake": "all"}, owner, &contract.HostsUpdateReply{})
+
 	tick(launch.RunId)
 	taskAction("pause")
 	noScript() // A prepared command stays pending until the task resumes.

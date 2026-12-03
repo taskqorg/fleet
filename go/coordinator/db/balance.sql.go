@@ -10,6 +10,204 @@ import (
 	"time"
 )
 
+const balanceAccountIntakeSet = `-- name: BalanceAccountIntakeSet :exec
+UPDATE managed_account SET intake = $1::text, updated_at = now()
+WHERE id = $2::text AND tombstoned_at IS NULL
+`
+
+type BalanceAccountIntakeSetParams struct {
+	Intake string
+	ID     string
+}
+
+func (q *Queries) BalanceAccountIntakeSet(ctx context.Context, arg BalanceAccountIntakeSetParams) error {
+	_, err := q.db.Exec(ctx, balanceAccountIntakeSet, arg.Intake, arg.ID)
+	return err
+}
+
+const balanceAccountPreferenceSet = `-- name: BalanceAccountPreferenceSet :exec
+UPDATE managed_account
+SET payload = CASE WHEN $1::jsonb IS NULL THEN payload - 'preference'
+ ELSE jsonb_set(payload, '{preference}', $1::jsonb) END, updated_at = now()
+WHERE id = $2::text AND tombstoned_at IS NULL
+`
+
+type BalanceAccountPreferenceSetParams struct {
+	Preference []byte
+	ID         string
+}
+
+func (q *Queries) BalanceAccountPreferenceSet(ctx context.Context, arg BalanceAccountPreferenceSetParams) error {
+	_, err := q.db.Exec(ctx, balanceAccountPreferenceSet, arg.Preference, arg.ID)
+	return err
+}
+
+const balanceActiveWork = `-- name: BalanceActiveWork :many
+SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
+ (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
+FROM execution e
+LEFT JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
+WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job')
+ AND e.tombstoned_at IS NULL
+ AND ($1::text IS NULL OR e.project_id = $1)
+ORDER BY e.seq
+`
+
+type BalanceActiveWorkRow struct {
+	ID           string
+	ProjectID    *string
+	TaskID       *string
+	TaskCode     *string
+	HostID       *string
+	AccountID    *string
+	StartedAt    *time.Time
+	OccupiesSlot bool
+}
+
+// Preparing agent runs already assigned to a host reserve a slot. Preparing
+// host jobs are visible as queued work but do not occupy a slot (B7).
+func (q *Queries) BalanceActiveWork(ctx context.Context, projectID *string) ([]BalanceActiveWorkRow, error) {
+	rows, err := q.db.Query(ctx, balanceActiveWork, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BalanceActiveWorkRow
+	for rows.Next() {
+		var i BalanceActiveWorkRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.TaskCode,
+			&i.HostID,
+			&i.AccountID,
+			&i.StartedAt,
+			&i.OccupiesSlot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const balanceAuditChange = `-- name: BalanceAuditChange :one
+SELECT id, target, field, previous, value, holder, project_id, payload, seq
+FROM audit_log WHERE id = $1::text
+`
+
+type BalanceAuditChangeRow struct {
+	ID        string
+	Target    string
+	Field     string
+	Previous  []byte
+	Value     []byte
+	Holder    *string
+	ProjectID *string
+	Payload   []byte
+	Seq       int64
+}
+
+func (q *Queries) BalanceAuditChange(ctx context.Context, id string) (BalanceAuditChangeRow, error) {
+	row := q.db.QueryRow(ctx, balanceAuditChange, id)
+	var i BalanceAuditChangeRow
+	err := row.Scan(
+		&i.ID,
+		&i.Target,
+		&i.Field,
+		&i.Previous,
+		&i.Value,
+		&i.Holder,
+		&i.ProjectID,
+		&i.Payload,
+		&i.Seq,
+	)
+	return i, err
+}
+
+const balanceExpiredChanges = `-- name: BalanceExpiredChanges :many
+SELECT a.id FROM audit_log a
+WHERE (
+ (a.field IN ('intake', 'maxConcurrent', 'only') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
+ OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
+     AND a.value ? 'until' AND (a.value->>'until')::bigint <= $1::bigint)
+)
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log n WHERE n.target = a.target AND n.field = a.field AND n.seq > a.seq
+ )
+ORDER BY a.seq
+`
+
+func (q *Queries) BalanceExpiredChanges(ctx context.Context, nowMs int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, balanceExpiredChanges, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const balanceLatestChange = `-- name: BalanceLatestChange :one
+SELECT id, value, payload FROM audit_log WHERE target = $1::text AND field = $2::text ORDER BY seq DESC LIMIT 1
+`
+
+type BalanceLatestChangeParams struct {
+	Target string
+	Field  string
+}
+
+type BalanceLatestChangeRow struct {
+	ID      string
+	Value   []byte
+	Payload []byte
+}
+
+func (q *Queries) BalanceLatestChange(ctx context.Context, arg BalanceLatestChangeParams) (BalanceLatestChangeRow, error) {
+	row := q.db.QueryRow(ctx, balanceLatestChange, arg.Target, arg.Field)
+	var i BalanceLatestChangeRow
+	err := row.Scan(&i.ID, &i.Value, &i.Payload)
+	return i, err
+}
+
+const balancePreviousChangePayload = `-- name: BalancePreviousChangePayload :one
+SELECT value, payload FROM audit_log
+WHERE target = $1::text AND field = $2::text AND seq < $3::bigint
+ORDER BY seq DESC LIMIT 1
+`
+
+type BalancePreviousChangePayloadParams struct {
+	Target string
+	Field  string
+	Seq    int64
+}
+
+type BalancePreviousChangePayloadRow struct {
+	Value   []byte
+	Payload []byte
+}
+
+func (q *Queries) BalancePreviousChangePayload(ctx context.Context, arg BalancePreviousChangePayloadParams) (BalancePreviousChangePayloadRow, error) {
+	row := q.db.QueryRow(ctx, balancePreviousChangePayload, arg.Target, arg.Field, arg.Seq)
+	var i BalancePreviousChangePayloadRow
+	err := row.Scan(&i.Value, &i.Payload)
+	return i, err
+}
+
 const balanceQueuedIDs = `-- name: BalanceQueuedIDs :many
 SELECT id FROM execution
 WHERE host_id IS NULL AND state = 'preparing' AND kind = 'agent_run'
@@ -91,19 +289,20 @@ func (q *Queries) BalanceRecentPicks(ctx context.Context, arg BalanceRecentPicks
 
 const balanceSettingChanges = `-- name: BalanceSettingChanges :many
 SELECT DISTINCT ON (target, field) target, field, value, coalesce(on_behalf_of, actor)::text AS set_by, at,
- coalesce(payload->>'reason', '')::text AS reason
+ coalesce(payload->>'reason', '')::text AS reason, payload
 FROM audit_log
-WHERE target = ANY($1::text[]) AND field IN ('intake', 'maxConcurrent')
+WHERE target = ANY($1::text[]) AND field IN ('intake', 'maxConcurrent', 'only')
 ORDER BY target, field, seq DESC
 `
 
 type BalanceSettingChangesRow struct {
-	Target string
-	Field  string
-	Value  []byte
-	SetBy  string
-	At     time.Time
-	Reason string
+	Target  string
+	Field   string
+	Value   []byte
+	SetBy   string
+	At      time.Time
+	Reason  string
+	Payload []byte
 }
 
 // Retain per-field provenance for the balance settings on the visible rows.
@@ -123,7 +322,38 @@ func (q *Queries) BalanceSettingChanges(ctx context.Context, targets []string) (
 			&i.SetBy,
 			&i.At,
 			&i.Reason,
+			&i.Payload,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const balanceTaskCodes = `-- name: BalanceTaskCodes :many
+SELECT id, project_id, code FROM task WHERE id = ANY($1::text[])
+`
+
+type BalanceTaskCodesRow struct {
+	ID        string
+	ProjectID *string
+	Code      *string
+}
+
+func (q *Queries) BalanceTaskCodes(ctx context.Context, ids []string) ([]BalanceTaskCodesRow, error) {
+	rows, err := q.db.Query(ctx, balanceTaskCodes, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BalanceTaskCodesRow
+	for rows.Next() {
+		var i BalanceTaskCodesRow
+		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Code); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

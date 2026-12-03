@@ -36,7 +36,10 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		}
 		return h(&sub)
 	}
-	if !reg.read || sub.tx == nil {
+	// A balance preview uses the same authority and typed input as a write, in
+	// a read transaction with no write receipt or dispatch wake.
+	read := reg.read || name == "balance_set" && string(recOf(b)["dryRun"]) == "true"
+	if !read || sub.tx == nil {
 		sub.tx = nil
 		sub.accessTx = nil
 	}
@@ -46,7 +49,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		if err != nil {
 			return err
 		}
-		if rc != nil && !reg.read {
+		if rc != nil && !read {
 			if _, err = getExecution(sub, rc.execution); err != nil {
 				return err
 			}
@@ -61,7 +64,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		return err
 	}
 	var err error
-	if reg.read {
+	if read {
 		err = a.store.Read(q.ctx(), &sub, run)
 	} else {
 		lock := GLOBAL
@@ -72,7 +75,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		}
 		err = a.store.Write(q.ctx(), &sub, []string{lock}, run)
 	}
-	if err == nil && !reg.read {
+	if err == nil && !read {
 		a.wakeDispatch()
 	}
 	return out, err

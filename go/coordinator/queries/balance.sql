@@ -8,9 +8,9 @@ ORDER BY seq;
 -- name: BalanceSettingChanges :many
 -- Retain per-field provenance for the balance settings on the visible rows.
 SELECT DISTINCT ON (target, field) target, field, value, coalesce(on_behalf_of, actor)::text AS set_by, at,
- coalesce(payload->>'reason', '')::text AS reason
+ coalesce(payload->>'reason', '')::text AS reason, payload
 FROM audit_log
-WHERE target = ANY(@targets::text[]) AND field IN ('intake', 'maxConcurrent')
+WHERE target = ANY(@targets::text[]) AND field IN ('intake', 'maxConcurrent', 'only')
 ORDER BY target, field, seq DESC;
 
 -- name: BalanceRecentPicks :many
@@ -22,3 +22,52 @@ WHERE d.winner IS NOT NULL AND d.winner->>'host' = ANY(@host_ids::text[])
  AND (d.winner #>> '{subscription,id}' IS NULL OR d.winner #>> '{subscription,id}' = ANY(@subscription_ids::text[]))
  AND (sqlc.narg(project_id)::text IS NULL OR d.project_id = sqlc.narg(project_id))
 ORDER BY d.at DESC, d.id DESC LIMIT 50;
+
+-- name: BalanceActiveWork :many
+-- Preparing agent runs already assigned to a host reserve a slot. Preparing
+-- host jobs are visible as queued work but do not occupy a slot (B7).
+SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
+ (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
+FROM execution e
+LEFT JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
+WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job')
+ AND e.tombstoned_at IS NULL
+ AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
+ORDER BY e.seq;
+
+-- name: BalanceAuditChange :one
+SELECT id, target, field, previous, value, holder, project_id, payload, seq
+FROM audit_log WHERE id = @id::text;
+
+-- name: BalanceLatestChange :one
+SELECT id, value, payload FROM audit_log WHERE target = @target::text AND field = @field::text ORDER BY seq DESC LIMIT 1;
+
+-- name: BalanceAccountPreferenceSet :exec
+UPDATE managed_account
+SET payload = CASE WHEN sqlc.narg(preference)::jsonb IS NULL THEN payload - 'preference'
+ ELSE jsonb_set(payload, '{preference}', sqlc.narg(preference)::jsonb) END, updated_at = now()
+WHERE id = @id::text AND tombstoned_at IS NULL;
+
+-- name: BalancePreviousChangePayload :one
+SELECT value, payload FROM audit_log
+WHERE target = @target::text AND field = @field::text AND seq < @seq::bigint
+ORDER BY seq DESC LIMIT 1;
+
+-- name: BalanceExpiredChanges :many
+SELECT a.id FROM audit_log a
+WHERE (
+ (a.field IN ('intake', 'maxConcurrent', 'only') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= @now_ms::bigint)
+ OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
+     AND a.value ? 'until' AND (a.value->>'until')::bigint <= @now_ms::bigint)
+)
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log n WHERE n.target = a.target AND n.field = a.field AND n.seq > a.seq
+ )
+ORDER BY a.seq;
+
+-- name: BalanceAccountIntakeSet :exec
+UPDATE managed_account SET intake = @intake::text, updated_at = now()
+WHERE id = @id::text AND tombstoned_at IS NULL;
+
+-- name: BalanceTaskCodes :many
+SELECT id, project_id, code FROM task WHERE id = ANY(@ids::text[]);

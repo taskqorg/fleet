@@ -410,6 +410,9 @@ func definitionPath(kind, id string) string {
 // appendRevision: the next revision of a definition whose row is locked; moves the head and drops the saver's draft.
 func appendRevision(q *Request, kind, id string, head int64, text, repoBase *string, source, message string) (contract.Revision, error) {
 	actorKind, byEmail, byExec := "person", ptr(director(q)), (*string)(nil)
+	if q.person == nil && q.agent == "" {
+		actorKind, byEmail = "system", nil
+	}
 	if q.agent != "" {
 		actorKind, byEmail, byExec = "agent", nil, ptr(strings.TrimPrefix(q.agent, "execution:"))
 		if source == "editor" {

@@ -16,6 +16,8 @@ type auditExtra struct {
 	ProjectID  *string
 	Holder     string
 	Reason     string
+	Until      *int64
+	Fallback   json.RawMessage
 	Note       string
 	AskedBy    *string // a budget raise: who asked and who answered
 	AnsweredBy *string
@@ -33,11 +35,13 @@ func auditChange(q *Request, target, field string, prev, next any, extra auditEx
 		onBehalfOf = &q.person.Email
 	}
 	payload, _ := json.Marshal(struct {
-		Reason     string  `json:"reason,omitempty"`
-		Note       string  `json:"note,omitempty"`
-		AskedBy    *string `json:"askedBy,omitempty"`
-		AnsweredBy *string `json:"answeredBy,omitempty"`
-	}{extra.Reason, extra.Note, extra.AskedBy, extra.AnsweredBy})
+		Reason     string          `json:"reason,omitempty"`
+		Until      *int64          `json:"until,omitempty"`
+		Fallback   json.RawMessage `json:"fallback,omitempty"`
+		Note       string          `json:"note,omitempty"`
+		AskedBy    *string         `json:"askedBy,omitempty"`
+		AnsweredBy *string         `json:"answeredBy,omitempty"`
+	}{extra.Reason, extra.Until, extra.Fallback, extra.Note, extra.AskedBy, extra.AnsweredBy})
 	id := newID()
 	err := q.db().AuditInsert(q.ctx(), db.AuditInsertParams{ID: id, Target: target, Field: field, Previous: auditValue(prev), Value: auditValue(next),
 		Actor: actor(q, "fleet"), OnBehalfOf: onBehalfOf, Holder: optStr(extra.Holder), ProjectID: extra.ProjectID, Payload: payload})

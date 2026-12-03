@@ -117,7 +117,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if code, body := e.callJSON(t, "POST", "/api/ops/balance_set", doc{
 			"item": doc{"kind": "host", "id": "antigravity-test-host"}, "field": "intake", "value": "prefer",
 		}, h); code != 400 {
-			t.Fatalf("balance_set accepted a field outside director preferences: %d %v", code, body)
+			t.Fatalf("balance_set accepted a preference value as host intake: %d %v", code, body)
 		}
 		start(t, "balance-default", "coding-worker", "codex")
 
@@ -149,6 +149,95 @@ func TestCodingModelClassPlacement(t *testing.T) {
 			"text": "Continue the invented coding fixture."}, h, &next)
 		assertStart(t, next.ExecutionID, "antigravity", native)
 		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "prefer"}, h, &preference)
+	})
+
+	t.Run("preview leaves queue, settings and audit untouched", func(t *testing.T) {
+		var run contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
+			"requestId": "balance-preview", "text": "Run the invented preview fixture."}, h, &run)
+		id, _ := jsonText(run.ExecutionId)
+		request := doc{"item": doc{"kind": "host", "id": "antigravity-test-host"}, "field": "intake",
+			"value": "out", "until": nowMs() + hourMs, "reason": "Invented preview fixture", "dryRun": true}
+		gen := e.app.currentDispatchReqGen()
+		var preview contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, h, &preview)
+		if preview.ChangeId != nil || len(preview.Preview) != 1 || preview.Preview[0].ExecutionId != id ||
+			deref(preview.Preview[0].Before.HostId) != "antigravity-test-host" || deref(preview.Preview[0].After.HostId) != "codex-test-host" {
+			t.Fatalf("unexpected preview: %+v", preview)
+		}
+		var hostID *string
+		var audit int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id,
+		 (SELECT count(*) FROM audit_log WHERE target='host:antigravity-test-host' AND field='intake')
+		 FROM execution WHERE id=$1`, id).Scan(&hostID, &audit); err != nil {
+			t.Fatal(err)
+		}
+		if hostID != nil || audit != 0 || gen != e.app.currentDispatchReqGen() {
+			t.Fatal("preview wrote a placement, audited a setting or woke dispatch")
+		}
+		delete(request, "dryRun")
+		var change contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, h, &change)
+		if change.ChangeId == nil || !sameJSON(jsonBytes(change.Preview), jsonBytes(preview.Preview)) {
+			t.Fatalf("apply and preview differed: %+v vs %+v", change, preview)
+		}
+		var view contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+		if !slices.ContainsFunc(view.Hosts, func(host contract.BalanceHost) bool {
+			return host.Id == "antigravity-test-host" && host.Intake == "out" &&
+				host.IntakeChange.Until != nil && deref(host.IntakeChange.Reason) == "Invented preview fixture"
+		}) {
+			t.Fatalf("temporary host intake missing: %+v", view.Hosts)
+		}
+		e.opInto(t, "balance_undo", doc{"change": *change.ChangeId}, h, &contract.BalanceUndoReply{})
+		if code, _ := e.callJSON(t, "POST", "/api/ops/balance_undo", doc{"change": *change.ChangeId}, h); code != 409 {
+			t.Fatalf("a stale undo returned %d", code)
+		}
+		assertStart(t, id, "antigravity", "")
+	})
+
+	t.Run("project only steers the queue and undo restores open placement", func(t *testing.T) {
+		var run contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
+			"requestId": "balance-only", "text": "Run the invented restriction fixture."}, h, &run)
+		id, _ := jsonText(run.ExecutionId)
+		var change contract.BalanceSetReply
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "project", "id": "balance-fixture"}, "field": "only",
+			"value": doc{"hosts": []string{"codex-test-host"}, "subscriptions": []string{"codex-test-account"}}}, h, &change)
+		if change.ChangeId == nil || len(change.Preview) != 1 || change.Preview[0].ExecutionId != id ||
+			deref(change.Preview[0].After.HostId) != "codex-test-host" {
+			t.Fatalf("project placement preview: %+v", change)
+		}
+		var view contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+		if len(view.Projects) != 1 || !slices.Equal(view.Projects[0].Only.Hosts, []string{"codex-test-host"}) || view.Projects[0].Change.SetAt == nil {
+			t.Fatalf("project restriction readback: %+v", view.Projects)
+		}
+		assertStart(t, id, "codex", "")
+		e.opInto(t, "balance_undo", doc{"change": *change.ChangeId}, h, &contract.BalanceUndoReply{})
+		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+		if len(view.Projects) != 1 || len(view.Projects[0].Only.Hosts) != 0 || len(view.Projects[0].Only.Subscriptions) != 0 {
+			t.Fatalf("undo left a project restriction: %+v", view.Projects)
+		}
+	})
+
+	t.Run("expiry restores the standing cap and audits it", func(t *testing.T) {
+		until := nowMs() + hourMs
+		var change contract.BalanceSetReply
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "host", "id": "codex-test-host"}, "field": "cap", "value": 2, "until": until}, h, &change)
+		if change.ChangeId == nil {
+			t.Fatal("cap was not journaled")
+		}
+		if err := expireBalanceSettings(e.ctx, e.app, until); err != nil {
+			t.Fatal(err)
+		}
+		var view contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+		if !slices.ContainsFunc(view.Hosts, func(host contract.BalanceHost) bool {
+			return host.Id == "codex-test-host" && host.Cap == nil && deref(host.CapChange.Reason) == "Balance setting expired"
+		}) {
+			t.Fatalf("expiry did not restore and audit the standing cap: %+v", view.Hosts)
+		}
 	})
 
 	t.Run("Codex-required profile stays on Codex", func(t *testing.T) {

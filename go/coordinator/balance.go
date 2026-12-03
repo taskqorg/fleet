@@ -30,17 +30,24 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		return out, fail(404, "Unknown project")
 	}
 
-	o := limitsDefaults(nowMs())
+	window := contract.BalanceWindow24h
+	if r.Window != nil {
+		window = *r.Window
+	}
+	o := balanceWindowOptions(window, nowMs())
 	k, err := loadDispatchContext(q, context.Background())
 	if err != nil {
 		return out, err
 	}
-	hist, err := limitHistory(withTx(q), q.app, o.now-int64(o.windowHours*hourMs), quotaLinks{aliases: k.quotaAliases, members: k.quotaMembers})
-	if err != nil {
-		return out, err
+	var hist map[string]map[string][]limitObs
+	if o.windowHours > 0 {
+		hist, err = limitHistory(withTx(q), q.app, o.now-int64(o.windowHours*hourMs), quotaLinks{aliases: k.quotaAliases, members: k.quotaMembers})
+		if err != nil {
+			return out, err
+		}
 	}
 	out = contract.BalanceViewReply{
-		ServerNow: o.now, Hosts: []contract.BalanceHost{}, Subscriptions: []contract.BalanceSubscription{},
+		ServerNow: o.now, Window: window, Hosts: []contract.BalanceHost{}, Subscriptions: []contract.BalanceSubscription{},
 		Projects: []contract.BalanceProject{}, Suggestions: []contract.BalanceSuggestion{},
 	}
 	hostIDs, subscriptionIDs := []string{}, []string{}
@@ -60,6 +67,11 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		subscriptionIDs = append(subscriptionIDs, account.ID)
 		targets = append(targets, "account:"+account.ID)
 	}
+	for _, id := range projects {
+		if project == "" || id == project {
+			targets = append(targets, "project:"+id)
+		}
+	}
 	changes, err := q.db().BalanceSettingChanges(q.ctx(), targets)
 	if err != nil {
 		return out, err
@@ -75,30 +87,81 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if err != nil {
 		return out, err
 	}
+	groups, orderedGroups := balanceAccountGroups(k.accounts, k.quotaAliases, project)
+	attribution, err := readBalanceWork(q, r.Project, hostIDs, groups)
+	if err != nil {
+		return out, err
+	}
+	budgets, err := budgetsList(q, &contract.BudgetsListRequest{})
+	if err != nil {
+		return out, err
+	}
+	out.Budgets = budgets.Budgets
+	if project != "" {
+		out.Budgets = slices.DeleteFunc(out.Budgets, func(b contract.Budget) bool { return b.Scope == "project" && b.ScopeId != project })
+	}
+	out.Spend, err = attribution.spend(q, r.Project, groups, o)
+	if err != nil {
+		return out, err
+	}
 	for _, id := range hostIDs {
 		host := k.hosts[id]
 		var slots *int64
 		if effective := hostConcurrencyLimit(host, k.loads[id], o.now); effective > 0 {
 			slots = &effective
 		}
+		work := attribution.hosts[id]
+		if work == nil {
+			work = []contract.BalanceWork{}
+		}
+		running := int64(0)
+		for _, group := range work {
+			running += int64(len(group.Running))
+		}
 		out.Hosts = append(out.Hosts, contract.BalanceHost{
-			Id: id, Intake: balanceIntake(host.Intake), Cap: host.MaxConcurrent, Slots: slots, Running: k.running[id],
+			Id: id, Intake: balanceIntake(host.Intake), Cap: host.MaxConcurrent, Slots: slots, Running: running, Work: work, Load: balanceHostLoad(k.loads[id], o.now),
 			IntakeChange:   balanceChange(audit["host:"+id]["intake"], host.Intake),
 			CapChange:      balanceChange(audit["host:"+id]["maxConcurrent"], host.MaxConcurrent),
 			QueuedAffected: queued.hosts[id],
 		})
 	}
-	for _, account := range k.accounts {
-		if !inBalanceProject(account.ProjectID, project) {
-			continue
-		}
+	for _, group := range orderedGroups {
+		account := group[0]
 		id := account.ID
 		sub := balanceSubscription(q, account, project, projects, hostIDs)
 		sub.IntakeChange = balanceChange(audit["account:"+id]["intake"], account.Intake)
-		sub.QueuedAffected = queued.accounts[id]
+		preference := balancePreferenceView(k.accountPreferences[quotaAccountID(id, k.quotaAliases)], o.now)
+		sub.Preference, sub.PreferenceChange = preference.Value, preference.Change
+		sub.Usage, sub.ProjectUsage = attribution.usage[id], attribution.projectUsage[id]
+		if sub.ProjectUsage == nil {
+			sub.ProjectUsage = []contract.BalanceUsage{}
+		}
+		if sub.Usage == nil {
+			sub.Usage = []contract.BalanceUsage{}
+		}
+		for i, member := range group {
+			sub.AccountIds = append(sub.AccountIds, member.ID)
+			if i == 0 {
+				continue
+			}
+			login := balanceSubscription(q, member, project, projects, hostIDs)
+			if sub.Intake == "out" {
+				for j := range login.Logins {
+					login.Logins[j].Intake = "out"
+				}
+			}
+			sub.Logins = append(sub.Logins, login.Logins...)
+			sub.CallerMayUse = sub.CallerMayUse || login.CallerMayUse
+			for _, p := range login.TakeProjects {
+				if !slices.Contains(sub.TakeProjects, p) {
+					sub.TakeProjects = append(sub.TakeProjects, p)
+				}
+			}
+		}
+		sub.QueuedAffected = int64(len(queued.groupRuns(group, "", false)))
 		quotaID := quotaAccountID(id, k.quotaAliases)
-		if quotaID != id && slices.Contains(subscriptionIDs, quotaID) {
-			sub.QuotaAccountId = &quotaID
+		if len(group) > 1 {
+			sub.QuotaAccountId = &id
 		}
 		for _, reading := range k.readings[quotaID] {
 			if !slices.Contains(hostIDs, deref(reading.HostID)) {
@@ -109,7 +172,7 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 			if period.ExpectedUnused == nil || *period.ExpectedUnused <= 0 {
 				continue
 			}
-			if runs := queued.eligibleRuns(id, reading.Period); len(runs) > 0 {
+			if runs := queued.groupRuns(group, reading.Period, true); len(runs) > 0 {
 				out.Suggestions = append(out.Suggestions, contract.BalanceSuggestion{
 					SubscriptionId: id, Period: reading.Period, ExpectedUnused: *period.ExpectedUnused,
 					Until: int64(*reading.ResetsAt), QueuedAffected: int64(len(runs)), ExecutionIds: runs,
@@ -121,12 +184,33 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		}
 		out.Subscriptions = append(out.Subscriptions, sub)
 	}
-	for _, id := range projects {
-		if project == "" || id == project {
-			out.Projects = append(out.Projects, contract.BalanceProject{
-				Id: id, Only: contract.BalanceOnly{Hosts: []string{}, Subscriptions: []string{}},
-			})
+	heads, err := headTexts(q, "project")
+	if err != nil {
+		return out, err
+	}
+	costs := map[string][]contract.CostFigure{}
+	for _, row := range out.Spend.ByProject {
+		costs[row.Key] = row.Cost
+	}
+	for _, head := range heads {
+		id := head.id
+		if !slices.Contains(projects, id) || project != "" && id != project {
+			continue
 		}
+		p := attribution.projects[id]
+		if p == nil {
+			p = &contract.BalanceProject{Id: id}
+		}
+		settings := projectHeadSettings(id, head.text)
+		p.Only = balanceOnly(settings)
+		p.Change = balanceChange(audit["project:"+id]["only"], recOf(settings["placement"])["only"])
+		p.QueuedAffected = ptr(queued.projects[id])
+		p.HostIds, p.SubscriptionIds = nonNilStrings(p.HostIds), nonNilStrings(p.SubscriptionIds)
+		p.Spend = costs[id]
+		if p.Spend == nil {
+			p.Spend = []contract.CostFigure{}
+		}
+		out.Projects = append(out.Projects, *p)
 	}
 	settings, err := k.directorSettings(q, directorOf(q))
 	if err != nil {
@@ -160,7 +244,8 @@ func balanceChange(a db.BalanceSettingChangesRow, current any) contract.BalanceC
 	if a.Target == "" || !sameJSON(a.Value, jsonBytes(current)) {
 		return contract.BalanceChange{}
 	}
-	return contract.BalanceChange{SetBy: strPtr(a.SetBy), SetAt: ptr(a.At.UnixMilli()), Reason: strPtr(a.Reason)}
+	expiry, _ := jsonAs[balanceExpiry](a.Payload)
+	return contract.BalanceChange{SetBy: strPtr(a.SetBy), SetAt: ptr(a.At.UnixMilli()), Reason: strPtr(a.Reason), Until: expiry.Until}
 }
 
 func balanceSubscription(q *Request, account dispatchAccountRec, project string, projects, hostIDs []string) contract.BalanceSubscription {
@@ -194,7 +279,8 @@ func balanceSubscription(q *Request, account dispatchAccountRec, project string,
 		}
 		observedAt, _ := jsonAs[*int64](binding.ObservedAt)
 		sub.Logins = append(sub.Logins, contract.BalanceLogin{
-			HostId: host, State: state, ObservedAt: observedAt, Reason: strPtr(check.Reason),
+			HostId: host, AccountId: account.ID, Binding: binding.Binding, Intake: sub.Intake,
+			State: state, ObservedAt: observedAt, Reason: strPtr(check.Reason),
 		})
 	}
 	return sub
@@ -226,6 +312,8 @@ func balancePeriod(r Reading, hist []limitObs, o limitOptions) contract.BalanceP
 	switch {
 	case r.ResetsAt == nil:
 		p.UnknownReason = ptr("The reading has no reset time")
+	case o.windowHours == 0:
+		p.UnknownReason = ptr("The current snapshot has no elapsed burn window")
 	case p.Burn == nil:
 		p.UnknownReason = ptr("The burn window has fewer than two utilization readings")
 	default:
@@ -235,9 +323,11 @@ func balancePeriod(r Reading, hist []limitObs, o limitOptions) contract.BalanceP
 }
 
 type balanceQueue struct {
-	hosts, accounts map[string]int64
-	classes         map[string]int64
-	eligible        map[string][]balanceEligibleRun // account, then queued execution
+	hosts    map[string]int64
+	classes  map[string]int64
+	projects map[string]int64
+	affected map[string][]string
+	eligible map[string][]balanceEligibleRun // account, then queued execution
 }
 
 type balanceEligibleRun struct {
@@ -260,8 +350,8 @@ func (b balanceQueue) eligibleRuns(account, period string) []string {
 
 func balanceQueued(q *Request, project *string, visible *dispatchContext) (balanceQueue, error) {
 	counts := balanceQueue{
-		hosts: map[string]int64{}, accounts: map[string]int64{}, classes: map[string]int64{},
-		eligible: map[string][]balanceEligibleRun{},
+		hosts: map[string]int64{}, classes: map[string]int64{}, projects: map[string]int64{},
+		eligible: map[string][]balanceEligibleRun{}, affected: map[string][]string{},
 	}
 	ids, err := q.db().BalanceQueuedIDs(q.ctx(), project)
 	if err != nil || len(ids) == 0 {
@@ -293,11 +383,15 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 			if !ready {
 				continue
 			}
+			if err := loadDispatchHomes(q, &run); err != nil {
+				return counts, err
+			}
 			candidates, err := q.app.executionCandidates(q, &run, k)
 			if err != nil {
 				return counts, err
 			}
 			counts.add(candidates, run.ID)
+			counts.projects[deref(run.projectID())]++
 			profile, _ := profileOf(run.AgentConfig)
 			if profile.ModelClass != "" {
 				counts.classes[profile.ModelClass]++
@@ -312,6 +406,9 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 }
 
 func balanceQueueAuthority(q *Request, e *dispatchExecution) (bool, error) {
+	if allowed, _, err := taskAutomaticStartPreview(q, e.ID); err != nil || !allowed {
+		return allowed, err
+	}
 	if e.BotContext != nil {
 		if err := verifyQueuedBotAuthority(q, e.BotContext.BotID, deref(e.projectID()), deref(e.DirectedBy)); err != nil {
 			var he *HTTPError
@@ -369,7 +466,7 @@ func (b balanceQueue) add(cs []*candidate, executionID string) {
 		b.hosts[id]++
 	}
 	for id := range accounts {
-		b.accounts[id]++
+		b.affected[id] = append(b.affected[id], executionID)
 	}
 	for id, models := range eligible {
 		b.eligible[id] = append(b.eligible[id], balanceEligibleRun{id: executionID, models: models})
