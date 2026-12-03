@@ -1348,6 +1348,15 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		if err != nil {
 			return none, err
 		}
+		if p.action == "request_merge" {
+			if !out.reported {
+				return none, fail(502, "project-delivery-unconfirmed: publishing receipt missing; inspect exact-head status before retry")
+			}
+			if strings.HasPrefix(out.errMsg, contract.PublishingMergeRefused) ||
+				strings.HasPrefix(out.errMsg, "project-delivery-unconfirmed") {
+				return none, fail(502, out.errMsg)
+			}
+		}
 		if out.outcome != "completed" {
 			msg := out.errMsg
 			if msg == "" {
