@@ -615,8 +615,15 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 					jsonb_build_object('sessionId',id,'workingDirectory','invented-other-worktree')) WHERE id=$1`, sid)
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 					now := time.Now()
-					return recordWorkStall(q, now, now.Add(-time.Minute), "", "Fixture stall", workStallEvidence{
-						TaskID: taskID, ExecutionID: run, Kind: "blocked", Blocker: "failed", OwnerOnly: true, Reason: "Fixture stalled worker",
+					id, err := problemRaiseID(q, "task-recovery", Problem{
+						Cause: taskRecoveryCause(taskID, "run_failed"), Text: "Fixture stall", Unowned: true,
+						Data: workStallEvidence{TaskID: taskID, ExecutionID: run, Kind: "blocked", Blocker: "failed", OwnerOnly: true},
+					})
+					if err != nil {
+						return err
+					}
+					return q.db().WorkStallStage(q.ctx(), db.WorkStallStageParams{
+						ID: id, Stage: "owner", Since: tsOf(new(now.Add(-time.Minute))),
 					})
 				}); err != nil {
 					t.Fatal(err)
