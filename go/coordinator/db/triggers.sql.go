@@ -92,7 +92,7 @@ func (q *Queries) TriggerDeleteIDs(ctx context.Context, ids []string) error {
 }
 
 const triggerDue = `-- name: TriggerDue :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.scheduled_fires
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id
 LEFT JOIN bot b ON b.id = t.bot_id
@@ -138,6 +138,7 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 			&i.LastError,
 			&i.LimitsSignaled,
 			&i.CreatedAt,
+			&i.ObservedScheduleDay,
 			&i.ScheduledFires,
 		); err != nil {
 			return nil, err
@@ -152,7 +153,7 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 
 const triggerGet = `-- name: TriggerGet :one
 
-SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at, scheduled_fires FROM trigger WHERE id = $1
+SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at, observed_schedule_day, scheduled_fires FROM trigger WHERE id = $1
 `
 
 // Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
@@ -185,13 +186,48 @@ func (q *Queries) TriggerGet(ctx context.Context, id string) (Trigger, error) {
 		&i.LastError,
 		&i.LimitsSignaled,
 		&i.CreatedAt,
+		&i.ObservedScheduleDay,
 		&i.ScheduledFires,
 	)
 	return i, err
 }
 
+const triggerLegacyWakeExists = `-- name: TriggerLegacyWakeExists :one
+SELECT EXISTS (
+  SELECT 1 FROM message m JOIN session s ON s.id = m.session_id
+  WHERE m.request_id = $1 AND coalesce(
+    (SELECT min(q.created_at) FROM queued_message q WHERE q.execution_id = m.execution_id
+     AND q.session_id = m.session_id AND q.request_id = m.request_id), m.updated_at) >= $2
+    AND (s.id = $3 OR s.bot_id = $4)
+  UNION ALL
+  SELECT 1 FROM queued_message m JOIN session s ON s.id = m.session_id
+  WHERE m.request_id = $1 AND m.created_at >= $2 AND m.state = 'queued'
+    AND (s.id = $3 OR s.bot_id = $4)
+)
+`
+
+type TriggerLegacyWakeExistsParams struct {
+	RequestID *string
+	CreatedAt *time.Time
+	SessionID *string
+	BotID     *string
+}
+
+// A pass interrupted by a release may already have admitted this slot with its old request key.
+func (q *Queries) TriggerLegacyWakeExists(ctx context.Context, arg TriggerLegacyWakeExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, triggerLegacyWakeExists,
+		arg.RequestID,
+		arg.CreatedAt,
+		arg.SessionID,
+		arg.BotID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const triggerList = `-- name: TriggerList :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.scheduled_fires,
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires,
        coalesce(r.state, '')::text AS last_state,
        coalesce(r.observation, '')::text AS last_observation,
        coalesce(r.reason, '')::text AS last_reason,
@@ -203,13 +239,19 @@ LEFT JOIN LATERAL (
             coalesce(e.problem, '') AS reason, coalesce(e.started_at, e.updated_at) AS at
      FROM session s JOIN message m ON m.session_id = s.id JOIN execution e ON e.id = m.execution_id
      WHERE s.bot_id = t.bot_id AND m.payload->>'triggerId' = t.id
+       AND (m.payload->'botWake'->>'instance' = (extract(epoch FROM t.created_at)*1000000)::bigint::text
+         OR (m.payload->'botWake'->>'instance' IS NULL AND coalesce(
+           (SELECT min(q.created_at) FROM queued_message q WHERE q.execution_id = m.execution_id
+            AND q.session_id = m.session_id AND q.payload->>'triggerId' = t.id), m.updated_at) >= t.created_at))
      ORDER BY m.seq DESC LIMIT 1)
     UNION ALL
     (SELECT coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
                WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
             CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
               THEN 'confirmed' ELSE 'unconfirmed' END, l.reason, l.at
-     FROM trigger_log l WHERE l.trigger_id = t.id ORDER BY l.at DESC LIMIT 1)
+     FROM trigger_log l WHERE l.trigger_id = t.id AND l.bot_id = t.bot_id AND l.project_id = t.project_id
+       AND l.at >= t.created_at
+     ORDER BY l.at DESC LIMIT 1)
   ) x ORDER BY x.at DESC LIMIT 1
 ) r ON t.bot_id IS NOT NULL
 WHERE ($1::text IS NOT NULL AND t.session_id = $1)
@@ -267,6 +309,7 @@ func (q *Queries) TriggerList(ctx context.Context, arg TriggerListParams) ([]Tri
 			&i.Trigger.LastError,
 			&i.Trigger.LimitsSignaled,
 			&i.Trigger.CreatedAt,
+			&i.Trigger.ObservedScheduleDay,
 			&i.Trigger.ScheduledFires,
 			&i.LastState,
 			&i.LastObservation,
@@ -346,7 +389,7 @@ func (q *Queries) TriggerMonitorWake(ctx context.Context) error {
 }
 
 const triggerOverview = `-- name: TriggerOverview :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.scheduled_fires,
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires,
        coalesce(nullif(s.title, ''), nullif(s.code, ''), nullif(br.name, ''), nullif(b.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
        coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
@@ -417,6 +460,7 @@ func (q *Queries) TriggerOverview(ctx context.Context) ([]TriggerOverviewRow, er
 			&i.Trigger.LastError,
 			&i.Trigger.LimitsSignaled,
 			&i.Trigger.CreatedAt,
+			&i.Trigger.ObservedScheduleDay,
 			&i.Trigger.ScheduledFires,
 			&i.TargetName,
 			&i.BotPaused,
@@ -500,30 +544,33 @@ func (q *Queries) TriggerShareCursor(ctx context.Context, arg TriggerShareCursor
 	return err
 }
 
-const triggerState = `-- name: TriggerState :exec
+const triggerState = `-- name: TriggerState :execrows
 UPDATE trigger
 SET change_cursor = $1, next_at = $2, last_slot = $3, fires = $4,
     last_fire_at = $5, quiet_checks = $6, quiet_since = $7,
-    last_error = $8, limits_signaled = $9::text[]
-WHERE id = $10
+    last_error = $8, limits_signaled = $9::text[],
+    observed_schedule_day = coalesce($10, observed_schedule_day)
+WHERE id = $11 AND effective_since = $12
 `
 
 type TriggerStateParams struct {
-	ChangeCursor   int64
-	NextAt         *time.Time
-	LastSlot       string
-	Fires          int64
-	LastFireAt     *time.Time
-	QuietChecks    int64
-	QuietSince     *time.Time
-	LastError      *string
-	LimitsSignaled []string
-	ID             string
+	ChangeCursor           int64
+	NextAt                 *time.Time
+	LastSlot               string
+	Fires                  int64
+	LastFireAt             *time.Time
+	QuietChecks            int64
+	QuietSince             *time.Time
+	LastError              *string
+	LimitsSignaled         []string
+	ObservedScheduleDay    *string
+	ID                     string
+	ObservedEffectiveSince time.Time
 }
 
-// A pass's result: the state columns only, so a save in between keeps its settings (the revision is not touched).
-func (q *Queries) TriggerState(ctx context.Context, arg TriggerStateParams) error {
-	_, err := q.db.Exec(ctx, triggerState,
+// A pass updates state only while its effective schedule is still installed.
+func (q *Queries) TriggerState(ctx context.Context, arg TriggerStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, triggerState,
 		arg.ChangeCursor,
 		arg.NextAt,
 		arg.LastSlot,
@@ -533,9 +580,14 @@ func (q *Queries) TriggerState(ctx context.Context, arg TriggerStateParams) erro
 		arg.QuietSince,
 		arg.LastError,
 		arg.LimitsSignaled,
+		arg.ObservedScheduleDay,
 		arg.ID,
+		arg.ObservedEffectiveSince,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const triggerSubjectScope = `-- name: TriggerSubjectScope :one
@@ -585,7 +637,8 @@ UPDATE trigger
 SET revision = revision + 1, name = $1, preset_id = $2, text = $3, when_kind = $4,
     every_ms = $5, daily_time = $6, daily_zone = $7, if_changed = $8::text[],
     enabled = $9, scheduled_fires = CASE WHEN effective_since = $10 THEN scheduled_fires ELSE '{}' END,
-    effective_since = $10, change_cursor = $11, next_at = $12
+    effective_since = $10, change_cursor = $11, next_at = $12,
+    observed_schedule_day = CASE WHEN effective_since = $10 THEN observed_schedule_day END
 WHERE id = $13 AND revision = $14
 `
 

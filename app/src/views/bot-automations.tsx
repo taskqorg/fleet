@@ -171,13 +171,17 @@ export function BotAutomations(props: {
             )}</Show>
           </Match>
           <Match when={true}>
+            <Show when={!current()}>
+              <p class="muted" role="status">Showing the last observed automations. Current schedules and outcomes are unknown.</p>
+            </Show>
             <Show when={!props.edit && !read.data?.canManage}><p class="muted" role="status">Read-only automations</p></Show>
             <Show when={read.data?.canManage}>
               <div class="row">
                 <Button label="New automation" icon="plus" kind="primary" disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey="new-automation" onClick={e => props.onEdit('new', e.currentTarget as HTMLElement)} />
               </div>
             </Show>
-            <Show when={read.data?.triggers.filter(shown(read.data.passMs)).length} fallback={<Empty text="No automations yet." />}>
+            <Show when={read.data?.triggers.filter(shown(read.data.passMs)).length}
+              fallback={<Empty text={current() ? 'No automations yet.' : 'Current automation list unavailable.'} />}>
               <For each={read.data?.triggers.filter(shown(read.data.passMs))}>{automation => (<Show when={settingsOf(automation)} keyed>{set => (
                 <DetailSection title={set.name} action={
                   <Show when={read.data?.canManage}>
@@ -191,13 +195,18 @@ export function BotAutomations(props: {
                   <ConfigurationFacts rows={[
                     ...(set.kind === 'schedule' ? [
                       { label: 'Daily time', value: `${set.scheduleTime} · ${set.scheduleZone}` },
-                      ...(automation.nextAt ? [{ label: 'Calculated next wake', value: <time datetime={automation.nextAt}>{zonedTime(Date.parse(automation.nextAt), set.scheduleZone)}</time> }] : []),
+                      ...(automation.nextAt ? [{
+                        label: 'Calculated next wake',
+                        value: <Show when={current()} fallback="Current next wake unknown">
+                          <time datetime={automation.nextAt}>{zonedTime(Date.parse(automation.nextAt), set.scheduleZone)}</time>
+                        </Show>,
+                      }] : []),
                     ] : []),
                     { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
-                    { label: 'Revision', value: String(automation.revision) },
+                    { label: current() ? 'Revision' : 'Last observed revision', value: String(automation.revision) },
                     { label: 'Trigger', value: triggerOptions.find(t => t.id === set.kind)?.label },
                     ...(set.kind === 'needs_you' ? [{ label: 'Events', value: eventOptions.find(t => t.id === set.event)?.label }] : []),
-                    { label: 'Status', value: !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
+                    { label: 'Status', value: !current() ? 'Current status unknown' : !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
                   ]} />
                   <KvRow icon="clock" label="Last outcome" value={
                     <Show when={current()} fallback={<span class="muted">Current outcome unknown · observation is stale</span>}>
