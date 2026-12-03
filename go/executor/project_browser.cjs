@@ -165,8 +165,9 @@ async function openScene(args, signal) {
   return textResult({url,recipeDigest,htmlSha256});
 }
 let damFrame;
+const damVerificationPath = '/site/verification';
 const damPages = new Map([
-  ['/site/verification', []],
+  [damVerificationPath, []],
   ['/review/index', ['project_id', 'model_id', 'person_id']],
   ['/review/view', ['id', 'project_id', 'model_id']],
   ['/model/list', []],
@@ -207,10 +208,13 @@ function damRequestKind(sessionId, event, raw = event.request.url) {
   if (type === 'Stylesheet' && (asset === 'css' || url.pathname === '/css/site.css')) return 'style';
   if (type === 'Script' && (asset === 'js' || url.pathname === '/js/review.js')) return 'script';
 }
+function inlineDisposition(value) {
+  return /^inline(?:\s*;|\s*$)/i.test(value);
+}
 function damResponseAllowed(kind, sessionId, event) {
   if (event.responseErrorReason) return false;
   const headers = event.responseHeaders ?? [];
-  if (headers.some(({name,value}) => name.toLowerCase() === 'content-disposition' && !/^inline(?:\s*;|\s*$)/i.test(value))) return false;
+  if (headers.some(({name,value}) => name.toLowerCase() === 'content-disposition' && !inlineDisposition(value))) return false;
   if ([301,302,303,307,308].includes(event.responseStatusCode)) {
     const locations = headers.filter(({name}) => name.toLowerCase() === 'location');
     if (locations.length !== 1) return false;
@@ -222,7 +226,7 @@ function damResponseAllowed(kind, sessionId, event) {
   if (types.length !== 1) return false;
   const mime = types[0].value.split(';')[0].trim().toLowerCase();
   if (kind === 'document') return mime === 'text/html' ||
-    (mime === 'text/plain' && damPage(event.request.url)?.pathname === '/site/verification');
+    (mime === 'text/plain' && damPage(event.request.url)?.pathname === damVerificationPath);
   if (kind === 'style') return mime === 'text/css';
   return ['text/javascript','application/javascript','application/x-javascript'].includes(mime);
 }
@@ -484,6 +488,7 @@ const tools = [
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 const damChecks = new Map([
+  ['verificationMarker', [damVerificationPath]],
   ['reviewQueue', ['/review/index','/review/view']],
   ['modelsHeading', ['/model/list']],
   ['sceneDossier', ['/video/view']],
@@ -496,7 +501,7 @@ const damChecks = new Map([
 const damTools = [
   {name:'navigate', description:'Open a granted DAM production URL. Returns only a boolean.',
     inputSchema:{type:'object',properties:{url:{type:'string'}},required:['url'],additionalProperties:false}},
-  {name:'assert', description:'Run a fixed DAM verification check on the current page. Use reviewQueue for card counts, modelsHeading or sceneDossier for panel visibility, missingBadge then openChecklist and missingModels for the producer checklist, and participantPrompt or focusModels for the producer scene.',
+  {name:'assert', description:'Run a fixed DAM verification check on the current page. Use verificationMarker on /site/verification, reviewQueue for card counts, modelsHeading or sceneDossier for panel visibility, missingBadge then openChecklist and missingModels for the producer checklist, and participantPrompt or focusModels for the producer scene.',
     inputSchema:{type:'object',properties:{check:{enum:[...damChecks.keys()]}},required:['check'],additionalProperties:false}},
   tools.find(tool=>tool.name==='close'),
 ];
@@ -530,12 +535,14 @@ async function damNavigate(current, url) {
   if (!response?.ok() || !damPage(current.url())) throw Error('DAM navigation failed');
   return {loaded:true};
 }
-async function damAssert(current, args) {
+async function damAssert(current, args, signal) {
   const url = damPage(current.url());
   const routes = damChecks.get(args.check);
   if (Object.keys(args).length !== 1 || !routes?.includes(url?.pathname)) throw Error('DAM check denied');
   const producer = url.searchParams.has('verification_producer_id');
   switch (args.check) {
+  case 'verificationMarker':
+    return {verified:await verifyDAMMarker(signal)};
   case 'reviewQueue': {
     const cards = await current.locator('.review-list > a').count();
     const checkCards = await current.locator('.review-list > a .dossier-dot[title="check"]').count();
@@ -778,7 +785,7 @@ async function call(req, signal, progress = {}) {
     if (!page) throw new BrowserProblem('noPage', true);
     const current = page;
     const url = current.url();
-    const result = await (name === 'navigate' ? damNavigate(current,a.url) : damAssert(current,a));
+    const result = await (name === 'navigate' ? damNavigate(current,a.url) : damAssert(current,a,signal));
     await requireGeneration();
     if (current !== page || !damPage(current.url()) ||
         (name === 'assert' && a.check !== 'openChecklist' && current.url() !== url))
@@ -828,19 +835,44 @@ const operationFailures = new Map([
   ['click','interact'], ['fill','interact'], ['press','interact'], ['drag','interact'],
   ['screenshot','capture'], ['read','read'], ['assert','read'], ['emulate','emulate'],
 ]);
-async function checkGenericProduction(grant) {
-  const {path,method,status,identityField,expectedIdentity} = readinessProbe;
-  const url = new URL(path, grant.origin);
-  if (url.protocol !== 'https:' || url.origin !== grant.origin) throw Error('browser production origin denied');
-  // A readiness request must not inherit the home page's access policy or CSP.
+// Private, fixed-purpose requests use the grant headers without inheriting a page's CSP or cookies.
+function fetchProduction(url, method, signal) {
   const headers = new Headers();
   for (const {name,value} of authority.values()) headers.set(name,value);
-  const options = {method,headers,mode:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(timeout)};
+  const options = {method,headers,mode:'same-origin',redirect:'error',cache:'no-store',signal};
   if (method === 'POST') {
     headers.set('Content-Type','application/json');
     options.body = '{}';
   }
-  const response = await fetch(url, options);
+  return fetch(url, options);
+}
+async function verifyDAMMarker(signal) {
+  const url = new URL(damVerificationPath, damOrigin);
+  const response = await fetchProduction(url, 'GET', signal);
+  try {
+    if (response.url !== url.href || response.status !== 200 || !response.body) return false;
+    const type = response.headers.get('content-type') ?? '';
+    const disposition = response.headers.get('content-disposition');
+    if (!/^text\/plain(?:\s*;[^,]*)?$/i.test(type) ||
+        (disposition !== null && (disposition.includes(',') || !inlineDisposition(disposition)))) return false;
+    const marker = Buffer.from('dam-agents');
+    let matched = 0;
+    for await (const chunk of response.body) {
+      const end = matched + chunk.length;
+      // Stop reading as soon as the response differs. Stream iteration cancels on early return.
+      if (end > marker.length || !marker.subarray(matched, end).equals(chunk)) return false;
+      matched = end;
+    }
+    return matched === marker.length;
+  } finally {
+    if (!response.bodyUsed) await response.body?.cancel();
+  }
+}
+async function checkGenericProduction(grant) {
+  const {path,method,status,identityField,expectedIdentity} = readinessProbe;
+  const url = new URL(path, grant.origin);
+  if (url.protocol !== 'https:' || url.origin !== grant.origin) throw Error('browser production origin denied');
+  const response = await fetchProduction(url, method, AbortSignal.timeout(timeout));
   try {
     if (identityField && (response.status === 401 || response.status === 403)) return false;
     if (requestOrigin(response.url) !== grant.origin || (status ? response.status !== status : !response.ok)) return false;

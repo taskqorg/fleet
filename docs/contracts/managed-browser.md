@@ -33,6 +33,11 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   to browser tool calls. Production results contain only fixed boolean or aggregate checks. Only
   approved top-level GET routes receive authority. Same-origin script and stylesheet requests
   carry no authority. Media, downloads and other requests are denied, including across redirects.
+  On the exact `https://revilio.com/site/verification` page, `assert` with
+  `{"check":"verificationMarker"}` returns only `{"verified":true}` or `{"verified":false}`
+  for a completed check. It makes a fixed authenticated GET through the adapter's private
+  request path, refuses redirects and requires HTTP 200 with the exact `text/plain` bytes
+  `dam-agents`. The adapter stops reading at the first mismatch or excess byte.
 
 ## Site access grants
 

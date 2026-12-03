@@ -129,6 +129,17 @@ func TestProjectBrowserDAMVerification(t *testing.T) {
 	const denied = ""
 	steps := []step{
 		navigate(dam+"/site/verification", loaded),
+		{"assert", M{"check": "verificationMarker", "url": dam + "/model/list"}, denied},
+		navigate(dam+"/site/verification", loaded),
+		check("verificationMarker", `{"verified":true}`),
+		check("verificationMarker", `{"verified":false}`), // Wrong status.
+		check("verificationMarker", `{"verified":false}`), // Wrong marker, with private bytes.
+		check("verificationMarker", `{"verified":false}`), // Trailing byte.
+		check("verificationMarker", `{"verified":false}`), // Truncated marker.
+		check("verificationMarker", `{"verified":false}`), // Media type.
+		check("verificationMarker", `{"verified":false}`), // Attachment.
+		check("verificationMarker", `{"verified":false}`), // Different response URL.
+		check("verificationMarker", denied),               // Refused redirect.
 		navigate(dam+"/review/index", loaded),
 		check("reviewQueue", `{"cards":2,"checkCards":2,"matches":true}`),
 		navigate(dam+"/review/view?id=101", loaded),
@@ -164,6 +175,7 @@ func TestProjectBrowserDAMVerification(t *testing.T) {
 		{"press", M{"key": "Enter"}, denied},
 		{"drag", M{"source": "a", "target": "h1"}, denied},
 		{"assert", M{"check": "modelsHeading", "selector": "body"}, denied},
+		check("verificationMarker", denied),
 		check("documentText", denied),
 	} {
 		steps = append(steps, navigate(dam+"/model/list", loaded), action)
@@ -175,12 +187,14 @@ func TestProjectBrowserDAMVerification(t *testing.T) {
 		dam + "/video/view?id=101&%76erification_producer_id=201", dam + "/video/view?id=%31",
 		dam + "/%6dodel/list", dam + "/uploads/%2e%2e/model/list", dam + "/model%252flist",
 		dam + "/model/list/", dam + ":443/model/list", dam + ".invalid/model/list",
+		dam + "/site/verification?extra=1", dam + "/site/verification#other",
 	} {
 		steps = append(steps, navigate(url, denied))
 	}
 	steps = append(steps,
 		navigate(preview+"/fixture", `{"result":null,"url":"http://127.0.0.1:4173/fixture","title":"preview title"}`),
 		step{"evaluate", M{"expression": "21 * 2", "includeText": true}, `{"result":42,"url":"http://127.0.0.1:4173/fixture","title":"preview title","text":"preview body"}`},
+		check("verificationMarker", denied),
 	)
 	var requests []string
 	for i, step := range steps {
@@ -248,6 +262,42 @@ const allow = (reply, headers) => {
 };
 const damHeaderFixture = {'X-DAM-Verification-Token':token, 'X-DAM-Aux':auxToken,
   Reflected:token, Cookie:cookie, Authorization:'invented-auth', Referer:origin+'/invented-private'};
+const markerReplies = [
+  {chunks:['dam-', 'agents']},
+  {status:201},
+  {chunks:['dam-agentX', token], stop:true},
+  {chunks:['dam-agents', '\n'], stop:true},
+  {chunks:['dam-agent']},
+  {type:'video/mp4'},
+  {attachment:true},
+  {differentURL:true},
+  {redirect:true},
+];
+global.fetch = async (url, options) => {
+  assert.equal(url.href, origin+'/site/verification');
+  assert.equal(options.method, 'GET');
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.cache, 'no-store');
+  assert.ok(options.signal instanceof AbortSignal);
+  assert.deepEqual(Object.fromEntries(new Headers(options.headers)),expected);
+  const {status=200, chunks, stop, type='text/plain; charset=utf-8', attachment, differentURL, redirect} = markerReplies.shift();
+  if (redirect) throw Error('invented-redirect with '+token);
+  const body = new ReadableStream({
+    pull(controller) {
+      assert.ok(chunks, 'response metadata must be checked before reading');
+      if (chunks.length) controller.enqueue(Buffer.from(chunks.shift()));
+      else {
+        assert.ok(!stop, 'reading must stop on mismatch or excess bytes');
+        controller.close();
+      }
+    },
+  }, {highWaterMark:0});
+  const headers = new Headers({'Content-Type':type, 'Set-Cookie':cookie, 'X-DAM-Aux':auxToken});
+  if (attachment) headers.set('Content-Disposition','attachment');
+  const result = new Response(body, {status,headers});
+  Object.defineProperty(result,'url',{value:differentURL ? origin+'/review/index' : url.href});
+  return result;
+};
 const header = (name,value) => ({name,value});
 const response = (url,type,mime,extra=[]) => damPause(url,type,{responseStatusCode:200,
   responseHeaders:[header('Content-Type',mime),...extra]});
