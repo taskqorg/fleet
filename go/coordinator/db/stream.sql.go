@@ -177,6 +177,16 @@ func (q *Queries) StreamPruneChanges(ctx context.Context) error {
 	return err
 }
 
+const streamSetMachineScope = `-- name: StreamSetMachineScope :exec
+SELECT set_config('fleet.machine_change_feed', 'on', true)
+`
+
+// Apply the machine feed policy to every read in this poll, including cursor and horizon checks.
+func (q *Queries) StreamSetMachineScope(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, streamSetMachineScope)
+	return err
+}
+
 const streamVisibleSeqs = `-- name: StreamVisibleSeqs :many
 SELECT seq FROM change WHERE seq = ANY($1::bigint[])
 `
