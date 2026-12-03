@@ -29,7 +29,7 @@ LEFT JOIN LATERAL (
             CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
               THEN 'confirmed' ELSE 'unconfirmed' END, l.reason, l.at
      FROM trigger_log l WHERE l.trigger_id = t.id AND l.bot_id = t.bot_id AND l.project_id = t.project_id
-       AND l.at >= t.created_at
+       AND l.at >= t.created_at AND l.reason <> 'shadow'
      ORDER BY l.at DESC LIMIT 1)
   ) x ORDER BY x.at DESC LIMIT 1
 ) r ON t.bot_id IS NOT NULL
@@ -50,10 +50,10 @@ ORDER BY t.id;
 
 -- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
-                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at)
+                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow)
 VALUES (@id, sqlc.narg(session_id), sqlc.narg(bot_id), sqlc.narg(project_id), 1, @name, @preset_id, @text, @when_kind,
         sqlc.narg(every_ms), @daily_time, @daily_zone, @if_changed::text[], @enabled, @effective_since, @change_cursor,
-        sqlc.narg(next_at))
+        sqlc.narg(next_at), @delivery_watch, @shadow)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: TriggerUpdate :execrows
@@ -62,6 +62,7 @@ SET revision = revision + 1, name = @name, preset_id = @preset_id, text = @text,
     every_ms = sqlc.narg(every_ms), daily_time = @daily_time, daily_zone = @daily_zone, if_changed = @if_changed::text[],
     enabled = @enabled, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
     effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at),
+    delivery_watch = @delivery_watch, shadow = @shadow,
     observed_schedule_day = CASE WHEN effective_since = @effective_since THEN observed_schedule_day END
 WHERE id = @id AND revision = @revision;
 
@@ -85,12 +86,17 @@ UPDATE trigger SET last_error = @error::text WHERE id = @id::text;
 
 -- name: TriggerShareCursor :exec
 -- After a fire the target has seen every change its change triggers watch up to the cursor: they all start from there.
-UPDATE trigger
+UPDATE trigger AS target
 SET change_cursor = @change_cursor
-WHERE id <> @id
-  AND ((sqlc.narg(session_id)::text IS NOT NULL AND session_id = sqlc.narg(session_id))
-    OR (sqlc.narg(bot_id)::text IS NOT NULL AND bot_id = sqlc.narg(bot_id)))
-  AND cardinality(if_changed) > 0 AND change_cursor < @change_cursor;
+WHERE target.id <> @id AND target.enabled AND NOT target.shadow
+  AND ((sqlc.narg(session_id)::text IS NOT NULL AND target.session_id = sqlc.narg(session_id))
+    OR (sqlc.narg(bot_id)::text IS NOT NULL AND target.bot_id = sqlc.narg(bot_id)))
+  AND cardinality(target.if_changed) > 0 AND target.change_cursor <> @change_cursor
+  AND NOT EXISTS (
+    SELECT 1 FROM change current
+    JOIN change observed ON observed.seq = @change_cursor
+    WHERE current.seq = target.change_cursor AND (current.xid, current.seq) > (observed.xid, observed.seq)
+  );
 
 -- name: TriggerWakeQueued :one
 -- A trigger message still queued for the session: when it starts, the session reads its focus anyway, and the next
@@ -176,3 +182,8 @@ WITH published AS (
   RETURNING id
 )
 SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published);
+
+-- name: TriggerLogShadow :exec
+INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, trigger_revision, bot_id)
+VALUES (@trigger_id, @request_id, sqlc.narg(project_id), 'shadow', @cause, @trigger_revision, sqlc.narg(bot_id))
+ON CONFLICT (trigger_id, request_id) DO NOTHING;

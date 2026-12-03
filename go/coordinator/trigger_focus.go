@@ -150,6 +150,10 @@ func classify(q *Request, c change, target triggerTarget) (string, error) {
 			}
 		}
 		return line, nil
+	case "delivery":
+		if c.DeliveryWatchStage != nil {
+			return "delivery " + c.Id + " now " + *c.DeliveryWatchStage, nil
+		}
 	case "host": // only reported problems (§5 table)
 		if ok, err := q.db().ObservationHasProblems(q.ctx(), c.Id); err != nil || !ok {
 			return "", err

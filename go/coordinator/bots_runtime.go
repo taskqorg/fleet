@@ -620,6 +620,7 @@ type botWakeReq struct {
 	Source     string
 	CheckPause bool
 	Trigger    *db.Trigger
+	At         time.Time
 	Thread     string // the subject the wake belongs to (threads_bot.go changeThread); "" the bot's conversation without one
 }
 
@@ -680,7 +681,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if err != nil || queued {
 			return nil, s.ID, false, err
 		}
-		lines, ids, err := problemWakeBatch(q, b.Id)
+		at := req.At
+		if at.IsZero() {
+			at = time.Now()
+		}
+		lines, ids, err := problemWakeBatch(q, b.Id, at)
 		if err != nil || len(ids) == 0 {
 			return nil, s.ID, false, err
 		}
@@ -745,6 +750,9 @@ func botRunOp(q *Request, r *contract.BotRunRequest) (contract.BotRunReply, erro
 		}
 		if saved.PresetID == youtrackPreset {
 			return out, fail(409, "YouTrack triggers run only for verified YouTrack activity")
+		}
+		if saved.Shadow {
+			return out, fail(409, "Shadow triggers record observations through trigger_run")
 		}
 		if dedupKey != "" {
 			dedupKey = "trigger:" + saved.ID + ":" + dedupKey

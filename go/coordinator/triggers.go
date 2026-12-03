@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,7 @@ func triggerTickMs() int64 { return envMs("FLEET_TRIGGER_TICK_MS", 15000).Millis
 const maxEveryMs = int64(math.MaxInt64 / int64(time.Millisecond))
 
 // triggerKinds: the change kinds a condition may name (the watch table in fleet-pm-agent.md section 5).
-var triggerKinds = []string{"task", "question", "execution", "host", "limits", "problem"}
+var triggerKinds = []string{"task", "question", "execution", "host", "limits", "problem", "delivery"}
 
 func init() {
 	op("trigger_list", triggerList)
@@ -126,7 +127,10 @@ func formatTimeOpt(t *time.Time) *string {
 
 func triggerSettingsOf(t db.Trigger) contract.TriggerSettings {
 	s := contract.TriggerSettings{Name: t.Name, Text: t.Text, When: contract.TriggerWhen(t.WhenKind), IfChanged: t.IfChanged,
-		Enabled: t.Enabled, EveryMs: t.EveryMs, PresetId: optStr(t.PresetID)}
+		Enabled: t.Enabled, EveryMs: t.EveryMs, PresetId: optStr(t.PresetID), DeliveryWatch: deliveryWatchOf(t)}
+	if t.Shadow {
+		s.Shadow = ptr(true)
+	}
 	if s.IfChanged == nil {
 		s.IfChanged = []string{}
 	}
@@ -298,6 +302,12 @@ func applyTriggerInput(s *contract.TriggerSettings, in *contract.TriggerSettings
 	if in.IfChanged != nil { // [] clears the condition; absent keeps it
 		s.IfChanged = in.IfChanged
 	}
+	if in.DeliveryWatch != nil {
+		s.DeliveryWatch = in.DeliveryWatch
+	}
+	if in.Shadow != nil {
+		s.Shadow = in.Shadow
+	}
 	if in.Enabled != nil {
 		s.Enabled = *in.Enabled
 	}
@@ -316,13 +326,30 @@ func normalizeTriggerSettings(s *contract.TriggerSettings) error {
 	kinds := []string{}
 	for _, k := range s.IfChanged {
 		if !slices.Contains(triggerKinds, k) {
-			return fail(400, "Unknown change kind "+k+": use task, question, execution, host, limits, problem")
+			return fail(400, "Unknown change kind "+k+": use "+strings.Join(triggerKinds, ", "))
 		}
 		if !slices.Contains(kinds, k) {
 			kinds = append(kinds, k)
 		}
 	}
 	s.IfChanged = kinds
+	if slices.Contains(kinds, "delivery") {
+		if !validDeliveryWatch(s.DeliveryWatch) {
+			return fail(400, "Delivery requires deliveryWatch with projectId, a canonical HTTPS pull request URL and valid stages")
+		}
+	} else {
+		s.DeliveryWatch = nil
+	}
+	if s.Shadow != nil && *s.Shadow {
+		if len(kinds) == 0 || s.When == contract.TriggerWhenManual {
+			return fail(400, "Shadow requires a timed change trigger")
+		}
+		for _, kind := range kinds {
+			if kind != "task" && kind != "execution" && kind != "delivery" {
+				return fail(400, "Shadow supports task, execution and delivery changes")
+			}
+		}
+	}
 	switch s.When {
 	case "every":
 		if s.EveryMs == nil || *s.EveryMs < 1 || *s.EveryMs > maxEveryMs {
@@ -396,6 +423,16 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	if in.target.bot == nil && slices.Contains(s.IfChanged, "problem") {
 		return none, fail(400, "Change kind problem wakes a bot only: a problem goes to the bot that owns it")
 	}
+	if w := s.DeliveryWatch; w != nil {
+		if in.target.bot != nil && w.ProjectId != in.target.bot.ProjectId {
+			return none, fail(400, "Delivery watch project must match the bot project")
+		}
+		if in.target.session != nil {
+			if focus := in.target.session.focus(); focus != nil && !slices.Contains(focus, w.ProjectId) {
+				return none, fail(400, "Delivery watch project must be in the session focus")
+			}
+		}
+	}
 	if exists {
 		same := triggerSettingsOf(current)
 		normalizeTriggerSettings(&same)
@@ -410,14 +447,17 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	}
 	now := time.Now()
 	effectiveSince, cursor, nextAt := current.EffectiveSince, current.ChangeCursor, current.NextAt
-	if !exists || current.Enabled != s.Enabled || current.WhenKind != string(s.When) || ms(current.EveryMs) != ms(s.EveryMs) ||
-		current.DailyTime != deref(s.DailyTime) || current.DailyZone != deref(s.DailyZone) || !slices.Equal(current.IfChanged, s.IfChanged) {
+	conditionChanged := !slices.Equal(current.IfChanged, s.IfChanged) ||
+		!bytes.Equal(jsonBytes(deliveryWatchOf(current)), jsonBytes(s.DeliveryWatch))
+	shadow := s.Shadow != nil && *s.Shadow
+	if !exists || current.Enabled != s.Enabled || current.Shadow != shadow || current.WhenKind != string(s.When) || ms(current.EveryMs) != ms(s.EveryMs) ||
+		current.DailyTime != deref(s.DailyTime) || current.DailyZone != deref(s.DailyZone) || conditionChanged {
 		effectiveSince, nextAt = now, nil
 		if s.EveryMs != nil {
 			next := now.Add(time.Duration(*s.EveryMs) * time.Millisecond)
 			nextAt = &next
 		}
-		if !exists || (s.Enabled && !current.Enabled) || !slices.Equal(current.IfChanged, s.IfChanged) {
+		if !exists || (s.Enabled && !current.Enabled) || conditionChanged {
 			if cursor, err = head(q.ctx(), q.tx); err != nil {
 				return none, err
 			}
@@ -429,12 +469,13 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		changed, err = q.db().TriggerCreate(q.ctx(), db.TriggerCreateParams{ID: in.id, SessionID: sessionID, BotID: botID,
 			ProjectID: in.target.projectID, Name: s.Name, PresetID: deref(s.PresetId), Text: s.Text, WhenKind: string(s.When),
 			EveryMs: s.EveryMs, DailyTime: deref(s.DailyTime), DailyZone: deref(s.DailyZone), IfChanged: s.IfChanged,
-			Enabled: s.Enabled, EffectiveSince: effectiveSince, ChangeCursor: cursor, NextAt: nextAt})
+			Enabled: s.Enabled, EffectiveSince: effectiveSince, ChangeCursor: cursor, NextAt: nextAt,
+			DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow})
 	} else {
 		changed, err = q.db().TriggerUpdate(q.ctx(), db.TriggerUpdateParams{ID: in.id, Revision: current.Revision, Name: s.Name,
 			PresetID: deref(s.PresetId), Text: s.Text, WhenKind: string(s.When), EveryMs: s.EveryMs, DailyTime: deref(s.DailyTime),
 			DailyZone: deref(s.DailyZone), IfChanged: s.IfChanged, Enabled: s.Enabled, EffectiveSince: effectiveSince,
-			ChangeCursor: cursor, NextAt: nextAt})
+			ChangeCursor: cursor, NextAt: nextAt, DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow})
 	}
 	if err != nil {
 		return none, err
@@ -462,7 +503,8 @@ func ms(p *int64) int64 {
 func triggerSettingsEqual(a, b contract.TriggerSettings) bool {
 	return a.Name == b.Name && a.Text == b.Text && a.When == b.When && ms(a.EveryMs) == ms(b.EveryMs) &&
 		deref(a.DailyTime) == deref(b.DailyTime) && deref(a.DailyZone) == deref(b.DailyZone) &&
-		slices.Equal(a.IfChanged, b.IfChanged) && a.Enabled == b.Enabled && deref(a.PresetId) == deref(b.PresetId)
+		slices.Equal(a.IfChanged, b.IfChanged) && a.Enabled == b.Enabled && deref(a.PresetId) == deref(b.PresetId) &&
+		(a.Shadow != nil && *a.Shadow) == (b.Shadow != nil && *b.Shadow) && bytes.Equal(jsonBytes(a.DeliveryWatch), jsonBytes(b.DeliveryWatch))
 }
 
 // Operations.
@@ -667,7 +709,7 @@ func triggerBusy(q *Request, t db.Trigger) (bool, error) {
 
 // triggerCheck: one check of t; manual fires whatever the time and the condition say. Reports whether it sent.
 func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time, manual bool) (bool, error) {
-	if !manual {
+	if !manual && !t.Shadow {
 		if busy, err := triggerBusy(q, t); err != nil || busy {
 			return false, err
 		}
@@ -680,7 +722,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var parts []threadPart
 	if len(t.IfChanged) > 0 {
 		var err error
-		if parts, cursor, limits, err = triggerChanges(q, t, target); err != nil {
+		if parts, cursor, limits, err = triggerChanges(q, t, target, now); err != nil {
 			return false, err
 		}
 	}
@@ -698,6 +740,10 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 			st.NextAt = &next
 		}
 	}
+	if t.Shadow {
+		_, err := q.db().TriggerState(q.ctx(), st)
+		return false, err
+	}
 	if len(t.IfChanged) > 0 && len(parts) == 0 && !manual {
 		if ms(t.EveryMs) > triggerTickMs() { // a trigger checking each pass counts no quiet checks: they mean nothing
 			st.QuietChecks++
@@ -708,15 +754,17 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		_, err := q.db().TriggerState(q.ctx(), st)
 		return false, err
 	}
+	sharedScan := false
 	if len(t.IfChanged) > 0 {
 		// The message lists every change the target's change triggers watch, from the earliest of their cursors, so
 		// they all start after it: no change is reported twice or lost (fleet-triggers.md, Pass step 4).
-		all, err := triggerTargetChanges(q, t, target)
+		all, sources, err := triggerTargetChanges(q, t, target)
 		if err != nil {
 			return false, err
 		}
 		if all.IfChanged != nil {
-			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target); err != nil {
+			sharedScan = true
+			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, now, sources...); err != nil {
 				return false, err
 			}
 			if st.LimitsSignaled == nil {
@@ -728,7 +776,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	sent := false
 	if manual || len(t.IfChanged) == 0 || len(parts) > 0 {
 		var err error
-		sent, err = triggerSend(q, t, target, slot, parts, manual)
+		sent, err = triggerSend(q, t, target, slot, parts, now, manual)
 		if err != nil {
 			return false, err
 		}
@@ -736,6 +784,15 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	share := len(t.IfChanged) > 0
 	sessionID, botID := target.ref()
 	commit := func(q *Request, sent bool) error {
+		if sharedScan && st.ChangeCursor != t.ChangeCursor {
+			oldest, err := q.db().StreamOldestCursor(q.ctx(), []int64{t.ChangeCursor, st.ChangeCursor})
+			if err != nil {
+				return err
+			}
+			if oldest == st.ChangeCursor {
+				st.ChangeCursor = t.ChangeCursor
+			}
+		}
 		if sent {
 			st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = t.Fires+1, &now, 0, nil
 		}
@@ -764,42 +821,46 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 
 // triggerTargetChanges: t widened to every enabled change trigger of its target: the union of their kinds from the
 // earliest of their cursors. IfChanged stays nil when t is the target's only change trigger.
-func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Trigger, error) {
+func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Trigger, []db.Trigger, error) {
 	sessionID, botID := target.ref()
 	rows, err := q.db().TriggerList(q.ctx(), db.TriggerListParams{SessionID: sessionID, BotID: botID})
 	if err != nil {
-		return t, err
+		return t, nil, err
 	}
-	all, kinds, others := t, slices.Clone(t.IfChanged), false
+	all, kinds, sources := t, slices.Clone(t.IfChanged), []db.Trigger{t}
 	for _, r := range rows {
 		o := r.Trigger
-		if o.ID == t.ID || !o.Enabled || len(o.IfChanged) == 0 {
+		if o.ID == t.ID || !o.Enabled || o.Shadow || len(o.IfChanged) == 0 {
 			continue
 		}
-		others = true
+		sources = append(sources, o)
 		for _, k := range o.IfChanged {
 			// Limits signals are not change rows: each trigger keeps its own sent keys and signals them itself.
 			if k != "limits" && !slices.Contains(kinds, k) {
 				kinds = append(kinds, k)
 			}
 		}
-		all.ChangeCursor = min(all.ChangeCursor, o.ChangeCursor)
 	}
-	if !others {
+	if len(sources) == 1 {
 		all.IfChanged = nil
-		return all, nil
+		return all, nil, nil
 	}
+	cursors := make([]int64, 0, len(sources))
+	for _, source := range sources {
+		cursors = append(cursors, source.ChangeCursor)
+	}
+	all.ChangeCursor, err = q.db().StreamOldestCursor(q.ctx(), cursors)
 	all.IfChanged = kinds
-	return all, nil
+	return all, sources, err
 }
 
 // triggerSend: the trigger's message to its target.
 // Changes go one message per subject (threads_bot.go changeThread), in the order the subjects first changed. A session
 // target gets them in its threads; a bot target in its conversation for each subject (fleet-conversations.md#rules). A
 // check without changes (a timed wake, Run now) is one message: in the session, or in the bot's trigger conversation.
-func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, all []threadPart, manual bool) (bool, error) {
+func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, all []threadPart, now time.Time, manual bool) (bool, error) {
 	if len(all) == 0 {
-		return triggerSendOne(q, t, target, slot, nil, "", manual)
+		return triggerSendOne(q, t, target, slot, nil, "", now, manual)
 	}
 	keys, lines := threadGroups(all)
 	if target.bot != nil && len(keys) > 1 && q.later != nil {
@@ -809,7 +870,7 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		// them. The trigger's state commits after the last of them (laterPass.state): a restart in between finds the same
 		// changes and the same slot again, and each wake's dedup key makes a resend one turn.
 		for _, k := range keys {
-			q.later.wakes = append(q.later.wakes, laterWake{trigger: t, botID: target.bot.Id, slot: slot, parts: lines[k], thread: k, manual: manual})
+			q.later.wakes = append(q.later.wakes, laterWake{trigger: t, botID: target.bot.Id, slot: slot, parts: lines[k], thread: k, now: now, manual: manual})
 		}
 		return true, nil
 	}
@@ -838,7 +899,7 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		var ok bool
 		var err error
 		// A bot target: each subject's changes go to the bot's conversation for that subject, each its own turn.
-		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, manual)
+		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, now, manual)
 		if err != nil {
 			return sent, err
 		}
@@ -859,6 +920,7 @@ type laterWake struct {
 	botID, slot string
 	parts       []string
 	thread      string
+	now         time.Time
 	manual      bool
 }
 
@@ -888,7 +950,7 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 			if err != nil {
 				return err
 			}
-			delivered, err = triggerSendOne(q, current, target, w.slot, w.parts, w.thread, w.manual)
+			delivered, err = triggerSendOne(q, current, target, w.slot, w.parts, w.thread, w.now, w.manual)
 			return err
 		})
 		if err == nil {
@@ -904,7 +966,7 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 }
 
 // triggerSendOne: the trigger's message to its target for one thread ("" the main thread).
-func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, manual bool) (bool, error) {
+func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, now time.Time, manual bool) (bool, error) {
 	changes := ""
 	if len(parts) > 0 {
 		if !manual {
@@ -968,7 +1030,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		subject = "trigger:" + t.ID // a timed wake or Run now: the trigger's own conversation
 	}
 	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, SentBy: "Fleet", Source: "trigger",
-		CheckPause: !manual, Trigger: &t, Thread: subject})
+		CheckPause: !manual, Trigger: &t, Thread: subject, At: now})
 	// A retry of a partially committed slot can confirm a wake from its retained run.
 	return sent || run != nil, err
 }
@@ -979,7 +1041,7 @@ func triggerChangeText(project string, parts []string) string {
 
 // triggerChanges: the changes after the trigger's cursor that its condition names, classified by trigger_focus.go,
 // and the cursor and sent limits keys after them.
-func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPart, int64, []string, error) {
+func triggerChanges(q *Request, t db.Trigger, target triggerTarget, now time.Time, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
 	var focus []string
 	var directedBy, self, botID string
 	if target.bot != nil {
@@ -1048,7 +1110,12 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 			children[id] = true
 		}
 	}
+	deliveryScopes, err := triggerDeliveryScopes(q, t, sources)
+	if err != nil {
+		return nil, t.ChangeCursor, t.LimitsSignaled, err
+	}
 	cursor := t.ChangeCursor
+	var shadow []triggerShadowMatch
 	parts, seen := []threadPart{}, map[string]bool{}
 	for {
 		page, next, resync, _, err := since(q.ctx(), q.tx, cursor, 500)
@@ -1058,6 +1125,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		if resync {
 			cursor = next
 			parts = append(parts, threadPart{"fleet", "change history after the last check was pruned; re-read your focus with task_page"})
+			shadow = append(shadow, triggerShadowMatch{Text: parts[0].Text})
 			break
 		}
 		suppressed, err := triggerSuppressedFailures(q, botID, page)
@@ -1066,19 +1134,28 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		}
 		for _, c := range page {
 			p := deref(c.ProjectID)
-			if subjectTasks != nil && (c.TaskId == nil || !subjectTasks[*c.TaskId]) {
+			if c.Kind != "delivery" && subjectTasks != nil && (c.TaskId == nil || !subjectTasks[*c.TaskId]) {
 				continue
 			}
 			if c.Kind == "problem" {
 				continue // Owned problems are selected from their durable pending state below.
 			}
-			if !slices.Contains(t.IfChanged, string(c.Kind)) || (c.Kind != "task" && seen[string(c.Kind)+c.Id]) ||
+			if !slices.Contains(t.IfChanged, string(c.Kind)) || (c.Kind != "task" && c.Kind != "delivery" && seen[string(c.Kind)+c.Id]) ||
 				(c.Actor != nil && own[*c.Actor]) || (c.SessionId != nil && (children[*c.SessionId] || *c.SessionId == self)) ||
 				(focus != nil && c.Kind != "host" && !slices.Contains(focus, p)) ||
 				// A bot's wake in its own project checks its director's authority when admitted and records a refusal
 				// as a failed run; anything else (hosts, other projects) the director must see.
-				(!fullAccess(dir) && !mayAccessProjectID(dir, p) && (target.bot == nil || p != target.bot.ProjectId)) {
+				(!fullAccess(dir) && !mayAccessProjectID(dir, p) && (c.Kind == "delivery" || target.bot == nil || p != target.bot.ProjectId)) {
 				continue
+			}
+			if c.Kind == "delivery" {
+				ok, err := deliveryWatchMatches(c, deliveryScopes)
+				if err != nil {
+					return nil, t.ChangeCursor, t.LimitsSignaled, err
+				}
+				if !ok {
+					continue
+				}
 			}
 			if c.Kind == "execution" {
 				if suppressed[c.Id] {
@@ -1101,11 +1178,18 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 			if err != nil {
 				return nil, t.ChangeCursor, t.LimitsSignaled, err
 			}
-			if c.Kind != "task" && (s != "" || c.Kind != "execution") {
+			if c.Kind != "task" && c.Kind != "delivery" && (s != "" || c.Kind != "execution") {
 				seen[string(c.Kind)+c.Id] = true
 			}
 			if s != "" {
-				parts = append(parts, threadPart{changeThread(c.Change), s})
+				thread := changeThread(c.Change)
+				if c.Kind == "delivery" {
+					thread = "delivery:" + p + ":" + c.Id
+				}
+				parts = append(parts, threadPart{thread, s})
+				if t.Shadow {
+					shadow = append(shadow, triggerShadowMatch{Seq: c.Seq, At: formatTimeOpt(&c.At), Thread: thread, Text: s})
+				}
 			}
 		}
 		cursor = next
@@ -1115,8 +1199,16 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		// again at its next pass for the rest.
 		break
 	}
+	if t.Shadow && len(shadow) > 0 {
+		if err := q.db().TriggerLogShadow(q.ctx(), db.TriggerLogShadowParams{
+			TriggerID: t.ID, RequestID: "shadow:" + fmt.Sprint(t.Revision) + ":" + fmt.Sprint(cursor), ProjectID: t.ProjectID,
+			Cause: ptr(string(jsonBytes(shadow))), TriggerRevision: &t.Revision, BotID: t.BotID,
+		}); err != nil {
+			return nil, t.ChangeCursor, t.LimitsSignaled, err
+		}
+	}
 	if target.bot != nil && !target.bot.Paused && slices.Contains(t.IfChanged, "problem") { // a paused bot is woken by nothing
-		pending, err := q.db().ProblemsWakePending(q.ctx(), target.bot.Id)
+		pending, err := q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: target.bot.Id, BatchAt: tstz(now)})
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
@@ -1138,4 +1230,11 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget) ([]threadPar
 		}
 	}
 	return parts, cursor, keys, nil
+}
+
+type triggerShadowMatch struct {
+	Seq    int64   `json:"seq,omitempty"`
+	At     *string `json:"at,omitempty"`
+	Thread string  `json:"thread,omitempty"`
+	Text   string  `json:"text"`
 }

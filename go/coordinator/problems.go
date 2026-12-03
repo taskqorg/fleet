@@ -713,8 +713,8 @@ func escalationWords(kind string) string {
 }
 
 // problemWakeBatch renders only the pending rows locked for this delivery.
-func problemWakeBatch(q *Request, bot string) ([]string, []string, error) {
-	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), bot)
+func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string, error) {
+	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), db.ProblemsLockWakeBatchParams{Bot: bot, BatchAt: tstz(now)})
 	if err != nil || len(rows) == 0 {
 		return nil, nil, err
 	}
