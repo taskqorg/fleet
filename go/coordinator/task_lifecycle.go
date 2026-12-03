@@ -876,6 +876,11 @@ func retainedRecoveryResult(q *Request, taskID, executionID string) (taskAccepta
 	if result.id != executionID || len(result.artifacts) == 0 {
 		return taskAcceptanceResult{}, fail(409, "The decision no longer matches an eligible retained result")
 	}
+	if rejected, err := taskResultRejected(q, taskID, executionID); err != nil {
+		return taskAcceptanceResult{}, err
+	} else if rejected {
+		return taskAcceptanceResult{}, fail(409, "The retained result was already rejected")
+	}
 	return result, nil
 }
 

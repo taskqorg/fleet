@@ -601,6 +601,8 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 			switch tc.name {
 			case "rejected result":
 				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,'prod',$2,5,'text/plain','retained-result.txt',$3,$4,'stored')`, newID(), sha256hex([]byte("bytes")), run, taskID)
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,answer,answered_at)
 					VALUES($1,'acceptance','answered',$2,$3,$4,'fleet','Offer the result','rejected',now())`, newID(), taskID, sid, run)
 			case "design handoff missing":
@@ -611,6 +613,14 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 			case "pending session transition":
 				lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_build_object('pendingTransition',
 					jsonb_build_object('sessionId',id,'workingDirectory','invented-other-worktree')) WHERE id=$1`, sid)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					now := time.Now()
+					return recordWorkStall(q, now, now.Add(-time.Minute), "", "Fixture stall", workStallEvidence{
+						TaskID: taskID, ExecutionID: run, Kind: "blocked", Blocker: "failed", OwnerOnly: true, Reason: "Fixture stalled worker",
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
 			case "stale retry decision":
 				newSession := newID()
 				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", newSession, taskID, testOwnerEmail)
@@ -647,7 +657,16 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 					if err != nil || disposition != "retry prerequisite" {
 						return fmt.Errorf("Problem wake: %s, %v", disposition, err)
 					}
-					return nil
+					stalls, err := q.db().OpenWorkStalls(q.ctx())
+					if err != nil {
+						return err
+					}
+					for _, stall := range stalls {
+						if stall.TaskID == taskID {
+							return advanceWorkStall(q, now, stall, true, false)
+						}
+					}
+					return errors.New("missing seeded stall")
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -667,6 +686,9 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 				t.Fatalf("retry did not preserve the original execution and reason: %+v", detail.NextAction)
 			}
 			assertTaskRecoveryProblem(t, e, taskID, tc.cause, tc.reason)
+			if tc.name == "rejected result" && strings.Contains(detail.NextAction.ReleaseCondition, "retained result is eligible") {
+				t.Fatalf("rejected result shown as eligible: %+v", detail.NextAction)
+			}
 		})
 	}
 }

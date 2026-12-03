@@ -102,6 +102,9 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
 	cause, source := systemWorkStallCause, "work-stall"
 	if evidence.TaskID != "" {
+		if refused, err := taskRetryRefused(q, evidence.TaskID, evidence.ExecutionID); err != nil || refused {
+			return err
+		}
 		cause, source = taskRecoveryCause(evidence.TaskID, firstString(evidence.RecoveryKind, "stalled")), "task-recovery"
 	}
 	bot, err := problemOwner(q, "")
@@ -415,6 +418,11 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	p, err := q.db().ProblemGet(q.ctx(), previous.ID)
 	if err != nil || p.State != "open" || p.StallStage == nil || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
 		return err
+	}
+	if previous.TaskID != "" {
+		if refused, err := taskRetryRefused(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil || refused {
+			return err
+		}
 	}
 	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
 		return problemsCloseIDs(q, []string{p.ID}, "cleared")
