@@ -266,8 +266,9 @@ func problemsSync(q *Request, source string, current []Problem) error {
 	return problemsSyncExcept(q, source, current, nil)
 }
 
-// A held cause has no current observation. Preserve its state and break the sequence of clean passes.
-func problemsSyncExcept(q *Request, source string, current []Problem, hold func(string) *Problem) error {
+// A held cause has no current observation. Break the sequence of clean passes.
+// The optional Problem replaces the stored text and evidence with the reason.
+func problemsSyncExcept(q *Request, source string, current []Problem, hold func(string) (*Problem, bool)) error {
 	now := map[string]Problem{}
 	for _, p := range current {
 		now[p.Cause] = p
@@ -297,12 +298,16 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 			continue
 		}
 		if hold != nil {
-			if p := hold(h.Cause); p != nil {
-				data, err := problemData(source, *p)
-				if err != nil {
-					return err
+			if p, held := hold(h.Cause); held {
+				miss := db.ProblemMissedParams{ID: h.ID}
+				if p != nil {
+					data, err := problemData(source, *p)
+					if err != nil {
+						return err
+					}
+					miss.Text, miss.Data = &p.Text, data
 				}
-				if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Text: &p.Text, Data: data}); err != nil {
+				if err := q.db().ProblemMissed(q.ctx(), miss); err != nil {
 					return err
 				}
 				continue

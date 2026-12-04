@@ -17,6 +17,11 @@ import (
 	"fleet/obs"
 )
 
+const (
+	coordinatorSpikePrefix = "problem:error-spike:coordinator:http:"
+	requestLatencyPrefix   = "problem:latency:coordinator:"
+)
+
 // Rule factors (settings rules.<rule>.*; these are the defaults, tuned from the first week of data).
 var (
 	rulesEvery          = time.Minute
@@ -35,15 +40,16 @@ var (
 )
 
 var (
-	rulesMu        sync.Mutex
-	rulesLast      time.Time
-	rulesFindings  []contract.Finding
-	rulesDigests   map[string]string
-	rulesDigestAt  time.Time
-	rulesSince     = map[string]string{} // cause to when it first fired, while it keeps firing
-	rulesDropped   int64                 // the writer's drop count when it last rose
-	rulesDroppedAt time.Time             // when it last rose
-	passIntervals  sync.Map              // pass name to its period, filled by every
+	rulesMu         sync.Mutex
+	rulesLast       time.Time
+	rulesIncomplete bool
+	rulesFindings   []contract.Finding
+	rulesDigests    map[string]string
+	rulesDigestAt   time.Time
+	rulesSince      = map[string]string{} // cause to when it first fired, while it keeps firing
+	rulesDropped    int64                 // the writer's drop count when it last rose
+	rulesDroppedAt  time.Time             // when it last rose
+	passIntervals   sync.Map              // pass name to its period, filled by every
 )
 
 // payloadStorageAbsenceRead is the latest SELECT, guarded by rulesMu.
@@ -58,7 +64,14 @@ func init() {
 
 // rulesPass runs every rule, groups the findings and syncs them as questions. With no span store the span rules are
 // skipped; with the store refusing, every rule is skipped (problem:telemetry:clickhouse covers it).
-func rulesPass(ctx context.Context, a *App) error {
+func rulesPass(ctx context.Context, a *App) (passErr error) {
+	defer func() {
+		if passErr != nil {
+			rulesMu.Lock()
+			rulesIncomplete = true
+			rulesMu.Unlock()
+		}
+	}()
 	digestFindings, digestErr := digestStateRules(ctx, a)
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
 	more, active, err := stateRules(ctx, a)
@@ -66,10 +79,12 @@ func rulesPass(ctx context.Context, a *App) error {
 		return err
 	}
 	var fs []contract.Finding
-	var spanErr error
+	var spanErr, latencyErr error
+	var spanEvaluated, latencyEvaluated bool
 	if spanStore != nil {
 		fs, spanErr = spanRules(ctx)
-		if spanErr == nil {
+		spanEvaluated = spanErr == nil
+		if spanEvaluated {
 			var c []contract.Finding
 			c, spanErr = cleanupSpanRules(ctx)
 			fs = append(fs, c...)
@@ -85,11 +100,26 @@ func rulesPass(ctx context.Context, a *App) error {
 		// questions nor resets their since; the Postgres rules still apply.
 		rulesMu.Lock()
 		for _, f := range rulesFindings {
-			if spanRule[f.Rule] {
+			if spanRule[f.Rule] && (!spanEvaluated || f.Rule == "disk-growth" || f.Rule == "orphan") {
 				fs = append(fs, f)
 			}
 		}
 		rulesMu.Unlock()
+	}
+	if spanStore != nil {
+		var latency []contract.Finding
+		latency, latencyEvaluated, latencyErr = requestLatencyFindings(ctx)
+		if latencyErr == nil {
+			fs = append(fs, latency...)
+		} else {
+			rulesMu.Lock()
+			for _, f := range rulesFindings {
+				if f.Rule == "latency" {
+					fs = append(fs, f)
+				}
+			}
+			rulesMu.Unlock()
+		}
 	}
 	var diskReadings map[string]contract.HostDiskCapacity
 	var diskErr error
@@ -122,9 +152,13 @@ func rulesPass(ctx context.Context, a *App) error {
 	}
 	rulesSince = since
 	rulesMu.Unlock()
+	holdRequest := func(cause string) bool {
+		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
+			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix)
+	}
 	var ps []Problem
 	for _, f := range fs {
-		if f.GroupCause != nil {
+		if f.GroupCause != nil || holdRequest(f.Cause) {
 			continue
 		}
 		txt := f.Cause
@@ -132,24 +166,34 @@ func rulesPass(ctx context.Context, a *App) error {
 			txt = *f.Text
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule, Data: data}
+		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule, RefreshData: requestRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
 		ps = append(ps, p)
 	}
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSyncExcept(q, "rules", ps, func(cause string) *Problem {
-			return holdDiskCapacityProblem(cause, active, diskReadings)
+		return problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
+			if holdRequest(cause) {
+				return nil, true
+			}
+			p := holdDiskCapacityProblem(cause, active, diskReadings)
+			return p, p != nil
 		})
 	}); err != nil {
 		return err
 	}
+	passErr = errors.Join(spanErr, latencyErr, diskErr, digestErr)
 	rulesMu.Lock()
-	rulesLast, rulesFindings = time.Now(), append(fs, digestFindings...)
+	rulesIncomplete = passErr != nil || spanStore == nil
+	if !rulesIncomplete {
+		rulesLast = time.Now()
+	}
+	rulesFindings = append(fs, digestFindings...)
 	sort.Slice(rulesFindings, func(i, j int) bool { return rulesFindings[i].Cause < rulesFindings[j].Cause })
 	rulesMu.Unlock()
-	return errors.Join(spanErr, diskErr, digestErr)
+	return passErr
 }
 
 // digestStateRules has a separate sync source so an unavailable digest observation
@@ -294,12 +338,14 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 	var spikes []struct {
 		Service, Name, HostID string
 		Calls, Errors         uint64
+		CoordinatorHTTP       uint8
 		Exemplars             []string
 	}
 	if err := spanStore.Query(ctx, `SELECT service AS Service, if(kind = 'client', concat(name, ' ', attrs['server.address']), name) AS Name,
-	if(service = 'coordinator', '', host_id) AS HostID, count() AS Calls, countIf(outcome = 'error') AS Errors, groupArrayIf(3)(trace_id, outcome = 'error') AS Exemplars
+	(service = 'coordinator' AND kind = 'server') AS CoordinatorHTTP,
+	if(service = 'coordinator', '', host_id) AS HostID, count() AS Calls, countIf(outcome = 'error') AS Errors, groupUniqArrayIf(5)(trace_id, outcome = 'error') AS Exemplars
 	FROM span WHERE start >= now64() - toIntervalSecond({w:UInt32}) AND kind IN ('server', 'client', 'internal', 'pass')
-	GROUP BY service, Name, HostID HAVING Calls >= {n:UInt32} AND Errors / Calls > {r:Float64}`,
+	GROUP BY service, Name, HostID, CoordinatorHTTP HAVING Calls >= {n:UInt32} AND Errors / Calls > {r:Float64}`,
 		map[string]string{"w": strconv.Itoa(int(ruleSpikeWindow.Seconds())), "n": strconv.Itoa(ruleSpikeCalls), "r": strconv.FormatFloat(ruleSpikeRatio, 'f', -1, 64)}, &spikes); err != nil {
 		return nil, err
 	}
@@ -307,6 +353,9 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		ratio := float64(s.Errors) / float64(s.Calls)
 		name := cleanName(s.Name)
 		cause := "problem:error-spike:" + s.Service + ":" + name
+		if s.CoordinatorHTTP != 0 {
+			cause = coordinatorSpikePrefix + name
+		}
 		where := ""
 		if s.HostID != "" {
 			cause, where = cause+"@"+s.HostID, " on "+s.HostID
@@ -323,6 +372,62 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		return nil, err
 	}
 	return append(out, pressure...), nil
+}
+
+// Read the seven-day baseline from merge states. Look back into raw spans only
+// for the recent exemplar traces of operations that crossed the threshold.
+func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, error) {
+	var rows []struct {
+		Name          string
+		P95, Baseline float64
+		Exemplars     []string
+		Ready         uint8
+	}
+	err := spanStore.Query(ctx, `WITH
+		toStartOfMinute(now64()) AS through,
+		through - INTERVAL 1 HOUR AS recent,
+		recent - INTERVAL 7 DAY AS baseline_start,
+		ifNull((SELECT minute FROM coordinator_request_minute ORDER BY minute LIMIT 1) <= baseline_start, 0) AS ready,
+		regressed AS (
+			SELECT name,
+				quantileTDigestMergeIf(0.95)(duration, minute >= recent) / 1e6 AS p95_ms,
+				quantileTDigestMergeIf(0.95)(duration, minute < recent) / 1e6 AS baseline_ms
+			FROM coordinator_request_minute
+			WHERE minute >= baseline_start AND minute < through
+				AND ready
+			GROUP BY name
+			HAVING countMergeIf(calls, minute >= recent) >= 20
+				AND countMergeIf(calls, minute < recent) > 0
+				AND p95_ms > 2 * baseline_ms
+		)
+		SELECT r.name AS Name, r.p95_ms AS P95, r.baseline_ms AS Baseline,
+			groupUniqArrayIf(5)(s.trace_id, s.duration_ns / 1e6 > 2 * r.baseline_ms) AS Exemplars, toUInt8(1) AS Ready
+		FROM regressed AS r LEFT JOIN (
+			SELECT name, trace_id, duration_ns FROM span
+			WHERE service = 'coordinator' AND kind = 'server' AND outcome IN ('ok', 'error')
+				AND start >= recent AND start < through
+		) AS s ON s.name = r.name
+		GROUP BY r.name, r.p95_ms, r.baseline_ms
+		UNION ALL
+		SELECT '' AS Name, 0 AS P95, 0 AS Baseline, [] AS Exemplars, toUInt8(ready) AS Ready`, nil, &rows)
+	if err != nil {
+		return nil, false, fmt.Errorf("request latency: %w", err)
+	}
+	var findings []contract.Finding
+	var ready bool
+	for _, row := range rows {
+		// A row without a name reports coverage even when no operation regressed.
+		if row.Name == "" {
+			ready = row.Ready != 0
+			continue
+		}
+		name := cleanName(row.Name)
+		f := contract.Finding{Rule: "latency", Subject: "coordinator " + name, Value: row.P95,
+			Baseline: &row.Baseline, Cause: requestLatencyPrefix + name, Exemplars: row.Exemplars}
+		text(&f, fmt.Sprintf("Coordinator %s: last-hour p95 was %.1f ms, above twice its seven-day p95 of %.1f ms.", name, row.P95, row.Baseline))
+		findings = append(findings, f)
+	}
+	return findings, ready, nil
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
@@ -461,9 +566,9 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 	rulesMu.Lock()
 	defer rulesMu.Unlock()
 	out := contract.TelemetryFindingsReply{Findings: []contract.Finding{}}
+	out.Stale = ptr(rulesIncomplete || rulesLast.IsZero() || time.Since(rulesLast) > telemetryStale)
 	if !rulesLast.IsZero() {
 		out.RulesLastRun = ptr(rulesLast.UTC().Format(time.RFC3339))
-		out.Stale = ptr(time.Since(rulesLast) > telemetryStale)
 	}
 	full := fullAccess(q.person)
 	for _, f := range rulesFindings {

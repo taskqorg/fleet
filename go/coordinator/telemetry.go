@@ -130,21 +130,30 @@ func bindToolHTTPSpan(q *Request, execution, project, operation string) {
 	}
 }
 
-// spanName: the server span name of a request, after the mux served it: the operation name for /api/ops/{name} when it
-// exists, else the matched route pattern; "" for an unmatched path.
+func nameHTTPSpan(ctx context.Context, name string) {
+	if s := obs.From(ctx); s != nil && s.Kind == obs.KindServer {
+		s.Set("fleet.operation", name)
+	}
+}
+
+// spanName returns the known operation or the normalized route, after the mux served the request.
 func spanName(r *http.Request) string {
 	if r.URL.Path == "/api/stream" {
 		return "" // a stream lasts as long as the tab: no span, it would only skew latency
 	}
-	if r.Pattern == "" {
-		return "unmatched"
-	}
-	if r.Pattern == "POST /api/ops/{name}" || strings.HasPrefix(r.Pattern, "POST /api/ops/") {
-		n := strings.TrimPrefix(r.URL.Path, "/api/ops/")
+	switch r.Pattern {
+	case "POST /api/ops/{name}", "POST /api/apps/ops/{name}":
+		n := r.PathValue("name")
 		if _, ok := operations[n]; ok {
 			return n
 		}
+	case "":
 		return "unmatched"
+	}
+	if s := obs.From(r.Context()); s != nil {
+		if n := s.Attrs["fleet.operation"]; n != "" {
+			return n
+		}
 	}
 	return r.Pattern
 }

@@ -5,11 +5,13 @@ import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { ComposerAttachment } from '../../packages/ui/src/index.ts';
 import { readValue, type MaybeAccessor } from './signal.ts';
 import { op, OpError } from './api.ts';
+import { objectReply, reportFleetReply, reportFleetUnusable } from './errors.ts';
 
 export type UploadTarget = { sessionId?: string; projectId?: string | null };
 type Item = ComposerAttachment & { artifactId?: string; done: Promise<string>; abort: AbortController };
 
 type PartBody = { id?: string; received?: number; finishing?: boolean; message?: string } | null;
+const validOffset = (offset: unknown): offset is number => typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0;
 
 let activePutParts = 0;
 const attachmentSources = new Set<() => readonly Item[]>();
@@ -26,7 +28,7 @@ export const hasReadyAttachments = () => {
 };
 
 /** PUT one part; progress reports the bytes of this part sent so far. */
-function putPart(url: string, body: Blob, range: string, signal: AbortSignal, progress: (sent: number) => void): Promise<{ status: number; body: PartBody }> {
+function putPart(url: string, body: Blob, range: string, resumeOffset: (offset: unknown) => boolean, signal: AbortSignal, progress: (sent: number) => void): Promise<{ status: number; body: PartBody }> {
   activePutParts++;
   return new Promise<{ status: number; body: PartBody }>((resolve, reject) => {
     const x = new XMLHttpRequest();
@@ -35,8 +37,28 @@ function putPart(url: string, body: Blob, range: string, signal: AbortSignal, pr
     // One listener per part, removed when the part ends, so a long upload keeps no finished requests alive.
     const stop = () => x.abort(), done = () => signal.removeEventListener('abort', stop);
     x.upload.onprogress = e => progress(e.loaded);
-    x.onload = () => { done(); let b: PartBody = null; try { const parsed: unknown = JSON.parse(x.responseText); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) b = parsed as PartBody; } catch { /* not JSON: the status says enough */ } resolve({ status: x.status, body: b }); };
-    x.onerror = () => { done(); resolve({ status: 0, body: null }); }; // a dropped connection: sent again, resuming at the server's received
+    const target = 'PUT /api/uploads/{id}';
+    x.onload = () => {
+      done();
+      let b: PartBody = null;
+      try {
+        const parsed: unknown = JSON.parse(x.responseText);
+        if (objectReply(parsed)) b = parsed;
+      } catch { /* the adapter still answers with the status */ }
+      const ok = x.status >= 200 && x.status < 300;
+      const usable = b && (typeof b.id === 'string' && b.id !== '' || resumeOffset(b.received));
+      reportFleetReply(target, {
+        status: x.status, ok, type: 'basic',
+        redirected: !!x.responseURL && x.responseURL !== new URL(url, location.href).href,
+        headers: { get: key => x.getResponseHeader(key) },
+      }, ok && !usable ? undefined : b, signal);
+      resolve({ status: x.status, body: b });
+    };
+    x.onerror = () => {
+      done();
+      // XHR hides the response on both a real transport error and a CORS-blocked Access redirect.
+      resolve({ status: 0, body: null }); // resume at the server's received position
+    };
     x.onabort = () => { done(); reject(new OpError('aborted', 0)); };
     signal.addEventListener('abort', stop, { once: true });
     x.send(body);
@@ -69,17 +91,24 @@ async function turn<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
 export function uploadFile(file: File, target: UploadTarget, signal: AbortSignal, progress: (fraction: number) => void): Promise<string> {
   return turn(signal, async () => {
     const begun = await op('artifact_upload_begin', { name: file.name || 'file', size: file.size, ...(file.type ? { mediaType: file.type } : {}), ...target }, { signal });
+    if (typeof begun.uploadId !== 'string' || !begun.uploadId || begun.url !== '/api/uploads/' + encodeURIComponent(begun.uploadId)
+        || !validOffset(begun.partBytes) || begun.partBytes === 0) {
+      reportFleetUnusable('artifact_upload_begin', signal);
+      throw new OpError('incomplete reply', 0);
+    }
     const part = begun.partBytes;
+    const resumeOffset = (offset: unknown): offset is number =>
+      validOffset(offset) && offset <= file.size && (offset === file.size || offset % part === 0);
     let first = 0, tries = 0, same = 0;
     for (;;) {
       if (signal.aborted) throw new OpError('aborted', 0);
       // With the whole file on the server (or an empty file) a bodyless probe asks for the artifact.
       const probe = first >= file.size, last = Math.min(file.size, first + part) - 1;
       const range = probe ? `bytes */${file.size}` : `bytes ${first}-${last}/${file.size}`;
-      const r = await putPart(begun.url, probe ? new Blob([]) : file.slice(first, last + 1), range, signal, sent => progress(file.size ? Math.min(1, (first + sent) / file.size) : 1));
+      const r = await putPart(begun.url, probe ? new Blob([]) : file.slice(first, last + 1), range, resumeOffset, signal, sent => progress(file.size ? Math.min(1, (first + sent) / file.size) : 1));
       if (r.status === 200 && r.body?.id) { progress(1); return r.body.id; }
       const received = r.body?.received;
-      if ((r.status === 200 || r.status === 409) && typeof received === 'number') {
+      if ((r.status === 200 || r.status === 409) && resumeOffset(received)) {
         // Progress resets the counters; the same answer again (a cut-off part, a finish running) waits a little longer.
         same = received > first && !r.body?.finishing ? 0 : same + 1;
         if (same > (r.body?.finishing ? 1000 : 8)) throw new OpError(r.body?.message ?? 'upload does not advance', r.status);

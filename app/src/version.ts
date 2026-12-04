@@ -10,6 +10,7 @@ import { access, accessGeneration, isAccessCurrent, onAccessInvalidated, onAcces
 import { flushPersist } from './persist.ts';
 import { hasReadyAttachments, uploadsInFlight } from './uploads.ts';
 import { navigate } from './router.ts';
+import { fleetRead, objectReply, reportFleetReply } from './errors.ts';
 
 type Versions = Ops['system_versions']['reply'];
 export const versions = cell<Versions | null>(null);
@@ -37,17 +38,26 @@ const own = () => assetsOf(document.head.innerHTML);
 /** A fresh copy of the page the site serves now; null when it cannot be read (offline, signed out, not the app). */
 async function servedAssets(): Promise<string | null> {
   try {
-    const r = await fetch('/home', { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: { accept: 'text/html' } });
-    if (r.type === 'opaqueredirect' || !r.ok || !r.headers.get('content-type')?.startsWith('text/html')) return null;
-    return assetsOf(await r.text()) || null;
+    const target = 'GET /{screen...}';
+    const r = await fleetRead(target, '/home', { cache: 'no-store', credentials: 'same-origin', headers: { accept: 'text/html' } });
+    if (!r.ok) return null;
+    const html = r.headers.get('content-type')?.startsWith('text/html') ? await r.text().catch(() => '') : '';
+    const assets = assetsOf(html);
+    reportFleetReply(target, r, assets || undefined);
+    return assets || null;
   } catch { return null; }
 }
 
 /** Probe whether the coordinator is reachable and authenticated without following Access login redirects. */
 export async function probeSiteRelease(): Promise<boolean> {
   try {
-    const r = await fetch('/ui-release.json', { cache: 'no-store', credentials: 'same-origin', redirect: 'manual' });
-    return r.type !== 'opaqueredirect' && r.ok;
+    const target = 'GET /ui-release.json';
+    const r = await fleetRead(target, '/ui-release.json', { cache: 'no-store', credentials: 'same-origin' });
+    if (!r.ok) return false;
+    void r.json().catch(() => undefined).then((data: unknown) => {
+      reportFleetReply(target, r, objectReply(data) && typeof data.version === 'string' ? data : undefined);
+    });
+    return true;
   } catch { return false; }
 }
 

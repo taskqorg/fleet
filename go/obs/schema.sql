@@ -48,3 +48,14 @@ TTL toDateTime(start) + INTERVAL 90 DAY
 SETTINGS non_replicated_deduplication_window = 1000;
 
 ALTER TABLE span MODIFY TTL toDateTime(start) + INTERVAL 90 DAY;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS coordinator_request_minute
+ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMM(minute)
+ORDER BY (minute, name)
+AS SELECT toStartOfMinute(start) AS minute, name,
+  countState() AS calls, quantileTDigestState(0.95)(duration_ns) AS duration
+FROM span
+WHERE service = 'coordinator' AND kind = 'server' AND outcome IN ('ok', 'error')
+  AND name != 'POST /api/hosts/poll'
+GROUP BY minute, name;

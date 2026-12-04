@@ -26,6 +26,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	if !ok {
 		return nil, fail(404, "Unknown operation")
 	}
+	nameHTTPSpan(q.ctx(), name)
 	sub := *q
 	sub.body = b
 	if h, ok := longOperations[name]; ok {

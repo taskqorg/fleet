@@ -206,13 +206,13 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 				return err
 			}
 		}
-		return problemsSyncExcept(q, triggerMonitorSource, current, func(cause string) *Problem {
+		return problemsSyncExcept(q, triggerMonitorSource, current, func(cause string) (*Problem, bool) {
 			_, rest, _ := strings.Cut(cause, "problem:trigger:")
 			rule, triggerID, _ := strings.Cut(rest, ":")
 			if unknown[triggerID] {
-				return &Problem{Cause: cause, Rule: rule, Text: "Fleet has no current scheduler observation for this trigger."}
+				return &Problem{Cause: cause, Rule: rule, Text: "Fleet has no current scheduler observation for this trigger."}, true
 			}
-			return nil
+			return nil, false
 		})
 	})
 	if err == nil {

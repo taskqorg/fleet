@@ -321,6 +321,7 @@ func (a *App) routes() http.Handler {
 			return
 		}
 		if !strings.HasPrefix(hr.URL.Path, "/api/") && appScreen != nil && appScreen(w, hr) {
+			hr.Pattern = "GET /{screen...}"
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")

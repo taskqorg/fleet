@@ -6,6 +6,7 @@ import { AccessChanged, access, accessGeneration, accessSignal, assertAccessGene
 export { AccessChanged } from './access.ts';
 import type { Ops } from '../../contracts/generated/ops.ts';
 import { setDraftBackend } from '../../packages/ui/src/drafts.ts';
+import { fleetFetch, objectReply, reportFleetReply } from './errors.ts';
 
 export const online = cell(typeof navigator === 'undefined' ? true : navigator.onLine);
 export const signedOut = cell(false);
@@ -38,21 +39,26 @@ let inFlight = 0, activeWriteOnce = 0;
 /** Operation requests sent and not yet answered, including active writeOnce retry loops; the app update waits for them (version.ts). A keepalive request outlives the page anyway. */
 export const requestsInFlight = () => inFlight + activeWriteOnce;
 async function request<K extends OpName>(name: K, body: unknown, signal: AbortSignal | undefined, fence: () => void, path = '/api/ops/' + name, keepalive = false): Promise<Ops[K]['reply']> {
-  if (keepalive) return send<Ops[K]['reply']>(body, signal, fence, path, true);
+  const target = path === '/api/tools' ? 'POST /api/tools' : name;
+  if (keepalive) return send<Ops[K]['reply']>(target, body, signal, fence, path, true);
   inFlight++;
-  try { return await send<Ops[K]['reply']>(body, signal, fence, path, false); } finally { inFlight--; }
+  try { return await send<Ops[K]['reply']>(target, body, signal, fence, path, false); } finally { inFlight--; }
 }
-async function send<R>(body: unknown, signal: AbortSignal | undefined, fence: () => void, path: string, keepalive: boolean): Promise<R> {
+async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal: AbortSignal | undefined, fence: () => void, path: string, keepalive: boolean): Promise<R> {
   fence();
   let r: Response;
-  try { r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
-  catch (e) { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
+  try { r = await fleetFetch(target, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
+  catch { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
   fence(); online.value = true;
   if (r.type === 'opaqueredirect' || r.status === 401) { signedOut.value = true; throw new OpError('signed out', r.status); }
-  const data = await r.json().catch(() => { fence(); if (signal?.aborted) throw new OpError('aborted', 0); if (r.ok) throw new OpError('incomplete reply', r.status); return {}; });
+  const decoded: unknown = await r.json().catch(() => undefined);
+  const data = objectReply(decoded) ? decoded : undefined;
   fence();
+  reportFleetReply(target, r, data, signal);
+  if (decoded === undefined && signal?.aborted) throw new OpError('aborted', 0);
+  if (!data && r.ok) throw new OpError('incomplete reply', r.status);
   if (r.status === 403 && data?.statusCode !== 403) { signedOut.value = true; throw new OpError('signed out', r.status); }
-  if (!r.ok) throw new OpError(data?.message || r.statusText, r.status);
+  if (!r.ok) throw new OpError(typeof data?.message === 'string' && data.message || r.statusText, r.status);
   return data as R;
 }
 

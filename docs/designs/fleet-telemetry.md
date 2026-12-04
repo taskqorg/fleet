@@ -209,7 +209,7 @@ Old executors ignore the new `Command` field (the schema allows unknown fields t
 *   **Payload-storage visibility diagnostics.** Full-access callers can opt in with `telemetry_summary {payloadStorageDiagnostics: true}`. The coordinator keeps observations for up to 64 `pass.payload-storage` roots from settled writer inserts, with completion, enqueue attempt, dequeue, INSERT dispatch and return times joined by trace ID. An insert failure includes only its error class. The latest absence SELECT records its dispatch and return, success, and, when it selected a payload-storage root, that trace ID and the ClickHouse clock used for the age calculation. The SELECT establishes that the selected root was visible during the read. Its clock is sampled during query analysis, so the precise snapshot and first visibility remain unknown. `telemetry_trace` can independently bracket visibility of the same root. Times use Unix microseconds. These process-local diagnostics emit no spans or extra queries. Queue-full events remain in the writer loss counters.
 *   **Executor and gateway** send spans to a separate route `POST /api/spans`, not the execution outbox: outbox ingest requires an `executionId`, and state events must not queue behind telemetry. The executor appends spans to `<data>/spans/<day>.jsonl` and ships them on its own loop after the outbox, in batches of up to 1,000 with a batch id; a rejected batch is retried, a malformed line is skipped and counted. Outbox sends do not create spans; their counts go into the heartbeat attrs. The gateway ships its existing spool on the same route, reusing the executor shipper code. The coordinator forwards accepted batches to ClickHouse with the same token.
 *   **Retention:** no TTL. Prune only when measured volume requires it, by whole oldest months, `kind = pass` first. A self-growth line in `telemetry_summary` shows bytes per day.
-*   **Rollup (stage 2):** materialized view `span_minute`, `AggregatingMergeTree` keyed by `(service, name, outcome, project_id, minute)` with count, `quantileTDigestState(duration_ns)` and token and unit sums. It ships with the baseline rules, so rules never scan 7 days of raw rows.
+*   **Request latency rollup:** the `coordinator_request_minute` materialized view keeps counts and p95 merge states by UTC minute and coordinator request name. It starts collecting on installation. The latency baseline reads this rollup. Raw spans supply exemplars from the latest hour. Other baseline rules still require the general `span_minute` rollup.
 *   **Off switch:** setting `telemetry.enabled` (default on). Off stops writes and the rules pass; the drop counter keeps counting.
 
 ### 5. Query surface
@@ -301,6 +301,7 @@ connection. A client cancellation or a checkout timeout with unoccupied slots do
 | `store-fill` | 1 | latest `store_free` or `disk_free` below the store's `free_space_warning` | store or host disk | `problem:store:<id>:fill` |
 | `stuck` | 1 | a running execution its host still confirms, with no stop requested, no span, no `event` and no CPU progress in its `execution.alive` readings for 30 minutes | execution | `problem:execution:<id>:stuck` |
 | `error-spike` | 1 | an operation's error ratio over 5 minutes above 50% with at least 10 calls | operation (client spans: `server.address`) | `problem:error-spike:<service>:<name>` |
+| `error-spike` (coordinator HTTP) | 1 | the same five-minute error-spike condition over coordinator server spans | coordinator HTTP operation or route | `problem:error-spike:coordinator:http:<name>` |
 | `unknown` | 1 | executions ended with no terminal span; `outbox_failed` rows; dropped spans above 0 | kind | `problem:unknown:<kind>` |
 | `orphan` | 1 | an execution end span with `fleet.orphans` above 0, or a `fleet-launch@…:<execution>` unit still running for an ended execution | execution | `problem:execution:<id>:orphans` |
 | `host-saturation` | 1 | each of 5 beats has load above core count, free memory below 5%, or swap occupancy above 80% | host | `problem:host:<id>:saturated` |
@@ -311,7 +312,7 @@ connection. A client cancellation or a checkout timeout with unoccupied slots do
 | `process-cpu` | 2 | a process's CPU seconds per beat above 0.9 x the CPU count for 10 beats, or above 3 x its own 7-day median | process on host | `problem:process-cpu:<host>:<process>` |
 | `process-leak` | 2 | a process's RSS rises in at least 50 of the last 60 beats and is above 2 x its 7-day median | process on host | `problem:process-leak:<host>:<process>` |
 | `error-burn` | 2 | 1-hour and 5-minute error ratios both above 14.4 x the operation's 7-day ratio | operation | `problem:error-burn:<service>:<name>` |
-| `latency` | 2 | 1-hour p95 above 2 x the 7-day p95, at least 20 calls | operation | `problem:latency:<service>:<name>` |
+| `latency` | 2 | 1-hour p95 above 2 x the preceding 7-day p95, at least 20 calls in the latest hour | coordinator HTTP operation or route | `problem:latency:coordinator:<name>` |
 | `cost` | 2 | tokens or credits per task, per experiment, per hour above 3 x the 7-day median; a subscription limit projected to run out before reset | project or subscription | `problem:cost:<subject>` |
 | `disk-growth`, `leftovers`, `personal-output`, `cleanup-failing`, `run-frequency` | 1 | as in [host cleanup, section 13](fleet-host-cleanup.md#13-rules) | host, project or subject | `problem:host:<id>:disk-growth`, `problem:host:<id>:leftovers`, `problem:project:<id>:personal-output`, `problem:host:<id>:cleanup-failing`, `problem:frequency:<subject>` |
 | `activity-flood` | 1 | one `(kind, group_key, title)` pattern exceeds 50 rows and 25% of all activity rows in the last three hours | system activity | `problem:digest:activity-flood` |
@@ -322,7 +323,9 @@ The coordinator evaluates these three conditions from PostgreSQL without model c
 
 All new keys start with `problem:` so the dispatch sweep, which withdraws any `host:`, `execution:`, `subscription:`, `placement:` or `budget:…:reached` cause it did not compute, never touches them. Rule results feed [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner), which groups them and closes them as conditions clear. `stuck` uses 30 minutes until stage 2 replaces it with the execution kind's own 7-day p99. A rule with no baseline yet (cold start: less than 7 days of rollup) does not fire.
 
-**When the watcher is down.** The coordinator counts failed inserts in memory. After 3 failed flushes in a row it opens `problem:telemetry:clickhouse` in Postgres directly. The rules pass records its last run in `telemetry_summary`; the System screen shows findings as stale when that is older than 3 minutes. If the coordinator itself is down, nothing fires; `/api/health` and the existing provider checks remain the outside view.
+Coordinator HTTP findings use server spans named for the known operation or the matched route pattern. The app shell has one normalized route, and unmatched requests use a fixed name. HTTP error spikes use the recorded HTTP outcome, with refusals contributing only to volume. Other spans keep their existing error-spike grouping. Latency uses completed successful and failed calls in whole UTC minutes. The host poll and browser stream use transport wait time, so neither contributes to request latency. A latency rule needs seven days of rollup coverage and baseline observations for its subject. Findings and Problems include exemplar trace IDs. A successful evaluation without the finding advances the existing clean-pass count. An unavailable span store or a cold rollup preserves the affected request Problems and breaks their clean-pass sequence.
+
+**When the watcher is down.** The coordinator counts failed inserts in memory. After 3 failed flushes in a row it opens `problem:telemetry:clickhouse` in Postgres directly. Telemetry reads report the last successful rules evaluation. The findings reply marks its snapshot stale when the span store is unconfigured, after a failed evaluation, before the first successful pass, or when the last successful pass is older than 3 minutes. If the coordinator itself is down, nothing fires; `/api/health` and the existing provider checks remain the outside view.
 
 ### 7. Spans and the audit journal
 
@@ -476,7 +479,7 @@ Wave 1 renames Go files, so this list names packages and areas, not file paths.
 
 ### Stage 2 (after a week of data)
 
-1.  `span_minute` rollup view; `error-burn`, `latency`, `cost` rules; `stuck` from p99; baseline column in `telemetry_summary`.
+1.  `coordinator_request_minute` and the coordinator HTTP `latency` rule are implemented. The general `span_minute` rollup, `error-burn`, `cost`, latency for other services, `stuck` from p99 and the baseline column in `telemetry_summary` remain targets.
 2.  `telemetry_query`; `pg_calls`, `pg_ms` summed in the store transaction wrapper; per-candidate route reasons as `event` rows.
 3.  The duty bot reads a problem's exemplar links in its problem conversation.
 
