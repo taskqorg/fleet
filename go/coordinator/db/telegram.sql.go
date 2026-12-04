@@ -1519,7 +1519,7 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
-LIMIT 50
+ORDER BY q.seq
 `
 
 type TelegramQuestionsToPushRow struct {
@@ -1534,7 +1534,7 @@ type TelegramQuestionsToPushRow struct {
 }
 
 // Open questions of a work item's conversation (a private chat's current one included) not yet sent to Telegram, with
-// where they go.
+// where they go. The caller limits the batch after checking delivery preferences.
 func (q *Queries) TelegramQuestionsToPush(ctx context.Context) ([]TelegramQuestionsToPushRow, error) {
 	rows, err := q.db.Query(ctx, telegramQuestionsToPush)
 	if err != nil {

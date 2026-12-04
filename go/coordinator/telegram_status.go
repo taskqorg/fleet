@@ -583,6 +583,7 @@ func telegramQueueRoomDecisions(q *Request, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	queued := 0
 	for _, x := range push {
 		triage, allowed, err := telegramRoomFailureSendAllowed(q, x.ID, x.WorkID, now)
 		if err != nil {
@@ -599,6 +600,10 @@ func telegramQueueRoomDecisions(q *Request, now time.Time) error {
 		}
 		if err := telegramQuestionMessage(q, "q:"+x.ID, x.ID, lang, x.ChatID, x.ThreadID, x.WorkID, x.SessionID, nil); err != nil {
 			return err
+		}
+		queued++
+		if queued == 50 {
+			break
 		}
 	}
 	return nil

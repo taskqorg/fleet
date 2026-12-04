@@ -335,4 +335,24 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 	if home.FailedTasks == nil || home.FailedTasks.Total != 1 {
 		t.Fatalf("unknown Telegram delivery hid the failure: %+v", home.FailedTasks)
 	}
+
+	lifecycleSQL(t, e, `INSERT INTO question(id, project_id, kind, text, data)
+		SELECT 'muted-triage-' || n, 'hello-world', 'operator_decision', 'Muted failure',
+			'{"taskFailureTriage":{"title":"Muted task","roomSessionId":"room-conversation"}}'::jsonb
+		FROM generate_series(1, 50) AS n`)
+	lifecycleSQL(t, e, `INSERT INTO question(id, project_id, session_id, kind, text)
+		VALUES ('ordinary-room-question', 'hello-world', 'room-conversation', 'agent_question', 'An ordinary question')`)
+	var prefs contract.PersonSettings
+	e.opInto(t, "person_settings_set", doc{"telegramNotify": doc{"choice": "off"}}, h, &prefs)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return telegramQueueRoomDecisions(q, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ordinary, muted int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE id='q:ordinary-room-question' AND state='pending'),
+		count(*) FILTER (WHERE id LIKE 'q:muted-triage-%') FROM telegram_outbox`).Scan(&ordinary, &muted); err != nil ||
+		ordinary != 1 || muted != 0 {
+		t.Fatalf("muted failures must not consume the batch: ordinary=%d, muted=%d, error=%v", ordinary, muted, err)
+	}
 }

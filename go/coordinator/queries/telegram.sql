@@ -253,7 +253,7 @@ SELECT * FROM telegram_work WHERE closed_at IS NULL AND last_at > clock_timestam
 
 -- name: TelegramQuestionsToPush :many
 -- Open questions of a work item's conversation (a private chat's current one included) not yet sent to Telegram, with
--- where they go.
+-- where they go. The caller limits the batch after checking delivery preferences.
 SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS session_id, w.id AS work_id, r.chat_id, r.thread_id
 FROM question q
 JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}') AND w.closed_at IS NULL
@@ -263,7 +263,7 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
-LIMIT 50;
+ORDER BY q.seq;
 
 -- name: TelegramPrivateDecisions :many
 -- Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
