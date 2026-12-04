@@ -1,0 +1,141 @@
+package main
+
+import (
+	"errors"
+	"strings"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"github.com/jackc/pgx/v5"
+)
+
+type taskYoutrackLink struct {
+	binding db.YoutrackBinding
+	issueID string
+}
+
+func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
+	var ref string
+	var bindings []db.YoutrackBindingsActiveRow
+	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+		if err := authorizeOp(q, "task_create"); err != nil {
+			return err
+		}
+		// The write dispatcher verifies and returns a prior receipt even during a YouTrack outage.
+		if rc != nil && deref(rc.key) != "" {
+			if _, err := q.db().ReceiptOf(q.ctx(), *rc.key); !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		_, err := typedOp(func(q *Request, r *contract.TaskCreateRequest) (struct{}, error) {
+			ref = deref(r.YoutrackIssue)
+			var err error
+			bindings, err = taskYoutrackBindings(q, r, ref)
+			return struct{}{}, err
+		})(q)
+		return err
+	})
+	if err != nil || ref == "" {
+		return err
+	}
+	for _, row := range bindings {
+		b := row.YoutrackBinding
+		if youtrackEntityID.MatchString(ref) && !youtrackScopeContains(b, ref) {
+			continue
+		}
+		call, release, err := youtrackBoundOpen(q.ctx(), q.app, b)
+		if err != nil {
+			return err
+		}
+		issue, err := youtrackResolveIssue(q.ctx(), call, b, ref)
+		release()
+		if errors.Is(err, errNotFound) || err == nil && !youtrackScopeContains(b, issue.ID) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		q.taskYoutrack = &taskYoutrackLink{binding: b, issueID: issue.ID}
+		return nil
+	}
+	return errNotFound
+}
+
+func taskYoutrackBindings(q *Request, r *contract.TaskCreateRequest, ref string) ([]db.YoutrackBindingsActiveRow, error) {
+	if !youtrackEntityID.MatchString(ref) && !youtrackIssueKey.MatchString(ref) {
+		return nil, fail(400, "Expected youtrackIssue as a readable key or immutable ID")
+	}
+	project, err := taskYoutrackProject(q, r)
+	if err != nil {
+		return nil, err
+	}
+	if project == "" {
+		return nil, fail(400, "youtrackIssue requires a Fleet project")
+	}
+	if !mayAccessProjectID(q.person, project) {
+		return nil, errNotFound
+	}
+	bindings, err := q.db().YoutrackBindingsActive(q.ctx(), &project)
+	if err != nil {
+		return nil, err
+	}
+	if len(bindings) == 0 {
+		return nil, fail(409, "The Fleet project has no active YouTrack binding")
+	}
+	return bindings, youtrackGrant(q, project, false)
+}
+
+func taskYoutrackProject(q *Request, r *contract.TaskCreateRequest) (string, error) {
+	if deref(r.BotId) != "" {
+		bot, err := readBotFull(q, *r.BotId)
+		if err != nil {
+			return "", err
+		}
+		if deref(r.ProjectId) != "" && *r.ProjectId != bot.ProjectId {
+			return "", fail(400, "Task project does not match bot project")
+		}
+		if q.agent != "" {
+			if err := botAuthorityCheck(q, &bot); err != nil {
+				return "", err
+			}
+		}
+		return bot.ProjectId, nil
+	}
+	if deref(r.ProjectId) != "" || q.agent == "" {
+		return deref(r.ProjectId), nil
+	}
+	e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:"))
+	if err != nil {
+		return "", err
+	}
+	s, err := sessionMaybe(q, e.SessionID)
+	if err != nil || s == nil || s.BotID == "" {
+		return "", err
+	}
+	return s.ProjectID, nil
+}
+
+func (l taskYoutrackLink) adopt(q *Request, project, taskID string) error {
+	if project != l.binding.ProjectID {
+		return fail(409, "Task project changed during YouTrack verification")
+	}
+	b, err := q.db().YoutrackBindingGet(q.ctx(), l.binding.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (b.Disconnected || b.Revision != l.binding.Revision) {
+		return fail(409, "YouTrack binding changed. Retry task creation")
+	}
+	if err != nil {
+		return err
+	}
+	if _, _, err := youtrackEnabled(q, b); err != nil {
+		return err
+	}
+	n, err := q.db().YoutrackTaskAdopt(q.ctx(), db.YoutrackTaskAdoptParams{Instance: b.Instance, IssueID: l.issueID,
+		BindingID: b.ID, ProjectID: b.ProjectID, TaskID: &taskID})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fail(409, "YouTrack issue is already correlated")
+	}
+	return youtrackQueueComment(q, b, l.issueID, "link", "link")
+}

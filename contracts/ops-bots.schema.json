@@ -22,7 +22,7 @@
       "errors": [400,403,404,409],
       "auth": "person",
       "agent": "tool",
-      "description": "Queue a zero-PII YouTrack comment for a correlated Fleet task's open question or current result offer. milestoneId is the Fleet question or acceptance question ID. Replaying the same milestone reuses its durable write and reports the last confirmed outcome. recheck: true expedites the safe readback of an unknown write."
+      "description": "Queue a zero-PII YouTrack comment for a correlated Fleet task's open question or current result offer. milestoneId is the Fleet question or acceptance question ID. Use link or accepted to inspect an existing coordinator notice. Replaying the same milestone reuses its durable write and reports the last confirmed outcome. recheck: true expedites the safe readback of an unknown write."
     },
     "bot_list": {
       "read": true,

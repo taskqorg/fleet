@@ -1680,6 +1680,9 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string) error {
 	}); err != nil {
 		return err
 	}
+	if err := queueYoutrackAcceptance(q, id); err != nil {
+		return err
+	}
 	return deliveredTeardown(q, id)
 }
 
@@ -1780,6 +1783,7 @@ type newTask struct {
 	CompletionRequirements                                  json.RawMessage
 	DependsOn                                               []string
 	Held                                                    bool // a Held task: paused before its first queue (fleet-pm-agent.md §4)
+	Youtrack                                                *taskYoutrackLink
 }
 
 func createTask(q *Request, v newTask) (string, error) {
@@ -1907,6 +1911,11 @@ func createTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
+	if v.Youtrack != nil {
+		if err := acquireTxLock(q, "bot:"+v.Youtrack.binding.BotID); err != nil {
+			return "", err
+		}
+	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
 		HeldBy: heldBy, HeldByName: heldByName,
@@ -1931,6 +1940,11 @@ func createTask(q *Request, v newTask) (string, error) {
 	}
 	if resolvedBotID != "" {
 		if err := linkBotTask(q, resolvedBotID, id, deref(v.ProjectID), linkKind, v.CreatedBy, linkSessionID, linkExecID); err != nil {
+			return "", err
+		}
+	}
+	if v.Youtrack != nil {
+		if err := v.Youtrack.adopt(q, deref(v.ProjectID), id); err != nil {
 			return "", err
 		}
 	}
@@ -2474,6 +2488,9 @@ func init() {
 		if r.Title == "" || len([]rune(r.Title)) > 500 {
 			return contract.TaskDetail{}, fail(400, "Expected title")
 		}
+		if r.YoutrackIssue != nil && q.taskYoutrack == nil {
+			return contract.TaskDetail{}, fail(409, "YouTrack issue verification is missing. Retry task creation")
+		}
 		deps := []string{}
 		for _, d := range r.DependsOn {
 			if d == "" || len(d) > 200 {
@@ -2483,7 +2500,8 @@ func init() {
 		}
 		id, err := createTask(q, newTask{ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title, ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority,
 			CompletionRequirements: r.CompletionRequirements, ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
-			DependsOn: deps, BlocksTaskID: deref(r.BlocksTaskId), Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held)})
+			DependsOn: deps, BlocksTaskID: deref(r.BlocksTaskId), Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held),
+			Youtrack: q.taskYoutrack})
 		if err != nil {
 			return contract.TaskDetail{}, err
 		}

@@ -41,9 +41,24 @@ func youtrackQueueComment(q *Request, b db.YoutrackBinding, issue, milestone, ki
 	return kitNotify(q, youtrackComments)
 }
 
+func queueYoutrackAcceptance(q *Request, taskID string) error {
+	link, err := q.db().YoutrackTaskByID(q.ctx(), &taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b, err := q.db().YoutrackBindingGet(q.ctx(), link.BindingID)
+	if err != nil || b.Disconnected {
+		return err
+	}
+	return youtrackQueueComment(q, b, link.IssueID, "accepted", "accepted")
+}
+
 func youtrackCommentSync(q *Request, r *contract.YoutrackCommentSyncRequest) (contract.YoutrackCommentSyncReply, error) {
 	var out contract.YoutrackCommentSyncReply
-	if r.TaskId == "" || r.MilestoneId != "link" && !botIDPattern.MatchString(r.MilestoneId) {
+	if r.TaskId == "" || r.MilestoneId != "link" && r.MilestoneId != "accepted" && !botIDPattern.MatchString(r.MilestoneId) {
 		return out, fail(400, "Expected a task and Fleet milestone ID")
 	}
 	link, err := q.db().YoutrackTaskByID(q.ctx(), &r.TaskId)
@@ -66,7 +81,7 @@ func youtrackCommentSync(q *Request, r *contract.YoutrackCommentSyncRequest) (co
 	id := youtrackCommentID(b, link.IssueID, r.MilestoneId)
 	work, err := q.db().YoutrackCommentGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if r.MilestoneId == "link" {
+		if r.MilestoneId == "link" || r.MilestoneId == "accepted" {
 			return out, errNotFound
 		}
 		if b.Disconnected {
@@ -188,8 +203,9 @@ func (p youtrackPosted) valid() bool {
 }
 
 type youtrackCommentResult struct {
-	Post youtrackPosted
-	Err  error
+	Post     youtrackPosted
+	Resolved bool
+	Err      error
 }
 
 type youtrackNotPosted struct {
@@ -200,6 +216,9 @@ type youtrackNotPosted struct {
 func (e *youtrackNotPosted) Error() string { return e.Reason }
 
 func youtrackCommentError(err error) string {
+	if errors.Is(err, errYoutrackResolutionUnknown) {
+		return "youtrack-resolution-unknown"
+	}
 	if errors.Is(err, errYoutrackCommentUnknown) {
 		return "youtrack-comment-unknown"
 	}
@@ -230,6 +249,10 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 		if result.Err != nil {
 			return result.Err
 		}
+		if work.Kind == "accepted" && !result.Resolved {
+			return q.db().YoutrackCommentRecordPost(q.ctx(), db.YoutrackCommentRecordPostParams{
+				ID: work.ID, CommentID: &result.Post.ID, ProviderCreatedMs: &result.Post.Created})
+		}
 		return q.db().YoutrackCommentConfirm(q.ctx(), db.YoutrackCommentConfirmParams{ID: work.ID, At: &now, CommentID: &result.Post.ID, ProviderCreatedMs: &result.Post.Created})
 	}
 	b, err := q.db().YoutrackBindingGet(q.ctx(), work.BindingID)
@@ -243,7 +266,8 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	if work.SentAt != nil {
+	accepted := work.Kind == "accepted"
+	if work.SentAt != nil && !accepted {
 		c.Call = func(ctx context.Context) any { return youtrackCommentLookup(ctx, q.app, b, work) }
 		return nil
 	}
@@ -256,15 +280,17 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 	if err := kitLock(q, "task:"+*link.TaskID); err != nil {
 		return err
 	}
-	_, bot, err := youtrackEnabled(q, b)
-	if err != nil {
-		return err
-	}
-	if err := botAuthorityCheck(q, &bot); err != nil {
-		return err
-	}
-	if err := youtrackReviewerAccess(q, b); err != nil {
-		return err
+	if !accepted {
+		_, bot, err := youtrackEnabled(q, b)
+		if err != nil {
+			return err
+		}
+		if err := botAuthorityCheck(q, &bot); err != nil {
+			return err
+		}
+		if err := youtrackReviewerAccess(q, b); err != nil {
+			return err
+		}
 	}
 	t, err := q.db().TaskGet(q.ctx(), *link.TaskID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && t.State == db.TaskStateCancelled {
@@ -273,7 +299,20 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	if work.Kind != "link" {
+	if accepted {
+		if t.State != db.TaskStateCompleted || t.AcceptedAt == nil {
+			return errKitSkip
+		}
+		post := youtrackPosted{ID: deref(work.CommentID), Created: valueOr(work.ProviderCreatedMs)}
+		if post.valid() {
+			c.Call = func(ctx context.Context) any { return youtrackCloseAccepted(ctx, q.app, b, work.IssueID, post) }
+			return nil
+		}
+		if work.SentAt != nil {
+			c.Call = func(ctx context.Context) any { return youtrackCommentLookup(ctx, q.app, b, work) }
+			return nil
+		}
+	} else if work.Kind != "link" {
 		if _, err := youtrackMilestone(q, b, t.ID, work.Milestone); err != nil {
 			if errors.Is(err, errNotFound) || errors.Is(err, errYoutrackMilestoneClosed) {
 				return youtrackSkipComment(q, work.ID, "Fleet milestone is closed or superseded")
@@ -290,7 +329,8 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 	}
 	work.SentAt = &now
 	text := youtrackCommentText(work, firstString(deref(t.Code), t.ID))
-	c.Call = func(ctx context.Context) any { return youtrackCommentPost(ctx, q.app, b, work, text) }
+	structuredLink := work.Kind == "link" && deref(t.CreatedBy) != "youtrack"
+	c.Call = func(ctx context.Context) any { return youtrackCommentPost(ctx, q.app, b, work, text, structuredLink) }
 	return nil
 }
 
@@ -309,26 +349,22 @@ func youtrackCommentText(w db.YoutrackCommentWork, task string) string {
 		title = "Fleet has an open question for the project reviewer."
 	case "result":
 		title = "A Fleet result is ready for the project reviewer."
+	case "accepted":
+		title = "The Fleet task was accepted."
 	}
 	return title + " [Open the Fleet task](https://fleet.ufobe.com/tasks/" + url.PathEscape(task) + ").\n\n" + youtrackCommentMarker(w)
 }
 
-var errYoutrackCommentUnknown = errors.New("YouTrack comment outcome is unknown")
+var (
+	errYoutrackCommentUnknown    = errors.New("YouTrack comment outcome is unknown")
+	errYoutrackResolutionUnknown = errors.New("YouTrack issue resolution could not be confirmed")
+)
 
-func youtrackCommentPost(ctx context.Context, a *App, b db.YoutrackBinding, work db.YoutrackCommentWork, text string) youtrackCommentResult {
+func youtrackCommentPost(ctx context.Context, a *App, b db.YoutrackBinding, work db.YoutrackCommentWork, text string, structuredLink bool) youtrackCommentResult {
 	noPost := func(reason string) youtrackCommentResult {
 		return youtrackCommentResult{Err: &youtrackNotPosted{At: *work.SentAt, Reason: reason}}
 	}
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		live, err := q.db().YoutrackBindingGet(q.ctx(), b.ID)
-		if err != nil {
-			return err
-		}
-		if live.Disconnected || live.Revision != b.Revision {
-			return errNotFound
-		}
-		return youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0)
-	}); err != nil {
+	if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
 		return noPost("YouTrack binding or project grant changed")
 	}
 	call, release, err := youtrackBoundOpen(ctx, a, b)
@@ -337,7 +373,8 @@ func youtrackCommentPost(ctx context.Context, a *App, b db.YoutrackBinding, work
 	}
 	defer release()
 	issue, err := youtrackReadIssue(ctx, call, b, work.IssueID)
-	if err != nil || issue.Resolved != nil || issue.assignee() != b.BotUserID && issue.assignee() != b.ReviewerUserID {
+	accepted := work.Kind == "accepted"
+	if err != nil || !accepted && !structuredLink && (issue.Resolved != nil || issue.assignee() != b.BotUserID && issue.assignee() != b.ReviewerUserID) {
 		return noPost("YouTrack issue is outside the active handoff")
 	}
 	line := call(ctx, "handoff_post_comment", map[string]string{"issue": work.IssueID, "text": text})
@@ -351,6 +388,47 @@ func youtrackCommentPost(ctx context.Context, a *App, b db.YoutrackBinding, work
 		return noPost("YouTrack gateway refused before sending the comment")
 	}
 	return youtrackCommentResult{Err: errYoutrackCommentUnknown}
+}
+
+func youtrackLiveCommentGrant(ctx context.Context, a *App, b db.YoutrackBinding) error {
+	return a.store.Read(ctx, nil, func(q *Request) error {
+		live, err := q.db().YoutrackBindingGet(q.ctx(), b.ID)
+		if err != nil {
+			return err
+		}
+		if live.Disconnected || live.Revision != b.Revision {
+			return errNotFound
+		}
+		return youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0)
+	})
+}
+
+func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id string, post youtrackPosted) youtrackCommentResult {
+	unknown := youtrackCommentResult{Err: errYoutrackResolutionUnknown}
+	if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
+		return unknown
+	}
+	call, release, err := youtrackBoundOpen(ctx, a, b)
+	if err != nil {
+		return unknown
+	}
+	defer release()
+	issue, err := youtrackReadIssue(ctx, call, b, id)
+	if err != nil {
+		return unknown
+	}
+	if issue.Resolved == nil {
+		if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
+			return unknown
+		}
+		call(ctx, "handoff_resolve", map[string]string{"issue": id})
+		// A successful command response or an ambiguous timeout both require the same readback.
+		live, err := youtrackReadIssue(ctx, call, b, id)
+		if err != nil || live.Resolved == nil {
+			return unknown
+		}
+	}
+	return youtrackCommentResult{Post: post, Resolved: true}
 }
 
 func youtrackDefiniteRefusal(line contract.CallLine) bool {
@@ -368,7 +446,11 @@ func youtrackCurrentGrant(ctx context.Context, a *App, b db.YoutrackBinding) err
 
 func youtrackCommentLookup(ctx context.Context, a *App, b db.YoutrackBinding, w db.YoutrackCommentWork) youtrackCommentResult {
 	unknown := youtrackCommentResult{Err: errYoutrackCommentUnknown}
-	if err := youtrackCurrentGrant(ctx, a, b); err != nil {
+	grant := youtrackCurrentGrant
+	if w.Kind == "accepted" {
+		grant = youtrackLiveCommentGrant
+	}
+	if err := grant(ctx, a, b); err != nil {
 		return unknown
 	}
 	call, release, err := youtrackBoundOpen(ctx, a, b)

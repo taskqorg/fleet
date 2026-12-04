@@ -883,8 +883,11 @@ func TestYouTrackCatalogue(t *testing.T) {
 	// The service projection requires both the dedicated service identity and the underlying project tool grant.
 	handoffPath := "/v1/call/youtrack/handoff_issue"
 	handoffBody := `{"issue":"2-31"}`
+	resolvePath := "/v1/call/youtrack/handoff_resolve"
 	status, _, _ := gw.raw("POST", handoffPath, "Bearer "+testToken, handoffBody)
 	expect(t, status, 404, "a normal agent cannot call the handoff projection")
+	status, _, _ = gw.raw("POST", resolvePath, "Bearer "+testToken, handoffBody)
+	expect(t, status, 404, "a normal agent cannot call handoff resolution")
 	service := map[string]any{"sha256": sha(testToken), "executionId": "youtrack-read:test", "projectId": "fleet",
 		"systemActor": "coordinator", "connections": []string{"youtrack"}}
 	snap["tokens"] = []map[string]any{service}
@@ -898,12 +901,20 @@ func TestYouTrackCatalogue(t *testing.T) {
 	status, _, _ = gw.raw("POST", handoffPath, "Bearer "+testToken, handoffBody)
 	expect(t, status, 200, "the project handoff service can read a minimal issue projection")
 	expect(t, (<-got).path, "/api/issues/2-31", "handoff reads by immutable ID")
-	tools = slices.DeleteFunc(tools, func(n string) bool { return n == "issue_get" })
+	status, _, _ = gw.raw("POST", resolvePath, "Bearer "+testToken, `{"issue":"2-31","query":"State Open"}`)
+	expect(t, status, 400, "handoff resolution accepts only an issue ID")
+	status, _, _ = gw.raw("POST", resolvePath, "Bearer "+testToken, handoffBody)
+	expect(t, status, 403, "handoff resolution reports provider refusal")
+	expect(t, <-got, seen{"POST", "/api/commands", "", "", "Bearer invented-youtrack-key",
+		`{"issues":[{"id":"2-31"}],"query":"State Done"}`}, "handoff uses the fixed command")
+	tools = slices.DeleteFunc(tools, func(n string) bool { return n == "issue_get" || n == "command" })
 	snap["connections"].(map[string]any)["youtrack"].(map[string]any)["tools"] = tools
 	gw.write(snap)
 	gw.adopt(func(h map[string]any) bool { return field(h, "snapshot", "revision") == gw.revision })
 	status, _, _ = gw.raw("POST", handoffPath, "Bearer "+testToken, handoffBody)
 	expect(t, status, 404, "revoked issue_get denies the minimal projection")
+	status, _, _ = gw.raw("POST", resolvePath, "Bearer "+testToken, handoffBody)
+	expect(t, status, 404, "revoked command denies handoff resolution")
 
 }
 

@@ -52,7 +52,10 @@ func youtrackGrant(q *Request, project string, wholeProject bool) error {
 	if retired {
 		return errNotFound
 	}
-	c, err := apiConnectionMaybe(q, "connection:"+youtrackConnection)
+	// The coordinator uses this global connection under its project grant.
+	c, err := unscoped(q, func() (*apiConnection, error) {
+		return apiConnectionMaybe(q, "connection:"+youtrackConnection)
+	})
 	if err != nil {
 		return err
 	}

@@ -43,6 +43,11 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		sub.tx = nil
 		sub.accessTx = nil
 	}
+	if name == "task_create" && jsonGiven(recOf(b)["youtrackIssue"]) {
+		if err := prepareTaskYoutrackOp(&sub, rc); err != nil {
+			return nil, err
+		}
+	}
 	var out any
 	run := func(sub *Request) error {
 		err := authorizeOp(sub, name)

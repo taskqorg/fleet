@@ -12,6 +12,7 @@ JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
 JOIN bot ON bot.id = b.bot_id
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
 WHERE t.enabled AND t.preset_id = 'youtrack-project' AND NOT bot.paused AND NOT b.disconnected
+  AND (sqlc.narg(project_id)::text IS NULL OR b.project_id = sqlc.narg(project_id))
 ORDER BY b.id;
 
 -- name: YoutrackBindingInsert :exec
@@ -61,7 +62,7 @@ JOIN youtrack_task l ON l.binding_id = w.binding_id AND l.issue_id = w.issue_id
 JOIN youtrack_binding b ON b.id = w.binding_id
 LEFT JOIN task t ON t.id = l.task_id
 WHERE w.confirmed_at IS NULL AND w.skip_reason IS NULL AND w.next_attempt_at <= @at
-  AND (w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
+  AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
 ORDER BY w.next_attempt_at, w.id LIMIT @lim;
 
 -- name: YoutrackCommentStart :execrows
@@ -70,6 +71,10 @@ UPDATE youtrack_comment_work SET sent_at = @at WHERE id = @id AND sent_at IS NUL
 -- name: YoutrackCommentConfirm :exec
 UPDATE youtrack_comment_work SET confirmed_at = @at, comment_id = @comment_id, provider_created_ms = @provider_created_ms
 WHERE id = @id;
+
+-- name: YoutrackCommentRecordPost :exec
+UPDATE youtrack_comment_work SET comment_id = @comment_id, provider_created_ms = @provider_created_ms
+WHERE id = @id AND comment_id IS NULL;
 
 -- name: YoutrackTaskWait :one
 SELECT q.kind, q.addressed_to, w.sent_at, w.provider_created_ms
