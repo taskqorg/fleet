@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	coordinatorSpikePrefix = "problem:error-spike:coordinator:"
+	coordinatorSpikePrefix = "problem:error-spike:coordinator:http:"
 	requestLatencyPrefix   = "problem:latency:coordinator:"
 )
 
@@ -40,15 +40,16 @@ var (
 )
 
 var (
-	rulesMu        sync.Mutex
-	rulesLast      time.Time
-	rulesFindings  []contract.Finding
-	rulesDigests   map[string]string
-	rulesDigestAt  time.Time
-	rulesSince     = map[string]string{} // cause to when it first fired, while it keeps firing
-	rulesDropped   int64                 // the writer's drop count when it last rose
-	rulesDroppedAt time.Time             // when it last rose
-	passIntervals  sync.Map              // pass name to its period, filled by every
+	rulesMu         sync.Mutex
+	rulesLast       time.Time
+	rulesIncomplete bool
+	rulesFindings   []contract.Finding
+	rulesDigests    map[string]string
+	rulesDigestAt   time.Time
+	rulesSince      = map[string]string{} // cause to when it first fired, while it keeps firing
+	rulesDropped    int64                 // the writer's drop count when it last rose
+	rulesDroppedAt  time.Time             // when it last rose
+	passIntervals   sync.Map              // pass name to its period, filled by every
 )
 
 // payloadStorageAbsenceRead is the latest SELECT, guarded by rulesMu.
@@ -63,7 +64,14 @@ func init() {
 
 // rulesPass runs every rule, groups the findings and syncs them as questions. With no span store the span rules are
 // skipped; with the store refusing, every rule is skipped (problem:telemetry:clickhouse covers it).
-func rulesPass(ctx context.Context, a *App) error {
+func rulesPass(ctx context.Context, a *App) (passErr error) {
+	defer func() {
+		if passErr != nil {
+			rulesMu.Lock()
+			rulesIncomplete = true
+			rulesMu.Unlock()
+		}
+	}()
 	digestFindings, digestErr := digestStateRules(ctx, a)
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
 	more, active, err := stateRules(ctx, a)
@@ -146,7 +154,7 @@ func rulesPass(ctx context.Context, a *App) error {
 	rulesSince = since
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
-		return !spanEvaluated && strings.HasPrefix(cause, coordinatorSpikePrefix) ||
+		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
 			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix)
 	}
 	var ps []Problem
@@ -177,11 +185,16 @@ func rulesPass(ctx context.Context, a *App) error {
 	}); err != nil {
 		return err
 	}
+	passErr = errors.Join(spanErr, latencyErr, diskErr, digestErr)
 	rulesMu.Lock()
-	rulesLast, rulesFindings = time.Now(), append(fs, digestFindings...)
+	rulesIncomplete = passErr != nil
+	if !rulesIncomplete {
+		rulesLast = time.Now()
+	}
+	rulesFindings = append(fs, digestFindings...)
 	sort.Slice(rulesFindings, func(i, j int) bool { return rulesFindings[i].Cause < rulesFindings[j].Cause })
 	rulesMu.Unlock()
-	return errors.Join(spanErr, latencyErr, diskErr, digestErr)
+	return passErr
 }
 
 // digestStateRules has a separate sync source so an unavailable digest observation
@@ -326,12 +339,14 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 	var spikes []struct {
 		Service, Name, HostID string
 		Calls, Errors         uint64
+		CoordinatorHTTP       uint8
 		Exemplars             []string
 	}
 	if err := spanStore.Query(ctx, `SELECT service AS Service, if(kind = 'client', concat(name, ' ', attrs['server.address']), name) AS Name,
+	(service = 'coordinator' AND kind = 'server') AS CoordinatorHTTP,
 	if(service = 'coordinator', '', host_id) AS HostID, count() AS Calls, countIf(outcome = 'error') AS Errors, groupUniqArrayIf(5)(trace_id, outcome = 'error') AS Exemplars
 	FROM span WHERE start >= now64() - toIntervalSecond({w:UInt32}) AND kind IN ('server', 'client', 'internal', 'pass')
-	GROUP BY service, Name, HostID HAVING Calls >= {n:UInt32} AND Errors / Calls > {r:Float64}`,
+	GROUP BY service, Name, HostID, CoordinatorHTTP HAVING Calls >= {n:UInt32} AND Errors / Calls > {r:Float64}`,
 		map[string]string{"w": strconv.Itoa(int(ruleSpikeWindow.Seconds())), "n": strconv.Itoa(ruleSpikeCalls), "r": strconv.FormatFloat(ruleSpikeRatio, 'f', -1, 64)}, &spikes); err != nil {
 		return nil, err
 	}
@@ -339,6 +354,9 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		ratio := float64(s.Errors) / float64(s.Calls)
 		name := cleanName(s.Name)
 		cause := "problem:error-spike:" + s.Service + ":" + name
+		if s.CoordinatorHTTP != 0 {
+			cause = coordinatorSpikePrefix + name
+		}
 		where := ""
 		if s.HostID != "" {
 			cause, where = cause+"@"+s.HostID, " on "+s.HostID
@@ -375,7 +393,7 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, error) {
 				quantileTDigestMergeIf(0.95)(duration, minute < recent) / 1e6 AS baseline_ms
 			FROM coordinator_request_minute
 			WHERE minute >= baseline_start AND minute < through
-				AND (SELECT min(minute) FROM coordinator_request_minute) <= baseline_start
+				AND (SELECT minute FROM coordinator_request_minute ORDER BY minute LIMIT 1) <= baseline_start
 			GROUP BY name
 			HAVING countMergeIf(calls, minute >= recent) >= 20
 				AND countMergeIf(calls, minute < recent) > 0
@@ -539,9 +557,9 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 	rulesMu.Lock()
 	defer rulesMu.Unlock()
 	out := contract.TelemetryFindingsReply{Findings: []contract.Finding{}}
+	out.Stale = ptr(rulesIncomplete || rulesLast.IsZero() || time.Since(rulesLast) > telemetryStale)
 	if !rulesLast.IsZero() {
 		out.RulesLastRun = ptr(rulesLast.UTC().Format(time.RFC3339))
-		out.Stale = ptr(time.Since(rulesLast) > telemetryStale)
 	}
 	full := fullAccess(q.person)
 	for _, f := range rulesFindings {

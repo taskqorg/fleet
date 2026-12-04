@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { ComposerAttachment } from '../../packages/ui/src/index.ts';
 import { readValue, type MaybeAccessor } from './signal.ts';
 import { op, OpError } from './api.ts';
-import { reportFleetReply, reportFleetTransport } from './errors.ts';
+import { objectReply, reportFleetReply, reportUploadTransport } from './errors.ts';
 
 export type UploadTarget = { sessionId?: string; projectId?: string | null };
 type Item = ComposerAttachment & { artifactId?: string; done: Promise<string>; abort: AbortController };
@@ -42,18 +42,20 @@ function putPart(url: string, body: Blob, range: string, signal: AbortSignal, pr
       let b: PartBody = null;
       try {
         const parsed: unknown = JSON.parse(x.responseText);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) b = parsed as PartBody;
+        if (objectReply(parsed)) b = parsed;
       } catch { /* the adapter still answers with the status */ }
+      const ok = x.status >= 200 && x.status < 300;
+      const usable = b && (typeof b.id === 'string' && b.id !== '' || Number.isSafeInteger(b.received));
       reportFleetReply(target, {
-        status: x.status, ok: x.status >= 200 && x.status < 300, type: 'basic',
+        status: x.status, ok, type: 'basic',
         redirected: !!x.responseURL && x.responseURL !== new URL(url, location.href).href,
         headers: { get: key => x.getResponseHeader(key) },
-      }, b ?? undefined, signal);
+      }, ok && !usable ? undefined : b, signal);
       resolve({ status: x.status, body: b });
     };
     x.onerror = () => {
       done();
-      reportFleetTransport(target, signal);
+      void reportUploadTransport(signal);
       resolve({ status: 0, body: null }); // resume at the server's received position
     };
     x.onabort = () => { done(); reject(new OpError('aborted', 0)); };

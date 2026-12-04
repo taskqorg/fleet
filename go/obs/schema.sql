@@ -53,7 +53,6 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS coordinator_request_minute
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(minute)
 ORDER BY (minute, name)
-TTL minute + INTERVAL 90 DAY
 AS SELECT toStartOfMinute(start) AS minute, name,
   countState() AS calls, quantileTDigestState(0.95)(duration_ns) AS duration
 FROM span

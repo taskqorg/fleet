@@ -86,8 +86,12 @@ function captureEdge(edge: EdgeFailure) {
   }, { data: { fleetRequestEdge: edge } });
 }
 
-export function reportFleetTransport(target: RequestTarget, signal?: AbortSignal | null) {
+function reportFleetTransport(target: RequestTarget, signal?: AbortSignal | null) {
   if (!signal?.aborted) captureEdge({ target, kind: 'transport' });
+}
+
+export function objectReply(data: unknown): data is Record<string, unknown> {
+  return data !== null && typeof data === 'object' && !Array.isArray(data);
 }
 
 type FleetResponse = Pick<Response, 'status' | 'ok' | 'type' | 'redirected'> & { headers: Pick<Headers, 'get'> };
@@ -102,9 +106,21 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
     if (data === undefined) captureEdge({ target, kind: 'reply', status: r.status });
     return;
   }
-  if (data && typeof data === 'object' && 'statusCode' in data && data.statusCode === r.status
-      && 'error' in data && typeof data.error === 'string' && 'message' in data && typeof data.message === 'string') return;
+  if (objectReply(data) && data.statusCode === r.status
+      && typeof data.error === 'string' && typeof data.message === 'string') return;
   captureEdge({ target, kind: 'http', status: r.status });
+}
+
+/** XHR follows Access redirects. A CORS refusal then looks like a network failure.
+ * Read identity through the same Access app with redirects disabled, outside the reporting adapter. */
+export async function reportUploadTransport(signal: AbortSignal) {
+  if (!enabled || signal.aborted) return;
+  const identity = await fetch('/api/ops/me', {
+    method: 'POST', body: '{}', headers: { 'content-type': 'application/json' },
+    credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal,
+  }).catch(() => undefined);
+  if (!identity || !ignoreResponse(identity)) reportFleetTransport('PUT /api/uploads/{id}', signal);
+  await identity?.body?.cancel().catch(() => {});
 }
 
 export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit) {
@@ -120,10 +136,23 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
 export async function fleetRead(target: RequestTarget, url: string, init: RequestInit = {}) {
   const r = await fleetFetch(target, url, { redirect: 'manual', ...init });
   if (enabled && !r.ok && !ignoreResponse(r)) {
-    const data: unknown = r.headers.get('content-type')?.includes('json') ? await r.clone().json().catch(() => undefined) : undefined;
-    reportFleetReply(target, r, data);
+    if (r.headers.get('content-type')?.includes('json')) {
+      void r.clone().json().catch(() => undefined).then((data: unknown) => reportFleetReply(target, r, data));
+    } else {
+      reportFleetReply(target, r, undefined);
+    }
   }
   return r;
+}
+
+export async function resultJSON(r: Response): Promise<unknown> {
+  let data: unknown;
+  try {
+    data = await r.json();
+    return data;
+  } finally {
+    if (r.ok) reportFleetReply('GET /api/results/{id}', r, objectReply(data) ? data : undefined);
+  }
 }
 
 /** A render crash caught by the app's boundary (it is not an uncaught error, so the global handlers do not see it). */
