@@ -55,6 +55,8 @@ func TestTaskFailureTriage(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome)
 			VALUES ($1,$2,'A failed import','in_progress',$3,'Preserve the full original brief')`, id, project, testOwnerEmail)
 		if index == 3 {
+			lifecycleSQL(t, e, `UPDATE task SET priority='urgent', result_destination='Retain the report',
+				completion_requirements='{"requiresHuman":true}' WHERE id=$1`, id)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,problem)
 				VALUES ('failed-import','agent_run','failed','confirmed',$1,$2,'step:provider-429:internal-details')`, id, project)
 		}
@@ -160,13 +162,21 @@ func TestTaskFailureTriage(t *testing.T) {
 	var ref contract.EntityResolveReply
 	e.opInto(t, "entity_resolve", doc{"code": followUpCode}, h, &ref)
 	e.opInto(t, "task_get", doc{"taskId": ref.Id}, h, &followUp)
-	if followUp.State != contract.TaskStateQueued || deref(followUp.ExpectedOutcome) != deref(tasks[3].ExpectedOutcome) ||
-		deref(followUp.ProjectId) != "hello-world" || len(followUp.Executions) != 0 {
+	source := tasks[3]
+	if followUp.State != contract.TaskStateQueued || followUp.Title != source.Title || followUp.Priority != source.Priority ||
+		deref(followUp.ExpectedOutcome) != deref(source.ExpectedOutcome) ||
+		deref(followUp.ResultDestination) != deref(source.ResultDestination) ||
+		string(followUp.CompletionRequirements) != string(source.CompletionRequirements) ||
+		deref(followUp.ProjectId) != deref(source.ProjectId) || len(followUp.Executions) != 0 {
 		t.Fatalf("retry must create a clean follow-up: %+v", followUp)
 	}
 	if n := logicalCount(`SELECT count(*) FROM telegram_outbox WHERE id='qlog:'||$1 AND edit_message_id=$2
 		AND position($3 in text)>0 AND position('callback_data' in payload::text)=0`, id, message, followUpCode); n != 1 {
 		t.Fatal("retry did not edit the original card with the confirmed follow-up and closed actions")
+	}
+	if n := logicalCount(`SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='retry_of'
+		AND value=to_jsonb($2::text)`, followUp.Id, source.Id); n != 1 {
+		t.Fatal("follow-up history did not retain the original task link")
 	}
 	var original contract.TaskDetail
 	e.opInto(t, "task_get", doc{"taskId": tasks[3].Id}, h, &original)
@@ -181,6 +191,12 @@ func TestTaskFailureTriage(t *testing.T) {
 	ackID := tasks[4].Questions[0].Id
 	member := e.ownerHeaders()
 	member["X-Fleet-Person"] = "member@trial.test"
+	var memberHome contract.HomeViewReply
+	e.opInto(t, "home_view", doc{}, member, &memberHome)
+	if memberHome.FailedTasks == nil || memberHome.FailedTasks.Total != 1 ||
+		memberHome.FailedTasks.Rows[0].Code != deref(tasks[4].Code) {
+		t.Fatalf("project member's read scope: %+v", memberHome.FailedTasks)
+	}
 	if status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": ackID, "answer": ackFailedTask}, member); status != 403 {
 		t.Fatalf("project member without authority received %d", status)
 	}
@@ -206,6 +222,33 @@ func TestTaskFailureTriage(t *testing.T) {
 	both.Wait()
 	if n := logicalCount(`SELECT count(*) FROM task WHERE state='queued' AND expected_outcome='Preserve the full original brief'`); n != 2 {
 		t.Fatalf("expected one follow-up per retried failure, got %d", n)
+	}
+	competing := tasks[1].Questions[0].Id
+	type answerResult struct {
+		answer string
+		status int
+	}
+	outcomes := make(chan answerResult, 2)
+	for _, answer := range []string{retryFailedTask, ackFailedTask} {
+		both.Go(func() {
+			status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": competing, "answer": answer}, h)
+			outcomes <- answerResult{answer, status}
+		})
+	}
+	both.Wait()
+	a, b := <-outcomes, <-outcomes
+	if a.status != 200 {
+		a, b = b, a
+	}
+	if a.status != 200 || b.status != 409 {
+		t.Fatalf("competing answers both changed the failure, or neither did: %+v, %+v", a, b)
+	}
+	expected := 2
+	if a.answer == retryFailedTask {
+		expected++
+	}
+	if n := logicalCount(`SELECT count(*) FROM task WHERE state='queued' AND expected_outcome='Preserve the full original brief'`); n != expected {
+		t.Fatalf("the %s outcome retained %d follow-ups, expected %d", a.answer, n, expected)
 	}
 }
 
