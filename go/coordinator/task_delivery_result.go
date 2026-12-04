@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fleet/contract"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,6 +86,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 			}
 			if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
 				return nil // A discarded branch cannot supersede confirmed delivery.
+			}
+			if old.RollbackConfirmed && !pr.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA &&
+				old.MergeSHA == pr.MergeSHA && old.Release == pr.Release {
+				pr.RollbackConfirmed = true
 			}
 			if old.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.MergeSHA == pr.MergeSHA {
 				if confirmedRolloutRollback(old, pr.ObservedOn) {
@@ -629,10 +634,53 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		}
 	}
 	if delivery != nil && !deliverySuppliesResult(t, *delivery) {
+		if !earlier && !pending && taskRequiresHuman(t) && deliveryRequirementsKnown(t) &&
+			prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(deref(t.ResultDestination), "")) {
+			selected, err := humanDeliveredPublisherResult(q, t, *delivery)
+			if err != nil || selected.id != "" {
+				return selected, err
+			}
+		}
 		requireReport = true
 		delivery = nil
 	}
 	return acceptanceResult(q, taskID, earlier, pending, requireReport && delivery == nil)
+}
+
+// A reportless tail turn cannot stand in for the exact reviewed publisher or
+// replace the publisher's required originals on a human acceptance offer.
+func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	ref, err := url.Parse(pr.URL)
+	if err != nil || pr.Branch == "" {
+		return none, nil
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" || designStageExecution(latest) {
+		return none, err
+	}
+	publisher, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && publisher == "" {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != deref(t.ProjectID) || run.SessionID == nil ||
+		deref(run.SessionID) != deref(latest.SessionID) {
+		return none, err
+	}
+	return acceptanceExecutionResult(q, t, run, false, "")
 }
 
 // Select the execution that published the exact delivered head. A later
@@ -744,7 +792,7 @@ func wakeRetainedTaskDelivery(q *Request, id string) error {
 	return wakeTask(q, id)
 }
 
-func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
+func deliveryRequirementsKnown(t db.Task) bool {
 	// Independent deliverables must remain with their own acceptance evidence. The current typed policy covers
 	// PR identity, verification, human approval and stored artifacts. Unknown requirements require the worker report.
 	var requirements rawObject
@@ -763,16 +811,15 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 			return false
 		}
 	}
+	return true
+}
+
+func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
+	if !deliveryRequirementsKnown(t) {
+		return false
+	}
 	dest := strings.TrimSpace(deref(t.ResultDestination))
 	if dest == "" || dest == pr.URL {
-		return true
-	}
-	// A human can review the retained result and its exact managed PR together
-	// when the destination describes the PR in prose. Required originals and
-	// the live check still gate the offer.
-	if taskRequiresHuman(t) && designImpactOf(t.CompletionRequirements) != "visual" &&
-		!needsDesignSelection(t) && !minorUITask(t) &&
-		prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(dest, "")) {
 		return true
 	}
 	return slices.ContainsFunc(explicitPRRefs(dest), func(ref deliveryPRRef) bool {
@@ -811,6 +858,10 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if !pr.Delivered {
+		if pr.RollbackConfirmed {
+			return "delivery rolled back", time.Time{}, deliveredTaskDecision(q, t, e,
+				"The observed rollout no longer meets the verified release requirement for the linked pull request.")
+		}
 		switch pr.Stage {
 		case "ambiguous", "closed", string(contract.DeliveryStagePrFailed), string(contract.DeliveryStageMqFailed):
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,

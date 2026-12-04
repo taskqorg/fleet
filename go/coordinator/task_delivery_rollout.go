@@ -155,10 +155,12 @@ func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, r
 	for i, pr := range recent {
 		byNumber[pr.Number] = i
 	}
+	var failures error
 	for _, row := range history {
 		var p contract.DeliveryPr
 		if err := json.Unmarshal(row.Pull, &p); err != nil {
-			return recent, err
+			failures = errors.Join(failures, err)
+			continue
 		}
 		merged, err := time.Parse(time.RFC3339, p.Merged)
 		if err != nil || !validCommitSHA(p.HeadSha) || !validCommitSHA(p.MergeSha) {
@@ -176,7 +178,8 @@ func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, r
 		var r contract.DeliveryRelease
 		if len(row.Release) > 0 {
 			if err := json.Unmarshal(row.Release, &r); err != nil {
-				return recent, err
+				failures = errors.Join(failures, fmt.Errorf("PR %d release history: %w", pr.Number, err))
+				continue
 			}
 			published, err := time.Parse(time.RFC3339, r.Published)
 			if err == nil && !published.Before(merged) && deliveryReleaseTag(r.Tag) && validCommitSHA(r.Target) {
@@ -193,7 +196,7 @@ func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, r
 			recent = append(recent, pr)
 		}
 	}
-	return recent, nil
+	return recent, failures
 }
 
 // Qualify current task candidates and linked Problem fixes outside PostgreSQL write locks. Timestamp ordering provides a candidate

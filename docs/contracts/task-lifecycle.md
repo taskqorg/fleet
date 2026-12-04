@@ -23,7 +23,7 @@ The task director or Fleet owner starts stored primary pipelines via `pipeline_r
 
 Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, absent a contradictory report or pending work. Both result sources follow human acceptance policy.
 
-When a human acceptance destination describes a reviewed PR in prose, the offer identifies the verified PR and the confirmed retained result. The reviewer sees the stored originals, and required artifacts and named live checks still gate the offer.
+When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report. The offer retains the publisher's required originals. Named live checks and contradictory reports still gate the offer.
 
 A `visualImpact: nonvisual` declaration classifies the work. It adds no result evidence requirement.
 

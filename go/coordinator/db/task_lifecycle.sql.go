@@ -344,6 +344,39 @@ func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProo
 	return result.RowsAffected(), nil
 }
 
+const taskDeliveryReviewPublisher = `-- name: TaskDeliveryReviewPublisher :one
+SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
+FROM audit_log
+WHERE project_id=$1::text AND split_part(target,':',1)='forge' AND field='code-review'
+ AND value->>'taskId'=$2::text AND lower(value->>'repo')=lower($3::text)
+ AND value->>'host'=$4::text AND value->>'branch'=$5::text
+ AND value->>'headSha'=$6::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type TaskDeliveryReviewPublisherParams struct {
+	ProjectID string
+	TaskID    string
+	Repo      string
+	Host      string
+	Branch    string
+	HeadSha   string
+}
+
+func (q *Queries) TaskDeliveryReviewPublisher(ctx context.Context, arg TaskDeliveryReviewPublisherParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryReviewPublisher,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.Repo,
+		arg.Host,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var execution_id string
+	err := row.Scan(&execution_id)
+	return execution_id, err
+}
+
 const taskDeliveryVerificationAdmit = `-- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6)

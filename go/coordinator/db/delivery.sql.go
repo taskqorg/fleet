@@ -865,8 +865,10 @@ WHERE p.project_id='fleet' AND p.tombstoned_at IS NULL AND (
   SELECT 1 FROM waiting w WHERE
    w.completion_requirements->>'prNumber'=p.number::text
    OR w.completion_requirements->>'pullRequest' IN (p.number::text,'#'||p.number::text)
-   OR w.completion_requirements->>'prUrl'=p.payload->>'url'
-   OR w.completion_requirements->>'pullRequest'=p.payload->>'url'
+   OR strpos(lower(w.completion_requirements->>'prUrl'),lower(p.payload->>'url'))>0
+   OR strpos(lower(w.completion_requirements->>'pullRequest'),lower(p.payload->>'url'))>0
+   OR strpos(lower(w.completion_requirements->>'prUrl'),'taskqorg/fleet#'||p.number::text)>0
+   OR strpos(lower(w.completion_requirements->>'pullRequest'),'taskqorg/fleet#'||p.number::text)>0
    OR strpos(lower(w.result_destination),lower(p.payload->>'url'))>0
    OR strpos(lower(w.result_destination),'taskqorg/fleet#'||p.number::text)>0
  )

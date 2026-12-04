@@ -43,6 +43,7 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true},
 		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true},
 		{"missing release target", `{}`, "", false, false, false},
+		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90005"}`, "", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -52,16 +53,27 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 				id, tc.policy, tc.destination, merged.Add(-time.Hour), project)
 			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$3,ended_at=$2 WHERE id=$1", run, merged.Add(-time.Second), project)
+			required := newID()
+			if tc.human {
+				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,directed_by)
+					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6)`,
+					newID(), project, id, sid, published.Add(time.Minute), testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO artifact (id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required)
+					VALUES ($1,'prod',$2,5,'text/plain','required.txt',$3,$4,$5,'stored',true)`,
+					required, sha256hex([]byte("proof")), run, id, project)
+			}
 			head, merge := fmt.Sprintf("%040x", i+1), fmt.Sprintf("%040x", i+11)
 			number := int64(90001 + i)
 			tag := fmt.Sprintf("v1.261203.%d", 50+i)
 			pull := contract.DeliveryPr{Number: number, HeadSha: head, MergeSha: merge, Release: &tag,
 				Merged: merged.Format(time.RFC3339), Url: fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", number)}
 			write(t, func(q *Request) error {
-				if err := audit(q, "forge:"+githubPublicRepo+":"+head, "code-review", nil,
-					doc{"repo": githubPublicRepo, "taskId": id, "headSha": head, "branch": "fleet/" + sid},
-					auditExtra{ProjectID: ptr(project)}); err != nil {
-					return err
+				if tc.name != "explicit PR without a review audit" {
+					if err := audit(q, "forge:"+githubPublicRepo+":"+head, "code-review", nil,
+						doc{"repo": githubPublicRepo, "host": "github.com", "taskId": id, "headSha": head,
+							"branch": "fleet/" + sid, "sourceExecutionId": run}, auditExtra{ProjectID: ptr(project)}); err != nil {
+						return err
+					}
 				}
 				if err := dhPut(q, "delivery-pr", fmt.Sprint(number), pull); err != nil {
 					return err
@@ -136,11 +148,32 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 				for _, question := range task.Questions {
 					if question.Kind == "acceptance" && question.State == "open" {
 						open++
+						if deref(question.ExecutionId) != run || !slices.Contains(jsonStrings(question.ArtifactIds), required) {
+							t.Fatalf("offer did not retain the publisher and required original: %+v", question)
+						}
 					}
 				}
 				if task.NextAction == nil || task.NextAction.Reference != first || open != 1 {
 					t.Fatalf("replay changed the open offer %s: %+v, %d open", first, task.NextAction, open)
 				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					row, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					for _, pr := range prs {
+						if pr.Number == number {
+							pr.Delivered, pr.Stage = false, "installing"
+							pr.ObservedOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261203.49"}}
+							return retainTaskDelivery(q, row, pr)
+						}
+					}
+					return fmt.Errorf("missing qualified PR %d", number)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+				assertTaskRecoveryProblem(t, e, id, "delivery", "observed rollout no longer meets")
 			default:
 				if task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
 					t.Fatalf("verified automatic result was not completed: %s %+v", task.State, task.NextAction)
