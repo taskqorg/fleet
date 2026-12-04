@@ -22,6 +22,7 @@ func TestLegacyGitLabAutoMergeReceivesAdmission(t *testing.T) {
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const glab = `#!/bin/sh
 case "$*" in
+  *"/labels?include_ancestor_groups=false&search=merge-queue") echo '[]' ;;
   *"/merge_requests/7/merge"*)
     case "$*" in
       *"--method PUT"*"sha=` + head + `") echo '{"iid":7,"state":"merged"}' ;;
@@ -139,6 +140,7 @@ esac
 	const gitLab = `
 case "$*" in
   "config get token "*) exit 1 ;;
+  *"/labels?include_ancestor_groups=false&search=merge-queue") echo '[]' ;;
   *"/merge_requests/7/merge"*) printf 'HTTP/1.1 %d Refused\r\nContent-Length: 0\r\n\r\n'; exit 1 ;;
   *"/merge_requests/7") echo '{"iid":7,"web_url":"https://gitlab.example.test/invented/project/-/merge_requests/7","state":"opened","target_branch":"main","source_branch":"fleet/invented","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
   *"projects/invented%%2Fproject") echo '{"path_with_namespace":"invented/project","permissions":{"project_access":{"access_level":30}}%s}' ;;
@@ -187,7 +189,7 @@ esac
 					t.Fatalf("readiness missed the actor's insufficient authority: %+v, %q", got, str0(got.Reason))
 				}
 				pr := pubView{NodeID: "invented", Number: 7, BaseRefName: "main", HeadRefOid: strings.Repeat("a", 40)}
-				err := adapterFor(ref).requestMerge(ctx, pr, "squash")
+				err := adapterFor(ref).requestMerge(ctx, &pr, "squash")
 				if err == nil || contract.IsMergePermissionError(err.Error()) != (status != 502) {
 					t.Fatalf("HTTP %d classification: %v", status, err)
 				}
@@ -198,7 +200,7 @@ esac
 			if provider.name == "github" {
 				for _, throttle := range []string{"throttle", "graphql-throttle"} {
 					write(403, maintainer, throttle)
-					err := adapterFor(ref).requestMerge(ctx, pubView{NodeID: "invented", Number: 7,
+					err := adapterFor(ref).requestMerge(ctx, &pubView{NodeID: "invented", Number: 7,
 						BaseRefName: "main", HeadRefOid: strings.Repeat("a", 40)}, "squash")
 					if err == nil || err.Error() != "project-forge-provider-rate-limited" {
 						t.Fatalf("%s misclassified: %v", throttle, err)
