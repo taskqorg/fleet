@@ -767,6 +767,14 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	if dest == "" || dest == pr.URL {
 		return true
 	}
+	// A human can review the retained result and its exact managed PR together
+	// when the destination describes the PR in prose. Required originals and
+	// the live check still gate the offer.
+	if taskRequiresHuman(t) && designImpactOf(t.CompletionRequirements) != "visual" &&
+		!needsDesignSelection(t) && !minorUITask(t) &&
+		prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(dest, "")) {
+		return true
+	}
 	return slices.ContainsFunc(explicitPRRefs(dest), func(ref deliveryPRRef) bool {
 		return strings.EqualFold(ref.repo, pr.Repo) && ref.number == pr.Number
 	})
@@ -808,6 +816,10 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
 				"The task has an ambiguous or blocked delivery. Inspect the linked changes before continuing.")
 		}
+		if !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
+				"Fleet could not verify delivery for the linked changes. Inspect the pull request and installation evidence.")
+		}
 		if err := problemClose(q, taskRecoveryCause(t.ID, "delivery")); err != nil {
 			return "", time.Time{}, err
 		}
@@ -837,9 +849,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if accepted {
-		return "delivered result settled", time.Time{}, problemsClose(q, []string{
+		return "delivered result settled", time.Time{}, errors.Join(closeTaskRecoveryKind(q, t.ID, "stalled"), problemsClose(q, []string{
 			taskRecoveryCause(t.ID, "delivery"), taskRecoveryCause(t.ID, recoveryContinuationBlocked), taskRecoveryCause(t.ID, "result"),
-		})
+		}))
 	}
 	return "delivery rejected", time.Time{}, deliveredTaskDecision(q, t, e, "The delivered result was previously rejected.")
 }
@@ -878,11 +890,13 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
 		return "technical recovery blocked", time.Time{}, err
 	}
-	deadline := now.Add(recoveryWindow)
-	if installed {
-		deadline = proof.StageSince.Add(2 * deliveryCheckWindow)
+	windowEnd := now.Add(recoveryWindow)
+	if installed && len(attempts) > 0 {
+		// The first check receives one window when admitted. Its durable
+		// deadline also anchors the remaining time for an eligible retry.
+		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
 	}
-	if !now.Before(deadline) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
+	if !now.Before(windowEnd) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
 		if installed {
 			completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts)
 			if err != nil || completed {
@@ -894,6 +908,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
 		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
 	}
+	deadline := windowEnd
 	if installed {
 		if attemptDeadline := now.Add(deliveryCheckWindow); attemptDeadline.Before(deadline) {
 			deadline = attemptDeadline
@@ -910,7 +925,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code < 500 {
 			if len(attempts) == 1 && reportedDeliveryGap(e, key) {
-				return "", proof.StageSince.Add(2 * deliveryCheckWindow), nil
+				return "", windowEnd, nil
 			}
 			return recover(conflict.Msg)
 		}

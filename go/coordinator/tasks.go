@@ -952,6 +952,9 @@ func init() {
 
 // Each idle task gets its own transaction so a failure cannot roll back other settlements.
 func settleStartupTasks(ctx context.Context, a *App) {
+	if err := a.store.Write(ctx, nil, []string{GLOBAL}, restoreMissedTaskDeliveries); err != nil {
+		log.Printf("settle idle tasks: replay delivery snapshot: %v", err)
+	}
 	var ids []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		ids, err = q.db().TaskStartupSettlementIDs(q.ctx())

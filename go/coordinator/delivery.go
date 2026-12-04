@@ -474,6 +474,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		its, l, merged := deliveryStagesWithMerged(t.projects[0], name, g, rollout, now)
 		if strings.EqualFold(name, githubPublicRepo) {
+			var err error
+			merged, err = supplementFleetTaskMerges(repoCtx, a, t.projects, merged, rollout)
+			if err != nil {
+				log.Printf("delivery %s task merge history: %v", name, err)
+			}
 			if err := qualifyFleetTaskDeliveries(repoCtx, a, t.projects, merged, rollout); err != nil {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}

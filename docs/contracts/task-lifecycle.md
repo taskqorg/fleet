@@ -23,6 +23,8 @@ The task director or Fleet owner starts stored primary pipelines via `pipeline_r
 
 Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, absent a contradictory report or pending work. Both result sources follow human acceptance policy.
 
+When a human acceptance destination describes a reviewed PR in prose, the offer identifies the verified PR and the confirmed retained result. The reviewer sees the stored originals, and required artifacts and named live checks still gate the offer.
+
 A `visualImpact: nonvisual` declaration classifies the work. It adds no result evidence requirement.
 
 With automatic delivery acceptance on, known PR results wait for delivery. `fleet:delivery` completes eligible current results without a question or PilotQ card. Failed post-install checks go to delivery recovery.
@@ -49,7 +51,11 @@ Operators may reject an open offer after its result loses eligibility. Reject on
 
 Before continuing a task session, [reconcile](../designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 
-On startup, Fleet requeues idle waiting tasks with retained verified delivery for lifecycle reconciliation, including when an earlier wake already finished. The lifecycle reducer rechecks current completion requirements and authority before accepting the result or offering it to a person.
+Delivery polling follows the task's exact linked pull request after the worker exits. For Fleet pull requests outside the recent forge window, reconcile retained merge and release history with verified commit ancestry and current installation evidence. Store the proof and schedule result reconciliation together. On startup, replay the last durable delivery snapshot and requeue idle waiting tasks with retained verified delivery, including when an earlier wake already finished.
+
+When delivery and any required live check are verified, settle an eligible automatic result or offer it to a person according to the task's acceptance policy. Reuse a valid open offer and preserve rejection of the selected result. The installed-delivery live-check window starts with the first admitted check for that proof. The reducer preserves existing attempt limits and checks the task's current authority before admitting work.
+
+An idle task waiting for a result with no open question, pending work or delivery in flight needs a task-recovery Problem owned by project duty when the reducer cannot accept or offer a result. Keep the Problem current and clear it when its prerequisite is resolved.
 
 Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
 

@@ -838,6 +838,69 @@ func (q *Queries) DeliveryStatePut(ctx context.Context, arg DeliveryStatePutPara
 	return err
 }
 
+const deliveryTaskMergeHistory = `-- name: DeliveryTaskMergeHistory :many
+WITH waiting AS (
+ SELECT t.id,t.project_id,t.completion_requirements,t.result_destination,d.proof
+ FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id
+ WHERE t.project_id=ANY($1::text[]) AND t.state='waiting'
+  AND t.wait_reason='awaiting result' AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
+), refs AS (
+ SELECT DISTINCT ON (a.value->>'headSha') a.value->>'headSha' AS head,a.value->>'branch' AS branch
+ FROM waiting w JOIN audit_log a ON a.value->>'taskId'=w.id AND a.project_id=w.project_id
+ WHERE split_part(a.target,':',1)='forge' AND a.field='code-review' AND a.value->>'repo'='taskqorg/fleet'
+ ORDER BY a.value->>'headSha',a.seq DESC
+)
+SELECT p.payload AS pull, r.payload AS release,
+ coalesce(nullif(a.branch,''), linked.proof->>'branch','')::text AS branch
+FROM delivery_pr p
+LEFT JOIN delivery_release r ON r.tag=p.payload->>'release' AND r.project_id=p.project_id AND r.tombstoned_at IS NULL
+LEFT JOIN refs a ON a.head=p.payload->>'headSha'
+LEFT JOIN LATERAL (
+ SELECT w.proof FROM waiting w
+ WHERE w.proof->>'url'=p.payload->>'url' AND w.proof->>'headSha'=p.payload->>'headSha'
+ LIMIT 1
+) linked ON true
+WHERE p.project_id='fleet' AND p.tombstoned_at IS NULL AND (
+ a.head IS NOT NULL OR linked.proof IS NOT NULL OR EXISTS (
+  SELECT 1 FROM waiting w WHERE
+   w.completion_requirements->>'prNumber'=p.number::text
+   OR w.completion_requirements->>'pullRequest' IN (p.number::text,'#'||p.number::text)
+   OR w.completion_requirements->>'prUrl'=p.payload->>'url'
+   OR w.completion_requirements->>'pullRequest'=p.payload->>'url'
+   OR strpos(lower(w.result_destination),lower(p.payload->>'url'))>0
+   OR strpos(lower(w.result_destination),'taskqorg/fleet#'||p.number::text)>0
+ )
+)
+`
+
+type DeliveryTaskMergeHistoryRow struct {
+	Pull    []byte
+	Release []byte
+	Branch  string
+}
+
+// Fleet's history outlives the recent closed-PR read. Select historical merges named
+// by a waiting task, its retained proof, or its exact-head managed review.
+func (q *Queries) DeliveryTaskMergeHistory(ctx context.Context, projectIds []string) ([]DeliveryTaskMergeHistoryRow, error) {
+	rows, err := q.db.Query(ctx, deliveryTaskMergeHistory, projectIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryTaskMergeHistoryRow
+	for rows.Next() {
+		var i DeliveryTaskMergeHistoryRow
+		if err := rows.Scan(&i.Pull, &i.Release, &i.Branch); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliveryUIReleasePayloads = `-- name: DeliveryUIReleasePayloads :many
 SELECT payload FROM delivery_release WHERE tag LIKE 'ui-%'
 `
