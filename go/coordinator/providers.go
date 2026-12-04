@@ -1046,8 +1046,19 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "One pull request, with its mergeable state.",
-    "inputSchema": {"type": "object", "required": ["owner", "repo", "number"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "number": {"type": "string"}}},
+    "description": "Read one GitHub pull request and its mergeable state. Pass the owner and bare repository name separately, for example {\"owner\":\"taskqorg\",\"repo\":\"fleet\",\"number\":\"1667\"}. A missing or invalid path field returns Fleet HTTP 400 bad-request before GitHub is called. An upstream rejection carries the provider status, for example provider-404 for a missing or inaccessible pull request.",
+    "inputSchema": {
+     "type": "object",
+     "required": ["owner", "repo", "number"],
+     "properties": {
+      "owner": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$", "not": {"enum": [".", ".."]}, "description": "Repository owner login as one path segment, such as taskqorg."},
+      "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$", "not": {"enum": [".", ".."]}, "description": "Bare repository name as one path segment, such as fleet. Supply the owner in its own field."},
+      "number": {
+       "description": "PR number as decimal digits, preferably quoted. An unquoted integer also works when written with digits only. Fractions, signs and exponents are invalid.",
+       "anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "integer", "minimum": 0}]
+      }
+     }
+    },
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "number": "^[0-9]+$"}
    },
    "pull_files": {

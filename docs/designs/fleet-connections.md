@@ -143,6 +143,12 @@ The retry's complete reply follows normal response and key handling. If the retr
 
 A successful read returns GitHub's combined `state`, including `pending` when the commit has no statuses. A GitHub HTTP 404 reaches the caller as `provider-404`. The requested ref may be absent or stale, the repository may be wrong, or GitHub may hide a private resource from the connection. Check the repository and current full SHA through the same connection. A missing or invalid path field fails at Fleet as HTTP 400 `bad-request` before any GitHub request. [GitHub's 404 guidance](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#404-not-found-for-an-existing-resource)
 
+#### GitHub pull request read
+
+`github.pull_get` takes three required fields, for example `{"owner":"taskqorg","repo":"fleet","number":"1667"}`. Send the owner and bare repository name as separate strings. Each is a single path segment of ASCII letters, digits, underscores, periods or hyphens. Fleet rejects `.` and `..`. Send the PR number as a string of decimal digits or as an unquoted JSON integer written with digits only.
+
+Missing or invalid path fields return Fleet HTTP 400 `bad-request` before any GitHub request. A GitHub rejection carries the provider status, for example `provider-404` when the PR is absent or outside the connection's visibility.
+
 ### 6. Accounting and budgets
 
 *   Prices for `estimated` money live in the price table ([fleet-analytics.md](fleet-analytics.md#price-table)); a catalogue tool with a fixed vendor price gets its entry with its catalogue entry. A typed-decision provider (yes/no and pick-one answers with probabilities, unit `input_tokens`) is one such catalogue entry.
