@@ -6,6 +6,7 @@ Checked-in configuration the coordinator loads at start.
 * `tool-pins.json`: the same for host tools (node, pnpm, gh, glab), refreshed by `deploy/refresh-tool-pins.mjs`; while `enabled` is false hosts keep their own tools; it turns true only in a release after every host's `fleet-update` carries tool support (this release) ([host updates](../docs/designs/fleet-host-updates.md#3-per-kind)).
 * `catalogue.json`: the capability catalogue: methods for a capability (for example `web-research`) and the pipeline file each one runs.
 * `agents/*.json`: agent profiles (model, effort, instructions, MCP servers).
+* `skills/<id>/SKILL.md`: shipped skills selected by agent profiles, including [Fleet operations duty](skills/fleet-ops-cycle/SKILL.md).
 * `model-classes/*.json`: ordered harness, model and effort candidates for [work allocation](../docs/work-allocation.md#model-classes).
 * `pipelines/*.json`: pipeline definitions run by the coordinator's pipeline runner (`go/coordinator/pipelines.go`).
 * `triggers/*.json`: trigger presets: the values `trigger_save` copies into a new trigger ([triggers](../docs/designs/fleet-triggers.md#presets)). Read from the files on each `trigger_list`; changing one does not change triggers made from it.
