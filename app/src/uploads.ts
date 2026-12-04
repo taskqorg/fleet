@@ -28,7 +28,7 @@ export const hasReadyAttachments = () => {
 };
 
 /** PUT one part; progress reports the bytes of this part sent so far. */
-function putPart(url: string, body: Blob, range: string, size: number, signal: AbortSignal, progress: (sent: number) => void): Promise<{ status: number; body: PartBody }> {
+function putPart(url: string, body: Blob, range: string, resumeOffset: (offset: unknown) => boolean, signal: AbortSignal, progress: (sent: number) => void): Promise<{ status: number; body: PartBody }> {
   activePutParts++;
   return new Promise<{ status: number; body: PartBody }>((resolve, reject) => {
     const x = new XMLHttpRequest();
@@ -46,7 +46,7 @@ function putPart(url: string, body: Blob, range: string, size: number, signal: A
         if (objectReply(parsed)) b = parsed;
       } catch { /* the adapter still answers with the status */ }
       const ok = x.status >= 200 && x.status < 300;
-      const usable = b && (typeof b.id === 'string' && b.id !== '' || validOffset(b.received) && b.received <= size);
+      const usable = b && (typeof b.id === 'string' && b.id !== '' || resumeOffset(b.received));
       reportFleetReply(target, {
         status: x.status, ok, type: 'basic',
         redirected: !!x.responseURL && x.responseURL !== new URL(url, location.href).href,
@@ -97,16 +97,18 @@ export function uploadFile(file: File, target: UploadTarget, signal: AbortSignal
       throw new OpError('incomplete reply', 0);
     }
     const part = begun.partBytes;
+    const resumeOffset = (offset: unknown): offset is number =>
+      validOffset(offset) && offset <= file.size && (offset === file.size || offset % part === 0);
     let first = 0, tries = 0, same = 0;
     for (;;) {
       if (signal.aborted) throw new OpError('aborted', 0);
       // With the whole file on the server (or an empty file) a bodyless probe asks for the artifact.
       const probe = first >= file.size, last = Math.min(file.size, first + part) - 1;
       const range = probe ? `bytes */${file.size}` : `bytes ${first}-${last}/${file.size}`;
-      const r = await putPart(begun.url, probe ? new Blob([]) : file.slice(first, last + 1), range, file.size, signal, sent => progress(file.size ? Math.min(1, (first + sent) / file.size) : 1));
+      const r = await putPart(begun.url, probe ? new Blob([]) : file.slice(first, last + 1), range, resumeOffset, signal, sent => progress(file.size ? Math.min(1, (first + sent) / file.size) : 1));
       if (r.status === 200 && r.body?.id) { progress(1); return r.body.id; }
       const received = r.body?.received;
-      if ((r.status === 200 || r.status === 409) && validOffset(received) && received <= file.size) {
+      if ((r.status === 200 || r.status === 409) && resumeOffset(received)) {
         // Progress resets the counters; the same answer again (a cut-off part, a finish running) waits a little longer.
         same = received > first && !r.body?.finishing ? 0 : same + 1;
         if (same > (r.body?.finishing ? 1000 : 8)) throw new OpError(r.body?.message ?? 'upload does not advance', r.status);
