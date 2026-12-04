@@ -31,7 +31,7 @@ function QuestionQueue(props: { detail?: string }) {
   };
   const [selected, select] = useWorkSelection();
   const [text, setText] = useSearchBox(query, value => change('q', value));
-  const read = useOp('questions_list', () => prefsRead.value ? { ...scopeIds(), state: 'open', forPeople: true } : null);
+  const read = useOp('questions_list', () => prefsRead.value ? { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true } : null);
   const all = createMemo(() => read.data?.questions.filter(ordinary) ?? []);
   const rows = createMemo(() => all().filter(q => matchSearch(query(), q.text + ' ' + (q.code ?? ''), { project: q.projectId, state: q.state }))
     .sort((a, b) => (sort() === 'asked' ? 1 : -1) * a.askedAt.localeCompare(b.askedAt)));

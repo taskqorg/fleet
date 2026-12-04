@@ -13,6 +13,8 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 	owner := e.ownerHeaders()
 	member := e.ownerHeaders()
 	member["X-Fleet-Person"] = "member@trial.test"
+	outsider := e.ownerHeaders()
+	outsider["X-Fleet-Person"] = "outsider@trial.test"
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,addressed_to,data) VALUES
 		('inbox','operator_decision','In the inbox','desiign','open',NULL,'{}'),
 		('other','operator_decision','Other project','hello-world','open',NULL,'{}'),
@@ -22,6 +24,15 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		('bot','operator_decision','For a bot','desiign','open','bot:test','{}'),
 		('problem','operator_decision','Operational problem','desiign','open',NULL,'{"cause":{"code":"fixture"}}')`)
 
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by)
+		VALUES ('inbox-failure','desiign','Failed work','in_progress',$1)`, testOwnerEmail)
+	var failed contract.TaskDetail
+	e.opInto(t, "task_update", doc{"taskId": "inbox-failure", "action": "fail"}, owner, &failed)
+	if len(failed.Questions) != 1 {
+		t.Fatalf("expected one triage question, got %+v", failed.Questions)
+	}
+	triageID := failed.Questions[0].Id
+
 	check := func(headers map[string]string, listFilter doc, in, outside int64, split bool) {
 		t.Helper()
 		var nav contract.NavCountsReply
@@ -30,7 +41,7 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		if got, ok := nav.Sections["questions"]; !ok || got != want {
 			t.Fatalf("questions counter = %+v (present: %v), want %+v", got, ok, want)
 		}
-		listFilter["state"], listFilter["forPeople"] = "open", true
+		listFilter["state"], listFilter["forPeople"], listFilter["includeFailureTriage"] = "open", true, true
 		var list contract.QuestionsListReply
 		e.opInto(t, "questions_list", listFilter, headers, &list)
 		var inbox int64
@@ -44,16 +55,49 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		}
 	}
 
-	check(owner, doc{}, 3, 0, false)
-	check(member, doc{}, 1, 0, false)
+	check(owner, doc{}, 4, 0, false)
+	check(member, doc{}, 2, 0, false)
+	check(outsider, doc{}, 0, 0, false)
+
+	var people contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"state": "open", "forPeople": true}, owner, &people)
+	if slices.ContainsFunc(people.Questions, func(row contract.QuestionRow) bool { return row.Id == triageID }) {
+		t.Fatal("triage appeared in the people-only read without the queue option")
+	}
+	for _, actor := range []struct {
+		headers     map[string]string
+		eligibility string
+	}{
+		{owner, "eligible"},
+		{member, "read-only"},
+	} {
+		var detail contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"questionId": triageID}, actor.headers, &detail)
+		if len(detail.Questions) != 1 || deref(detail.Questions[0].AnswerEligibility) != actor.eligibility {
+			t.Fatalf("triage detail eligibility: got %+v, want %s", detail.Questions, actor.eligibility)
+		}
+	}
+	answer := doc{"questionId": triageID, "answer": ackFailedTask}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", answer, member); status != 403 {
+		t.Fatalf("member without triage authority received %d", status)
+	}
+	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:triage-fixture-agent"
+		_, err := e.app.runOp(q, "questions_answer", jsonBytes(answer), nil)
+		return err
+	})
+	var forbidden *HTTPError
+	if !asHTTP(err, &forbidden) || forbidden.Code != 403 {
+		t.Fatalf("agent acting for the owner received %v, want HTTP 403", err)
+	}
 
 	var settings contract.PersonSettings
 	e.opInto(t, "person_settings_set", doc{"focus": []string{"desiign"}, "ignored": []string{"hello-world"}}, owner, &settings)
-	check(owner, doc{"projectIds": []string{"desiign"}}, 1, 1, true)
+	check(owner, doc{"projectIds": []string{"desiign"}}, 2, 1, true)
 	e.opInto(t, "person_settings_set", doc{"focus": []string{"-"}}, owner, &settings)
-	check(owner, doc{"projectIds": []string{"-"}}, 1, 1, true)
+	check(owner, doc{"projectIds": []string{"-"}}, 1, 2, true)
 	e.opInto(t, "person_settings_set", doc{"focus": []string{}, "ignored": []string{"hello-world", "-"}}, owner, &settings)
-	check(owner, doc{"excludeProjectIds": []string{"hello-world", "-"}}, 1, 0, false)
+	check(owner, doc{"excludeProjectIds": []string{"hello-world", "-"}}, 2, 0, false)
 
 	// Directly addressed questions can reach a person without a grant on the question's project.
 	// Creation and both terminal transitions must invalidate that person's counter too.
@@ -64,9 +108,9 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		id  string
 		n   int64
 	}{
-		{`INSERT INTO question(id,kind,text,project_id,addressed_to) VALUES ('direct','operator_decision','For the member','hello-world','member@trial.test')`, "direct", 2},
-		{`UPDATE question SET state='answered' WHERE id='direct'`, "direct", 1},
-		{`UPDATE question SET state='withdrawn' WHERE id='inbox'`, "inbox", 0},
+		{`INSERT INTO question(id,kind,text,project_id,addressed_to) VALUES ('direct','operator_decision','For the member','hello-world','member@trial.test')`, "direct", 3},
+		{`UPDATE question SET state='answered' WHERE id='direct'`, "direct", 2},
+		{`UPDATE question SET state='withdrawn' WHERE id='inbox'`, "inbox", 1},
 	} {
 		lifecycleSQL(t, e, step.sql)
 		var next contract.ChangesSinceReply

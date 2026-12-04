@@ -2827,7 +2827,7 @@ func init() {
 			return contract.QuestionsListReply{}, fail(400, "Expected questionId")
 		}
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
-			PeopleOnly: r.ForPeople != nil && *r.ForPeople}, r.ProjectIds, r.ExcludeProjectIds)
+			PeopleOnly: r.ForPeople != nil && *r.ForPeople, IncludeFailureTriage: r.IncludeFailureTriage != nil && *r.IncludeFailureTriage}, r.ProjectIds, r.ExcludeProjectIds)
 		if err == nil && r.QuestionId != nil && len(qs) == 1 && qs[0].State == "open" {
 			qs[0].AnswerEligibility = observeQuestionEligibility(q, qs[0].Id, &qs[0].BlockedAnswers)
 		}
