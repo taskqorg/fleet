@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const net = require('node:net');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const runFile = require('node:util').promisify(require('node:child_process').execFile);
 const cfg = JSON.parse(process.argv[1]);
 const {chromium, errors} = require(cfg.module);
@@ -16,6 +16,7 @@ const problems = {
   deniedOrigin: ['denied', 'origin-denied', 'Use a granted URL. Close the private scene first if one is open.'],
   deniedTool: ['denied', 'tool-or-route-denied', 'Use a tool and route allowed by the current grant.'],
   deniedCapture: ['denied', 'capture-denied', 'Open a private scene or a granted loopback preview in a fresh browser.'],
+  diagnosticOpen: ['denied', 'browser-already-open', 'Close the browser before starting request outcome capture.'],
   authority: ['denied', 'authority-changed', 'Verify the project browser grant before opening the page again.'],
   noPage: ['failed', 'page-not-open', 'Open a granted URL or private scene first.'],
   closed: ['failed', 'target-closed', 'Open the page again and inspect its state before another action.'],
@@ -234,6 +235,110 @@ let control, primaryTarget, primarySession, profileDir, initialResolve, initialR
 let usedProduction = false;
 let productionContext = false;
 let generationCheck, generationTimer;
+let requestOutcomes, requestOutcomeFrame;
+
+// Bound the reply and the in-flight state together. A read releases completed slots.
+const requestOutcomeLimit = 256;
+function initialRequestId(capture, networkId) {
+  return createHmac('sha256',capture.seed).update(primarySession + ':' + networkId).digest('hex').slice(0,32);
+}
+const diagnosticReads = new Map([['/home','GET /{screen...}'], ['/ui-release.json','GET /ui-release.json']]);
+function diagnosticOperation({url, method}) {
+  const {pathname} = new URL(url);
+  if (method === 'GET') return diagnosticReads.get(pathname);
+  if (method !== 'POST' || !pathname.startsWith('/api/ops/')) return;
+  const name = pathname.slice('/api/ops/'.length);
+  if (Object.hasOwn(cfg.requestOutcomeOps,name)) return name;
+}
+function finishRequest(capture, requestId, timestamp, outcome, status) {
+  const request = capture.pending.get(requestId);
+  if (!request) return;
+  capture.pending.delete(requestId);
+  capture.completed.push({
+    operation:request.operation, requestId:request.id, startedAtMs:request.startedAtMs,
+    durationMs:Math.max(0, Math.round((timestamp - request.timestamp) * 1000)),
+    navigationStartedAtMs:capture.navigationStartedAtMs, outcome,
+    ...(Number.isInteger(status) ? {status} : {}),
+  });
+}
+function observeNetwork({method, params:event, sessionId}) {
+  const capture = requestOutcomes;
+  if (!capture || closing || !requestOutcomeFrame || sessionId !== primarySession) return;
+  const requestId = event.requestId;
+  if (method === 'Network.requestWillBeSent') {
+    // Chromium reuses a network ID on redirects. Finish the approved hop before selecting the next.
+    if (event.redirectResponse) finishRequest(capture,requestId,event.timestamp,'response',event.redirectResponse.status);
+    if (event.frameId !== requestOutcomeFrame || requestOrigin(event.request.url) !== capture.origin) return;
+    const navigation = event.type === 'Document';
+    if (!navigation && (!['Fetch','XHR'].includes(event.type) || requestOrigin(event.documentURL) !== capture.origin)) return;
+    const startedAtMs = Math.round(event.wallTime * 1000);
+    if (navigation) capture.navigationStartedAtMs = startedAtMs;
+    if (capture.pending.size + capture.completed.length >= requestOutcomeLimit) {
+      capture.omitted++;
+      return;
+    }
+    const operation = navigation ? 'document_navigation' : diagnosticOperation(event.request) ?? 'same_origin_fetch';
+    capture.pending.set(requestId,{
+      id:event.redirectResponse ? randomBytes(16).toString('hex') : initialRequestId(capture, requestId),
+      operation, startedAtMs, timestamp:event.timestamp,
+    });
+    return;
+  }
+  const request = capture.pending.get(requestId);
+  if (!request) return;
+  if (method === 'Network.responseReceived') request.status = event.response.status;
+  else if (method === 'Network.loadingFailed') {
+    finishRequest(capture,requestId,event.timestamp,event.canceled === true ? 'cancelled' : 'error',request.status);
+  } else if (method === 'Network.loadingFinished') {
+    if (Number.isInteger(request.status)) finishRequest(capture,requestId,event.timestamp,'response',request.status);
+    else {
+      capture.pending.delete(requestId);
+      capture.incomplete++;
+    }
+  }
+}
+async function requestOutcomeTool(args) {
+  if (!cfg.requestOutcomeOps || damOrigin) throw new BrowserProblem('deniedTool', true);
+  if (args?.action === 'start' && Object.keys(args).length === 2 && typeof args.origin === 'string') {
+    if (!allowed.has(args.origin)) throw new BrowserProblem('deniedOrigin', true);
+    if (browser || launched || closing) throw new BrowserProblem('diagnosticOpen', true);
+    requestOutcomes = {origin:args.origin, seed:randomBytes(32), pending:new Map(), completed:[], incomplete:0, omitted:0};
+    return textResult({started:true});
+  }
+  if (args?.action !== 'read' || Object.keys(args).length !== 1 || !requestOutcomes) {
+    throw new BrowserProblem('invalid', true);
+  }
+  const capture = requestOutcomes;
+  if (capture.origin === cfg.production?.origin) {
+    try { await requireGeneration(); }
+    catch { throw new BrowserProblem('authority', true); }
+  }
+  const result = textResult({
+    requests:capture.completed, pending:capture.pending.size, incomplete:capture.incomplete, omitted:capture.omitted,
+  });
+  capture.completed = [];
+  capture.incomplete = capture.omitted = 0;
+  return result;
+}
+function requestTraceId(sessionId, event, origin) {
+  const capture = requestOutcomes;
+  if (capture?.origin !== origin || origin !== cfg.requestOutcomeTraceOrigin ||
+      sessionId !== primarySession || !requestOutcomeFrame || event.frameId !== requestOutcomeFrame ||
+      !event.networkId || event.redirectedRequestId ||
+      !['Fetch','XHR'].includes(event.resourceType) || authority.has('traceparent') ||
+      Object.keys(event.request.headers).some(name => name.toLowerCase() === 'traceparent')) return;
+  const name = diagnosticOperation(event.request);
+  if (!name || !(event.request.method === 'GET' || cfg.requestOutcomeOps[name] === true)) return;
+  const tracked = capture.pending.get(event.networkId);
+  if (tracked?.operation === name) return initialRequestId(capture,event.networkId);
+  // Fetch can pause before Network reports the requesting document. Require Chromium's
+  // same-origin fetch metadata on this path and derive the same opaque ID either way.
+  if (!tracked && requestOrigin(page?.url()) === origin &&
+      capture.pending.size + capture.completed.length < requestOutcomeLimit &&
+      Object.entries(event.request.headers).some(([name,value]) => name.toLowerCase() === 'sec-fetch-site' && value === 'same-origin')) {
+    return initialRequestId(capture,event.networkId);
+  }
+}
 
 function ownerGeneration() {
   return new Promise((resolve, reject) => {
@@ -268,6 +373,11 @@ async function close() {
     const owned=context, child=launched, directory=profileDir, socket=control;
     const isolated=activeScene && browser;
     activeScene=undefined;
+    requestOutcomeFrame=undefined;
+    if (requestOutcomes) {
+      requestOutcomes.incomplete += requestOutcomes.pending.size;
+      requestOutcomes.pending.clear();
+    }
     browser=context=page=launched=profileDir=undefined;
     for(const {reject} of pending.values())reject(new BrowserProblem('closed'));
     pending.clear();
@@ -332,6 +442,7 @@ async function paused(sessionId,event) {
       return targetSend(sessionId,'Fetch.continueResponse',{requestId:event.requestId});
     return targetSend(sessionId,'Fetch.continueResponse',{requestId:event.requestId,responseCode:event.responseStatusCode,...(event.responseStatusText?{responsePhrase:event.responseStatusText}:{}),responseHeaders});
   }
+  const traceId = production && requestTraceId(sessionId,event,origin);
   const requestHeaders=Object.entries(request.headers)
     .filter(([name,value])=>{
       const lower = name.toLowerCase();
@@ -346,6 +457,7 @@ async function paused(sessionId,event) {
     if(closing || control!==socket)return;
     usedProduction = true;
     if(authenticated) requestHeaders.push(...privateHeaders);
+    if(traceId) requestHeaders.push({name:'traceparent',value:`00-${traceId}-${randomBytes(8).toString('hex')}-01`});
   }
   // CDP overrides only this request; redirected requests are paused and checked again.
   await targetSend(sessionId,'Fetch.continueRequest',{requestId:event.requestId,headers:requestHeaders,...(production?{interceptResponse:true}:{})});
@@ -361,9 +473,15 @@ async function attached(event) {
   }
   // Children (including out-of-process frames/workers) must be intercepted before resuming.
   await targetSend(sessionId,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
-  if (damOrigin && productionContext && targetInfo.targetId === primaryTarget) {
+  const observe = requestOutcomes && sessionId === primarySession &&
+    (!cfg.production?.managed || (requestOutcomes.origin === cfg.production.origin) === productionContext);
+  if ((damOrigin && productionContext && sessionId === primarySession) || observe) {
     const {frameTree} = await targetSend(sessionId,'Page.getFrameTree');
-    damFrame = frameTree.frame.id;
+    if (observe) {
+      requestOutcomeFrame = frameTree.frame.id;
+      // Request metadata only. Do not enable preservation of network payloads.
+      await targetSend(sessionId,'Network.enable',{maxTotalBufferSize:0,maxResourceBufferSize:0,maxPostDataSize:0});
+    } else damFrame = frameTree.frame.id;
   }
   if(cfg.production && ['page','iframe'].includes(targetInfo.type))await targetSend(sessionId,'Network.setCacheDisabled',{cacheDisabled:true});
   await targetSend(sessionId,'Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
@@ -384,6 +502,7 @@ async function targetMessage(event) {
     } else waiter.resolve(message.result);
   } else if(message.method==='Fetch.requestPaused') await paused(message.sessionId,message.params);
   else if(message.method==='Target.attachedToTarget') await attached(message.params);
+  else if(message.method?.startsWith('Network.')) observeNetwork(message);
 }
 function failClosed(reason = 'protocol') {
   if(closing)return;
@@ -527,6 +646,12 @@ if (cfg.privateScenes) projectTools.push({
   name:'open_scene',description:'Open a private built scene from the current run. Build with preview:scene --build-only under FLEET_SCENE_DIR, then pass the directory name and the two recipe hashes. Use read, evaluate, emulate and screenshot on the opened document. Close before navigating to a project URL.',
   inputSchema:{type:'object',properties:{name:{type:'string'},recipeDigest:{type:'string'},htmlSha256:{type:'string'}},
     required:['name','recipeDigest','htmlSha256'],additionalProperties:false},
+});
+if (cfg.requestOutcomeOps && !damOrigin) projectTools.push({
+  name:'request_outcomes',
+  description:'Opt into sanitized Chromium request outcomes for one exact granted origin. Start with origin before opening the browser, read to drain observations, and close the browser to end capture.',
+  inputSchema:{type:'object',properties:{action:{enum:['start','read']},origin:{type:'string'}},
+    required:['action'],additionalProperties:false},
 });
 const missingLink = 'a.btn[href^="/project/missing?"]';
 const participantPrompt = '#scene-participant-prompt';
@@ -767,8 +892,13 @@ async function call(req, signal, progress = {}) {
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
   if(name==='capture_matrix' && matrixEnabled) return captureMatrix(a,signal,progress);
-  if(name==='open_scene') return openScene(a,signal);
+  if(name==='request_outcomes') return requestOutcomeTool(a);
+  if(name==='open_scene') {
+    if (requestOutcomes) throw new BrowserProblem('deniedTool', true);
+    return openScene(a,signal);
+  }
   if(name==='close') {
+    requestOutcomes=undefined;
     await close();
     if (damOrigin && (productionContext || !previews.size)) return textResult({closed:true});
     return {content:[{type:'text',text:'Browser closed'}]};

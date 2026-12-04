@@ -19,6 +19,22 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   for `result`. The browser collects and returns rendered body `text` for these actions only
   when `includeText` is explicitly `true`. The dedicated `read` operation still returns rendered
   page text. DAM production calls follow the fixed-result contract below.
+- Fleet executions with browser access can opt into `request_outcomes` for one exact granted origin.
+  Use `{"action":"start","origin":"<granted origin>"}` before opening the browser, then
+  `{"action":"read"}` to drain completed observations. Close the browser to end capture and clear
+  the buffer. Private scenes and other projects do not expose this diagnostic.
+  It observes document navigation and same-origin Fetch/XHR from the main frame. Each outcome contains
+  a normalized operation, an ephemeral request ID, UTC request start, elapsed milliseconds, and the
+  latest observed navigation request start. Chromium reports a completed response, error, or
+  cancellation. An observed HTTP status is included when available, even if the body later fails.
+  A redirect completes one response and starts a separate request. Navigation timing describes the
+  network request, not the document commit. The in-memory buffer reports incomplete and omitted counts.
+  The diagnostic retains no raw URL, headers, cookies, body, browser identity, or network error text.
+- On Fleet production, initial same-origin Fetch/XHR to contract-declared read operations and the
+  fixed app-shell and UI release reads use the ephemeral request ID as the W3C trace ID when the
+  request has no trace header. Look up matching coordinator spans with `telemetry_trace`. A positive
+  match proves coordinator handling. Missing spans leave ingress unknown. The adapter adds no trace
+  header to mutations, redirected requests, or previews.
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.

@@ -53,6 +53,9 @@ func projectBrowserServer(config M, managed bool) M {
 	if jIsTrue(config, "captureMatrix") && len(jArr(config, "previewOrigins")) > 0 {
 		tools = append(tools, "capture_matrix")
 	}
+	if config["requestOutcomeOps"] != nil {
+		tools = append(tools, "request_outcomes")
+	}
 	return M{
 		"command":           exe(),
 		"args":              []any{"mcp", "project-browser", arg},
@@ -106,8 +109,18 @@ func browserConfig(payload any, origin string) (M, error) {
 		return nil, errors.New("browser-runtime-unready")
 	}
 	config := M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": os.Getenv("FLEET_BROWSER_EXECUTABLE"), "ownedExecutor": exe(), "previewOrigins": previews, "timeoutMs": probeWait.Milliseconds()}
-	if projectID == contract.ProductionBrowserProject && len(previews) > 0 {
-		config["captureMatrix"] = true
+	if projectID == contract.ProductionBrowserProject {
+		if len(previews) > 0 {
+			config["captureMatrix"] = true
+		}
+		operations := make(map[string]bool, len(contract.Operations))
+		for name, op := range contract.Operations {
+			operations[name] = op.Read
+		}
+		config["requestOutcomeOps"] = operations
+		if origin == contract.ProductionBrowserOrigin {
+			config["requestOutcomeTraceOrigin"] = origin
+		}
 	}
 	if origin != "" {
 		config["production"] = M{"origin": origin}
