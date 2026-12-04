@@ -2609,7 +2609,7 @@ func loadDispatchHomes(q *Request, e *dispatchExecution) error {
 // dispatchChoice returns the first startable route or the reason dispatch would wait.
 func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	for _, c := range cs {
-		if c.HoldsHome {
+		if c.isHome && c.Skipped != "" {
 			for _, blocked := range cs {
 				if blocked.Stop {
 					return nil, blocked, c

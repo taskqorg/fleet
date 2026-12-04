@@ -164,6 +164,8 @@ Skip retry and fail while linked delivery is in `pr_open` (including drafts), `p
 
 If missing evidence such as an unavailable fixture or an expired observation window prevents verification, Fleet completes an otherwise eligible auto-accept task as delivered with a gap. The task retains a link to one Problem. The live check stays unverified.
 
+After the verification budget ends, a confirmed `missing_fixture` report for the exact installed delivery can settle the task despite earlier generated technical recovery or a retry refusal. Fleet retains the refusal and verification records and closes superseded recovery through the normal task transition. Settlement requires no new verification turn or rollout.
+
 Coding workers never ask the owner to provide, select or authorize a disposable live-check fixture. Use an already authorized fixture or verify what existing tests or read-only observations can establish. If the required live check still needs the fixture, report a `missing_fixture` gap with the exact verification key and the evidence still missing.
 
 Regressions, unclassified failures, manual acceptance and other completion requirements retain their normal controls.
