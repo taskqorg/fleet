@@ -587,6 +587,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	var phase *string
 	if r.Phase != nil {
 		phase = ptr(string(*r.Phase))
+		if *phase == "stuck" && p.Source == stuckClusterSource {
+			return contract.ProblemUpdateReply{}, fail(409, "Cluster summaries track stuck members. Update the affected Problems.")
+		}
 		if *phase == "watching" && p.Source == "task-recovery" {
 			return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
 		}
@@ -938,25 +941,39 @@ func syncStuckProblemClusters(q *Request, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	active := make(map[string]bool, len(open))
+	unmatched := make(map[string]string, len(open))
 	for _, p := range open {
-		active[p.Cause] = true
+		unmatched[p.Cause] = p.ID
 	}
-	var current []Problem
 	for _, c := range clusters {
 		cause := fmt.Sprintf("problem:stuck-cluster:%x", sha256.Sum256(jsonBytes([3]string{c.Project, c.Source, c.Reason})))
-		if !c.Due && !active[cause] {
+		id := unmatched[cause]
+		if !c.Due && id == "" {
 			continue
 		}
 		message := fmt.Sprintf("%d stuck Problems share the %s reason %q. Examples: %s. Investigate a shared fix and reconcile the affected Problems.",
 			c.Victims, digestLabel(c.Source, 64), digestLabel(c.Reason, 220), clusterExamples(c.Examples))
-		current = append(current, Problem{Cause: cause, Text: message, ProjectID: c.Project, RefreshText: true, RefreshData: true,
+		p := Problem{Cause: cause, Text: message, ProjectID: c.Project,
 			Data: struct {
 				Victims int64  `json:"victims"`
 				Reason  string `json:"reason"`
-			}{c.Victims, c.Reason}})
+			}{c.Victims, c.Reason}}
+		if id == "" {
+			if err := problemRaise(q, stuckClusterSource, p); err != nil {
+				return err
+			}
+			continue
+		}
+		data, err := problemData(stuckClusterSource, p)
+		if err != nil {
+			return err
+		}
+		if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: id, Text: &p.Text, Data: data}); err != nil {
+			return err
+		}
+		delete(unmatched, cause)
 	}
-	return problemsSync(q, stuckClusterSource, current)
+	return problemsCloseIDs(q, slices.Collect(maps.Values(unmatched)), "cleared")
 }
 
 // dutyRecovered: the bot works again: its down problem closes and the question, if still open, is withdrawn.

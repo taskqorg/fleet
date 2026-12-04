@@ -124,14 +124,17 @@ UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_
 -- name: ProblemQuietWake :exec
 -- A delivered batch consumes exactly its locked rows. Turning stuck here is part of that wake.
 UPDATE problem SET woken_at = now(), wake_reason = NULL, quiet_wakes = quiet_wakes + 1,
- phase = CASE WHEN quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
- phase_at = CASE WHEN quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
+ phase = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
+ phase_at = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
 WHERE id = ANY(@ids::text[]) AND state = 'open';
 
 -- name: ProblemsStale :exec
--- Working for longer than stuck_hours: stuck.
-UPDATE problem SET phase = 'stuck', phase_at = now()
-WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => @stuck_hours::int);
+-- Mark stale individual Problems stuck and restore older stuck summaries to working.
+UPDATE problem SET phase = CASE WHEN source = 'stuck-cluster' THEN 'working' ELSE 'stuck' END, phase_at = now()
+WHERE state = 'open' AND (
+ (source <> 'stuck-cluster' AND phase = 'working' AND phase_at < now() - make_interval(hours => @stuck_hours::int))
+ OR (source = 'stuck-cluster' AND phase = 'stuck')
+);
 
 -- name: ProblemsExpireWatching :execrows
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired'
