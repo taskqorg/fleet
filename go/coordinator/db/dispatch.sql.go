@@ -1241,12 +1241,22 @@ SELECT t.id, coalesce(t.code,'')::text AS code, t.project_id::text AS project_id
  coalesce(t.wait_reason,'')::text AS wait_reason
 FROM task t
 WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
+ AND ($1::text IS NULL OR t.id=$1::text)
  AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
- AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
+  (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=$2::text)
+  OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
+  OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
+ ))
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND b.state<>'completed')
 ORDER BY t.priority DESC, t.created_at
 `
+
+type DispStartableTasksParams struct {
+	TaskID          *string
+	DesignerProfile string
+}
 
 type DispStartableTasksRow struct {
 	ID              string
@@ -1258,11 +1268,10 @@ type DispStartableTasksRow struct {
 	WaitReason      string
 }
 
-// Queued tasks of a project that nothing has started: no primary execution, no session on the task, no open blocking
-// dependency, not managed by a bot (its bot starts it) (fleet.md: the queue advances automatically). Held tasks are
-// paused, so never listed.
-func (q *Queries) DispStartableTasks(ctx context.Context) ([]DispStartableTasksRow, error) {
-	rows, err := q.db.Query(ctx, dispStartableTasks)
+// Queued tasks with no primary run, pending session work, Fleet designer reservation, open blocking dependency,
+// or managing bot. Held tasks are paused, so never listed.
+func (q *Queries) DispStartableTasks(ctx context.Context, arg DispStartableTasksParams) ([]DispStartableTasksRow, error) {
+	rows, err := q.db.Query(ctx, dispStartableTasks, arg.TaskID, arg.DesignerProfile)
 	if err != nil {
 		return nil, err
 	}

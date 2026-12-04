@@ -18,14 +18,14 @@ const noWorkerRole = "no worker role"
 // next explicit dispatch pass tries again.
 const workerStartRefused = "worker start refused"
 
-// taskAutoStart starts a worker session for every queued task with no primary execution, no session and no open
-// blocking dependency. The session is the one session_start {projectId, taskId, role: worker} makes, directed by the
+// taskAutoStart starts a worker session for every eligible queued task.
+// The session is the one session_start {projectId, taskId, role: worker} makes, directed by the
 // task's director, with the task as its first message; the dispatch pass that follows places its execution under the
 // ordinary placement rules. requestId autostart:<task> makes a repeat a replay. A project without a worker role leaves
 // the task queued with wait reason "no worker role"; any other refusal leaves it queued with "worker start refused" and
 // is logged once, and the other tasks still start. A task with either reason is retried on explicit passes only.
 func taskAutoStart(q *Request) error {
-	rows, err := q.db().DispStartableTasks(q.ctx())
+	rows, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID})
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -63,6 +63,16 @@ func profileForRole(settings rawObject, role string) bool {
 }
 
 func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
+	// message_send can admit a first turn in an existing session without GLOBAL. Recheck under the
+	// task row lock that fences new task-bound turns.
+	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+		return err
+	}
+	startable, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID, TaskID: &t.ID})
+	if err != nil || len(startable) == 0 {
+		return err
+	}
+	t = startable[0]
 	director := q.peopleSnapshot().person(t.DirectedBy)
 	if director == nil {
 		if serviceGrantName.MatchString(t.DirectedBy) {
@@ -75,8 +85,12 @@ func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 	person, body := q.person, q.body
 	q.person, q.body = director, jsonBytes(r)
 	defer func() { q.person, q.body = person, body }()
-	if _, err := sessionStart(q, &r); err != nil {
+	out, err := sessionStart(q, &r)
+	if err != nil {
 		return err
+	}
+	if out.NextAction != nil {
+		return fail(409, *out.NextAction)
 	}
 	if t.WaitReason != "" {
 		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID})

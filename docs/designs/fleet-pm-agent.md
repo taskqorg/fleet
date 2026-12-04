@@ -160,10 +160,10 @@ Repository questions require inspection of the selected repository. Task search 
 
 ### 4a. Queue advance: Fleet starts a queued task
 
-*   Every dispatch pass (`taskAutoStart`, `go/coordinator/task_autostart.go`) starts a worker for each `queued` task that nothing has started: no primary execution, no session on the task, no open blocking dependency, and no bot that manages it. It is the session `session_start {projectId, taskId, role: worker, requestId: autostart:<taskId>}` would make, directed by the task's director (the owner when the task names none), with the task's code, title and expected outcome as its first message. The pass then places the execution under the ordinary placement rules; no other cap applies.
+*   Every dispatch pass (`taskAutoStart`, `go/coordinator/task_autostart.go`) starts a worker for each eligible queued task under the [task lifecycle](../contracts/task-lifecycle.md#task-states). An open blocking dependency or a managing bot also prevents automatic start. It is the session `session_start {projectId, taskId, role: worker, requestId: autostart:<taskId>}` would make, directed by the task's director (the owner when the task names none), with the task's code, title and expected outcome as its first message. The pass then places the execution under the ordinary placement rules.
 *   A Held task is `paused`, so it waits for `task_release`; release makes it `queued` and the next pass starts it.
 *   A project with no profile for the `worker` role leaves the task `queued` with `waitReason` `no worker role`. Any other refusal of the start leaves it `queued` with `waitReason` `worker start refused` and logs the reason once. The task row, `task_get`, `task_page` and `task_list` show the reason; adding the role or fixing the cause starts the task on the next explicit pass, which also clears the reason.
-*   A PM or orchestrator may still start a task itself with `session_start {taskId}` before the pass does; the pass then finds the session and does nothing.
+*   A PM or orchestrator can send the first brief with `session_start {taskId, text}` before the pass starts a worker. The pass sees the retained turn and skips automatic start.
 
 ### 5. Watch mode
 

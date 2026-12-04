@@ -127,6 +127,10 @@ The [Fleet contract](../../fleet.md#task-states) defines the shared state meanin
 
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 
+An idle conversation does not prevent automatic worker start on an otherwise eligible queued task. Preserve existing or queued work and the linked Fleet designer reservation used by the attach-then-send flow.
+
+An eligible technical blocker is recorded on its task together with a durable wake in the authorized, unpaused project PM bot's task conversation. If there is no unambiguous eligible PM or no wake can be admitted, return the actionable routing refusal so the asker can use an owner authority or access blocker.
+
 Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest worker or PM when the task is idle. Recovery and delivery decisions use their own paths.
 
 An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe.

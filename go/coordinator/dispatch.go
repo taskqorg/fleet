@@ -171,7 +171,7 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 	startableCtx, startableRead := obs.Start(startupCtx, "dispatch.startup.startable-read", obs.KindCheck)
 	err = a.store.Read(ctx, nil, func(q *Request) error {
 		_, startable := obs.Start(startableCtx, "dispatch.startup.startable-tasks", obs.KindCheck)
-		ts, err := q.db().DispStartableTasks(q.ctx())
+		ts, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID})
 		startable.End(err)
 		tasksStartable = len(ts) > 0
 		return err

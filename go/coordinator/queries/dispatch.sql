@@ -383,16 +383,20 @@ WHERE host_id IS NOT NULL AND kind = 'host_job' AND state = 'preparing'
 GROUP BY 1;
 
 -- name: DispStartableTasks :many
--- Queued tasks of a project that nothing has started: no primary execution, no session on the task, no open blocking
--- dependency, not managed by a bot (its bot starts it) (fleet.md: the queue advances automatically). Held tasks are
--- paused, so never listed.
+-- Queued tasks with no primary run, pending session work, Fleet designer reservation, open blocking dependency,
+-- or managing bot. Held tasks are paused, so never listed.
 SELECT t.id, coalesce(t.code,'')::text AS code, t.project_id::text AS project_id, t.title,
  coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.directed_by,'')::text AS directed_by,
  coalesce(t.wait_reason,'')::text AS wait_reason
 FROM task t
 WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
- AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
+  (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=sqlc.arg(designer_profile)::text)
+  OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
+  OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
+ ))
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND b.state<>'completed')
 ORDER BY t.priority DESC, t.created_at;
