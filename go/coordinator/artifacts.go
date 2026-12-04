@@ -2167,15 +2167,19 @@ func saveObject(ctx context.Context, a *App, projectID *string, scope, execution
 }
 
 func saveTaskObject(ctx context.Context, a *App, projectID, taskID *string, scope, executionID, name string, data []byte, media string) (string, string, error) {
+	return saveTaskObjectAs(ctx, a, newID(), projectID, taskID, scope, executionID, name, data, media)
+}
+
+func saveTaskObjectAs(ctx context.Context, a *App, id string, projectID, taskID *string, scope, executionID, name string, data []byte, media string) (string, string, error) {
 	// The object is written in the row transaction under its object lock (writeObject), so a purge of the same content
 	// either finished before (the object is written again) or sees this copy.
-	id, hash := "", ""
+	var hash string
 	write := func(tx pgx.Tx) error {
 		target, h, err := writeObject(context.WithValue(ctx, txKey{}, tx), a, projectID, scope, data, media)
 		if err != nil {
 			return err
 		}
-		id, hash = newID(), h
+		hash = h
 		d := db.New(tx)
 		if err := d.ArtInsertStored(ctx, db.ArtInsertStoredParams{ID: id, ProjectID: projectID, Scope: scope, ContentHash: hash, Size: int64(len(data)), MediaType: media,
 			Name: name, ExecutionID: &executionID, TaskID: taskID, Summary: outputSummary(name, data)}); err != nil {

@@ -1193,6 +1193,36 @@ func replyText(q *Request, executionID string) ([]string, error) {
 	return replyTextUpTo(q, executionID, 0)
 }
 
+// finalReplyText reads the last agent text block without treating a cut-off stream as a verdict.
+func finalReplyText(q *Request, executionID string) (string, error) {
+	es, err := q.db().ThreadMemberOf(q.ctx(), executionID)
+	if err != nil || len(es) == 0 {
+		return "", err
+	}
+	members := map[string]member{executionID: memberOf(es[0])}
+	var before *bkey
+	for {
+		blocks, more, err := side(q, members, []string{executionID}, "<", before, 100, false)
+		if err != nil {
+			return "", err
+		}
+		for i := len(blocks) - 1; i >= 0; i-- {
+			block := blocks[i]
+			if block.text("kind") == "text" && block.text("role") == "agent" {
+				if block.text("stream") != "" {
+					return "", nil
+				}
+				return block.text("markdown"), nil
+			}
+		}
+		if !more {
+			return "", nil
+		}
+		key := blocks[0].key()
+		before = &key
+	}
+}
+
 // replyTextUpTo: replyText that stops paging once the texts hold at least maxRunes runes (0: no bound).
 func replyTextUpTo(q *Request, executionID string, maxRunes int) ([]string, error) {
 	es, err := q.db().ThreadMemberOf(q.ctx(), executionID)
