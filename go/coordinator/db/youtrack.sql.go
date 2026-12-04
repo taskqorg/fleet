@@ -163,6 +163,7 @@ JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
 JOIN bot ON bot.id = b.bot_id
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
 WHERE t.enabled AND t.preset_id = 'youtrack-project' AND NOT bot.paused AND NOT b.disconnected
+  AND ($1::text IS NULL OR b.project_id = $1)
 ORDER BY b.id
 `
 
@@ -170,8 +171,8 @@ type YoutrackBindingsActiveRow struct {
 	YoutrackBinding YoutrackBinding
 }
 
-func (q *Queries) YoutrackBindingsActive(ctx context.Context) ([]YoutrackBindingsActiveRow, error) {
-	rows, err := q.db.Query(ctx, youtrackBindingsActive)
+func (q *Queries) YoutrackBindingsActive(ctx context.Context, projectID *string) ([]YoutrackBindingsActiveRow, error) {
+	rows, err := q.db.Query(ctx, youtrackBindingsActive, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +332,22 @@ func (q *Queries) YoutrackCommentInsert(ctx context.Context, arg YoutrackComment
 	return result.RowsAffected(), nil
 }
 
+const youtrackCommentRecordPost = `-- name: YoutrackCommentRecordPost :exec
+UPDATE youtrack_comment_work SET comment_id = $1, provider_created_ms = $2
+WHERE id = $3 AND comment_id IS NULL
+`
+
+type YoutrackCommentRecordPostParams struct {
+	CommentID         *string
+	ProviderCreatedMs *int64
+	ID                string
+}
+
+func (q *Queries) YoutrackCommentRecordPost(ctx context.Context, arg YoutrackCommentRecordPostParams) error {
+	_, err := q.db.Exec(ctx, youtrackCommentRecordPost, arg.CommentID, arg.ProviderCreatedMs, arg.ID)
+	return err
+}
+
 const youtrackCommentRestart = `-- name: YoutrackCommentRestart :exec
 UPDATE youtrack_comment_work SET sent_at = NULL WHERE id = $1 AND sent_at = $2 AND confirmed_at IS NULL
 `
@@ -382,7 +399,7 @@ JOIN youtrack_task l ON l.binding_id = w.binding_id AND l.issue_id = w.issue_id
 JOIN youtrack_binding b ON b.id = w.binding_id
 LEFT JOIN task t ON t.id = l.task_id
 WHERE w.confirmed_at IS NULL AND w.skip_reason IS NULL AND w.next_attempt_at <= $1
-  AND (w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
+  AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
 ORDER BY w.next_attempt_at, w.id LIMIT $2
 `
 

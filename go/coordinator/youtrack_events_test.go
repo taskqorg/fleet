@@ -100,6 +100,9 @@ type ytTestProvider struct {
 	hideComment   bool
 	commentTexts  []string
 	postRefusals  []string
+	confirmPosts  bool
+	resolveCalls  int
+	deferResolve  bool
 	activityReads int
 }
 
@@ -166,7 +169,19 @@ func (f *ytTestProvider) call(_ context.Context, tool string, args any) contract
 			return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: &code}
 		}
 		f.commentTexts = append(f.commentTexts, args.(map[string]string)["text"])
+		if f.confirmPosts {
+			return ok(youtrackPosted{ID: "4-" + strconv.Itoa(len(f.commentTexts)), Created: nowMs()})
+		}
 		return contract.CallLine{Outcome: contract.CallOutcomeUnknown, Status: 502}
+	case "handoff_resolve":
+		f.resolveCalls++
+		if !f.deferResolve {
+			id := args.(map[string]string)["issue"]
+			issue := f.issues[id]
+			issue.Resolved = ptr(nowMs())
+			f.issues[id] = issue
+		}
+		return ok(nil)
 	case "handoff_own_comments":
 		page := []map[string]any{}
 		if !f.hideComment {

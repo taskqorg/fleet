@@ -711,16 +711,18 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	var path string
 	c := q.c
 	projectCreate := q.tool == "project_create" && (c.Provider == "youtrack" || c.Provider == "youtrack-legacy-attachments")
+	handoffResolve := c.Provider == "youtrack" && q.tool == "handoff_resolve"
+	singleWrite := projectCreate || handoffResolve || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
+	if singleWrite && c.KeyPolicy != nil {
+		// The coordinator reads back these writes before deciding whether to retry.
+		policy := *c.KeyPolicy
+		policy.FailoverStatuses = nil
+		c.KeyPolicy = &policy
+	}
 	if projectCreate {
 		var err error
 		if path, err = youtrackProjectPath(t.Path, args); err != nil {
 			return refusal(400, "error", "bad-request", err.Error())
-		}
-		if c.KeyPolicy != nil {
-			// Project creation must neither replay after an HTTP reply nor cool down the shared key.
-			policy := *c.KeyPolicy
-			policy.FailoverStatuses = nil
-			c.KeyPolicy = &policy
 		}
 	} else {
 		var ok bool
@@ -734,7 +736,19 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 	}
 	var sent []byte
-	if t.Method != "GET" {
+	if handoffResolve {
+		var issue string
+		if len(args) != 1 || json.Unmarshal(args["issue"], &issue) != nil || !youtrackUserID.MatchString(issue) {
+			return refusal(400, "error", "bad-request", "an immutable YouTrack issue ID is required")
+		}
+		type issueRef struct {
+			ID string `json:"id"`
+		}
+		sent, _ = json.Marshal(struct {
+			Issues []issueRef `json:"issues"`
+			Query  string     `json:"query"`
+		}{Issues: []issueRef{{ID: issue}}, Query: "State Done"})
+	} else if t.Method != "GET" {
 		sent, _ = json.Marshal(args)
 	}
 	if t.File != nil && *t.File == contract.GatewayFileModeDownload {
@@ -744,7 +758,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		return g.serveDownload(w, r, q, path, sent)
 	}
-	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: projectCreate})
+	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: singleWrite})
 }
 
 // line is the spool record of an answered call.
