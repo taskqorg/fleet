@@ -30,7 +30,8 @@ jobs:
   # coordinator against the runner's PostgreSQL (tests/trial/run.ts).
   go:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Leave time for a full cold gate after a timed-out cache restore.
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -41,19 +42,30 @@ jobs:
       # Restore on every event. Only main refreshes the shared build cache, so short-lived refs don't fill the cache store.
       - uses: actions/cache/restore@v4
         id: go-build-cache
+        timeout-minutes: 4
+        continue-on-error: true
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-check-${{ hashFiles('go/**') }}
           restore-keys: go-check-
+      # A failed extraction can leave partial files even when the action reports a miss.
+      - name: Clear Go caches on a miss
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
+        working-directory: go
+        run: go clean -cache -modcache
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run scripts/check.sh go (cache ${{ steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
+      - name: Run scripts/check.sh go (cache ${{ steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
+        # A timed-out restore may leave an extractor writing to the original directories.
+        env:
+          GOCACHE: ${{ steps.go-build-cache.outcome == 'failure' && format('{0}/go-build-fallback', runner.temp) || '' }}
+          GOMODCACHE: ${{ steps.go-build-cache.outcome == 'failure' && format('{0}/go-mod-fallback', runner.temp) || '' }}
         run: scripts/check.sh go
       - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cache/go-build
