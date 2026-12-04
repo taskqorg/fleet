@@ -468,6 +468,62 @@ func TestLiveLeadMilestones(t *testing.T) {
 		last.Lead[0].FirstPass == nil || *last.Lead[0].FirstPass != 0 {
 		t.Fatalf("only the revised completion qualifies in its acceptance hour: %+v", last.Lead)
 	}
+
+	window := read(0, 180, "")
+	if len(window.Lead) != 3 || valueOr(window.LeadMilestones) != (contract.LiveLeadMilestones{Merged: 4, Done: 2}) {
+		t.Fatalf("three-hour lead window: %+v / %+v", window.Lead, window.LeadMilestones)
+	}
+	for i, samples := range []int64{3, 2, 1} {
+		p := window.Lead[i]
+		if p.From != stamp(i*60) || p.SampleCount == nil || *p.SampleCount != samples {
+			t.Errorf("hour %d: got %s with %v samples, want %s with %d", i, p.From, p.SampleCount, stamp(i*60), samples)
+		}
+	}
+}
+
+func TestLiveLeadPointsAggregateInterleavedHours(t *testing.T) {
+	first := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
+	second, third := first.Add(time.Hour), first.Add(2*time.Hour)
+	// The query orders its rows by task ID, independently of the milestone hour.
+	got := liveLeadPoints([]db.LiveLeadTasksRow{
+		{TaskID: "a", HourAt: second, Milestone: "on_site", Attempt: "retry"},
+		{TaskID: "b", HourAt: first, Milestone: "done", Attempt: "first", TimingKnown: true, TotalMs: 10},
+		{TaskID: "c", HourAt: second.In(time.FixedZone("fixture", 3600)), Milestone: "merged",
+			Attempt: "first", TimingKnown: true, TotalMs: 40, HumanMs: 5, AgentMs: 10},
+		{TaskID: "d", HourAt: third, Milestone: "done", Attempt: "unknown"},
+		{TaskID: "e", HourAt: second, Milestone: "on_site", Attempt: "first",
+			TimingKnown: true, TotalMs: 90, DeliveryKnown: true, DeliveryMs: 60},
+		{TaskID: "f", HourAt: first, Milestone: "merged", Attempt: "unknown"},
+		{TaskID: "g", HourAt: second, Milestone: "done", Attempt: "unknown", TimingKnown: true, TotalMs: 60},
+	})
+	want := []contract.LiveLeadPoint{
+		{
+			From: "2026-12-04T18:00:00Z", Milestones: &contract.LiveLeadMilestones{Merged: 1, Done: 1},
+			SampleCount: ptr(int64(1)), FirstPass: ptr(1.0),
+			Lead:  &contract.LiveLeadStats{QueuedMs: 10, P50Ms: 10, P90Ms: 10, Milestone: ptr("done")},
+			Cycle: &contract.LiveLeadStats{QueuedMs: 10, P50Ms: 10, P90Ms: 10, Milestone: ptr("done")},
+		},
+		{
+			From: "2026-12-04T19:00:00Z", Milestones: &contract.LiveLeadMilestones{OnSite: 2, Merged: 1, Done: 1},
+			SampleCount: ptr(int64(3)), FirstPass: ptr(2.0 / 3),
+			Lead:  &contract.LiveLeadStats{QueuedMs: 60, P50Ms: 60, P90Ms: 90, Milestone: ptr("done")},
+			Cycle: &contract.LiveLeadStats{QueuedMs: 60, P50Ms: 60, P90Ms: 90, Milestone: ptr("done")},
+			ReleasesOnly: &contract.LiveLeadSummary{
+				SampleCount: 1, FirstPass: ptr(0.5),
+				Lead:  &contract.LiveLeadStats{QueuedMs: 30, DeliveryMs: ptr(60.0), P50Ms: 90, P90Ms: 90, Milestone: ptr("on_site")},
+				Cycle: &contract.LiveLeadStats{QueuedMs: 30, DeliveryMs: ptr(60.0), P50Ms: 90, P90Ms: 90, Milestone: ptr("on_site")},
+			},
+		},
+		{
+			From: "2026-12-04T20:00:00Z", Milestones: &contract.LiveLeadMilestones{Done: 1},
+			SampleCount: ptr(int64(0)),
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		actual, _ := json.Marshal(got)
+		expected, _ := json.Marshal(want)
+		t.Fatalf("lead points: got %s, want %s", actual, expected)
+	}
 }
 
 func TestLiveLeadStagesFollowMedianTask(t *testing.T) {
