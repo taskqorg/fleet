@@ -38,7 +38,7 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
 		everyWake(ctx, "task-lifecycle-audit", time.Minute, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
+			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLifecycle(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()))
 		})
 	})
 }
@@ -53,7 +53,12 @@ func taskWakesDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
 }
 
 func wakeTask(q *Request, id string) error {
-	if err := q.db().TaskWakeDirty(q.ctx(), id); err != nil {
+	return enqueueTaskWake(q, id, nil)
+}
+
+func enqueueTaskWake(q *Request, id string, auditedDelivery *string) error {
+	n, err := q.db().TaskWakeDirty(q.ctx(), db.TaskWakeDirtyParams{TaskID: id, AuditedDelivery: auditedDelivery})
+	if err != nil || n == 0 {
 		return err
 	}
 	if err := kitSchedule(q, taskWakeQueue, "task:"+id, time.Now()); err != nil {
@@ -92,7 +97,8 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, tasks, inactive []string
+	var answers, inactive []string
+	var tasks []db.TaskWakeAuditTasksRow
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -135,9 +141,9 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 			return kitNotify(q, taskWakeQueue)
 		}))
 	}
-	for _, id := range tasks {
+	for _, task := range tasks {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			return wakeTask(q, id)
+			return enqueueTaskWake(q, task.ID, strPtr(task.AuditedDelivery))
 		}))
 	}
 	return failed

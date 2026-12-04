@@ -1,8 +1,12 @@
--- name: TaskWakeDirty :exec
-INSERT INTO task_wake(id,kind,source_id,task_id,project_id)
-SELECT 'task:'||t.id,'task',t.id,t.id,t.project_id FROM task t
-WHERE t.id=$1 AND t.state IN ('queued','in_progress','waiting','paused')
-ON CONFLICT (id) DO UPDATE SET revision=task_wake.revision+1,disposition=NULL;
+-- name: TaskWakeDirty :execrows
+-- The task wake's cursor records the delivery occurrence last requeued by the audit.
+INSERT INTO task_wake(id,kind,source_id,task_id,project_id,cursor_id)
+SELECT 'task:'||t.id,'task',t.id,t.id,t.project_id,sqlc.narg(audited_delivery)::text FROM task t
+WHERE t.id=sqlc.arg(task_id) AND t.state IN ('queued','in_progress','waiting','paused')
+ON CONFLICT (id) DO UPDATE SET revision=task_wake.revision+1,disposition=NULL,
+ cursor_id=coalesce(excluded.cursor_id,task_wake.cursor_id)
+WHERE excluded.cursor_id IS NULL OR (task_wake.disposition IS NOT NULL
+ AND task_wake.cursor_id IS DISTINCT FROM excluded.cursor_id);
 
 -- name: TaskWakeAnswer :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id)
@@ -113,7 +117,19 @@ SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||sqlc.arg(task_
     AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=sqlc.arg(task_id)::text))::boolean;
 
 -- name: TaskWakeAuditTasks :many
-SELECT t.id FROM task t
+SELECT t.id, coalesce(delivery.occurrence,'')::text AS audited_delivery FROM task t
+LEFT JOIN task_wake wake ON wake.id='task:'||t.id
+LEFT JOIN task_delivery_result retained ON retained.task_id=t.id
+ AND retained.project_id IS NOT DISTINCT FROM t.project_id AND retained.proof->'delivered'='true'::jsonb
+ AND t.state='waiting' AND t.wait_reason='awaiting result'
+LEFT JOIN LATERAL (
+ SELECT retained.verification_key||':'||extract(epoch FROM retained.stage_since)::text AS occurrence
+ WHERE retained.task_id IS NOT NULL AND t.held_by IS NULL AND t.accepted_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
+   WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=t.id AND w.disposition IS NULL)
+) delivery ON wake.cursor_id IS DISTINCT FROM delivery.occurrence
 LEFT JOIN LATERAL (
  SELECT e.kind,e.state,e.observation
  FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
@@ -127,7 +143,7 @@ LEFT JOIN LATERAL (
  ORDER BY e.seq DESC LIMIT 1
 ) latest ON true
 WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
- AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition IS NULL)
+ AND (wake.id IS NULL OR wake.disposition IS NOT NULL)
  AND (
   (t.wait_reason='dependency' AND NOT EXISTS (
    SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
@@ -140,7 +156,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))))
   )
   OR (
-   ((
+   (CASE
+    WHEN retained.task_id IS NOT NULL THEN delivery.occurrence IS NOT NULL
+    WHEN wake.disposition='technical recovery blocked' THEN false
+    ELSE (
     latest.state IN ('succeeded','failed','cancelled')
     AND EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':missing_result'
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
@@ -154,14 +173,15 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
     ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
      AND latest.state='succeeded' AND latest.kind IN ('agent_run','pipeline_run') AND latest.observation='confirmed'))
-   ))
-   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
-     AND e.state IN ('preparing','running','waiting'))
+   ) END)
+   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing','running','waiting') AND (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
+      SELECT 1 FROM session s WHERE s.id=e.session_id AND s.task_id=t.id))))
    AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
      WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   )
  )
-ORDER BY t.updated_at,t.id LIMIT $1;
+ORDER BY (delivery.occurrence IS NOT NULL) DESC,t.updated_at,t.id LIMIT $1;
 
 -- name: TaskUnresolvableDependency :one
 SELECT EXISTS (
@@ -460,7 +480,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>sqlc.arg(idle_before)::timestamptz))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id
    AND ((p.stall_since IS NOT NULL AND NOT sqlc.arg(include_open_stall)::boolean)
-     OR (p.stall_since IS NULL AND (t.state<>'waiting' OR t.wait_reason IS DISTINCT FROM 'awaiting recovery'
+     OR (p.stall_since IS NULL AND (t.state<>'waiting' OR coalesce(t.wait_reason,'') NOT IN ('awaiting recovery','awaiting result')
        OR EXISTS (SELECT 1 FROM question qq WHERE qq.id=p.question_id AND qq.state='open' AND qq.tombstoned_at IS NULL
          AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%')))))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
