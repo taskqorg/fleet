@@ -51,7 +51,7 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 	return out, nil
 }
 
-func stallDecisionContext(q *Request, p db.Problem, exclude string) (workStallEvidence, db.Task, workStallDecision, bool, error) {
+func stallDecisionContext(q *Request, p db.Problem, exclude string, generated bool) (workStallEvidence, db.Task, workStallDecision, bool, error) {
 	var e workStallEvidence
 	var t db.Task
 	d := workStallDecision{ProblemID: p.ID, StallEscalation: true, HumanOnly: true}
@@ -71,9 +71,15 @@ func stallDecisionContext(q *Request, p db.Problem, exclude string) (workStallEv
 		key.SystemIncident, key.SystemEpisode = p.ID, p.Reopened
 	}
 	d.Key = &key
+	var failureKey []byte
+	if generated && key.Kind == "blocked" && key.ExecutionID != "" {
+		failureKey = jsonBytes(map[string]string{
+			"TaskID": key.TaskID, "ExecutionID": key.ExecutionID, "Kind": key.Kind, "Blocker": key.Blocker,
+		})
+	}
 	seen, err := q.db().WorkStallDecisionSeen(q.ctx(), db.WorkStallDecisionSeenParams{
 		ExcludeID: exclude, StallKey: jsonBytes(d.Key), ProblemID: p.ID, TaskCode: d.TaskCode,
-		Since: tsOf(new(stallLegacySince(*p.StallSince, t))),
+		Since: tsOf(new(stallLegacySince(*p.StallSince, t))), FailureKey: failureKey,
 	})
 	return e, t, d, seen, err
 }
@@ -86,9 +92,21 @@ func stallLegacySince(since time.Time, t db.Task) time.Time {
 }
 
 func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, error) {
-	e, t, d, seen, err := stallDecisionContext(q, p, supersedes)
+	e, t, d, seen, err := stallDecisionContext(q, p, supersedes, true)
 	if err != nil || seen {
 		return "", err
+	}
+	if e.TaskID != "" {
+		// The audit's earlier signal may predate an operator pause or hold.
+		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+			return "", nil
+		}
+		paused, err := unscoped(q, func() (bool, error) {
+			return q.db().TaskStallPausedPrerequisite(q.ctx(), t.ID)
+		})
+		if err != nil || paused {
+			return "", err
+		}
 	}
 	if d.Key.Kind == "question" {
 		open, err := q.db().WorkStallSourceQuestionOpen(q.ctx(), d.Key.QuestionID)

@@ -73,6 +73,12 @@ WHERE d.depends_on_task_id=$1 AND d.kind='blocks' AND t.project_id IS NOT DISTIN
   AND t.state IN ('queued','waiting','in_progress','paused') AND t.tombstoned_at IS NULL AND t.code IS NOT NULL
 ORDER BY t.code;
 
+-- name: TaskStallPausedPrerequisite :one
+SELECT EXISTS (
+  SELECT 1 FROM task_dependency d JOIN task prerequisite ON prerequisite.id=d.depends_on_task_id
+  WHERE d.task_id=$1 AND d.kind='blocks' AND prerequisite.state='paused' AND prerequisite.tombstoned_at IS NULL
+)::boolean;
+
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,
@@ -146,14 +152,14 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: WorkStallDecisionSeen :one
--- Old cards had no source key. Their task code or linked Problem and creation
--- time are the evidence available for matching them to the current stall.
+-- An execution failure survives task state and wait-reason changes for generated cards.
+-- Old cards without a source key use their task code or linked Problem and creation time.
 SELECT EXISTS (
   SELECT 1 FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> @exclude_id::text
   AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
     AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
-  AND (q.data->'stallKey' = @stall_key::jsonb OR (
+  AND (q.data->'stallKey' = @stall_key::jsonb OR q.data->'stallKey' @> sqlc.narg(failure_key)::jsonb OR (
     NOT (q.data ? 'stallKey') AND q.state <> 'open'
     AND (q.data->>'problemId' = @problem_id::text
       OR (@task_code::text <> '' AND q.data->>'stallTaskCode' = @task_code::text))
