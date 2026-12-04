@@ -48,7 +48,7 @@ func TestParkRankKeepsHostAndAccount(t *testing.T) {
 	sub := func(id string) *candidateSubscription { return &candidateSubscription{ID: id} }
 	out := []*candidate{{Host: "pds18", Subscription: sub("a")}, {Host: "mac", Subscription: sub("a")}, {Host: "mac", Subscription: sub("b")}}
 	k := &dispatchContext{hosts: map[string]dispatchHost{"mac": {ID: "mac", Intake: ptr("spare")}}}
-	got := (&App{}).placeContinuation(out, k, dispatchSpec{Last: ptr("mac"), LastAccount: ptr("b")}, nil, &dispatchExecution{}, 0)
+	got := (&App{}).placeContinuation(out, k, dispatchSpec{Last: ptr("mac"), LastAccount: ptr("b")}, nil, &dispatchExecution{}, 0, false)
 	if got[0].Host != "mac" || got[0].Subscription.ID != "b" || !got[0].isHome {
 		t.Fatalf("first route = %+v, want the previous mac/b login", got[0])
 	}

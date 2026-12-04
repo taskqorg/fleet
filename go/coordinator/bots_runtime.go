@@ -381,7 +381,8 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	if err := verifyQueuedBotAuthority(q, botID, pid, deref(e.DirectedBy)); err != nil {
 		return err
 	}
-	if deref(liveSession.NativeSessionID) == "" {
+	native := deref(liveSession.NativeSessionID)
+	if native == "" && (deref(d.Last) == "" || deref(d.Last) == host) {
 		return nil
 	}
 	var snap projectSnapshot
@@ -411,10 +412,10 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		accountChanged = last.AccountBinding != effectiveAccount
 	}
 	workspaceSessionChanged := false
-	if liveSession.row.Subject != nil {
+	if liveSession.row.Subject != nil && native != "" {
 		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{
 			SessionID: &liveSession.ID,
-			NativeID:  deref(liveSession.NativeSessionID),
+			NativeID:  native,
 		})
 		if err != nil {
 			return err

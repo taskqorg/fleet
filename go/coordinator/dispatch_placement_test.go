@@ -252,7 +252,7 @@ func TestDispatchContinuationHolds(t *testing.T) {
 			denied := &candidate{Host: "denied", Skipped: "missing grant"}
 			alternate := &candidate{Host: "windows"}
 			run := &dispatchExecution{CreatedAt: now, HomeUpdateWaitSince: tc.waitSince}
-			got := (&App{}).placeContinuation([]*candidate{denied, alternate, home}, k, d, nil, run, now)
+			got := (&App{}).placeContinuation([]*candidate{denied, alternate, home}, k, d, nil, run, now, false)
 			if got[0] != home || got[0].HoldsHome != tc.held || denied.move != nil {
 				t.Fatalf("unexpected home or denied route: %+v / %+v", got[0], denied)
 			}
