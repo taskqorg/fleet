@@ -749,11 +749,11 @@ func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSe
 			return nil, fail(409, "The retained retry refusal requires a task operator's review.")
 		}
 	}
-	return checkTaskContinuationSession(q, t, e, true)
+	return checkTaskContinuationSession(q, t, e, true, false)
 }
 
-func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock bool) (*agentSession, error) {
-	if e == nil || e.SessionID == "" || !e.terminal() || e.unconfirmed() {
+func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock, abandonedRetry bool) (*agentSession, error) {
+	if e == nil || e.SessionID == "" || !e.terminal() || (e.unconfirmed() && !abandonedRetry) {
 		return nil, fail(409, "Fleet cannot prove ownership has ended for the previous task session.")
 	}
 	if lock {

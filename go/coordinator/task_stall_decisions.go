@@ -209,7 +209,7 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if proof.TaskID != "" {
 		return nil, fail(409, "The task already has delivery evidence to reconcile")
 	}
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, false)
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		if err := authorizeTaskResultRetry(q, t.ID); err != nil {
 			return err
 		}
-		_, err = retryTaskRecovery(q, t, latest, d.Key.recoveryKind())
+		_, err = retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), false)
 		return err
 	case "diagnose", "recheck":
 		bot, err := stallDiagnosticBot(q, p)
