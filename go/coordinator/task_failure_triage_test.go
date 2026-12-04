@@ -109,6 +109,9 @@ func TestTaskFailureTriage(t *testing.T) {
 				return err
 			}
 		}
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qb:"+tasks[0].Questions[0].Id); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("failed task received a second inbox send identity: %v", err)
+		}
 		out, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
 		if err == nil && (!strings.Contains(out.Text, deref(tasks[3].Code)) ||
 			!strings.Contains(out.Text, visible.FailedTasks.Rows[0].Reason) || strings.Contains(out.Text, "internal-details") ||

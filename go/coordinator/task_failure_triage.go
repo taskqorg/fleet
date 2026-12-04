@@ -31,7 +31,7 @@ func recordTaskFailure(q *Request, t db.Task) error {
 	}
 	reason := noTaskFailureReason
 	if last.Observation == db.ObservationConfirmed {
-		if failure := contract.PlainCause(deref(last.Problem), ""); failure != nil {
+		if failure := contract.PlainCause(deref(last.Problem), ""); last.State == db.ExecutionStateFailed && failure != nil {
 			reason = failure.Text
 		} else if last.Outcome == "failed" {
 			reason = "The worker reported a failure."
@@ -59,7 +59,8 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	if err != nil {
 		return nil, err
 	}
-	if q.agent != "" || q.caller != nil || q.person == nil || q.person.machine() || q.person.Email != by ||
+	person := q.peopleSnapshot().person(by)
+	if q.agent != "" || q.caller != nil || q.person == nil || person == nil || person.machine() || q.person.machine() || q.person.Email != by ||
 		!mayAccessProjectID(q.person, deref(task.ProjectID)) || (!fullAccess(q.person) && by != deref(task.DirectedBy)) {
 		return nil, fail(403, "Only the task director or Fleet owner can triage this failure")
 	}
@@ -130,7 +131,11 @@ func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFai
 	code := deref(row.TaskCode)
 	details := row.Text
 	if triage.FollowUpCode != "" {
-		details += "\n" + say(lang, "taskFailureFollowUp", triage.FollowUpCode)
+		ref := triage.FollowUpCode
+		if href := telegramFleetLink("/tasks/", ref); href != "" {
+			ref = "[" + ref + "](" + href + ")"
+		}
+		details += "\n" + say(lang, "taskFailureFollowUp", ref)
 	}
 	return telegramCardSpec{
 		Code: deref(row.Code), Context: code, Language: lang, Open: open, Warning: true,
@@ -167,8 +172,16 @@ func telegramRoomFailureSendAllowed(q *Request, questionID, workID string, now t
 	if err != nil || work.ClosedAt != nil || work.SessionID != deref(row.SessionID) {
 		return true, false, err
 	}
-	owner, err := resolveAccessTx(q.ctx(), q.tx, work.CreatedBy)
-	if err != nil || owner == nil || owner.machine() || !mayAccessProjectID(owner, row.ProjectContext) {
+	creator := q.peopleSnapshot().person(work.CreatedBy)
+	if creator == nil || creator.machine() {
+		return true, false, nil
+	}
+	owner, err := resolveAccessTx(q.ctx(), q.tx, creator.Email)
+	var refused *HTTPError
+	if errors.As(err, &refused) && refused.Code == 403 {
+		return true, false, nil
+	}
+	if err != nil || !mayAccessProjectID(owner, row.ProjectContext) {
 		return true, false, err
 	}
 	settings, err := personSettings(q, owner.Email)

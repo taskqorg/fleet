@@ -176,11 +176,19 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if !telegramDecisionEnabled(n, kind, row.Project, now) {
 			continue
 		}
+		if data.TaskFailureTriage != nil {
+			if row.Pushed == "" {
+				if err := telegramPrivateDecisionCard(q, "qp:"+row.ID, row, data, kind, chat, tp.Language, nil); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		waiting, err := telegramDecisionWaiting(row, p)
 		if err != nil {
 			return err
 		}
-		if data.TaskFailureTriage == nil && data.Escalation != "work-stall" && kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
+		if data.Escalation != "work-stall" && kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
 			tp.Language != "ru" && data.RecommendationBot == "" && data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
 			deferred, err := askDecisionRecommendation(q, row, tp.Language, false)
 			if err != nil {
