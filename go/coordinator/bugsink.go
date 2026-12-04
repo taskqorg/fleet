@@ -1,9 +1,9 @@
 // Bugsink, Fleet's error tracker (docs/designs/fleet-error-tracking.md). The coordinator keeps only what is Fleet's
 // own: the browser tunnel POST /api/errors (a signed-in person's Sentry envelope for the configured web DSN, forwarded
 // to Bugsink with the person's actor as the event user), the alert webhook POST /api/bugsink/alert/{secret} (a new or
-// returning issue opens the owner's needs-you problem with fixed text), and the pass that closes a problem once Bugsink
-// reports its issue resolved. Agents read issues and events through the bugsink connection (providers.go). Each part is
-// off while its configuration is unset.
+// returning issue opens the owner's needs-you problem with fixed text), and the pass that closes problems for resolved,
+// muted, dormant or missing issues. Agents read issues and events through the bugsink connection (providers.go).
+// Each part is off while its configuration is unset.
 package main
 
 import (
@@ -32,6 +32,7 @@ const (
 	bugsinkBodyMax = 1 << 20
 	bugsinkCause   = "problem:bugsink:"
 	bugsinkConn    = "bugsink"
+	bugsinkQuiet   = 7 * 24 * time.Hour
 )
 
 var (
@@ -433,8 +434,8 @@ func bugsinkFleetProject(q *Request, name string) (string, error) {
 	return id, err
 }
 
-// bugsinkResolvedPass closes the problem of every issue Bugsink now reports resolved, or no longer has. Without the
-// bugsink connection (a gateway, intake, an active key) it does nothing: problems then close through their answers.
+// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues. Without the bugsink
+// connection (a gateway, intake, an active key) problems close through their answers.
 func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var held []db.BugsinkHeldProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
@@ -458,7 +459,17 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			continue
 		}
 		if closed {
-			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, cause) }); err != nil {
+			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				// A regression or unmute may have reopened or replaced the problem during issue_get.
+				current, err := q.db().ProblemOpenGet(q.ctx(), cause)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
+					return err
+				}
+				return problemsCloseIDs(q, []string{current.ID}, "cleared")
+			}); err != nil {
 				failed = errors.Join(failed, err)
 			}
 		}
@@ -466,8 +477,8 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	return failed
 }
 
-// bugsinkIssueClosed: whether Bugsink reports the issue resolved or no longer has it, read with the bugsink
-// connection's issue_get as project. A variable so tests answer without a gateway.
+// bugsinkIssueClosed reads issue_get as the project and decides whether to close its Fleet problem.
+// A variable so tests answer without a gateway.
 var bugsinkIssueClosed = func(ctx context.Context, a *App, project, issue string) (bool, error) {
 	token, release, err := readTokenFor(ctx, a, bugsinkConn, project)
 	if err != nil {
@@ -477,8 +488,8 @@ var bugsinkIssueClosed = func(ctx context.Context, a *App, project, issue string
 	return issueClosed(gatewayCall(ctx, token, bugsinkConn, "issue_get", map[string]string{"issue": issue}, gatewayProviders[bugsinkConn].Tools["issue_get"].Idempotent), issue)
 }
 
-// issueClosed reads an issue_get answer: resolved, or Bugsink's own 404 ({"detail": ...}, the REST framework's not
-// found). A 404 of another shape (a gateway refusal, a moved API) is an error, so it never withdraws every problem.
+// issueClosed accepts resolved, muted or dormant issues and Bugsink's own 404 ({"detail": ...}).
+// A 404 of another shape (a gateway refusal, a moved API) is an error.
 func issueClosed(line contract.CallLine, issue string) (bool, error) {
 	if line.Outcome != contract.CallOutcomeOk {
 		var nf struct {
@@ -490,12 +501,27 @@ func issueClosed(line contract.CallLine, issue string) (bool, error) {
 		return false, errors.New("bugsink issue_get " + issue + ": " + deref(line.ErrorCode))
 	}
 	var is struct {
-		IsResolved *bool `json:"is_resolved"`
+		IsResolved *bool  `json:"is_resolved"`
+		IsMuted    bool   `json:"is_muted"`
+		LastSeen   string `json:"last_seen"`
 	}
-	if err := json.Unmarshal(line.Output, &is); err != nil || is.IsResolved == nil {
+	if err := json.Unmarshal(line.Output, &is); err != nil {
+		return false, errors.New("bugsink issue_get " + issue + ": invalid response")
+	}
+	if is.IsResolved == nil {
 		return false, errors.New("bugsink issue_get " + issue + ": no is_resolved")
 	}
-	return *is.IsResolved, nil
+	if *is.IsResolved || is.IsMuted {
+		return true, nil
+	}
+	if is.LastSeen == "" {
+		return false, nil
+	}
+	lastSeen, err := time.Parse(time.RFC3339Nano, is.LastSeen)
+	if err != nil {
+		return false, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
+	}
+	return time.Since(lastSeen) > bugsinkQuiet, nil
 }
 
 // bugsinkKeyed: the gateway is configured and the bugsink connection takes calls with an active key. A variable so

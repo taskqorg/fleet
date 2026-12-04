@@ -14,4 +14,5 @@ SELECT coalesce(r.content::jsonb #> '{settings,errors,ignore}', '[]'::jsonb)::js
 
 -- name: BugsinkHeldProblems :many
 -- The open problems of Bugsink issues, with their project ('' for none).
-SELECT cause::text AS cause, coalesce(project_id,'')::text AS project FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
+SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project
+ FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
