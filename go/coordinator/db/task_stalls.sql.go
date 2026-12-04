@@ -191,6 +191,20 @@ func (q *Queries) TaskStallBlockedTaskCodes(ctx context.Context, dependsOnTaskID
 	return items, nil
 }
 
+const taskStallPausedPrerequisite = `-- name: TaskStallPausedPrerequisite :one
+SELECT EXISTS (
+  SELECT 1 FROM task_dependency d JOIN task prerequisite ON prerequisite.id=d.depends_on_task_id
+  WHERE d.task_id=$1 AND d.kind='blocks' AND prerequisite.state='paused' AND prerequisite.tombstoned_at IS NULL
+)::boolean
+`
+
+func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskStallPausedPrerequisite, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
@@ -349,29 +363,31 @@ SELECT EXISTS (
   WHERE q.data ? 'stallEscalation' AND q.id <> $1::text
   AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
     AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
-  AND (q.data->'stallKey' = $2::jsonb OR (
+  AND (q.data->'stallKey' = $2::jsonb OR q.data->'stallKey' @> $3::jsonb OR (
     NOT (q.data ? 'stallKey') AND q.state <> 'open'
-    AND (q.data->>'problemId' = $3::text
-      OR ($4::text <> '' AND q.data->>'stallTaskCode' = $4::text))
-    AND q.asked_at >= $5::timestamptz
+    AND (q.data->>'problemId' = $4::text
+      OR ($5::text <> '' AND q.data->>'stallTaskCode' = $5::text))
+    AND q.asked_at >= $6::timestamptz
   ))
 )::boolean
 `
 
 type WorkStallDecisionSeenParams struct {
-	ExcludeID string
-	StallKey  []byte
-	ProblemID string
-	TaskCode  string
-	Since     pgtype.Timestamptz
+	ExcludeID  string
+	StallKey   []byte
+	FailureKey []byte
+	ProblemID  string
+	TaskCode   string
+	Since      pgtype.Timestamptz
 }
 
-// Old cards had no source key. Their task code or linked Problem and creation
-// time are the evidence available for matching them to the current stall.
+// An execution failure survives task state and wait-reason changes for generated cards.
+// Old cards without a source key use their task code or linked Problem and creation time.
 func (q *Queries) WorkStallDecisionSeen(ctx context.Context, arg WorkStallDecisionSeenParams) (bool, error) {
 	row := q.db.QueryRow(ctx, workStallDecisionSeen,
 		arg.ExcludeID,
 		arg.StallKey,
+		arg.FailureKey,
 		arg.ProblemID,
 		arg.TaskCode,
 		arg.Since,

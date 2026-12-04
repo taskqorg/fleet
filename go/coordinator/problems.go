@@ -674,7 +674,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
 	if p.StallStage != nil {
-		e, t, stall, seen, err := stallDecisionContext(q, p, "")
+		e, t, stall, seen, err := stallDecisionContext(q, p, "", false)
 		if err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
