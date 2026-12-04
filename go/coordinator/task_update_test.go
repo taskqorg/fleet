@@ -2,11 +2,45 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	"fleet/contract"
 )
+
+// Callers need the project and writer preconditions, plus every supported priority, before sending an update.
+func TestTaskUpdateDiscoveryPreconditions(t *testing.T) {
+	for _, tool := range fleetOperations(&Person{Owner: true}) {
+		if tool.Name != "task_update" {
+			continue
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Enum        []string `json:"enum"`
+				Description string   `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		visual := schema.Properties["visualImpact"]
+		if !strings.Contains(tool.Description, "Fleet tasks only") ||
+			!strings.Contains(visual.Description, "Fleet tasks only") ||
+			!strings.Contains(visual.Description, "at intake") ||
+			!strings.Contains(visual.Description, "before the first implementation writer") ||
+			!slices.Equal(visual.Enum, []string{"visual", "unknown", "minor-ui", "nonvisual"}) {
+			t.Errorf("tool description %q, visualImpact schema %+v", tool.Description, visual)
+		}
+		priority := schema.Properties["priority"]
+		if !slices.Equal(priority.Enum, []string{"urgent", "normal", "background", "p0", "p1", "p2"}) ||
+			!strings.Contains(priority.Description, "p0 = urgent, p1 = normal, p2 = background") {
+			t.Errorf("priority schema %+v", priority)
+		}
+		return
+	}
+	t.Fatal("task_update is missing from discovery")
+}
 
 // The published limits must match what task_update accepts, including multi-byte text.
 func TestTaskUpdateTextLimits(t *testing.T) {
