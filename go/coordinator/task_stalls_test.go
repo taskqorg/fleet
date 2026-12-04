@@ -182,21 +182,13 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	pass(time.Minute)
 	complete(problem("manager", manager))
 	pass(2 * time.Minute)
-	watching := problem("system", hal0)
-	if watching.StallDeadline == nil {
-		t.Fatal("system duty pass has no stall deadline")
-	}
+	system := problem("system", hal0)
 	const dutyNote = "The workspace needs an owner decision."
-	lifecycleSQL(t, e, "UPDATE problem SET phase='watching',note=$2 WHERE id=$1", watching.ID, dutyNote)
-	complete(watching)
-	pass(3 * time.Minute)
-	if stillWatching := problem("system", hal0); stillWatching.QuestionID != nil ||
-		deref(stillWatching.StallPassID) != deref(watching.StallPassID) ||
-		stillWatching.StallDeadline == nil || !stillWatching.StallDeadline.Equal(*watching.StallDeadline) {
-		t.Fatalf("watching stall changed before its deadline: %+v", stillWatching)
+	if status, body := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": problemCode(system.Seq), "phase": "watching"}, headers); status != 409 {
+		t.Fatalf("task recovery accepted watching: %d %s", status, body)
 	}
-	// Advance the test clock to the existing deadline and keep later audits in order.
-	now = watching.StallDeadline.Add(-3 * time.Minute)
+	e.opInto(t, "problem_update", doc{"id": problemCode(system.Seq), "note": dutyNote}, headers, &doc{})
+	complete(system)
 	pass(3 * time.Minute)
 	focused := problem("diagnosis", hal0)
 	assertFocusedStallDiagnosis(t, e, focused)

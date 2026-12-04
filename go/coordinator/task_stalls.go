@@ -529,7 +529,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	}
 	passEnded := previous.PassObservation == "confirmed" &&
 		slices.Contains([]string{"succeeded", "failed", "cancelled"}, previous.PassState)
-	watching := *p.StallStage == "system" && p.Phase == "watching"
+	watching := p.Source == "work-stall" && *p.StallStage == "system" && p.Phase == "watching"
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
 	if deadlineElapsed || (passEnded && !watching) {
 		if *p.StallStage == "manager" {

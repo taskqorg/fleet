@@ -910,6 +910,19 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 	return items, nil
 }
 
+const problemsExpireWatching = `-- name: ProblemsExpireWatching :execrows
+UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired'
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz
+`
+
+func (q *Queries) ProblemsExpireWatching(ctx context.Context, watchBefore pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, problemsExpireWatching, watchBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const problemsList = `-- name: ProblemsList :many
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem
 WHERE ($1::text IS NULL OR state = $1::text)
