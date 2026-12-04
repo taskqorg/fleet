@@ -558,7 +558,7 @@ func TestMinorUIFastTrack(t *testing.T) {
 				return err
 			}
 			completed, err := completeDeliveredWithGap(q, current, latest, pr, gapKey,
-				deliveryProjectPolicy{autoAccept: true}, []db.TaskDeliveryVerification{{ExecutionID: gapID}})
+				deliveryProjectPolicy{autoAccept: true}, []db.TaskDeliveryVerification{{ExecutionID: gapID}}, "")
 			if err != nil {
 				return err
 			}

@@ -211,6 +211,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 	landedAt := time.Now().UTC().Truncate(time.Second)
 	for i, tc := range []struct {
 		name, requirements                                                                                                        string
+		gapRecovery                                                                                                               string
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 		humanOffer, settledWake, changedSelection                                                                                 bool
 	}{
@@ -218,6 +219,9 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
 		{name: "post-delivery verification", requirements: "{}", liveCheck: true},
 		{name: "failed post-install verification", requirements: "{}", liveCheck: true, failedCheck: true},
+		{name: "exhausted fixture gap after retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused},
+		{name: "exhausted fixture gap after generated recovery decision", requirements: "{}", gapRecovery: "wake_failed"},
+		{name: "regression after a fixture gap and retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused, failedCheck: true},
 		{name: "project opt-out", requirements: "{}", projectManual: true, humanOffer: true},
 		{name: "human required", requirements: `{"requireHumanAcceptance":true}`, humanOffer: true},
 		{name: "explicit requiresHumanAcceptance flag", requirements: `{"requiresHumanAcceptance":true}`, missingReport: true, humanOffer: true},
@@ -246,7 +250,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				MergedAt: landedAt.Add(-time.Minute).Format(time.RFC3339), DeliveredAt: landedAt.Format(time.RFC3339)}
 			pr.URL = fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repo, pr.Number)
 			id, expected := fmt.Sprintf("delivery-task-%d", i), "Deliver the task."
-			if tc.liveCheck {
+			if tc.liveCheck || tc.gapRecovery != "" {
 				expected += "\nLanding: wait — live check: verify on production."
 			}
 			destination := pr.URL
@@ -426,6 +430,71 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				settleStartupTasks(e.ctx, e.app)
 			}
 			var earlierArtifact, legacyDecision string
+			if tc.gapRecovery != "" {
+				var key string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT verification_key FROM task_delivery_result WHERE task_id=$1", id).
+					Scan(&key); err != nil || key == "" {
+					t.Fatalf("missing retained verification key: %q (%v)", key, err)
+				}
+				latest := ""
+				for attempt := 1; attempt <= 2; attempt++ {
+					latest = fmt.Sprintf("check-%d-%s", attempt, id)
+					workReport := doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "missing_fixture", "summary": "Invented fixture unavailable"}
+					if tc.failedCheck && attempt == 2 {
+						workReport = doc{"outcome": "failed", "summary": "Invented regression"}
+					}
+					exec(t, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,data,directed_by)
+						VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$7)`,
+						latest, project, id, sid, landedAt.Add(time.Duration(attempt)*time.Second), jsonBytes(doc{"report": workReport}), testOwnerEmail)
+					exec(t, `INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+						VALUES ($1,$2,$3,$4,$5,$6)`, key, id, project, latest, landedAt.Add(time.Duration(attempt)*deliveryCheckWindow), attempt)
+				}
+				const reason = "Invented prior recovery refusal"
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					task, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					if tc.gapRecovery == recoveryRetryRefused {
+						return taskRecoveryProblem(q, task, latest, sid, reason, tc.gapRecovery)
+					}
+					ask := legacyDeliveryQuestion(task, reason)
+					ask.Data = jsonBytes(questionData{Idle: true, TaskRecovery: tc.gapRecovery})
+					legacyDecision, err = askQuestionAs(q, ask)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+id, landedAt.Add(2*deliveryCheckWindow))
+				task := get()
+				if tc.failedCheck {
+					if task.State == "completed" {
+						t.Fatal("a confirmed regression completed as a verification gap")
+					}
+					assertTaskRecoveryProblem(t, e, id, tc.gapRecovery, reason)
+					return
+				}
+				if task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
+					t.Fatalf("exhausted fixture gap stayed %s (%s)", task.State, deref(task.WaitReason))
+				}
+				var runs, attempts int
+				var gap, refusal, verified, openDecision bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM execution WHERE task_id=$1),
+					(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1 AND verification_key=$3),
+					EXISTS(SELECT 1 FROM problem WHERE cause=$2 AND data->>'liveCheck'=$3 AND data->>'liveCheckGap'='missing_fixture'),
+					EXISTS(SELECT 1 FROM problem WHERE cause=$4 AND state='closed' AND text LIKE $5),
+					EXISTS(SELECT 1 FROM execution WHERE task_id=$1 AND data->'report'->>'liveCheck'=$3 AND data->'report'->>'outcome'='succeeded'),
+					EXISTS(SELECT 1 FROM question WHERE id=$6 AND state='open')`,
+					id, deliveryGapCause(id), key, taskRecoveryCause(id, tc.gapRecovery), "%"+reason+"%", legacyDecision).
+					Scan(&runs, &attempts, &gap, &refusal, &verified, &openDecision); err != nil ||
+					runs != 3 || attempts != 2 || !gap || !refusal || verified || openDecision {
+					t.Fatalf("settlement records: runs=%d, attempts=%d, gap=%t, closed refusal=%t, verified=%t, open decision=%t, err=%v",
+						runs, attempts, gap, refusal, verified, openDecision, err)
+				}
+				assertPilotQCards(0)
+				return
+			}
 			if tc.liveCheck {
 				var proof db.TaskDeliveryResult
 				if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {

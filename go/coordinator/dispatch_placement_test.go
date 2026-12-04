@@ -262,3 +262,34 @@ func TestDispatchContinuationHolds(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchPausedHomeRoute(t *testing.T) {
+	const host = "owner-mac"
+	const cause = "host:" + host + ":paused"
+	k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host, Intake: ptr("paused")}}}
+	d := dispatchSpec{Last: ptr(host)}
+	for _, tc := range []struct {
+		name string
+		move bool
+	}{
+		{name: "safe alternate", move: true},
+		{name: "protected home"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := &candidate{Host: host, Cause: cause, Skipped: host + " is Paused"}
+			alternate := &candidate{Host: "windows"}
+			routes := (&App{}).placeContinuation([]*candidate{alternate, home}, k, d, nil, &dispatchExecution{}, 0, tc.move)
+			best, wait, held := dispatchChoice(routes)
+			if tc.move {
+				if best != alternate || alternate.move == nil || alternate.move.Cause != cause {
+					t.Fatalf("alternate didn't receive the paused-home move: %+v", alternate.move)
+				}
+			} else if best != nil || wait != home || held != home {
+				t.Fatalf("dispatch didn't wait for the paused home: best=%+v wait=%+v held=%+v", best, wait, held)
+			}
+			if route := string(jsonBytes(home)); strings.Contains(route, "\"holdsHome\"") || !strings.Contains(route, home.Skipped) {
+				t.Fatalf("unexpected paused home route: %s", route)
+			}
+		})
+	}
+}

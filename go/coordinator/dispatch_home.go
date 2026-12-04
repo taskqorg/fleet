@@ -158,7 +158,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = forced || strings.HasPrefix(home.Cause, "subscription:"+account+":model:")
 		}
 		if !forced {
-			home.HoldsHome, home.isHome = true, true
+			home.isHome = true
+			home.HoldsHome = deref(k.hosts[host].Intake) != "paused"
 			return append([]*candidate{home}, cs...)
 		}
 		move.Cause, move.Reason = home.Cause, home.Skipped

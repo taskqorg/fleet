@@ -964,9 +964,14 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 const deliveryCheckWindow = 45 * time.Minute
 
 func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string) (string, time.Time, error) {
+	var recoveryBlocked string
 	if e != nil {
-		if refused, err := taskRetryRefused(q, t.ID, e.ID); err != nil || refused {
-			return "retry prerequisite", time.Time{}, err
+		refused, err := taskRetryRefused(q, t.ID, e.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if refused {
+			recoveryBlocked = "retry prerequisite"
 		}
 	}
 	key := deliveryCheckKey(t.ID, requirement, pr)
@@ -993,8 +998,14 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if e != nil {
 		sessionID = strPtr(e.SessionID)
 	}
-	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
-		return "technical recovery blocked", time.Time{}, err
+	if recoveryBlocked == "" {
+		blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if blocked {
+			recoveryBlocked = "technical recovery blocked"
+		}
 	}
 	windowEnd := now.Add(recoveryWindow)
 	if installed && len(attempts) > 0 {
@@ -1002,13 +1013,23 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		// deadline also anchors the remaining time for an eligible retry.
 		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
 	}
-	if !now.Before(windowEnd) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
-		if installed && nativeInstalled {
-			completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts)
-			if err != nil || completed {
-				return "delivered with verification gap", time.Time{}, err
-			}
+	exhausted := !now.Before(windowEnd) || len(attempts) >= 2
+	if exhausted && installed && nativeInstalled {
+		var requiredGap contract.LiveCheckGap
+		if recoveryBlocked != "" {
+			// A replay fence still prevents new turns. An exhausted fixture gap
+			// can settle using only the retained installation and reports.
+			requiredGap = contract.LiveCheckGapMissingFixture
 		}
+		completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts, requiredGap)
+		if err != nil || completed {
+			return "delivered with verification gap", time.Time{}, err
+		}
+	}
+	if recoveryBlocked != "" {
+		return recoveryBlocked, time.Time{}, nil
+	}
+	if exhausted || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
 	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
@@ -1047,7 +1068,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	return "", now.Add(5 * time.Second), err
 }
 
-func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr deliveryMergedPR, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification) (bool, error) {
+func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr deliveryMergedPR, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, requiredGap contract.LiveCheckGap) (bool, error) {
 	req, err := taskAcceptancePolicy(t)
 	if err != nil || taskRequiresHuman(t) || !policy.autoAccept || req.AutoAccept != nil && !*req.AutoAccept ||
 		t.HeldBy != nil || !taskSelectsRetainedDelivery(t, req, pr, policy) || len(attempts) == 0 ||
@@ -1067,7 +1088,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr 
 			}
 		}
 		if reportedDeliveryGap(run, key) {
-			gap = run
+			if requiredGap == "" || valueOr(run.Report.LiveCheckGap) == requiredGap {
+				gap = run
+			}
 		} else if !(run.Observation == "confirmed" && run.Report == nil && run.AutomaticStop == "deadline" && run.terminal()) {
 			return false, nil
 		}
