@@ -612,16 +612,17 @@ type botWakeProvenance struct {
 }
 
 type botWakeReq struct {
-	Cause      string
-	DedupKey   string
-	LegacyKey  string
-	Text       string
-	SentBy     string
-	Source     string
-	CheckPause bool
-	Trigger    *db.Trigger
-	At         time.Time
-	Thread     string // the subject the wake belongs to (threads_bot.go changeThread); "" the bot's conversation without one
+	Cause          string
+	DedupKey       string
+	LegacyKey      string
+	Text           string
+	SentBy         string
+	Source         string
+	CheckPause     bool
+	Trigger        *db.Trigger
+	At             time.Time
+	FocusedProblem string // an automatic diagnosis records a pass in its idle Problem conversation
+	Thread         string // the subject the wake belongs to (threads_bot.go changeThread); "" the bot's conversation without one
 }
 
 // admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A busy conversation
@@ -671,6 +672,15 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if err != nil {
 		return nil, "", false, err
 	}
+	if req.FocusedProblem != "" {
+		if activeExec != nil {
+			return nil, s.ID, false, nil
+		}
+		busy, err := taskSessionBusy(q, s.ID)
+		if err != nil || busy {
+			return nil, s.ID, false, err
+		}
+	}
 	text := req.Text
 	var problems []string
 	if req.Thread == problemsSubject && req.Source == "trigger" {
@@ -718,8 +728,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if err != nil {
 		return nil, "", false, err
 	}
+	focused := req.FocusedProblem != ""
+	if focused {
+		problems = []string{req.FocusedProblem}
+	}
 	if len(problems) > 0 {
-		if err := recordProblemWake(q, problems, e.ID); err != nil {
+		if err := recordProblemWake(q, problems, e.ID, focused); err != nil {
 			return nil, "", false, err
 		}
 	}

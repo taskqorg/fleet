@@ -77,13 +77,14 @@ ORDER BY t.code;
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,
   owner_bot_id=sqlc.narg(owner_bot_id)::text,
-  wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NULL OR @stage::text='owner' THEN NULL ELSE 'changed' END,
+  wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NULL OR @stage::text IN ('diagnosis','owner') THEN NULL ELSE 'changed' END,
   quiet_wakes=0, question_id=NULL
 WHERE id= @id AND state='open';
 
 -- name: WorkStallPass :many
 UPDATE problem SET stall_pass_id= @execution_id::text
-WHERE id=ANY(@ids::text[]) AND stall_stage IN ('manager','system') AND stall_pass_id IS NULL AND state='open'
+WHERE id=ANY(@ids::text[]) AND stall_pass_id IS NULL AND state='open'
+  AND CASE WHEN @focused::bool THEN stall_stage='diagnosis' ELSE stall_stage IN ('manager','system') END
 RETURNING id,project_id,stall_stage;
 
 -- name: WorkStallRefresh :exec

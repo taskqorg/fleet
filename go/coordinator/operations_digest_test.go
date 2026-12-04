@@ -175,7 +175,7 @@ func TestOperationsStuckClusterWake(t *testing.T) {
 			ids = append(ids, id)
 		}
 		for range 3 {
-			if err := recordProblemWake(q, ids, ""); err != nil {
+			if err := recordProblemWake(q, ids, "", false); err != nil {
 				return err
 			}
 		}

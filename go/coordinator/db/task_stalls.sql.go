@@ -383,13 +383,15 @@ func (q *Queries) WorkStallDecisionSeen(ctx context.Context, arg WorkStallDecisi
 
 const workStallPass = `-- name: WorkStallPass :many
 UPDATE problem SET stall_pass_id= $1::text
-WHERE id=ANY($2::text[]) AND stall_stage IN ('manager','system') AND stall_pass_id IS NULL AND state='open'
+WHERE id=ANY($2::text[]) AND stall_pass_id IS NULL AND state='open'
+  AND CASE WHEN $3::bool THEN stall_stage='diagnosis' ELSE stall_stage IN ('manager','system') END
 RETURNING id,project_id,stall_stage
 `
 
 type WorkStallPassParams struct {
 	ExecutionID string
 	Ids         []string
+	Focused     bool
 }
 
 type WorkStallPassRow struct {
@@ -399,7 +401,7 @@ type WorkStallPassRow struct {
 }
 
 func (q *Queries) WorkStallPass(ctx context.Context, arg WorkStallPassParams) ([]WorkStallPassRow, error) {
-	rows, err := q.db.Query(ctx, workStallPass, arg.ExecutionID, arg.Ids)
+	rows, err := q.db.Query(ctx, workStallPass, arg.ExecutionID, arg.Ids, arg.Focused)
 	if err != nil {
 		return nil, err
 	}
@@ -539,7 +541,7 @@ const workStallStage = `-- name: WorkStallStage :exec
 UPDATE problem SET stall_since= $1::timestamptz, stall_stage= $2::text,
   stall_deadline=$3::timestamptz, stall_pass_id=NULL,
   owner_bot_id=$4::text,
-  wake_reason=CASE WHEN $4::text IS NULL OR $2::text='owner' THEN NULL ELSE 'changed' END,
+  wake_reason=CASE WHEN $4::text IS NULL OR $2::text IN ('diagnosis','owner') THEN NULL ELSE 'changed' END,
   quiet_wakes=0, question_id=NULL
 WHERE id= $5 AND state='open'
 `

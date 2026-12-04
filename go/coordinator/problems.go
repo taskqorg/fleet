@@ -760,8 +760,8 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 	return lines, ids, nil
 }
 
-func recordProblemWake(q *Request, ids []string, execution string) error {
-	stalls, err := q.db().WorkStallPass(q.ctx(), db.WorkStallPassParams{Ids: ids, ExecutionID: execution})
+func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
+	stalls, err := q.db().WorkStallPass(q.ctx(), db.WorkStallPassParams{Ids: ids, ExecutionID: execution, Focused: focused})
 	if err != nil {
 		return err
 	}
