@@ -277,6 +277,7 @@ func TestCoordinatorFailureRetainedAcrossRollback(t *testing.T) {
 		{"health-status", inventedSecret, 503, 200, 403, "coordinator-health", "http-status", 503},
 		{"database", `{"database":"unreachable","version":"` + candidate + `","secret":"` + inventedSecret + `"}`, 503, 200, 403, "coordinator-health", "database-mismatch", 503},
 		{"version", `{"database":"ok","version":"` + old + `","secret":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "version-mismatch", 0},
+		{"incomplete-health", `{"database":"unreachable","secret":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "unknown", 0},
 		{"unknown", `{"database":"unknown","version":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "unknown", 0},
 		{"gateway", healthy, 200, 502, 403, "gateway-health", "http-status", 502},
 		{"guard", healthy, 200, 200, 404, "origin-guard", "http-status", 404},

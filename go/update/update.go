@@ -679,20 +679,19 @@ func (u *updater) coordinatorHealth(ver string) *contract.CoordinatorFailure {
 	}
 	decodeErr := json.NewDecoder(resp.Body).Decode(&h)
 	resp.Body.Close()
+	knownVersion := h.Version == "dev" || verRe.MatchString(h.Version)
 	switch {
-	case decodeErr == nil && h.Database == "unreachable" && resp.StatusCode == http.StatusServiceUnavailable:
+	case decodeErr == nil && knownVersion && h.Database == "unreachable" && resp.StatusCode == http.StatusServiceUnavailable:
 		status := int64(resp.StatusCode)
 		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeDatabaseMismatch, Status: &status}
 	case resp.StatusCode != http.StatusOK:
 		return coordinatorHTTPFailure(stage, resp.StatusCode)
 	case h.Database == "ok" && h.Version == ver:
 		// Preserve the existing readiness predicate when the decoded fields already qualify.
-	case decodeErr != nil || h.Database == "" || h.Database == "unknown":
+	case decodeErr != nil || !knownVersion || h.Database == "" || h.Database == "unknown":
 		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnknown}
 	case h.Database != "ok":
 		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeDatabaseMismatch}
-	case h.Version != "dev" && !verRe.MatchString(h.Version):
-		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnknown}
 	default:
 		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeVersionMismatch}
 	}
