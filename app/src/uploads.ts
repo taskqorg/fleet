@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { ComposerAttachment } from '../../packages/ui/src/index.ts';
 import { readValue, type MaybeAccessor } from './signal.ts';
 import { op, OpError } from './api.ts';
+import { reportFleetReply, reportFleetTransport } from './errors.ts';
 
 export type UploadTarget = { sessionId?: string; projectId?: string | null };
 type Item = ComposerAttachment & { artifactId?: string; done: Promise<string>; abort: AbortController };
@@ -35,8 +36,26 @@ function putPart(url: string, body: Blob, range: string, signal: AbortSignal, pr
     // One listener per part, removed when the part ends, so a long upload keeps no finished requests alive.
     const stop = () => x.abort(), done = () => signal.removeEventListener('abort', stop);
     x.upload.onprogress = e => progress(e.loaded);
-    x.onload = () => { done(); let b: PartBody = null; try { const parsed: unknown = JSON.parse(x.responseText); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) b = parsed as PartBody; } catch { /* not JSON: the status says enough */ } resolve({ status: x.status, body: b }); };
-    x.onerror = () => { done(); resolve({ status: 0, body: null }); }; // a dropped connection: sent again, resuming at the server's received
+    const target = 'PUT /api/uploads/{id}';
+    x.onload = () => {
+      done();
+      let b: PartBody = null;
+      try {
+        const parsed: unknown = JSON.parse(x.responseText);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) b = parsed as PartBody;
+      } catch { /* the adapter still answers with the status */ }
+      reportFleetReply(target, {
+        status: x.status, ok: x.status >= 200 && x.status < 300, type: 'basic',
+        redirected: !!x.responseURL && x.responseURL !== new URL(url, location.href).href,
+        headers: { get: key => x.getResponseHeader(key) },
+      }, b ?? undefined, signal);
+      resolve({ status: x.status, body: b });
+    };
+    x.onerror = () => {
+      done();
+      reportFleetTransport(target, signal);
+      resolve({ status: 0, body: null }); // resume at the server's received position
+    };
     x.onabort = () => { done(); reject(new OpError('aborted', 0)); };
     signal.addEventListener('abort', stop, { once: true });
     x.send(body);

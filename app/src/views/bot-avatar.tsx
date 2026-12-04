@@ -6,6 +6,7 @@ import { writeOnce, useAlive, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { botAvatarState, botColor, botPicture } from '../bot-view.ts';
 import { uploadFile } from '../uploads.ts';
+import { fleetRead } from '../errors.ts';
 
 type Bot = Ops['bot_get']['reply']['bot'];
 type Source = 'letter' | 'upload' | 'make';
@@ -196,7 +197,7 @@ function RunWatch(props: { runId: string; projectId: string; onDone: (c: Partial
       done = true;
       const id = r.canonicalResult?.artifact.artifactId;
       if (!id) { props.onDone({ state: 'failed', note: 'No picture came back' }); return; }
-      void fetch(result(id)).then(x => x.json() as Promise<{ projectResult?: MadeAvatar }>).then(out => {
+      void fleetRead('GET /api/results/{id}', result(id)).then(x => x.json() as Promise<{ projectResult?: MadeAvatar }>).then(out => {
         const made = out.projectResult;
         if (!made?.avatar) { props.onDone({ state: 'failed', note: 'No picture came back' }); return; }
         props.onDone({ state: 'ready', artifactId: made.avatar.artifactId, mediaType: made.avatar.mediaType, glow: made.glow || undefined,

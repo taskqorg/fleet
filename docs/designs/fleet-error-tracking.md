@@ -27,6 +27,8 @@ The SDK sends with `tunnel: '/api/errors'` ([Sentry tunnel](https://docs.sentry.
 
 Without `FLEET_BUGSINK_WEB_DSN` the route answers 404 and nothing is forwarded.
 
+Browser request events use the same tunnel. Fleet reports a transport failure, an infrastructure error response, or an interrupted or unreadable operation reply when the browser has no usable Fleet response. Authentication and authorization responses, Access redirects and challenges, deliberate cancellation, and Fleet's structured error replies stay out of this signal. Generic CDN headers do not establish the source of a failure. Each event sends only the fixed operation or normalized route, failure category, HTTP status when available, and the app release when known. The event carries no body, URL, headers, breadcrumbs or exception text. The reporting boundary covers app Fetch calls and upload XHR. Browser-managed navigations, assets and EventSource errors provide no response to this boundary. The tunnel's own requests bypass it.
+
 ### 3. Server errors
 
 The coordinator and the executor use `sentry-go` through [`go/errtrack`](../../go/errtrack/errtrack.go): one DSN each from `FLEET_BUGSINK_DSN` (the executor falls back to `bugsinkDsn` in its release defaults, `config/executor-defaults.json`; set but empty turns it off), `release` the Fleet version, `environment` production, `server_name` the host id, tag `service`. No DSN, no events, so tests and development need nothing. Reported:

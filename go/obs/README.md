@@ -23,6 +23,7 @@
 - `SetSink` invokes a process-wide span sink when spans end; `SetFailHook` a process-wide failure hook ([obs.go](obs.go)).
 - HTTP wrappers add trace headers and record response results ([obs.go](obs.go)).
 - `ClickHouse` sends HTTP migrations, inserts, queries and deletes; `Writer.Run` flushes buffered spans until its context ends ([clickhouse.go](clickhouse.go)).
+- The span schema materializes minute counts and p95 merge states for coordinator request latency ([schema.sql](schema.sql)).
 
 ## Verification
 

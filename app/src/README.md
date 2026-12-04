@@ -43,7 +43,7 @@
 
 ## Side Effects
 
-- `errors.ts` sends Sentry envelopes to the same-origin tunnel `POST /api/errors` (the SDK's own fetch, outside `op()`).
+- `errors.ts` sends Sentry envelopes to the same-origin tunnel `POST /api/errors`. App Fetch and upload XHR report edge failures with fixed request metadata. The SDK sends its own tunnel requests outside those adapters.
 - `uploads.ts` sends same-origin `PUT /api/uploads/:id` parts with `XMLHttpRequest` (for upload progress).
 - `api.ts` sends same-origin `POST /api/ops/:name` requests; `feed.ts` opens `EventSource('/api/stream…')` and polls `changes_since` after repeated failures.
 - `persist.ts` reads and writes the IndexedDB database `fleet-data` and the `localStorage` key `fleet-data-owner`.

@@ -4,12 +4,17 @@
 // this module first and it imports no app module, so the SDK is up before any other app module runs; main.tsx then
 // names what is not reported and the version (configureErrors). Without a DSN (config/bugsink.json) nothing starts.
 import {
-  init, captureException, breadcrumbsIntegration, browserApiErrorsIntegration, dedupeIntegration, functionToStringIntegration,
+  init, captureEvent, captureException, breadcrumbsIntegration, browserApiErrorsIntegration, dedupeIntegration, functionToStringIntegration,
   eventFiltersIntegration, globalHandlersIntegration, httpContextIntegration, linkedErrorsIntegration,
 } from '@sentry/browser';
-import bugsink from '../../config/bugsink.json';
+import bugsink from '../../config/bugsink.json' with { type: 'json' };
+import type { Ops } from '../../contracts/generated/ops.ts';
+
+type RequestTarget = keyof Ops | 'POST /api/tools' | 'GET /{screen...}' | 'GET /ui-release.json' | 'GET /api/results/{id}' | 'PUT /api/uploads/{id}';
+type EdgeFailure = { target: RequestTarget; kind: 'transport' | 'http' | 'reply'; status?: number };
 
 let ignored: (e: unknown) => boolean = () => false;
+const enabled = typeof window !== 'undefined' && !!bugsink.web;
 /** A URL without query and fragment. */
 const pathOnly = (u: string) => u.replace(/[?#].*$/, '');
 let release: () => string | null = () => null;
@@ -17,7 +22,8 @@ let release: () => string | null = () => null;
 /** What is not reported (an operation's own failure, an access change) and the Fleet version this tab runs. */
 export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null }) { ignored = o.ignore; release = o.release; }
 
-if (bugsink.web) {
+if (enabled) {
+  const dedupe = dedupeIntegration();
   init({
     dsn: bugsink.web, tunnel: '/api/errors', environment: 'production',
     // A browser notice, not an error: the layout settled in the next frame (Chromium reports it through window.onerror).
@@ -28,7 +34,14 @@ if (bugsink.web) {
     defaultIntegrations: [
       eventFiltersIntegration({ disableErrorDefaults: true }),
       functionToStringIntegration(), browserApiErrorsIntegration(), breadcrumbsIntegration(), globalHandlersIntegration(),
-      linkedErrorsIntegration(), dedupeIntegration(), httpContextIntegration(),
+      linkedErrorsIntegration(), {
+        ...dedupe,
+        // Bugsink groups request events and needs every occurrence, including consecutive identical failures.
+        processEvent(event, hint, client) {
+          if (hint.data?.fleetRequestEdge) return event;
+          return dedupe.processEvent ? dedupe.processEvent(event, hint, client) : event;
+        },
+      }, httpContextIntegration(),
     ],
     // Query strings can carry tokens or search text: only the origin and path of a URL leave the browser.
     beforeBreadcrumb(crumb) {
@@ -36,6 +49,21 @@ if (bugsink.web) {
       return crumb;
     },
     beforeSend(event, hint) {
+      const edge: EdgeFailure | undefined = hint.data?.fleetRequestEdge;
+      if (edge) {
+        // SDK integrations can attach the current page, scope and breadcrumbs.
+        // Request reports retain only this event's fixed metadata.
+        const v = release();
+        return {
+          type: event.type, event_id: event.event_id, timestamp: event.timestamp, environment: 'production', platform: 'javascript',
+          ...(v ? { release: v } : {}),
+          level: 'error',
+          message: event.message,
+          fingerprint: event.fingerprint,
+          tags: { source: 'request-edge', operation: edge.target, failure: edge.kind,
+            ...(edge.status === undefined ? {} : { status: String(edge.status) }) },
+        };
+      }
       if (ignored(hint.originalException)) return null;
       if (event.request) {
         if (event.request.url) event.request.url = pathOnly(event.request.url);
@@ -50,7 +78,55 @@ if (bugsink.web) {
   });
 }
 
+function captureEdge(edge: EdgeFailure) {
+  if (!enabled) return;
+  captureEvent({
+    message: 'Fleet request failed at the edge: ' + edge.target,
+    fingerprint: ['fleet-request-edge', edge.target, edge.kind],
+  }, { data: { fleetRequestEdge: edge } });
+}
+
+export function reportFleetTransport(target: RequestTarget, signal?: AbortSignal | null) {
+  if (!signal?.aborted) captureEdge({ target, kind: 'transport' });
+}
+
+type FleetResponse = Pick<Response, 'status' | 'ok' | 'type' | 'redirected'> & { headers: Pick<Headers, 'get'> };
+function ignoreResponse(r: FleetResponse) {
+  return r.redirected || r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)
+    || [401, 403, 407, 499].includes(r.status) || r.headers.get('cf-mitigated') === 'challenge';
+}
+
+export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: unknown, signal?: AbortSignal) {
+  if (!enabled || signal?.aborted || ignoreResponse(r)) return;
+  if (r.ok) {
+    if (data === undefined) captureEdge({ target, kind: 'reply', status: r.status });
+    return;
+  }
+  if (data && typeof data === 'object' && 'statusCode' in data && data.statusCode === r.status
+      && 'error' in data && typeof data.error === 'string' && 'message' in data && typeof data.message === 'string') return;
+  captureEdge({ target, kind: 'http', status: r.status });
+}
+
+export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit) {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) reportFleetTransport(target, init.signal);
+    throw error;
+  }
+}
+
+/** GET callers own their body format. Inspect an HTTP error without consuming the caller's reply. */
+export async function fleetRead(target: RequestTarget, url: string, init: RequestInit = {}) {
+  const r = await fleetFetch(target, url, { redirect: 'manual', ...init });
+  if (enabled && !r.ok && !ignoreResponse(r)) {
+    const data: unknown = r.headers.get('content-type')?.includes('json') ? await r.clone().json().catch(() => undefined) : undefined;
+    reportFleetReply(target, r, data);
+  }
+  return r;
+}
+
 /** A render crash caught by the app's boundary (it is not an uncaught error, so the global handlers do not see it). */
 export function captureRender(error: unknown) {
-  if (bugsink.web && !ignored(error)) captureException(error, { tags: { source: 'render' } });
+  if (enabled && !ignored(error)) captureException(error, { tags: { source: 'render' } });
 }

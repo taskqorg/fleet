@@ -11,6 +11,7 @@ import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { useAttachments } from '../uploads.ts';
 import { inputPaths, recordColumns, resultRecords, stepErrorText, type Rec } from '../pipeline-run-model.ts';
+import { fleetRead } from '../errors.ts';
 
 type Run = Ops['pipeline_get']['reply'];
 
@@ -137,7 +138,7 @@ function RunResult(props: { artifactId: string }) {
   createEffect(() => props.artifactId, id => {
     setOut(null);
     setError('');
-    void fetch(resultUrl(id)).then(x => (x.ok ? x.json() : Promise.reject(new Error(`HTTP ${x.status}`))))
+    void fleetRead('GET /api/results/{id}', resultUrl(id)).then(x => (x.ok ? x.json() : Promise.reject(new Error(`HTTP ${x.status}`))))
       .then((o: unknown) => setOut(o && typeof o === 'object' && !Array.isArray(o) ? o as Rec : {}), e => setError(e instanceof Error ? e.message : String(e)));
   });
   const summary = () => { const s = out()?.summary; return typeof s === 'string' && s.trim() ? s.trim() : null; };
