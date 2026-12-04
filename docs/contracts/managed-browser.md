@@ -11,6 +11,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   and refuse redirects. Launch waits for Chromium's complete endpoint. Readiness findings distinguish startup
   failures. Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay
   uncertain operations. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+- Managed production generation checks accept only the configured Node executable under the registered
+  execution and generation guardian, with matching process identities and owner UID. Authority retrieval
+  and other generation operations require the executor executable. A stale production grant fails closed.
 - On ordinary granted pages, `navigate`, `evaluate`, `click`, `fill`, `press` and `drag`
   return the redacted `result`, `url` and `title`. Actions without a return value use `null`
   for `result`. The browser collects and returns rendered body `text` for these actions only

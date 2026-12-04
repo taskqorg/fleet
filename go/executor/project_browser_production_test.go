@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -382,6 +383,103 @@ func TestProjectBrowserManagedSiteProbe(t *testing.T) {
 	})
 }
 
+// Use the real guardian, managed adapter and owner socket. The fixture replaces
+// Chromium and the remote site so the regression runs without either service.
+func TestProjectBrowserManagedGenerationFence(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp") // Keep the Unix owner socket path short.
+	dir := t.TempDir()
+	node, err := exec.LookPath("node")
+	noErr(t, err)
+	module := filepath.Join(dir, "fixture.cjs")
+	noErr(t, os.WriteFile(module, []byte(browserProductionFixture), 0o700))
+	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
+	navigation := filepath.Join(dir, "navigation")
+
+	const generation = "current"
+	var revoked atomic.Bool
+	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request contract.BrowserAccessRequest
+		if r.Method != http.MethodPost || r.URL.Path != contract.RouteBrowserAccess.Path ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || str0(request.Generation) != generation {
+			t.Error("unexpected browser fence request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		got := generation
+		if revoked.Load() {
+			got = "revoked"
+		}
+		if err := json.NewEncoder(w).Encode(contract.BrowserAccessReply{Managed: new(true), Generation: &got}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer coordinator.Close()
+
+	owner, _ := testMCPOwner(t)
+	cfg := M{
+		"module": module, "executable": module, "ownedExecutor": exe(), "timeoutMs": 5000,
+		"production": M{"origin": damBrowserOrigin, "managed": true}, "navigationMarker": navigation,
+	}
+	owner.mu.Lock()
+	owner.browser = &browserAuthority{
+		Config: cfg, Node: node,
+		Access: contract.BrowserAccessReply{Managed: new(true), Production: &contract.BrowserProductionAccess{
+			Origin: damBrowserOrigin, Headers: []contract.BrowserSecretHeader{
+				{Name: "X-DAM-Verification-Token", Value: damBrowserToken},
+				{Name: "X-DAM-Aux", Value: "invented-dam-secondary"},
+			},
+		}},
+		Fence: &siteBrowserFence{Coordinator: coordinator.URL, Request: contract.BrowserAccessRequest{
+			Managed: new(true), ProjectId: "dam", TargetId: new("dev-next"), Generation: new(generation),
+		}},
+	}
+	owner.mu.Unlock()
+	input, send, err := os.Pipe()
+	noErr(t, err)
+	receive, output, err := os.Pipe()
+	noErr(t, err)
+	defer receive.Close()
+	spec := projectBrowserServer(cfg, true)
+	done := make(chan error, 1)
+	go func() {
+		defer output.Close()
+		done <- mcpStdio(owner.socket, spec, input, output, dir, "")
+	}()
+	defer func() {
+		send.Close()
+		noErr(t, <-done)
+	}()
+
+	encoder, decoder := json.NewEncoder(send), json.NewDecoder(receive)
+	call := func(id int, name string, args M) M {
+		t.Helper()
+		noErr(t, receive.SetReadDeadline(time.Now().Add(10*time.Second)))
+		noErr(t, encoder.Encode(M{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": M{"name": name, "arguments": args}}))
+		var reply M
+		noErr(t, decoder.Decode(&reply))
+		return reply
+	}
+	url := damBrowserOrigin + "/api/health"
+	args := M{"url": url}
+	success := call(1, "navigate", args)
+	if success["result"] == nil {
+		t.Fatalf("current generation failed to open: %v", success)
+	}
+	if reply := call(2, "close", M{}); reply["result"] == nil {
+		t.Fatalf("browser failed to close: %v", reply)
+	}
+	revoked.Store(true)
+	failure := call(3, "navigate", args)
+	if reason := jStr(failure, "error", "message"); !strings.Contains(reason, "[authority-changed]") {
+		t.Fatalf("revoked generation failed with an unexpected reply: %v", failure)
+	}
+	calls, err := os.ReadFile(navigation)
+	noErr(t, err)
+	if string(calls) != url+"\n" {
+		t.Fatalf("expected one authenticated navigation, got %q", calls)
+	}
+}
+
 const browserProductionFixture = `
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -525,6 +623,12 @@ const page = {
   title: async () => process.argv[2] === 'check' ? 'Fleet readiness' : token,
   locator: () => ({innerText:async()=>token+' '+auxToken+' '+cookie}),
   goto: async url => {
+    if (cfg.navigationMarker) {
+      await authenticated(url);
+      fs.appendFileSync(cfg.navigationMarker, url+'\n');
+      pageURL = url;
+      return;
+    }
     if (cfg.revokeAfterProductionNavigation) {
       pageURL = url;
       if (url === origin) await authenticated(url);
