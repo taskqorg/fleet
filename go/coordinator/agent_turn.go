@@ -240,8 +240,32 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			e.BotContext.Cause = prov.BotWake.Cause
 		}
 	}
+	var waitReason string
+	if isFleetWriter(s.ProjectID, ac.ID, s.Access, deref(e.Dispatch.Access)) {
+		gated, detail, err := designTurnPrerequisite(q, firstString(e.DeliveryID, s.DeliveryID, s.TaskID))
+		if err != nil {
+			return none, err
+		}
+		if gated {
+			e.State = "waiting"
+			waitReason = "permission"
+			if detail == "" {
+				waitReason, detail = "placement", "Waiting for an eligible host"
+			}
+			if e.rest == nil {
+				e.rest = recordRest{}
+			}
+			e.rest["designAdmissionPending"] = jsonBytes(true)
+			e.rest["waitReason"], e.rest["waitDetail"] = jsonBytes(waitReason), jsonBytes(detail)
+		}
+	}
 	if err := executionPut(q, &e); err != nil {
 		return none, err
+	}
+	if waitReason != "" {
+		if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: &waitReason}); err != nil {
+			return none, err
+		}
 	}
 	m := agentMessage{ID: newID(), SessionID: s.ID, ExecutionID: id, RequestID: requestID, Text: input, ProjectID: s.ProjectID, SentBy: director(q)}
 	var attached []json.RawMessage
@@ -1155,6 +1179,8 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		reason = &text
 	} else if e.State == "failed" && e.Dispatch != nil && e.Dispatch.Reviewer != "" {
 		reason = optStr(e.StopDetail)
+	} else if !e.terminal() {
+		reason = optStr(rawText(e.rest["waitDetail"]))
 	}
 	rep = contract.ExecutionStatusReply{ExecutionId: eid, SessionId: agentOpt(e.SessionID), State: e.State, Observation: observation, Reason: reason, Report: jsonBytes(e.Report), Next: next}
 	if isTrue(e.StopRequested) {

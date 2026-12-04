@@ -327,7 +327,8 @@ SELECT id FROM question WHERE execution_id=$1 AND state='open' AND kind='agent_q
 SELECT DISTINCT sid::text FROM (
  SELECT session_id AS sid FROM queued_message WHERE state='queued'
  UNION ALL
- SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL
+ SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND kind='agent_run' AND session_id IS NOT NULL
+  AND (state='preparing' OR (state='waiting' AND data->'designAdmissionPending'='true'::jsonb))
 ) x WHERE coalesce(sid,'')<>'';
 
 -- name: DispNeedsSweep :one
@@ -344,7 +345,9 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
   AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND b.state<>'completed')))::boolean;
 
 -- name: DispQueuedIDs :many
-SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq;
+SELECT id FROM execution WHERE host_id IS NULL AND kind='agent_run'
+ AND (state='preparing' OR (state='waiting' AND data->'designAdmissionPending'='true'::jsonb))
+ORDER BY seq;
 
 -- name: DispRouteDecision :exec
 INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner)
