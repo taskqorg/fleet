@@ -96,7 +96,7 @@ The earlier TypeScript/PGlite measurements explained this design choice; they do
 
   | `view` selector | Optional structured keys |
   | --- | --- |
-  | `tasks` | `group`, `preset`, `project`, `q`, `sel`, `sort`, `state` |
+  | `tasks` | `group`, `preset`, `project`, `q`, `sel`, `sort`, `state`, `triage` |
   | `conversations` | `archived`, `group`, `origin`, `preset`, `project`, `q`, `sel`, `sort`, `state`, `steps` |
   | `results` | `project`, `q`, `state` |
   | `delivery` | `group`, `preset`, `q`, `sel`, `sort`, `state` |
@@ -114,6 +114,7 @@ The earlier TypeScript/PGlite measurements explained this design choice; they do
   | `sel` | array of checked row IDs | empty | not sent |
   | `sort` | `changed`, `created`, or either prefixed with `-` for descending order | `-changed` | `sort` |
   | `state` | array of task states | all | `filter.state` |
+  | `triage` | `unacknowledged` | all | `filter.untriaged: true` |
 
 * **Conversations.** `archived` and `steps` are booleans. The URL writes true as `1` and omits false. `steps: true` sets `filter.listed: false` to show hidden pipeline and Lab steps. `origin` and `state` are arrays of conversation origins and states. The default group is `project` and the default sort is `-activity`. `toPageParams` passes the filter, group and sort to `sessions_list`.
 * **Results.** `state` is an array of artifact states (`stored`, `pending`, `failed`, `deleted`). Additional Results filters (`task`, `execution`, `media`, `since`) and its `group` and `sort` travel in `extra`. See [Results and the artifact viewer](fleet-conversations.md#results-and-the-artifact-viewer).

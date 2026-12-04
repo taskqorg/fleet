@@ -18,6 +18,10 @@ PilotQ uses one presentation contract for acceptance, choice and design selectio
 - Fit photo captions within Telegram’s 1024-character limit after HTML parsing, counted conservatively in UTF-16 units. Preserve the question header and Fleet navigation when compacting. Keep the key summary ahead of numbered option effects and the consequence of waiting when allocating space. Use ellipses for copy that needs a shorter excerpt. The Fleet link opens the exact question and shows the full effects and consequences while the decision is open. Keep the reminder or closing status visible when present.
 - A Fleet-only action retains its action link. A free-text question keeps its reply instruction.
 
+## Failed tasks
+
+For a new terminal task failure, the bound work room or the director’s private PilotQ inbox receives one card under the existing access, notification preference and quiet-hours rules. Show the task code, title and plain failure reason. Offer Retry and Acknowledge in that order. Retain the original task link when editing the card with the answer, and show the new task code after a retry. An unavailable chat or an unconfirmed send leaves the failure visible on Home.
+
 ## Answered and withdrawn cards
 
 Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice and frame buttons. On photo cards, edit the caption and keyboard in place. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. Use the recorded display name or role and the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.

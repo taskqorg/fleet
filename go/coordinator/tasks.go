@@ -320,7 +320,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if !slices.Contains(taskTransitions[state], to) {
 		return "", fail(409, fmt.Sprintf("Task %s cannot become %s", state, to))
 	}
-	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to)}
+	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
 		if reason == "" {
 			if reason, err = waitReason(q, id); err != nil {
@@ -338,8 +338,17 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			return "", err
 		}
 	}
-	if err := q.db().TaskSetState(q.ctx(), set); err != nil {
+	changed, err := q.db().TaskSetState(q.ctx(), set)
+	if err != nil {
 		return "", err
+	}
+	if changed != 1 {
+		return "", fail(409, "Task state changed concurrently")
+	}
+	if to == "failed" {
+		if err := recordTaskFailure(q, t); err != nil {
+			return "", err
+		}
 	}
 	switch trigger {
 	case "blocked":
@@ -1339,14 +1348,15 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	Blocker         string            `json:"blocker,omitempty"`
-	EarlierResult   bool              `json:"earlierResult"`
-	HumanOnly       bool              `json:"humanOnly"`
-	Idle            bool              `json:"idle"`
-	StallEscalation bool              `json:"stallEscalation,omitempty"`
-	TaskRecovery    string            `json:"taskRecovery,omitempty"`
-	ArtifactIds     []string          `json:"artifactIds"`
-	Delivery        *deliveryMergedPR `json:"delivery,omitempty"`
+	TaskFailureTriage *taskFailureTriage `json:"taskFailureTriage,omitempty"`
+	Blocker           string             `json:"blocker,omitempty"`
+	EarlierResult     bool               `json:"earlierResult"`
+	HumanOnly         bool               `json:"humanOnly"`
+	Idle              bool               `json:"idle"`
+	StallEscalation   bool               `json:"stallEscalation,omitempty"`
+	TaskRecovery      string             `json:"taskRecovery,omitempty"`
+	ArtifactIds       []string           `json:"artifactIds"`
+	Delivery          *deliveryMergedPR  `json:"delivery,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
@@ -1493,6 +1503,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	var decodeErr error
 	if len(cur.Data) > 0 {
 		decodeErr = json.Unmarshal(cur.Data, &data)
+	}
+	if data.TaskFailureTriage != nil {
+		return answerTaskFailure(q, cur, data, answer, by)
 	}
 	if data.HumanOnly {
 		// The roster retains the Access service-token marker outside the database grant projection.
@@ -2371,7 +2384,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
 func taskFilter(raw json.RawMessage) (rowFilter, error) {
-	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search")
+	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged")
 }
 
 // taskListRows: the task rows of an assembled list statement.

@@ -4,13 +4,13 @@ import vocabulary from '../../contracts/vocabulary.json' with { type: 'json' };
 export type ViewName = 'tasks' | 'conversations' | 'hosts' | 'overview' | 'results' | 'projects' | 'delivery';
 export type View = {
   view: ViewName; focus?: string; group?: string; preset?: string; project?: (string | null)[];
-  q?: string; sel?: string[]; sort?: string; state?: string[]; archived?: boolean;
+  q?: string; sel?: string[]; sort?: string; state?: string[]; archived?: boolean; triage?: 'unacknowledged';
   /** Conversations: the hidden pipeline and Lab steps instead of the list (filter.listed false); how they began (filter.origin). */
   steps?: boolean; origin?: string[]; extra?: Record<string, string | undefined>;
   /** Not in the URL: projects the list leaves out (the person's ignored ones, OR-34; null is no project). Part of listKey and toPageParams. */
   exclude?: (string | null)[];
 };
-export type PageParams = { filter: { state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
+export type PageParams = { filter: { state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
 
 // The one source of these lists is contracts/vocabulary.json; the coordinator reads the same file (go/contract Vocabulary).
 const L = vocabulary.lists;
@@ -103,6 +103,8 @@ function sortProjects(ps: (string | null)[]): (string | null)[] {
 // One table per view: every key the view understands, with its parse and canonical format. Anything else goes to extra.
 const TABLE: Record<ViewName, Record<string, Key>> = {
   tasks: {
+    triage: { parse: (v, raw) => { if (raw === 'unacknowledged') v.triage = 'unacknowledged'; },
+      format: v => v.triage, list: true },
     group: choice('group', TASK_GROUPS, DEFAULT_TASK_GROUP),
     preset: text('preset', false), project, q: text('q', true), sel: listKey_('sel'), state: listKey_('state', TASK_STATES),
     sort: choice('sort', TASK_SORTS, DEFAULT_TASK_SORT),
@@ -154,6 +156,7 @@ export function viewProblem(v: unknown): string | null {
     else if (k === 'project') { if (!Array.isArray(x) || !x.every(i => i === null || (typeof i === 'string' && i !== ''))) return 'project must be a list of project ids or null'; }
     else if (k === 'sel') { if (!strs(x)) return 'sel must be a list of ids'; }
     else if (k === 'q' || k === 'preset') { if (typeof x !== 'string') return k + ' must be a string'; }
+    else if (k === 'triage') { if (x !== 'unacknowledged') return 'triage must be unacknowledged'; }
     else if (k === 'archived' || k === 'steps') { if (typeof x !== 'boolean') return k + ' must be true or false'; }
     else if (k === 'origin') { if (!strs(x) || !(x as string[]).every(i => (SESSION_ORIGINS as string[]).includes(i))) return 'origin must be a list of: ' + SESSION_ORIGINS.join(', '); }
   }
@@ -212,6 +215,7 @@ export function listKey(v: View): string {
 export function toPageParams(v: View): PageParams {
   const filter: PageParams['filter'] = {};
   if (v.state?.length) filter.state = sorted(v.state);
+  if (v.view === 'tasks' && v.triage) filter.untriaged = true;
   if (v.q) filter.search = v.q;
   if (v.project?.length) filter.projectId = sortProjects(v.project);
   if (v.exclude?.length) filter.excludeProjectId = sortProjects(v.exclude);

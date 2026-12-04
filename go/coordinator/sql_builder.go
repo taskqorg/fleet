@@ -773,6 +773,7 @@ const spawnedExecsCTEs = `,
 // syntax (search.go parseSearchQuery); Archived: archived sessions instead of the others. Sessions only: BotIDs,
 // Subjects, Rooms and Origins (each matches any of its values) and Listed (false: the hidden conversations instead).
 type rowFilter struct {
+	Untriaged    bool
 	HasProjects  bool
 	Projects     []string
 	ProjectsNull bool
@@ -825,7 +826,7 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 			if ok && k == "pmProject" {
 				ok = json.Unmarshal(v, &f.PMProject) == nil && idOK(f.PMProject)
 			}
-		case "archived", "listed":
+		case "archived", "listed", "untriaged":
 			ok = jsonKind(v) == 't' || jsonKind(v) == 'f'
 		case "botId", "subject", "room", "origin":
 			var l []string
@@ -879,6 +880,9 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 		var s string
 		json.Unmarshal(v, &s)
 		f.Search = &s
+	}
+	if v, ok := fields["untriaged"]; ok {
+		json.Unmarshal(v, &f.Untriaged)
 	}
 	if v, ok := fields["archived"]; ok {
 		json.Unmarshal(v, &f.Archived)
@@ -1069,6 +1073,9 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	c := f.projectConds(p, "t.project_id", "", []string{})
+	if f.Untriaged {
+		c = append(c, "t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE "+openTaskFailureSQL+")")
+	}
 	if withState {
 		var err error
 		if c, err = f.stateConds(p, sqlTaskState, listStates, c); err != nil {

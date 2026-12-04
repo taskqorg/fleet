@@ -235,7 +235,7 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   const pick = (n: string) => {
     const v = untrack(() => url.view);
     const p = views.list.find(x => x.name === n)!, sv = savedView(p.view), scope = o.scope?.();
-    url.set(p.system ? { state: p.view.state ?? [], preset: n } : { state: sv.state ?? [], group: sv.group, sort: sv.sort, project: scope ? [scope] : sv.project ?? [], q: sv.q, ...o.pickExtra?.(sv), preset: n, ...(o.listId && o.listId(sv) !== o.listId(v) ? { sel: undefined } : {}) });
+    url.set(p.system ? { state: p.view.state ?? [], triage: undefined, preset: n } : { state: sv.state ?? [], group: sv.group, sort: sv.sort, project: scope ? [scope] : sv.project ?? [], q: sv.q, ...o.pickExtra?.(sv), preset: n, ...(o.listId && o.listId(sv) !== o.listId(v) ? { sel: undefined } : {}) });
   };
   const save = (n: string) => {
     const v = untrack(() => url.view);
@@ -243,8 +243,8 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   };
   // The empty state's Clear filters: states, search, projects and the active preset.
   // setQuery('') also drops a typed query not yet committed, which the URL sync alone would leave in the box.
-  const filtered = createMemo(() => !!(states().length || url.view.q || (!o.scope?.() && url.view.project?.length)));
-  const clearFilters = () => { const scope = o.scope?.(); setQuery(''); url.set({ state: [], q: undefined, project: scope ? [scope] : [], preset: undefined }); };
+  const filtered = createMemo(() => !!(states().length || url.view.q || url.view.triage || (!o.scope?.() && url.view.project?.length)));
+  const clearFilters = () => { const scope = o.scope?.(); setQuery(''); url.set({ state: [], q: undefined, triage: undefined, project: scope ? [scope] : [], preset: undefined }); };
   const shown = createMemo(() => {
     if (localMemo) return localMemo().rows.length;
     const st = states();

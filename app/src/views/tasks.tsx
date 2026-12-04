@@ -13,13 +13,13 @@ import {
   type Tone, life, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
-import { workFault } from '../work-return.tsx';
+import { WorkReturn, workFault } from '../work-return.tsx';
 import { decisionEligibility, useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
 import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/ops.ts';
 import { HistoryFeed } from './history.tsx';
-import { DEFAULT_TASK_SORT, DEFAULT_TASK_GROUP, type View } from '../../../packages/view-url/view-url.ts';
-import { usePins, prefs, setFocus } from '../prefs.ts';
+import { DEFAULT_TASK_SORT, DEFAULT_TASK_GROUP, toPageParams, type View } from '../../../packages/view-url/view-url.ts';
+import { usePins, prefs, setFocus, withFocus } from '../prefs.ts';
 import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-page.tsx';
 import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
@@ -54,7 +54,8 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   const page = useListPage<TaskRow>({
     view: 'tasks', entity: 'task', kind: 'tasks', defaultGroup: DEFAULT_TASK_GROUP, defaultSort: DEFAULT_TASK_SORT, system: SYSTEM_VIEWS.tasks, groupLabel,
     scope: () => props.project, focusOf: r => r.code ?? r.id,
-    pinRead: () => ({ filter: {} }),
+    pinRead: v => ({ filter: v.triage ? toPageParams(withFocus(v)).filter : {} }),
+    saveExtra: v => ({ triage: v.triage }), pickExtra: v => ({ triage: v.triage }),
     savedView, saveGroup: DEFAULT_TASK_GROUP,
     // Completed (7) and cancelled (8) start collapsed under state grouping (the state group keys of task_page, attention
     // order). A filter to those states alone is a context of its own, where they start open.
@@ -78,6 +79,7 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   const focused = createMemo(() => !page.view.project?.length && prefs.value.focus.length > 0);
   const listPane = (
     <>
+      <Show when={page.view.triage && hasWorkOrigin() && !props.id}><WorkReturn parent="/home" close={false} /></Show>
       <ShellStatus><OfflineMarker state={page.list.state} since={page.list.at || undefined} now={now()} /></ShellStatus>
       <ListPagePanel
         page={page}
