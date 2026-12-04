@@ -94,6 +94,11 @@ export function objectReply(data: unknown): data is Record<string, unknown> {
   return data !== null && typeof data === 'object' && !Array.isArray(data);
 }
 
+/** A caller detected a missing field before it could use its typed reply. */
+export function reportFleetUnusable(target: RequestTarget, signal: AbortSignal) {
+  if (!signal.aborted) captureEdge({ target, kind: 'reply' });
+}
+
 type FleetResponse = Pick<Response, 'status' | 'ok' | 'type' | 'redirected'> & { headers: Pick<Headers, 'get'> };
 function ignoreResponse(r: FleetResponse) {
   return r.redirected || r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)
@@ -109,18 +114,6 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   if (objectReply(data) && data.statusCode === r.status
       && typeof data.error === 'string' && typeof data.message === 'string') return;
   captureEdge({ target, kind: 'http', status: r.status });
-}
-
-/** XHR follows Access redirects. A CORS refusal then looks like a network failure.
- * Read identity through the same Access app with redirects disabled, outside the reporting adapter. */
-export async function reportUploadTransport(signal: AbortSignal) {
-  if (!enabled || signal.aborted) return;
-  const identity = await fetch('/api/ops/me', {
-    method: 'POST', body: '{}', headers: { 'content-type': 'application/json' },
-    credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal,
-  }).catch(() => undefined);
-  if (!identity || !ignoreResponse(identity)) reportFleetTransport('PUT /api/uploads/{id}', signal);
-  await identity?.body?.cancel().catch(() => {});
 }
 
 export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit) {

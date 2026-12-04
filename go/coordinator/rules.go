@@ -80,7 +80,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}
 	var fs []contract.Finding
 	var spanErr, latencyErr error
-	var spanEvaluated bool
+	var spanEvaluated, latencyEvaluated bool
 	if spanStore != nil {
 		fs, spanErr = spanRules(ctx)
 		spanEvaluated = spanErr == nil
@@ -108,7 +108,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}
 	if spanStore != nil {
 		var latency []contract.Finding
-		latency, latencyErr = requestLatencyFindings(ctx)
+		latency, latencyEvaluated, latencyErr = requestLatencyFindings(ctx)
 		if latencyErr == nil {
 			fs = append(fs, latency...)
 		} else {
@@ -121,7 +121,6 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			rulesMu.Unlock()
 		}
 	}
-	latencyEvaluated := spanStore != nil && latencyErr == nil
 	var diskReadings map[string]contract.HostDiskCapacity
 	var diskErr error
 	if spanStore != nil {
@@ -187,7 +186,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}
 	passErr = errors.Join(spanErr, latencyErr, diskErr, digestErr)
 	rulesMu.Lock()
-	rulesIncomplete = passErr != nil
+	rulesIncomplete = passErr != nil || spanStore == nil
 	if !rulesIncomplete {
 		rulesLast = time.Now()
 	}
@@ -377,48 +376,58 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 
 // Read the seven-day baseline from merge states. Look back into raw spans only
 // for the recent exemplar traces of operations that crossed the threshold.
-func requestLatencyFindings(ctx context.Context) ([]contract.Finding, error) {
+func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, error) {
 	var rows []struct {
 		Name          string
 		P95, Baseline float64
 		Exemplars     []string
+		Ready         uint8
 	}
 	err := spanStore.Query(ctx, `WITH
 		toStartOfMinute(now64()) AS through,
 		through - INTERVAL 1 HOUR AS recent,
 		recent - INTERVAL 7 DAY AS baseline_start,
+		ifNull((SELECT minute FROM coordinator_request_minute ORDER BY minute LIMIT 1) <= baseline_start, 0) AS ready,
 		regressed AS (
 			SELECT name,
 				quantileTDigestMergeIf(0.95)(duration, minute >= recent) / 1e6 AS p95_ms,
 				quantileTDigestMergeIf(0.95)(duration, minute < recent) / 1e6 AS baseline_ms
 			FROM coordinator_request_minute
 			WHERE minute >= baseline_start AND minute < through
-				AND (SELECT minute FROM coordinator_request_minute ORDER BY minute LIMIT 1) <= baseline_start
+				AND ready
 			GROUP BY name
 			HAVING countMergeIf(calls, minute >= recent) >= 20
 				AND countMergeIf(calls, minute < recent) > 0
 				AND p95_ms > 2 * baseline_ms
 		)
 		SELECT r.name AS Name, r.p95_ms AS P95, r.baseline_ms AS Baseline,
-			groupUniqArrayIf(5)(s.trace_id, s.duration_ns / 1e6 > 2 * r.baseline_ms) AS Exemplars
+			groupUniqArrayIf(5)(s.trace_id, s.duration_ns / 1e6 > 2 * r.baseline_ms) AS Exemplars, toUInt8(1) AS Ready
 		FROM regressed AS r LEFT JOIN (
 			SELECT name, trace_id, duration_ns FROM span
 			WHERE service = 'coordinator' AND kind = 'server' AND outcome IN ('ok', 'error')
 				AND start >= recent AND start < through
 		) AS s ON s.name = r.name
-		GROUP BY r.name, r.p95_ms, r.baseline_ms`, nil, &rows)
+		GROUP BY r.name, r.p95_ms, r.baseline_ms
+		UNION ALL
+		SELECT '' AS Name, 0 AS P95, 0 AS Baseline, [] AS Exemplars, toUInt8(ready) AS Ready`, nil, &rows)
 	if err != nil {
-		return nil, fmt.Errorf("request latency: %w", err)
+		return nil, false, fmt.Errorf("request latency: %w", err)
 	}
 	var findings []contract.Finding
+	var ready bool
 	for _, row := range rows {
+		// A row without a name reports coverage even when no operation regressed.
+		if row.Name == "" {
+			ready = row.Ready != 0
+			continue
+		}
 		name := cleanName(row.Name)
 		f := contract.Finding{Rule: "latency", Subject: "coordinator " + name, Value: row.P95,
 			Baseline: &row.Baseline, Cause: requestLatencyPrefix + name, Exemplars: row.Exemplars}
 		text(&f, fmt.Sprintf("Coordinator %s: last-hour p95 was %.1f ms, above twice its seven-day p95 of %.1f ms.", name, row.P95, row.Baseline))
 		findings = append(findings, f)
 	}
-	return findings, nil
+	return findings, ready, nil
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
