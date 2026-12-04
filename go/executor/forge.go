@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -455,6 +457,7 @@ type pubView struct {
 	HeadRefName      string
 	Kind             string // "pull_request" or "merge_request"
 	AutoMergeEnabled bool
+	MergeQueued      bool
 	Mergeable        string
 	MergeStateStatus string
 	ChecksState      string
@@ -483,18 +486,19 @@ type forgePRView struct {
 }
 
 type gitlabMRView struct {
-	IID                       int64  `json:"iid"`
-	WebURL                    string `json:"web_url"`
-	Title                     string `json:"title"`
-	Draft                     bool   `json:"draft"`
-	WorkInProgress            bool   `json:"work_in_progress"`
-	State                     string `json:"state"`
-	TargetBranch              string `json:"target_branch"`
-	SourceBranch              string `json:"source_branch"`
-	SHA                       string `json:"sha"`
-	MergeStatus               string `json:"merge_status"`
-	DetailedMergeStatus       string `json:"detailed_merge_status"`
-	MergeWhenPipelineSucceeds bool   `json:"merge_when_pipeline_succeeds"`
+	IID                       int64    `json:"iid"`
+	WebURL                    string   `json:"web_url"`
+	Title                     string   `json:"title"`
+	Draft                     bool     `json:"draft"`
+	WorkInProgress            bool     `json:"work_in_progress"`
+	State                     string   `json:"state"`
+	TargetBranch              string   `json:"target_branch"`
+	SourceBranch              string   `json:"source_branch"`
+	SHA                       string   `json:"sha"`
+	MergeStatus               string   `json:"merge_status"`
+	DetailedMergeStatus       string   `json:"detailed_merge_status"`
+	Labels                    []string `json:"labels"`
+	MergeWhenPipelineSucceeds bool     `json:"merge_when_pipeline_succeeds"`
 	HeadPipeline              *struct {
 		ID     int64  `json:"id"`
 		Status string `json:"status"`
@@ -672,7 +676,7 @@ type publishingAdapter interface {
 	postCodeReview(ctx forgeContext, sha, desc, targetURL string) error
 	readbackCodeReview(ctx forgeContext, sha, desc, targetURL string) (string, string, bool, error)
 	markReady(ctx forgeContext, pr pubView) error
-	requestMerge(ctx forgeContext, pr pubView, method string) error
+	requestMerge(ctx forgeContext, pr *pubView, method string) error
 	cancelMergeRequest(ctx forgeContext, pr pubView) (bool, bool, error)
 }
 
@@ -941,7 +945,7 @@ func (a githubAdapter) markReady(ctx forgeContext, pr pubView) error {
 	return nil
 }
 
-func (a githubAdapter) requestMerge(ctx forgeContext, pr pubView, method string) error {
+func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string) error {
 	if pr.AutoMergeEnabled {
 		return nil
 	}
@@ -1114,6 +1118,8 @@ func gitlabMRState(state string) string {
 	}
 }
 
+const gitlabMergeQueueLabel = "merge-queue"
+
 func gitlabToPubView(mr gitlabMRView, raw any) pubView {
 	checks := ""
 	if mr.HeadPipeline != nil {
@@ -1130,6 +1136,7 @@ func gitlabToPubView(mr gitlabMRView, raw any) pubView {
 		HeadRefName:      mr.SourceBranch,
 		Kind:             "merge_request",
 		AutoMergeEnabled: mr.MergeWhenPipelineSucceeds,
+		MergeQueued:      slices.Contains(mr.Labels, gitlabMergeQueueLabel),
 		Mergeable:        mr.MergeStatus,
 		MergeStateStatus: mr.DetailedMergeStatus,
 		ChecksState:      checks,
@@ -1239,8 +1246,11 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 		"mergeable":        view.Mergeable,
 		"mergeStateStatus": view.MergeStateStatus,
 	}
-	if view.AutoMergeEnabled {
+	if view.AutoMergeEnabled || view.MergeQueued {
 		out["autoMergeRequest"] = M{"enabled": true}
+	}
+	if view.MergeQueued {
+		out["mergeQueued"] = true
 	}
 	if mr.HeadPipeline != nil {
 		out["headPipeline"] = M{"id": mr.HeadPipeline.ID, "status": mr.HeadPipeline.Status, "url": mr.HeadPipeline.WebURL, "sha": mr.HeadPipeline.SHA}
@@ -1324,21 +1334,63 @@ func gitlabPipelineActive(status string) bool {
 	}
 }
 
-func (a gitlabAdapter) requestMerge(ctx forgeContext, pr pubView, method string) error {
-	squash := "false"
-	if method == "squash" {
-		squash = "true"
+func (a gitlabAdapter) hasExternalMergeQueue(ctx forgeContext) (bool, error) {
+	endpoint := "projects/" + a.projPath(ctx) + "/labels?include_ancestor_groups=false&search=" + gitlabMergeQueueLabel
+	raw, stderr, err := forgeRun(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--paginate", endpoint))
+	if err != nil {
+		return false, forgeSanitizeErr("project-merge-queue-label-read-failed", stderr, err)
 	}
-	args := []string{
-		"api", "--hostname", a.glHost(), "--method", "PUT", "--include",
-		"projects/" + a.projPath(ctx) + "/merge_requests/" + strconv.FormatInt(pr.Number, 10) + "/merge",
-		"-F", "squash=" + squash,
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	found := false
+	for pages := 0; ; pages++ {
+		var labels []struct {
+			Name string `json:"name"`
+		}
+		err := decoder.Decode(&labels)
+		if err == io.EOF && pages > 0 {
+			return found, nil
+		}
+		if err != nil || labels == nil {
+			return false, errors.New("project-merge-queue-label-read-failed: invalid GitLab labels response")
+		}
+		for _, label := range labels {
+			if label.Name == "" {
+				return false, errors.New("project-merge-queue-label-read-failed: invalid GitLab label name")
+			}
+			found = found || label.Name == gitlabMergeQueueLabel
+		}
 	}
-	if gitlabPipelineActive(pr.ChecksState) {
-		args = append(args, "-F", "merge_when_pipeline_succeeds=true")
+}
+
+func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string) error {
+	queue, err := a.hasExternalMergeQueue(ctx)
+	if err != nil {
+		return err
 	}
-	if pr.HeadRefOid != "" {
-		args = append(args, "-f", "sha="+pr.HeadRefOid)
+	endpoint := "projects/" + a.projPath(ctx) + "/merge_requests/" + strconv.FormatInt(pr.Number, 10)
+	args := []string{"api", "--hostname", a.glHost(), "--method", "PUT", "--include"}
+	if queue {
+		// GitLab cannot fence label updates by SHA. Recheck after label discovery and merge admission.
+		var live gitlabMRView
+		if err := forgeRead(ctx, "glab", a.glHost(), endpoint, &live); err != nil {
+			return fmt.Errorf("project-pr-read-failed: %w", err)
+		}
+		if live.IID != pr.Number || live.SourceBranch != pr.HeadRefName || live.TargetBranch != pr.BaseRefName ||
+			gitlabMRState(live.State) != "OPEN" || live.Draft || live.WorkInProgress {
+			return errors.New("merge request changed during queue admission; inspect status before retry")
+		}
+		if !validForgeHex40(live.SHA) || live.SHA != pr.HeadRefOid {
+			return errors.New("pull request head changed; review the current head before continuing")
+		}
+		args = append(args, endpoint, "-f", "add_labels="+gitlabMergeQueueLabel)
+	} else {
+		args = append(args, endpoint+"/merge", "-F", "squash="+strconv.FormatBool(method == "squash"))
+		if gitlabPipelineActive(pr.ChecksState) {
+			args = append(args, "-F", "merge_when_pipeline_succeeds=true")
+		}
+		if pr.HeadRefOid != "" {
+			args = append(args, "-f", "sha="+pr.HeadRefOid)
+		}
 	}
 	if response, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...)); err != nil {
 		// glab writes the HTTP response to stdout with --include. Its diagnostic text is not a receipt.
@@ -1349,22 +1401,32 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr pubView, method string)
 				base := firstStr(pr.BaseRefName, ctx.Base)
 				return contract.MergePermissionError(reply.StatusCode, base, a.mergePermission(ctx, base))
 			case http.StatusUnprocessableEntity:
+				if queue {
+					return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge queue label update rejected). Inspect exact-head status before retry")
+				}
 				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge action rejected). Inspect exact-head status before retry")
 			}
 		}
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
+	pr.MergeQueued = queue
 	return nil
 }
 
 func (a gitlabAdapter) cancelMergeRequest(ctx forgeContext, pr pubView) (bool, bool, error) {
-	if !pr.AutoMergeEnabled {
-		return false, true, nil
+	endpoint := "projects/" + a.projPath(ctx) + "/merge_requests/" + strconv.FormatInt(pr.Number, 10)
+	if pr.MergeQueued {
+		if _, stderr, err := forgeRun(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--method", "PUT", endpoint, "-f", "remove_labels="+gitlabMergeQueueLabel)); err != nil {
+			return false, false, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
+		}
 	}
-	if _, stderr, err := forgeRun(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--method", "POST", "projects/"+a.projPath(ctx)+"/merge_requests/"+strconv.FormatInt(pr.Number, 10)+"/cancel_merge_when_pipeline_succeeds")); err != nil {
-		return false, false, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
+	if pr.AutoMergeEnabled {
+		if _, stderr, err := forgeRun(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--method", "POST", endpoint+"/cancel_merge_when_pipeline_succeeds")); err != nil {
+			return false, false, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
+		}
 	}
-	return true, false, nil
+	active := pr.AutoMergeEnabled || pr.MergeQueued
+	return active, !active, nil
 }
 
 // ---------- Shared Publishing Logic ----------
@@ -1587,6 +1649,7 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	journalResult := make(M, len(rawResult)+1)
 	maps.Copy(journalResult, rawResult)
 	journalResult["observedAt"] = observedAt
+	autoMergeEnabled := pr.AutoMergeEnabled || pr.MergeQueued
 	rec := contract.PublishingHostRecord{
 		HostId:            ctx.HostId,
 		CommandId:         optStr(ctx.CommandId),
@@ -1607,7 +1670,7 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 		HeadSha:           pr.HeadRefOid,
 		IsDraft:           pr.IsDraft,
 		State:             pr.State,
-		AutoMergeEnabled:  &pr.AutoMergeEnabled,
+		AutoMergeEnabled:  &autoMergeEnabled,
 		MergeMethod:       optStr(ctx.MergeMethod),
 		SourceExecutionId: optStr(ctx.ExecutionId),
 		Result:            json.RawMessage(enc(journalResult)),
@@ -1868,7 +1931,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 				return nil, errors.New(contract.ForgePermissionDenied + ": merge is waiting for " + code)
 			}
 		}
-		if err := adapter.requestMerge(ctx, pr, method); err != nil {
+		if err := adapter.requestMerge(ctx, &pr, method); err != nil {
 			if contract.IsMergePermissionError(err.Error()) {
 				reply := journalPublishingRecord(ctx, ref, adapter, action, pr, reqID, nil, optStr(err.Error()))
 				detail := contract.MergePermissionProblemDetail(err.Error(), str0(reply.ProblemCode))
@@ -1883,6 +1946,10 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			"requested": true, "autoMergeEnabled": true, "mergeMethod": method,
 			"prNumber": pr.Number, "number": pr.Number, "prUrl": pr.URL, "url": pr.URL,
 			"headSha": pr.HeadRefOid, "note": "Read status to establish the resulting state; required checks and independent review still apply.",
+		}
+		if pr.MergeQueued {
+			out["mergeQueued"] = true
+			out["note"] = "GitLab merge request queued via merge-queue. Read status to confirm queue membership."
 		}
 		if reqID != "" {
 			out["requestId"] = reqID
@@ -1900,6 +1967,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			return nil, err
 		}
 		pr.AutoMergeEnabled = false
+		pr.MergeQueued = false
 		out := M{
 			"action": "cancel_merge_request", "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
 			"branch": firstStr(pr.HeadRefName, ctx.Branch), "kind": adapter.kind(),

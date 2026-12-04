@@ -179,6 +179,8 @@ Amendment of 2026-11-11, decided by the owner. Data from pull requests #171 to #
 **Merge.**
 
 * The worker calls `request_merge` for its own reviewed head when `integration.autoMerge` is granted and reads back `status`. The adapter uses the GitHub merge queue with all required checks. Each mutation carries its own stable `requestId` and the reviewed `expectedHeadSha`. Inspect state before retrying an unconfirmed mutation.
+* For GitLab, an exact project label named `merge-queue` selects the external queue. After the normal merge admission and reviewed-head checks, `request_merge` adds that label to the merge request and returns a queue receipt. GitLab's merge request update API cannot apply a label conditionally on a head SHA. Fleet rereads the head immediately before the label update. A failed project label lookup stops the request.
+* `status` reports external queue membership from the merge request's current labels. `cancel_merge_request` removes `merge-queue` when present. If the external queue removes the label, subsequent status reads show the request outside the queue. Projects without the project label use the GitLab merge endpoint, with pipeline-triggered auto-merge when the pipeline is active.
 * The orchestrator keeps the veto through the authorized `publishing_cancel_merge_request` operation. A worker needs the orchestrator's authorization to resume after a veto or closure. An operator can still manage the queue from GitHub.
 
 **Branches.**

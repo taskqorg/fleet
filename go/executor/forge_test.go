@@ -339,7 +339,13 @@ func TestGitlabRequestMergePipelineStatus(t *testing.T) {
 	}
 	bin := t.TempDir()
 	logFile := filepath.Join(bin, "glab.args")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + logFile + "\"\necho '{\"iid\":46,\"state\":\"merged\"}'\n"
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *"/labels?include_ancestor_groups=false&search=merge-queue") echo '[{"name":"Merge-Queue"},{"name":"merge-queue-hold"}]' ;;
+  *"/merge_requests/46/merge "*) printf '%%s\n' "$*" > %q; echo '{"iid":46,"state":"merged"}' ;;
+  *) exit 2 ;;
+esac
+`, logFile)
 	if err := os.WriteFile(filepath.Join(bin, "glab"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +361,7 @@ func TestGitlabRequestMergePipelineStatus(t *testing.T) {
 
 	for _, status := range []string{"success", "", "manual", "skipped"} {
 		pr := pubView{Number: 46, HeadRefOid: "deadbeef", ChecksState: status}
-		if err := a.requestMerge(ctx, pr, "merge"); err != nil {
+		if err := a.requestMerge(ctx, &pr, "merge"); err != nil {
 			t.Fatalf("status=%q: %v", status, err)
 		}
 		got, err := os.ReadFile(logFile)
@@ -373,7 +379,7 @@ func TestGitlabRequestMergePipelineStatus(t *testing.T) {
 
 	for _, status := range []string{"running", "pending", "created", "preparing"} {
 		pr := pubView{Number: 46, HeadRefOid: "deadbeef", ChecksState: status}
-		if err := a.requestMerge(ctx, pr, "squash"); err != nil {
+		if err := a.requestMerge(ctx, &pr, "squash"); err != nil {
 			t.Fatalf("status=%q: %v", status, err)
 		}
 		got, err := os.ReadFile(logFile)
@@ -384,6 +390,74 @@ func TestGitlabRequestMergePipelineStatus(t *testing.T) {
 		if !strings.Contains(line, "merge_when_pipeline_succeeds=true") || !strings.Contains(line, "squash=true") {
 			t.Fatalf("status=%q expected merge_when_pipeline_succeeds=true and squash=true, got: %s", status, line)
 		}
+	}
+}
+
+// Requirement: admission uses only the exact project label, and status and cancellation
+// follow the live MR label. Risk: issuing a direct merge or displaying stale queue membership.
+func TestGitlabExternalMergeQueue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	state := filepath.Join(dir, "queued")
+	mutations := filepath.Join(dir, "mutations")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *" --paginate projects/invented%%2Fproject/labels?include_ancestor_groups=false&search=merge-queue")
+    printf '%%s\n' '[{"name":"merge-queue-hold"}]' '[{"name":"merge-queue"}]' ;;
+  *" --method PUT "*"projects/invented%%2Fproject/merge_requests/7 -f add_labels=merge-queue")
+    echo add >> %q; echo queued > %q ;;
+  *" --method PUT "*"projects/invented%%2Fproject/merge_requests/7 -f remove_labels=merge-queue")
+    echo remove >> %q; : > %q ;;
+  *"projects/invented%%2Fproject/merge_requests/7")
+    labels='"merge-queue-hold"'
+    if [ -s %q ]; then labels='"merge-queue-hold","merge-queue"'; fi
+    printf '{"iid":7,"web_url":"https://gitlab.example.test/invented/project/-/merge_requests/7","state":"opened","source_branch":"fleet/invented","target_branch":"main","sha":"%s","labels":[%%s]}\n' "$labels" ;;
+  *"/statuses") echo '[]' ;;
+  *" --method "*) echo unexpected >> %q; exit 2 ;;
+  *) exit 2 ;;
+esac
+`, mutations, state, mutations, state, state, head, mutations)
+	if err := os.WriteFile(filepath.Join(dir, "glab"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := forgeContext{
+		Provider: "gitlab", Host: "gitlab.example.test", Repo: "invented/project",
+		Repositories: "gitlab.example.test/invented/project", Store: dir,
+		Branch: "fleet/invented", Base: "main", Number: 7, SkipWorktreeHead: true,
+		AutoMerge: true, MergeMethod: "squash",
+	}
+	call := func(action string) M {
+		t.Helper()
+		result, err := executePublishingAction(ctx, action, publishingArgs{ExpectedHeadSha: new(head)})
+		if err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		return result
+	}
+	if got := call("request_merge"); got["mergeQueued"] != true {
+		t.Fatalf("receipt did not report queued: %v", got)
+	}
+	if got := call("status"); got["mergeQueued"] != true || got["autoMergeRequest"] == nil || got["headMatchesExpected"] != true {
+		t.Fatalf("status did not report queued at the reviewed head: %v", got)
+	}
+	if got := call("cancel_merge_request"); got["cancelled"] != true {
+		t.Fatalf("queued request was not cancelled: %v", got)
+	}
+	if got := call("status"); got["mergeQueued"] == true || got["autoMergeRequest"] != nil {
+		t.Fatalf("status reported queued after label removal: %v", got)
+	}
+	if got := call("cancel_merge_request"); got["alreadyInactive"] != true {
+		t.Fatalf("request without the queue label was not inactive: %v", got)
+	}
+	if raw, err := os.ReadFile(mutations); err != nil || string(raw) != "add\nremove\n" {
+		t.Fatalf("expected only add_labels and remove_labels, got %q (%v)", raw, err)
 	}
 }
 
