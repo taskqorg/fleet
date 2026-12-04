@@ -1207,6 +1207,36 @@ func (v *HomeCounts) Validate() error {
 	return nil
 }
 
+type HomeFailedTask struct {
+	Code     string `json:"code"`
+	FailedAt int64  `json:"failedAt"`
+	Reason   string `json:"reason"`
+	Title    string `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HomeFailedTask) Validate() error {
+	return nil
+}
+
+type HomeFailedTasks struct {
+	Rows  []HomeFailedTask `json:"rows"`
+	Total int64            `json:"total"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HomeFailedTasks) Validate() error {
+	if v.Rows == nil {
+		return Missing("rows")
+	}
+	for i := range v.Rows {
+		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type HomeFailure struct {
 	At        int64   `json:"at"`
 	Cause     string  `json:"cause"`
@@ -1269,14 +1299,15 @@ func (v *HomeProblems) Validate() error {
 }
 
 type HomeViewReply struct {
-	Blockers  []HomeBlocker       `json:"blockers"`
-	Bots      []BotListItem       `json:"bots"`
-	Counts    HomeCounts          `json:"counts"`
-	Failures  []HomeFailure       `json:"failures"`
-	Problems  *HomeProblems       `json:"problems,omitempty"`
-	Questions []QuestionRow       `json:"questions"`
-	Recovery  []WorkStallRecovery `json:"recovery,omitempty"`
-	Sessions  []SessionRow        `json:"sessions"`
+	Blockers    []HomeBlocker       `json:"blockers"`
+	Bots        []BotListItem       `json:"bots"`
+	Counts      HomeCounts          `json:"counts"`
+	FailedTasks *HomeFailedTasks    `json:"failedTasks,omitempty"`
+	Failures    []HomeFailure       `json:"failures"`
+	Problems    *HomeProblems       `json:"problems,omitempty"`
+	Questions   []QuestionRow       `json:"questions"`
+	Recovery    []WorkStallRecovery `json:"recovery,omitempty"`
+	Sessions    []SessionRow        `json:"sessions"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1299,6 +1330,11 @@ func (v *HomeViewReply) Validate() error {
 	}
 	if err := Check(&v.Counts, "counts"); err != nil {
 		return err
+	}
+	if v.FailedTasks != nil {
+		if err := Check(v.FailedTasks, "failedTasks"); err != nil {
+			return err
+		}
 	}
 	if v.Failures == nil {
 		return Missing("failures")

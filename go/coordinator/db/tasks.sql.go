@@ -859,6 +859,29 @@ func (q *Queries) TaskExecutionsSetDirector(ctx context.Context, arg TaskExecuti
 	return err
 }
 
+const taskFailureRoomSession = `-- name: TaskFailureRoomSession :one
+SELECT w.session_id
+FROM telegram_work w JOIN session s ON s.id=w.session_id AND s.tombstoned_at IS NULL
+JOIN task t ON t.project_id IS NOT DISTINCT FROM s.project_id
+WHERE t.id=$1::text AND w.closed_at IS NULL
+  AND (s.task_id=t.id OR w.session_id=$2)
+ORDER BY (s.task_id IS NOT DISTINCT FROM t.id) DESC, w.last_at DESC, w.id
+LIMIT 1
+`
+
+type TaskFailureRoomSessionParams struct {
+	TaskID     string
+	RunSession *string
+}
+
+// Prefer the task's own bound work room to the room of its latest primary run.
+func (q *Queries) TaskFailureRoomSession(ctx context.Context, arg TaskFailureRoomSessionParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskFailureRoomSession, arg.TaskID, arg.RunSession)
+	var session_id string
+	err := row.Scan(&session_id)
+	return session_id, err
+}
+
 const taskGet = `-- name: TaskGet :one
 
 SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name FROM task WHERE id=$1
@@ -953,6 +976,17 @@ type TaskHasEarlierRequiredOriginalParams struct {
 // A required deliverable on earlier primary work cannot be silently dropped by a follow-up.
 func (q *Queries) TaskHasEarlierRequiredOriginal(ctx context.Context, arg TaskHasEarlierRequiredOriginalParams) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasEarlierRequiredOriginal, arg.ExecutionID, arg.TaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskHasFailureTriage = `-- name: TaskHasFailureTriage :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'taskFailureTriage')::boolean
+`
+
+func (q *Queries) TaskHasFailureTriage(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasFailureTriage, taskID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1605,18 +1639,19 @@ func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsert
 }
 
 const taskQuestionLock = `-- name: TaskQuestionLock :one
-SELECT project_id,state FROM question WHERE id=$1 FOR UPDATE
+SELECT project_id, state, (data ? 'taskFailureTriage')::boolean AS task_failure_triage FROM question WHERE id=$1 FOR UPDATE
 `
 
 type TaskQuestionLockRow struct {
-	ProjectID *string
-	State     QuestionState
+	ProjectID         *string
+	State             QuestionState
+	TaskFailureTriage bool
 }
 
 func (q *Queries) TaskQuestionLock(ctx context.Context, id string) (TaskQuestionLockRow, error) {
 	row := q.db.QueryRow(ctx, taskQuestionLock, id)
 	var i TaskQuestionLockRow
-	err := row.Scan(&i.ProjectID, &i.State)
+	err := row.Scan(&i.ProjectID, &i.State, &i.TaskFailureTriage)
 	return i, err
 }
 
@@ -1638,6 +1673,7 @@ WHERE ($1::text IS NULL OR id = $1)
  AND NOT coalesce(project_id = ANY($8::text[]), false) AND (NOT $9::boolean OR project_id IS NOT NULL)
  AND (NOT $10::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND NOT (data ? 'taskFailureTriage')
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
@@ -1763,9 +1799,9 @@ func (q *Queries) TaskSetDirector(ctx context.Context, arg TaskSetDirectorParams
 	return err
 }
 
-const taskSetState = `-- name: TaskSetState :exec
+const taskSetState = `-- name: TaskSetState :execrows
 UPDATE task SET state= $1,wait_reason=$2,state_before_pause=$3,
- pause_reason=$4,held_by=$5,held_by_name=$6,updated_at=now() WHERE id= $7
+ pause_reason=$4,held_by=$5,held_by_name=$6,updated_at=now() WHERE id= $7 AND state = $8::task_state
 `
 
 type TaskSetStateParams struct {
@@ -1776,10 +1812,11 @@ type TaskSetStateParams struct {
 	HeldBy           *string
 	HeldByName       *string
 	ID               string
+	FromState        TaskState
 }
 
-func (q *Queries) TaskSetState(ctx context.Context, arg TaskSetStateParams) error {
-	_, err := q.db.Exec(ctx, taskSetState,
+func (q *Queries) TaskSetState(ctx context.Context, arg TaskSetStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taskSetState,
 		arg.State,
 		arg.WaitReason,
 		arg.StateBeforePause,
@@ -1787,8 +1824,12 @@ func (q *Queries) TaskSetState(ctx context.Context, arg TaskSetStateParams) erro
 		arg.HeldBy,
 		arg.HeldByName,
 		arg.ID,
+		arg.FromState,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskStartupSettlementIDs = `-- name: TaskStartupSettlementIDs :many

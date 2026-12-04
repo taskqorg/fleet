@@ -156,7 +156,7 @@ const FOCUSED = ['tasks', 'results', 'conversations'];
  */
 export function withFocus(v: View): View {
   if (v.project?.length || !FOCUSED.includes(v.view)) return v;
-  const { projectIds, excludeProjectIds } = scopeIds();
+  const { projectIds, excludeProjectIds } = scopeIds(!(v.view === 'tasks' && v.triage && v.extra?.all === '1'));
   return projectIds ? { ...v, project: projectIds.map(noProject) } : excludeProjectIds ? { ...v, exclude: excludeProjectIds.map(noProject) } : v;
 }
 export function saveFocusPreset(name: string, projects = prefs.value.focus) {

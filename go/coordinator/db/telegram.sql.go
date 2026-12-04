@@ -561,7 +561,7 @@ func (q *Queries) TelegramMenuMissingRecover(ctx context.Context, botID int64) (
 
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
-WHERE state = 'open' AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
+WHERE state = 'open' AND NOT (data ? 'taskFailureTriage') AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
   AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
@@ -607,7 +607,7 @@ func (q *Queries) TelegramNeedsAll(ctx context.Context, includeDeliveryAuthority
 
 const telegramOpenQuestions = `-- name: TelegramOpenQuestions :many
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
-WHERE q.state = 'open' AND NOT (q.data ? 'deliveryAuthority')
+WHERE q.state = 'open' AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
   AND q.session_id IN (
@@ -1161,7 +1161,8 @@ SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   (q.project_id IS NULL)::boolean AS outside_project, q.addressed_to,
-  EXISTS (SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL) AS room_bound,
+  EXISTS (SELECT 1 FROM telegram_work w WHERE w.session_id=coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}')
+    AND w.closed_at IS NULL) AS room_bound,
   coalesce(t.directed_by, '')::text AS task_director, coalesce(s.directed_by, '')::text AS session_director,
   coalesce(CASE WHEN q.data ? 'deliveryAuthority' THEN '' ELSE coalesce(
     nullif(q.addressed_to, ''), nullif(t.directed_by, ''), nullif(s.directed_by, ''), '') END, '')::text AS holder,
@@ -1230,7 +1231,8 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
             OR upgrade.action_context_due
             OR q.data ?| ARRAY['inboxPresentation','inboxRecommendation'] AND q.updated_at > push.created_at AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || CASE WHEN q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END))
        AND (q.data ?| ARRAY['deliveryAuthority','stallEscalation'] OR NOT EXISTS (
-          SELECT 1 FROM telegram_work w WHERE w.session_id=q.session_id AND w.closed_at IS NULL))))
+          SELECT 1 FROM telegram_work w WHERE w.session_id=coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}')
+            AND w.closed_at IS NULL))))
 ORDER BY q.seq
 `
 
@@ -1508,16 +1510,16 @@ func (q *Queries) TelegramQuestionsEnded(ctx context.Context) ([]TelegramQuestio
 }
 
 const telegramQuestionsToPush = `-- name: TelegramQuestionsToPush :many
-SELECT q.id, q.kind::text AS kind, q.text, q.options, q.session_id::text AS session_id, w.id AS work_id, r.chat_id, r.thread_id
+SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS session_id, w.id AS work_id, r.chat_id, r.thread_id
 FROM question q
-JOIN telegram_work w ON w.session_id = q.session_id AND w.closed_at IS NULL
+JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}') AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
-WHERE q.state = 'open' AND q.asked_at > clock_timestamp() - interval '2 days'
+WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
-LIMIT 50
+ORDER BY q.seq
 `
 
 type TelegramQuestionsToPushRow struct {
@@ -1532,7 +1534,7 @@ type TelegramQuestionsToPushRow struct {
 }
 
 // Open questions of a work item's conversation (a private chat's current one included) not yet sent to Telegram, with
-// where they go.
+// where they go. The caller limits the batch after checking delivery preferences.
 func (q *Queries) TelegramQuestionsToPush(ctx context.Context) ([]TelegramQuestionsToPushRow, error) {
 	rows, err := q.db.Query(ctx, telegramQuestionsToPush)
 	if err != nil {

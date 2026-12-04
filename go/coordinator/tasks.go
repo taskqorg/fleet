@@ -320,7 +320,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if !slices.Contains(taskTransitions[state], to) {
 		return "", fail(409, fmt.Sprintf("Task %s cannot become %s", state, to))
 	}
-	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to)}
+	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
 		if reason == "" {
 			if reason, err = waitReason(q, id); err != nil {
@@ -338,8 +338,17 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			return "", err
 		}
 	}
-	if err := q.db().TaskSetState(q.ctx(), set); err != nil {
+	changed, err := q.db().TaskSetState(q.ctx(), set)
+	if err != nil {
 		return "", err
+	}
+	if changed != 1 {
+		return "", fail(409, "Task state changed concurrently")
+	}
+	if to == "failed" {
+		if err := recordTaskFailure(q, t, reason); err != nil {
+			return "", err
+		}
 	}
 	switch trigger {
 	case "blocked":
@@ -1369,14 +1378,15 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	Blocker         string            `json:"blocker,omitempty"`
-	EarlierResult   bool              `json:"earlierResult"`
-	HumanOnly       bool              `json:"humanOnly"`
-	Idle            bool              `json:"idle"`
-	StallEscalation bool              `json:"stallEscalation,omitempty"`
-	TaskRecovery    string            `json:"taskRecovery,omitempty"`
-	ArtifactIds     []string          `json:"artifactIds"`
-	Delivery        *deliveryMergedPR `json:"delivery,omitempty"`
+	TaskFailureTriage *taskFailureTriage `json:"taskFailureTriage,omitempty"`
+	Blocker           string             `json:"blocker,omitempty"`
+	EarlierResult     bool               `json:"earlierResult"`
+	HumanOnly         bool               `json:"humanOnly"`
+	Idle              bool               `json:"idle"`
+	StallEscalation   bool               `json:"stallEscalation,omitempty"`
+	TaskRecovery      string             `json:"taskRecovery,omitempty"`
+	ArtifactIds       []string           `json:"artifactIds"`
+	Delivery          *deliveryMergedPR  `json:"delivery,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
@@ -1429,6 +1439,16 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	}
 	if (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
 		return "read-only", nil
+	}
+	if data.TaskFailureTriage != nil {
+		task, err := taskLoad(q, deref(row.TaskID))
+		if err != nil {
+			return "", err
+		}
+		if !mayTriageTaskFailure(q, task) {
+			return "read-only", nil
+		}
+		return "eligible", nil
 	}
 	decision, authority := deliveryAuthorityOf(row.Data)
 	if (data.StallEscalation || authority) && !p.Owner {
@@ -1523,6 +1543,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	var decodeErr error
 	if len(cur.Data) > 0 {
 		decodeErr = json.Unmarshal(cur.Data, &data)
+	}
+	if data.TaskFailureTriage != nil {
+		return answerTaskFailure(q, cur, data, answer, by)
 	}
 	if data.HumanOnly {
 		// The roster retains the Access service-token marker outside the database grant projection.
@@ -1872,6 +1895,12 @@ func createTask(q *Request, v newTask) (string, error) {
 	if strings.TrimSpace(v.Title) == "" || len([]rune(v.Title)) > 500 {
 		return "", fail(400, "Expected task title")
 	}
+	return insertTask(q, v)
+}
+
+// insertTask also accepts a title copied from an existing task, which may have
+// been edited after creation under the task_update contract.
+func insertTask(q *Request, v newTask) (string, error) {
 	id := newID()
 	pr := "normal"
 	if v.Priority != nil {
@@ -2401,7 +2430,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
 func taskFilter(raw json.RawMessage) (rowFilter, error) {
-	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search")
+	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged")
 }
 
 // taskListRows: the task rows of an assembled list statement.
@@ -2810,7 +2839,7 @@ func init() {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return out, err
 			}
-			if err != nil || row.State != db.QuestionStateOpen {
+			if err != nil || row.State != db.QuestionStateOpen || row.TaskFailureTriage {
 				state := "unknown"
 				if err == nil {
 					state = string(row.State)

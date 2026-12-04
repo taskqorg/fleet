@@ -547,20 +547,8 @@ func telegramWatch(ctx context.Context, a *App) error {
 	ctx = context.WithValue(ctx, telegramWatchTimingsKey{}, &timings)
 	err = a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
 		now := time.Now()
-		push, err := q.db().TelegramQuestionsToPush(q.ctx())
-		if err != nil {
+		if err := telegramQueueRoomDecisions(q, now); err != nil {
 			return err
-		}
-		for _, x := range push {
-			lang := ""
-			if w, err := q.db().TelegramWorkGet(q.ctx(), x.WorkID); err == nil {
-				if tp, err := q.db().TelegramPersonGet(q.ctx(), w.CreatedBy); err == nil {
-					lang = tp.Language
-				}
-			}
-			if err := telegramQuestionMessage(q, "q:"+x.ID, x.ID, lang, x.ChatID, x.ThreadID, x.WorkID, x.SessionID, nil); err != nil {
-				return err
-			}
 		}
 		if err := telegramRepairCollapsedCards(q); err != nil {
 			return err
@@ -588,6 +576,37 @@ func telegramWatch(ctx context.Context, a *App) error {
 	timings.setAttrs(write)
 	write.End(err)
 	return err
+}
+
+func telegramQueueRoomDecisions(q *Request, now time.Time) error {
+	push, err := q.db().TelegramQuestionsToPush(q.ctx())
+	if err != nil {
+		return err
+	}
+	queued := 0
+	for _, x := range push {
+		triage, allowed, err := telegramRoomFailureSendAllowed(q, x.ID, x.WorkID, now)
+		if err != nil {
+			return err
+		}
+		if triage && !allowed {
+			continue
+		}
+		lang := ""
+		if w, err := q.db().TelegramWorkGet(q.ctx(), x.WorkID); err == nil {
+			if tp, err := q.db().TelegramPersonGet(q.ctx(), w.CreatedBy); err == nil {
+				lang = tp.Language
+			}
+		}
+		if err := telegramQuestionMessage(q, "q:"+x.ID, x.ID, lang, x.ChatID, x.ThreadID, x.WorkID, x.SessionID, nil); err != nil {
+			return err
+		}
+		queued++
+		if queued == 50 {
+			break
+		}
+	}
+	return nil
 }
 
 func telegramCloseDecisions(q *Request) error {
@@ -771,24 +790,39 @@ func telegramMilestones(q *Request, now time.Time) error {
 			return err
 		} else if s != nil && s.TaskID != "" {
 			if t, err := q.db().TelegramTaskByRef(q.ctx(), s.TaskID); err == nil && (t.State == "completed" || t.State == "failed") {
-				events = append(events, struct{ key, text string }{"task:" + t.ID + ":" + t.State,
-					say(lang, "taskLine", taskRef(t.Code, t.ID)+" · "+stateWords(lang, t.State))})
+				triage := false
+				if t.State == "failed" {
+					triage, err = q.db().TaskHasFailureTriage(q.ctx(), &t.ID)
+					if err != nil {
+						return err
+					}
+				}
+				text := ""
+				if !triage {
+					text = say(lang, "taskLine", taskRef(t.Code, t.ID)+" · "+stateWords(lang, t.State))
+				}
+				events = append(events, struct{ key, text string }{"task:" + t.ID + ":" + t.State, text})
 			}
 		}
 		for _, e := range events {
 			id := "ms:" + w.ID + ":" + e.key
+			if e.text == "" {
+				id = "status:" + w.ID + ":ms:" + e.key
+			}
 			if _, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, id); err == nil {
 				continue
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			room, err := q.db().TelegramRoomGet(q.ctx(), w.RoomID)
-			if err != nil {
-				return err
-			}
-			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: room.ChatID, ThreadID: room.ThreadID, Kind: "text",
-				Text: "**" + w.Title + "**\n" + e.text, WorkID: &w.ID, SessionID: &w.SessionID}); err != nil {
-				return err
+			if e.text != "" {
+				room, err := q.db().TelegramRoomGet(q.ctx(), w.RoomID)
+				if err != nil {
+					return err
+				}
+				if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: room.ChatID, ThreadID: room.ThreadID, Kind: "text",
+					Text: "**" + w.Title + "**\n" + e.text, WorkID: &w.ID, SessionID: &w.SessionID}); err != nil {
+					return err
+				}
 			}
 			if err := telegramWorkStatus(q, w.ID, "ms:"+e.key, lang, ""); err != nil {
 				return err

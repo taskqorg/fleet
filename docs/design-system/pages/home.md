@@ -27,6 +27,11 @@ A group longer than one row shows its latest cards and `All N in Conversations â
 
 The focus (OR-34) narrows every group. Ignored projects never show.
 
+## Failed tasks
+
+After Waiting for you, show the scoped total of untriaged failed tasks and the newest three. Each passive row opens the task and shows its title, code, plain failure reason and age. The heading opens Tasks filtered to untriaged failures in the same scope. Returning restores focus and scroll. Hide the section when its confirmed count is zero. Failed reads use Homeâ€™s existing stale and error treatments.
+The [Home book scene](../../../packages/ui/book/scenes/pages/home/failed-task-triage/scene.json) shows populated and empty states.
+
 ## Task recovery
 
 Waiting for you uses the [task recovery pattern](../patterns/stall-recovery.md). The [Home book scene](../../../packages/ui/book/scenes/pages/home/bulk-recovery/scene.json) shows mixed eligibility beside an unrelated pending decision.
@@ -88,6 +93,7 @@ One read: `home_view` (a view operation, [data layer](../../designs/fleet-data-l
 | Groups and cards | `home_view.sessions`: the open session states and `failed` (`openStates('session')`), at most 200 by latest activity, grouped by `life('session', state)` in attention order; rows carry `activityAt` and `now` |
 | Now line | `now` on each session row: the first sentence of the latest agent message as plain text, else the attached task's title, at most 160 characters |
 | Questions on cards | `home_view.questions` (open, in the focus, oldest first), matched to the asking session; a question no listed session asks (a task's acceptance) is a card of its own. A problem is never a question here: only its owner bot's escalation (`problem_escalate`) arrives, on that bot's card. Answered in place with `OpenQuestion` ([decision block](../controls/decision-block.md#open-question)); a key request takes the key on the card |
+| Failed tasks | `home_view.failedTasks` carries the total and the three newest untriaged terminal failures in scope. |
 | Task recovery | `home_view.recovery`: typed choices and their answer values for the addressed stall decision, within the current scope. Each selected answer uses `questions_answer` and settles independently. |
 | Asleep bots | `home_view.bots` with no `activeRunId`; Wake is `bot_run`; a message to a bot is `bot_run` with the text: it starts a turn in the bot's conversation without a subject, or queues there when it is busy |
 | Composer | Project PMs from `project_list` (the shell's read) and their open `pm` sessions (`message_send`); a PM with none starts from the project's PM preset (`session_presets` when sent, `session_start`); bots from `home_view.bots`. The last target picked stays in this browser |

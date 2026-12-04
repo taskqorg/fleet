@@ -70,6 +70,11 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 		f.HasExclude, f.Exclude = true, r.ExcludeProjectIds
 	}
 
+	var err error
+	if out.FailedTasks, err = homeFailedTasks(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
+		return out, err
+	}
+
 	// The last Home visit: the quiet summary counts from it (from the day's start without one). The app records a visit
 	// when the person leaves Home, so it stays put while Home is open and rereads.
 	since := dayStart
@@ -300,6 +305,24 @@ func homeMerged(allowed map[string]bool, since time.Time) int64 {
 		}
 	}
 	return n
+}
+
+func homeFailedTasks(q *Request, projects, exclude []string) (*contract.HomeFailedTasks, error) {
+	named, includeOutside := projectSplit(projects)
+	excluded, excludeOutside := projectSplit(exclude)
+	rows, err := q.db().HomeFailedTasks(q.ctx(), db.HomeFailedTasksParams{
+		Scoped: len(projects) > 0, Projects: named, IncludeOutside: includeOutside,
+		Excluded: excluded, ExcludeOutside: excludeOutside,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &contract.HomeFailedTasks{Rows: make([]contract.HomeFailedTask, 0, len(rows))}
+	for _, row := range rows {
+		out.Total = row.Total
+		out.Rows = append(out.Rows, contract.HomeFailedTask{Code: row.Code, Title: failureTaskTitle(row.Title), Reason: row.Reason, FailedAt: row.FailedAt.UnixMilli()})
+	}
+	return out, nil
 }
 
 // homeDone: the succeeded sessions of the scope with activity since today and since since.

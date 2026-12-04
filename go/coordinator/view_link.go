@@ -65,6 +65,7 @@ type view struct {
 	Sel      []string          `json:"sel,omitempty"`
 	Sort     string            `json:"sort,omitempty"`
 	State    []string          `json:"state,omitempty"`
+	Triage   string            `json:"triage,omitempty"`
 	Archived bool              `json:"archived,omitempty"`
 	Steps    bool              `json:"steps,omitempty"`  // conversations: the hidden pipeline and Lab steps (filter.listed false)
 	Origin   []string          `json:"origin,omitempty"` // conversations: how they began (filter.origin)
@@ -235,6 +236,10 @@ func viewProblem(v any) string {
 			if _, ok := jsonString(x); !ok {
 				return k + " must be a string"
 			}
+		case k == "triage":
+			if value, _ := jsonString(x); value != "unacknowledged" {
+				return "triage must be unacknowledged"
+			}
 		case k == "archived" || k == "steps":
 			if t := string(bytes.TrimSpace(x)); t != "true" && t != "false" {
 				return k + " must be true or false"
@@ -330,6 +335,10 @@ func parseView(input, origin string) (view, bool) {
 			if x := viewDec(raw, true); x != "" {
 				v.Q = x
 			}
+		case "triage":
+			if raw == "unacknowledged" {
+				v.Triage = raw
+			}
 		case "archived":
 			if raw == "1" {
 				v.Archived = true
@@ -421,6 +430,9 @@ func formatView(v view) string {
 	}
 	if has("q") && v.Q != "" {
 		ps["q"] = viewEnc(v.Q)
+	}
+	if has("triage") && v.Triage == "unacknowledged" {
+		ps["triage"] = v.Triage
 	}
 	if has("archived") && v.Archived {
 		ps["archived"] = "1"

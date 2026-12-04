@@ -76,3 +76,16 @@ WHERE e.id = ANY(@ids::text[])
     AND t.state IN ('completed', 'cancelled')
   ))
  );
+
+-- name: HomeFailedTasks :many
+-- The count and newest preview come from the same scoped snapshot.
+SELECT t.code::text AS code,t.title,triage.text AS reason,triage.asked_at AS failed_at,
+ count(*) OVER ()::bigint AS total
+FROM task t JOIN question triage ON triage.task_id=t.id
+WHERE t.state='failed' AND t.code IS NOT NULL
+ AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage'
+ AND (NOT sqlc.arg(scoped)::boolean OR t.project_id=ANY(sqlc.arg(projects)::text[])
+  OR (sqlc.arg(include_outside)::boolean AND t.project_id IS NULL))
+ AND NOT coalesce(t.project_id=ANY(sqlc.arg(excluded)::text[]), false)
+ AND (NOT sqlc.arg(exclude_outside)::boolean OR t.project_id IS NOT NULL)
+ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3;

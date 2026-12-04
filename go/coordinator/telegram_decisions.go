@@ -15,6 +15,7 @@ import (
 )
 
 type telegramDecisionData struct {
+	TaskFailureTriage     *taskFailureTriage                     `json:"taskFailureTriage"`
 	HumanOnly             bool                                   `json:"humanOnly"`
 	StallEscalation       bool                                   `json:"stallEscalation"`
 	StallActions          []string                               `json:"stallActions"`
@@ -175,6 +176,14 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if !telegramDecisionEnabled(n, kind, row.Project, now) {
 			continue
 		}
+		if data.TaskFailureTriage != nil {
+			if row.Pushed == "" {
+				if err := telegramPrivateDecisionCard(q, "qp:"+row.ID, row, data, kind, chat, tp.Language, nil); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		waiting, err := telegramDecisionWaiting(row, p)
 		if err != nil {
 			return err
@@ -298,6 +307,9 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 }
 
 func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, route string, open bool) (telegramCardSpec, error) {
+	if triage := data.TaskFailureTriage; triage != nil {
+		return telegramTaskFailureCard(row, triage, lang, route, open), nil
+	}
 	if data.StallEscalation && len(data.StallCardEvidence) > 0 {
 		row.Text = strings.TrimSuffix(row.Text, "\n\n"+strings.Join(data.StallCardEvidence, "\n\n"))
 	}

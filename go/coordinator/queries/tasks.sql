@@ -26,9 +26,9 @@ SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depend
 -- name: TaskHasStartedExecution :one
 SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing')::boolean;
 
--- name: TaskSetState :exec
+-- name: TaskSetState :execrows
 UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pause=sqlc.narg(state_before_pause),
- pause_reason=sqlc.narg(pause_reason),held_by=sqlc.narg(held_by),held_by_name=sqlc.narg(held_by_name),updated_at=now() WHERE id= @id;
+ pause_reason=sqlc.narg(pause_reason),held_by=sqlc.narg(held_by),held_by_name=sqlc.narg(held_by_name),updated_at=now() WHERE id= @id AND state = sqlc.arg(from_state)::task_state;
 
 -- name: TaskCancelLinkedExecutions :many
 -- The open runs of a task (its own, those of its sessions, delegated children and pipeline steps of its runs), runs
@@ -245,6 +245,7 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (NOT @people_only::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND NOT (data ? 'taskFailureTriage')
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
@@ -414,7 +415,7 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskQuestionLock :one
-SELECT project_id,state FROM question WHERE id=$1 FOR UPDATE;
+SELECT project_id, state, (data ? 'taskFailureTriage')::boolean AS task_failure_triage FROM question WHERE id=$1 FOR UPDATE;
 
 -- name: TaskAgentQuestionProject :one
 -- An agent's question and the project of its question or session.
@@ -536,3 +537,16 @@ SELECT * FROM question
 WHERE task_id = sqlc.arg(task_id)::text AND state = 'open' AND tombstoned_at IS NULL
  AND kind IN ('agent_question', 'operator_decision')
 ORDER BY seq LIMIT 1;
+
+-- name: TaskFailureRoomSession :one
+-- Prefer the task's own bound work room to the room of its latest primary run.
+SELECT w.session_id
+FROM telegram_work w JOIN session s ON s.id=w.session_id AND s.tombstoned_at IS NULL
+JOIN task t ON t.project_id IS NOT DISTINCT FROM s.project_id
+WHERE t.id=sqlc.arg(task_id)::text AND w.closed_at IS NULL
+  AND (s.task_id=t.id OR w.session_id=sqlc.narg(run_session))
+ORDER BY (s.task_id IS NOT DISTINCT FROM t.id) DESC, w.last_at DESC, w.id
+LIMIT 1;
+
+-- name: TaskHasFailureTriage :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'taskFailureTriage')::boolean;

@@ -1506,6 +1506,16 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramDecisionPhoto(q, now, c, o)
 	}
 	fence := photoCard || o.Kind == "text" && telegramPrivateCardID(o.ID)
+	if o.Kind == "text" && strings.HasPrefix(o.ID, "q:") {
+		triage, allowed, err := telegramRoomFailureSendAllowed(q, questionID, deref(o.WorkID), now)
+		if err != nil {
+			return err
+		}
+		if triage && !allowed && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+		fence = fence || triage
+	}
 	if fence && strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
 			ID: o.ID, State: "unknown", Error: ptr("decision card reply unavailable after interruption"),

@@ -81,6 +81,16 @@ test('page params map onto task_page and sessions_list inputs', () => {
   assert.deepEqual(toPageParams(p('/conversations?group=state&sort=created')), { filter: { archived: false }, group: 'state', sort: 'created' });
 });
 
+test('a failed-task triage link scopes both the list request and its cache key', () => {
+  const path = '/tasks?project=fleet&state=failed&triage=unacknowledged';
+  const view = p(path);
+  assert.equal(formatView(view), path);
+  assert.equal(listKey(view), path.slice(1));
+  assert.deepEqual(toPageParams(view).filter, { projectId: ['fleet'], state: ['failed'], untriaged: true });
+  assert.equal(toPageParams(p('/tasks?state=failed')).filter.untriaged, undefined);
+  assert.equal(viewProblem({ view: 'tasks', triage: 'other' }), 'triage must be unacknowledged');
+});
+
 test('conversations group and sort: defaults are omitted, other lists\' values are not read', () => {
   assert.equal(canon('/conversations?group=project&sort=-activity'), '/conversations');
   assert.equal(canon('/conversations?sort=created&group=agent'), '/conversations?group=agent&sort=created');

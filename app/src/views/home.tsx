@@ -7,17 +7,18 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, lazy,
 import type { JSX } from '@solidjs/web';
 import {
   PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
-  OfflineMarker, ErrorBanner, Button, ShellStatus, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
+  OfflineMarker, ErrorBanner, Button, ShellStatus, FailedTasks, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
   timeOf, WorkFacts, peerFence, Fact,
 } from '../../../packages/ui/src/index.ts';
 import { formatView } from '../../../packages/view-url/view-url.ts';
+import { targetUrl } from '../routes.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { op, useAlive } from '../api.ts';
 import { useAnswers } from '../answers.ts';
 import { RecoveryPanel, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import { useOp, useView } from '../store.ts';
-import { scopeIds, prefsRead, prefs } from '../prefs.ts';
+import { scopeIds, noProject, prefsRead, prefs } from '../prefs.ts';
 import type { SessionRow, QuestionRow, HomeBlocker } from '../../../contracts/generated/ops.ts';
 import type { BotListItem } from '../../../contracts/generated/ops-bots.ts';
 import { botPicture, botColor, reasonLabel } from '../bot-view.ts';
@@ -234,6 +235,8 @@ function HomePage() {
   // cards and link to their Conversations filter (OR-65).
   const shown = (g: { id: Group; cards: Card[] }) => (g.id === 'waiting' ? g.cards : g.cards.slice(0, cols().cards));
   const loaded = () => !!view.data;
+  const failedTasksHref = () => targetUrl(formatView({ view: 'tasks', state: ['failed'], triage: 'unacknowledged',
+    project: scope().projectIds?.map(noProject), extra: all() ? { all: '1' } : undefined }));
   // A grid that appears later (the first cards, the asleep row) is measured once it is in the page.
   createEffect(() => [loaded(), view.data?.bots] as const, () => { requestAnimationFrame(measure); });
 
@@ -441,6 +444,9 @@ function HomePage() {
         target={<TargetPicker targets={targets()} value={target()} onPick={pick} onNew={() => go('/conversations/new')} />}
       />
       <Show when={sendError()}>{e => <ErrorBanner text={e()} />}</Show>
+      <Show when={view.data && view.error}>{e => (
+        <ErrorBanner text={`Showing last known Home data. ${e()}`} onRetry={view.reload} />
+      )}</Show>
       <Switch>
         <Match when={view.error && !view.data}>
           <ErrorBanner text={`Home did not load: ${view.error}`} onRetry={() => view.reload()} />
@@ -452,7 +458,12 @@ function HomePage() {
         </Match>
         <Match when={true}>
           <For each={grouped()} keyed={g => g.id}>
-            {g => (
+            {g => (<>
+              <Show when={g().id === 'failed' && view.data?.failedTasks}>{failed => (
+                <FailedTasks total={failed().total} rows={failed().rows} href={failedTasksHref()}
+                  taskHref={task => targetUrl(formatView({ view: 'tasks', focus: task.code }))}
+                  onOpen={(href, opener) => go(href, { retainSource: true, opener })} />
+              )}</Show>
               <Show when={g().cards.length > 0 || (g().id === 'waiting' && recovery.state().value.open)}>
                 <section class="home-group" aria-label={g().label}>
                   <GroupHeader icon={g().icon} tone={g().tone} label={g().label} count={g().cards.length} open={!closed().includes(g().id)}
@@ -476,7 +487,7 @@ function HomePage() {
                   </Show>
                 </section>
               </Show>
-            )}
+            </>)}
           </For>
         </Match>
       </Switch>

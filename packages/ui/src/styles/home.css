@@ -186,3 +186,77 @@
     .home-head > .pulse { margin-inline-start: 0; justify-content: flex-start; }
   }
 }
+@layer components {
+  .failed-task-heading {
+    font-size: var(--font-size-sm);
+    margin: 0;
+  }
+
+  .failed-task-heading a, .failed-task-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .failed-task-heading a {
+    width: fit-content;
+    min-height: 44px;
+  }
+
+  .failed-task-heading a > .icon:first-child {
+    color: var(--danger-fg);
+  }
+
+  .failed-task-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+
+  .failed-task-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    align-items: start;
+    min-height: 44px;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .failed-task-row + .failed-task-row {
+    border-top: 1px solid var(--line);
+  }
+
+  .failed-task-copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .failed-task-heading a, .failed-task-title > a {
+    color: var(--fg);
+    text-decoration: none;
+    font-weight: var(--font-weight-medium);
+  }
+
+  .failed-task-heading a:hover, .failed-task-title > a:hover {
+    text-decoration: underline;
+  }
+
+  .failed-task-row:focus-within {
+    background: var(--surface);
+  }
+
+  .failed-task-title > a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .failed-task-title > [data-ui="entity-code"] {
+    position: relative;
+    z-index: 1;
+  }
+}

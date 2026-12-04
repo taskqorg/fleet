@@ -24,7 +24,7 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 		if err := json.Unmarshal(row.Data, &data); err != nil {
 			return err
 		}
-		if !telegramPrivateRoute(row, data) {
+		if data.TaskFailureTriage != nil || !telegramPrivateRoute(row, data) {
 			continue
 		}
 		person := telegramDecisionPerson(q, row, data)
