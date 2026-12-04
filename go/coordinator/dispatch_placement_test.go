@@ -145,6 +145,11 @@ func TestDispatchBalancesCodingAndReviewWithHarnessHomes(t *testing.T) {
 	_, pinned := start("host-pin", doc{"profileId": "coding-worker", "hostId": hosts[0]})
 	dispatch()
 	assertRoute(pinned, hosts[0], "codex", "", "")
+	clock := kitOf(e.app)
+	systemNow := clock.now
+	t.Cleanup(func() { clock.now = systemNow })
+	now := systemNow().Truncate(time.Millisecond)
+	clock.now = func() time.Time { return now }
 	held := send(codingSession, "held-at-home")
 	dispatch()
 	var detail string
@@ -152,8 +157,38 @@ func TestDispatchBalancesCodingAndReviewWithHarnessHomes(t *testing.T) {
 		!strings.Contains(detail, "concurrency limit") {
 		t.Fatalf("continuation did not wait for its full home: %q, %v", detail, err)
 	}
+	var waiting contract.ExecutionStatusReply
+	e.opInto(t, "execution_status", doc{"executionId": held}, h, &waiting)
+	if deref(waiting.Reason) != detail {
+		t.Fatalf("execution status reason=%q, want %q", deref(waiting.Reason), detail)
+	}
+	// A sustained B12 wait surfaces one dispatch Problem while the original turn still holds its home.
+	stallCount := func(wantOpen, wantTotal, wantStarts int) {
+		t.Helper()
+		var open, total, starts int
+		var action string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE state='open'), count(*), coalesce(max(text), ''),
+		 (SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start')
+		 FROM problem WHERE cause='execution:' || $1 || ':home-capacity'`, held).Scan(&open, &total, &action, &starts)
+		if err != nil || open != wantOpen || total != wantTotal || starts != wantStarts {
+			t.Errorf("capacity wait: open Problems=%d total=%d starts=%d, want %d/%d/%d (%v)", open, total, starts, wantOpen, wantTotal, wantStarts, err)
+		}
+		if wantOpen != 0 && !(strings.Contains(action, hosts[0]+" is at concurrency limit") && strings.Contains(action, "free capacity")) {
+			t.Errorf("capacity Problem lacks host, reason or recovery action: %q", action)
+		}
+	}
+	stallCount(0, 0, 0)
+	now = now.Add(2*time.Hour - time.Millisecond)
+	dispatch()
+	stallCount(0, 0, 0)
+	now = now.Add(time.Millisecond)
+	dispatch()
+	dispatch()
+	stallCount(1, 1, 0)
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, pinned)
 	dispatch()
+	dispatch()
+	stallCount(0, 1, 1)
 	id, _ := assertRoute(held, hosts[0], "codex", "codex-thread", "")
 	settle(hosts[0], held, id, "codex-thread")
 

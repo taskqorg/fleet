@@ -805,6 +805,9 @@ type dispatchExecution struct {
 	HandoffID             string               `json:"handoffId,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
+
+	HomeCapacityWait       *homeCapacityWait `json:"homeCapacityWait,omitempty"`
+	DesignAdmissionPending bool              `json:"designAdmissionPending,omitempty"`
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1547,6 +1550,20 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
+		designGated, designWait, err := dispatchDesignPrerequisite(q, &e)
+		if err != nil {
+			return err
+		}
+		if designWait != "" {
+			if e.DesignAdmissionPending && deref(e.WaitReason) == "permission" && deref(e.WaitDetail) == designWait {
+				return nil
+			}
+			claimed, err := claimRow(q, id)
+			if err != nil || claimed == nil {
+				return err
+			}
+			return putDesignWait(q, claimed, "permission", designWait)
+		}
 		if err := loadDispatchHomes(q, &e); err != nil {
 			return err
 		}
@@ -1591,11 +1608,18 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 				if waiting {
 					reason, detail := "permission", "Waiting for forge merge permission check on "+best.mergeProbe.host
-					if deref(e.WaitDetail) == detail {
+					if deref(e.WaitDetail) == detail && e.HomeCapacityWait == nil && (!designGated || e.DesignAdmissionPending) {
 						return nil
 					}
-					e.WaitReason, e.WaitDetail = &reason, &detail
-					if err := executionPut(q, &e); err != nil {
+					claimed, err := claimRow(q, id)
+					if err != nil || claimed == nil {
+						return err
+					}
+					if designGated {
+						return putDesignWait(q, claimed, reason, detail)
+					}
+					claimed.WaitReason, claimed.WaitDetail, claimed.HomeCapacityWait = &reason, &detail, nil
+					if err := executionPut(q, claimed); err != nil {
 						return err
 					}
 					return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: &reason})
@@ -1612,6 +1636,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince = nil, nil, nil
+			claimed.HomeCapacityWait = nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -1619,6 +1644,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			// while the execution stays queued (PDS18 outage, 2026-11-12). Its partial writes roll back first.
 			queued := *claimed
 			queued.rest = maps.Clone(claimed.rest)
+			claimed.State, claimed.DesignAdmissionPending = "preparing", false
 			if err := exec(q, "SAVEPOINT start_command"); err != nil {
 				return err
 			}
@@ -1634,14 +1660,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
 						return err
 					}
-					if deref(e.WaitReason) == "permission" && deref(e.WaitDetail) == pending.reason {
+					if e.DesignAdmissionPending && deref(e.WaitReason) == "permission" && deref(e.WaitDetail) == pending.reason {
 						return nil
 					}
-					queued.WaitReason, queued.WaitDetail = ptr("permission"), &pending.reason
-					if err := executionPut(q, &queued); err != nil {
-						return err
-					}
-					return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: queued.WaitReason})
+					return putDesignWait(q, &queued, "permission", pending.reason)
 				}
 				var he *HTTPError
 				if !asHTTP(err, &he) {
@@ -1790,8 +1812,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return recordDecision(q, claimed, polling, cs, nil)
 		}
+		capacityWait, capacityStalled := a.continuationCapacityWait(held, cause, e.HomeCapacityWait)
 		cur := &e
-		if deref(cur.WaitDetail) != reason {
+		waitChanged := deref(e.WaitDetail) != reason || designGated && !e.DesignAdmissionPending ||
+			e.HomeCapacityWait != capacityWait
+		if waitChanged {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -1801,10 +1826,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason {
+		if waitChanged {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
 			cur.Dispatch = e.Dispatch
+			cur.HomeCapacityWait = capacityWait
+			if designGated {
+				cur.State, cur.DesignAdmissionPending = "waiting", true
+			}
 			if held != nil && cause == "host:"+held.Host+":updating" {
 				if cur.HomeUpdateWaitSince == nil {
 					cur.HomeUpdateWaitSince = ptr(nowMs())
@@ -1838,7 +1867,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if cause != contract.ForgePermissionDenied && !isBackpressureCause(cause) && !(e.Dispatch != nil && e.Dispatch.Reviewer != "" && strings.HasSuffix(cause, ":limit")) {
+		if capacityStalled {
+			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
+			afterCommit(q, func() { st.add("execution:"+id+":home-capacity", s) })
+		} else if cause != contract.ForgePermissionDenied && !isBackpressureCause(cause) && !(e.Dispatch != nil && e.Dispatch.Reviewer != "" && strings.HasSuffix(cause, ":limit")) {
 			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
 			afterCommit(q, func() { st.add(cause, s) })
 		}
@@ -1853,7 +1885,9 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	for _, cause := range st.order {
 		c := st.causes[cause]
 		tail := " Change the setting to let it start."
-		if c.ask != "" && c.ask != c.director {
+		if strings.HasSuffix(cause, ":home-capacity") {
+			tail = " Check which runs occupy the home host's slots and free capacity when safe. Fleet will retry on the home host."
+		} else if c.ask != "" && c.ask != c.director {
 			tail = fmt.Sprintf(" Ask %v, or change the setting.", c.ask)
 		}
 		stalls = append(stalls, Problem{Cause: cause, Text: fmt.Sprintf("Work is waiting: %v.%s", c.reason, tail), ProjectID: c.projectID})
@@ -1986,7 +2020,8 @@ func claimRow(q *Request, id string) (*dispatchExecution, error) {
 
 // claimable: queued agent work no host has and no stop asked for.
 func claimable(e *dispatchExecution) bool {
-	return e.Dispatch != nil && e.HostID == nil && e.State == "preparing" && !isTrue(e.StopRequested)
+	return e.Dispatch != nil && e.HostID == nil &&
+		(e.State == "preparing" || e.State == "waiting" && e.DesignAdmissionPending) && !isTrue(e.StopRequested)
 }
 
 // dispatchSession: the session record fields startCommand reads and writes; other fields stay in rest.
@@ -2173,7 +2208,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	dp := d.payload()
 	profile, _ := profileOf(liveSession.AgentConfig)
 	design := fleetDesigner(deref(d.ProjectID), profile.ID)
-	writes := deref(d.ProjectID) == "fleet" && !design && deref(liveSession.Access) != "read" && deref(d.Access) != "read"
+	writes := isFleetWriter(deref(d.ProjectID), profile.ID, deref(liveSession.Access), deref(d.Access))
 	reviewChoice := rawText(liveSession.rest["reviewChoice"])
 	if (profile.ID == codexReviewProfile || reviewChoice != "") &&
 		(deref(d.ProjectID) == "" || deref(d.Access) != "read" || d.Branch == nil || *d.Branch) {

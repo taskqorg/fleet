@@ -52,6 +52,25 @@ func (d *dispatchSpec) selectHarness(harness string) {
 // continuationHostWait bounds an offline or updating home hold (work allocation B12).
 const continuationHostWait = int64(15 * time.Minute / time.Millisecond)
 
+// The shared stuck-work interval observes a wait. Placement continues to follow B12.
+const homeCapacityStallAfter = 2 * time.Hour
+
+type homeCapacityWait struct {
+	Host  string `json:"host"`
+	Since int64  `json:"since"`
+}
+
+func (a *App) continuationCapacityWait(held *candidate, cause string, prior *homeCapacityWait) (*homeCapacityWait, bool) {
+	if held == nil || cause != "host:"+held.Host+":concurrency" {
+		return nil, false
+	}
+	now := kitOf(a).now().UnixMilli()
+	if prior == nil || prior.Host != held.Host {
+		return &homeCapacityWait{Host: held.Host, Since: now}, false
+	}
+	return prior, now-prior.Since >= homeCapacityStallAfter.Milliseconds()
+}
+
 type placementMove struct {
 	Host    string  `json:"fromHost"`
 	Account *string `json:"fromAccount,omitempty"`

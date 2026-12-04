@@ -834,7 +834,8 @@ const dispPendingSessions = `-- name: DispPendingSessions :many
 SELECT DISTINCT sid::text FROM (
  SELECT session_id AS sid FROM queued_message WHERE state='queued'
  UNION ALL
- SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL
+ SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND kind='agent_run' AND session_id IS NOT NULL
+  AND (state='preparing' OR (state='waiting' AND data->'designAdmissionPending'='true'::jsonb))
 ) x WHERE coalesce(sid,'')<>''
 `
 
@@ -957,7 +958,9 @@ func (q *Queries) DispQueuedHostJobsByHost(ctx context.Context) ([]DispQueuedHos
 }
 
 const dispQueuedIDs = `-- name: DispQueuedIDs :many
-SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq
+SELECT id FROM execution WHERE host_id IS NULL AND kind='agent_run'
+ AND (state='preparing' OR (state='waiting' AND data->'designAdmissionPending'='true'::jsonb))
+ORDER BY seq
 `
 
 func (q *Queries) DispQueuedIDs(ctx context.Context) ([]string, error) {
