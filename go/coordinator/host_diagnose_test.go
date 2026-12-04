@@ -63,6 +63,9 @@ func TestHostDiagnoseThroughPoll(t *testing.T) {
 		t.Fatalf("legacy report should leave the probe unknown: %+v", legacy.Report)
 	}
 	const attempt int64 = 1796057875324000
+	// Executor-supplied coordinator evidence is ignored even when its shape is valid.
+	report["firstCoordinatorFailure"] = doc{"release": "1.261204.11", "attemptAt": 1796057900000, "at": 1796057930000,
+		"stage": "origin-guard", "outcome": "unavailable"}
 	const send = `2026-11-30T16:57:55.342Z first command poll send: host="h-diag" release="1.261130.32" executorStartedAt=1796057875324000`
 	report["logTail"] = []string{send}
 	report["firstExecutorProbe"] = doc{"release": "1.261130.32", "attemptAt": 1796057875000, "at": 1796057875400, "outcome": "poll-ok",
@@ -91,11 +94,11 @@ func TestHostDiagnoseThroughPoll(t *testing.T) {
 		t.Fatalf("retained report: %+v", retained)
 	}
 	probe := retained.Report.FirstExecutorProbe
-	if probe == nil || probe.Release != "1.261130.32" || probe.Outcome != "poll-ok" || probe.ExecutorStartedAt == nil || *probe.ExecutorStartedAt != attempt {
+	if retained.Report.FirstCoordinatorFailure != nil || probe == nil || probe.Release != "1.261130.32" || probe.Outcome != "poll-ok" || probe.ExecutorStartedAt == nil || *probe.ExecutorStartedAt != attempt {
 		t.Fatalf("uncorrelated remote probe: %+v", probe)
 	}
 	// The PDS18 report takes its probe from the executor part of the local updater state.
-	state := `{"hostId":"h-diag","coordinator":{},"executor":{"firstExecutorProbe":{"release":"1.261130.33","attemptAt":1796057900000,"at":1796057930000,"outcome":"signal-version-mismatch","observedRelease":"1.261130.32"}}}`
+	state := `{"hostId":"h-diag","coordinator":{"firstCoordinatorFailure":{"release":"1.261204.12","attemptAt":1796057900000,"at":1796057930000,"stage":"gateway-health","outcome":"http-status","status":502,"raw":"invented-secret"}},"executor":{"firstExecutorProbe":{"release":"1.261130.33","attemptAt":1796057900000,"at":1796057930000,"outcome":"signal-version-mismatch","observedRelease":"1.261130.32"}}}`
 	if err := os.WriteFile(pds18StateFile, []byte(state), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +113,11 @@ func TestHostDiagnoseThroughPoll(t *testing.T) {
 	if probe == nil || probe.Release != "1.261130.33" || deref(probe.ObservedRelease) != "1.261130.32" ||
 		probe.Outcome != "signal-version-mismatch" || probe.ExecutorStartedAt != nil {
 		t.Fatalf("PDS18 should retain the unavailable attempt separately from the observed release: %+v", probe)
+	}
+	failure := pds18.Report.FirstCoordinatorFailure
+	if failure == nil || failure.Release != "1.261204.12" || failure.AttemptAt != 1796057900000 ||
+		failure.Stage != "gateway-health" || failure.Outcome != "http-status" || failure.Status == nil || *failure.Status != 502 {
+		t.Fatalf("coordinator failure must come from matching local state: %+v", failure)
 	}
 	var changes int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM change WHERE kind='host' AND id='h-diag' AND host_id='h-diag'`).Scan(&changes); err != nil || changes == 0 {

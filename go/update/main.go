@@ -227,15 +227,10 @@ func (u *updater) runPDS18() error {
 	}
 	defer execR.Close()
 	pruneDumps("/backup/fleet/pre-deploy", coordR, &st.Coordinator)
+	save := func() error { return writeJSON(stateFile, st, 0o644) }
 	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
 		bins: []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"}, drainHome: "/home/fleet",
-		restart: func() error {
-			if err := command("systemctl", "--user", "-M", "fleet@", "restart", "fleet")(); err != nil {
-				return err
-			}
-			return command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard")()
-		},
-		health: u.coordinatorHealth, st: &st.Coordinator}
+		restart: restartPDS18Coordinator, coordinatorHealth: u.coordinatorHealth, saveState: save, st: &st.Coordinator}
 	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: filepath.Dir(filepath.Dir(execSignal)), drainHome: "/home/fleet-agent", selfExec: true, bins: []string{"fleet-executor"},
 		restart:        command("systemctl", "--user", "-M", "fleet-agent@", "restart", "fleet-executor"),
 		executorSignal: execSignal, st: &st.Executor}
@@ -243,7 +238,6 @@ func (u *updater) runPDS18() error {
 	// host, so a hold on PDS18's work host must not freeze it: 2026-11-26 a hold set to let pds18-native's executor take
 	// work kept a coordinator fix from the hosts that needed it. FLEET_RELEASE_PAUSE stops new releases for all.
 	_, autoUpdate := u.coordinatorSelf()
-	save := func() error { return writeJSON(stateFile, st, 0o644) }
 	if r := u.cycle(coord, "on", u.latest); r != nil {
 		coord.st.Last = r
 		if err := save(); err != nil {
@@ -282,6 +276,20 @@ func (u *updater) runPDS18() error {
 		}
 	}
 	return reconcilePublisher(execR)
+}
+
+type coordinatorRestartFailure contract.CoordinatorFailureStage
+
+func (s coordinatorRestartFailure) Error() string { return string(s) + " failed" }
+
+func restartPDS18Coordinator() error {
+	if err := exec.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet").Run(); err != nil {
+		return coordinatorRestartFailure(contract.CoordinatorFailureStageCoordinatorRestart)
+	}
+	if err := exec.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard").Run(); err != nil {
+		return coordinatorRestartFailure(contract.CoordinatorFailureStageGatewayOriginGuardRestart)
+	}
+	return nil
 }
 
 // The systemd socket remains active across a publisher restart. A stopped service

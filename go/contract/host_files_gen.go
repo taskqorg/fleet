@@ -108,13 +108,19 @@ func (v *UpdateSignal) Validate() error {
 
 // UpdateStateFile: <data dir>/update/update-state.json, written by fleet-update; the executor reads last and sends it in its poll. fleet-update keeps the same shape per part in pds18-state.json and in ui-state.json
 type UpdateStateFile struct {
-	FirstExecutorProbe *ExecutorProbeEvidence `json:"firstExecutorProbe,omitempty"`
-	Last               *UpdateResult          `json:"last,omitempty"`
-	Refused            map[string]string      `json:"refused,omitempty"`
+	FirstCoordinatorFailure *CoordinatorFailure    `json:"firstCoordinatorFailure,omitempty"`
+	FirstExecutorProbe      *ExecutorProbeEvidence `json:"firstExecutorProbe,omitempty"`
+	Last                    *UpdateResult          `json:"last,omitempty"`
+	Refused                 map[string]string      `json:"refused,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *UpdateStateFile) Validate() error {
+	if v.FirstCoordinatorFailure != nil {
+		if err := Check(v.FirstCoordinatorFailure, "firstCoordinatorFailure"); err != nil {
+			return err
+		}
+	}
 	if v.FirstExecutorProbe != nil {
 		if err := Check(v.FirstExecutorProbe, "firstExecutorProbe"); err != nil {
 			return err

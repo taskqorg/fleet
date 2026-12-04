@@ -1312,6 +1312,74 @@ func (v *ConnectionRemovePayload) Validate() error {
 	return nil
 }
 
+// CoordinatorFailure: First decisive failure for the latest PDS18 coordinator candidate with a retained failure. Coordinator-supplied in the authenticated PDS18 diagnosis.
+type CoordinatorFailure struct {
+	At        int64                     `json:"at"`
+	AttemptAt int64                     `json:"attemptAt"`
+	Outcome   CoordinatorFailureOutcome `json:"outcome"`
+	Release   string                    `json:"release"`
+	Stage     CoordinatorFailureStage   `json:"stage"`
+	Status    *int64                    `json:"status,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *CoordinatorFailure) Validate() error {
+	if err := Check(&v.Outcome, "outcome"); err != nil {
+		return err
+	}
+	if err := Check(&v.Stage, "stage"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type CoordinatorFailureOutcome string
+
+const (
+	CoordinatorFailureOutcomeRestartFailed    CoordinatorFailureOutcome = "restart-failed"
+	CoordinatorFailureOutcomeHttpStatus       CoordinatorFailureOutcome = "http-status"
+	CoordinatorFailureOutcomeDatabaseMismatch CoordinatorFailureOutcome = "database-mismatch"
+	CoordinatorFailureOutcomeVersionMismatch  CoordinatorFailureOutcome = "version-mismatch"
+	CoordinatorFailureOutcomeUnavailable      CoordinatorFailureOutcome = "unavailable"
+	CoordinatorFailureOutcomeUnknown          CoordinatorFailureOutcome = "unknown"
+)
+
+// CoordinatorFailureOutcomeValues lists every CoordinatorFailureOutcome in schema order.
+var CoordinatorFailureOutcomeValues = []CoordinatorFailureOutcome{CoordinatorFailureOutcomeRestartFailed, CoordinatorFailureOutcomeHttpStatus, CoordinatorFailureOutcomeDatabaseMismatch, CoordinatorFailureOutcomeVersionMismatch, CoordinatorFailureOutcomeUnavailable, CoordinatorFailureOutcomeUnknown}
+
+// Valid: v is one of the schema's values.
+func (v CoordinatorFailureOutcome) Valid() bool {
+	for _, x := range CoordinatorFailureOutcomeValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type CoordinatorFailureStage string
+
+const (
+	CoordinatorFailureStageCoordinatorRestart        CoordinatorFailureStage = "coordinator-restart"
+	CoordinatorFailureStageGatewayOriginGuardRestart CoordinatorFailureStage = "gateway-origin-guard-restart"
+	CoordinatorFailureStageCoordinatorHealth         CoordinatorFailureStage = "coordinator-health"
+	CoordinatorFailureStageGatewayHealth             CoordinatorFailureStage = "gateway-health"
+	CoordinatorFailureStageOriginGuard               CoordinatorFailureStage = "origin-guard"
+)
+
+// CoordinatorFailureStageValues lists every CoordinatorFailureStage in schema order.
+var CoordinatorFailureStageValues = []CoordinatorFailureStage{CoordinatorFailureStageCoordinatorRestart, CoordinatorFailureStageGatewayOriginGuardRestart, CoordinatorFailureStageCoordinatorHealth, CoordinatorFailureStageGatewayHealth, CoordinatorFailureStageOriginGuard}
+
+// Valid: v is one of the schema's values.
+func (v CoordinatorFailureStage) Valid() bool {
+	for _, x := range CoordinatorFailureStageValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type DiagnosisCommand struct {
 	At          *int64  `json:"at,omitempty"`
 	ExecutionId *string `json:"executionId,omitempty"`
@@ -1782,17 +1850,18 @@ func (v *HostConsumer) Validate() error {
 
 // HostDiagnosis: What a person used to read on the host (docs/designs/fleet-system-management.md#hosts, host_diagnose): built by the executor (diagnose.go), credentials redacted.
 type HostDiagnosis struct {
-	At                 int64                   `json:"at"`
-	Commands           []DiagnosisCommand      `json:"commands"`
-	FirstExecutorProbe *ExecutorProbeEvidence  `json:"firstExecutorProbe,omitempty"`
-	Inventory          *DiagnosisInventory     `json:"inventory,omitempty"`
-	LogPath            *string                 `json:"logPath,omitempty"`
-	LogTail            []string                `json:"logTail"`
-	Outbox             DiagnosisOutbox         `json:"outbox"`
-	OutboxFailed       []DiagnosisOutboxFailed `json:"outboxFailed"`
-	Pid                *int64                  `json:"pid,omitempty"`
-	StartedAt          *int64                  `json:"startedAt,omitempty"`
-	TransfersFailed    []DiagnosisTransfer     `json:"transfersFailed"`
+	At                      int64                   `json:"at"`
+	Commands                []DiagnosisCommand      `json:"commands"`
+	FirstCoordinatorFailure *CoordinatorFailure     `json:"firstCoordinatorFailure,omitempty"`
+	FirstExecutorProbe      *ExecutorProbeEvidence  `json:"firstExecutorProbe,omitempty"`
+	Inventory               *DiagnosisInventory     `json:"inventory,omitempty"`
+	LogPath                 *string                 `json:"logPath,omitempty"`
+	LogTail                 []string                `json:"logTail"`
+	Outbox                  DiagnosisOutbox         `json:"outbox"`
+	OutboxFailed            []DiagnosisOutboxFailed `json:"outboxFailed"`
+	Pid                     *int64                  `json:"pid,omitempty"`
+	StartedAt               *int64                  `json:"startedAt,omitempty"`
+	TransfersFailed         []DiagnosisTransfer     `json:"transfersFailed"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1802,6 +1871,11 @@ func (v *HostDiagnosis) Validate() error {
 	}
 	for i := range v.Commands {
 		if err := Check(&v.Commands[i], "commands"); err != nil {
+			return err
+		}
+	}
+	if v.FirstCoordinatorFailure != nil {
+		if err := Check(v.FirstCoordinatorFailure, "firstCoordinatorFailure"); err != nil {
 			return err
 		}
 	}
