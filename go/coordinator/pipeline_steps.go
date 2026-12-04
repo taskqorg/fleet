@@ -420,9 +420,11 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 		if err != nil {
 			return err
 		}
-		review = &pipelineReview{}
-		if len(replies) == 0 || json.Unmarshal([]byte(replies[len(replies)-1]), review) != nil ||
-			strings.TrimSpace(review.Verdict) == "" || review.Findings == nil || strings.TrimSpace(review.Report) == "" {
+		var valid bool
+		if len(replies) > 0 {
+			review, valid = parseReviewReply(replies[len(replies)-1])
+		}
+		if !valid {
 			return run.failStep(q, i, "output_invalid", "Review reply must contain a verdict, a findings array and a Markdown report")
 		}
 	} else {

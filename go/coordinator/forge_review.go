@@ -352,14 +352,13 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		if err != nil {
 			return fail(403, "Review execution unavailable")
 		}
-		independent = revExec.SessionID != e.SessionID
 		return nil
 	})
 	if err != nil {
 		return none, err
 	}
 
-	content, err := artifactBytes(q.ctx(), q.app, art.ID, 1<<20)
+	content, err := artifactBytes(q.ctx(), q.app, art.ID, reviewEvidenceLimit)
 	if err != nil {
 		return none, err
 	}
@@ -375,13 +374,6 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	if jsonIsObject(revExec.AgentConfig) {
 		reviewHarness = harnessOfProfile(revExec.AgentConfig)
 	}
-	if jsonGiven(revExec.rest["pipelineRunId"]) {
-		if err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
-			return verifyPipelineReviewEvidence(rq, revExec, taskID, b.HeadSha, string(content))
-		}); err != nil {
-			return none, err
-		}
-	}
 	err = q.app.store.Write(q.ctx(), q, []string{"execution:" + b.ExecutionId}, func(wq *Request) error {
 		c, err := commandOf(wq, b.HostId, b.ExecutionId, b.CommandId, "Command rejected")
 		if err != nil {
@@ -396,6 +388,10 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		}
 		if cur.State != "running" {
 			return fail(409, "Execution is not running")
+		}
+		independent, err = verifyIndependentReviewEvidence(wq, art, revExec, cur, taskID, b.HeadSha, content)
+		if err != nil {
+			return err
 		}
 		wq.agent = "execution:" + e.ID
 		wq.person = person
@@ -452,36 +448,57 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	}, nil
 }
 
-func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, head, content string) error {
+func verifyIndependentReviewEvidence(q *Request, art *Artifact, reviewer, writer agentExecution, taskID, head string, content []byte) (bool, error) {
+	if strings.HasPrefix(art.ID, detachedReviewPrefix) {
+		if taskID == "" || reviewer.SessionID == writer.SessionID || reviewer.DirectedBy != writer.DirectedBy || reviewer.ProjectID != writer.ProjectID {
+			return false, fail(403, "Detached review requires the same project, task and director and an independent reviewer session")
+		}
+		verdict, err := detachedReviewReply(q, reviewer, taskID, head)
+		if err != nil {
+			return false, err
+		}
+		if err := checkDetachedReviewArtifact(art, reviewer, taskID, verdict.report, content); err != nil {
+			return false, err
+		}
+		if !verdict.passed {
+			return false, fail(409, "Independent publishing evidence requires a passing verdict")
+		}
+		return true, nil
+	}
+	independent, err := verifyPipelineReviewEvidence(q, reviewer, taskID, head, string(content))
+	return independent && reviewer.SessionID != writer.SessionID, err
+}
+
+func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, head, content string) (bool, error) {
 	native := agentView[pipelineNativeRecord](execution)
 	if native.PipelineRunID == "" {
-		return nil
+		return false, nil
 	}
 	run, err := getRun(q, native.PipelineRunID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if run == nil {
-		return fail(409, "Review pipeline is unavailable")
+		return false, fail(409, "Review pipeline is unavailable")
 	}
 	if run.ReviewerChoice == "" {
-		return nil
+		return false, nil
 	}
 	index := pipelineStepIndex(run, native.PipelineStepID)
 	if index < 0 {
-		return fail(409, "Review pipeline step is unavailable")
+		return false, fail(409, "Review pipeline step is unavailable")
 	}
 	if !fleetReviewStep(run, run.def(index)) {
-		return fail(403, "Pipeline evidence must come from its native reviewer step")
+		return false, fail(403, "Pipeline evidence must come from its native reviewer step")
 	}
 	if taskID != "" && firstString(run.DeliveryID, run.TaskID) != taskID {
-		return fail(403, "Pipeline review belongs to another task or has no task binding")
+		return false, fail(403, "Pipeline review belongs to another task or has no task binding")
 	}
 	step := &run.Steps[index]
 	verdict, _ := jsonString(pipelineRuleOf(step.Output)["verdict"])
 	if step.ExecutionID != execution.ID || step.State != "succeeded" || step.unconfirmed() ||
 		!strings.EqualFold(strings.TrimSpace(verdict), "pass") || run.reviewHead() != head || !passingRepublishReview(content, head) {
-		return fail(409, "Pipeline review requires passing native evidence bound to the exact head")
+		return false, fail(409, "Pipeline review requires passing native evidence bound to the exact head")
 	}
-	return nil
+	return true, nil
 }

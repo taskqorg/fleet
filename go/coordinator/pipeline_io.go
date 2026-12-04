@@ -526,6 +526,13 @@ type pipelineReview struct {
 	Report string `json:"report"`
 }
 
+func parseReviewReply(text string) (*pipelineReview, bool) {
+	var review pipelineReview
+	ok := json.Unmarshal([]byte(text), &review) == nil && strings.TrimSpace(review.Verdict) != "" &&
+		review.Findings != nil && strings.TrimSpace(review.Report) != ""
+	return &review, ok
+}
+
 // pipelineAgentOutput saves a finished agent or script step's output outside the plan transaction.
 func pipelineAgentOutput(ctx context.Context, a *App, run *runRecord, i int, arts []db.PipelineStoredArtifactsRow, review *pipelineReview) (json.RawMessage, string, error) {
 	if _, err := connIngestPass(ctx, a); err != nil {

@@ -416,7 +416,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if !owningTask {
 			return g, fail(403, "Rebase recovery requires the owning task session; contact the orchestrator")
 		}
-		if err := checkAppRepublish(q, op, taskID, artifactID); err != nil {
+		if err := checkAppRepublish(q, op, e, taskID, artifactID); err != nil {
 			return g, err
 		}
 		g.recoveryArtifact = artifactID
@@ -719,7 +719,7 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 	return publishingCmdOutcome{outcome: "completed", result: record.Result}, nil
 }
 
-func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artifactID string) error {
+func checkAppRepublish(q *Request, op *projectpublisher.Operation, writer agentExecution, taskID, artifactID string) error {
 	number := strconv.FormatInt(op.Number, 10)
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
 		TaskID: taskID, Branch: op.Branch, Number: number,
@@ -741,7 +741,7 @@ func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artif
 		deref(art.TaskID) != taskID || deref(art.ExecutionID) == "" {
 		return fail(403, "Rebase recovery needs a stored exact-head review from this task; save or retrieve its review before retrying")
 	}
-	content, err := artifactBytes(withTx(q), q.app, art.ID, 1<<20)
+	content, err := artifactBytes(withTx(q), q.app, art.ID, reviewEvidenceLimit)
 	if err != nil {
 		return err
 	}
@@ -752,7 +752,8 @@ func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artif
 	if err != nil {
 		return err
 	}
-	return verifyPipelineReviewEvidence(q, reviewer, taskID, op.Head, string(content))
+	_, err = verifyIndependentReviewEvidence(q, art, reviewer, writer, taskID, op.Head, content)
+	return err
 }
 
 const appRecoveryLock = "publishing:fleet"

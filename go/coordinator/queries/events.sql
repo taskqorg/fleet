@@ -38,6 +38,16 @@ ON CONFLICT (id) DO NOTHING;
 -- An execution's events (not deltas) in sequence order, without its ended marker (GET /api/executions/{id}/events).
 SELECT * FROM event WHERE NOT delta AND execution_id=$1 AND type IS DISTINCT FROM 'execution.ended' ORDER BY event_seq, seq;
 
+-- name: EventsReviewReply :many
+-- The retained native reply candidates. Archived Codex items retain the item type in the online projection.
+SELECT * FROM event
+WHERE execution_id = @execution_id AND session_id = @session_id AND project_id = @project_id AND NOT delta
+ AND CASE @harness::text
+   WHEN 'codex' THEN type = 'item.completed' AND payload#>>'{data,item,type}' IN ('agent_message','agentMessage')
+   WHEN 'claude' THEN type = 'result'
+   ELSE false END
+ORDER BY event_seq DESC NULLS LAST, seq DESC;
+
 -- name: EventsAllOfExecution :many
 -- An execution's events and deltas in write order.
 SELECT * FROM event WHERE execution_id=$1 ORDER BY seq;

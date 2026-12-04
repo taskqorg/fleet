@@ -226,6 +226,15 @@
     }
   },
   {
+    "name": "artifact_retain_review",
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "publishing_report_blocker",
     "annotations": {
       "readOnlyHint": false,
