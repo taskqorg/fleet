@@ -19,6 +19,7 @@ type telegramDecisionData struct {
 	StallEscalation       bool                                   `json:"stallEscalation"`
 	StallActions          []string                               `json:"stallActions"`
 	StallTaskCode         string                                 `json:"stallTaskCode"`
+	StallCardEvidence     []string                               `json:"stallCardEvidence"`
 	InboxRussianRequested bool                                   `json:"inboxRussianRequested"`
 	RecommendationBot     string                                 `json:"recommendationBot"`
 	InboxPresentation     *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
@@ -297,6 +298,9 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 }
 
 func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, route string, open bool) (telegramCardSpec, error) {
+	if data.StallEscalation && len(data.StallCardEvidence) > 0 {
+		row.Text = strings.TrimSuffix(row.Text, "\n\n"+strings.Join(data.StallCardEvidence, "\n\n"))
+	}
 	row.Text = decisionCardCopy(row.Text)
 	task := firstString(deref(row.TaskCode), data.StallTaskCode)
 	project := row.Project
@@ -379,7 +383,22 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		if kind != "acceptance" && (!open || len(choices) > 0) {
 			spec.Summary = telegramCardSubstance(spec.Summary)
 		}
-		spec.Details = telegramCardExcerpt(spec.Details, 600)
+		if data.StallEscalation && len(data.StallCardEvidence) > 0 {
+			// Excerpt each source so long worker prose cannot hide the duty note.
+			sections := []string{}
+			if strings.TrimSpace(spec.Details) != "" {
+				sections = append(sections, spec.Details)
+			}
+			for _, evidence := range data.StallCardEvidence {
+				sections = append(sections, telegramCardText(evidence, lang))
+			}
+			for i, section := range sections {
+				sections[i] = telegramCardExcerpt(section, 600/len(sections))
+			}
+			spec.Details = strings.Join(sections, "\n\n")
+		} else {
+			spec.Details = telegramCardExcerpt(spec.Details, 600)
+		}
 	}
 	if open {
 		spec.Wait = telegramCardText(wait, lang)

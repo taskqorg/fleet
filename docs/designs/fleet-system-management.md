@@ -135,6 +135,8 @@ For a stall caused by an open human question, keep the stall visible in Problems
 
 The generated owner escalation in Needs you and Telegram offers eligible retry, diagnosis and cancellation actions. Retry admits a continuation with a renewed recovery budget. Diagnosis queues the assigned Problems duty bot in the Problem's own conversation. Cancellation applies the task's normal cancellation control. Fleet rechecks the current stall when an owner answers and records the action with the answer. The audit replaces open Fleet cards that offered passive waiting.
 
+Automatic and duty-bot owner escalations include the stalled worker turn's report summary and the Problem's latest note when available. Telegram excerpts each source independently within its card details budget.
+
 A delivery failure opens a system Problem for HAL0. Confirmed send failures retry through the outbox. The task stall clears when the source condition clears. [Live](../design-system/pages/live.md) reads the current count, reasons and times. The audit retains who received each pass.
 
 **Task recovery.** The coordinator routes a missing result, failed run, incomplete worker report, spent recovery budget, failed dependency and blocked continuation to Problems keyed by task and cause. It refreshes the evidence in place and withdraws legacy Fleet-generated recovery cards with the replacement Problem recorded in the audit trail. Existing answers and genuine human questions retain their authority. People-only reads exclude generated recovery cards even while reconciliation is pending.
