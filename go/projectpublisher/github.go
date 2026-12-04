@@ -219,10 +219,15 @@ func (s pullStatus) autoMerge() bool {
 
 const draftReadbackTime = 10 * time.Second
 
+var publicationHeadUnconfirmed = errors.New("pull request is not open on the reviewed head")
+
 func (g github) draft(ctx context.Context, op Operation, push func(context.Context) error) (map[string]any, error) {
 	pr, err := g.lookup(ctx, op, "open")
 	if err != nil {
 		return nil, err
+	}
+	if pr.Number != 0 && pr.State != "open" {
+		return nil, publicationHeadUnconfirmed
 	}
 	branch, err := g.branchHead(ctx, op.Branch)
 	if err != nil {
@@ -232,15 +237,7 @@ func (g github) draft(ctx context.Context, op Operation, push func(context.Conte
 		if pr.Number != 0 && pr.Head.SHA != branch {
 			return nil, errors.New("pull request and branch heads disagree; read status before retrying")
 		}
-		// Git can time out after updating the ref. Keep part of the existing
-		// operation deadline for scoped provider readback and draft creation.
-		pushCtx := ctx
-		if deadline, ok := ctx.Deadline(); ok {
-			child, cancel := context.WithDeadline(ctx, deadline.Add(-draftReadbackTime))
-			defer cancel()
-			pushCtx = child
-		}
-		if err := push(pushCtx); err != nil {
+		if err := pushDraftPack(ctx, push); err != nil {
 			if !errors.Is(err, pushUnconfirmed) {
 				return nil, err
 			}
@@ -250,7 +247,21 @@ func (g github) draft(ctx context.Context, op Operation, push func(context.Conte
 			}
 		}
 	}
+	if pr.Number != 0 {
+		return g.readUpdatedPull(ctx, op, pr)
+	}
 	return g.publication(ctx, op)
+}
+
+func pushDraftPack(ctx context.Context, push func(context.Context) error) error {
+	// Git can time out after updating the ref. Reserve part of the operation
+	// deadline for provider readback and, if necessary, draft creation.
+	if deadline, ok := ctx.Deadline(); ok {
+		child, cancel := context.WithDeadline(ctx, deadline.Add(-draftReadbackTime))
+		defer cancel()
+		return push(child)
+	}
+	return push(ctx)
 }
 
 func (g github) branchHead(ctx context.Context, branch string) (string, error) {
@@ -272,7 +283,7 @@ func (g github) branchHead(ctx context.Context, branch string) (string, error) {
 }
 
 // republish checks the existing PR before pushing. Git enforces the branch lease at the ref update.
-func (g github) republish(ctx context.Context, op Operation, push func() error) (map[string]any, error) {
+func (g github) republish(ctx context.Context, op Operation, push func(context.Context) error) (map[string]any, error) {
 	pr, err := g.lookup(ctx, op, "open")
 	if err != nil {
 		return nil, fmt.Errorf("rebase recovery could not bind the existing PR; read status or contact the orchestrator: %w", err)
@@ -290,15 +301,64 @@ func (g github) republish(ctx context.Context, op Operation, push func() error) 
 	if state.State != "OPEN" || state.autoMerge() || state.MergeQueueEntry != nil {
 		return nil, errors.New("rebase recovery requires an open PR with no active merge request; contact the orchestrator")
 	}
-	if err := push(); err != nil {
+	if err := pushDraftPack(ctx, push); err != nil {
 		return nil, fmt.Errorf("rebase recovery push refused or unconfirmed; read status before retrying: %w", err)
 	}
-	out, err := g.publication(ctx, op)
+	out, err := g.readUpdatedPull(ctx, op, pr)
 	if err != nil {
 		return nil, fmt.Errorf("rebase recovery readback unconfirmed; read the existing PR status before retrying: %w", err)
 	}
 	out["expectedRemoteHeadSha"] = op.Lease
 	return out, nil
+}
+
+// readUpdatedPull stays on the ticket's original PR. Only the preflight head
+// may lag. The receipt for a delayed read includes the refusal and branch proof.
+func (g github) readUpdatedPull(ctx context.Context, op Operation, before pull) (map[string]any, error) {
+	op.Number = before.Number
+	readback, cancel := context.WithTimeout(ctx, draftReadbackTime)
+	defer cancel()
+	var refusal map[string]any
+	for {
+		pr, err := g.lookup(readback, op, "open")
+		if err != nil {
+			if refusal != nil {
+				return nil, fmt.Errorf("%w: %v", publicationHeadUnconfirmed, err)
+			}
+			return nil, err
+		}
+		if pr.ID != before.ID || pr.State != "open" {
+			return nil, publicationHeadUnconfirmed
+		}
+		if pr.Head.SHA == op.Head {
+			out, err := g.publicationForPull(readback, op, pr)
+			if err != nil || refusal == nil {
+				return out, err
+			}
+			branch, err := g.branchHead(readback, op.Branch)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", publicationHeadUnconfirmed, err)
+			}
+			if branch != op.Head {
+				return nil, fmt.Errorf("%w: remote branch does not match the reviewed head", publicationHeadUnconfirmed)
+			}
+			out["publicationReadback"] = map[string]any{
+				"initialRefusal": refusal, "pullRequestId": pr.ID, "branchHeadSha": branch, "confirmedAt": time.Now().UTC(),
+			}
+			return out, nil
+		}
+		if pr.Head.SHA != before.Head.SHA {
+			return nil, publicationHeadUnconfirmed
+		}
+		if refusal == nil {
+			refusal = map[string]any{"error": publicationHeadUnconfirmed.Error(), "headSha": pr.Head.SHA, "observedAt": time.Now().UTC()}
+		}
+		select {
+		case <-readback.Done():
+			return nil, publicationHeadUnconfirmed
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func (g github) publication(ctx context.Context, op Operation) (map[string]any, error) {
@@ -310,6 +370,10 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
+	return g.publicationForPull(ctx, op, pr)
+}
+
+func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (map[string]any, error) {
 	out := map[string]any{
 		"provider": "github", "host": Host, "repo": Repo, "kind": "pull_request", "branch": op.Branch,
 		"providerActor": Actor, "publicationIdentity": Mode,
@@ -353,7 +417,7 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 	out["headSha"], out["headRefOid"], out["headRefName"] = pr.Head.SHA, pr.Head.SHA, pr.Head.Ref
 	out["baseBranch"], out["baseRefName"], out["isDraft"], out["pullRequestAuthor"] = pr.Base.Ref, pr.Base.Ref, pr.Draft, pr.User.Login
 	if op.Action != "status" && (pr.State != "open" || (op.Head != "" && pr.Head.SHA != op.Head)) {
-		return nil, errors.New("pull request is not open on the reviewed head")
+		return nil, publicationHeadUnconfirmed
 	}
 	if op.Action == RepublishDraft {
 		out["existing"] = true

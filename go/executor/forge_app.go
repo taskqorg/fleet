@@ -209,7 +209,13 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if action != "status" {
 		view.State = "OPEN"
 	}
-	if !remoteDraft {
+	if push && out["publicationReadback"] != nil {
+		// A relay returns the original command's retained receipt. A native
+		// call must confirm its own receipt before acknowledging recovery.
+		if !remotePush && ctx.ReportPublishing && !journalPublishingRecord(ctx, ref, adapter, action, view, str0(args.RequestId), out, nil).Ok {
+			return nil, errors.New("GitHub confirmed the exact publication; Fleet publication receipt is unconfirmed")
+		}
+	} else if !remoteDraft {
 		recordPublishingToJournal(ctx, ref, adapter, action, view, str0(args.RequestId), out)
 	}
 	return out, nil

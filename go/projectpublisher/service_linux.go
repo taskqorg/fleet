@@ -342,7 +342,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 	var result map[string]any
 	switch op.Action {
 	case RepublishDraft:
-		result, err = g.republish(ctx, op, func() error { return pushPack(ctx) })
+		result, err = g.republish(ctx, op, pushPack)
 	case "publish_draft":
 		result, err = g.draft(ctx, op, pushPack)
 	default:

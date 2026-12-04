@@ -74,6 +74,8 @@ func TestPublishingAppAPI(t *testing.T) {
 	var mints int
 	var operational string
 	var author, description, target string
+	var readPull func(string) string
+	var listedHead string
 	var ready, queued bool
 	var statusWrites, draftWrites int
 	var branchExists bool
@@ -155,6 +157,9 @@ func TestPublishingAppAPI(t *testing.T) {
 			}
 			return reply(fmt.Sprintf(`{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, "refs/heads/"+branch, head)), nil
 		case "GET " + repoPath + "/pulls/42":
+			if readPull != nil {
+				return reply(readPull(pr())), nil
+			}
 			return reply(pr()), nil
 		case "GET " + repoPath + "/pulls":
 			if r.URL.Query().Get("head") != "taskqorg:"+branch {
@@ -162,6 +167,9 @@ func TestPublishingAppAPI(t *testing.T) {
 			}
 			if author == "" {
 				return reply("[]"), nil
+			}
+			if listedHead != "" {
+				return reply("[" + strings.Replace(pr(), head, listedHead, 1) + "]"), nil
 			}
 			return reply("[" + pr() + "]"), nil
 		case "POST " + repoPath + "/pulls":
@@ -309,7 +317,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	}
 	recovery := Operation{Action: RepublishDraft, Branch: branch, Number: 42, Base: "main", Head: rebased, Lease: head}
 	var pushCalls int
-	gitPush := func() error {
+	gitPush := func(context.Context) error {
 		pushCalls++
 		runGit(worktree, "push", "--force-with-lease="+ref+":"+recovery.Lease, remote, recovery.Head+":"+ref)
 		head = runGit(remote, "rev-parse", ref)
@@ -333,13 +341,78 @@ func TestPublishingAppAPI(t *testing.T) {
 	if w := serve(1, "/operation", op); queued || !strings.Contains(w.Body.String(), `"cancelled":true`) {
 		t.Fatalf("worker could not cancel merge before recovery: %s", w.Body)
 	}
-	if _, err := repo.republish(context.Background(), recovery, func() error { return pushUnconfirmed }); !strings.Contains(fmt.Sprint(err), "read status before retrying") || head != recovery.Lease {
+	if _, err := repo.republish(context.Background(), recovery, func(context.Context) error { return pushUnconfirmed }); !strings.Contains(fmt.Sprint(err), "read status before retrying") || head != recovery.Lease {
 		t.Fatalf("a Git lease race was reported as published: %v, head=%s", err, head)
 	}
+	var pullReads int
+	readPull = func(body string) string {
+		pullReads++
+		if pullReads == 2 {
+			return strings.Replace(body, recovery.Head, recovery.Lease, 1)
+		}
+		return body
+	}
 	result, err := repo.republish(context.Background(), recovery, gitPush)
+	readPull = nil
 	if err != nil || result["headSha"] != recovery.Head || result["number"] != int64(42) || result["existing"] != true || pushCalls != 1 {
 		t.Fatalf("existing PR failed to republish: %v, %v, calls=%d", result, err, pushCalls)
 	}
+	assertReadback := func(result map[string]any) {
+		t.Helper()
+		readback, _ := result["publicationReadback"].(map[string]any)
+		refusal, _ := readback["initialRefusal"].(map[string]any)
+		if readback["branchHeadSha"] != recovery.Head || readback["pullRequestId"] != "PR_fixture" ||
+			refusal["headSha"] != recovery.Lease || refusal["error"] != "pull request is not open on the reviewed head" {
+			t.Fatalf("receipt did not retain the initial refusal and exact branch proof: %v", result)
+		}
+	}
+	assertReadback(result)
+
+	update := approved
+	update.Head = recovery.Head
+	listedHead = recovery.Lease // The Git ref is already exact, but the PR list still lags.
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{name: "exact"},
+		{name: "different PR number", from: `"number":42`, to: `"number":43`},
+		{name: "different provider identity", from: `"PR_fixture"`, to: `"PR_other"`},
+		{name: "different branch", from: branch, to: "fleet/unrelated"},
+		{name: "third head", from: recovery.Head, to: strings.Repeat("d", 40)},
+		{name: "closed", from: `"state":"open"`, to: `"state":"closed"`},
+		{name: "branch moved", from: "branch ref"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() { readPull, head = nil, recovery.Head }()
+			reads := 0
+			readPull = func(body string) string {
+				reads++
+				if reads == 1 {
+					return strings.Replace(body, recovery.Head, recovery.Lease, 1)
+				}
+				if tc.name == "branch moved" {
+					head = strings.Repeat("d", 40)
+				}
+				return strings.Replace(body, tc.from, tc.to, 1)
+			}
+			got, err := repo.draft(context.Background(), update, func(context.Context) error {
+				t.Fatal("readback attempted a second push")
+				return nil
+			})
+			if tc.name == "exact" {
+				if err != nil || got["number"] != int64(42) || got["headSha"] != recovery.Head {
+					t.Fatalf("exact draft update did not settle: %v, %v", got, err)
+				}
+				assertReadback(got)
+			} else if err == nil || got != nil {
+				t.Fatalf("unrelated readback settled publication: %v, %v", got, err)
+			}
+			if reads != 2 || draftWrites != 1 {
+				t.Fatalf("unexpected provider reads or writes: PR reads=%d, creates=%d", reads, draftWrites)
+			}
+		})
+	}
+	listedHead = ""
 	op.Action, op.Head, op.Description, op.TargetURL = "record_code_review", recovery.Lease, "medium, 0 findings fixed", "https://example.test/review"
 	if w := serve(1, "/operation", op); statusWrites != 0 || !strings.Contains(w.Body.String(), "reviewed head") {
 		t.Fatal("mismatched head permitted status write")
