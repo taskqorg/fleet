@@ -2286,6 +2286,12 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	var opsDirector *Person // an agent with Fleet operations gets the generated capability section (agent_capabilities.go)
 	var opsList []agentOperation
+	// Match hostAgentPerson: a subscription take keeps the original requester's grants.
+	toolPerson := q.peopleSnapshot().person(firstString(rawText(e.TakenFrom), deref(e.DirectedBy), deref(liveSession.row.DirectedBy)))
+	hideQueueList := toolPerson != nil && toolPerson.MachineProjects != nil && !machineGrantPermits(toolPerson, "queue_list")
+	if hideQueueList {
+		p.HideQueueList = ptr(true)
+	}
 	if cfg != nil {
 		p.AgentConfig, p.Instructions = cfg, ptr("")
 		if design {
@@ -2300,6 +2306,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if prof.FleetOperations { // the profile opts in to every operation its director may call (fleet-pm-agent.md §1)
 			if dir := q.peopleSnapshot().person(firstString(deref(e.DirectedBy), ownerEmail(q))); dir != nil {
 				opsDirector, opsList = dir, fleetOperations(dir)
+				if hideQueueList {
+					opsList = slices.DeleteFunc(opsList, func(op agentOperation) bool { return op.Name == "queue_list" })
+				}
 				p.FleetOperations = rawList(opsList)
 			}
 		}
