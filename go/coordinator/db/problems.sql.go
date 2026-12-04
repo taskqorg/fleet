@@ -604,10 +604,14 @@ func (q *Queries) ProblemPresent(ctx context.Context, arg ProblemPresentParams) 
 }
 
 const problemQuestionIDs = `-- name: ProblemQuestionIDs :many
-SELECT question_id::text FROM problem WHERE id = ANY($1::text[]) AND question_id IS NOT NULL
+SELECT q.id FROM problem p JOIN question q ON q.id=p.question_id
+WHERE p.id=ANY($1::text[]) AND q.state='open'
+ AND NOT (q.data ? 'taskFailureTriage' OR q.kind='acceptance')
+ AND NOT (p.source IN ('task-recovery','work-stall')
+   AND coalesce(q.data->>'escalation','') IN ('product','authority','only-you'))
 `
 
-// The questions these problems asked (problemsCloseIDs withdraws the open ones).
+// Explicit human decisions linked to recovery retain their own authority.
 func (q *Queries) ProblemQuestionIDs(ctx context.Context, ids []string) ([]string, error) {
 	rows, err := q.db.Query(ctx, problemQuestionIDs, ids)
 	if err != nil {
@@ -616,11 +620,11 @@ func (q *Queries) ProblemQuestionIDs(ctx context.Context, ids []string) ([]strin
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var question_id string
-		if err := rows.Scan(&question_id); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, question_id)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

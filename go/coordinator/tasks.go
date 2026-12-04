@@ -361,6 +361,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	case "accepted", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
+		if err := withdrawStaleRecoveryDecisions(q, db.StaleRecoveryDecisionsParams{TaskID: &id}); err != nil {
+			return "", err
+		}
 		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
 			return "", err
 		}

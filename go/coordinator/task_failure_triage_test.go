@@ -384,3 +384,88 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 		t.Fatalf("muted failures must not consume the batch: ordinary=%d, muted=%d, error=%v", ordinary, muted, err)
 	}
 }
+
+func TestTerminalRecoveryDecisionWithdrawal(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by)
+		VALUES ('terminal-recovery','hello-world','Failed work','in_progress',$1),
+		       ('open-recovery','hello-world','Recoverable work','in_progress',$1)`, testOwnerEmail)
+	stall := func(id, taskID string) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			pid, err := problemRaiseID(q, "task-recovery", Problem{Cause: taskRecoveryCause(taskID, id),
+				Text: "Recovery fixture", ProjectID: "hello-world", Data: workStallEvidence{TaskID: taskID}})
+			if err != nil {
+				return err
+			}
+			_, err = askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: "hello-world",
+				Text: "Diagnose the worker failure", AskedBy: ptr("fleet"), Data: jsonBytes(workStallDecision{
+					ProblemID: pid, StallEscalation: true, Escalation: "work-stall", HumanOnly: true,
+					Key: &workStallKey{TaskID: taskID}, Actions: []string{"diagnose"},
+				})})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stall("terminal-stall", "terminal-recovery")
+	stall("open-stall", "open-recovery")
+	stall("closing-stall", "open-recovery")
+	stall("historical-stall", "open-recovery")
+	lifecycleSQL(t, e, `UPDATE problem SET question_id='closing-stall' WHERE cause=$1`, taskRecoveryCause("open-recovery", "closing-stall"))
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed' WHERE cause=$1`, taskRecoveryCause("open-recovery", "historical-stall"))
+	lifecycleSQL(t, e, `UPDATE question SET data=(data-'stallKey'-'stallActions')||'{"escalation":"only-you"}'
+		WHERE id='historical-stall'`)
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,project_id,text,asked_by,data) VALUES
+		('legacy-recovery','operator_decision','terminal-recovery','hello-world','Retry worker turn','fleet','{"idle":true,"taskRecovery":"run_failed"}'),
+		('product-choice','operator_decision','terminal-recovery','hello-world','Choose a product direction','fleet','{"stallEscalation":true,"escalation":"product","stallKey":{"TaskID":"terminal-recovery"}}'),
+		('authority-choice','operator_decision','terminal-recovery','hello-world','Authorize a separate action','fleet','{"escalation":"authority"}'),
+		('owner-only-choice','operator_decision','terminal-recovery','hello-world','Resolve an owner-only prerequisite','fixture-duty-bot','{"stallEscalation":true,"escalation":"only-you","stallKey":{"TaskID":"terminal-recovery"}}'),
+		('result-choice','acceptance','terminal-recovery','hello-world','Review retained work','fleet','{}')`)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id='authority-choice' WHERE cause=$1`, taskRecoveryCause("terminal-recovery", "terminal-stall"))
+
+	var detail contract.TaskDetail
+	e.opInto(t, "task_update", doc{"taskId": "terminal-recovery", "action": "fail"}, h, &detail)
+	if detail.State != "failed" || !slices.ContainsFunc(detail.Questions, func(row contract.QuestionRow) bool {
+		return row.State == "open" && slices.Equal(tgChoices(row.Options), []string{retryFailedTask, ackFailedTask})
+	}) {
+		t.Fatalf("terminal failure history or triage missing: %+v", detail)
+	}
+	check := func(id, state string, audited bool) {
+		t.Helper()
+		var result contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"questionId": id}, h, &result)
+		if len(result.Questions) != 1 || string(result.Questions[0].State) != state {
+			t.Fatalf("%s: want %s, got %+v", id, state, result.Questions)
+		}
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log a JOIN question q ON a.target='question:'||q.id
+			WHERE q.id=$1 AND a.field='state' AND a.value='"withdrawn"'
+			  AND a.payload->>'reason'=q.data->'withdrawal'->>'reason' AND q.data->'withdrawal'->>'actor'=a.actor`,
+			id).Scan(&n); err != nil ||
+			(n != 0 && !audited) || (audited && n != 1) {
+			t.Fatalf("%s: withdrawal audit count %d, error %v", id, n, err)
+		}
+	}
+	check("legacy-recovery", "withdrawn", true)
+	check("terminal-stall", "withdrawn", true)
+	check("closing-stall", "open", false)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemsClose(q, []string{taskRecoveryCause("open-recovery", "closing-stall"),
+			taskRecoveryCause("terminal-recovery", "terminal-stall")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("closing-stall", "withdrawn", true)
+	for range 2 {
+		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("historical-stall", "withdrawn", true)
+	check("terminal-stall", "withdrawn", true)
+	for _, id := range []string{"open-stall", "product-choice", "authority-choice", "owner-only-choice", "result-choice"} {
+		check(id, "open", false)
+	}
+}

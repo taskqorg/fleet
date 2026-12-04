@@ -202,8 +202,12 @@ WHERE state = 'open' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
 ORDER BY seq FOR UPDATE SKIP LOCKED;
 
 -- name: ProblemQuestionIDs :many
--- The questions these problems asked (problemsCloseIDs withdraws the open ones).
-SELECT question_id::text FROM problem WHERE id = ANY(@ids::text[]) AND question_id IS NOT NULL;
+-- Explicit human decisions linked to recovery retain their own authority.
+SELECT q.id FROM problem p JOIN question q ON q.id=p.question_id
+WHERE p.id=ANY(@ids::text[]) AND q.state='open'
+ AND NOT (q.data ? 'taskFailureTriage' OR q.kind='acceptance')
+ AND NOT (p.source IN ('task-recovery','work-stall')
+   AND coalesce(q.data->>'escalation','') IN ('product','authority','only-you'));
 
 -- name: ProblemsWoken :exec
 -- A direct delivery escalation response leaves any unrelated pending batch work intact.
