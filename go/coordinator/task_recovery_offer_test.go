@@ -287,6 +287,14 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			task, sid, problem := newProblem(t, project, machine, tc.state, tc.cause)
+			if tc.action == "offer" {
+				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE task_id=$1`, task)
+				args := doc{"id": problem, "action": "fail", "reason": reason}
+				status, payload := e.callJSON(t, "POST", "/api/ops/problem_recover", args, h)
+				if status != 409 || payload["message"] != "An eligible retained result is available. Offer it to settle the task." {
+					t.Fatalf("operator could discard the retained result: %d %+v", status, payload)
+				}
+			}
 			var preview contract.ProblemGetReply
 			e.opInto(t, "problem_get", doc{"id": problem}, h, &preview)
 			if preview.Recovery == nil || preview.Recovery.State != "current" ||
