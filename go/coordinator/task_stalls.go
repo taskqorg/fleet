@@ -20,16 +20,17 @@ const (
 )
 
 type workStallEvidence struct {
-	TaskID       string        `json:"taskId,omitempty"`
-	TaskCode     string        `json:"taskCode,omitempty"`
-	ExecutionID  string        `json:"executionId,omitempty"`
-	QuestionID   string        `json:"sourceQuestionId,omitempty"`
-	RecoveryKind string        `json:"-"`
-	OwnerOnly    bool          `json:"ownerOnly,omitempty"`
-	Kind         string        `json:"stallKind"`
-	Reason       string        `json:"reason"`
-	Blocker      string        `json:"blocker,omitempty"`
-	Key          *workStallKey `json:"stallKey,omitempty"`
+	TaskID           string        `json:"taskId,omitempty"`
+	TaskCode         string        `json:"taskCode,omitempty"`
+	ExecutionID      string        `json:"executionId,omitempty"`
+	QuestionID       string        `json:"sourceQuestionId,omitempty"`
+	RecoveryKind     string        `json:"-"`
+	OwnerOnly        bool          `json:"ownerOnly,omitempty"`
+	Kind             string        `json:"stallKind"`
+	Reason           string        `json:"reason"`
+	Blocker          string        `json:"blocker,omitempty"`
+	Key              *workStallKey `json:"stallKey,omitempty"`
+	BlockedTaskCodes []string      `json:"blockedTaskCodes,omitempty"`
 }
 
 // The key records the source of the stall, independent of the Problem row,
@@ -102,9 +103,6 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
 	cause, source := systemWorkStallCause, "work-stall"
 	if evidence.TaskID != "" {
-		if refused, err := taskRetryRefused(q, evidence.TaskID, evidence.ExecutionID); err != nil || refused {
-			return err
-		}
 		cause, source = taskRecoveryCause(evidence.TaskID, firstString(evidence.RecoveryKind, "stalled")), "task-recovery"
 	}
 	bot, err := problemOwner(q, "")
@@ -140,10 +138,17 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			return nil
 		}
 		evidence.Key = new(evidence.stallKey(t, since))
+		evidence.BlockedTaskCodes, err = q.db().TaskStallBlockedTaskCodes(q.ctx(), t.ID)
+		if err != nil {
+			return err
+		}
 	}
 	text := evidence.Reason
 	if title != "" {
 		text = title + " · " + text
+	}
+	if len(evidence.BlockedTaskCodes) != 0 {
+		text = say("en", "stall_blocked_tasks", strings.Join(evidence.BlockedTaskCodes, ", ")) + " " + text
 	}
 	p := Problem{Cause: cause, Text: text, ProjectID: project, Data: evidence, Owner: deref(bot), Unowned: bot == nil}
 	var open db.Problem
@@ -167,7 +172,8 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			if err != nil {
 				return err
 			}
-			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) {
+			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
+				!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
 				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 					return err
 				}
@@ -328,9 +334,6 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		return err
 	}
 	s := current[0]
-	if refused, err := taskRetryRefused(q, taskID, s.ExecutionID); err != nil || refused {
-		return err
-	}
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
 	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
 	evidence := workStallEvidence{
@@ -365,6 +368,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 }
 
 func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Time) (bool, error) {
+	if refused, err := taskRetryRefused(q, evidence.TaskID, evidence.ExecutionID); err != nil || refused {
+		return false, err
+	}
 	t, err := taskLoad(q, evidence.TaskID)
 	if err != nil {
 		return false, err
@@ -448,11 +454,6 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if e.ExecutionID != latest.ID || !p.StallSince.Equal(idleStallSince(t, latest, taskIdleInterval())) ||
 			e.Key != nil && *e.Key != e.stallKey(t, *p.StallSince) {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
-		}
-	}
-	if previous.TaskID != "" {
-		if refused, err := taskRetryRefused(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil || refused {
-			return err
 		}
 	}
 	if p.QuestionID != nil {

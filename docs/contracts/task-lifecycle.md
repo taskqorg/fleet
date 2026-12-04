@@ -79,6 +79,8 @@ Task details flag missing completion reports for the latest confirmed successful
 
 Commit PostgreSQL wakes with question settlements, dependency changes, confirmed turn closures and delivery observations. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
+When a task waiting for recovery has no active run, pending task wake or open human question, its open recovery Problem counts as evidence for the work-stall ladder. The liveness audit routes overdue waits to the managing bot, then system duty (HAL0 in Fleet), then the owner if unresolved. An automatic retry refusal fences replay and still allows the stall to be recorded and escalated. Stall evidence names the open tasks in the same project directly blocked by a Depends on relationship.
+
 Task recovery wakes work and returns existing bot-addressed acceptance offers to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
 
 Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.

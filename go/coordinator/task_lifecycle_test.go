@@ -747,8 +747,8 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 								return err
 							}
 							item, err := q.db().ProblemGet(q.ctx(), stall.ID)
-							if err != nil || item.State != "open" || item.QuestionID != nil {
-								return fmt.Errorf("refused retry escalated the stall: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							if err != nil || item.State != "open" || item.QuestionID == nil {
+								return fmt.Errorf("refused retry hid the owner decision: state=%s question=%v error=%v", item.State, item.QuestionID, err)
 							}
 							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
 								return err
@@ -768,7 +768,14 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 				lifecycleSQL(t, e, "UPDATE session SET payload='{}' WHERE id=$1", sid)
 				lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE id=$1", run)
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-					return recordTaskStallSignal(q, taskID, time.Now(), true)
+					if err := recordTaskStallSignal(q, taskID, time.Now(), true); err != nil {
+						return err
+					}
+					p, err := q.db().TaskWorkStallProblem(q.ctx(), taskID)
+					if err != nil || p.StallStage == nil || jsonPathString(p.Data, "executionId") != run {
+						return fmt.Errorf("refused retry hid the blocked run: %s (%v)", p.Data, err)
+					}
+					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}

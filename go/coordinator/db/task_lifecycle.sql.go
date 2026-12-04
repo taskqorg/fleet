@@ -641,7 +641,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
    WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=t.id AND w.disposition IS NULL
-   AND (w.kind<>'problem-task' OR NOT EXISTS (SELECT 1 FROM question offer WHERE offer.task_id=t.id
+   AND (t.wait_reason='awaiting recovery' OR w.kind<>'problem-task' OR NOT EXISTS (SELECT 1 FROM question offer WHERE offer.task_id=t.id
     AND offer.kind='acceptance' AND offer.state='open' AND offer.addressed_to LIKE 'bot:%' AND offer.tombstoned_at IS NULL)))
  AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
    WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
@@ -651,7 +651,10 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id
-   AND (p.stall_since IS NULL OR NOT $3::boolean))
+   AND ((p.stall_since IS NOT NULL AND NOT $3::boolean)
+     OR (p.stall_since IS NULL AND (t.state<>'waiting' OR t.wait_reason IS DISTINCT FROM 'awaiting recovery'
+       OR EXISTS (SELECT 1 FROM question qq WHERE qq.id=p.question_id AND qq.state='open' AND qq.tombstoned_at IS NULL
+         AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%')))))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
    AND p.closed_at>$1::timestamptz)
 ORDER BY t.updated_at,t.id
