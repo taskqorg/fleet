@@ -1,4 +1,4 @@
-import { Show } from 'solid-js';
+import { createMemo } from 'solid-js';
 import { plural } from '../../../packages/ui/src/index.ts';
 import { useView } from '../store.ts';
 import type { BalanceViewReply } from '../../../contracts/generated/ops-people.ts';
@@ -15,10 +15,10 @@ function formatBalanceCounts(running: number, queued: number | 'Unknown', hostsO
 
 export function BalanceSummary() {
   const read = useView('balance_summary', {}, { quiet: 2000 });
-  return <span class="muted" role="status">
-    <Show when={read.data && read.state === 'current' && !read.stale && !read.error && read.data}>
-      {data => formatBalanceCounts(data().running, data().queued, data().hostsOut)}
-    </Show>
-    <Show when={!read.data || read.state !== 'current' || read.stale || read.error}>Balance unknown</Show>
-  </span>;
+  const text = createMemo(() => {
+    const data = read.data;
+    if (!data || read.state !== 'current' || read.stale || read.error) return 'Balance unknown';
+    return formatBalanceCounts(data.running, data.queued, data.hostsOut);
+  });
+  return <span class="muted" role="status">{text()}</span>;
 }
