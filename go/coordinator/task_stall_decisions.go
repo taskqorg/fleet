@@ -247,12 +247,18 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return s, nil
 }
 
+const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Resolve the cause within current grants and use problem_recover if the task is eligible. Record the observed result or remaining blocker with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
+
 func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
 	id, err := problemOwner(q, deref(p.ProjectID))
 	if err != nil || id == nil {
 		return nil, err
 	}
-	bot, err := readBotFull(q, *id)
+	return readStallDiagnosticBot(q, *id)
+}
+
+func readStallDiagnosticBot(q *Request, id string) (*botFull, error) {
+	bot, err := readBotFull(q, id)
 	if errors.Is(err, errNotFound) || err == nil && bot.Paused {
 		return nil, nil
 	}
@@ -340,7 +346,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		}); err != nil {
 			return err
 		}
-		input := fmt.Sprintf("The Fleet owner requested diagnosis and repair for %s. Inspect its retained task, execution and delivery evidence. Resolve the cause within existing grants, then use problem_recover if the task is eligible. Read back uncertain effects before any retry. Record the observed result on the Problem.", problemCode(p.Seq))
+		input := fmt.Sprintf("The Fleet owner requested diagnosis and repair for %s. %s", problemCode(p.Seq), stallDiagnosisInstructions)
 		_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
 			Cause: "work-stall", DedupKey: "stall-diagnose:" + row.ID, Text: input,
 			SentBy: director(q), Source: "problem", Thread: problemSubject(p.ID), CheckPause: true,

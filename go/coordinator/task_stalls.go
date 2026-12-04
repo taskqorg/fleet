@@ -218,7 +218,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
 	var deadline *time.Time
-	if stage != "owner" {
+	if stage == "manager" || stage == "system" {
 		deadline = new(now.Add(workStallPassWindow))
 	}
 	if err := q.db().WorkStallStage(q.ctx(), db.WorkStallStageParams{
@@ -295,8 +295,8 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	return err
 }
 
-// This is part of the existing task lifecycle audit. The normal Problems wake
-// records the exact bot turn, including wakes admitted by an existing trigger.
+// The liveness audit advances the stall stages. Wake admission records the exact
+// bot turn in the same transaction, including wakes admitted by a Problems trigger.
 func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	var signals []db.TaskStallSignalsRow
 	var open []db.OpenWorkStallsRow
@@ -524,6 +524,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		_, err := askWorkStallDecision(q, p, "")
 		return err
 	}
+	if *p.StallStage == "diagnosis" {
+		return admitWorkStallDiagnosis(q, p)
+	}
 	passEnded := previous.PassObservation == "confirmed" &&
 		slices.Contains([]string{"succeeded", "failed", "cancelled"}, previous.PassState)
 	watching := *p.StallStage == "system" && p.Phase == "watching"
@@ -539,7 +542,20 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			}
 			return admitWorkStallPass(q, bot, p.ID, p.Reopened, "system")
 		}
-		return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
+		if previous.StallKind == "question" {
+			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
+		}
+		if p.OwnerBotID == nil {
+			p.OwnerBotID, err = problemOwner(q, deref(p.ProjectID))
+			if err != nil {
+				return err
+			}
+		}
+		if err := workStallStage(q, p.ID, deref(p.ProjectID), p.OwnerBotID, "diagnosis", *p.StallSince, now); err != nil {
+			return err
+		}
+		p.StallPassID = nil
+		return admitWorkStallDiagnosis(q, p)
 	}
 	if p.StallPassID != nil {
 		return nil
@@ -561,6 +577,31 @@ func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, st
 	_, _, _, err = admitBotWake(q, &bot, botWakeReq{
 		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:%s", id, reopened, stage),
 		SentBy: "fleet", Source: "trigger", CheckPause: true, Thread: problemsSubject,
+	})
+	return err
+}
+
+func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
+	if p.StallPassID != nil || p.OwnerBotID == nil {
+		return nil
+	}
+	bot, err := readStallDiagnosticBot(q, *p.OwnerBotID)
+	if err != nil || bot == nil {
+		return err
+	}
+	if err := verifyPersonProjectAccess(q, bot.Director, deref(p.ProjectID),
+		"Bot director is no longer a person of this Fleet", "Bot director no longer has access to the Problem project",
+	); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 403 {
+			return nil
+		}
+		return err
+	}
+	_, _, _, err = admitBotWake(q, bot, botWakeReq{
+		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:diagnosis", p.ID, p.Reopened),
+		Text:   fmt.Sprintf("Diagnose and repair the unresolved work stall in %s. %s", problemCode(p.Seq), stallDiagnosisInstructions),
+		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), CheckPause: true, FocusedProblem: p.ID,
 	})
 	return err
 }

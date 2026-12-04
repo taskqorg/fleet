@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -86,22 +87,19 @@ func TestAwaitingRecoveryWorkStall(t *testing.T) {
 		!strings.Contains(p.Text, blockedCode) || !slices.Equal(evidence.BlockedTaskCodes, []string{blockedCode}) {
 		t.Fatalf("wrong recovery or dependency evidence: %s / %s (%v)", p.Text, p.Data, err)
 	}
-	for i, stage := range []string{"system", "owner"} {
+	for i, stage := range []string{"system", "diagnosis"} {
 		if err := auditWorkStalls(e.ctx, e.app, now.Add(time.Duration(i+1)*(workStallPassWindow+time.Second))); err != nil {
 			t.Fatal(err)
 		}
 		p = checkStage(stage)
 	}
-	var text string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1 AND state='open'`, p.QuestionID).Scan(&text); err != nil ||
-		!strings.Contains(text, blockedCode) {
-		t.Fatalf("owner card missed the blocked task: %q (%v)", text, err)
-	}
+	assertFocusedStallDiagnosis(t, e, p)
 	assertTaskRecoveryProblem(t, e, id, recoveryRetryRefused, refusal)
 }
 
 // A blocked start gets one automatic continuation without verified progress,
-// then goes to its manager, HAL0 and the private inbox with executable actions.
+// then goes to its manager, HAL0 and focused diagnosis. Existing owner cards
+// still support authorized recovery controls and idempotent answers.
 func TestWorkStallEscalationReplay(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	headers := e.ownerHeaders()
@@ -200,6 +198,26 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	// Advance the test clock to the existing deadline and keep later audits in order.
 	now = watching.StallDeadline.Add(-3 * time.Minute)
 	pass(3 * time.Minute)
+	focused := problem("diagnosis", hal0)
+	assertFocusedStallDiagnosis(t, e, focused)
+	complete(focused)
+	pass(4 * time.Minute)
+	if again := problem("diagnosis", hal0); deref(again.StallPassID) != deref(focused.StallPassID) {
+		t.Fatalf("the focused diagnosis replayed: %+v", again)
+	}
+	assertFocusedStallDiagnosis(t, e, problem("diagnosis", hal0))
+
+	// Exercise the retained card flow as if an earlier coordinator had already
+	// moved this incident to its owner stage.
+	legacyOwnerStage := func(p db.Problem) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacyOwnerStage(focused)
 	owner := problem("owner", "")
 	legacyWait := deref(owner.QuestionID)
 	const wait = "Продолжить ждать"
@@ -330,8 +348,9 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		e.opInto(t, op, doc{"questionId": qid, "answer": diagnose}, headers, &doc{})
 	}
 	var diagnoses int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message m JOIN execution x ON x.id=m.execution_id
-		WHERE m.request_id=$1 AND x.bot_id=$2 AND m.text LIKE '%diagnosis and repair%'`, "stall-diagnose:"+qid, hal0).Scan(&diagnoses); err != nil || diagnoses != 1 {
+	var manualDiagnosis *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), max(x.id) FROM message m JOIN execution x ON x.id=m.execution_id
+		WHERE m.request_id=$1 AND x.bot_id=$2 AND m.text LIKE '%diagnosis and repair%'`, "stall-diagnose:"+qid, hal0).Scan(&diagnoses, &manualDiagnosis); err != nil || diagnoses != 1 {
 		t.Fatalf("diagnose admitted %d duty turns (%v)", diagnoses, err)
 	}
 	closeAndEscalate := func() {
@@ -343,6 +362,19 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		pass(7 * time.Minute)
 		complete(problem("system", hal0))
 		pass(8 * time.Minute)
+		p := problem("diagnosis", hal0)
+		if manualDiagnosis != nil {
+			if p.StallPassID != nil || p.QuestionID != nil {
+				t.Fatalf("the busy Problem conversation admitted a diagnosis or escalated: %+v", p)
+			}
+			complete(db.Problem{StallPassID: manualDiagnosis})
+			manualDiagnosis = nil
+			pass(8 * time.Minute)
+			p = problem("diagnosis", hal0)
+		}
+		assertFocusedStallDiagnosis(t, e, p)
+		complete(p)
+		legacyOwnerStage(p)
 	}
 	closeAndEscalate()
 	if problem("owner", "").QuestionID != nil {
@@ -391,6 +423,23 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	pass(9 * time.Minute)
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, qid).Scan(&state); err != nil || state != "answered" {
 		t.Fatalf("cancel choice lost its answer: %q (%v)", state, err)
+	}
+}
+
+func assertFocusedStallDiagnosis(t *testing.T, e *testCoordEnv, p db.Problem) {
+	t.Helper()
+	var subject, prompt, bot string
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT s.subject, m.text, x.bot_id
+		FROM execution x JOIN session s ON s.id=x.session_id JOIN message m ON m.execution_id=x.id
+		WHERE x.id=$1 AND m.request_id=$2`, p.StallPassID, fmt.Sprintf("stall:%s:%d:diagnosis", p.ID, p.Reopened)).Scan(&subject, &prompt, &bot)
+	if err != nil || subject != problemSubject(p.ID) || bot != deref(p.OwnerBotID) ||
+		!strings.Contains(prompt, problemCode(p.Seq)) || !strings.Contains(prompt, "problem_recover") {
+		t.Fatalf("wrong diagnosis subject=%q bot=%q prompt=%q (%v)", subject, bot, prompt, err)
+	}
+	var cards int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question
+		WHERE state='open' AND data->>'problemId'=$1`, p.ID).Scan(&cards); err != nil || cards != 0 || p.QuestionID != nil {
+		t.Fatalf("focused diagnosis has an owner card (%d, %v)", cards, err)
 	}
 }
 
