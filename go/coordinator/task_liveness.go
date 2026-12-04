@@ -200,7 +200,7 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 				return err
 			}
 			reason := "The task is idle with no execution, pending wake or human decision carrying its work."
-			if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingRecovery {
+			if t.State == db.TaskStateWaiting && (deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult) {
 				problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID)
 				if err == nil {
 					reason = problemCode(problem.Seq) + " · " + problem.Text
