@@ -1673,25 +1673,26 @@ WHERE ($1::text IS NULL OR id = $1)
  AND NOT coalesce(project_id = ANY($8::text[]), false) AND (NOT $9::boolean OR project_id IS NOT NULL)
  AND (NOT $10::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
-  AND NOT (data ? 'taskFailureTriage')
+  AND ($11::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
-LIMIT $11::bigint
+LIMIT $12::bigint
 `
 
 type TaskQuestionsParams struct {
-	ID           *string
-	TaskID       *string
-	BotID        *string
-	State        *string
-	Kind         *string
-	Projects     []string
-	ProjectsNull bool
-	Excluded     []string
-	ExcludeNull  bool
-	PeopleOnly   bool
-	Lim          *int64
+	ID                   *string
+	TaskID               *string
+	BotID                *string
+	State                *string
+	Kind                 *string
+	Projects             []string
+	ProjectsNull         bool
+	Excluded             []string
+	ExcludeNull          bool
+	PeopleOnly           bool
+	IncludeFailureTriage bool
+	Lim                  *int64
 }
 
 type TaskQuestionsRow struct {
@@ -1731,6 +1732,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 		arg.Excluded,
 		arg.ExcludeNull,
 		arg.PeopleOnly,
+		arg.IncludeFailureTriage,
 		arg.Lim,
 	)
 	if err != nil {

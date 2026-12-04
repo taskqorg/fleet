@@ -30,7 +30,7 @@ type NavQuestionsCountRow struct {
 	Total   int64
 }
 
-// Match TaskQuestions with people_only, plus the Questions page's exclusion of operational problems (cause).
+// Match TaskQuestions with people_only and include_failure_triage, plus the Questions page's exclusion of operational problems (cause).
 // Read under the caller's question policies, including the direct addressee's visibility.
 func (q *Queries) NavQuestionsCount(ctx context.Context, arg NavQuestionsCountParams) (NavQuestionsCountRow, error) {
 	row := q.db.QueryRow(ctx, navQuestionsCount, arg.Focus, arg.Ignored)

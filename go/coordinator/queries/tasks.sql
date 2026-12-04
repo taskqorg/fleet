@@ -245,7 +245,7 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (NOT @people_only::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
-  AND NOT (data ? 'taskFailureTriage')
+  AND (@include_failure_triage::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
