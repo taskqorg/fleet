@@ -23,17 +23,17 @@ type taskFailureTriage struct {
 	RoomSessionID string `json:"roomSessionId,omitempty"`
 }
 
-func recordTaskFailure(q *Request, t db.Task) error {
+func recordTaskFailure(q *Request, t db.Task, reason string) error {
 	last, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	reason := noTaskFailureReason
-	if last.Observation == db.ObservationConfirmed {
-		if failure := contract.PlainCause(deref(last.Problem), ""); last.State == db.ExecutionStateFailed && failure != nil {
-			reason = failure.Text
-		} else if last.Outcome == "failed" {
-			reason = "The worker reported a failure."
+	if reason == "" {
+		reason = noTaskFailureReason
+		if last.Observation == db.ObservationConfirmed && last.State == db.ExecutionStateFailed {
+			if failure := contract.PlainCause(deref(last.Problem), ""); failure != nil {
+				reason = failure.Text
+			}
 		}
 	}
 	roomSession, err := q.db().TaskFailureRoomSession(q.ctx(), db.TaskFailureRoomSessionParams{
@@ -53,6 +53,16 @@ func recordTaskFailure(q *Request, t db.Task) error {
 	})
 }
 
+func mayTriageTaskFailure(q *Request, task db.Task) bool {
+	p := q.person
+	if p == nil || p.machine() || isViewer(p) || q.agent != "" || q.caller != nil {
+		return false
+	}
+	person := q.peopleSnapshot().person(p.Email)
+	return person != nil && !person.machine() && mayAccessProjectID(p, deref(task.ProjectID)) &&
+		(fullAccess(p) || p.Email == deref(task.DirectedBy))
+}
+
 // answerTaskFailure runs with the decision row locked. The follow-up and answer
 // have one transaction, so a rejected or interrupted creation cannot hide the failure.
 func answerTaskFailure(q *Request, row db.Question, data questionData, answer, by string) (json.RawMessage, error) {
@@ -60,9 +70,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	if err != nil {
 		return nil, err
 	}
-	person := q.peopleSnapshot().person(by)
-	if q.agent != "" || q.caller != nil || q.person == nil || person == nil || person.machine() || q.person.machine() || q.person.Email != by ||
-		!mayAccessProjectID(q.person, deref(task.ProjectID)) || (!fullAccess(q.person) && by != deref(task.DirectedBy)) {
+	if !mayTriageTaskFailure(q, task) || q.person.Email != by {
 		return nil, fail(403, "Only the task director or Fleet owner can triage this failure")
 	}
 	if row.State == db.QuestionStateAnswered && deref(row.Answer) == answer {
@@ -73,7 +81,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	}
 	switch answer {
 	case retryFailedTask:
-		id, err := createTask(q, newTask{ProjectID: task.ProjectID, Title: task.Title, ExpectedOutcome: task.ExpectedOutcome,
+		id, err := insertTask(q, newTask{ProjectID: task.ProjectID, Title: task.Title, ExpectedOutcome: task.ExpectedOutcome,
 			Priority: &task.Priority, CompletionRequirements: task.CompletionRequirements, ResultDestination: task.ResultDestination,
 			CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), by)})
 		if err != nil {
@@ -106,7 +114,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 
 func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFailureTriage, lang, route string, open bool) telegramCardSpec {
 	code := deref(row.TaskCode)
-	details := row.Text
+	details := telegramCardExcerpt(row.Text, 600)
 	if triage.FollowUpCode != "" {
 		ref := triage.FollowUpCode
 		if href := telegramFleetLink("/tasks/", ref); href != "" {
@@ -116,7 +124,7 @@ func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFai
 	}
 	return telegramCardSpec{
 		Code: deref(row.Code), Context: code, Language: lang, Open: open, Warning: true,
-		Summary: triage.Title, Details: details, CallbackPrefix: route + row.ID + ":",
+		Summary: telegramCardExcerpt(triage.Title, 400), Details: details, CallbackPrefix: route + row.ID + ":",
 		FleetURL: telegramFleetLink("/tasks/", firstString(code, deref(row.TaskID))),
 		Options: []telegramCardOption{
 			{Value: retryFailedTask, Label: say(lang, "taskFailureRetry", ""), Effect: say(lang, "taskFailureRetryEffect", "")},

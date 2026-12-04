@@ -55,10 +55,16 @@ func TestTaskFailureTriage(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome)
 			VALUES ($1,$2,'A failed import','in_progress',$3,'Preserve the full original brief')`, id, project, testOwnerEmail)
 		if index == 3 {
+			var edited contract.TaskDetail
+			e.opInto(t, "task_update", doc{"taskId": id, "title": "A failed import " + strings.Repeat("界", 520)}, h, &edited)
 			lifecycleSQL(t, e, `UPDATE task SET priority='urgent', result_destination='Retain the report',
 				completion_requirements='{"requiresHuman":true}' WHERE id=$1`, id)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,problem)
 				VALUES ('failed-import','agent_run','failed','confirmed',$1,$2,'step:provider-429:internal-details')`, id, project)
+		}
+		if index == 2 {
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,data)
+				VALUES ('missing-failure-reason','agent_run','succeeded','confirmed',$1,$2,'{"report":{"outcome":"failed"}}')`, id, project)
 		}
 		var row contract.TaskDetail
 		e.opInto(t, "task_update", doc{"taskId": id, "action": "fail"}, h, &row)
@@ -196,6 +202,11 @@ func TestTaskFailureTriage(t *testing.T) {
 	if memberHome.FailedTasks == nil || memberHome.FailedTasks.Total != 1 ||
 		memberHome.FailedTasks.Rows[0].Code != deref(tasks[4].Code) {
 		t.Fatalf("project member's read scope: %+v", memberHome.FailedTasks)
+	}
+	var memberTask contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": tasks[4].Id}, member, &memberTask)
+	if len(memberTask.Questions) != 1 || deref(memberTask.Questions[0].AnswerEligibility) != "read-only" {
+		t.Fatalf("project member received actionable triage controls: %+v", memberTask.Questions)
 	}
 	if status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": ackID, "answer": ackFailedTask}, member); status != 403 {
 		t.Fatalf("project member without authority received %d", status)

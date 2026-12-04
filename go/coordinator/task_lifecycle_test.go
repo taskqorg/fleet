@@ -1483,6 +1483,11 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		if detail.State != "failed" || failed.Problem.Note != "Verified local fixture evidence" {
 			t.Fatalf("idle failure or its reason was not retained: %s, %+v", detail.State, failed.Problem)
 		}
+		if !slices.ContainsFunc(detail.Questions, func(question contract.QuestionRow) bool {
+			return question.State == "open" && question.Text == "Verified local fixture evidence"
+		}) {
+			t.Fatal("failed-task triage omitted the recovery reason")
+		}
 
 		for _, tc := range []struct {
 			name, receipt, refusal string

@@ -346,7 +346,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		return "", fail(409, "Task state changed concurrently")
 	}
 	if to == "failed" {
-		if err := recordTaskFailure(q, t); err != nil {
+		if err := recordTaskFailure(q, t, reason); err != nil {
 			return "", err
 		}
 	}
@@ -1410,6 +1410,16 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	if (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
 		return "read-only", nil
 	}
+	if data.TaskFailureTriage != nil {
+		task, err := taskLoad(q, deref(row.TaskID))
+		if err != nil {
+			return "", err
+		}
+		if !mayTriageTaskFailure(q, task) {
+			return "read-only", nil
+		}
+		return "eligible", nil
+	}
 	decision, authority := deliveryAuthorityOf(row.Data)
 	if (data.StallEscalation || authority) && !p.Owner {
 		return "read-only", nil
@@ -1855,6 +1865,12 @@ func createTask(q *Request, v newTask) (string, error) {
 	if strings.TrimSpace(v.Title) == "" || len([]rune(v.Title)) > 500 {
 		return "", fail(400, "Expected task title")
 	}
+	return insertTask(q, v)
+}
+
+// insertTask also accepts a title copied from an existing task, which may have
+// been edited after creation under the task_update contract.
+func insertTask(q *Request, v newTask) (string, error) {
 	id := newID()
 	pr := "normal"
 	if v.Priority != nil {
