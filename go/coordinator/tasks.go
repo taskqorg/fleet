@@ -1293,6 +1293,14 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	return askQuestionAs(q, ask)
 }
 
+func automaticOfferMaySupersede(raw json.RawMessage) error {
+	var data questionData
+	if json.Unmarshal(raw, &data) != nil || data.EarlierResult || data.HumanOnly {
+		return fail(409, "The outstanding acceptance offer requires an explicit answer")
+	}
+	return nil
+}
+
 func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow) (string, error) {
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
 	if err != nil {
@@ -1303,9 +1311,8 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	}
 	superseded := make([]string, 0, len(open))
 	for _, offer := range open {
-		var data questionData
-		if json.Unmarshal(offer.Data, &data) != nil || data.EarlierResult || data.HumanOnly {
-			return "", fail(409, "The outstanding acceptance offer requires an explicit answer")
+		if err := automaticOfferMaySupersede(offer.Data); err != nil {
+			return "", err
 		}
 		superseded = append(superseded, offer.ID)
 	}

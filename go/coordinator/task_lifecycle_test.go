@@ -1432,6 +1432,31 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		lifecycleTask(t, e, taskID, sid, run, "failed")
 		settleStartupTasks(e.ctx, e.app)
 		problem = assertTaskRecoveryProblem(t, e, taskID, "run_failed", "failed")
+		checkRetry := func(status, reason string) {
+			t.Helper()
+			var result any
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				q.person = &Person{Email: testOwnerEmail, Owner: true}
+				q.agent = "execution:" + dutyRun
+				var err error
+				result, err = e.app.runOp(q, "problem_get", jsonBytes(doc{"id": problem}), nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			recovery := result.(contract.ProblemGetReply).Recovery
+			if recovery == nil || !slices.ContainsFunc(recovery.Actions, func(action contract.ProblemRecoveryAction) bool {
+				return action.Action == "retry" && action.Status == status && deref(action.Reason) == reason
+			}) {
+				t.Fatalf("want retry %s with reason %q, got %+v", status, reason, recovery)
+			}
+		}
+		checkRetry("eligible", "")
+		var budgetExists bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS (SELECT 1 FROM task_recovery WHERE task_id=$1)", taskID).
+			Scan(&budgetExists); err != nil || budgetExists {
+			t.Fatalf("eligibility read must leave the unused budget intact: exists=%t, err=%v", budgetExists, err)
+		}
 		retried := recover(dutyRun, problem, "retry", 200)
 		if retried.ExecutionId == nil {
 			t.Fatal("bounded recovery did not return the new execution")
@@ -1450,6 +1475,7 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT reopened FROM problem WHERE id=$1 AND state='open'", problem).Scan(&reopened); err != nil || reopened != 1 {
 			t.Fatalf("the new failure did not reopen the same Problem: %d, %v", reopened, err)
 		}
+		checkRetry("blocked", "The automatic recovery turn ended without new verified progress.")
 		recover(dutyRun, problem, "retry", 409) // second turn needs verified progress
 		failed := recover(dutyRun, problem, "fail", 200)
 		var detail contract.TaskDetail

@@ -903,6 +903,29 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 	return i, err
 }
 
+const taskHasActiveLinkedExecutions = `-- name: TaskHasActiveLinkedExecutions :one
+WITH roots AS (
+ SELECT r.id,r.kind FROM execution r
+ WHERE r.task_id= $1 OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= $1))
+)
+SELECT EXISTS (
+SELECT 1 FROM execution e
+WHERE e.state IN ('preparing','running','waiting')
+AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
+ (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
+ e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
+))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+)::boolean
+`
+
+// Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+func (q *Queries) TaskHasActiveLinkedExecutions(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasActiveLinkedExecutions, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskHasEarlierRequiredOriginal = `-- name: TaskHasEarlierRequiredOriginal :one
 SELECT EXISTS (
  SELECT 1 FROM execution current_run

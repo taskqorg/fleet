@@ -225,7 +225,7 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode string) (db.
 }
 
 func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*agentSession, error) {
-	if err := recoveryControlReady(q, t, latest, kind, "retry"); err != nil {
+	if err := recoveryControlReady(q, t, latest, kind, "retry", true); err != nil {
 		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)

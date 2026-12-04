@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const recoverySupersedeInputs = "Superseding a duplicate requires sourceTaskId and prUrl"
+
 func init() {
 	op("problem_recover", problemRecoverOp)
 }
@@ -27,7 +29,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	action := string(r.Action)
 	if action == "supersede" {
 		if strings.TrimSpace(deref(r.SourceTaskId)) == "" || strings.TrimSpace(deref(r.PrUrl)) == "" {
-			return out, fail(400, "Superseding a duplicate requires sourceTaskId and prUrl")
+			return out, fail(400, recoverySupersedeInputs)
 		}
 	} else if r.SourceTaskId != nil || r.PrUrl != nil {
 		return out, fail(400, "sourceTaskId and prUrl apply only to supersede")
@@ -40,51 +42,20 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, err
 	}
 	bot, _ := problemCaller(q)
-	if bot == "" || bot != deref(p.OwnerBotID) || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
+	if !assignedRecoveryBot(q, p, bot) {
 		return out, fail(403, "Only the assigned duty bot with access to this project can recover the task")
 	}
 	if err := kitLock(q, "bot:"+bot); err != nil {
 		return out, err
 	}
-	if p.StallStage == nil {
-		duty, err := problemOwner(q, deref(p.ProjectID))
-		if err != nil {
-			return out, err
-		}
-		if bot != deref(duty) {
-			return out, fail(403, "The bot no longer holds recovery duty for this project")
-		}
-	}
-	var evidence struct {
-		TaskID      string `json:"taskId"`
-		ExecutionID string `json:"executionId"`
-	}
-	if p.Source != "task-recovery" || p.State != "open" ||
-		json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
-		return out, fail(409, "Expected an open task recovery Problem")
-	}
-	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), evidence.TaskID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errNotFound
-		}
+	if err := checkRecoveryDuty(q, p, bot); err != nil {
 		return out, err
 	}
-	t, err := taskLoad(q, evidence.TaskID)
+	t, latest, kind, err := recoveryTarget(q, p, true)
 	if err != nil {
 		return out, err
 	}
-	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
-	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return out, fail(409, "The Problem no longer matches an open, unpaused task")
-	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return out, err
-	}
-	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID {
-		return out, fail(409, "The Problem describes an earlier execution")
-	}
-	if err := recoveryControlReady(q, t, latest, kind, action); err != nil {
+	if err := recoveryControlReady(q, t, latest, kind, action, true); err != nil {
 		return out, err
 	}
 	switch action {
@@ -93,9 +64,6 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
 	case "fail":
-		if t.State == db.TaskStateQueued && kind != "dependency" {
-			return out, fail(409, "The task is queued for work")
-		}
 		_, err = taskTransition(q, t.ID, "recovery_fail", "")
 	case "supersede":
 		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
@@ -122,37 +90,63 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	return out, err
 }
 
-func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL, reason string) (string, error) {
-	if latest.ID != "" && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned") {
-		return "", fail(409, "The previous execution's outcome is unconfirmed")
+func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {
+	return bot != "" && bot == deref(p.OwnerBotID) && mayAccessProjectID(q.person, deref(p.ProjectID))
+}
+
+func checkRecoveryDuty(q *Request, p db.Problem, bot string) error {
+	if p.StallStage != nil {
+		return nil
 	}
-	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
-		if err == nil {
-			err = fail(409, "An unreconciled receipt prevents supersession")
-		}
-		return "", err
-	}
-	if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
-		return "", err
-	}
-	if code := strings.ToUpper(sourceID); strings.HasPrefix(code, "T-") && codePattern.FindString(code) == code {
-		found, err := resolveCodes(q, []string{code})
-		if err != nil {
-			return "", err
-		}
-		if found[code].Id == "" {
-			return "", errNotFound
-		}
-		sourceID = found[code].Id
-	}
-	source, err := taskLoad(q, sourceID)
+	duty, err := problemOwner(q, deref(p.ProjectID))
 	if err != nil {
-		return "", err
+		return err
 	}
-	if source.ID == t.ID || t.ProjectID == nil || deref(source.ProjectID) != *t.ProjectID || source.State != db.TaskStateCompleted {
-		return "", fail(409, "Expected a different completed task in the same project")
+	if bot != deref(duty) {
+		return fail(403, "The bot no longer holds recovery duty for this project")
 	}
-	pr, err := verifiedSupersedingDelivery(q, t, source, prURL)
+	return nil
+}
+
+func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAcceptanceExecutionRow, string, error) {
+	var t db.Task
+	var latest db.TaskAcceptanceExecutionRow
+	var evidence struct {
+		TaskID      string `json:"taskId"`
+		ExecutionID string `json:"executionId"`
+	}
+	if p.Source != "task-recovery" || p.State != "open" ||
+		json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
+		return t, latest, "", fail(409, "Expected an open task recovery Problem")
+	}
+	if lock {
+		if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), evidence.TaskID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = errNotFound
+			}
+			return t, latest, "", err
+		}
+	}
+	t, err := taskLoad(q, evidence.TaskID)
+	if err != nil {
+		return t, latest, "", err
+	}
+	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
+	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return t, latest, "", fail(409, "The Problem no longer matches an open, unpaused task")
+	}
+	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return t, latest, "", err
+	}
+	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID {
+		return t, latest, "", fail(409, "The Problem describes an earlier execution")
+	}
+	return t, latest, kind, nil
+}
+
+func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL, reason string) (string, error) {
+	source, pr, err := recoverySupersession(q, t, latest, sourceID, prURL)
 	if err != nil {
 		return "", err
 	}
@@ -171,7 +165,41 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	return fmt.Sprintf("Superseded by %s (%s). %s", firstString(deref(source.Code), source.ID), pr.URL, reason), nil
 }
 
-func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string) error {
+func recoverySupersession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL string) (source db.Task, pr deliveryMergedPR, err error) {
+	if latest.ID != "" && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned") {
+		return source, pr, fail(409, "The previous execution's outcome is unconfirmed")
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
+		if err == nil {
+			err = fail(409, "An unreconciled receipt prevents supersession")
+		}
+		return source, pr, err
+	}
+	if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
+		return source, pr, err
+	}
+	if code := strings.ToUpper(sourceID); strings.HasPrefix(code, "T-") && codePattern.FindString(code) == code {
+		found, err := resolveCodes(q, []string{code})
+		if err != nil {
+			return source, pr, err
+		}
+		if found[code].Id == "" {
+			return source, pr, errNotFound
+		}
+		sourceID = found[code].Id
+	}
+	source, err = taskLoad(q, sourceID)
+	if err != nil {
+		return source, pr, err
+	}
+	if source.ID == t.ID || t.ProjectID == nil || deref(source.ProjectID) != *t.ProjectID || source.State != db.TaskStateCompleted {
+		return source, pr, fail(409, "Expected a different completed task in the same project")
+	}
+	pr, err = verifiedSupersedingDelivery(q, t, source, prURL)
+	return source, pr, err
+}
+
+func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock bool) error {
 	linked, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
 	if err != nil {
 		return err
@@ -191,6 +219,9 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	pending, err := unscoped(q, func() (bool, error) {
 		if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
 			return pending, err
+		}
+		if !lock {
+			return q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
 		}
 		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), &t.ID)
 		return len(active) != 0, err
@@ -228,7 +259,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 			return err
 		}
 		if deliveryInFlight(stages[t.ID]) {
-			return fail(409, "The task's delivery is still pending")
+			return errRecoveryDeliveryPending
 		}
 	}
 	blocked, err := waitReason(q, t.ID)
@@ -253,6 +284,9 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	}
 	if len(offers) > 0 && action != "offer" {
 		return fail(409, "A result is already awaiting acceptance")
+	}
+	if action == "fail" && t.State == db.TaskStateQueued && kind != "dependency" {
+		return fail(409, "The task is queued for work")
 	}
 	return nil
 }
@@ -531,20 +565,67 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, s *agentSession) (*string
 	return &continued.ID, nil
 }
 
-func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (*string, error) {
+type taskRecoveryOffer struct {
+	existing db.TaskBotAcceptanceRow
+	task     acceptTask
+	result   taskAcceptanceResult
+	delivery *deliveryMergedPR
+}
+
+func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (taskRecoveryOffer, error) {
+	var offer taskRecoveryOffer
 	existing, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
 	if err == nil {
 		var data questionData
 		if json.Unmarshal(existing.Data, &data) != nil {
-			return nil, fail(409, "The acceptance has invalid result data")
+			return offer, fail(409, "The acceptance has invalid result data")
 		}
 		selected, err := eligibleOfferedTaskResult(q, t.ID, data, false, deref(existing.AskedBy))
 		if err != nil {
-			return nil, err
+			return offer, err
 		}
 		if selected.id != deref(existing.ExecutionID) || !selected.matches(data.ArtifactIds) {
-			return nil, fail(409, "The acceptance no longer matches the eligible result")
+			return offer, fail(409, "The acceptance no longer matches the eligible result")
 		}
+		offer.existing = existing
+		return offer, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return offer, err
+	}
+	earlier := idleExecutionNeedsDecision(latest)
+	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
+	if err != nil {
+		return offer, err
+	}
+	if result.id == "" {
+		return offer, fail(409, "There is no retained execution result")
+	}
+	rejected, err := taskResultRejected(q, t.ID, result.id)
+	if err != nil {
+		return offer, err
+	}
+	if rejected {
+		return offer, fail(409, "The retained result was already rejected")
+	}
+	var autoAccept bool
+	if !earlier && !result.humanOnly {
+		autoAccept, offer.delivery, err = requestedAutoAcceptance(q, t)
+		if err != nil {
+			return offer, err
+		}
+	}
+	offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, HumanOnly: !autoAccept, AutoAccept: autoAccept}
+	offer.result = result
+	return offer, nil
+}
+
+func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (*string, error) {
+	offer, err := planTaskRecoveryOffer(q, t, latest)
+	if err != nil {
+		return nil, err
+	}
+	if existing := offer.existing; existing.ID != "" {
 		moved, err := returnBotAcceptance(q, existing.ID, existing.ProjectID, existing.AddressedTo, "The duty bot handed the existing acceptance to people.")
 		if err != nil {
 			return nil, err
@@ -554,34 +635,6 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 		}
 		return &existing.ID, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	earlier := idleExecutionNeedsDecision(latest)
-	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
-	if err != nil {
-		return nil, err
-	}
-	if result.id == "" {
-		return nil, fail(409, "There is no retained execution result")
-	}
-	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
-	if err != nil {
-		return nil, err
-	}
-	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == result.id }) {
-		return nil, fail(409, "The retained result was already rejected")
-	}
-	var autoAccept bool
-	var delivery *deliveryMergedPR
-	if !earlier && !result.humanOnly {
-		autoAccept, delivery, err = requestedAutoAcceptance(q, t)
-		if err != nil {
-			return nil, err
-		}
-	}
-	id, err := requestAcceptanceWithDelivery(q, acceptTask{
-		ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, HumanOnly: !autoAccept, AutoAccept: autoAccept,
-	}, result.artifacts, nil, actor(q, "fleet"), delivery)
+	id, err := requestAcceptanceWithDelivery(q, offer.task, offer.result.artifacts, nil, actor(q, "fleet"), offer.delivery)
 	return &id, err
 }
