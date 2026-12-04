@@ -71,7 +71,9 @@ SELECT * FROM problem WHERE cause = $1 AND state = 'open';
 -- name: ProblemUpdate :exec
 -- An update counts as activity. Only changes from outside the owner bot request a wake.
 UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
- phase_at = CASE WHEN sqlc.narg(phase)::text IS NOT NULL AND sqlc.narg(phase)::text <> phase THEN now() ELSE phase_at END,
+ phase_at = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) <> phase OR (phase = 'stuck' AND
+  (coalesce(sqlc.narg(note)::text, note) <> note OR coalesce(sqlc.narg(work)::text, work) <> work))
+  THEN now() ELSE phase_at END,
  note = coalesce(sqlc.narg(note)::text, note), work = coalesce(sqlc.narg(work)::text, work),
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END,
@@ -128,7 +130,7 @@ WHERE id = ANY(@ids::text[]) AND state = 'open';
 
 -- name: ProblemsStale :exec
 -- Working for longer than stuck_hours: stuck.
-UPDATE problem SET phase = 'stuck', phase_at = now(), wake_reason = coalesce(wake_reason, 'changed')
+UPDATE problem SET phase = 'stuck', phase_at = now()
 WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => @stuck_hours::int);
 
 -- name: ProblemStallExists :one
@@ -139,7 +141,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::t
 -- oldest new problem, and its last run.
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
- (SELECT min(p.opened_at) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+ (SELECT min(CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
@@ -272,3 +274,25 @@ JOIN task t ON t.id = coalesce(
 )
 WHERE p.id = sqlc.arg(id)::text AND t.tombstoned_at IS NULL
  AND t.project_id = coalesce(p.project_id, (SELECT b.project_id FROM bot b WHERE b.id = p.owner_bot_id AND b.tombstoned_at IS NULL));
+
+-- name: ProblemStuckClusters :many
+WITH stuck AS (
+ SELECT seq, coalesce(project_id, '')::text AS project, lower(btrim(source)) AS source,
+   btrim(regexp_replace(
+     regexp_replace(lower(coalesce(nullif(data->>'reason', ''), nullif(data->>'normalizedProblem', ''),
+       nullif(rule, ''), text)),
+       '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\m(t-[a-z0-9]+-[0-9]+|p-[0-9]+)\M', '<ref>', 'g'),
+     '[[:space:]]+', ' ', 'g'), ' .') AS reason, phase_at
+ FROM problem
+ WHERE state = 'open' AND phase = 'stuck' AND source <> 'stuck-cluster'
+   AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
+), sampled AS (
+ SELECT *, row_number() OVER (PARTITION BY project, source, reason ORDER BY seq) AS sample
+ FROM stuck
+)
+SELECT project::text, source::text, reason::text, count(*) AS victims,
+       (min(phase_at) <= sqlc.arg(observed_at)::timestamptz - interval '4 hours')::bool AS due,
+       array_agg(seq ORDER BY seq) FILTER (WHERE sample <= 3)::bigint[] AS examples
+FROM sampled
+GROUP BY project, source, reason
+ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "C";

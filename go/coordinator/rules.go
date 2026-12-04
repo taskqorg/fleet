@@ -38,6 +38,8 @@ var (
 	rulesMu        sync.Mutex
 	rulesLast      time.Time
 	rulesFindings  []contract.Finding
+	rulesDigests   map[string]string
+	rulesDigestAt  time.Time
 	rulesSince     = map[string]string{} // cause to when it first fired, while it keeps firing
 	rulesDropped   int64                 // the writer's drop count when it last rose
 	rulesDroppedAt time.Time             // when it last rose
@@ -57,6 +59,7 @@ func init() {
 // rulesPass runs every rule, groups the findings and syncs them as questions. With no span store the span rules are
 // skipped; with the store refusing, every rule is skipped (problem:telemetry:clickhouse covers it).
 func rulesPass(ctx context.Context, a *App) error {
+	digestFindings, digestErr := digestStateRules(ctx, a)
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
 	more, active, err := stateRules(ctx, a)
 	if err != nil {
@@ -143,9 +146,70 @@ func rulesPass(ctx context.Context, a *App) error {
 		return err
 	}
 	rulesMu.Lock()
-	rulesLast, rulesFindings = time.Now(), fs
+	rulesLast, rulesFindings = time.Now(), append(fs, digestFindings...)
+	sort.Slice(rulesFindings, func(i, j int) bool { return rulesFindings[i].Cause < rulesFindings[j].Cause })
 	rulesMu.Unlock()
-	return errors.Join(spanErr, diskErr)
+	return errors.Join(spanErr, diskErr, digestErr)
+}
+
+// digestStateRules has a separate sync source so an unavailable digest observation
+// cannot clear its Problems or interrupt the other PostgreSQL and span rules.
+func digestStateRules(ctx context.Context, a *App) ([]contract.Finding, error) {
+	at := time.Now()
+	var signals operationsSignals
+	snapshots := map[string]string{}
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		signals, err = readOperationsSignals(q, at, nil)
+		if err != nil {
+			return err
+		}
+		duties, err := problemDuties(q)
+		if err != nil {
+			return err
+		}
+		for _, duty := range duties {
+			if !duty.system || snapshots[duty.project] != "" {
+				continue
+			}
+			scoped, err := readOperationsSignals(q, at, &duty.project)
+			if err != nil {
+				return err
+			}
+			snapshots[duty.project] = scoped.digest()
+		}
+		return nil
+	})
+	rulesMu.Lock()
+	if err != nil {
+		rulesDigests = nil
+		rulesMu.Unlock()
+		return nil, err
+	}
+	rulesDigests, rulesDigestAt = snapshots, at
+	since := make(map[string]string)
+	for _, f := range rulesFindings {
+		since[f.Cause] = f.Since
+	}
+	rulesMu.Unlock()
+	findings := signals.findings()
+	current := make([]Problem, 0, len(findings))
+	for i := range findings {
+		f := &findings[i]
+		f.Since = firstString(since[f.Cause], at.UTC().Format(time.RFC3339))
+		message := *f.Text
+		if f.Rule == "activity-flood" {
+			// The system Problem can be delivered into a project conversation.
+			// Cross-project activity labels stay in the full-access findings.
+			message = fmt.Sprintf("Activity flood: %d patterns exceed 50 rows and 25%% of system activity over 3h. See telemetry_findings for the grouped evidence.", int(f.Value))
+		}
+		current = append(current, Problem{Cause: f.Cause, Rule: f.Rule, Text: message, RefreshText: true, RefreshData: true,
+			Data: ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}})
+	}
+	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
+		return problemsSync(q, "digest-rules", current)
+	})
+	return findings, err
 }
 
 // ruleProblemData: the data of a rule finding's problem (Problem.Data, problems.go, is still a map).

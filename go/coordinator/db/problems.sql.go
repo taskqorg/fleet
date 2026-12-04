@@ -323,7 +323,7 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
- (SELECT min(p.opened_at) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+ (SELECT min(CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
@@ -751,6 +751,70 @@ func (q *Queries) ProblemStallExists(ctx context.Context, pattern string) (bool,
 	return exists, err
 }
 
+const problemStuckClusters = `-- name: ProblemStuckClusters :many
+WITH stuck AS (
+ SELECT seq, coalesce(project_id, '')::text AS project, lower(btrim(source)) AS source,
+   btrim(regexp_replace(
+     regexp_replace(lower(coalesce(nullif(data->>'reason', ''), nullif(data->>'normalizedProblem', ''),
+       nullif(rule, ''), text)),
+       '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\m(t-[a-z0-9]+-[0-9]+|p-[0-9]+)\M', '<ref>', 'g'),
+     '[[:space:]]+', ' ', 'g'), ' .') AS reason, phase_at
+ FROM problem
+ WHERE state = 'open' AND phase = 'stuck' AND source <> 'stuck-cluster'
+   AND ($2::text IS NULL OR project_id = $2::text)
+), sampled AS (
+ SELECT seq, project, source, reason, phase_at, row_number() OVER (PARTITION BY project, source, reason ORDER BY seq) AS sample
+ FROM stuck
+)
+SELECT project::text, source::text, reason::text, count(*) AS victims,
+       (min(phase_at) <= $1::timestamptz - interval '4 hours')::bool AS due,
+       array_agg(seq ORDER BY seq) FILTER (WHERE sample <= 3)::bigint[] AS examples
+FROM sampled
+GROUP BY project, source, reason
+ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "C"
+`
+
+type ProblemStuckClustersParams struct {
+	ObservedAt pgtype.Timestamptz
+	ProjectID  *string
+}
+
+type ProblemStuckClustersRow struct {
+	Project  string
+	Source   string
+	Reason   string
+	Victims  int64
+	Due      bool
+	Examples []int64
+}
+
+func (q *Queries) ProblemStuckClusters(ctx context.Context, arg ProblemStuckClustersParams) ([]ProblemStuckClustersRow, error) {
+	rows, err := q.db.Query(ctx, problemStuckClusters, arg.ObservedAt, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemStuckClustersRow
+	for rows.Next() {
+		var i ProblemStuckClustersRow
+		if err := rows.Scan(
+			&i.Project,
+			&i.Source,
+			&i.Reason,
+			&i.Victims,
+			&i.Due,
+			&i.Examples,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemTally = `-- name: ProblemTally :exec
 UPDATE problem SET count = $1::int, seen_at = $2::timestamptz, misses = 0,
  text = coalesce($3, text), data = coalesce($4::jsonb, data)
@@ -779,7 +843,9 @@ func (q *Queries) ProblemTally(ctx context.Context, arg ProblemTallyParams) erro
 
 const problemUpdate = `-- name: ProblemUpdate :exec
 UPDATE problem SET phase = coalesce($1::text, phase),
- phase_at = CASE WHEN $1::text IS NOT NULL AND $1::text <> phase THEN now() ELSE phase_at END,
+ phase_at = CASE WHEN coalesce($1::text, phase) <> phase OR (phase = 'stuck' AND
+  (coalesce($2::text, note) <> note OR coalesce($3::text, work) <> work))
+  THEN now() ELSE phase_at END,
  note = coalesce($2::text, note), work = coalesce($3::text, work),
  quiet_wakes = CASE WHEN $1::text IS NOT NULL OR $2::text IS NOT NULL OR $3::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN $4::bool THEN NULL ELSE coalesce($5::text, question_id) END,
@@ -1095,7 +1161,7 @@ func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerPara
 }
 
 const problemsStale = `-- name: ProblemsStale :exec
-UPDATE problem SET phase = 'stuck', phase_at = now(), wake_reason = coalesce(wake_reason, 'changed')
+UPDATE problem SET phase = 'stuck', phase_at = now()
 WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => $1::int)
 `
 

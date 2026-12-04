@@ -2035,7 +2035,8 @@ CREATE TABLE youtrack_task (
   "assignment_ms" bigint NOT NULL,
   "assignment_authorized" boolean NOT NULL,
   "issue_updated_ms" bigint NOT NULL,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "issue_resolved" boolean
 );
 CREATE FUNCTION fleet_conn_meta_all() RETURNS TABLE(id text, provider text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conversation_state(sid text) RETURNS TABLE(state text) LANGUAGE sql AS $$ SELECT NULL $$;

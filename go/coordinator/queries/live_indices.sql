@@ -344,7 +344,8 @@ WITH eligible_tasks AS MATERIALIZED (
            i.delivery - (i.human + i.agent) AS delivery_part
     FROM task_intervals i
 )
-SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
+SELECT i.id AS task_id,
+       date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
        (extract(epoch FROM (i.landed - i.created_at))*1000)::float8 AS total_ms,
        coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.wait_part) x), 0)::float8 AS human_ms,
        coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.agent_part) x), 0)::float8 AS agent_ms,
@@ -397,6 +398,7 @@ WITH relevant AS MATERIALIZED (
               AND e.ended_at <= sqlc.arg(win_to)::pg_catalog.timestamptz
               AND (e.state = 'succeeded' OR e.last_seen_at IS NOT NULL OR sp.cost_value > 0)))
       AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+      AND (sqlc.narg(task_ids)::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY(sqlc.narg(task_ids)::text[]))
 -- Classify each relevant run once before the hourly fan-out and aggregation.
 ), rated AS MATERIALIZED (
     SELECT e.*, CASE

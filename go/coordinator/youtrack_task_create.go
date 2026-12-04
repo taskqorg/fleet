@@ -11,7 +11,7 @@ import (
 
 type taskYoutrackLink struct {
 	binding db.YoutrackBinding
-	issueID string
+	issue   youtrackIssue
 }
 
 func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
@@ -55,7 +55,7 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 		if err != nil {
 			return err
 		}
-		q.taskYoutrack = &taskYoutrackLink{binding: b, issueID: issue.ID}
+		q.taskYoutrack = &taskYoutrackLink{binding: b, issue: issue}
 		return nil
 	}
 	return errNotFound
@@ -129,13 +129,13 @@ func (l taskYoutrackLink) adopt(q *Request, project, taskID string) error {
 	if _, _, err := youtrackEnabled(q, b); err != nil {
 		return err
 	}
-	n, err := q.db().YoutrackTaskAdopt(q.ctx(), db.YoutrackTaskAdoptParams{Instance: b.Instance, IssueID: l.issueID,
-		BindingID: b.ID, ProjectID: b.ProjectID, TaskID: &taskID})
+	n, err := q.db().YoutrackTaskAdopt(q.ctx(), db.YoutrackTaskAdoptParams{Instance: b.Instance, IssueID: l.issue.ID,
+		BindingID: b.ID, ProjectID: b.ProjectID, TaskID: &taskID, IssueUpdatedMs: l.issue.Updated, IssueResolved: ptr(l.issue.Resolved != nil)})
 	if err != nil {
 		return err
 	}
 	if n == 0 {
 		return fail(409, "YouTrack issue is already correlated")
 	}
-	return youtrackQueueComment(q, b, l.issueID, "link", "link")
+	return youtrackQueueComment(q, b, l.issue.ID, "link", "link")
 }

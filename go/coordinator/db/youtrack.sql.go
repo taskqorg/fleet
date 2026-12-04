@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const youtrackBindingAdvance = `-- name: YoutrackBindingAdvance :exec
+const youtrackBindingAdvance = `-- name: YoutrackBindingAdvance :execrows
 UPDATE youtrack_binding SET cursor_ms = greatest(cursor_ms, $1)
 WHERE id = $2 AND cursor_ms = $3 AND revision = $4 AND NOT disconnected
 `
@@ -22,14 +22,17 @@ type YoutrackBindingAdvanceParams struct {
 	Revision   int32
 }
 
-func (q *Queries) YoutrackBindingAdvance(ctx context.Context, arg YoutrackBindingAdvanceParams) error {
-	_, err := q.db.Exec(ctx, youtrackBindingAdvance,
+func (q *Queries) YoutrackBindingAdvance(ctx context.Context, arg YoutrackBindingAdvanceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, youtrackBindingAdvance,
 		arg.CursorMs,
 		arg.ID,
 		arg.PreviousMs,
 		arg.Revision,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const youtrackBindingConfigure = `-- name: YoutrackBindingConfigure :one
@@ -581,6 +584,30 @@ func (q *Queries) YoutrackInboxInsert(ctx context.Context, arg YoutrackInboxInse
 	return result.RowsAffected(), nil
 }
 
+const youtrackIssueObserveResolution = `-- name: YoutrackIssueObserveResolution :exec
+UPDATE youtrack_task SET issue_updated_ms = $1, issue_resolved = $2::bool
+WHERE binding_id = $3 AND issue_id = $4
+  AND (issue_updated_ms < $1 OR
+       issue_updated_ms = $1 AND issue_resolved IS DISTINCT FROM $2::bool)
+`
+
+type YoutrackIssueObserveResolutionParams struct {
+	IssueUpdatedMs int64
+	IssueResolved  bool
+	BindingID      string
+	IssueID        string
+}
+
+func (q *Queries) YoutrackIssueObserveResolution(ctx context.Context, arg YoutrackIssueObserveResolutionParams) error {
+	_, err := q.db.Exec(ctx, youtrackIssueObserveResolution,
+		arg.IssueUpdatedMs,
+		arg.IssueResolved,
+		arg.BindingID,
+		arg.IssueID,
+	)
+	return err
+}
+
 const youtrackManagedTask = `-- name: YoutrackManagedTask :one
 SELECT t.id FROM task t JOIN bot_task bt ON bt.task_id = t.id
 WHERE (t.id = $1 OR t.code = $1) AND t.project_id = $2
@@ -655,16 +682,18 @@ func (q *Queries) YoutrackSessionSubject(ctx context.Context, id string) (*strin
 }
 
 const youtrackTaskAdopt = `-- name: YoutrackTaskAdopt :execrows
-INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms)
-VALUES ($1,$2,$3,$4,$5,0,0,false,0) ON CONFLICT DO NOTHING
+INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms,issue_resolved)
+VALUES ($1,$2,$3,$4,$5,0,0,false,$6,$7) ON CONFLICT DO NOTHING
 `
 
 type YoutrackTaskAdoptParams struct {
-	Instance  string
-	IssueID   string
-	BindingID string
-	ProjectID string
-	TaskID    *string
+	Instance       string
+	IssueID        string
+	BindingID      string
+	ProjectID      string
+	TaskID         *string
+	IssueUpdatedMs int64
+	IssueResolved  *bool
 }
 
 func (q *Queries) YoutrackTaskAdopt(ctx context.Context, arg YoutrackTaskAdoptParams) (int64, error) {
@@ -674,6 +703,8 @@ func (q *Queries) YoutrackTaskAdopt(ctx context.Context, arg YoutrackTaskAdoptPa
 		arg.BindingID,
 		arg.ProjectID,
 		arg.TaskID,
+		arg.IssueUpdatedMs,
+		arg.IssueResolved,
 	)
 	if err != nil {
 		return 0, err
@@ -712,7 +743,7 @@ func (q *Queries) YoutrackTaskAttach(ctx context.Context, arg YoutrackTaskAttach
 }
 
 const youtrackTaskByID = `-- name: YoutrackTaskByID :one
-SELECT instance, issue_id, binding_id, project_id, task_id, decision_ms, assignment_ms, assignment_authorized, issue_updated_ms, tombstoned_at FROM youtrack_task WHERE task_id = $1
+SELECT instance, issue_id, binding_id, project_id, task_id, decision_ms, assignment_ms, assignment_authorized, issue_updated_ms, tombstoned_at, issue_resolved FROM youtrack_task WHERE task_id = $1
 `
 
 func (q *Queries) YoutrackTaskByID(ctx context.Context, taskID *string) (YoutrackTask, error) {
@@ -729,12 +760,13 @@ func (q *Queries) YoutrackTaskByID(ctx context.Context, taskID *string) (Youtrac
 		&i.AssignmentAuthorized,
 		&i.IssueUpdatedMs,
 		&i.TombstonedAt,
+		&i.IssueResolved,
 	)
 	return i, err
 }
 
 const youtrackTaskGet = `-- name: YoutrackTaskGet :one
-SELECT instance, issue_id, binding_id, project_id, task_id, decision_ms, assignment_ms, assignment_authorized, issue_updated_ms, tombstoned_at FROM youtrack_task WHERE instance = $1 AND issue_id = $2
+SELECT instance, issue_id, binding_id, project_id, task_id, decision_ms, assignment_ms, assignment_authorized, issue_updated_ms, tombstoned_at, issue_resolved FROM youtrack_task WHERE instance = $1 AND issue_id = $2
 `
 
 type YoutrackTaskGetParams struct {
@@ -756,20 +788,22 @@ func (q *Queries) YoutrackTaskGet(ctx context.Context, arg YoutrackTaskGetParams
 		&i.AssignmentAuthorized,
 		&i.IssueUpdatedMs,
 		&i.TombstonedAt,
+		&i.IssueResolved,
 	)
 	return i, err
 }
 
 const youtrackTaskObserve = `-- name: YoutrackTaskObserve :exec
 UPDATE youtrack_task SET assignment_ms = $1, assignment_authorized = $2,
-  issue_updated_ms = $3
-WHERE instance = $4 AND issue_id = $5
+  issue_updated_ms = $3, issue_resolved = $4::bool
+WHERE instance = $5 AND issue_id = $6 AND issue_updated_ms <= $3
 `
 
 type YoutrackTaskObserveParams struct {
 	AssignmentMs         int64
 	AssignmentAuthorized bool
 	IssueUpdatedMs       int64
+	IssueResolved        bool
 	Instance             string
 	IssueID              string
 }
@@ -779,6 +813,7 @@ func (q *Queries) YoutrackTaskObserve(ctx context.Context, arg YoutrackTaskObser
 		arg.AssignmentMs,
 		arg.AssignmentAuthorized,
 		arg.IssueUpdatedMs,
+		arg.IssueResolved,
 		arg.Instance,
 		arg.IssueID,
 	)
@@ -786,8 +821,8 @@ func (q *Queries) YoutrackTaskObserve(ctx context.Context, arg YoutrackTaskObser
 }
 
 const youtrackTaskReserve = `-- name: YoutrackTaskReserve :execrows
-INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms)
-VALUES ($1,$2,$3,$4,NULL,$5,$6,true,$7) ON CONFLICT DO NOTHING
+INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms,issue_resolved)
+VALUES ($1,$2,$3,$4,NULL,$5,$6,true,$7,false) ON CONFLICT DO NOTHING
 `
 
 type YoutrackTaskReserveParams struct {

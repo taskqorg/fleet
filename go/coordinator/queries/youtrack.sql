@@ -20,7 +20,7 @@ INSERT INTO youtrack_binding(id, project_id, bot_id, instance, remote_project_id
     bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, agent_handoff)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13);
 
--- name: YoutrackBindingAdvance :exec
+-- name: YoutrackBindingAdvance :execrows
 UPDATE youtrack_binding SET cursor_ms = greatest(cursor_ms, @cursor_ms)
 WHERE id = @id AND cursor_ms = @previous_ms AND revision = @revision AND NOT disconnected;
 
@@ -31,16 +31,22 @@ SELECT * FROM youtrack_task WHERE instance = $1 AND issue_id = $2;
 SELECT * FROM youtrack_task WHERE task_id = $1;
 
 -- name: YoutrackTaskReserve :execrows
-INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms)
-VALUES ($1,$2,$3,$4,NULL,$5,$6,true,$7) ON CONFLICT DO NOTHING;
+INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms,issue_resolved)
+VALUES ($1,$2,$3,$4,NULL,$5,$6,true,$7,false) ON CONFLICT DO NOTHING;
 
 -- name: YoutrackTaskAdvance :exec
 UPDATE youtrack_task SET decision_ms = @decision_ms WHERE instance = @instance AND issue_id = @issue_id;
 
 -- name: YoutrackTaskObserve :exec
 UPDATE youtrack_task SET assignment_ms = @assignment_ms, assignment_authorized = @assignment_authorized,
-  issue_updated_ms = @issue_updated_ms
-WHERE instance = @instance AND issue_id = @issue_id;
+  issue_updated_ms = @issue_updated_ms, issue_resolved = @issue_resolved::bool
+WHERE instance = @instance AND issue_id = @issue_id AND issue_updated_ms <= @issue_updated_ms;
+
+-- name: YoutrackIssueObserveResolution :exec
+UPDATE youtrack_task SET issue_updated_ms = @issue_updated_ms, issue_resolved = @issue_resolved::bool
+WHERE binding_id = @binding_id AND issue_id = @issue_id
+  AND (issue_updated_ms < @issue_updated_ms OR
+       issue_updated_ms = @issue_updated_ms AND issue_resolved IS DISTINCT FROM @issue_resolved::bool);
 
 -- name: YoutrackReceiptGet :one
 SELECT woke FROM youtrack_receipt WHERE binding_id = $1 AND issue_id = $2 AND remote_event = $3;
@@ -123,8 +129,8 @@ WHERE (t.id = @task_ref OR t.code = @task_ref) AND t.project_id = @project_id
   AND bt.bot_id = @bot_id AND bt.link_kind IN ('created','managed');
 
 -- name: YoutrackTaskAdopt :execrows
-INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms)
-VALUES ($1,$2,$3,$4,$5,0,0,false,0) ON CONFLICT DO NOTHING;
+INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms,issue_resolved)
+VALUES (@instance,@issue_id,@binding_id,@project_id,sqlc.narg(task_id),0,0,false,@issue_updated_ms,sqlc.narg(issue_resolved)) ON CONFLICT DO NOTHING;
 
 -- name: YoutrackBindingConfigure :one
 UPDATE youtrack_binding SET token_sha256 = @token_sha256, reviewer_user_id = @reviewer_user_id, reviewer_person = @reviewer_person,

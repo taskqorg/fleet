@@ -409,13 +409,18 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	}
 	from := max(b.StartedMs, b.CursorMs-youtrackOverlap.Milliseconds())
 	var failed error
+	var observed []youtrackIssue
 	for _, id := range ids {
 		if id != "" {
-			if _, err := youtrackReadIssue(ctx, call, b, id); err != nil {
+			issue, err := youtrackReadIssue(ctx, call, b, id)
+			if err != nil {
 				if !errors.Is(err, errNotFound) {
 					failed = errors.Join(failed, err)
 				}
 				continue
+			}
+			if issue.Updated <= through {
+				observed = append(observed, issue)
 			}
 		}
 		events, err := youtrackEvents(ctx, call, b, id, from, through)
@@ -443,7 +448,18 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		return failed
 	}
 	return a.store.Write(ctx, nil, []string{"bot:" + b.BotID}, func(q *Request) error {
-		return q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: through, Revision: b.Revision})
+		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: through, Revision: b.Revision})
+		if err != nil || n == 0 {
+			return err
+		}
+		for _, issue := range observed {
+			if err := q.db().YoutrackIssueObserveResolution(q.ctx(), db.YoutrackIssueObserveResolutionParams{
+				BindingID: b.ID, IssueID: issue.ID, IssueUpdatedMs: issue.Updated, IssueResolved: issue.Resolved != nil,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -592,11 +608,12 @@ func youtrackObserve(q *Request, b db.YoutrackBinding, link db.YoutrackTask, iss
 	if assignment != nil && assignment.At >= observedMs {
 		observedMs, authorized = assignment.At, active && !ambiguous && youtrackHandoff(b, assignment)
 	}
-	if observedMs == link.AssignmentMs && authorized == link.AssignmentAuthorized && issue.Updated == link.IssueUpdatedMs {
+	resolved := issue.Resolved != nil
+	if observedMs == link.AssignmentMs && authorized == link.AssignmentAuthorized && issue.Updated == link.IssueUpdatedMs && link.IssueResolved != nil && *link.IssueResolved == resolved {
 		return nil
 	}
 	return q.db().YoutrackTaskObserve(q.ctx(), db.YoutrackTaskObserveParams{Instance: b.Instance, IssueID: issue.ID,
-		AssignmentMs: observedMs, AssignmentAuthorized: authorized, IssueUpdatedMs: issue.Updated})
+		AssignmentMs: observedMs, AssignmentAuthorized: authorized, IssueUpdatedMs: issue.Updated, IssueResolved: resolved})
 }
 
 // A reviewer may leave a reply long before assigning the issue back. Read from the open milestone's notice
