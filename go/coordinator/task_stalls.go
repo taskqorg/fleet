@@ -218,7 +218,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
 	var deadline *time.Time
-	if stage == "manager" || stage == "system" {
+	if stage == "manager" || stage == "system" || stage == "diagnosis" {
 		deadline = new(now.Add(workStallPassWindow))
 	}
 	if err := q.db().WorkStallStage(q.ctx(), db.WorkStallStageParams{
@@ -407,7 +407,7 @@ func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Tim
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
-	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind, false)
+	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind, "")
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
@@ -500,6 +500,13 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if len(ids) == 0 {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
+		stages, err := taskDeliveryStages(q, []string{previous.TaskID})
+		if err != nil {
+			return err
+		}
+		if deliveryInFlight(stages[previous.TaskID]) {
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
 		var e workStallEvidence
 		if err := lenientDecode(p.Data, &e); err != nil {
 			return err
@@ -524,13 +531,29 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		_, err := askWorkStallDecision(q, p, "")
 		return err
 	}
-	if *p.StallStage == "diagnosis" {
-		return admitWorkStallDiagnosis(q, p)
-	}
 	passEnded := previous.PassObservation == "confirmed" &&
 		slices.Contains([]string{"succeeded", "failed", "cancelled"}, previous.PassState)
-	watching := p.Source == "work-stall" && *p.StallStage == "system" && p.Phase == "watching"
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
+	if *p.StallStage == "diagnosis" {
+		if p.StallDeadline == nil && p.Phase == "stuck" {
+			return nil
+		}
+		// Older diagnosis rows have no recorded window. Use the last phase
+		// date to bound the remaining wait without re-admitting their pass.
+		if passEnded || deadlineElapsed || p.StallDeadline == nil && !p.PhaseAt.Add(workStallPassWindow).After(now) {
+			note := "The diagnosis window expired without resolving the work stall."
+			if passEnded {
+				note = "The diagnosis pass ended without resolving the work stall."
+			}
+			updated, err := q.db().WorkStallDiagnosisStuck(q.ctx(), db.WorkStallDiagnosisStuckParams{ID: p.ID, FallbackNote: note})
+			if err != nil || updated == 0 {
+				return err
+			}
+			return audit(q, "problem:"+p.ID, "phase", p.Phase, "stuck", auditExtra{ProjectID: p.ProjectID, Reason: note})
+		}
+		return admitWorkStallDiagnosis(q, p)
+	}
+	watching := p.Source == "work-stall" && *p.StallStage == "system" && p.Phase == "watching"
 	if deadlineElapsed || (passEnded && !watching) {
 		if *p.StallStage == "manager" {
 			bot, err := problemOwner(q, "")
@@ -567,14 +590,11 @@ func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, st
 	if owner == nil {
 		return nil
 	}
-	bot, err := readBotFull(q, *owner)
-	if errors.Is(err, errNotFound) {
-		return nil
-	}
-	if err != nil {
+	bot, err := readStallDutyBot(q, *owner)
+	if err != nil || bot == nil {
 		return err
 	}
-	_, _, _, err = admitBotWake(q, &bot, botWakeReq{
+	_, _, _, err = admitBotWake(q, bot, botWakeReq{
 		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:%s", id, reopened, stage),
 		SentBy: "fleet", Source: "trigger", CheckPause: true, Thread: problemsSubject,
 	})
@@ -585,7 +605,7 @@ func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
 	if p.StallPassID != nil || p.OwnerBotID == nil {
 		return nil
 	}
-	bot, err := readStallDiagnosticBot(q, *p.OwnerBotID)
+	bot, err := readStallDutyBot(q, *p.OwnerBotID)
 	if err != nil || bot == nil {
 		return err
 	}

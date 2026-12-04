@@ -591,7 +591,7 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 		}
 		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "missing_result")
 	}
-	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress)
+	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, "")
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
 	}
@@ -624,9 +624,12 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 	return r, progress, err
 }
 
-func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string) (*agentExecution, error) {
+func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string, dutyReason string) (*agentExecution, error) {
 	input := fmt.Sprintf("Fleet recovery for task %s. Inspect the last execution and its report, resolve any transient blocker within current grants, and resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Recovery turn %d of %d.",
 		firstString(deref(t.Code), t.Title), r.Turns+1, recoveryLimit)
+	if dutyReason != "" {
+		input += "\n\nDuty bot's recovery reason:\n" + dutyReason
+	}
 	continued, err := submitTaskContinuation(q, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input)
 	if err != nil || continued == nil {
 		return continued, err
@@ -890,7 +893,7 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 			continue
 		}
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
-		case "stalled", recoveryRetryRefused, "missing_result":
+		case "stalled", recoveryRetryRefused, "missing_result", "result":
 			stale = append(stale, row.ID)
 		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "problem_unblocked":
 			if row.ExecutionID != "" {
@@ -942,7 +945,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 			return err
 		}
 	case "result":
-		next = " Check the retained report and required artifacts. The duty bot can offer a result that meets the task policy."
+		next = " Check the retained report and required artifacts. Use problem_get to check whether duty can offer the result or retry within the remaining recovery budget."
 	case "reply":
 		next = " Inspect the retained answer and its message receipt. Confirm any external effects before authorizing corrective work."
 	case "abandoned", "wake_failed":
