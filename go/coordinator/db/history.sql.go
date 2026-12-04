@@ -42,10 +42,52 @@ func (q *Queries) HistoryBotNames(ctx context.Context, ids []string) ([]HistoryB
 	return items, nil
 }
 
+const historyExecutionActors = `-- name: HistoryExecutionActors :many
+SELECT e.id, coalesce(r.name, '')::text AS bot_name, coalesce(e.directed_by, s.directed_by, '')::text AS directed_by
+FROM execution e
+LEFT JOIN session s ON s.id = e.session_id
+LEFT JOIN bot b ON b.id = coalesce(e.bot_id, s.bot_id)
+LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE e.id = ANY($1::text[])
+`
+
+type HistoryExecutionActorsRow struct {
+	ID         string
+	BotName    string
+	DirectedBy string
+}
+
+// Both execution and bot lookup use the caller's visibility.
+func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]HistoryExecutionActorsRow, error) {
+	rows, err := q.db.Query(ctx, historyExecutionActors, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryExecutionActorsRow
+	for rows.Next() {
+		var i HistoryExecutionActorsRow
+		if err := rows.Scan(&i.ID, &i.BotName, &i.DirectedBy); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyObjectTitle = `-- name: HistoryObjectTitle :one
 SELECT coalesce(
   (SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = $1::text),
-  (SELECT coalesce(s.title, s.code) FROM session s WHERE s.id = $2::text),
+  (SELECT coalesce(nullif(nullif(s.title, ''), 'Conversation'),
+    nullif(concat_ws(' · ', s.code, coalesce(nullif(concat_ws(' ', t.code, t.title), ''), r.name)), ''))
+   FROM session s
+   LEFT JOIN task t ON t.id = s.task_id
+   LEFT JOIN bot b ON b.id = s.bot_id
+   LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+   WHERE s.id = $2::text),
   (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) FROM experiment x WHERE x.id = $3::text),
   (SELECT coalesce(b.code, b.id) FROM bot b WHERE b.id = $4::text),
   $5::text,
@@ -76,13 +118,22 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 }
 
 const historyRunTitles = `-- name: HistoryRunTitles :many
-SELECT a.seq, left(coalesce(coalesce(t.code || ' ', '') || t.title, nullif(s.title, ''), s.code, a.title), 300)::text AS title
+SELECT a.seq, left(CASE
+  WHEN a.experiment_id IS NOT NULL THEN coalesce(coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial', 'Trial')
+  WHEN nullif(nullif(s.title, ''), 'Conversation') IS NULL
+  THEN coalesce(nullif(concat_ws(' · ', s.code, coalesce(nullif(concat_ws(' ', t.code, t.title), ''), r.name)), ''),
+                nullif(nullif(a.title, ''), 'Conversation'), 'Agent run')
+  ELSE coalesce(coalesce(t.code || ' ', '') || t.title, s.title)
+END, 300)::text AS title
 FROM activity a
-JOIN session s ON s.id = a.session_id
+LEFT JOIN session s ON s.id = a.session_id
+LEFT JOIN experiment x ON x.id = a.experiment_id
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
 LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
+LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
+LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE a.seq = ANY($1::bigint[])
-  AND (a.title IN ('', s.code)
+  AND (nullif(nullif(s.title, ''), 'Conversation') IS NULL OR a.title IN ('', 'Conversation', s.code)
        OR a.title = CASE coalesce(a.detail->>'executionKind', e.kind::text)
           WHEN 'pipeline_run' THEN coalesce(e.pipeline_id, 'Pipeline') || ' run'
           WHEN 'host_job' THEN 'Host job'
