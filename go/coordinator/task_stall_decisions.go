@@ -154,6 +154,10 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if len(e.BlockedTaskCodes) != 0 {
 		text += " " + say(lang, "stall_blocked_tasks", strings.Join(e.BlockedTaskCodes, ", "))
 	}
+	text, err = addWorkStallCardEvidence(q, p, e, &d, text, lang)
+	if err != nil {
+		return "", err
+	}
 	qid, err := askQuestionAs(q, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
 		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
@@ -166,6 +170,25 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	_, err = linkProblemEscalation(q, p.ID, qid)
 	return qid, err
+}
+
+func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *workStallDecision, text, lang string) (string, error) {
+	run, err := executionMaybe(q, e.ExecutionID)
+	if err != nil {
+		return "", err
+	}
+	if run != nil && run.Report != nil {
+		if summary := strings.TrimSpace(deref(run.Report.Summary)); summary != "" {
+			d.CardEvidence = append(d.CardEvidence, say(lang, "stall_worker_report", summary))
+		}
+	}
+	if note := strings.TrimSpace(p.Note); note != "" {
+		d.CardEvidence = append(d.CardEvidence, say(lang, "stall_duty_note", note))
+	}
+	if len(d.CardEvidence) > 0 {
+		text += "\n\n" + strings.Join(d.CardEvidence, "\n\n")
+	}
+	return text, nil
 }
 
 func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
@@ -401,6 +424,8 @@ func init() {
 		"stall_question_ref":  {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
 		"stall_system":        {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},
 		"stall_blocked_tasks": {"Blocked tasks: %s.", "Заблокированные задачи: %s."},
+		"stall_worker_report": {"Worker report: %s", "Отчёт исполнителя: %s"},
+		"stall_duty_note":     {"Duty bot note: %s", "Заметка дежурного бота: %s"},
 		"stall_retry":         {"Retry task", "Повторить запуск"},
 		"stall_diagnose":      {"Diagnose and fix the cause", "Диагностировать и починить причину"},
 		"stall_cancel":        {"Cancel task", "Отменить задачу"},

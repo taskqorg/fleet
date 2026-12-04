@@ -51,6 +51,7 @@ type workStallDecision struct {
 	TaskCode        string        `json:"stallTaskCode,omitempty"`
 	Key             *workStallKey `json:"stallKey,omitempty"`
 	Actions         []string      `json:"stallActions,omitempty"`
+	CardEvidence    []string      `json:"stallCardEvidence,omitempty"`
 }
 
 func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {

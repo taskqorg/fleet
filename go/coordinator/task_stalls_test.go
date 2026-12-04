@@ -188,7 +188,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	if watching.StallDeadline == nil {
 		t.Fatal("system duty pass has no stall deadline")
 	}
-	lifecycleSQL(t, e, "UPDATE problem SET phase='watching' WHERE id=$1", watching.ID)
+	const dutyNote = "The workspace needs an owner decision."
+	lifecycleSQL(t, e, "UPDATE problem SET phase='watching',note=$2 WHERE id=$1", watching.ID, dutyNote)
 	complete(watching)
 	pass(3 * time.Minute)
 	if stillWatching := problem("system", hal0); stillWatching.QuestionID != nil ||
@@ -218,7 +219,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	const cancel = "Отменить задачу"
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text,options FROM question WHERE state='open'
 	 AND addressed_to=$1 AND id=$2`, testOwnerEmail, *owner.QuestionID).Scan(&card, &options); err != nil ||
-		card != code+" Verify the workspace. Не удалось запустить исполнителя." ||
+		!strings.HasPrefix(card, code+" Verify the workspace. Не удалось запустить исполнителя.") ||
+		!strings.Contains(card, "Отчёт исполнителя: "+reason) || !strings.Contains(card, "Заметка дежурного бота: "+dutyNote) ||
 		!slices.Equal(tgChoices(options), []string{retry, diagnose, cancel}) {
 		t.Fatalf("owner inbox text=%q options=%s: %v", card, options, err)
 	}
@@ -313,7 +315,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	var pending, text, markup string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,text,payload FROM telegram_outbox WHERE id=$1 AND chat_id=$2`, outboxID, chat).Scan(&pending, &text, &markup); err != nil ||
 		pending != "pending" || !strings.HasPrefix(text, questionCode+" · "+code+"\n") ||
-		!strings.Contains(text, strings.TrimPrefix(card, code+" ")) || strings.Contains(text, "SHA-256") ||
+		!strings.Contains(text, "Не удалось запустить исполнителя.") ||
+		!strings.Contains(text, "Отчёт исполнителя: "+reason) || !strings.Contains(text, "Заметка дежурного бота: "+dutyNote) ||
 		!strings.Contains(markup, retry) || !strings.Contains(markup, diagnose) || !strings.Contains(markup, cancel) ||
 		!strings.Contains(markup, "qp:"+*owner.QuestionID+":") {
 		t.Fatalf("failed stall card did not retry with actionable copy: %q %q %q (%v)", pending, text, markup, err)

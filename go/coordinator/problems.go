@@ -676,8 +676,11 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		}
 
 		stall.Escalation, stall.Problem = data.Escalation, data.Problem
+		text, err = addWorkStallCardEvidence(q, p, e, &stall, workStallCardText(e, t, "en")+"\n\n"+text, "en")
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
 		data = stall
-		text = workStallCardText(e, t, "en") + "\n\n" + text
 	}
 
 	task, err := q.db().ProblemLinkedTask(q.ctx(), p.ID)
