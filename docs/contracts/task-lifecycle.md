@@ -53,6 +53,8 @@ Before continuing a task session, [reconcile](../designs/fleet-system-management
 
 Delivery polling follows the task's exact linked pull request after the worker exits. For Fleet pull requests outside the recent forge window, reconcile retained merge and release history with verified commit ancestry and current installation evidence. Store the proof and schedule result reconciliation together. On startup, replay the last durable delivery snapshot and requeue idle waiting tasks with retained verified delivery, including when an earlier wake already finished.
 
+Startup also requeues idle waiting tasks with a continuation Problem and a proven [machine subscription take](../designs/fleet-people-access.md#5-director-and-take). The ordinary recovery path checks current scope and authority, repairs the session director, and applies the existing continuation and acceptance requirements.
+
 When delivery and any required live check are verified, settle an eligible automatic result or offer it to a person according to the task's acceptance policy. Reuse a valid open offer and preserve rejection of the selected result. The installed-delivery live-check window starts with the first admitted check for that proof. The reducer preserves existing attempt limits and checks the task's current authority before admitting work.
 
 An idle task waiting for a result with no open question, pending work or delivery in flight needs a task-recovery Problem owned by project duty when the reducer cannot accept or offer a result. Keep the Problem current and clear it when its prerequisite is resolved.

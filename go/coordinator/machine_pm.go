@@ -1,10 +1,36 @@
 package main
 
 import (
+	"errors"
 	"strings"
 
 	"fleet/contract"
 )
+
+// A subscription take can carry a task session from a full-access director to
+// a machine operator with a current grant on that project.
+func machineSubscriptionTake(q *Request, from, holder, project string) (bool, error) {
+	if project == "" || from == holder || !serviceGrantName.MatchString(holder) {
+		return false, nil
+	}
+	director := q.peopleSnapshot().person(from)
+	if director == nil || !fullAccess(director) {
+		return false, nil
+	}
+	return currentMachineTaskDirector(q, holder, project)
+}
+
+func currentMachineTaskDirector(q *Request, name, project string) (bool, error) {
+	p, err := resolveAccessTx(q.ctx(), q.tx, name)
+	var denied *HTTPError
+	if errors.As(err, &denied) && denied.Code == 403 {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return p != nil && p.MachineProjects != nil && hasRole(p, "operator") && mayAccessProjectID(p, project), nil
+}
 
 func machineGrantPermits(p *Person, operation string) bool {
 	switch operation {
@@ -24,9 +50,18 @@ func machineGrantPermits(p *Person, operation string) bool {
 	return false
 }
 
+func machineWorkerReport(p *Person, operation string) bool {
+	return operation == "worker_done" && hasRole(p, "operator")
+}
+
 func machineGrantOp(q *Request, operation string) error {
 	if q.person == nil || q.person.MachineProjects == nil {
 		return nil
+	}
+	if q.host != nil && machineWorkerReport(q.person, operation) {
+		if id := jsonPathString(q.body, "executionId"); id != "" && q.agent == "execution:"+id {
+			return nil
+		}
 	}
 	if !machineGrantPermits(q.person, operation) {
 		switch {

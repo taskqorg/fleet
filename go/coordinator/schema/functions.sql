@@ -942,7 +942,10 @@ CREATE OR REPLACE FUNCTION public.fleet_session_director_immutable()
  RETURNS trigger
  LANGUAGE plpgsql
 AS $function$ BEGIN
- IF OLD.directed_by IS NOT NULL AND OLD.directed_by IS DISTINCT FROM NEW.directed_by THEN RAISE EXCEPTION 'session director is immutable'; END IF;
+ IF OLD.directed_by IS NOT NULL AND OLD.directed_by IS DISTINCT FROM NEW.directed_by AND (
+  NEW.project_id IS DISTINCT FROM OLD.project_id OR NEW.task_id IS DISTINCT FROM OLD.task_id
+  OR NOT fleet_session_machine_take(OLD.id, NEW.directed_by, NULL)
+ ) THEN RAISE EXCEPTION 'session director is immutable'; END IF;
  RETURN NEW;
 END $function$;
 
@@ -1051,6 +1054,26 @@ BEGIN
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN greatest(0::bigint, all_n - vis_n);
 END $function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_session_machine_take(session_id text, holder text, execution_id text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ SELECT EXISTS (
+  SELECT 1 FROM session s JOIN task t ON t.id=s.task_id AND t.project_id=s.project_id
+  JOIN execution e ON e.session_id=s.id AND e.task_id=t.id AND e.project_id=t.project_id
+  WHERE s.id=$1 AND $2 ~ '^fleet-machine-[a-z0-9][a-z0-9-]{0,47}$'
+   AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.tombstoned_at IS NULL
+   AND s.bot_id IS NULL AND s.pipeline_run_id IS NULL
+   AND coalesce(nullif(s.payload->>'deliveryId',''), s.task_id)=s.task_id
+   AND t.tombstoned_at IS NULL AND t.directed_by=$2 AND t.taken_from=s.directed_by
+   AND ($3 IS NULL OR e.id=$3) AND e.kind='agent_run' AND e.directed_by=$2
+   AND e.tombstoned_at IS NULL AND e.observation='confirmed' AND e.account_id IS NOT NULL
+   AND e.data @> jsonb_build_object('takenFrom', s.directed_by,
+    'effectiveAccount', jsonb_build_object('accountId', e.account_id, 'holder', $2, 'taken', true))
+ )
+$function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_session_resource_lineage(row_id text, total_only boolean)
  RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb)

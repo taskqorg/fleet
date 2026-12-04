@@ -200,7 +200,9 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return r, fmt.Errorf("worker-done record without an id")
 		}
 		p := workerDonePayload{Action: r.Action, At: r.At, Code: r.Code, Duplicate: r.Duplicate, Reason: r.Reason, Report: r.Report}
-		return r, q.db().WorkerDonePut(q.ctx(), db.WorkerDonePutParams{ID: *r.Id, ExecutionID: strPtr(r.ExecutionId), Payload: jsonBytes(p)})
+		return r, q.db().WorkerDonePut(q.ctx(), db.WorkerDonePutParams{
+			ID: *r.Id, ExecutionID: strPtr(r.ExecutionId), ProjectID: strPtr(e.ProjectID), Payload: jsonBytes(p),
+		})
 	}
 	reject := func(code, reason string) (contract.WorkerDoneReply, error) {
 		id, at := newID(), nowMs()
@@ -818,7 +820,7 @@ func agentMay(p *Person, name string) bool {
 func agentTools(p *Person, designer bool) []string {
 	out := []string{}
 	for n := range operations {
-		if p != nil && p.MachineProjects != nil && !machineGrantPermits(p, n) {
+		if p != nil && p.MachineProjects != nil && !machineGrantPermits(p, n) && !machineWorkerReport(p, n) {
 			continue
 		}
 		if designer && !contract.FleetDesignerAgentTool(n) {

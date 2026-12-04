@@ -46,6 +46,12 @@ SELECT * FROM session WHERE id=$1 FOR UPDATE;
 -- name: SessionsByStartRequest :many
 SELECT * FROM session WHERE payload->>'startRequest' = @start_request::text ORDER BY seq;
 
+-- name: SessionMachineTakeRecorded :one
+SELECT fleet_session_machine_take(@session_id::text, @holder::text, @execution_id::text)::boolean;
+
+-- name: SessionSetMachineDirector :exec
+UPDATE session SET directed_by = @holder::text, updated_at=now() WHERE id = @id;
+
 -- name: SessionPut :exec
 INSERT INTO session(id, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at,
  parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id,
