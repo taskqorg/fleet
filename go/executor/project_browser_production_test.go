@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -479,6 +480,109 @@ func TestProjectBrowserManagedGenerationFence(t *testing.T) {
 		t.Fatalf("expected one authenticated navigation, got %q", calls)
 	}
 }
+
+// Browser diagnostics must classify terminal events without exposing request data
+// or propagating a correlation header to anything except a same-origin read.
+func TestProjectBrowserRequestOutcomes(t *testing.T) {
+	const origin = contract.ProductionBrowserOrigin
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	module := filepath.Join(dir, "fixture.cjs")
+	noErr(t, os.WriteFile(module, []byte(browserProductionFixture+browserRequestOutcomeFixture), 0o600))
+	cfg := M{"module": module, "executable": module, "production": M{"origin": origin}, "timeoutMs": 5000,
+		"requestOutcomeTraceOrigin": origin,
+		"requestOutcomeOps":         map[string]bool{"system_versions": true, "sessions_list": true, "questions_list": true, "person_settings_set": false}}
+	pipe, err := browserPipe(M{"clientId": "invented-fleet-id", "clientSecret": "invented-fleet-secret"})
+	noErr(t, err)
+	defer pipe.Close()
+	cmd := browserCommand(cfg, dir, false)
+	cmd.ExtraFiles = []*os.File{pipe}
+	cmd.Stdin = strings.NewReader(`
+{"id":1,"method":"tools/call","params":{"name":"request_outcomes","arguments":{"action":"start","origin":"https://outside.invalid"}}}
+{"id":2,"method":"tools/call","params":{"name":"request_outcomes","arguments":{"action":"start","origin":"https://fleet.ufobe.com"}}}
+{"id":3,"method":"tools/call","params":{"name":"navigate","arguments":{"url":"https://fleet.ufobe.com"}}}
+{"id":4,"method":"tools/call","params":{"name":"request_outcomes","arguments":{"action":"read"}}}
+{"id":5,"method":"tools/call","params":{"name":"request_outcomes","arguments":{"action":"read"}}}
+{"id":6,"method":"tools/call","params":{"name":"close"}}
+{"id":7,"method":"tools/call","params":{"name":"request_outcomes","arguments":{"action":"read"}}}
+`)
+	out, err := cmd.CombinedOutput()
+	noErr(t, err)
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 7 || decM(lines[0])["error"] == nil || decM(lines[6])["error"] == nil {
+		t.Fatal("expected the out-of-scope start and the read after close to be refused")
+	}
+	read := func(line string) M {
+		t.Helper()
+		result := jObj(decM(line), "result")
+		content := jArr(result, "content")
+		if len(content) != 1 {
+			t.Fatalf("request outcomes reply missing: %s", line)
+		}
+		return decM(jStr(content[0], "text"))
+	}
+	diagnostic := read(lines[3])
+	requests := jArr(diagnostic, "requests")
+	if len(requests) != 5 || len(jArr(read(lines[4]), "requests")) != 0 ||
+		strings.Contains(lines[3], "invented-") || strings.Contains(lines[3], "https://") {
+		t.Fatalf("invalid capture or drain: %s", lines[3])
+	}
+	want := []string{"response", "cancelled", "error", "response", "response"}
+	names := []string{"document_navigation", "questions_list", "sessions_list", "person_settings_set", "system_versions"}
+	idFormat := regexp.MustCompile(`^[0-9a-f]{32}$`)
+	for i, request := range requests {
+		if jStr(request, "operation") != names[i] || jStr(request, "outcome") != want[i] ||
+			!idFormat.MatchString(jStr(request, "requestId")) || jAt(request, "navigationStartedAtMs") != json.Number("1000000") ||
+			jAt(request, "durationMs") != json.Number("5") {
+			t.Fatalf("unexpected sanitized request at index %d: %v", i, request)
+		}
+	}
+	if jAt(requests[4], "status") != json.Number("200") ||
+		!strings.Contains(lines[2], "00-"+jStr(requests[4], "requestId")+"-") {
+		t.Fatal("coordinator trace ID did not match the recorded read")
+	}
+}
+
+const browserRequestOutcomeFixture = `
+const event = (method, params, sessionId='fixture') => socket.deliver({method:'Network.'+method,sessionId,params});
+page.goto = async url => {
+  const start = (requestId,path,type,method,frameId='fixture-frame') => event('requestWillBeSent',{
+    requestId, frameId, type, wallTime:1000, timestamp:500, documentURL:url,
+    request:{url:origin+path,method,headers:{Cookie:cookie},postData:token}
+  });
+  const ok = requestId => {
+    event('responseReceived',{requestId,response:{status:200,headers:{Cookie:cookie}}});
+    event('loadingFinished',{requestId,timestamp:500.005});
+  };
+  start('navigation','/invented-path','Document','GET');
+  ok('navigation');
+  start('cancel','/api/ops/questions_list?secret='+token,'Fetch','POST');
+  event('loadingFailed',{requestId:'cancel',timestamp:500.005,canceled:true,errorText:token});
+  start('error','/api/ops/sessions_list','XHR','POST');
+  event('loadingFailed',{requestId:'error',timestamp:500.005,errorText:token});
+  start('frame','/api/ops/system_versions','Fetch','POST','other-frame');
+  ok('frame');
+  const pause = async (name,networkId,site='same-origin',redirectedRequestId) => {
+    const requestId = 'pause-'+networkId;
+    const answered = new Promise(resolve => intercepted.set(requestId,resolve));
+    socket.deliver({method:'Fetch.requestPaused',sessionId:'fixture',params:{
+      requestId,networkId,redirectedRequestId,frameId:'fixture-frame',resourceType:'Fetch',
+      request:{url:origin+'/api/ops/'+name,method:'POST',headers:{'Sec-Fetch-Site':site}}
+    }});
+    return (await answered).params.headers.find(h=>h.name==='traceparent')?.value;
+  };
+  start('write','/api/ops/person_settings_set','Fetch','POST');
+  assert.equal(await pause('person_settings_set','write'),undefined);
+  ok('write');
+  assert.equal(await pause('system_versions','cross-site','cross-site'),undefined);
+  assert.equal(await pause('system_versions','redirect','same-origin','prior-interception'),undefined);
+  const trace = await pause('system_versions','read'); // Fetch arrives before Network.
+  start('read','/api/ops/system_versions','Fetch','POST');
+  ok('read');
+  assert.match(trace,/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
+  page.title = async () => trace;
+};
+`
 
 const browserProductionFixture = `
 const assert = require('node:assert/strict');
