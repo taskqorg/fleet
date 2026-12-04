@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { designerSource, packOverlay, hash, verifyRequestedSource } from '../../deploy/design-verifier/designer-source.mjs';
 import { checkFixture } from '../../deploy/design-verifier/designer-fixture.mjs';
-import { validateReplay } from '../../deploy/design-verifier/designer-replay.mjs';
+import { validateCases, validateReplay } from '../../deploy/design-verifier/designer-replay.mjs';
+import { loadPolicy } from '../../deploy/design-verifier/parity.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
-import { appOriginalsFixture, projectSetupFixture } from '../../scripts/app-originals-fixture.ts';
+import { appOriginalsFixture, historyFixture, liveFixture, projectSetupFixture, systemAccessFixture } from '../../scripts/app-originals-fixture.ts';
 
 test('private import captures detached worktree without writing its Git metadata and replays exactly', t => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-originals-'));
@@ -76,7 +77,7 @@ test('private import captures detached worktree without writing its Git metadata
 });
 
 test('the designer fixture uses exact synthetic requests on real paths', async () => {
-  for (const { scenario } of [...appOriginalsFixture.cases, ...projectSetupFixture.cases]) {
+  for (const { scenario } of [...appOriginalsFixture.cases, ...projectSetupFixture.cases, ...historyFixture.cases]) {
     const files = { '/index.html': Buffer.from('<script type="module" src="/assets/main-test.js"></script>').toString('base64'),
       '/assets/main-test.js': Buffer.from('export const fixture = true').toString('base64') };
     const site = await openSite(files, scenario, true);
@@ -104,6 +105,49 @@ test('the designer fixture uses exact synthetic requests on real paths', async (
       await site.close();
     }
   }
+});
+
+test('History keeps its own route, fixture reads and four cells in designer replay and protected policy', () => {
+  const entry = new URL('../../deploy/design-verifier/designer.mjs', import.meta.url);
+  const fixture = JSON.parse(execFileSync(process.execPath, [entry.pathname, 'fixture', 'history']));
+  assert.deepEqual(fixture, historyFixture);
+  const [home, filtered] = fixture.cases;
+  assert.equal(home.scenario.start, '/history');
+  assert.equal(home.scenario.target, '/history');
+  assert.equal(filtered.scenario.start, '/history?section=lab');
+  assert.equal(filtered.scenario.target, '/history?kind=run&outcome=failed');
+  for (const existing of [appOriginalsFixture, projectSetupFixture, liveFixture, systemAccessFixture]) checkFixture(existing);
+
+  const sha = 'a'.repeat(64);
+  const policy = data => loadPolicy(() => JSON.stringify({ version: 2, paths: [],
+    cases: Object.fromEntries(data.cases.map(({ scopeKey, scenario }) => [scopeKey, { ...scenario, recipe: sha, sourceSha256: sha }])),
+  }));
+  assert.deepEqual(Object.keys(policy(fixture).cases), fixture.cases.map(item => item.scopeKey));
+  for (const change of [
+    item => { item.scopeKey = 'pages/projects/setup:overview'; },
+    item => { item.scenario.target = '/projects/TST/setup'; },
+    item => { item.scenario.landmark = '[data-ui=app-shell]'; },
+    item => { item.scenario.responses = item.scenario.responses.filter(row => row.request.section !== 'lab'); },
+    item => { item.scenario.responses.find(row => row.request.outcome === 'failed').reply.entries[0].outcome = 'ok'; },
+  ]) {
+    const copy = structuredClone(fixture);
+    change(copy.cases[1]);
+    assert.throws(() => checkFixture(copy), /History must use its canonical route/);
+    assert.throws(() => policy(copy), /Invalid protected app route policy/);
+  }
+
+  const cases = fixture.cases.map((item, index) => ({
+    scopeKey: item.scopeKey, recipe: sha, recipeFile: `case-${index + 1}-recipe.json`, recipeSha256: sha,
+    frames: captureMatrix.map(cell => ({
+      ...cell, file: `case-${index + 1}-${cell.viewport}-${cell.theme}.png`, sha256: sha, bytes: 123, routes: [item.scenario.target],
+    })),
+  }));
+  assert.ok(validateCases(cases, fixture));
+  cases[0].frames[0].routes = ['/projects/TST/setup'];
+  assert.equal(validateCases(cases, fixture), false);
+  cases[0].frames[0].routes = ['/history'];
+  cases[1].frames.pop();
+  assert.equal(validateCases(cases, fixture), false);
 });
 
 test('Project Setup producer and replay bind the two canonical cases and their exact synthetic reads', () => {

@@ -34,6 +34,7 @@ export async function openSite(files, scenario, designer = false) {
   const fixtures = new Map(scenario.responses.map(f => [key(f.op, f.request), f.reply]));
   if (fixtures.size !== scenario.responses.length) throw new Error('duplicate fixture request');
   const imageFlow = isImageFlow(scenario.flow);
+  const history = scenario.target === '/history' || scenario.flow === 'history-filters';
   const openSignal = imageFlow && scenario.thumbnail ? '/_fleet_image_open/' + randomBytes(16).toString('hex') : null;
   const media = new Map();
   if (imageFlow) for (const item of [scenario.image, ...(scenario.thumbnail ? [scenario.thumbnail] : [])]) {
@@ -102,7 +103,7 @@ export async function openSite(files, scenario, designer = false) {
       }
       // The app checks its served release assets with a same-origin GET /home.
       // Keep this fixed bootstrap fetch distinct from the scenario's final route.
-      const releaseProbe = (designer || imageFlow) && url.pathname === '/home' && !url.search;
+      const releaseProbe = (designer || imageFlow || history) && url.pathname === '/home' && !url.search;
       const name = allowed.has(url.pathname + url.search) || releaseProbe ? '/index.html' : url.pathname;
       const type = mime.get(name.split('.').at(-1));
       if (!type || !Object.hasOwn(files, name)) {

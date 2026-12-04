@@ -4,6 +4,12 @@ import { readFileSync } from 'node:fs';
 import { openSite, visualReady } from './site.mjs';
 import { imageJourney, isImageFlow, registerImageOpenSelector } from './image-journey.mjs';
 
+const historySteps = [
+  ['Widen: remove Lab', '/history'],
+  ['Runs', '/history?kind=run'],
+  ['Failed', '/history?kind=run&outcome=failed'],
+];
+
 const options = {
   executablePath: '/opt/fleet-design-runtime/chromium/chrome-headless-shell-linux64/chrome-headless-shell',
   chromiumSandbox: true,
@@ -51,6 +57,16 @@ async function capture(browser, { files, main, scenario, clock }, frame, designe
         await at(scenario.start);
         journey = await imageJourney(page, scenario, frame, site.origin, settle, value => { step = value; }, site.openSignal);
         if (!designer) await at(scenario.target);
+      } else if (scenario.flow === 'history-filters') {
+        await at(scenario.start);
+        const history = page.locator('[data-ui=history]');
+        for (const [label, target] of historySteps) {
+          step = label;
+          // Wait for each state's read to render before issuing the next action.
+          await history.locator('[data-ui=history-list]').waitFor({ state: 'visible' });
+          await history.getByRole('button', { name: label, exact: true }).click();
+          await at(target);
+        }
       } else if (scenario.flow === 'bot' || scenario.flow === 'back') {
         await at(scenario.start);
         await page.getByRole('button', { name: 'Talk to it', exact: true }).click();
@@ -100,7 +116,9 @@ async function capture(browser, { files, main, scenario, clock }, frame, designe
           !site.used.has(main) || page.url() !== absolute(observedEnd))
         return { blocked: { observed, missing: [...site.missing], unmet, forbidden, pageError, popup,
           ...(designer && { unmatched: [...site.unmatched], unmatchedOmitted: site.unmatchedOmitted(), outside }) } };
-      return { observed, png: png.toString('base64'), ...(journey && { imageJourney: journey.evidence }) };
+      // Designer replay retains the final route. Protected parity receipts retain the whole journey.
+      const routes = designer && scenario.flow === 'history-filters' ? [observedEnd] : observed;
+      return { observed: routes, png: png.toString('base64'), ...(journey && { imageJourney: journey.evidence }) };
     } catch {
       return { blocked: { observed, missing: [...site.missing], routeOrLandmark: 'unconfirmed', pageError, popup,
         ...(step && { step }), ...(designer && { unmatched: [...site.unmatched], unmatchedOmitted: site.unmatchedOmitted(), outside }) } };

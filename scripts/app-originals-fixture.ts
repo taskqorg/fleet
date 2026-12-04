@@ -216,3 +216,41 @@ export const liveFixture = {
 export const systemAccessFixture = {
   version: 1, clock, cases: [liveAccessCase('/system/access', accessReads)],
 };
+
+const historyHome = '/history';
+const historyLab = '/history?section=lab';
+const historyFailed = '/history?kind=run&outcome=failed';
+const historyLandmark = '[data-ui=app-shell] [data-ui=history] [data-ui=history-list]';
+
+type HistoryEntry = Ops['history_view']['reply']['entries'][number];
+const historyEntry: HistoryEntry = {
+  seq: 1, at: clock - 1_000, firstAt: clock - 1_000, n: 1, kind: 'run', verb: 'failed', outcome: 'failed',
+  section: 'work', subject: 'execution:fixture-run', title: 'Synthetic check', actor: null,
+  projectId: project, taskId: null, sessionId: null, hostId: null, botId: null, experimentId: null, detail: null,
+};
+const historyLabEntry: HistoryEntry = {
+  ...historyEntry, seq: 2, section: 'lab', kind: 'lab', verb: 'decided', outcome: 'info',
+  subject: 'experiment:fixture-experiment', title: 'Synthetic experiment',
+};
+const historyRead = (request: Ops['history_view']['request'], entries: HistoryEntry[]) =>
+  response('history_view', request, { entries, nextCursor: null, scopeTitle: null }, true);
+const historySettings = { ...settings, lastViews: { history: historyHome } };
+const historyDefaultReads = [
+  ...shared.filter(row => row.op !== 'boot' && row.op !== 'person_settings_get'),
+  response('boot', {}, { person: 'known', me, settings: historySettings, cursor: 0 }, true),
+  response('person_settings_get', {}, historySettings),
+  historyRead({}, [historyLabEntry, historyEntry]),
+];
+
+export const historyFixture = {
+  version: 1, clock, cases: [
+    { scopeKey: 'pages/history/app-shell:default', scenario: {
+      start: historyHome, target: historyHome, flow: 'open', landmark: historyLandmark, responses: historyDefaultReads,
+    } },
+    { scopeKey: 'pages/history/app-shell:failed-runs', scenario: {
+      start: historyLab, target: historyFailed, flow: 'history-filters', landmark: historyLandmark,
+      responses: [...historyDefaultReads, historyRead({ section: 'lab' }, [historyLabEntry]),
+        historyRead({ kinds: ['run'] }, [historyEntry]), historyRead({ kinds: ['run'], outcome: 'failed' }, [historyEntry])],
+    } },
+  ],
+};
