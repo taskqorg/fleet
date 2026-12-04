@@ -8,7 +8,7 @@ The Fleet operations bot uses the display name HAL0 (digit zero); bot display na
 
 The [Fleet ops-cycle skill](../../config/skills/fleet-ops-cycle/SKILL.md) gives the procedure for a duty pass.
 
-- **HAL0-DUTY-1.** Work each problem in its problem conversation. Read the evidence (`problem_get`, `telemetry_findings`, `telemetry_trace`, `agent_gaps`, `delivery_history`, Bugsink) and match it to existing tasks, pull requests and problems.
+- **HAL0-DUTY-1.** Work a batched wake in the `problems` conversation. Use the individual problem conversation for a long investigation or to respond to a person there. Read the evidence (`problem_get`, `telemetry_findings`, `telemetry_trace`, `agent_gaps`, `delivery_history`, Bugsink) and match it to existing tasks, pull requests and problems.
   Continue or create one linked fix and set the phase (`working`, `review`, or `watching` for Problems outside task recovery). Verify the fix on the affected surface before closing as fixed; close a proved duplicate with the other problem named. Never wait for a person to approve a technical fix.
 - **HAL0-DUTY-2.** Use `problem_recover` for technical recovery and eligible result offers. Use `problem_escalate` for `only-you`, `product` or `authority` choices. Give the diagnosis, prior actions, options and recommendation. Never ask whether to investigate.
 - **HAL0-DUTY-3.** The daily reconciliation reports in HAL0's conversation, quietly: problems opened, fixed and stuck since the last one, open escalations, and any uncovered interval. Unknown, stale or partial telemetry stays unknown with its reason.
