@@ -641,8 +641,8 @@ func (q *Queries) ProblemQuestionOpen(ctx context.Context, id string) (bool, err
 
 const problemQuietWake = `-- name: ProblemQuietWake :exec
 UPDATE problem SET woken_at = now(), wake_reason = NULL, quiet_wakes = quiet_wakes + 1,
- phase = CASE WHEN quiet_wakes + 1 >= $1::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
- phase_at = CASE WHEN quiet_wakes + 1 >= $1::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
+ phase = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= $1::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
+ phase_at = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= $1::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
 WHERE id = ANY($2::text[]) AND state = 'open'
 `
 
@@ -1174,11 +1174,14 @@ func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerPara
 }
 
 const problemsStale = `-- name: ProblemsStale :exec
-UPDATE problem SET phase = 'stuck', phase_at = now()
-WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => $1::int)
+UPDATE problem SET phase = CASE WHEN source = 'stuck-cluster' THEN 'working' ELSE 'stuck' END, phase_at = now()
+WHERE state = 'open' AND (
+ (source <> 'stuck-cluster' AND phase = 'working' AND phase_at < now() - make_interval(hours => $1::int))
+ OR (source = 'stuck-cluster' AND phase = 'stuck')
+)
 `
 
-// Working for longer than stuck_hours: stuck.
+// Mark stale individual Problems stuck and restore older stuck summaries to working.
 func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 	_, err := q.db.Exec(ctx, problemsStale, stuckHours)
 	return err
