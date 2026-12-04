@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"math"
 	"slices"
 	"sort"
@@ -44,7 +45,15 @@ type limitObs struct {
 
 // limitHistory keeps recent readings and the latest older reading per subscription, period and UTC hour.
 func limitHistory(ctx context.Context, a *App, since int64, links quotaLinks) (map[string]map[string][]limitObs, error) {
-	rs, err := connDB(ctx, a).LimitReadingsSince(ctx, time.UnixMilli(since))
+	var verifiedAccounts []string
+	for account, proof := range links.members {
+		if proof != "" {
+			verifiedAccounts = append(verifiedAccounts, account)
+		}
+	}
+	rs, err := connDB(ctx, a).LimitReadingsSince(ctx, db.LimitReadingsSinceParams{
+		Since: time.UnixMilli(since), VerifiedAccounts: verifiedAccounts,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -81,9 +90,7 @@ func limitHistory(ctx context.Context, a *App, since int64, links quotaLinks) (m
 		out[account][period] = append(history, o)
 	}
 	for _, r := range rs {
-		if links.members[r.AccountID] == "" {
-			add(r.AccountID, r.Reading, r.UpdatedAt.UnixMilli())
-		}
+		add(r.AccountID, r.Reading, r.UpdatedAt.UnixMilli())
 	}
 	if len(links.members) != 0 {
 		verified, err := quotaReadings(ctx, a, links, time.UnixMilli(since), nil)

@@ -558,7 +558,7 @@ WITH quota_commands AS MATERIALIZED (
  WHERE x.account_id=ANY($2::text[]) AND c.host_id=x.host_id
  AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
   OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
-), readings AS (
+), readings AS NOT MATERIALIZED (
  SELECT c.account_id::text AS account_id, c.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
   row_number() OVER (PARTITION BY c.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
  FROM quota_commands c JOIN event e ON e.execution_id=c.id
@@ -698,15 +698,17 @@ func (q *Queries) AccountTakesWork(ctx context.Context, account string) (bool, e
 const limitReadingsSince = `-- name: LimitReadingsSince :many
 WITH w AS MATERIALIZED (
  SELECT d.execution_id, d.payload->'data'->'readings' AS readings, d.updated_at, d.seq FROM event d
- WHERE NOT d.delta AND d.type = 'limit_reading' AND d.updated_at >= $1 AND d.archive_sha256 IS NULL
+ WHERE NOT d.delta AND d.type = 'limit_reading' AND d.updated_at >= $1::pg_catalog.timestamptz AND d.archive_sha256 IS NULL
 ), readings AS (
  SELECT x.account_id::text AS account_id, r.value::jsonb AS reading, w.updated_at, w.seq FROM w
  JOIN execution x ON x.id = w.execution_id CROSS JOIN LATERAL jsonb_array_elements(coalesce(w.readings,'[]'::jsonb)) r(value)
  WHERE x.account_id IS NOT NULL
+  AND NOT coalesce(x.account_id = ANY($2::text[]), false)
  UNION ALL
  SELECT x.account_id::text AS account_id, h.reading, h.updated_at, h.event_seq AS seq
  FROM limit_reading_hour h JOIN execution x ON x.id = h.execution_id
- WHERE x.account_id IS NOT NULL AND h.updated_at >= $1
+ WHERE x.account_id IS NOT NULL AND h.updated_at >= $1::pg_catalog.timestamptz
+  AND NOT coalesce(x.account_id = ANY($2::text[]), false)
 ), ranked AS (
  SELECT account_id, reading, updated_at, seq,
   row_number() OVER (PARTITION BY account_id, reading->>'period', date_trunc('hour', updated_at, 'UTC')
@@ -718,6 +720,11 @@ WHERE updated_at >= now() - interval '72 hours' OR recency = 1
 ORDER BY updated_at, seq
 `
 
+type LimitReadingsSinceParams struct {
+	Since            time.Time
+	VerifiedAccounts []string
+}
+
 type LimitReadingsSinceRow struct {
 	AccountID string
 	Reading   []byte
@@ -728,8 +735,8 @@ type LimitReadingsSinceRow struct {
 // (event_limit_reading: one walk of the limit reads with a timestamp filter, both leakproof under row level security), then their runs by
 // primary key; the planner otherwise started from every run that has a subscription and looked up its events (0.4 s
 // on 200k runs, 2026-11-26).
-func (q *Queries) LimitReadingsSince(ctx context.Context, updatedAt time.Time) ([]LimitReadingsSinceRow, error) {
-	rows, err := q.db.Query(ctx, limitReadingsSince, updatedAt)
+func (q *Queries) LimitReadingsSince(ctx context.Context, arg LimitReadingsSinceParams) ([]LimitReadingsSinceRow, error) {
+	rows, err := q.db.Query(ctx, limitReadingsSince, arg.Since, arg.VerifiedAccounts)
 	if err != nil {
 		return nil, err
 	}

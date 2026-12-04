@@ -191,7 +191,7 @@ export function Balancing() {
   const search = useSearch();
   const project = () => new URLSearchParams(search()).get('project') || undefined;
   const [window, setWindow] = createSignal<BalanceWindow>('24h');
-  const read = useView('balance_view', () => ({ project: project(), window: window() }));
+  const read = useView('balance_view', () => ({ project: project(), window: window() }), { quiet: 5000 });
   const projects = useOp('project_list', {});
   const projectName = (id: string) => {
     const name = projects.data?.projects.find(p => p.id === id)?.name;

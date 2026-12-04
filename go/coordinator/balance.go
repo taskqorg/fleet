@@ -14,7 +14,50 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func init() { op("balance_view", balanceView) }
+func init() {
+	op("balance_summary", balanceSummary)
+	op("balance_view", balanceView)
+}
+
+func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.BalanceSummaryReply, error) {
+	var out contract.BalanceSummaryReply
+	hosts, err := hostsLive(q)
+	if err != nil {
+		return out, err
+	}
+	executing := map[string]bool{}
+	for _, host := range hosts {
+		if host.executes() {
+			executing[host.ID] = true
+			if balanceIntake(host.Intake) == "out" {
+				out.HostsOut++
+			}
+		}
+	}
+	work, err := q.db().BalanceActiveWork(q.ctx(), nil)
+	if err != nil {
+		return out, err
+	}
+	for _, row := range work {
+		if row.OccupiesSlot && executing[deref(row.HostID)] {
+			out.Running++
+		}
+	}
+	queued, err := q.db().BalanceQueuedIDs(q.ctx(), nil)
+	if err != nil {
+		return out, err
+	}
+	for _, id := range queued {
+		run, err := executionGetAs[dispatchExecution](q, id)
+		if err != nil {
+			return out, err
+		}
+		if claimable(&run) {
+			out.Queued++
+		}
+	}
+	return out, nil
+}
 
 func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {
 	var out contract.BalanceViewReply
@@ -558,11 +601,14 @@ func balancePlacementOrder(order contract.DispatchOrder) []string {
 }
 
 func balanceRecentPicks(q *Request, project *string, hosts, subscriptions []string) ([]contract.BalancePick, error) {
+	out := []contract.BalancePick{}
+	if len(hosts) == 0 {
+		return out, nil
+	}
 	rows, err := q.db().BalanceRecentPicks(q.ctx(), db.BalanceRecentPicksParams{ProjectID: project, HostIds: hosts, SubscriptionIds: subscriptions})
 	if err != nil {
 		return nil, err
 	}
-	out := []contract.BalancePick{}
 	for _, row := range rows {
 		var winner struct {
 			candidate

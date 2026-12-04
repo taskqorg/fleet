@@ -252,11 +252,16 @@ func (q *Queries) BalanceQueuedIDs(ctx context.Context, projectID *string) ([]st
 }
 
 const balanceRecentPicks = `-- name: BalanceRecentPicks :many
-SELECT d.execution_id, d.at, d.winner, d.candidates, (e.data->'dispatch')::jsonb AS dispatch
+SELECT d.execution_id, d.at, d.winner, d.candidates, e.dispatch
 FROM route_decision d
-JOIN execution e ON e.id = d.execution_id
-WHERE d.winner IS NOT NULL AND d.winner->>'host' = ANY($1::text[])
- AND (d.winner #>> '{subscription,id}' IS NULL OR d.winner #>> '{subscription,id}' = ANY($2::text[]))
+JOIN LATERAL (
+ SELECT (e.data->'dispatch')::jsonb AS dispatch
+ FROM execution e WHERE e.id = d.execution_id
+  AND d.winner->>'host' = ANY($1::text[])
+  AND (d.winner #>> '{subscription,id}' IS NULL OR d.winner #>> '{subscription,id}' = ANY($2::text[]))
+ LIMIT 1
+) e ON true
+WHERE d.winner IS NOT NULL
  AND ($3::text IS NULL OR d.project_id = $3)
 ORDER BY d.at DESC, d.id DESC LIMIT 50
 `
@@ -275,7 +280,8 @@ type BalanceRecentPicksRow struct {
 	Dispatch    []byte
 }
 
-// Use the existing recent route-decision display window of 50 records. Joining the execution also applies its live policy.
+// Walk the time index newest first. The lateral lookup applies execution visibility
+// before the 50-row limit, without joining and sorting the full decision history.
 func (q *Queries) BalanceRecentPicks(ctx context.Context, arg BalanceRecentPicksParams) ([]BalanceRecentPicksRow, error) {
 	rows, err := q.db.Query(ctx, balanceRecentPicks, arg.HostIds, arg.SubscriptionIds, arg.ProjectID)
 	if err != nil {

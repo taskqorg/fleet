@@ -5,15 +5,19 @@ import type { BalanceViewReply } from '../../../contracts/generated/ops-people.t
 
 export function balanceSummary(data: BalanceViewReply) {
   const running = data.hosts.reduce((n, host) => n + host.running, 0);
-  const out = data.hosts.filter(host => host.intake === 'out').length;
-  return `${running} running · ${data.queue?.length ?? 'Unknown'} queued · ${plural(out, 'host')} out`;
+  const hostsOut = data.hosts.filter(host => host.intake === 'out').length;
+  return formatBalanceCounts(running, data.queue?.length ?? 'Unknown', hostsOut);
+}
+
+function formatBalanceCounts(running: number, queued: number | 'Unknown', hostsOut: number) {
+  return `${running} running · ${queued} queued · ${plural(hostsOut, 'host')} out`;
 }
 
 export function BalanceSummary() {
-  const read = useView('balance_view', { window: 'now' });
+  const read = useView('balance_summary', {}, { quiet: 2000 });
   return <span class="muted" role="status">
     <Show when={read.data && read.state === 'current' && !read.stale && !read.error && read.data}>
-      {data => balanceSummary(data())}
+      {data => formatBalanceCounts(data().running, data().queued, data().hostsOut)}
     </Show>
     <Show when={!read.data || read.state !== 'current' || read.stale || read.error}>Balance unknown</Show>
   </span>;
