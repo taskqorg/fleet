@@ -60,6 +60,8 @@ Provide the context needed to act and access to further detail. Communication su
 
 ### Asking questions
 
+- Native `question_ask` uses the asking execution and its current project grants. A structured decision in a task-bound execution uses that task. Omit `taskId` or supply the matching ID. For a decision on another task, use its authorized task handoff. Set `addressedTo` to the email of an authorized Fleet person with project access. Fleet defaults to the task director if set, otherwise to the Fleet owner. An unsealed design choice always requires the Fleet owner and defaults directly to the owner.
+- A received HTTP 400 validation refusal ends that submission. Apply the reported correction before sending a new request with a new `requestId`. If the prerequisite is unavailable, stop submitting and report it through the authorized task or project handoff. If delivery is unconfirmed, follow the tool's receipt lookup or replay guidance using the original identity.
 - Use an explicit `options` array of distinct, nonblank answer values for a multiple-choice `ask` or a plain `question_ask`. Fleet preserves the order and values for quick selection when the question reaches PilotQ or Web. Use `choice.options` for a structured product decision through `question_ask`.
 - A task-bound `question_ask` or `problem_escalate` references the oldest open agent question or operator decision for that task before creating another decision. A reply with `reused: true` identifies the existing question. Read it through `questions_list` and let its addressee answer it through the original route. Reuse adds no new request or escalation and leaves the question's text, options and answer authority intact.
 
