@@ -495,6 +495,27 @@ func (q *Queries) WorkStallRefresh(ctx context.Context, arg WorkStallRefreshPara
 	return err
 }
 
+const workStallRetrySeen = `-- name: WorkStallRetrySeen :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = $1::text AND field = $2::text
+    AND value = $3::jsonb
+)::boolean
+`
+
+type WorkStallRetrySeenParams struct {
+	Target    string
+	Field     string
+	Signature []byte
+}
+
+func (q *Queries) WorkStallRetrySeen(ctx context.Context, arg WorkStallRetrySeenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, workStallRetrySeen, arg.Target, arg.Field, arg.Signature)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const workStallSourceQuestionOpen = `-- name: WorkStallSourceQuestionOpen :one
 SELECT EXISTS (
   SELECT 1 FROM question source

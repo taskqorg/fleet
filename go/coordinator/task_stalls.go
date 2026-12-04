@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,6 +18,8 @@ import (
 const (
 	workStallPassWindow  = 25 * time.Minute
 	systemWorkStallCause = "problem:work-stall:system"
+	automaticStallRetry  = "stall-retry-automatic"
+	ownerStallRetry      = "stall-retry-owner"
 )
 
 type workStallEvidence struct {
@@ -261,8 +264,17 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 		return err
 	}
 	passive := len(d.Actions) > 0 && d.Actions[0] == "wait"
-	if !d.StallEscalation || deref(row.AskedBy) != "fleet" || d.Key != nil && !passive {
+	if !d.StallEscalation || deref(row.AskedBy) != "fleet" {
 		return nil
+	}
+	if d.Key != nil && !passive {
+		if row.State != db.QuestionStateOpen || !slices.Contains(d.Actions, "retry") || d.Key.Blocker != "incomplete" {
+			return nil
+		}
+		run, err := executionMaybe(q, d.Key.ExecutionID)
+		if err != nil || !stallRequiresDiagnosis(*d.Key, run) {
+			return err
+		}
 	}
 	switch row.State {
 	case db.QuestionStateOpen:
@@ -391,7 +403,7 @@ func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Tim
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
-	latest, err := stallRetryLatest(q, t, key)
+	latest, signature, err := stallRetryLatest(q, t, key, automaticStallRetry)
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
@@ -399,7 +411,55 @@ func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Tim
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
+	if err := recordStallRetry(q, t, automaticStallRetry, signature); err != nil {
+		return false, err
+	}
 	return true, clearSupersededTaskRecovery(q, t.ID)
+}
+
+func stallRequiresDiagnosis(key workStallKey, run *agentExecution) bool {
+	return key.Blocker == "incomplete" && run != nil && run.Report != nil && run.Report.BlockedConnection == nil
+}
+
+func stallRetrySignature(q *Request, t db.Task, key workStallKey, latest db.TaskAcceptanceExecutionRow, mode string) (string, error) {
+	if key.Kind != "blocked" {
+		return "", nil
+	}
+	run, err := executionMaybe(q, key.ExecutionID)
+	if err != nil {
+		return "", err
+	}
+	if run == nil || stallRequiresDiagnosis(key, run) {
+		return "", fail(409, "Diagnose the incomplete work before continuing it")
+	}
+	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
+	if err != nil {
+		return "", err
+	}
+	slices.Sort(progress)
+	evidence := struct {
+		Class, Problem string
+		Connection     *contract.WorkerBlockedConnection
+		Progress       []string
+	}{Class: key.Blocker, Problem: deref(latest.Problem), Progress: progress}
+	if run.Report != nil {
+		evidence.Connection = run.Report.BlockedConnection
+	}
+	signature := fmt.Sprintf("%x", sha256.Sum256(jsonBytes(evidence)))
+	seen, err := q.db().WorkStallRetrySeen(q.ctx(), db.WorkStallRetrySeenParams{
+		Target: "task:" + t.ID, Field: mode, Signature: jsonBytes(signature),
+	})
+	if err == nil && seen {
+		err = fail(409, "The same blocker was already retried without new verified progress")
+	}
+	return signature, err
+}
+
+func recordStallRetry(q *Request, t db.Task, mode, signature string) error {
+	if signature == "" {
+		return nil
+	}
+	return audit(q, "task:"+t.ID, mode, nil, signature, auditExtra{ProjectID: t.ProjectID})
 }
 
 func stallRetryRefusal(err error) error {

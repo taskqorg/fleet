@@ -154,6 +154,13 @@ SELECT EXISTS (
   ))
 )::boolean;
 
+-- name: WorkStallRetrySeen :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = sqlc.arg(target)::text AND field = sqlc.arg(field)::text
+    AND value = sqlc.arg(signature)::jsonb
+)::boolean;
+
 -- name: WorkStallRecoveryRows :many
 -- Join the addressed answer to its recorded task and current Problem episode.
 SELECT q.id AS decision_id, t.code AS task_code, t.title, q.options, q.data

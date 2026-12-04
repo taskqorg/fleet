@@ -113,7 +113,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		return "", err
 	}
 	if e.TaskID != "" {
-		_, err := stallRetryLatest(q, t, *d.Key)
+		_, _, err := stallRetryLatest(q, t, *d.Key, ownerStallRetry)
 		if err != nil {
 			var refusal *HTTPError
 			if !errors.As(err, &refusal) || refusal.Code != 409 {
@@ -205,20 +205,23 @@ func stallTaskName(t db.Task) string {
 	return strings.TrimSpace(deref(t.Code) + " " + t.Title)
 }
 
-func stallRetryLatest(q *Request, t db.Task, key workStallKey) (db.TaskAcceptanceExecutionRow, error) {
+func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode string) (db.TaskAcceptanceExecutionRow, string, error) {
 	var latest db.TaskAcceptanceExecutionRow
 	if key.ExecutionID == "" || key.Kind == "question" {
-		return latest, fail(409, "This stall has no worker turn to retry")
+		return latest, "", fail(409, "This stall has no worker turn to retry")
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && latest.ID != key.ExecutionID {
-		return latest, fail(409, "The worker turn is no longer current")
+		return latest, "", fail(409, "The worker turn is no longer current")
 	}
 	if err != nil {
-		return latest, err
+		return latest, "", err
 	}
-	_, err = taskResultRetryReady(q, t, latest, key.recoveryKind())
-	return latest, err
+	if _, err := taskResultRetryReady(q, t, latest, key.recoveryKind()); err != nil {
+		return latest, "", err
+	}
+	signature, err := stallRetrySignature(q, t, key, latest, mode)
+	return latest, signature, err
 }
 
 func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*agentSession, error) {
@@ -313,15 +316,17 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 	case "cancel":
 		return cancelTask(q, t.ID)
 	case "retry":
-		latest, err := stallRetryLatest(q, t, *d.Key)
+		latest, signature, err := stallRetryLatest(q, t, *d.Key, ownerStallRetry)
 		if err != nil {
 			return err
 		}
 		if err := authorizeTaskResultRetry(q, t.ID); err != nil {
 			return err
 		}
-		_, err = retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), false)
-		return err
+		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), false); err != nil {
+			return err
+		}
+		return recordStallRetry(q, t, ownerStallRetry, signature)
 	case "diagnose", "recheck":
 		bot, err := stallDiagnosticBot(q, p)
 		if err != nil {
