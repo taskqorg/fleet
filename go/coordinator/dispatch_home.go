@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -58,9 +59,48 @@ type placementMove struct {
 	Reason  string  `json:"reason"`
 }
 
+func pausedHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {
+	home := deref(d.Last)
+	if home == "" || deref(d.Host) != "" || d.Reviewer != "" || e.PipelineRunID != nil ||
+		deref(d.WorkingDirectory) != "" || deref(d.WorkspaceKey) != "" {
+		return false, nil
+	}
+	if !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Cause == "host:"+home+":paused" }) ||
+		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && c.Skipped == "" }) {
+		return false, nil
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if err != nil || s.ForkNativeSessionID != "" {
+		return false, err
+	}
+	if deref(d.Access) == "read" && d.Branch != nil && !*d.Branch {
+		return true, nil
+	}
+	if e.BotContext == nil && deref(s.BotID) == "" && deref(s.NativeSessionID) != "" {
+		return false, nil
+	}
+	project := deref(d.ProjectID)
+	if project == "" {
+		return true, nil
+	}
+	// ponytail: hold writable checkouts until dispatch has a reliable worktree
+	// status observation. Check the frozen workspace and the next turn's settings.
+	var workspace struct {
+		WorkingDirectory string          `json:"workingDirectory"`
+		Project          json.RawMessage `json:"project"`
+	}
+	var prior runSettings
+	if json.Unmarshal(s.WorkspaceSnapshots[home+":"+project+":"], &workspace) != nil || workspace.WorkingDirectory != "" ||
+		!jsonIsObject(workspace.Project) || json.Unmarshal(workspace.Project, &prior) != nil {
+		return false, nil
+	}
+	hasCheckout := func(env projectEnvironment) bool { return env.HostID == home && env.CheckoutPath != "" }
+	return !slices.ContainsFunc(environments, hasCheckout) && !slices.ContainsFunc(prior.Environments, hasCheckout), nil
+}
+
 // placeContinuation either promotes the exact home, holds the turn there, or records why
 // it can use the regular order. Explicit choices can override home without relaxing eligibility.
-func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchSpec, requested *dispatchAccountRec, e *dispatchExecution, now int64) []*candidate {
+func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchSpec, requested *dispatchAccountRec, e *dispatchExecution, now int64, movePausedHome bool) []*candidate {
 	host := deref(x.Last)
 	if host == "" {
 		return cs
@@ -99,6 +139,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		case home.Skipped == "":
 			home.isHome = true
 			return append([]*candidate{home}, cs...)
+		case home.Cause == "host:"+host+":paused":
+			forced = movePausedHome
 		case home.Cause == "host:"+host+":offline":
 			since := e.CreatedAt
 			if seen := a.placementHostSeen(k.persistedSeen, host); seen > 0 {

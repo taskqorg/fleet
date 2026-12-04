@@ -1323,7 +1323,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	return a.placeContinuation(out, k, x, requested, e, limitNow), nil
+	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
+	if err != nil {
+		return nil, err
+	}
+	return a.placeContinuation(out, k, x, requested, e, limitNow, movePausedHome), nil
 }
 
 // jsText: an optional string as a JavaScript template literal prints it ("null" when absent).
