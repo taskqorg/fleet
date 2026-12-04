@@ -9,6 +9,7 @@ import { sourcePath } from './git.mjs';
 import { DesignBlocked, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
+import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
 
 import { dependencyWire } from './worker/dependencies.mjs';
 
@@ -45,12 +46,13 @@ export function readTrusted(path, max) {
   return readFileSync(path);
 }
 
-function scenarioOK(s) {
+function scenarioOK(key, s) {
   if (!s || !digest(s.recipe) || !digest(s.sourceSha256) || !appRoute(s.start) || !appRoute(s.target) ||
       !Array.isArray(s.responses) || !s.responses.length ||
       s.responses.some(f => !/^[a-z_]{1,60}$/.test(f?.op ?? '') || !Object.hasOwn(f, 'request') || !Object.hasOwn(f, 'reply')) ||
       !s.responses.some(f => f.required === true) ||
       s.forbiddenOps !== undefined && (!Array.isArray(s.forbiddenOps) || s.forbiddenOps.some(op => !/^[a-z_]{1,60}$/.test(op)))) return false;
+  if (isHistoryCase(key, s)) return historyCaseOK(key, s);
   if (isImageFlow(s.flow)) return imageScenarioOK(s);
   if (typeof s.landmark !== 'string' || !s.landmark) return false;
   switch (s.flow) {
@@ -78,7 +80,7 @@ export function loadPolicy(read = readTrusted) {
   const { raw, expectedVersion } = readPolicy(read);
   const { version, paths, cases, images = {} } = JSON.parse(raw);
   if (version !== expectedVersion || !Array.isArray(paths) || !cases || Array.isArray(cases) || typeof cases !== 'object' ||
-      Object.entries(cases).some(([key, scenario]) => !scopeKey(key) || !scenarioOK(scenario) ||
+      Object.entries(cases).some(([key, scenario]) => !scopeKey(key) || !scenarioOK(key, scenario) ||
         version === 1 && isImageFlow(scenario.flow)))
     throw new Error('Invalid protected app route policy');
   validateImages(images);

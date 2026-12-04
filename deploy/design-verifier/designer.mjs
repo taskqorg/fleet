@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, read
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { appOriginalsFixture, liveFixture, projectSetupFixture, systemAccessFixture } from '../../scripts/app-originals-fixture.ts';
+import { appOriginalsFixture, historyFixture, liveFixture, projectSetupFixture, systemAccessFixture } from '../../scripts/app-originals-fixture.ts';
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designerSource, packOverlay, hash, maxBaseBundle, maxOverlay, verifyRequestedSource } from './designer-source.mjs';
 import { sourcePath } from './git.mjs';
@@ -20,7 +20,7 @@ const maxManifest = 768 * 1024;
 const maxFixture = 256 * 1024;
 const digest = /^[a-f0-9]{64}$/;
 const json = value => JSON.stringify(value) + '\n';
-const fixtures = new Map([['setup', projectSetupFixture], ['live', liveFixture], ['access', systemAccessFixture]]);
+const fixtures = new Map([['setup', projectSetupFixture], ['live', liveFixture], ['access', systemAccessFixture], ['history', historyFixture]]);
 
 function read(path, limit) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -237,7 +237,7 @@ try {
   } });
   if (!mode || values.help) {
     console.log('Fleet normal-app designer capture (off-production Linux amd64 only)\n' +
-      '  fixture [setup|live|access]\n  pack --checkout <private-worktree> --base <commit> --paths <json-list> --out <new-file>\n' +
+      '  fixture [setup|live|access|history]\n  pack --checkout <private-worktree> --base <commit> --paths <json-list> --out <new-file>\n' +
       '  capture --base-bundle <bundle> --overlay <json> --nonce <64-hex> --session <uuid> --execution <uuid> [--fixture <synthetic.json>] --out <new-directory>\n' +
       '  capture-job --job-input <private-input-directory> --out <new-output-directory>\n' +
       '  replay --base-bundle <bundle> --replay <source-directory> [--nonce <64-hex> --out <new-directory>]\n' +

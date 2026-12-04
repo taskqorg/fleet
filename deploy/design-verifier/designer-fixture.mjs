@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { liveFixture, systemAccessFixture, setupLandmarks } from '../../scripts/app-originals-fixture.ts';
+import { historyFixture, liveFixture, systemAccessFixture, setupLandmarks } from '../../scripts/app-originals-fixture.ts';
 import { checkSetupReplyShapes } from './designer-setup-replies.mjs';
 import { imageScenarioOK, resolveImages, validateImages } from './worker/image-journey.mjs';
 
@@ -24,6 +24,30 @@ const liveAccessCases = new Map([...liveFixture.cases, ...systemAccessFixture.ca
 function appRoute(path, prefix) {
   return typeof path === 'string' && path.startsWith(prefix) && path.length <= 240 &&
     !/[\\#\x00-\x20]/.test(path) && new URL(path, 'http://fleet.invalid').href === 'http://fleet.invalid' + path;
+}
+
+export function isHistoryCase(scopeKey, scenario) {
+  return scopeKey.startsWith('pages/history/') || scenario.flow === 'history-filters' ||
+    [scenario.start, scenario.target].some(path => typeof path === 'string' && /^\/history(?:[/?#]|$)/.test(path));
+}
+
+export function historyCaseOK(scopeKey, scenario) {
+  const reference = historyFixture.cases.find(item => item.scopeKey === scopeKey)?.scenario;
+  if (!reference || ['start', 'target', 'landmark', 'flow'].some(key => scenario[key] !== reference[key]) ||
+      Object.hasOwn(scenario, 'proof')) return false;
+
+  const seen = new Set();
+  for (const { op, request, reply, required } of scenario.responses) {
+    const index = reference.responses.findIndex(row => row.op === op && isDeepStrictEqual(row.request, request));
+    if (index < 0 || seen.has(index) || !object(reply) || reference.responses[index].required && required !== true ||
+        op === 'history_view' && (!Array.isArray(reply.entries) || !reply.entries.length ||
+          reply.entries.some(entry => !object(entry) || typeof entry.title !== 'string' ||
+            request.section && entry.section !== request.section ||
+            request.kinds && !request.kinds.includes(entry.kind) ||
+            request.outcome && entry.outcome !== request.outcome))) return false;
+    seen.add(index);
+  }
+  return reference.responses.every((row, index) => !row.required || seen.has(index));
 }
 
 function checkLiveAccess({ scopeKey, scenario }, reference) {
@@ -191,6 +215,10 @@ export function checkFixture(fixture) {
           typeof f.op === 'string' && /^[a-z_]{1,60}$/.test(f.op) && f.request && typeof f.request === 'object' && !Array.isArray(f.request) &&
           Buffer.byteLength(JSON.stringify(f.request)) <= 64 * 1024))
       throw new Error('Invalid normal app case or operation replies');
+    if (isHistoryCase(item.scopeKey, scenario)) {
+      if (!historyCaseOK(item.scopeKey, scenario)) throw new Error('History must use its canonical route, scope, landmark and fixture reads');
+      continue;
+    }
     if (scenario.flow === 'open') {
       const reference = liveAccessCases.get(scenario.target);
       if (reference) checkLiveAccess(item, reference);
