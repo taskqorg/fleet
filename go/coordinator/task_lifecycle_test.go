@@ -980,10 +980,11 @@ func TestTaskContinuationDirector(t *testing.T) {
 func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, original, machine, host = "desiign", "agents@trial.test", "fleet-machine-tight", "windows"
-	e.registerHost(t, host)
+	const client = "invented-worker.access"
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles,owner,loaded_at) VALUES($1,$1,ARRAY['operator'],false,now())`, machine)
-	lifecycleSQL(t, e, `INSERT INTO service_grant(name,project_id,request_id,asked_by,role,project_ids,approved_at,adopted_at,expires_at,provider_check,binding_check)
-		VALUES($1,$2,'invented-grant',$3,'operator',ARRAY[$2],now(),now(),now()+interval '1 hour','','')`, machine, project, original)
+	lifecycleSQL(t, e, `INSERT INTO service_grant(name,project_id,request_id,asked_by,role,project_ids,approved_at,adopted_at,expires_at,provider_check,binding_check,client_id)
+		VALUES($1,$2,'invented-grant',$3,'operator',ARRAY[$2],now(),now(),now()+interval '1 hour','','',$4)`, machine, project, original, client)
 	if err := e.app.loadMachinePeople(e.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1107,6 +1108,50 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if err != nil || !continued || blocked {
 		t.Fatalf("legacy recovery: continued=%t blocked=%t err=%v", continued, blocked, err)
 	}
+	var continuation db.TaskAcceptanceExecutionRow
+	var command dispatchStartCommand
+	write(func(q *Request) error {
+		var err error
+		continuation, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &legacyTask})
+		if err != nil {
+			return err
+		}
+		run, err := executionGetAs[dispatchExecution](q, continuation.ID)
+		if err != nil {
+			return err
+		}
+		command, err = e.app.startCommand(q, &run, host, &resolvedAccount{
+			AccountID: "invented-machine-account", Holder: machine, Binding: ptr("invented-machine-binding"),
+		})
+		return err
+	})
+	replayLaunchReceipt(t, e, hostHeaders, host, command.ID, continuation.ID, contract.ReceiptStatusAccepted, "")
+	replayLaunchReceipt(t, e, hostHeaders, host, command.ID, continuation.ID, contract.ReceiptStatusStarted, "")
+	machineHeaders := e.ownerHeaders()
+	machineHeaders["X-Fleet-Person"] = client
+	if status, result := e.callJSON(t, "POST", "/api/ops/worker_done",
+		doc{"executionId": continuation.ID, "outcome": "succeeded"}, machineHeaders); status != 403 || result["message"] != "Machine access does not permit worker_done" {
+		t.Fatalf("machine service credential must not report worker results directly: %d %v", status, result)
+	}
+	code, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+		HostId: host, CommandId: command.ID, ExecutionId: &continuation.ID, AgentToolKey: ptr("invented-worker-done"),
+		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
+			"name": "worker_done", "arguments": doc{"outcome": "succeeded", "summary": "Recovered the task."},
+		}}),
+	}, hostHeaders)
+	if code != 200 || rpc["error"] != nil {
+		t.Fatalf("machine continuation could not report its result: %d %v", code, rpc)
+	}
+	write(func(q *Request) error {
+		run, err := getExecution(q, continuation.ID)
+		if err != nil {
+			return err
+		}
+		if run.DirectedBy != machine || run.TakenFrom != "" || run.Report == nil || run.Report.Outcome != "succeeded" {
+			t.Fatal("resumed execution did not record its own result under the machine director")
+		}
+		return nil
+	})
 
 	replyTask, replySession, _ := legacy()
 	question := newID()

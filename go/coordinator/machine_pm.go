@@ -50,9 +50,18 @@ func machineGrantPermits(p *Person, operation string) bool {
 	return false
 }
 
+func machineWorkerReport(p *Person, operation string) bool {
+	return operation == "worker_done" && hasRole(p, "operator")
+}
+
 func machineGrantOp(q *Request, operation string) error {
 	if q.person == nil || q.person.MachineProjects == nil {
 		return nil
+	}
+	if q.host != nil && machineWorkerReport(q.person, operation) {
+		if id := jsonPathString(q.body, "executionId"); id != "" && q.agent == "execution:"+id {
+			return nil
+		}
 	}
 	if !machineGrantPermits(q.person, operation) {
 		switch {
