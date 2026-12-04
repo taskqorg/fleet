@@ -71,7 +71,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	}
 
 	var err error
-	if out.FailedTasks, err = homeFailedTasks(q, f); err != nil {
+	if out.FailedTasks, err = homeFailedTasks(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
 		return out, err
 	}
 
@@ -305,6 +305,24 @@ func homeMerged(allowed map[string]bool, since time.Time) int64 {
 		}
 	}
 	return n
+}
+
+func homeFailedTasks(q *Request, projects, exclude []string) (*contract.HomeFailedTasks, error) {
+	named, includeOutside := projectSplit(projects)
+	excluded, excludeOutside := projectSplit(exclude)
+	rows, err := q.db().HomeFailedTasks(q.ctx(), db.HomeFailedTasksParams{
+		Scoped: len(projects) > 0, Projects: named, IncludeOutside: includeOutside,
+		Excluded: excluded, ExcludeOutside: excludeOutside,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &contract.HomeFailedTasks{Rows: make([]contract.HomeFailedTask, 0, len(rows))}
+	for _, row := range rows {
+		out.Total = row.Total
+		out.Rows = append(out.Rows, contract.HomeFailedTask{Code: row.Code, Title: row.Title, Reason: row.Reason, FailedAt: row.FailedAt.UnixMilli()})
+	}
+	return out, nil
 }
 
 // homeDone: the succeeded sessions of the scope with activity since today and since since.

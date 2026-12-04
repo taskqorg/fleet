@@ -15,8 +15,6 @@ const (
 	retryFailedTask     = "Retry"
 	ackFailedTask       = "Acknowledge"
 	noTaskFailureReason = "Failure reason unavailable."
-	openTaskFailureSQL  = `triage.task_id=t.id AND triage.state='open'
-		AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage'`
 )
 
 type taskFailureTriage struct {
@@ -101,30 +99,6 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 		return nil, fail(409, "This failure has already been triaged")
 	}
 	return questionRecord(q, row.ID)
-}
-
-func homeFailedTasks(q *Request, scope rowFilter) (*contract.HomeFailedTasks, error) {
-	out := &contract.HomeFailedTasks{Rows: []contract.HomeFailedTask{}}
-	args := []any{}
-	conditions := scope.projectConds(&args, "t.project_id", "", []string{"t.state='failed'", openTaskFailureSQL})
-	type failureRow struct {
-		Code     string
-		Title    string
-		Reason   string
-		FailedAt time.Time `db:"failed_at"`
-		Total    int64
-	}
-	rows, err := typedRows[failureRow](q, `SELECT t.code,t.title,triage.text AS reason,triage.asked_at AS failed_at,
-		count(*) OVER () AS total FROM task t JOIN question triage ON triage.task_id=t.id`+where(conditions)+
-		" ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3", args)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		out.Total = row.Total
-		out.Rows = append(out.Rows, contract.HomeFailedTask{Code: row.Code, Title: row.Title, Reason: row.Reason, FailedAt: row.FailedAt.UnixMilli()})
-	}
-	return out, nil
 }
 
 func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFailureTriage, lang, route string, open bool) telegramCardSpec {

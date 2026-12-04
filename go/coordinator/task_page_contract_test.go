@@ -18,6 +18,7 @@ func TestTaskPageToolContract(t *testing.T) {
 		Items      *schema
 		Enum       []*string
 		Default    any
+		Type       json.RawMessage
 	}
 	decode := func(name string) schema {
 		t.Helper()
@@ -29,8 +30,11 @@ func TestTaskPageToolContract(t *testing.T) {
 	}
 	page := decode("task_page")
 	filter := page.Properties["filter"].Properties
-	if got := slices.Sorted(maps.Keys(filter)); !slices.Equal(got, []string{"excludeProjectId", "projectId", "search", "state"}) {
+	if got := slices.Sorted(maps.Keys(filter)); !slices.Equal(got, []string{"excludeProjectId", "projectId", "search", "state", "untriaged"}) {
 		t.Fatalf("advertised task filters: %v", got)
+	}
+	if got := string(filter["untriaged"].Type); got != `"boolean"` {
+		t.Fatalf("advertised untriaged filter type: %q", got)
 	}
 	choices := func(label string, s schema, expected []string, nullable bool) {
 		t.Helper()

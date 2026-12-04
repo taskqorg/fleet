@@ -1074,7 +1074,8 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	c := f.projectConds(p, "t.project_id", "", []string{})
 	if f.Untriaged {
-		c = append(c, "t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE "+openTaskFailureSQL+")")
+		c = append(c, `t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
+			triage.task_id=t.id AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage')`)
 	}
 	if withState {
 		var err error

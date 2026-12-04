@@ -115,6 +115,68 @@ func (q *Queries) HomeFailedSessions(ctx context.Context, ids []string) ([]HomeF
 	return items, nil
 }
 
+const homeFailedTasks = `-- name: HomeFailedTasks :many
+SELECT t.code::text AS code,t.title,triage.text AS reason,triage.asked_at AS failed_at,
+ count(*) OVER ()::bigint AS total
+FROM task t JOIN question triage ON triage.task_id=t.id
+WHERE t.state='failed' AND t.code IS NOT NULL
+ AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage'
+ AND (NOT $1::boolean OR t.project_id=ANY($2::text[])
+  OR ($3::boolean AND t.project_id IS NULL))
+ AND NOT coalesce(t.project_id=ANY($4::text[]), false)
+ AND (NOT $5::boolean OR t.project_id IS NOT NULL)
+ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3
+`
+
+type HomeFailedTasksParams struct {
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
+
+type HomeFailedTasksRow struct {
+	Code     string
+	Title    string
+	Reason   string
+	FailedAt time.Time
+	Total    int64
+}
+
+// The count and newest preview come from the same scoped snapshot.
+func (q *Queries) HomeFailedTasks(ctx context.Context, arg HomeFailedTasksParams) ([]HomeFailedTasksRow, error) {
+	rows, err := q.db.Query(ctx, homeFailedTasks,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeFailedTasksRow
+	for rows.Next() {
+		var i HomeFailedTasksRow
+		if err := rows.Scan(
+			&i.Code,
+			&i.Title,
+			&i.Reason,
+			&i.FailedAt,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const homeProblemsList = `-- name: HomeProblemsList :many
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated')
 ORDER BY seq DESC LIMIT $1

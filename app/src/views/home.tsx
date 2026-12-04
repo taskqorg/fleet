@@ -444,6 +444,9 @@ function HomePage() {
         target={<TargetPicker targets={targets()} value={target()} onPick={pick} onNew={() => go('/conversations/new')} />}
       />
       <Show when={sendError()}>{e => <ErrorBanner text={e()} />}</Show>
+      <Show when={view.data && view.error}>{e => (
+        <ErrorBanner text={`Showing last known Home data. ${e()}`} onRetry={view.reload} />
+      )}</Show>
       <Switch>
         <Match when={view.error && !view.data}>
           <ErrorBanner text={`Home did not load: ${view.error}`} onRetry={() => view.reload()} />

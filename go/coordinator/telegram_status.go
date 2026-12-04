@@ -792,26 +792,32 @@ func telegramMilestones(q *Request, now time.Time) error {
 						return err
 					}
 				}
+				text := ""
 				if !triage {
-					events = append(events, struct{ key, text string }{"task:" + t.ID + ":" + t.State,
-						say(lang, "taskLine", taskRef(t.Code, t.ID)+" · "+stateWords(lang, t.State))})
+					text = say(lang, "taskLine", taskRef(t.Code, t.ID)+" · "+stateWords(lang, t.State))
 				}
+				events = append(events, struct{ key, text string }{"task:" + t.ID + ":" + t.State, text})
 			}
 		}
 		for _, e := range events {
 			id := "ms:" + w.ID + ":" + e.key
+			if e.text == "" {
+				id = "status:" + w.ID + ":ms:" + e.key
+			}
 			if _, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, id); err == nil {
 				continue
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			room, err := q.db().TelegramRoomGet(q.ctx(), w.RoomID)
-			if err != nil {
-				return err
-			}
-			if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: room.ChatID, ThreadID: room.ThreadID, Kind: "text",
-				Text: "**" + w.Title + "**\n" + e.text, WorkID: &w.ID, SessionID: &w.SessionID}); err != nil {
-				return err
+			if e.text != "" {
+				room, err := q.db().TelegramRoomGet(q.ctx(), w.RoomID)
+				if err != nil {
+					return err
+				}
+				if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: room.ChatID, ThreadID: room.ThreadID, Kind: "text",
+					Text: "**" + w.Title + "**\n" + e.text, WorkID: &w.ID, SessionID: &w.SessionID}); err != nil {
+					return err
+				}
 			}
 			if err := telegramWorkStatus(q, w.ID, "ms:"+e.key, lang, ""); err != nil {
 				return err

@@ -226,6 +226,8 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 		VALUES ('room-conversation','hello-world','room-failure',$1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO telegram_work(id,session_id,room_id,created_by,title)
 		VALUES ('room-work','room-conversation',$1,$2,'Work in the room')`, room, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,work_id,kind,text,state,telegram_message_id)
+		VALUES ('notice:newwork:fixture',$1,'room-work','text','Room task','sent',91)`, chat)
 	var task contract.TaskDetail
 	e.opInto(t, "task_update", doc{"taskId": "room-failure", "action": "fail"}, h, &task)
 	id := task.Questions[0].Id
@@ -257,6 +259,15 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 	}
 	queue("off", "")
 	queue("instant", "pending")
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { return telegramMilestones(q, now) }); err != nil {
+		t.Fatal(err)
+	}
+	var statusEdits, milestoneMessages int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE id='status:room-work:ms:task:room-failure:failed' AND kind='edit'),
+		count(*) FILTER (WHERE id='ms:room-work:task:room-failure:failed') FROM telegram_outbox`).Scan(&statusEdits, &milestoneMessages); err != nil ||
+		statusEdits != 1 || milestoneMessages != 0 {
+		t.Fatalf("expected only the work status edit: edits=%d, messages=%d, error=%v", statusEdits, milestoneMessages, err)
+	}
 	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='unknown',error='no send receipt' WHERE id='q:'||$1`, id)
 	queue("instant", "unknown")
 	var count int
