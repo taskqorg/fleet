@@ -1295,6 +1295,10 @@
           "type": "array",
           "items": {}
         },
+        "hideQueueList": {
+          "$comment": "Discovery only. Omit queue_list when the effective agent-tools person has a machine service grant. Calls still use the coordinator's current authorization.",
+          "type": "boolean"
+        },
         "webRoute": {
           "type": "string"
         },

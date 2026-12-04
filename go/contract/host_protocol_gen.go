@@ -3894,6 +3894,7 @@ type StartPayload struct {
 	Fork                map[string]json.RawMessage `json:"fork,omitempty"`
 	GitNetwork          *bool                      `json:"gitNetwork,omitempty"`
 	Harness             *string                    `json:"harness,omitempty"`
+	HideQueueList       *bool                      `json:"hideQueueList,omitempty"`
 	Inputs              []InputArtifact            `json:"inputs,omitempty"`
 	Instructions        *string                    `json:"instructions,omitempty"`
 	Model               *string                    `json:"model,omitempty"`

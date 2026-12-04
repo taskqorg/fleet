@@ -999,6 +999,15 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		}
 	}
 	var sid, eid string
+	queueList := func(execution, command string, arguments doc) (int, doc) {
+		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: host, CommandId: command, ExecutionId: &execution,
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
+				"name": "queue_list", "arguments": arguments,
+			}}),
+		}, hostHeaders)
+	}
+	var takenCommand dispatchStartCommand
 	write(func(q *Request) error {
 		if err := taskAutoStart(q); err != nil {
 			return err
@@ -1015,11 +1024,29 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = e.app.startCommand(q, &run, host, &resolvedAccount{
+		takenCommand, err = e.app.startCommand(q, &run, host, &resolvedAccount{
 			AccountID: "invented-machine-account", Holder: machine, Taken: true, Binding: ptr("invented-machine-binding"),
 		})
 		return err
 	})
+	var takenStart contract.StartPayload
+	if err := json.Unmarshal(takenCommand.Payload, &takenStart); err != nil || takenStart.HideQueueList != nil {
+		t.Fatalf("a machine-held subscription must keep the person's queue discovery: %v", err)
+	}
+	otherSession := newID()
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by) VALUES ($1,$2,$3)`, otherSession, project, original)
+	for _, session := range []string{sid, otherSession} {
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,text,state)
+			VALUES ($1,$2,$3,$2,$2,'queued')`, newID(), session, project)
+	}
+	if status, reply := queueList(eid, takenCommand.ID, doc{}); status != 200 ||
+		!strings.Contains(string(jsonBytes(reply)), sid) || strings.Contains(string(jsonBytes(reply)), otherSession) {
+		t.Fatalf("person-directed self queue: %d %v", status, reply)
+	}
+	if status, reply := queueList(eid, takenCommand.ID, doc{"sessionId": otherSession}); status != 403 || reply["message"] != "Session belongs to another agent" {
+		t.Fatalf("visible cross-owner queue: %d %v", status, reply)
+	}
+	lifecycleSQL(t, e, `DELETE FROM queued_message WHERE session_id IN ($1,$2)`, sid, otherSession)
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',started_at=now(),ended_at=now() WHERE id=$1`, eid)
 	write(func(q *Request) error {
 		task, err := taskLoad(q, taskID)
@@ -1127,6 +1154,13 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	})
 	replayLaunchReceipt(t, e, hostHeaders, host, command.ID, continuation.ID, contract.ReceiptStatusAccepted, "")
 	replayLaunchReceipt(t, e, hostHeaders, host, command.ID, continuation.ID, contract.ReceiptStatusStarted, "")
+	var start contract.StartPayload
+	if err := json.Unmarshal(command.Payload, &start); err != nil || start.HideQueueList == nil || !*start.HideQueueList {
+		t.Fatalf("machine-directed continuation did not hide queue_list: %v", err)
+	}
+	if status, reply := queueList(continuation.ID, command.ID, doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
+		t.Fatalf("machine-directed self queue: %d %v", status, reply)
+	}
 	machineHeaders := e.ownerHeaders()
 	machineHeaders["X-Fleet-Person"] = client
 	if status, result := e.callJSON(t, "POST", "/api/ops/worker_done",

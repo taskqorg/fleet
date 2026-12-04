@@ -152,6 +152,40 @@ func TestStatusToolDiscovery(t *testing.T) {
 	}
 }
 
+// The static worker catalog and optional director catalog must both respect discovery restrictions.
+func TestQueueListDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		context M
+		listed  bool
+	}{
+		{"worker", M{}, true},
+		{"machine worker", M{"hideQueueList": true}, false},
+		{"machine PM with a director catalog", M{"hideQueueList": true, "operations": []M{{"name": "queue_list"}}}, false},
+		{"designer", M{"fleetDesigner": true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := mcpTools(tc.context)["tools"].([]any)
+			i := slices.IndexFunc(entries, func(tool any) bool { return jStr(tool, "name") == "queue_list" })
+			if (i >= 0) != tc.listed {
+				t.Fatalf("queue_list discovery index = %d, want listed = %t", i, tc.listed)
+			}
+			if !tc.listed {
+				return
+			}
+			description := jStr(entries[i], "description")
+			if description != contract.Operations["queue_list"].Description {
+				t.Fatalf("generated description was shadowed: %q", description)
+			}
+			for _, phrase := range []string{"queue_list {}", "Session belongs to another agent", "Machine access does not permit queue_list"} {
+				if !strings.Contains(description, phrase) {
+					t.Errorf("description is missing %q", phrase)
+				}
+			}
+		})
+	}
+}
+
 // T-FLT-143: coding workers should be able to route a blocker without the
 // optional director operations list or a working project-publishing mediator.
 func TestPublishingBlockerInDefaultFleetTools(t *testing.T) {

@@ -50,6 +50,7 @@ type delegationContext struct {
 	Profiles      jsonValue        `json:"profiles"` // read through profiles()
 	Operations    []fleetOperation `json:"operations"`
 	FleetDesigner bool             `json:"fleetDesigner"`
+	HideQueueList bool             `json:"hideQueueList"`
 }
 
 // execution: the context's execution id, and whether it is a string.
@@ -221,7 +222,7 @@ func mcpTools(ctx any) M {
 	out := []any{}
 	names := []string{}
 	for _, t := range mcpToolEntries {
-		if c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
+		if c.HideQueueList && t.Name == "queue_list" || c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
 			continue
 		}
 		entry := decM(t.raw)
@@ -242,7 +243,7 @@ func mcpTools(ctx any) M {
 		out, names = append(out, entry), append(names, t.Name)
 	}
 	for _, o := range c.Operations { // the director's operations from the start command (profile fleetOperations)
-		if c.FleetDesigner && !contract.FleetDesignerAgentTool(o.Name) {
+		if c.HideQueueList && o.Name == "queue_list" || c.FleetDesigner && !contract.FleetDesignerAgentTool(o.Name) {
 			continue
 		}
 		if n := o.Name; !slices.Contains(names, n) {

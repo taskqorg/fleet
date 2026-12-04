@@ -558,6 +558,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if fleetDesigner {
 			context["fleetDesigner"] = true
 		}
+		if sp.HideQueueList != nil && *sp.HideQueueList {
+			context["hideQueueList"] = true
+		}
 		journal := filepath.Join(e.root, "journal.sqlite")
 		if err := os.MkdirAll(filepath.Join(e.root, "runs"), 0o700); err != nil {
 			return err
