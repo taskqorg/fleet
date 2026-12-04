@@ -6,8 +6,8 @@ import { imageJourney, isImageFlow, registerImageOpenSelector } from './image-jo
 
 const historySteps = [
   ['Widen: remove Lab', '/history'],
-  ['Runs', '/history?kind=run'],
-  ['Failed', '/history?kind=run&outcome=failed'],
+  ['Runs', '/history?kind=run', true],
+  ['Failed', '/history?kind=run&outcome=failed', true],
 ];
 
 const options = {
@@ -60,12 +60,13 @@ async function capture(browser, { files, main, scenario, clock }, frame, designe
       } else if (scenario.flow === 'history-filters') {
         await at(scenario.start);
         const history = page.locator('[data-ui=history]');
-        for (const [label, target] of historySteps) {
+        for (const [label, target, pressed] of historySteps) {
           step = label;
-          // Wait for each state's read to render before issuing the next action.
           await history.locator('[data-ui=history-list]').waitFor({ state: 'visible' });
           await history.getByRole('button', { name: label, exact: true }).click();
           await at(target);
+          await history.getByRole('button', { name: label, exact: true, pressed })
+            .waitFor({ state: pressed ? 'visible' : 'hidden' });
         }
       } else if (scenario.flow === 'bot' || scenario.flow === 'back') {
         await at(scenario.start);

@@ -234,6 +234,7 @@ const historyLabEntry: HistoryEntry = {
 };
 const historyRead = (request: Ops['history_view']['request'], entries: HistoryEntry[]) =>
   response('history_view', request, { entries, nextCursor: null, scopeTitle: null }, true);
+// Seed the shell's saved route so switching tabs does not introduce a preference write.
 const historySettings = { ...settings, lastViews: { history: historyHome } };
 const historyDefaultReads = [
   ...shared.filter(row => row.op !== 'boot' && row.op !== 'person_settings_get'),
