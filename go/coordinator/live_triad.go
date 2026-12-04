@@ -39,6 +39,11 @@ func liveTriad(q *Request, from, to time.Time, project *string) ([]contract.Live
 }
 
 func liveLeadPoints(rows []db.LiveLeadTasksRow) []contract.LiveLeadPoint {
+	// The query orders by task ID. Group by hour while keeping that order for percentile ties.
+	rows = slices.Clone(rows)
+	slices.SortStableFunc(rows, func(a, b db.LiveLeadTasksRow) int {
+		return a.HourAt.Compare(b.HourAt)
+	})
 	out := []contract.LiveLeadPoint{}
 	for len(rows) > 0 {
 		hour := rows[0].HourAt
