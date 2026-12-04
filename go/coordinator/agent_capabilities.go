@@ -13,6 +13,16 @@ import (
 	"fleet/contract"
 )
 
+var balancingOperations = []string{"balance_view", "balance_set", "balance_undo", "hosts_update"}
+
+func balancingAgent(q *Request, profile, role string, bot *botExecutionContext) bool {
+	if profile == "pm" || role == "pm" {
+		return true
+	}
+	return bot != nil && (bot.ProblemsDuty || profile != "" &&
+		profile == presetSettingsOf(projectSettingsOf(q, bot.ProjectID)).Roles["pm"])
+}
+
 // capabilityGroups: the operations named in the section, by purpose; one is named only when the agent's tool list
 // carries it. Every other operation stays reachable through tools/list.
 var capabilityGroups = []struct {
@@ -21,8 +31,8 @@ var capabilityGroups = []struct {
 }{
 	{"projects", []string{"project_list", "project_detail", "project_create", "project_update", "project_readiness", "project_archive", "focus_set", "session_transition"}},
 	{"work", []string{"task_create", "task_release", "session_start", "execution_status", "search"}},
-	{"work allocation", []string{"balance_view"}},
-	{"access and settings", []string{"hosts_list", "connections_list", "connections_set_tools", "connections_key_request", "access_grants", "access_grant_ask", "service_grant_status", "service_grant_ask", "people_list", "person_settings_get", "person_settings_set", "balance_set", "balance_undo"}},
+	{"work allocation", balancingOperations},
+	{"access and settings", []string{"hosts_list", "connections_list", "connections_set_tools", "connections_key_request", "access_grants", "access_grant_ask", "service_grant_status", "service_grant_ask", "people_list", "person_settings_get", "person_settings_set"}},
 	{"people", []string{"ask", "approval_ask"}},
 }
 
@@ -100,6 +110,9 @@ func capabilityInstruction(dir *Person, ops []agentOperation, conns []connSpec, 
 	}
 	if len(groups) > 0 {
 		lines = append(lines, "- Fleet operations in your tool list include "+strings.Join(groups, "; ")+".")
+	}
+	if have["balance_view"] && have["balance_set"] && have["balance_undo"] {
+		lines = append(lines, "- For authorized balancing changes, read balance_view, preview with balance_set {dryRun: true}, then apply with balance_set. Keep the returned change ID for balance_undo.")
 	}
 	if len(personOnlyOperations) > 0 {
 		lines = append(lines, "- Only a person may call "+strings.Join(personOnlyOperations, ", ")+" (secrets and identity). For a missing API key call connections_key_request; never take a key from chat.")

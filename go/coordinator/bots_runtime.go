@@ -44,12 +44,14 @@ type botExecutionContext struct {
 	Soul           string `json:"soul,omitempty"`
 	Memory         string `json:"memory,omitempty"`
 	Cause          string `json:"cause,omitempty"`
+	ProblemsDuty   bool   `json:"problemsDuty,omitempty"`
 	Quiet          *bool  `json:"quiet,omitempty"`
 }
 
 func botContextOf(b *botFull, cause string) *botExecutionContext {
 	instructions := b.Settings.Instructions
-	if b.Settings.Duty != nil && b.Settings.Duty.Problems != nil {
+	problemsDuty := b.Settings.Duty != nil && b.Settings.Duty.Problems != nil
+	if problemsDuty {
 		instructions += "\n\n" + problemRecoveryDuty
 	}
 	return &botExecutionContext{
@@ -63,6 +65,7 @@ func botContextOf(b *botFull, cause string) *botExecutionContext {
 		Soul:           b.Settings.Soul,
 		Memory:         b.Memory,
 		Cause:          cause,
+		ProblemsDuty:   problemsDuty,
 	}
 }
 

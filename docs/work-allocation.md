@@ -113,11 +113,14 @@ Keep each affected subject durable before advancing a shared cursor. Reconcile u
 
 Agents get every capability first (fleet.md R7); the web screen uses the same operations.
 
+Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_undo` and `hosts_update`) to PM sessions, project PM bots and bots with Problems duty. These tools are included even when the selected profile does not opt into the full Fleet catalogue. Calls use the director's existing grants, including the resource checks below. Fleet records writes against the execution and the person it acted for.
+
 | Operation | Does | Authority |
 |---|---|---|
 | `balance_view {project?, window?}` | Every item with its effective state: hosts (intake, cap, running of slots), accounts (intake, preference, reading, `expectedUnused`, who may use it, and each login with its host and state), model classes (effective candidate order for the caller), projects with `only` lists; each with `until`, set by, reason and `queuedAffected`. Plus visible queued runs and their wait reasons, the open suggestions, the placement order in plain words ("New coding work: Antigravity first, then Codex; accounts: fleet-primary, then fleet-secondary; a conversation stays on its host and login unless forced"), and the latest picks and moves with their reasons. | Person; rows filtered by existing visibility |
 | `balance_set {item, field, value, until?, reason?, dryRun?}` | Writes one field above, with its audit row; wakes dispatch. With `dryRun`, writes nothing and returns what would change: queued runs that would move or wait, running work left as is. Without it, returns the same report and the change id. | As in [Balance state](#balance-state) |
 | `balance_undo {change}` | Restores the previous value and wakes dispatch. If that field has changed again, returns a conflict. | Same as the change |
+| `hosts_update {id, intake?, maxConcurrent?, harnesses?, autoUpdate?}` | Updates host settings, including intake, cap and harness placement. | Host holder or owner |
 | `route_decisions {execution}` | Why a run waits or went where it went. | Existing |
 | `definition_*` with kind `model-class` | Read and edit model classes. | Existing definition authority |
 
