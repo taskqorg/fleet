@@ -20,7 +20,7 @@ WITH candidates AS (
      AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
   ) THEN 1 ELSE 0 END::integer AS affinity
   FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
-  WHERE b.project_id=$2::text AND r.profile_id=$3::text AND b.tombstoned_at IS NULL
+  WHERE b.project_id=$2::text AND r.profile_id=$3::text AND b.tombstoned_at IS NULL AND NOT b.paused
 )
 SELECT id, director, affinity FROM candidates
 WHERE affinity > 0 OR NOT problems_duty

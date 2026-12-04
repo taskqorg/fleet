@@ -1176,6 +1176,8 @@ func reviewRequestHash(q *Request, r *contract.SessionStartRequest) string {
 	return frameHash([]any{director(q), request})
 }
 
+const sessionStartNoTurn = "This start queued no first turn. Check the task for existing work before sending a brief with message_send."
+
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
 	given := bodyKeys(q)
@@ -1244,8 +1246,18 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if given["profileId"] && deref(r.ProfileId) != profile.ID {
 			return none, fail(409, "requestId already started a session with another profileId")
 		}
-		return contract.SessionStartReply{SessionId: o.ID, ProjectId: agentNullText(pid), Role: agentNullText(o.Role), ProfileId: agentNullText(profile.ID), Account: agentNullText(o.Account),
-			Preset: agentNullText(o.Preset), Access: agentNullText(o.Access), Branch: jsonBytes(o.Branch), Existing: ptr(true)}, nil
+		out := contract.SessionStartReply{SessionId: o.ID, ProjectId: agentNullText(pid), Role: agentNullText(o.Role), ProfileId: agentNullText(profile.ID), Account: agentNullText(o.Account),
+			Preset: agentNullText(o.Preset), Access: agentNullText(o.Access), Branch: jsonBytes(o.Branch), Existing: ptr(true)}
+		if o.TaskID != "" {
+			first, err := messagesBySession(q, o.ID, ptr("start:"+rid))
+			if err != nil {
+				return none, err
+			}
+			if len(first) == 0 {
+				out.NextAction = ptr(sessionStartNoTurn)
+			}
+		}
+		return out, nil
 	}
 	// A preset (presets.go) gives the role or profile, access, branch and starter; explicit fields win over it.
 	var pre *preset
@@ -1481,9 +1493,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if err != nil {
 		return none, err
 	}
+	text := deref(r.Text)
+	hasFirstTurn := strings.TrimSpace(text) != "" || len(ids) > 0
 	if reviewer != "" {
 		var callerID string
-		if deref(r.Text) != "" || len(ids) > 0 {
+		if hasFirstTurn {
 			callerID = s.CreatedByExecutionID
 		}
 		if err := preflightReviewSession(q, &s, ids, callerID); err != nil {
@@ -1523,14 +1537,16 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	out := contract.SessionStartReply{SessionId: s.ID, ProjectId: agentNullText(pid), TaskId: agentNullText(taskID), Role: agentNullText(role), ProfileId: agentNullText(agentView[agentProfile](profile).ID),
 		Account: agentNullText(account), Preset: agentNullText(presetID), Access: jsonBytes(access), Branch: jsonBytes(branch), ExecutionId: json.RawMessage("null"), HostId: json.RawMessage("null")}
-	if t := deref(r.Text); t != "" || len(ids) > 0 {
-		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &t, Attachments: r.Attachments}, "")
+	if hasFirstTurn {
+		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, "")
 		if err != nil {
 			return none, err
 		}
 		if first.execution != nil {
 			out.ExecutionId, out.HostId = jsonBytes(first.execution.ID), jsonBytes(first.execution.HostID)
 		}
+	} else if taskID != "" {
+		out.NextAction = ptr(sessionStartNoTurn)
 	}
 	return out, nil
 }

@@ -645,6 +645,8 @@ func questionOptions(options []string) ([]byte, error) {
 	return jsonBytes(options), nil
 }
 
+const blockerPMUnavailable = "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite."
+
 func technicalBlockerPM(q *Request, taskID, projectID string) (string, error) {
 	profile := firstString(presetSettingsOf(projectSettingsOf(q, projectID)).Roles["pm"], "pm")
 	bots, err := q.db().ProjectBlockerPMs(q.ctx(), db.ProjectBlockerPMsParams{
@@ -674,7 +676,7 @@ func technicalBlockerPM(q *Request, taskID, projectID string) (string, error) {
 		selected = bot
 	}
 	if selected.ID == "" {
-		return "", fail(409, "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite.")
+		return "", fail(409, blockerPMUnavailable)
 	}
 	return selected.ID, nil
 }
@@ -714,16 +716,44 @@ func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string,
 }
 
 func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
+	if err := acquireTxLock(q, "bot:"+botID); err != nil {
+		return err
+	}
 	bot, err := readBotFull(q, botID)
+	if errors.Is(err, errNotFound) {
+		return fail(409, blockerPMUnavailable)
+	}
 	if err != nil {
 		return err
 	}
-	_, _, _, err = admitBotWake(q, &bot, botWakeReq{
+	project := deref(row.ProjectID)
+	profileID := firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm")
+	if bot.ProjectId != project || bot.Settings.ProfileId != profileID {
+		return fail(409, blockerPMUnavailable)
+	}
+	profile, err := readTrustedProfile(q, profileID)
+	if err != nil {
+		var denied *HTTPError
+		if asHTTP(err, &denied) && denied.Code == 400 {
+			return fail(409, blockerPMUnavailable)
+		}
+		return err
+	}
+	if !agentView[dispatchAgentProfile](profile).FleetOperations {
+		return fail(409, blockerPMUnavailable)
+	}
+	_, _, sent, err := admitBotWake(q, &bot, botWakeReq{
 		Cause: "needs_you", DedupKey: "blocker:" + row.ID, Thread: "task:" + deref(row.TaskID),
 		Text:   fmt.Sprintf("Fleet assigned technical blocker %s to you. Read the task question and answer through questions_answer when you can resolve it within your authority.", deref(row.Code)),
 		SentBy: "Fleet", Source: "trigger", CheckPause: true,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if !sent {
+		return fail(409, blockerPMUnavailable)
+	}
+	return nil
 }
 
 // askQuestionAs asks a; a task's question (but an acceptance) settles its task.

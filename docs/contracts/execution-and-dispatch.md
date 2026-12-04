@@ -28,6 +28,8 @@ Native updates [fence new work and drain active turns and callbacks](../designs/
 
 Conversation status is the state of its latest visible agent run by execution sequence. A conversation with no visible agent run is idle. Detail, list rows, membership, status filters, group and navigation counts, entity cards and search use this rule under their existing visibility scope. Tool calls remain in conversation history and resource accounting and do not determine conversation status.
 
+A task-bound `session_start` with nonblank text or attachments retains its first turn for ordinary dispatch. An empty start creates an idle session and returns `nextAction` with guidance for sending the brief. Replaying a start request returns the same session without admitting another first turn.
+
 Host-agent reads of queued messages and context handoffs default to the calling session. An explicit target must be that session or one it created. A bot may also target its own bot sessions and sessions attached to tasks it created or manages. A visible session outside that scope returns `403 Session belongs to another agent`. A missing or hidden target returns `404`.
 
 ## Placement diagnostics
