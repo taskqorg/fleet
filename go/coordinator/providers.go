@@ -16,16 +16,18 @@ var providerCatalogue = func() map[string]json.RawMessage {
 	if err := json.Unmarshal([]byte(providersJSON), &p); err != nil {
 		panic(err)
 	}
-	yt, _ := openObject(p[youtrackConnection])
-	tools, _ := openObject(yt["tools"])
-	for name, raw := range tools {
-		tool, _ := openObject(raw)
-		if tool.has("coordinatorRequires") {
-			delete(tools, name)
+	for _, provider := range []string{youtrackConnection, "github"} {
+		body, _ := openObject(p[provider])
+		tools, _ := openObject(body["tools"])
+		for name, raw := range tools {
+			tool, _ := openObject(raw)
+			if tool.has("coordinatorRequires") {
+				delete(tools, name)
+			}
 		}
+		body["tools"] = jsonBytes(tools)
+		p[provider] = jsonBytes(body)
 	}
-	yt["tools"] = jsonBytes(tools)
-	p[youtrackConnection] = jsonBytes(yt)
 	return p
 }()
 
@@ -1106,6 +1108,26 @@ const providersJSON = `
     "description": "Jobs of one workflow run, with runner name, labels and times.",
     "inputSchema": {"type": "object", "required": ["owner", "repo", "run_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "run_id": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$"}
+   },
+   "run_attempt": {
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}",
+    "coordinatorRequires": "run_jobs",
+    "serviceActor": "coordinator",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$", "attempt": "^[0-9]+$"}
+   },
+   "run_attempt_jobs": {
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100",
+    "coordinatorRequires": "run_jobs",
+    "serviceActor": "coordinator",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$", "attempt": "^[0-9]+$"}
    },
    "pulls_closed_page": {
     "method": "GET",

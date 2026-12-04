@@ -218,6 +218,9 @@ type ghRelease struct {
 	Target    string `json:"target_commitish"`
 	Draft     bool   `json:"draft"`
 	Published string `json:"published_at"`
+	Author    struct {
+		Login string `json:"login"`
+	} `json:"author"`
 }
 type ghRepo struct {
 	open, closed []ghPull

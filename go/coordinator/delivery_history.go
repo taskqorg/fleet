@@ -278,6 +278,7 @@ type dhRun struct {
 	ID         int64   `json:"id"`
 	Attempt    int64   `json:"run_attempt"`
 	Branch     string  `json:"head_branch"`
+	Event      string  `json:"event"`
 	HeadSHA    string  `json:"head_sha"`
 	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
@@ -683,6 +684,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			relBy[releases[i].Tag] = &releases[i]
 		}
 	}
+	skipped = append(skipped, collectReleaseWorkflows(now, read, rels, relBy)...)
 	var site deliverySiteEvidence
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		site, err = readDeliverySiteEvidence(q)
@@ -1037,10 +1039,12 @@ func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, rele
 		}
 		p.InstalledVersions, p.Available, p.AvailabilityVersions = nil, nil, nil
 		p.UpdateObservations, p.TimingUnknown = nil, nil
+		p.ReleaseSlotOverlapMs = nil
 		p.Release, p.Released, p.UiOnSite, p.Installed = nil, nil, nil, map[string]string{}
 		for _, v := range vs {
 			if v.covers >= p.Merged {
 				p.Release, p.Released, p.UiOnSite = ptr(v.r.Tag), ptr(v.r.Published), v.r.UiOnSite
+				p.ReleaseSlotOverlapMs = releaseSlotOverlap(p.Merged, v.r)
 				maps.Copy(p.Installed, v.r.Installed)
 				p.UpdateObservations = maps.Clone(v.r.UpdateObservations)
 				p.TimingUnknown = v.r.TimingUnknown
@@ -1434,6 +1438,9 @@ func deliveryHistory(q *Request, r *contract.DeliveryHistoryRequest) (contract.D
 	}
 	for _, x := range rels {
 		if tag != "" && x.Tag == tag || tag == "" && r.Number == nil && x.Published >= from && x.Published < until || r.Number != nil && slices.ContainsFunc(out.Prs, func(p contract.DeliveryPr) bool { return deref(p.Release) == x.Tag }) {
+			if x.Workflow == nil && deliveryReleaseTag(x.Tag) {
+				x.Workflow = &contract.DeliveryReleaseWorkflow{Status: "unknown"}
+			}
 			out.Releases = append(out.Releases, x)
 		}
 	}

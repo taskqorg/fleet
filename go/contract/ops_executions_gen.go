@@ -500,6 +500,7 @@ type DeliveryPr struct {
 	QueueRemovals        int64                   `json:"queueRemovals"`
 	QueueRuns            int64                   `json:"queueRuns"`
 	Release              *string                 `json:"release,omitempty"`
+	ReleaseSlotOverlapMs *int64                  `json:"releaseSlotOverlapMs,omitempty"`
 	Released             *string                 `json:"released,omitempty"`
 	TimingUnknown        *bool                   `json:"timingUnknown,omitempty"`
 	Title                string                  `json:"title"`
@@ -605,22 +606,78 @@ func (v *DeliveryRegressionsRequest) Validate() error {
 }
 
 type DeliveryRelease struct {
-	AvailabilityVersions map[string]string       `json:"availabilityVersions,omitempty"`
-	Available            map[string]string       `json:"available,omitempty"`
-	Installed            map[string]string       `json:"installed"`
-	InstalledVersions    map[string]string       `json:"installedVersions,omitempty"`
-	Published            string                  `json:"published"`
-	Tag                  string                  `json:"tag"`
-	Target               string                  `json:"target"`
-	TimingUnknown        *bool                   `json:"timingUnknown,omitempty"`
-	UiOnSite             *string                 `json:"uiOnSite,omitempty"`
-	UpdateObservations   map[string]UpdateResult `json:"updateObservations,omitempty"`
+	AvailabilityVersions map[string]string        `json:"availabilityVersions,omitempty"`
+	Available            map[string]string        `json:"available,omitempty"`
+	Installed            map[string]string        `json:"installed"`
+	InstalledVersions    map[string]string        `json:"installedVersions,omitempty"`
+	Published            string                   `json:"published"`
+	Tag                  string                   `json:"tag"`
+	Target               string                   `json:"target"`
+	TimingUnknown        *bool                    `json:"timingUnknown,omitempty"`
+	UiOnSite             *string                  `json:"uiOnSite,omitempty"`
+	UpdateObservations   map[string]UpdateResult  `json:"updateObservations,omitempty"`
+	Workflow             *DeliveryReleaseWorkflow `json:"workflow,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *DeliveryRelease) Validate() error {
 	if v.Installed == nil {
 		return Missing("installed")
+	}
+	if v.Workflow != nil {
+		if err := Check(v.Workflow, "workflow"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type DeliveryReleaseInterval struct {
+	CompletedAt *string `json:"completedAt,omitempty"`
+	DurationMs  *int64  `json:"durationMs,omitempty"`
+	StartedAt   *string `json:"startedAt,omitempty"`
+	Status      string  `json:"status"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryReleaseInterval) Validate() error {
+	return nil
+}
+
+type DeliveryReleaseWorkflow struct {
+	Attempt        *int64                   `json:"attempt,omitempty"`
+	CreationToGate *DeliveryReleaseInterval `json:"creationToGate,omitempty"`
+	Event          *string                  `json:"event,omitempty"`
+	HeadSha        *string                  `json:"headSha,omitempty"`
+	PublishJob     *DeliveryReleaseInterval `json:"publishJob,omitempty"`
+	Qualification  *DeliveryReleaseInterval `json:"qualification,omitempty"`
+	RunId          *int64                   `json:"runId,omitempty"`
+	SlotWait       *DeliveryReleaseInterval `json:"slotWait,omitempty"`
+	Status         string                   `json:"status"`
+	Url            *string                  `json:"url,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryReleaseWorkflow) Validate() error {
+	if v.CreationToGate != nil {
+		if err := Check(v.CreationToGate, "creationToGate"); err != nil {
+			return err
+		}
+	}
+	if v.PublishJob != nil {
+		if err := Check(v.PublishJob, "publishJob"); err != nil {
+			return err
+		}
+	}
+	if v.Qualification != nil {
+		if err := Check(v.Qualification, "qualification"); err != nil {
+			return err
+		}
+	}
+	if v.SlotWait != nil {
+		if err := Check(v.SlotWait, "slotWait"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
