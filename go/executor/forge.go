@@ -1692,7 +1692,8 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	}
 	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
-	awaitReply := action == contract.ForgeMergeScopeCheck || failure != nil
+	awaitReply := action == contract.ForgeMergeScopeCheck || failure != nil ||
+		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil)
 	if awaitReply {
 		rec.AgentToolKey = &key
 	}

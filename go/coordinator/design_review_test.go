@@ -713,10 +713,14 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 			"designUnsealedSelection": doc{"unsealed": true, "revision": 1, "repository": githubPublicRepo},
 			"designBuildExecution":    verification, "priorDesignBuildExecutions": []string{publisher, evidence},
 		}))
-	recordPublication := func(q *Request, head string) error {
-		return audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{"sourceExecutionId": publisher,
+	recordPublication := func(q *Request, action, head string, extra doc) error {
+		record := doc{"sourceExecutionId": publisher,
 			"commandId": "invented-publish", "baseBranch": "main", "provider": "github", "host": "github.com",
-			"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": head}, auditExtra{ProjectID: ptr("fleet")})
+			"state": "OPEN", "kind": "pull_request", "branch": pr.Branch, "number": pr.Number, "headSha": head}
+		for key, value := range extra {
+			record[key] = value
+		}
+		return audit(q, "publishing:"+githubPublicRepo, action, nil, record, auditExtra{ProjectID: ptr("fleet")})
 	}
 	if err := write(func(q *Request) error {
 		current, err := taskLoad(q, task.Id)
@@ -726,7 +730,7 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 		if err := retainTaskDelivery(q, current, pr); err != nil {
 			return err
 		}
-		if err := recordPublication(q, pr.HeadSHA); err != nil {
+		if err := recordPublication(q, "publish_draft", pr.HeadSHA, nil); err != nil {
 			return err
 		}
 		return q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
@@ -815,13 +819,31 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 			expectConflict(doc{})
 		})
 	}
-	for _, head := range []string{strings.Repeat("d", 40), pr.HeadSHA} {
-		if err := write(func(q *Request) error { return recordPublication(q, head) }); err != nil {
+	const updateRequest = "invented-update"
+	oldHead := strings.Repeat("d", 40)
+	const refusal = "pull request is not open on the reviewed head"
+	for _, row := range []struct {
+		action, head string
+		extra        doc
+	}{
+		{"publish_draft", oldHead, nil},
+		{"publish_draft", pr.HeadSHA, doc{"requestId": updateRequest, "error": refusal}},
+		{"status", pr.HeadSHA, nil},
+	} {
+		if err := write(func(q *Request) error { return recordPublication(q, row.action, row.head, row.extra) }); err != nil {
 			t.Fatal(err)
 		}
-		if head != pr.HeadSHA {
-			expectConflict(doc{})
-		}
+		expectConflict(doc{})
+	}
+	if err := write(func(q *Request) error {
+		return recordPublication(q, "publish_draft", pr.HeadSHA, doc{"requestId": updateRequest,
+			"result": doc{"publicationReadback": doc{"branchHeadSha": pr.HeadSHA,
+				"initialRefusal": doc{"error": refusal, "headSha": oldHead}}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := request(doc{}); status != 200 {
+		t.Fatalf("reconciled exact publication did not restore result eligibility: %d %v", status, body)
 	}
 	if err := write(func(q *Request) error {
 		row, err := q.db().TaskQuestion(q.ctx(), offer.Id)
