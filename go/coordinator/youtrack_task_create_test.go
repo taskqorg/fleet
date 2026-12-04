@@ -175,6 +175,10 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			link, err := q.db().YoutrackTaskGet(e.ctx, db.YoutrackTaskGetParams{Instance: binding.Instance, IssueID: work.IssueID})
+			if err != nil || link.IssueResolved == nil || !*link.IssueResolved {
+				t.Fatalf("resolution evidence was not retained for %s: %+v (%v)", work.IssueID, link.IssueResolved, err)
+			}
 			if work.ConfirmedAt == nil || work.CommentID == nil ||
 				!strings.HasSuffix(provider.commentTexts[i], youtrackCommentMarker(work)) ||
 				!strings.Contains(provider.commentTexts[i], "https://fleet.ufobe.com/tasks/") {
@@ -183,4 +187,20 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		}
 		return nil
 	})
+
+	// Reconciliation already reads allowlisted issue metadata. A reopen with no
+	// assignment or comment event must supersede the older acceptance receipt.
+	first.Updated = max(nowMs(), provider.issues[first.ID].Updated+1)
+	provider.issues[first.ID] = first
+	if err := e.app.youtrackReconcileBinding(e.ctx, binding, first.Updated+1); err != nil {
+		t.Fatal(err)
+	}
+	read(func(q *Request) error {
+		link, err := q.db().YoutrackTaskByID(e.ctx, &task)
+		if err == nil && (link.IssueResolved == nil || *link.IssueResolved) {
+			t.Fatalf("newer unresolved observation did not supersede acceptance: %+v", link)
+		}
+		return err
+	})
+
 }

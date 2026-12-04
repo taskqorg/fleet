@@ -203,9 +203,9 @@ func (p youtrackPosted) valid() bool {
 }
 
 type youtrackCommentResult struct {
-	Post     youtrackPosted
-	Resolved bool
-	Err      error
+	Post              youtrackPosted
+	ResolutionVersion *int64
+	Err               error
 }
 
 type youtrackNotPosted struct {
@@ -249,9 +249,16 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 		if result.Err != nil {
 			return result.Err
 		}
-		if work.Kind == "accepted" && !result.Resolved {
+		if work.Kind == "accepted" && result.ResolutionVersion == nil {
 			return q.db().YoutrackCommentRecordPost(q.ctx(), db.YoutrackCommentRecordPostParams{
 				ID: work.ID, CommentID: &result.Post.ID, ProviderCreatedMs: &result.Post.Created})
+		}
+		if result.ResolutionVersion != nil {
+			if err := q.db().YoutrackIssueObserveResolution(q.ctx(), db.YoutrackIssueObserveResolutionParams{
+				BindingID: work.BindingID, IssueID: work.IssueID, IssueUpdatedMs: *result.ResolutionVersion, IssueResolved: true,
+			}); err != nil {
+				return err
+			}
 		}
 		return q.db().YoutrackCommentConfirm(q.ctx(), db.YoutrackCommentConfirmParams{ID: work.ID, At: &now, CommentID: &result.Post.ID, ProviderCreatedMs: &result.Post.Created})
 	}
@@ -423,12 +430,12 @@ func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id
 		}
 		call(ctx, "handoff_resolve", map[string]string{"issue": id})
 		// A successful command response or an ambiguous timeout both require the same readback.
-		live, err := youtrackReadIssue(ctx, call, b, id)
-		if err != nil || live.Resolved == nil {
+		issue, err = youtrackReadIssue(ctx, call, b, id)
+		if err != nil || issue.Resolved == nil {
 			return unknown
 		}
 	}
-	return youtrackCommentResult{Post: post, Resolved: true}
+	return youtrackCommentResult{Post: post, ResolutionVersion: &issue.Updated}
 }
 
 func youtrackDefiniteRefusal(line contract.CallLine) bool {

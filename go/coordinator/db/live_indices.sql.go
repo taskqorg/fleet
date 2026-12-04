@@ -473,7 +473,8 @@ WITH eligible_tasks AS MATERIALIZED (
            i.delivery - (i.human + i.agent) AS delivery_part
     FROM task_intervals i
 )
-SELECT date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
+SELECT i.id AS task_id,
+       date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
        (extract(epoch FROM (i.landed - i.created_at))*1000)::float8 AS total_ms,
        coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.wait_part) x), 0)::float8 AS human_ms,
        coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.agent_part) x), 0)::float8 AS agent_ms,
@@ -513,6 +514,7 @@ type LiveLeadTasksParams struct {
 }
 
 type LiveLeadTasksRow struct {
+	TaskID        string
 	HourAt        time.Time
 	TotalMs       float64
 	HumanMs       float64
@@ -534,6 +536,7 @@ func (q *Queries) LiveLeadTasks(ctx context.Context, arg LiveLeadTasksParams) ([
 	for rows.Next() {
 		var i LiveLeadTasksRow
 		if err := rows.Scan(
+			&i.TaskID,
 			&i.HourAt,
 			&i.TotalMs,
 			&i.HumanMs,
@@ -585,6 +588,7 @@ WITH relevant AS MATERIALIZED (
               AND e.ended_at <= $1::pg_catalog.timestamptz
               AND (e.state = 'succeeded' OR e.last_seen_at IS NOT NULL OR sp.cost_value > 0)))
       AND ($3::text IS NULL OR e.project_id = $3::text)
+      AND ($4::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY($4::text[]))
 ), rated AS MATERIALIZED (
     SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.priced, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
@@ -633,6 +637,7 @@ type LiveWasteSpendParams struct {
 	WinTo     time.Time
 	WinFrom   time.Time
 	ProjectID *string
+	TaskIds   []string
 }
 
 type LiveWasteSpendRow struct {
@@ -646,7 +651,12 @@ type LiveWasteSpendRow struct {
 
 // Classify each relevant run once before the hourly fan-out and aggregation.
 func (q *Queries) LiveWasteSpend(ctx context.Context, arg LiveWasteSpendParams) ([]LiveWasteSpendRow, error) {
-	rows, err := q.db.Query(ctx, liveWasteSpend, arg.WinTo, arg.WinFrom, arg.ProjectID)
+	rows, err := q.db.Query(ctx, liveWasteSpend,
+		arg.WinTo,
+		arg.WinFrom,
+		arg.ProjectID,
+		arg.TaskIds,
+	)
 	if err != nil {
 		return nil, err
 	}

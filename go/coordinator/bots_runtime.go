@@ -697,6 +697,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			text += "\n" + t.Text
 		}
 	}
+	if req.Source == "trigger" && req.Cause != "manual" {
+		if digest := botOperationsDigest(b); digest != "" {
+			text += "\n\n" + digest
+		}
+	}
 	if activeExec != nil {
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
 		return nil, s.ID, err == nil, err

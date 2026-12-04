@@ -7,7 +7,98 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const rulesActivityGroups = `-- name: RulesActivityGroups :many
+WITH grouped AS (
+ SELECT kind, group_key, title, count(*) AS n
+ FROM activity
+ WHERE ($1::text IS NULL OR project_id = $1::text)
+   AND at > $2::timestamptz - interval '3 hours' AND at <= $2::timestamptz
+ GROUP BY kind, group_key, title
+)
+SELECT kind, group_key, title, n, sum(n) OVER ()::bigint AS total,
+       (n > 50 AND n * 4 > sum(n) OVER ())::bool AS flood
+FROM grouped
+ORDER BY n DESC, kind COLLATE "C", group_key COLLATE "C", title COLLATE "C"
+LIMIT 3
+`
+
+type RulesActivityGroupsParams struct {
+	ProjectID  *string
+	ObservedAt pgtype.Timestamptz
+}
+
+type RulesActivityGroupsRow struct {
+	Kind     string
+	GroupKey string
+	Title    string
+	N        int64
+	Total    int64
+	Flood    bool
+}
+
+func (q *Queries) RulesActivityGroups(ctx context.Context, arg RulesActivityGroupsParams) ([]RulesActivityGroupsRow, error) {
+	rows, err := q.db.Query(ctx, rulesActivityGroups, arg.ProjectID, arg.ObservedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesActivityGroupsRow
+	for rows.Next() {
+		var i RulesActivityGroupsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.GroupKey,
+			&i.Title,
+			&i.N,
+			&i.Total,
+			&i.Flood,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rulesCompletedTasks = `-- name: RulesCompletedTasks :many
+SELECT id FROM task
+WHERE state = 'completed' AND tombstoned_at IS NULL
+  AND ($1::text IS NULL OR project_id = $1::text)
+  AND coalesce(accepted_at, state_at) > $2::timestamptz - interval '6 hours'
+  AND coalesce(accepted_at, state_at) <= $2::timestamptz
+`
+
+type RulesCompletedTasksParams struct {
+	ProjectID  *string
+	ObservedAt pgtype.Timestamptz
+}
+
+func (q *Queries) RulesCompletedTasks(ctx context.Context, arg RulesCompletedTasksParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, rulesCompletedTasks, arg.ProjectID, arg.ObservedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const rulesResourceFailing = `-- name: RulesResourceFailing :many
 SELECT ('execution '||execution_id)::text AS item FROM (SELECT DISTINCT execution_id FROM resource_work WHERE last_error IS NOT NULL AND attempts>=$1::int) w
@@ -34,6 +125,38 @@ func (q *Queries) RulesResourceFailing(ctx context.Context, attempts int32) ([]s
 		return nil, err
 	}
 	return items, nil
+}
+
+const rulesStaleYoutrack = `-- name: RulesStaleYoutrack :one
+SELECT count(*) FROM youtrack_binding b
+JOIN trigger tr ON tr.id = b.id AND tr.bot_id = b.bot_id AND tr.enabled AND tr.preset_id = 'youtrack-project'
+JOIN bot ON bot.id = b.bot_id AND NOT bot.paused AND bot.tombstoned_at IS NULL
+JOIN definition p ON p.kind = 'project' AND p.id = b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
+JOIN youtrack_task l ON l.binding_id = b.id AND l.tombstoned_at IS NULL
+JOIN task t ON t.id = l.task_id AND t.project_id = b.project_id AND t.tombstoned_at IS NULL
+WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
+  AND ($1::text IS NULL OR b.project_id = $1::text)
+  AND (cardinality(b.issue_ids) = 0 OR l.issue_id = ANY(b.issue_ids))
+  AND t.state IN ('completed', 'cancelled')
+  AND (CASE WHEN t.state = 'completed' THEN coalesce(t.accepted_at, t.state_at) ELSE t.state_at END)
+      < $2::timestamptz - interval '24 hours'
+  AND NOT coalesce(l.issue_resolved, EXISTS (
+    SELECT 1 FROM youtrack_comment_work w
+    WHERE w.binding_id = b.id AND w.issue_id = l.issue_id AND w.kind = 'accepted'
+      AND w.confirmed_at IS NOT NULL AND w.tombstoned_at IS NULL
+  ))
+`
+
+type RulesStaleYoutrackParams struct {
+	ProjectID  *string
+	ObservedAt pgtype.Timestamptz
+}
+
+func (q *Queries) RulesStaleYoutrack(ctx context.Context, arg RulesStaleYoutrackParams) (int64, error) {
+	row := q.db.QueryRow(ctx, rulesStaleYoutrack, arg.ProjectID, arg.ObservedAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const rulesStoresDown = `-- name: RulesStoresDown :many

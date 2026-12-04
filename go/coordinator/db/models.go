@@ -2579,4 +2579,5 @@ type YoutrackTask struct {
 	AssignmentAuthorized bool
 	IssueUpdatedMs       int64
 	TombstonedAt         *time.Time
+	IssueResolved        *bool
 }

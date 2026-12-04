@@ -286,7 +286,7 @@ The cause of elapsed time within these calls remains unknown without positive da
 
 ### 6. Rules
 
-One rules pass in the coordinator runs every minute (`pass.rules`). Each rule is one embedded ClickHouse query. Every factor below is a setting with this default, tuned from the first week of data.
+One rules pass in the coordinator runs every minute (`pass.rules`). Rules read ClickHouse spans or retained PostgreSQL state.
 
 A coordinator checkout that reaches its own timeout while every slot in that pool is checked out emits a
 `db.pool.exhausted` check span with the pool name and slot count. It also sends a Bugsink error through the existing
@@ -314,8 +314,13 @@ connection. A client cancellation or a checkout timeout with unoccupied slots do
 | `latency` | 2 | 1-hour p95 above 2 x the 7-day p95, at least 20 calls | operation | `problem:latency:<service>:<name>` |
 | `cost` | 2 | tokens or credits per task, per experiment, per hour above 3 x the 7-day median; a subscription limit projected to run out before reset | project or subscription | `problem:cost:<subject>` |
 | `disk-growth`, `leftovers`, `personal-output`, `cleanup-failing`, `run-frequency` | 1 | as in [host cleanup, section 13](fleet-host-cleanup.md#13-rules) | host, project or subject | `problem:host:<id>:disk-growth`, `problem:host:<id>:leftovers`, `problem:project:<id>:personal-output`, `problem:host:<id>:cleanup-failing`, `problem:frequency:<subject>` |
+| `activity-flood` | 1 | one `(kind, group_key, title)` pattern exceeds 50 rows and 25% of all activity rows in the last three hours | system activity | `problem:digest:activity-flood` |
+| `indices-coverage-gap` | 1 | the last six hours contain completed tasks and zero Live Lead rows, or more than 20% of known Live Waste USD for those completed tasks is unattributed | live indices | `problem:digest:indices-coverage-gap` |
+| `youtrack-stale-open` | 1 | a linked Fleet task has been completed or cancelled for over 24 hours and the active YouTrack binding has no confirmed resolution for the issue, or the latest provider observation is unresolved | YouTrack handoff | `problem:digest:youtrack-stale-open` |
 
-All new keys start with `problem:` so the dispatch sweep, which withdraws any `host:`, `execution:`, `subscription:`, `placement:` or `budget:…:reached` cause it did not compute, never touches them. Rule results feed [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner), which turns them into questions, groups them and closes them. `stuck` uses 30 minutes until stage 2 replaces it with the execution kind's own 7-day p99. A rule with no baseline yet (cold start: less than 7 days of rollup) does not fire.
+The coordinator evaluates these three conditions from PostgreSQL without model calls. Each anomaly class refreshes one system Problem through the usual rule sync. The digest uses the same queries scoped to the bot conversation’s project. Fleet-wide rule results remain under the existing system findings permissions. Lead coverage is the percentage of recently completed tasks represented in Live Lead. Waste coverage is the attributed percentage of known USD for those tasks, using Live Waste's hourly buckets. An empty denominator reads unknown. Partial spend is marked as such. YouTrack resolution evidence comes from existing provider reads and confirmed acceptance readback. Stuck summaries follow [HAL0 duty](../contracts/fleet-operations.md#hal0-operations-duty). The digest includes the total cluster and victim counts plus the leading clusters that fit.
+
+All new keys start with `problem:` so the dispatch sweep, which withdraws any `host:`, `execution:`, `subscription:`, `placement:` or `budget:…:reached` cause it did not compute, never touches them. Rule results feed [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner), which groups them and closes them as conditions clear. `stuck` uses 30 minutes until stage 2 replaces it with the execution kind's own 7-day p99. A rule with no baseline yet (cold start: less than 7 days of rollup) does not fire.
 
 **When the watcher is down.** The coordinator counts failed inserts in memory. After 3 failed flushes in a row it opens `problem:telemetry:clickhouse` in Postgres directly. The rules pass records its last run in `telemetry_summary`; the System screen shows findings as stale when that is older than 3 minutes. If the coordinator itself is down, nothing fires; `/api/health` and the existing provider checks remain the outside view.
 

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ type Problem struct {
 	Cause, Text, Rule string
 	ProjectID         string     // "" for a system cause
 	RefreshText       bool       // Refresh the text while this problem is open.
+	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
 	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
 	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
 	SeenAt            *time.Time // with Count: the last occurrence
@@ -282,7 +284,7 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 				text = &p.Text
 			}
 			var data []byte
-			if p.Rule == diskCapacityRule {
+			if p.RefreshData || p.Rule == diskCapacityRule {
 				data, err = problemData(source, p)
 				if err != nil {
 					return err
@@ -578,6 +580,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if r.Close != nil && p.StallStage != nil {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
 	}
+	if r.Close != nil && p.Source == stuckClusterSource {
+		return contract.ProblemUpdateReply{}, fail(409, "Resolve the affected Problems. Fleet clears the summary when no member remains stuck.")
+	}
 	var phase *string
 	if r.Phase != nil {
 		phase = ptr(string(*r.Phase))
@@ -832,7 +837,11 @@ func problemsWatch(q *Request) error {
 	if err := q.db().ProblemsStale(q.ctx(), problemStuckHours); err != nil {
 		return err
 	}
-	if err := botBreaker(q, time.Now()); err != nil {
+	now := time.Now()
+	if err := syncStuckProblemClusters(q, now); err != nil {
+		return err
+	}
+	if err := botBreaker(q, now); err != nil {
 		return err
 	}
 	if err := botFailures(q); err != nil {
@@ -842,7 +851,6 @@ func problemsWatch(q *Request) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
 	for _, b := range bots {
 		cause := fmt.Sprintf(dutyCause, b.ID)
 		reason := ""
@@ -896,6 +904,39 @@ func problemsWatch(q *Request) error {
 		}
 	}
 	return nil
+}
+
+const stuckClusterSource = "stuck-cluster"
+
+// Reconcile one durable wake per cluster through the regular Problems trigger.
+func syncStuckProblemClusters(q *Request, now time.Time) error {
+	clusters, err := q.db().ProblemStuckClusters(q.ctx(), db.ProblemStuckClustersParams{ObservedAt: tstz(now)})
+	if err != nil {
+		return err
+	}
+	open, err := q.db().ProblemsOpenOfSource(q.ctx(), stuckClusterSource)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]bool, len(open))
+	for _, p := range open {
+		active[p.Cause] = true
+	}
+	var current []Problem
+	for _, c := range clusters {
+		cause := fmt.Sprintf("problem:stuck-cluster:%x", sha256.Sum256(jsonBytes([3]string{c.Project, c.Source, c.Reason})))
+		if !c.Due && !active[cause] {
+			continue
+		}
+		message := fmt.Sprintf("%d stuck Problems share the %s reason %q. Examples: %s. Investigate a shared fix and reconcile the affected Problems.",
+			c.Victims, digestLabel(c.Source, 64), digestLabel(c.Reason, 220), clusterExamples(c.Examples))
+		current = append(current, Problem{Cause: cause, Text: message, ProjectID: c.Project, RefreshText: true, RefreshData: true,
+			Data: struct {
+				Victims int64  `json:"victims"`
+				Reason  string `json:"reason"`
+			}{c.Victims, c.Reason}})
+	}
+	return problemsSync(q, stuckClusterSource, current)
 }
 
 // dutyRecovered: the bot works again: its down problem closes and the question, if still open, is withdrawn.
