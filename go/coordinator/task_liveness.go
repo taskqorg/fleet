@@ -200,6 +200,14 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 				return err
 			}
 			reason := "The task is idle with no execution, pending wake or human decision carrying its work."
+			if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingRecovery {
+				problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID)
+				if err == nil {
+					reason = problemCode(problem.Seq) + " · " + problem.Text
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
 			if _, err := q.db().TaskBotAcceptance(q.ctx(), &id); err == nil {
 				reason = "An acceptance offer remained addressed to a bot after the idle interval. Use problem_recover with offer to return the retained offer to people."
 			} else if !errors.Is(err, pgx.ErrNoRows) {

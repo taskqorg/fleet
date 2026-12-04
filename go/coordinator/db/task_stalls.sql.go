@@ -162,6 +162,35 @@ func (q *Queries) TaskOpenStall(ctx context.Context, dollar_1 string) (TaskOpenS
 	return i, err
 }
 
+const taskStallBlockedTaskCodes = `-- name: TaskStallBlockedTaskCodes :many
+SELECT t.code::text FROM task_dependency d JOIN task t ON t.id=d.task_id
+JOIN task prerequisite ON prerequisite.id=d.depends_on_task_id
+WHERE d.depends_on_task_id=$1 AND d.kind='blocks' AND t.project_id IS NOT DISTINCT FROM prerequisite.project_id
+  AND t.state IN ('queued','waiting','in_progress','paused') AND t.tombstoned_at IS NULL AND t.code IS NOT NULL
+ORDER BY t.code
+`
+
+// Problem evidence is readable throughout the prerequisite's project.
+func (q *Queries) TaskStallBlockedTaskCodes(ctx context.Context, dependsOnTaskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskStallBlockedTaskCodes, dependsOnTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var t_code string
+		if err := rows.Scan(&t_code); err != nil {
+			return nil, err
+		}
+		items = append(items, t_code)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,

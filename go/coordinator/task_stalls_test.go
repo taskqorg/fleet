@@ -10,6 +10,96 @@ import (
 	"fleet/coordinator/db"
 )
 
+func TestAwaitingRecoveryWorkStall(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const manager = "d1111111-2222-4333-8444-555555555555"
+	for _, id := range []string{manager, "d2222222-2222-4333-8444-555555555555"} {
+		settings := doc{"name": id, "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}
+		if id != manager {
+			settings["duty"] = doc{"problems": doc{"system": true}}
+		}
+		e.opInto(t, "bot_settings_save", doc{"botId": id, "projectId": "specq", "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
+	}
+	id, run := newID(), newID()
+	lifecycleTask(t, e, id, newID(), run, "cancelled")
+	lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id)
+	lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by)
+		VALUES($1,$2,'specq','managed',$3)`, manager, id, testOwnerEmail)
+	var blockedCode string
+	for _, child := range []struct{ title, state, project string }{
+		{"Open dependent", "queued", "specq"}, {"Completed dependent", "completed", "specq"}, {"Other project dependent", "queued", "fleet"},
+	} {
+		childID := newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,state,project_id) VALUES($1,$2,$3,$4)`, childID, child.title, child.state, child.project)
+		lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,project_id,kind) VALUES($1,$2,$3,'blocks')`, childID, id, child.project)
+		if child.title == "Open dependent" {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id=$1`, childID).Scan(&blockedCode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const refusal = "The retained execution requires operator review before retry."
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		return taskRecoveryProblem(q, task, run, "", refusal, recoveryRetryRefused)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(taskIdleInterval() + time.Hour)
+	audit := func() {
+		t.Helper()
+		if err := auditTaskLiveness(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkStage := func(want string) db.Problem {
+		t.Helper()
+		var p db.Problem
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			p, err = q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "stalled"))
+			return err
+		}); err != nil || deref(p.StallStage) != want {
+			t.Fatalf("want %s stall, got %s (%v)", want, deref(p.StallStage), err)
+		}
+		return p
+	}
+	for _, tc := range []struct{ name, start, finish string }{
+		{"active run", "UPDATE execution SET state='running' WHERE task_id=$1", "UPDATE execution SET state='cancelled' WHERE task_id=$1"},
+		{"pending wake", "INSERT INTO task_wake(id,kind,source_id,task_id) VALUES('fixture-wake','task',$1,$1)", "UPDATE task_wake SET disposition='settled' WHERE task_id=$1"},
+		{"human decision", "INSERT INTO question(id,kind,task_id,text) VALUES('fixture-question','operator_decision',$1,'Waiting for a person')", "UPDATE question SET state='withdrawn' WHERE task_id=$1"},
+	} {
+		lifecycleSQL(t, e, tc.start, id)
+		audit()
+		var stalls int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE data->>'taskId'=$1 AND stall_since IS NOT NULL`, id).Scan(&stalls); err != nil || stalls != 0 {
+			t.Fatalf("%s should carry the task: found %d stalls (%v)", tc.name, stalls, err)
+		}
+		lifecycleSQL(t, e, tc.finish, id)
+	}
+	audit()
+	p := checkStage("manager")
+	var evidence workStallEvidence
+	if err := lenientDecode(p.Data, &evidence); err != nil || !strings.Contains(p.Text, refusal) ||
+		!strings.Contains(p.Text, blockedCode) || !slices.Equal(evidence.BlockedTaskCodes, []string{blockedCode}) {
+		t.Fatalf("wrong recovery or dependency evidence: %s / %s (%v)", p.Text, p.Data, err)
+	}
+	for i, stage := range []string{"system", "owner"} {
+		if err := auditWorkStalls(e.ctx, e.app, now.Add(time.Duration(i+1)*(workStallPassWindow+time.Second))); err != nil {
+			t.Fatal(err)
+		}
+		p = checkStage(stage)
+	}
+	var text string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1 AND state='open'`, p.QuestionID).Scan(&text); err != nil ||
+		!strings.Contains(text, blockedCode) {
+		t.Fatalf("owner card missed the blocked task: %q (%v)", text, err)
+	}
+	assertTaskRecoveryProblem(t, e, id, recoveryRetryRefused, refusal)
+}
+
 // A blocked start gets one automatic continuation without verified progress,
 // then goes to its manager, HAL0 and the private inbox with executable actions.
 func TestWorkStallEscalationReplay(t *testing.T) {

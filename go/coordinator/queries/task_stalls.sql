@@ -65,6 +65,14 @@ ORDER BY p.seq;
 SELECT * FROM problem WHERE data->>'taskId'=$1::text AND state='open' AND stall_since IS NOT NULL
 ORDER BY seq LIMIT 1 FOR UPDATE;
 
+-- name: TaskStallBlockedTaskCodes :many
+-- Problem evidence is readable throughout the prerequisite's project.
+SELECT t.code::text FROM task_dependency d JOIN task t ON t.id=d.task_id
+JOIN task prerequisite ON prerequisite.id=d.depends_on_task_id
+WHERE d.depends_on_task_id=$1 AND d.kind='blocks' AND t.project_id IS NOT DISTINCT FROM prerequisite.project_id
+  AND t.state IN ('queued','waiting','in_progress','paused') AND t.tombstoned_at IS NULL AND t.code IS NOT NULL
+ORDER BY t.code;
+
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,
