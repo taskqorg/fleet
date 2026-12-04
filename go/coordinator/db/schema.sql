@@ -609,6 +609,11 @@ CREATE TABLE delivery_ui_seen (
   "project_id" text NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE design_verifier_state (
+  "field" text NOT NULL,
+  "observed_at" timestamp with time zone NOT NULL,
+  "value" jsonb NOT NULL
+);
 CREATE TABLE entity_code (
   "code" text NOT NULL,
   "entity_id" text NOT NULL,

@@ -115,15 +115,11 @@ func serviceGrantVerifierReadiness(q *Request, g db.ServiceGrant, now time.Time,
 	if err != nil {
 		return err
 	}
-	var last time.Time
-	for _, row := range rows {
-		if (row.Field == "provider-ready" || row.Field == "provider-unknown") && row.At.After(last) {
-			last = row.At
-		}
-	}
-	if last.IsZero() {
+	observation := latestDesignVerifierProvider(rows)
+	if observation == nil {
 		return nil
 	}
+	last := observation.ObservedAt
 	out.LastServiceAuthenticatedAt = msOfTime(&last)
 	configured := q.peopleSnapshot().person(designVerifierIdentity)
 	if out.BindingReadiness == "verified" && out.ProviderReadiness == "verified" &&

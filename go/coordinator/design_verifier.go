@@ -81,10 +81,46 @@ func observeDesignVerifier(q *Request, r *contract.DesignVerifierObserveRequest)
 	if field == "" {
 		return contract.OkReply{}, fail(400, "Invalid verifier observation")
 	}
-	if err := audit(q, designVerifierAudit, field, nil, r, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+	// The operation holds project:fleet across the read, upsert and audit so concurrent
+	// observations compare against the last committed provider state.
+	emit := true
+	if r.Kind == "provider" {
+		rows, err := q.db().DesignVerifierLatest(q.ctx())
+		if err != nil {
+			return contract.OkReply{}, err
+		}
+		if last := latestDesignVerifierProvider(rows); last != nil {
+			var previous contract.DesignVerifierObservation
+			if err := json.Unmarshal(last.Value, &previous); err != nil {
+				return contract.OkReply{}, err
+			}
+			emit = previous.State != r.State || previous.Revision != r.Revision ||
+				deref(previous.KeyFingerprint) != deref(r.KeyFingerprint)
+		}
+	}
+	value, err := json.Marshal(r)
+	if err != nil {
 		return contract.OkReply{}, err
 	}
+	if err := q.db().DesignVerifierUpsert(q.ctx(), db.DesignVerifierUpsertParams{Field: field, Value: value}); err != nil {
+		return contract.OkReply{}, err
+	}
+	if emit {
+		if err := audit(q, designVerifierAudit, field, nil, r, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return contract.OkReply{}, err
+		}
+	}
 	return contract.OkReply{Ok: true}, nil
+}
+
+// DesignVerifierLatest orders observations newest first.
+func latestDesignVerifierProvider(rows []db.DesignVerifierState) *db.DesignVerifierState {
+	for i := range rows {
+		if rows[i].Field == "provider-ready" || rows[i].Field == "provider-unknown" {
+			return &rows[i]
+		}
+	}
+	return nil
 }
 
 func getDesignVerifierStatus(q *Request, _ *contract.DesignVerifierStatusRequest) (contract.DesignVerifierStatusReply, error) {
@@ -101,17 +137,15 @@ func getDesignVerifierStatus(q *Request, _ *contract.DesignVerifierStatusRequest
 	if err != nil {
 		return out, err
 	}
-	var latestProviderAt time.Time
 	for _, row := range rows {
-		record := &contract.DesignVerifierObservationRecord{At: row.At.UnixMilli()}
+		record := &contract.DesignVerifierObservationRecord{At: row.ObservedAt.UnixMilli()}
 		if err := json.Unmarshal(row.Value, &record.Observation); err != nil {
 			return out, err
 		}
 		switch row.Field {
 		case "provider-ready", "provider-unknown":
-			if row.At.After(latestProviderAt) {
+			if out.LatestProvider == nil {
 				out.LatestProvider = record
-				latestProviderAt = row.At
 			}
 			if row.Field == "provider-ready" {
 				out.LastReady = record
@@ -122,7 +156,11 @@ func getDesignVerifierStatus(q *Request, _ *contract.DesignVerifierStatusRequest
 			out.LatestMergeGroup = record
 		}
 	}
-	now := nowMs()
+	setDesignVerifierReadiness(&out, nowMs())
+	return out, nil
+}
+
+func setDesignVerifierReadiness(out *contract.DesignVerifierStatusReply, now int64) {
 	switch o := out.LatestProvider; {
 	case !out.FleetIdentityConfigured:
 		out.ProviderReason = ptr("Fleet verifier access is unconfigured")
@@ -137,7 +175,6 @@ func getDesignVerifierStatus(q *Request, _ *contract.DesignVerifierStatusRequest
 	default:
 		out.Provider = "ready"
 	}
-	return out, nil
 }
 
 func designVerifierEvidenceAbsent(r *contract.DesignVerifierEvidenceRequest) error {

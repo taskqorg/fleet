@@ -1039,6 +1039,12 @@ type DeliveryUiSeen struct {
 	TombstonedAt *time.Time
 }
 
+type DesignVerifierState struct {
+	Field      string
+	ObservedAt time.Time
+	Value      []byte
+}
+
 type EntityCode struct {
 	Code         string
 	EntityID     string

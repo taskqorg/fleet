@@ -1,8 +1,13 @@
 -- name: DesignVerifierLatest :many
-SELECT DISTINCT ON (field) field, at, value
-FROM audit_log
-WHERE project_id = 'fleet' AND target = 'design-verifier:taskqorg/fleet' AND actor = 'fleet-design-verifier'
-ORDER BY field, seq DESC;
+SELECT field, observed_at, value
+FROM design_verifier_state
+ORDER BY observed_at DESC, field DESC;
+
+-- name: DesignVerifierUpsert :exec
+INSERT INTO design_verifier_state (field, observed_at, value)
+VALUES (@field, clock_timestamp(), @value)
+ON CONFLICT (field) DO UPDATE
+SET observed_at = EXCLUDED.observed_at, value = EXCLUDED.value;
 
 -- name: DesignVerifierPublishingSources :many
 -- Managed executor observations, fenced to the upstream PR's exact original SHA and branch.

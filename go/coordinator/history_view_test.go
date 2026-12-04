@@ -142,3 +142,68 @@ func TestHistoryView(t *testing.T) {
 		t.Fatalf("bot actor resolution: %+v", bots.Entries)
 	}
 }
+
+// Run titles written before asynchronous naming or before this change resolve at read time.
+func TestHistoryRunTitles(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO session (id, project_id, title) VALUES
+		('title-late', 'fleet', NULL), ('title-named', 'fleet', 'A planned run'), ('title-task', 'fleet', 'Conversation')`)
+	exec(`INSERT INTO task (id, project_id, title, expected_outcome) VALUES
+		('title-from-session', 'fleet', 'Session task', 'An outcome'), ('title-from-execution', 'fleet', 'Execution task', 'An outcome')`)
+	exec(`UPDATE session SET task_id = 'title-from-session' WHERE id = 'title-task'`)
+	exec(`INSERT INTO execution (id, kind, state, project_id, session_id, task_id, harness, started_at, observation)
+		VALUES ('title-late', 'agent_run', 'running', 'fleet', 'title-late', NULL, 'codex', now(), 'confirmed'),
+		       ('title-named', 'agent_run', 'running', 'fleet', 'title-named', NULL, 'codex', now(), 'confirmed'),
+		       ('title-task', 'agent_run', 'running', 'fleet', 'title-task', NULL, 'codex', now(), 'confirmed'),
+		       ('title-direct', 'agent_run', 'running', 'fleet', 'title-task', 'title-from-execution', 'codex', now(), 'confirmed'),
+		       ('title-orphan', 'agent_run', 'running', 'fleet', NULL, NULL, 'codex', now(), 'confirmed')`)
+
+	var code string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM session WHERE id = 'title-late'`).Scan(&code); err != nil {
+		t.Fatal(err)
+	}
+	view := func() map[string]contract.HistoryEntry {
+		t.Helper()
+		var out contract.HistoryViewReply
+		e.opInto(t, "history_view", doc{"kinds": []string{"run"}}, e.ownerHeaders(), &out)
+		entries := map[string]contract.HistoryEntry{}
+		for _, entry := range out.Entries {
+			entries[entry.Subject] = entry
+		}
+		return entries
+	}
+	initial := view()
+	if got := initial["execution:title-late"].Title; got != code {
+		t.Fatalf("untitled session: got %q, want code %q", got, code)
+	}
+	task := initial["execution:title-task"]
+	if deref(task.TaskId) != "title-from-session" || !strings.HasSuffix(task.Title, " Session task") {
+		t.Fatalf("run didn't inherit its session's task: %+v", task)
+	}
+	direct := initial["execution:title-direct"]
+	if deref(direct.TaskId) != "title-from-execution" || !strings.HasSuffix(direct.Title, " Execution task") {
+		t.Fatalf("run didn't prefer its own task: %+v", direct)
+	}
+
+	exec(`UPDATE session SET title = 'Late title' WHERE id = 'title-late'`)
+	exec(`UPDATE session SET title = 'Renamed' WHERE id = 'title-named'`)
+	if got := view()["execution:title-late"].Title; got != "Late title" {
+		t.Fatalf("session code didn't resolve to the current title: %q", got)
+	}
+	exec(`UPDATE activity SET title = 'codex run', detail = NULL WHERE subject IN ('execution:title-late', 'execution:title-task')`)
+	current := view()
+	for subject, want := range map[string]string{
+		"execution:title-late": "Late title", "execution:title-task": task.Title,
+		"execution:title-named": "A planned run", "execution:title-orphan": "codex run",
+	} {
+		if got := current[subject].Title; got != want {
+			t.Errorf("%s title = %q, want %q", subject, got, want)
+		}
+	}
+}

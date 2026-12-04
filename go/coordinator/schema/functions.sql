@@ -216,10 +216,8 @@ BEGIN
   ELSIF r.state = 'failed' THEN v := 'failed'; o := 'failed';
   ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
   ELSE v := 'finished'; o := 'ok'; END IF;
-  sec := CASE WHEN r.experiment_id IS NOT NULL THEN 'lab' WHEN r.kind = 'host_job' AND r.task_id IS NULL THEN 'system' ELSE 'work' END;
   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, r.directed_by);
-  tid := r.task_id; sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
-  gk := coalesce('task:' || r.task_id, 'experiment:' || r.experiment_id, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(r.host_id, '') END, 'session:' || r.session_id, subj);
+  sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
   det := jsonb_strip_nulls(jsonb_build_object('executionKind', r.kind, 'harness', r.harness, 'model', r.model, 'startedAt', r.started_at, 'problem', r.problem));
  ELSIF TG_TABLE_NAME = 'task' THEN
   IF TG_OP = 'UPDATE' AND OLD.state = r.state THEN RETURN NULL; END IF;
@@ -264,8 +262,15 @@ BEGIN
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN
   IF TG_TABLE_NAME = 'execution' THEN
-   ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = r.task_id), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = r.experiment_id), (SELECT s.title FROM session s WHERE s.id = r.session_id), '');
-   -- A run with no task, experiment or titled conversation is named by what ran it.
+   SELECT t.id, coalesce(nullif(s.title, ''), s.code) INTO tid, ttl
+   FROM session s
+   LEFT JOIN task t ON t.id = s.task_id AND t.project_id IS NOT DISTINCT FROM r.project_id
+   WHERE s.id = sid AND s.project_id IS NOT DISTINCT FROM r.project_id;
+   tid := coalesce(r.task_id, tid);
+   sec := CASE WHEN xid IS NOT NULL THEN 'lab' WHEN r.kind = 'host_job' AND tid IS NULL THEN 'system' ELSE 'work' END;
+   gk := coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj);
+   ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = tid), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = xid), ttl, '');
+   -- A run with no task, experiment or conversation name is named by what ran it.
    IF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
   ELSIF TG_TABLE_NAME = 'task' THEN ttl := coalesce(r.code || ' ', '') || r.title;
   ELSIF TG_TABLE_NAME = 'question' THEN ttl := r.text;
