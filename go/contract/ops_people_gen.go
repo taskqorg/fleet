@@ -577,6 +577,19 @@ func (v *BalanceSuggestion) Validate() error {
 	return nil
 }
 
+type BalanceSummaryReply struct {
+	HostsOut int64 `json:"hostsOut"`
+	Queued   int64 `json:"queued"`
+	Running  int64 `json:"running"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceSummaryReply) Validate() error {
+	return nil
+}
+
+type BalanceSummaryRequest = map[string]json.RawMessage
+
 type BalanceTakeSetting struct {
 	Projects []string `json:"projects"`
 }
@@ -2122,6 +2135,7 @@ func (v VisitPage) Valid() bool {
 func init() {
 	for n, o := range map[string]Operation{
 		"balance_set":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":1,\"type\":[\"integer\",\"null\"]},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_summary":     {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Count occupied slots, queued agent runs and out-of-intake hosts visible to the caller.", View: true, Changes: []string{"execution", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"balance_undo":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Restore the previous value of a current balance change by change id.", InputSchema: json.RawMessage("{\"properties\":{\"change\":{\"type\":\"string\"}},\"required\":[\"change\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_view":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible work allocation, grouped subscription logins and quota, project and task load, spend, and recent placement. Optional window is now, 24h (default) or 7d.", View: true, Changes: []string{"execution", "task", "host", "managed-account", "definition", "setting-change", "connection-key"}, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"},\"window\":{\"enum\":[\"now\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"boot":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "no", Description: "The app's start in one request: who you are (me), your settings and the change stream's cursor, so the page opens after one round trip. A person signed in through Access whom Fleet does not know gets person unknown with their email, not a 403.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
