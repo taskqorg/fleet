@@ -12,7 +12,7 @@ type Lead = NonNullable<Reply['lead']>[number];
 type Waste = NonNullable<Reply['waste']>[number];
 type WindowHours = 24 | 168;
 type ChartKind = 'flow' | 'lead' | 'cost';
-export type LiveIndicesSelection = { hour?: number; window?: WindowHours; excludeHuman?: boolean };
+export type LiveIndicesSelection = { hour?: number; window?: WindowHours; excludeHuman?: boolean; releasesOnly?: boolean };
 const HOUR = 3_600_000;
 // Waiting groups in stack order, bottom to top, above the moving tasks: the machine acts next, then a person, then
 // nobody (stuck), then work that is parked. Tones follow the state mapping (controls/state-badge.md, wait reasons).
@@ -33,7 +33,7 @@ const stageKeys = ['queuedMs', 'agentMs', 'humanMs', 'deliveryMs'] as const;
 const stageNames = ['Queued', 'Agent work', 'Human wait', 'Delivery'];
 const spendKeys = ['deliveredUsd', 'inProgressUsd', 'failedUsd', 'unattributedUsd'] as const;
 const spendNames = ['Delivered in releases', 'In progress', 'Failed / retries', 'Unattributed spend'];
-const ms = (value?: number) => value == null ? '–' : duration(value / 1000).text;
+const ms = (value?: number | null) => value == null ? '–' : duration(value / 1000).text;
 const leadCap = 24 * HOUR;
 const leadScaleOffset = 5 * 60_000;
 const leadTicks = [
@@ -222,7 +222,13 @@ export function LiveIndices(p: {
   const flow = createMemo(() => new Map<number, Flow>(p.data?.flow.map(x => [Date.parse(x.from), x])));
   const lead = createMemo(() => new Map<number, Lead>(p.data?.lead?.map(x => [Date.parse(x.from), x])));
   const waste = createMemo(() => new Map<number, Waste>(p.data?.waste?.map(x => [Date.parse(x.from), x])));
-  const leadStats = (point?: Lead) => withoutHuman() ? point?.cycle : point?.lead;
+  const hasReleases = createMemo(() => hours().some(hour => (lead().get(hour)?.milestones?.onSite ?? 0) > 0));
+  const releasesOnly = () => !p.wall && hasReleases() && Boolean(selection().releasesOnly);
+  const leadCohort = (point?: Lead) => releasesOnly() ? point?.releasesOnly : point;
+  const leadStats = (point?: Lead) => {
+    const cohort = leadCohort(point);
+    return withoutHuman() ? cohort?.cycle : cohort?.lead;
+  };
   const pickedIndex = () => p.wall ? -1 : hours().indexOf(selection().hour ?? NaN);
   const index = () => {
     const preview = p.wall ? -1 : hours().indexOf(hover() ?? NaN);
@@ -231,7 +237,9 @@ export function LiveIndices(p: {
   };
   const at = () => hours()[index()];
   const f = () => flow().get(at());
-  const l = () => leadStats(lead().get(at()));
+  const leadPoint = () => lead().get(at());
+  const l = () => leadStats(leadPoint());
+  const firstPass = () => leadCohort(leadPoint())?.firstPass;
   const w = () => waste().get(at());
   const preparing = () => f()?.reasons.flatMap(r => r.reason === 'preparing' && r.waitReason
     ? [`${r.tasks} ${preparingWait(r.waitReason)}`] : []).join(', ');
@@ -283,8 +291,19 @@ export function LiveIndices(p: {
   const leadTitle = () => withoutHuman() ? 'Cycle Time' : 'Lead Time';
   const leadSummary = () => ms(l()?.p50Ms);
   const leadSamples = () => {
-    const count = lead().get(at())?.sampleCount ?? (p.data?.lead && !l() ? 0 : undefined);
-    return count == null ? '' : `${count} ${count === 1 ? 'task' : 'tasks'}`;
+    const point = leadPoint();
+    const timed = leadCohort(point)?.sampleCount;
+    const milestones = point?.milestones;
+    const composition = milestones ? [
+      [milestones.onSite, 'on site'],
+      [releasesOnly() ? 0 : milestones.merged, 'merged'],
+      [releasesOnly() ? 0 : milestones.done, 'done'],
+    ] as const : [];
+    const count = milestones ? composition.reduce((total, [n]) => total + n, 0) : timed ?? (p.data?.lead ? 0 : undefined);
+    if (count == null) return '';
+    const details = composition.flatMap(([n, label]) => n ? [`${n} ${label}`] : []).join(', ');
+    return [`${count} ${count === 1 ? 'task' : 'tasks'}`, details,
+      timed != null && timed !== count ? `${timed} timed` : ''].filter(Boolean).join(' · ');
   };
   const spendSummary = () => usd(knownSpend(w()));
   const chartName = {flow: 'Flow', lead: 'Lead Time', cost: 'Cost & Waste'};
@@ -378,7 +397,7 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>{leadTitle()}</h2><p>{withoutHuman() ? 'Task created to on site · Human wait excluded' : 'Task created to release on site'} · Log scale</p></div>
+          <div><h2>{leadTitle()}</h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
           </div>
@@ -394,13 +413,20 @@ export function LiveIndices(p: {
           <dl class="li-side">
             <For each={stageKeys}>{(key, i) => row(
               () => key === 'humanMs' && !p.wall
-                ? <Button label="Human wait" kind="quiet" cls="li-wait-toggle"
-                    tip={withoutHuman() ? 'Include Human wait to see Lead Time' : 'Exclude Human wait to see Cycle Time'} icon={withoutHuman() ? 'circle-slash' : 'circle-check'}
-                    name="Exclude human wait" pressed={withoutHuman()} onClick={() => select({ ...selection(), excludeHuman: !withoutHuman() })} />
-                : stageNames[i()],
+                ? <span class="li-lead-controls">
+                    <Button label="Human wait" kind="quiet" cls="li-wait-toggle"
+                      tip={withoutHuman() ? 'Include Human wait to see Lead Time' : 'Exclude Human wait to see Cycle Time'} icon={withoutHuman() ? 'circle-slash' : 'circle-check'}
+                      name="Exclude human wait" pressed={withoutHuman()} onClick={() => select({ ...selection(), excludeHuman: !withoutHuman() })} />
+                    <Show when={hasReleases()}>
+                      <Button label="Releases only" kind="quiet" cls="li-release-toggle" pressed={releasesOnly()}
+                        onClick={() => select({ ...selection(), releasesOnly: !releasesOnly() })} />
+                    </Show>
+                  </span>
+                : key === 'queuedMs' && l()?.milestone === 'merged' && l()?.deliveryMs == null
+                  ? 'Queued / unallocated' : stageNames[i()],
               () => key === 'humanMs' && withoutHuman() ? 'Excluded' : ms(l()?.[key]), key)}</For>
             {row(() => 'p90 · Total', () => ms(l()?.p90Ms), 'tail')}
-            {row(() => 'First-pass rate', () => lead().get(at())?.firstPass == null ? '–' : share(lead().get(at())?.firstPass), undefined, true)}
+            {row(() => 'First-pass rate', () => firstPass() == null ? '–' : share(firstPass()), undefined, true)}
           </dl>
         </div>
       </article>

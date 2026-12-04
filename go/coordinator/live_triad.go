@@ -53,6 +53,36 @@ func liveLeadPoints(rows []db.LiveLeadTasksRow) []contract.LiveLeadPoint {
 }
 
 func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLeadPoint {
+	var milestones contract.LiveLeadMilestones
+	var releases []db.LiveLeadTasksRow
+	for _, row := range rows {
+		switch row.Milestone {
+		case "on_site":
+			milestones.OnSite++
+			releases = append(releases, row)
+		case "merged":
+			milestones.Merged++
+		case "done":
+			milestones.Done++
+		}
+	}
+	all := liveLeadSummary(rows)
+	point := contract.LiveLeadPoint{
+		From: hour.UTC().Format(time.RFC3339), FirstPass: all.FirstPass, SampleCount: &all.SampleCount,
+		Lead: all.Lead, Cycle: all.Cycle, Milestones: &milestones,
+	}
+	if len(releases) > 0 {
+		if len(releases) == len(rows) {
+			point.ReleasesOnly = &all
+		} else {
+			summary := liveLeadSummary(releases)
+			point.ReleasesOnly = &summary
+		}
+	}
+	return point
+}
+
+func liveLeadSummary(rows []db.LiveLeadTasksRow) contract.LiveLeadSummary {
 	var samples []contract.LiveLeadStats
 	var first, classified float64
 	for _, row := range rows {
@@ -65,13 +95,18 @@ func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLead
 		if !row.TimingKnown {
 			continue
 		}
-		samples = append(samples, contract.LiveLeadStats{
+		sample := contract.LiveLeadStats{
 			QueuedMs: max(0, row.TotalMs-row.AgentMs-row.HumanMs-row.DeliveryMs),
-			AgentMs:  row.AgentMs, HumanMs: row.HumanMs, DeliveryMs: row.DeliveryMs, P50Ms: row.TotalMs,
-		})
+			AgentMs:  row.AgentMs, HumanMs: row.HumanMs, P50Ms: row.TotalMs,
+			Milestone: optStr(row.Milestone),
+		}
+		if row.DeliveryKnown {
+			sample.DeliveryMs = ptr(row.DeliveryMs)
+		}
+		samples = append(samples, sample)
 	}
-	out := contract.LiveLeadPoint{
-		From: hour.UTC().Format(time.RFC3339), FirstPass: liveRatio(first, classified), SampleCount: ptr(int64(len(samples))),
+	out := contract.LiveLeadSummary{
+		FirstPass: liveRatio(first, classified), SampleCount: int64(len(samples)),
 	}
 	if len(samples) == 0 {
 		return out
@@ -82,8 +117,8 @@ func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLead
 		samples[i].P50Ms -= samples[i].HumanMs
 		samples[i].HumanMs = 0
 	}
-	system := liveLeadStats(samples)
-	out.Lead, out.Cycle = &lead, &system
+	cycle := liveLeadStats(samples)
+	out.Lead, out.Cycle = &lead, &cycle
 	return out
 }
 

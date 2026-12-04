@@ -3077,7 +3077,7 @@ func latestSequentialGitLabMerge(matched []deliveryMergedPR, sessionIDs []string
 			!pr.Delivered || pr.Stage != string(contract.DeliveryStageMerged) {
 			return deliveryMergedPR{}, false
 		}
-		opened, openErr := time.Parse(time.RFC3339Nano, pr.gitLabOpenedAt)
+		opened, openErr := time.Parse(time.RFC3339Nano, pr.OpenedAt)
 		merged, mergeErr := time.Parse(time.RFC3339Nano, pr.MergedAt)
 		if openErr != nil || mergeErr != nil || merged.Before(opened) {
 			return deliveryMergedPR{}, false
@@ -3139,7 +3139,8 @@ func prMatchesTask(
 		}
 	}
 	mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
-	mergedAfterTask := pr.MergedAt == "" && !pr.Delivered || err == nil && !mergedAt.Before(t.CreatedAt)
+	mergedAfterTask := pr.MergedAt == "" && !pr.Delivered && pr.Stage != string(contract.DeliveryStageMerged) ||
+		err == nil && !mergedAt.Before(t.CreatedAt)
 	if req.Branch != "" && pr.Branch == req.Branch && mergedAfterTask {
 		return true
 	}

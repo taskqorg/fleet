@@ -339,19 +339,19 @@
   .li-side [data-reason="inProgressUsd"] { --swatch: var(--li-inProgressUsd); }
   .li-side [data-reason="failedUsd"] { --swatch: var(--li-failedUsd); }
   .li-side [data-reason="unattributedUsd"] { --swatch: var(--li-unattributedUsd); }
-  .li-side [data-reason="humanMs"] dt:has(button) { position: relative; flex: 1; }
-  .li-side [data-reason="humanMs"] dt:has(button) > i { position: absolute; inset-inline-start: 0; pointer-events: none; }
-  .li-side .li-wait-toggle {
-    justify-content: start;
-    flex-direction: row-reverse;
-    inline-size: 100%;
+  .li-side [data-reason="humanMs"] dt:has(.li-lead-controls) { align-items: baseline; }
+  .li-lead-controls { display: flex; flex-wrap: wrap; column-gap: var(--space-1); }
+  .li-side :is(.li-wait-toggle, .li-release-toggle) {
     min-block-size: 24px;
-    padding: 0 0 0 calc(8px + var(--space-2));
+    padding: 0 var(--space-1);
+    white-space: nowrap;
     font: inherit;
     color: inherit;
   }
+  .li-side .li-wait-toggle { flex-direction: row-reverse; padding-inline-start: 0; }
+  .li-side .li-release-toggle { font-size: var(--font-size-xs); }
   .li-side .li-wait-toggle[aria-pressed="true"]:not(:hover) { background: transparent; color: var(--fg-muted); }
-  .li-side [data-reason="humanMs"]:has([aria-pressed="true"]) { --swatch: var(--fg-faint); }
+  .li-side [data-reason="humanMs"]:has(.li-wait-toggle[aria-pressed="true"]) { --swatch: var(--fg-faint); }
   .li-wait-toggle .icon, .li-burn .icon {
     inline-size: var(--size-icon-sm);
     block-size: var(--size-icon-sm);
@@ -405,7 +405,7 @@
   @container live (max-width: 480px) {
     .li-card { padding: var(--space-3); }
     .li .err-banner .btn { min-height: var(--size-hit-phone); }
-    .li-window .btn, .li-latest, .li-side .li-wait-toggle { min-block-size: var(--size-hit-phone); }
+    .li-window .btn, .li-latest, .li-side :is(.li-wait-toggle, .li-release-toggle) { min-block-size: var(--size-hit-phone); }
     .li-line { height: 66px; }
     .li-stack { height: 76px; }
     .li-plot[data-plot="flow"] .li-band { height: 32px; }

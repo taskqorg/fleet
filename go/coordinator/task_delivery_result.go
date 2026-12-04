@@ -76,6 +76,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
 		pr.Delivered = false
 	}
+	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	landing := pr
 	if pr.Stage != "ambiguous" && (!pr.Delivered || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
@@ -98,6 +99,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 						pr.RollbackConfirmed = true
 					}
 				} else if !pr.Delivered || laterNativeDeliveryRelease(old, pr) {
+					old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
 					pr = old
 				}
 			}
@@ -350,7 +352,7 @@ func deliveryCheckKey(taskID, requirement string, pr deliveryMergedPR) string {
 func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 	var snapshot deliverySnapPR
 	err := json.Unmarshal(row.Proof, &snapshot)
-	pr := snapshot.deliveryMergedPR
+	pr := snapshot.deliveryMerge()
 	pr.Delivered = snapshot.SnapDelivered
 	return pr, err
 }

@@ -14,7 +14,7 @@
       "properties": {
         "window": {"$ref": "#/$defs/AnalyticsWindow", "description": "Only complete hours inside these bounds are returned."},
         "projectId": {"type": "string", "description": "Optional project filter within the caller's existing scope."},
-        "triad": {"type": "boolean", "description": "Include hourly release lead time and spend attribution."}
+        "triad": {"type": "boolean", "description": "Include hourly task lead time and spend attribution."}
       }
     },
     "AnalyticsLiveIndicesReply": {
@@ -24,12 +24,15 @@
         "flow": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowPoint"}},
         "cost": {"type": "array", "items": {"$ref": "#/$defs/LiveCostPoint"}},
         "lead": {"type": "array", "items": {"$ref": "#/$defs/LiveLeadPoint"}},
+        "leadMilestones": {"$ref": "#/$defs/LiveLeadMilestones", "description": "Completed tasks by canonical milestone across the returned window."},
         "waste": {"type": "array", "items": {"$ref": "#/$defs/LiveWastePoint"}},
         "notes": {"type": "array", "items": {"type": "string"}}
       }
     },
-    "LiveLeadPoint": {"type":"object","additionalProperties":false,"required":["from","firstPass"],"properties":{"from":{"type":"string"},"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"sampleCount":{"type":"integer"},"firstPass":{"type":["number","null"]}}},
-    "LiveLeadStats": {"type":"object","additionalProperties":false,"required":["queuedMs","agentMs","humanMs","deliveryMs","p50Ms","p90Ms"],"properties":{"queuedMs":{"type":"number"},"agentMs":{"type":"number"},"humanMs":{"type":"number"},"deliveryMs":{"type":"number"},"p50Ms":{"type":"number"},"p90Ms":{"type":"number"}}},
+    "LiveLeadPoint": {"type":"object","additionalProperties":false,"required":["from","firstPass"],"properties":{"from":{"type":"string"},"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"sampleCount":{"type":"integer"},"firstPass":{"type":["number","null"]},"milestones":{"$ref":"#/$defs/LiveLeadMilestones"},"releasesOnly":{"$ref":"#/$defs/LiveLeadSummary"}}},
+    "LiveLeadMilestones": {"type":"object","additionalProperties":false,"required":["onSite","merged","done"],"properties":{"onSite":{"type":"integer"},"merged":{"type":"integer"},"done":{"type":"integer"}}},
+    "LiveLeadSummary": {"type":"object","additionalProperties":false,"required":["sampleCount","firstPass"],"properties":{"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"sampleCount":{"type":"integer"},"firstPass":{"type":["number","null"]}}},
+    "LiveLeadStats": {"type":"object","additionalProperties":false,"required":["queuedMs","agentMs","humanMs","deliveryMs","p50Ms","p90Ms"],"properties":{"queuedMs":{"type":"number"},"agentMs":{"type":"number"},"humanMs":{"type":"number"},"deliveryMs":{"type":["number","null"]},"milestone":{"type":"string","enum":["on_site","merged","done"]},"p50Ms":{"type":"number"},"p90Ms":{"type":"number"}}},
     "LiveWastePoint": {"type":"object","additionalProperties":false,"required":["from","deliveredUsd","inProgressUsd","failedUsd","unattributedUsd","incompleteRuns","releases","releaseCoverageReason"],"properties":{"from":{"type":"string"},"deliveredUsd":{"type":["number","null"]},"inProgressUsd":{"type":["number","null"]},"failedUsd":{"type":["number","null"]},"unattributedUsd":{"type":["number","null"]},"incompleteRuns":{"type":"integer"},"releases":{"type":["integer","null"]},"confirmedReleases":{"type":"integer"},"releaseCoverageReason":{"type":"string"}}},
     "LiveFlowPoint": {
       "type": "object", "additionalProperties": false,

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +93,7 @@ func TestLiveTriad(t *testing.T) {
 		map[string]any{"tag": "fixture-release", "target": strings.Repeat("a", 40), "published": stamp(38), "uiOnSite": stamp(40)})
 	for i, task := range []string{"triad-first", "triad-retry"} {
 		number := int64(i + 1)
-		write(`INSERT INTO task(id,project_id,title,created_at) VALUES($1,'fleet',$1,$2)`, task, at(-10))
+		write(`INSERT INTO task(id,project_id,title,created_at,state,accepted_at) VALUES($1,'fleet',$1,$2,'completed',$3)`, task, at(-10), at(76))
 		write(`INSERT INTO session(id,project_id,task_id,directed_by) VALUES($1,'fleet',$2,$3)`, task+"-session", task, testOwnerEmail)
 		write(`INSERT INTO execution(id,kind,state,observation,project_id,session_id,started_at,ended_at)
 		       VALUES($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4)`, task+"-run", task+"-session", at(-5), at(15))
@@ -175,11 +176,16 @@ func TestLiveTriad(t *testing.T) {
 	lead := got.Lead[0]
 	min := float64(time.Minute.Milliseconds())
 	wantLead := contract.LiveLeadStats{QueuedMs: 5 * min, AgentMs: 13 * min, HumanMs: 8 * min,
-		DeliveryMs: 24 * min, P50Ms: 50 * min, P90Ms: 50 * min}
+		DeliveryMs: ptr(24 * min), P50Ms: 50 * min, P90Ms: 50 * min, Milestone: ptr("on_site")}
 	wantCycle := wantLead
 	wantCycle.HumanMs, wantCycle.P50Ms, wantCycle.P90Ms = 0, 42*min, 42*min
-	if lead.From != stamp(0) || valueOr(lead.SampleCount) != 2 || lead.Lead == nil || *lead.Lead != wantLead || lead.Cycle == nil || *lead.Cycle != wantCycle || lead.FirstPass == nil || *lead.FirstPass != .5 {
+	if lead.From != stamp(0) || valueOr(lead.SampleCount) != 2 || !reflect.DeepEqual(lead.Lead, &wantLead) || !reflect.DeepEqual(lead.Cycle, &wantCycle) || lead.FirstPass == nil || *lead.FirstPass != .5 {
 		t.Fatalf("lead partitions and first-pass rate: %+v", lead)
+	}
+	if valueOr(got.LeadMilestones) != (contract.LiveLeadMilestones{OnSite: 2}) ||
+		valueOr(lead.Milestones) != *got.LeadMilestones || lead.ReleasesOnly == nil ||
+		!reflect.DeepEqual(lead.ReleasesOnly.Lead, &wantLead) {
+		t.Fatalf("site milestone composition or cohort: %+v, %+v", got.LeadMilestones, lead)
 	}
 	released, burn, unknown := got.Waste[0], got.Waste[1], got.Waste[2]
 	if released.Releases == nil || *released.Releases != 1 || released.DeliveredUsd != nil ||
@@ -219,7 +225,7 @@ func TestLiveTriad(t *testing.T) {
 	e.opInto(t, "analytics_live_indices", map[string]any{
 		"triad": true, "projectId": "fleet", "window": map[string]string{"from": stamp(0), "to": stamp(180)},
 	}, e.ownerHeaders(), &partial)
-	if valueOr(partial.Lead[0].SampleCount) != 1 || partial.Lead[0].Lead == nil || partial.Lead[0].Lead.DeliveryMs != 25*min ||
+	if valueOr(partial.Lead[0].SampleCount) != 1 || partial.Lead[0].Lead == nil || valueOr(partial.Lead[0].Lead.DeliveryMs) != 25*min ||
 		partial.Waste[0].Releases != nil || valueOr(partial.Waste[0].ConfirmedReleases) != 1 ||
 		partial.Waste[1].Releases != nil || partial.Waste[1].ReleaseCoverageReason != "Release site timing unavailable" {
 		t.Fatalf("partial timing: lead=%+v spend=%+v", partial.Lead, partial.Waste)
@@ -228,7 +234,7 @@ func TestLiveTriad(t *testing.T) {
 	e.opInto(t, "analytics_live_indices", map[string]any{
 		"triad": true, "projectId": "fleet", "window": map[string]string{"from": stamp(0), "to": stamp(180)},
 	}, e.ownerHeaders(), &partial)
-	if p := partial.Lead[0]; p.Lead == nil || p.Lead.DeliveryMs != 25*min || p.FirstPass == nil || *p.FirstPass != .5 {
+	if p := partial.Lead[0]; p.Lead == nil || valueOr(p.Lead.DeliveryMs) != 25*min || p.FirstPass == nil || *p.FirstPass != .5 {
 		t.Fatalf("missing start excluded from timing but not known classification: %+v", p)
 	}
 
@@ -237,6 +243,16 @@ func TestLiveTriad(t *testing.T) {
 	}, e.ownerHeaders(), &partial)
 	if partial.Waste[1].Releases != nil || partial.Waste[1].ReleaseCoverageReason != "Release coverage missing for some spend" {
 		t.Fatalf("scope coverage: %+v", partial.Waste[1])
+	}
+
+	write(`UPDATE delivery_pr SET payload=jsonb_set(payload,'{opened}','"unavailable"') WHERE number=2`)
+	var invalidOpening contract.AnalyticsLiveIndicesReply
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "projectId": "fleet", "window": map[string]string{"from": stamp(0), "to": stamp(180)},
+	}, e.ownerHeaders(), &invalidOpening)
+	if p := invalidOpening.Lead[0]; valueOr(p.SampleCount) != 0 || p.Lead != nil ||
+		valueOr(p.Milestones) != (contract.LiveLeadMilestones{OnSite: 2}) || p.FirstPass == nil || *p.FirstPass != .5 {
+		t.Fatalf("unavailable on-site opening excludes duration while retaining composition and first-pass: %+v", p)
 	}
 
 }
@@ -312,12 +328,154 @@ func TestLiveWasteSpendDeliveryAttribution(t *testing.T) {
 	}
 }
 
+// The canonical milestone, rather than when Fleet accepted the result, assigns each completed task to exactly one hour.
+func TestLiveLeadMilestones(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	from := time.Now().UTC().Truncate(time.Hour).Add(-4 * time.Hour)
+	at := func(minutes int) time.Time { return from.Add(time.Duration(minutes) * time.Minute) }
+	stamp := func(minutes int) string { return at(minutes).Format(time.RFC3339) }
+	write := func(query string, args ...any) { t.Helper(); lifecycleSQL(t, e, query, args...) }
+	write(`INSERT INTO task(id,project_id,title,created_at,state,state_at,accepted_at,tombstoned_at) VALUES
+		('gitlab','desiign','GitLab merge',$1,'completed',$4,$4,NULL),
+		('manual','fleet','Manual completion',$2,'completed',$3,NULL,NULL),
+		('legacy','desiign','Merge without dates',$2,'completed',$4,$5,NULL),
+		('open','desiign','Merge while task is active',$1,'in_progress',$3,NULL,NULL),
+		('deleted','desiign','Deleted task',$2,'completed',$3,$3,$3),
+		('github','fleet','GitHub merge before release',$1,'completed',$4,$4,NULL),
+		('ambiguous','fleet','Competing merges',$2,'completed',$4,$4,NULL),
+		('site','fleet','Site milestone',$6,'completed',$3,$3,NULL)`, at(-15), at(-20), at(45), at(125), at(70), at(-4))
+	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	_, mr := gitlabDeliveryStages("desiign", "gitlab.example.com", "team/project", glRepo{merged: []glMR{
+		{IID: 8, WebURL: "https://gitlab.example.com/team/project/-/merge_requests/8",
+			SHA: head, MergeCommitSHA: sha, CreatedAt: at(-5).In(time.FixedZone("fixture", 3600)).Format(time.RFC3339),
+			MergedAt: ptr(stamp(25))},
+		{IID: 10, WebURL: "https://gitlab.example.com/team/project/-/merge_requests/10",
+			SHA: head, MergeCommitSHA: sha, CreatedAt: stamp(2)},
+	}}, at(80))
+	_, _, pr := deliveryStagesWithMerged("fleet", "example/project", ghRepo{closed: []ghPull{{Number: 9,
+		URL: "https://github.com/example/project/pull/9", CreatedAt: stamp(59), MergedAt: ptr(stamp(74)), MergeSHA: sha,
+	}}}, taskDeliveryRollout{}, at(100))
+	if len(mr) != 2 || len(pr) != 1 || mr[1].Delivered || mr[1].Stage != "merged" {
+		t.Fatalf("expected provider merges, with an unknown delivery timestamp on the second MR: %v, %v", mr, pr)
+	}
+	ambiguous := mr[0]
+	ambiguous.Stage, ambiguous.Delivered = "ambiguous", false
+	site := deliveryMergedPR{Repo: githubPublicRepo, Number: 11, URL: "fixture-pr", HeadSHA: head, MergeSHA: sha,
+		OpenedAt: stamp(5), MergedAt: stamp(22), Release: "fixture-site", ReleaseTarget: sha, ReleaseCovered: true,
+		Delivered: true, InstalledOn: []taskDeliveryHostProof{{Target: "coordinator"}}}
+	write(`INSERT INTO delivery_pr(id,number,payload,project_id) VALUES('fixture-pr',11,$1,'fleet')`,
+		map[string]any{"url": site.URL, "opened": site.OpenedAt, "merged": site.MergedAt, "headSha": head, "mergeSha": sha})
+	write(`INSERT INTO delivery_release(id,tag,payload,project_id) VALUES('fixture-site','fixture-site',$1,'fleet')`,
+		map[string]any{"target": sha, "uiOnSite": stamp(28)})
+	for id, proof := range map[string]deliveryMergedPR{
+		"gitlab": mr[0], "open": mr[0], "github": pr[0],
+		"legacy": mr[1], "ambiguous": ambiguous, "site": site,
+	} {
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return retainTaskDelivery(q, task, proof)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at)
+		VALUES('merged-agent','agent_run','succeeded','confirmed','desiign','gitlab',$1,$2)`, at(-4), at(12))
+	write(`INSERT INTO question(id,kind,project_id,task_id,state,text,asked_at,answered_at,addressed_to)
+		VALUES('merge-wait','operator_decision','desiign','gitlab','answered','Fixture wait',$1,$2,$3)`, at(0), at(5), testOwnerEmail)
+	write(`INSERT INTO publishing_ci_recovery(id,project_id,round_key,repo,number,head_sha,run_number,original_attempt,
+		source_execution_id,state,dispatched,created_at,updated_at,payload) VALUES
+		('retry-mr','desiign','retry-mr','team/project',8,$1,1,1,'merged-agent','finished',true,$2,$3,'{"target":{"host":"gitlab.example.com"}}'),
+		('unrelated','desiign','unrelated','team/project',10,$1,2,1,'merged-agent','finished',true,$2,$3,'{"target":{"host":"github.com"}}')`, head, at(14), at(21))
+
+	read := func(start, end int, project string) contract.AnalyticsLiveIndicesReply {
+		t.Helper()
+		args := map[string]any{"triad": true, "window": map[string]string{"from": stamp(start), "to": stamp(end)}}
+		if project != "" {
+			args["projectId"] = project
+		}
+		var got contract.AnalyticsLiveIndicesReply
+		e.opInto(t, "analytics_live_indices", args, e.ownerHeaders(), &got)
+		return got
+	}
+	got := read(0, 60, "")
+	if len(got.Lead) != 1 || valueOr(got.LeadMilestones) != (contract.LiveLeadMilestones{OnSite: 1, Merged: 1, Done: 1}) {
+		t.Fatalf("milestones for the first hour: %+v / %+v", got.Lead, got.LeadMilestones)
+	}
+	point := got.Lead[0]
+	min := float64(time.Minute.Milliseconds())
+	if point.ReleasesOnly == nil || point.ReleasesOnly.SampleCount != 1 || point.ReleasesOnly.FirstPass != nil ||
+		valueOr(point.SampleCount) != 3 || valueOr(point.FirstPass) != .5 ||
+		point.Lead == nil || point.Lead.P50Ms != 40*min || point.Cycle == nil || point.Cycle.P50Ms != 35*min {
+		t.Fatalf("mixed lead and release-only summaries: %+v", point)
+	}
+	merged := read(0, 60, "desiign").Lead[0]
+	want := contract.LiveLeadStats{QueuedMs: 10 * min, HumanMs: 5 * min, AgentMs: 11 * min,
+		DeliveryMs: ptr(14 * min), P50Ms: 40 * min, P90Ms: 40 * min, Milestone: ptr("merged")}
+	if !reflect.DeepEqual(merged.Lead, &want) || merged.FirstPass == nil || *merged.FirstPass != 0 {
+		t.Fatalf("GitLab open-to-merge partition and scoped CI retry: %+v / %+v", merged.Lead, merged.FirstPass)
+	}
+	// Readback establishes that CI retried even if Fleet never received the dispatch acknowledgement.
+	write(`UPDATE publishing_ci_recovery SET dispatched=false, state='passed',
+		payload=payload || '{"observation":{"state":"passed","reason":"replacement_required_jobs_passed_attribution_unknown","attempt":2,"runId":1}}'::jsonb
+		WHERE id='retry-mr'`)
+	replacement := read(0, 60, "desiign").Lead[0]
+	if replacement.FirstPass == nil || *replacement.FirstPass != 0 {
+		t.Fatalf("replacement CI attempt without dispatch acknowledgement: %+v", replacement)
+	}
+	// A late readback alone gives no timestamp for the trial. An earlier audit restores placement.
+	write(`UPDATE publishing_ci_recovery SET updated_at=$1 WHERE id='retry-mr'`, at(87))
+	if later := read(0, 60, "desiign").Lead[0]; later.FirstPass != nil {
+		t.Fatalf("a replacement known only after merge leaves first-pass classification unknown: %+v", later)
+	}
+	write(`INSERT INTO audit_log(id,project_id,target,field,value,actor,at)
+		VALUES('retry-observed','desiign','publishing-ci:retry-mr','observation',
+			'{"state":"observing","attempt":2,"runId":1}','fixture',$1)`, at(19))
+	if placed := read(0, 60, "desiign").Lead[0]; placed.FirstPass == nil || *placed.FirstPass != 0 {
+		t.Fatalf("earlier audit places replacement before merge despite late readback: %+v", placed)
+	}
+
+	second := read(60, 120, "")
+	if len(second.Lead) != 1 || valueOr(second.LeadMilestones) != (contract.LiveLeadMilestones{Merged: 2}) ||
+		second.Lead[0].Lead == nil || valueOr(second.Lead[0].Lead.DeliveryMs) != 15*min {
+		t.Fatalf("GitHub merge timestamp and legacy fallback: %+v / %+v", second.Lead, second.LeadMilestones)
+	}
+	// A future site milestone suppresses the earlier merge and completion buckets.
+	write(`UPDATE delivery_release SET payload=payload || jsonb_build_object('uiOnSite',$1::text) WHERE tag='fixture-site'`, stamp(95))
+	earlier := read(0, 60, "")
+	if valueOr(earlier.LeadMilestones) != (contract.LiveLeadMilestones{Merged: 1, Done: 1}) {
+		t.Fatalf("higher milestone outside the window must suppress fallback: %+v", earlier.LeadMilestones)
+	}
+	// A marked gap cannot stand in for a site confirmation, even with a timestamp.
+	write(`UPDATE delivery_release SET payload=payload || '{"timingUnknown":true}'::jsonb WHERE tag='fixture-site'`)
+	earlier = read(0, 60, "")
+	if valueOr(earlier.LeadMilestones) != (contract.LiveLeadMilestones{Merged: 2, Done: 1}) {
+		t.Fatalf("unknown site time must fall back to the confirmed merge: %+v", earlier.LeadMilestones)
+	}
+	legacyPoint := read(60, 120, "desiign").Lead[0]
+	if legacyPoint.Lead == nil || legacyPoint.Lead.DeliveryMs != nil || legacyPoint.Lead.P50Ms != 90*min ||
+		legacyPoint.FirstPass == nil || *legacyPoint.FirstPass != 1 {
+		t.Fatalf("merge without actual boundaries uses acceptance and keeps delivery unavailable: %+v", legacyPoint)
+	}
+	write(`INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id)
+		VALUES('ambiguous','manual','revision_of','fleet')`)
+	last := read(120, 180, "")
+	if len(last.Lead) != 1 || valueOr(last.LeadMilestones) != (contract.LiveLeadMilestones{Done: 1}) ||
+		last.Lead[0].Lead == nil || last.Lead[0].Lead.DeliveryMs != nil ||
+		last.Lead[0].FirstPass == nil || *last.Lead[0].FirstPass != 0 {
+		t.Fatalf("only the revised completion qualifies in its acceptance hour: %+v", last.Lead)
+	}
+}
+
 func TestLiveLeadStagesFollowMedianTask(t *testing.T) {
 	hour := time.Unix(0, 0)
 	got := liveLeadPoint(hour, []db.LiveLeadTasksRow{
 		{TimingKnown: true, TotalMs: 60, AgentMs: 50, HumanMs: 5},
 		{TimingKnown: true, TotalMs: 90, AgentMs: 5, HumanMs: 80},
-		{TimingKnown: true, TotalMs: 120, AgentMs: 10, DeliveryMs: 100},
+		{TimingKnown: true, TotalMs: 120, AgentMs: 10, DeliveryMs: 100, DeliveryKnown: true},
 		{Attempt: "first"},
 	})
 	lead := contract.LiveLeadStats{QueuedMs: 5, AgentMs: 5, HumanMs: 80, P50Ms: 90, P90Ms: 120}

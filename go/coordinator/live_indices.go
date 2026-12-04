@@ -95,6 +95,12 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		if err != nil {
 			return out, err
 		}
+		out.LeadMilestones = &contract.LiveLeadMilestones{}
+		for _, point := range out.Lead {
+			out.LeadMilestones.OnSite += point.Milestones.OnSite
+			out.LeadMilestones.Merged += point.Milestones.Merged
+			out.LeadMilestones.Done += point.Milestones.Done
+		}
 	}
 	return out, nil
 }

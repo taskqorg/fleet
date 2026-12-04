@@ -26,10 +26,13 @@ for (const [i, {from}] of observed.flow.entries()) {
     return [5 + n * 13 % 43, 14 + n * 37 % 85, first ? (n % 4 ? 10 + n % 15 : 0) : 55 + n * 23 % 126,
       8 + n * 19 % 49].map(minutes => minutes * 60_000);
   });
-  if (count) observed.lead.push({
-    from, sampleCount: count, lead: leadStats(samples), cycle: leadStats(samples.map(([a, b, , d]) => [a, b, 0, d])),
-    firstPass: firstPasses / count,
-  });
+  if (count) {
+    const summary = {
+      sampleCount: count, lead: leadStats(samples), cycle: leadStats(samples.map(([a, b, , d]) => [a, b, 0, d])),
+      firstPass: firstPasses / count,
+    };
+    observed.lead.push({from, ...summary, milestones: {onSite: count, merged: 0, done: 0}, releasesOnly: summary});
+  }
   const cents = (value: number) => Math.round(value * 100) / 100;
   observed.waste.push({
     from, deliveredUsd: cents((6 + i * 7 % 19) * count / 3), inProgressUsd: cents(2.2 + i * 19 % 32 / 3),

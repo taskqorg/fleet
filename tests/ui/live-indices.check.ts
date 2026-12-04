@@ -10,15 +10,24 @@ const normal = {
   queuedMs: 5 * minute, agentMs: 20 * minute, humanMs: 10 * minute, deliveryMs: 15 * minute,
   p50Ms: 50 * minute, p90Ms: 70 * minute,
 };
-const outlier = {queuedMs: 43 * hour, agentMs: hour, humanMs: 0, deliveryMs: 0, p50Ms: 44 * hour, p90Ms: 44 * hour};
+const outlier = {queuedMs: 43 * hour, agentMs: hour, humanMs: 0, deliveryMs: null, p50Ms: 44 * hour, p90Ms: 44 * hour};
+const release = {...normal, deliveryMs: 25 * minute, p50Ms: hour, p90Ms: hour};
+const releaseOnly = {sampleCount: 1, lead: release, cycle: {...release, humanMs: 0, p50Ms: 50 * minute, p90Ms: 50 * minute}, firstPass: 1};
 const spend = {deliveredUsd: 5, inProgressUsd: null, failedUsd: 0, unattributedUsd: null, incompleteRuns: 2};
 
 // Synthetic operation replay with a short hour next to a 44h outlier and an empty hour.
 export const liveIndicesReplay: LiveIndicesData = {
   from: at(168), to: at(0), flow: [], cost: [], notes: [],
   lead: [
-    {from: at(2), sampleCount: 1, lead: outlier, cycle: outlier, firstPass: null},
-    {from: at(1), sampleCount: 3, lead: normal, cycle: {...normal, humanMs: 0, p50Ms: 40 * minute, p90Ms: hour}, firstPass: 1},
+    {from: at(5), sampleCount: 0, firstPass: null, milestones: {onSite: 0, merged: 2, done: 0}},
+    {from: at(4), sampleCount: 1,
+      lead: {...normal, queuedMs: 20 * minute, deliveryMs: null, milestone: 'merged'},
+      cycle: {...normal, queuedMs: 20 * minute, humanMs: 0, deliveryMs: null, milestone: 'merged', p50Ms: 40 * minute},
+      firstPass: 1, milestones: {onSite: 0, merged: 1, done: 0}},
+    {from: at(2), sampleCount: 1, lead: outlier, cycle: outlier, firstPass: null,
+      milestones: {onSite: 0, merged: 0, done: 1}},
+    {from: at(1), sampleCount: 3, lead: normal, cycle: {...normal, humanMs: 0, p50Ms: 40 * minute, p90Ms: hour}, firstPass: .5,
+      milestones: {onSite: 1, merged: 1, done: 1}, releasesOnly: releaseOnly},
   ],
   waste: [
     {from: at(3), ...spend, deliveredUsd: 0, releases: null, releaseCoverageReason: 'Site observation incomplete'},
@@ -27,12 +36,25 @@ export const liveIndicesReplay: LiveIndicesData = {
   ],
 };
 
+const withoutReleases = liveIndicesReplay.lead!.map(({releasesOnly, ...point}) => ({
+  ...point, milestones: {onSite: 0, merged: point.milestones!.merged + point.milestones!.onSite, done: point.milestones!.done},
+}));
+export const liveIndicesWithoutRecentReleases: LiveIndicesData = {
+  ...liveIndicesReplay,
+  lead: [{from: at(32), ...releaseOnly, milestones: {onSite: 1, merged: 0, done: 0}, releasesOnly: releaseOnly}, ...withoutReleases],
+};
+
 export async function checkLiveIndices(page: Page, origin: string) {
   const path = '**/api/ops/analytics_live_indices';
-  await page.route(path, route => route.fulfill({json: liveIndicesReplay}));
+  let replay = liveIndicesReplay;
+  await page.route(path, route => route.fulfill({json: replay}));
   try {
     await page.goto(origin + '/live');
     const chart = page.locator('[data-plot=lead]');
+    const lead = page.locator('.li-card').filter({has: chart});
+    const toggle = page.getByRole('button', {name: 'Releases only', exact: true});
+    const delivery = lead.locator('[data-reason=deliveryMs] dd');
+    const firstPass = lead.getByText('First-pass rate', {exact: true}).locator('..').locator('dd');
     const cost = page.locator('.li-card').filter({has: page.getByRole('heading', {name: 'Cost & Waste', exact: true})});
     const fact = (name: string) => cost.locator('.li-side > div').filter({has: page.getByText(name, {exact: true})}).locator('dd');
     await chart.waitFor();
@@ -49,12 +71,13 @@ export async function checkLiveIndices(page: Page, origin: string) {
       return painted / devicePixelRatio;
     });
     assert.ok(barHeight > 10, '50m bar stays readable next to a 44h outlier');
-    assert.equal(await page.locator('.li-samples').innerText(), '3 tasks');
+    assert.equal(await page.locator('.li-samples').innerText(), '3 tasks · 1 on site, 1 merged, 1 done');
     assert.equal(await fact('Releases on site').innerText(), '≥1');
     assert.equal(await fact('Failed / retries').innerText(), '$0.00');
     const width = (await chart.boundingBox())!.width;
     await chart.hover({position: {x: width * 22.5 / 24, y: 20}});
-    assert.equal(await page.locator('.li-samples').innerText(), '1 task');
+    assert.equal(await page.locator('.li-samples').innerText(), '1 task · 1 done');
+    assert.equal(await delivery.innerText(), '–');
     assert.equal(await fact('Releases on site').innerText(), '0');
     assert.equal(await fact('Failed / retries').innerText(), 'Unavailable');
     await chart.hover({position: {x: width * 21.5 / 24, y: 20}});
@@ -64,7 +87,25 @@ export async function checkLiveIndices(page: Page, origin: string) {
     await chart.press('End');
     await page.getByRole('button', {name: 'Exclude human wait'}).click();
     assert.equal(await page.locator('.li-card').filter({has: page.getByRole('heading', {name: 'Cycle Time'})}).locator('.li-stat strong').innerText(), '40m');
-    assert.match((await chart.getAttribute('aria-valuetext'))!, /Cycle Time 40m, 3 tasks/);
+    assert.match((await chart.getAttribute('aria-valuetext'))!, /Cycle Time 40m, 3 tasks · 1 on site, 1 merged, 1 done/);
+    assert.equal(await firstPass.innerText(), '50%');
+    await toggle.press('Space');
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(await lead.locator('.li-stat strong').innerText(), '50m');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 on site');
+    assert.equal(await firstPass.innerText(), '100%');
+    await chart.press('ArrowLeft');
+    assert.equal(await lead.locator('.li-samples').innerText(), '0 tasks');
+    assert.equal(await delivery.innerText(), '–');
+    await toggle.press('Space');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 done');
+    await chart.press('ArrowLeft');
+    await chart.press('ArrowLeft');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 merged');
+    assert.equal(await delivery.innerText(), '–');
+    assert.equal(await lead.locator('[data-reason=queuedMs] dt').innerText(), 'Queued / unallocated');
+    await chart.press('ArrowLeft');
+    assert.equal(await lead.locator('.li-samples').innerText(), '2 tasks · 2 merged · 0 timed');
 
     await page.getByRole('button', {name: '7 d', exact: true}).click();
     for (const width of [1440, 390]) {
@@ -78,6 +119,18 @@ export async function checkLiveIndices(page: Page, origin: string) {
       });
       assert.ok(fits, `7d date labels fit at ${width}px`);
     }
+    await page.goto(origin + '/live?wall');
+    await chart.waitFor();
+    assert.equal(await lead.locator('.li-samples').innerText(), '3 tasks · 1 on site, 1 merged, 1 done');
+    assert.equal(await toggle.count(), 0);
+
+    replay = liveIndicesWithoutRecentReleases;
+    await page.goto(origin + '/live');
+    await chart.waitFor();
+    assert.equal(await lead.locator('.li-samples').innerText(), '3 tasks · 2 merged, 1 done');
+    assert.equal(await toggle.count(), 0);
+    await page.getByRole('button', {name: '7 d', exact: true}).click();
+    await toggle.waitFor();
   } finally {
     await page.unroute(path);
     await page.setViewportSize({width: 1440, height: 900});
