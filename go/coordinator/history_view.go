@@ -127,7 +127,36 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if err := resolveHistoryBotActors(q, out.Entries); err != nil {
 		return out, err
 	}
+	if err := resolveHistoryRunTitles(q, out.Entries); err != nil {
+		return out, err
+	}
 	return out, nil
+}
+
+func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
+	var seqs []int64
+	for _, e := range entries {
+		if e.Kind == "run" && e.SessionId != nil {
+			seqs = append(seqs, e.Seq)
+		}
+	}
+	if len(seqs) == 0 {
+		return nil
+	}
+	rows, err := q.db().HistoryRunTitles(q.ctx(), seqs)
+	if err != nil {
+		return err
+	}
+	titles := make(map[int64]string, len(rows))
+	for _, row := range rows {
+		titles[row.Seq] = row.Title
+	}
+	for i := range entries {
+		if title := titles[entries[i].Seq]; title != "" {
+			entries[i].Title = title
+		}
+	}
+	return nil
 }
 
 // resolveHistoryBotActors replaces raw bot UUID actors with the bot's current name (OR-38), keeping activity.actor

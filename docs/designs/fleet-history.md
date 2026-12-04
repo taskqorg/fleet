@@ -36,7 +36,11 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 - an experiment created, moving state or decided;
 - every audit row except a person's own preferences (target `person:<actor>`).
 
-The `audit()` writer stays as it is; its rows reach history through the trigger. The function writes in the coordinator's scope, so recording never fails a write, and a reader sees an entry through the table's policy:
+The design verifier updates its latest observations in `design_verifier_state`, with one row each for ready, unknown, pull request and merge group. Provider observations reach audit and History when state, revision or key fingerprint changes. Pull request and merge group verdicts reach audit and History on every observation. Upgrading seeds the latest observations from audit and clears repeated provider heartbeats from History while preserving transitions.
+
+A run uses the execution's task or its session's task, then the experiment title for a trial, then the session title or code. The reader refreshes fallback titles in one batch per page using the caller's access scope. This covers older generic run titles and runs recorded before a session received a title.
+
+The `audit()` writer's rows reach history through the trigger. The function writes in the coordinator's scope, so recording never fails a write, and a reader sees an entry through the table's policy:
 
 - the reader sees its project;
 - or, for an entry without a project, the reader sees its session or holds the entry.

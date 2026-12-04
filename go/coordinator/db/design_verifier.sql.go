@@ -7,32 +7,24 @@ package db
 
 import (
 	"context"
-	"time"
 )
 
 const designVerifierLatest = `-- name: DesignVerifierLatest :many
-SELECT DISTINCT ON (field) field, at, value
-FROM audit_log
-WHERE project_id = 'fleet' AND target = 'design-verifier:taskqorg/fleet' AND actor = 'fleet-design-verifier'
-ORDER BY field, seq DESC
+SELECT field, observed_at, value
+FROM design_verifier_state
+ORDER BY observed_at DESC, field DESC
 `
 
-type DesignVerifierLatestRow struct {
-	Field string
-	At    time.Time
-	Value []byte
-}
-
-func (q *Queries) DesignVerifierLatest(ctx context.Context) ([]DesignVerifierLatestRow, error) {
+func (q *Queries) DesignVerifierLatest(ctx context.Context) ([]DesignVerifierState, error) {
 	rows, err := q.db.Query(ctx, designVerifierLatest)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DesignVerifierLatestRow
+	var items []DesignVerifierState
 	for rows.Next() {
-		var i DesignVerifierLatestRow
-		if err := rows.Scan(&i.Field, &i.At, &i.Value); err != nil {
+		var i DesignVerifierState
+		if err := rows.Scan(&i.Field, &i.ObservedAt, &i.Value); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -87,6 +79,23 @@ func (q *Queries) DesignVerifierPublishingSources(ctx context.Context, arg Desig
 		return nil, err
 	}
 	return items, nil
+}
+
+const designVerifierUpsert = `-- name: DesignVerifierUpsert :exec
+INSERT INTO design_verifier_state (field, observed_at, value)
+VALUES ($1, clock_timestamp(), $2)
+ON CONFLICT (field) DO UPDATE
+SET observed_at = EXCLUDED.observed_at, value = EXCLUDED.value
+`
+
+type DesignVerifierUpsertParams struct {
+	Field string
+	Value []byte
+}
+
+func (q *Queries) DesignVerifierUpsert(ctx context.Context, arg DesignVerifierUpsertParams) error {
+	_, err := q.db.Exec(ctx, designVerifierUpsert, arg.Field, arg.Value)
+	return err
 }
 
 const taskLatestVisualPublication = `-- name: TaskLatestVisualPublication :one

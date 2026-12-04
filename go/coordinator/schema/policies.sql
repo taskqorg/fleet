@@ -252,6 +252,11 @@ CREATE POLICY live ON delivery_ui_seen AS RESTRICTIVE FOR SELECT TO public USING
 DROP POLICY IF EXISTS project_scope ON delivery_ui_seen;
 CREATE POLICY project_scope ON delivery_ui_seen FOR ALL TO public USING (fleet_visible(project_id));
 
+-- design_verifier_state
+ALTER TABLE design_verifier_state ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON design_verifier_state;
+CREATE POLICY project_scope ON design_verifier_state FOR ALL TO public USING (fleet_visible('fleet'::text));
+
 -- entity_code
 ALTER TABLE entity_code ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON entity_code;

@@ -74,3 +74,44 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 	err := row.Scan(&title)
 	return title, err
 }
+
+const historyRunTitles = `-- name: HistoryRunTitles :many
+SELECT a.seq, left(coalesce(coalesce(t.code || ' ', '') || t.title, nullif(s.title, ''), s.code, a.title), 300)::text AS title
+FROM activity a
+JOIN session s ON s.id = a.session_id
+LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
+LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
+WHERE a.seq = ANY($1::bigint[])
+  AND (a.title IN ('', s.code)
+       OR a.title = CASE coalesce(a.detail->>'executionKind', e.kind::text)
+          WHEN 'pipeline_run' THEN coalesce(e.pipeline_id, 'Pipeline') || ' run'
+          WHEN 'host_job' THEN 'Host job'
+          ELSE coalesce(a.detail->>'harness', e.harness, 'Agent') || ' run'
+       END)
+`
+
+type HistoryRunTitlesRow struct {
+	Seq   int64
+	Title string
+}
+
+// Refresh only fallback titles, with the usual session and task visibility rules.
+func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]HistoryRunTitlesRow, error) {
+	rows, err := q.db.Query(ctx, historyRunTitles, seqs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryRunTitlesRow
+	for rows.Next() {
+		var i HistoryRunTitlesRow
+		if err := rows.Scan(&i.Seq, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

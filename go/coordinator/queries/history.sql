@@ -15,3 +15,18 @@ SELECT b.id::text AS id, r.name::text AS name
 FROM bot b
 JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.id = ANY(@ids::text[]);
+
+-- name: HistoryRunTitles :many
+-- Refresh only fallback titles, with the usual session and task visibility rules.
+SELECT a.seq, left(coalesce(coalesce(t.code || ' ', '') || t.title, nullif(s.title, ''), s.code, a.title), 300)::text AS title
+FROM activity a
+JOIN session s ON s.id = a.session_id
+LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
+LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
+WHERE a.seq = ANY(@seqs::bigint[])
+  AND (a.title IN ('', s.code)
+       OR a.title = CASE coalesce(a.detail->>'executionKind', e.kind::text)
+          WHEN 'pipeline_run' THEN coalesce(e.pipeline_id, 'Pipeline') || ' run'
+          WHEN 'host_job' THEN 'Host job'
+          ELSE coalesce(a.detail->>'harness', e.harness, 'Agent') || ' run'
+       END);
