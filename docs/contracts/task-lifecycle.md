@@ -37,6 +37,8 @@ The operation offers results to people when project auto-acceptance is disabled 
 
 Offers name retained artifacts and require all mandatory artifacts stored. Active or queued continuation supersedes pending offers. Operators can select eligible earlier results after work ends or supply external results for tasks without a Fleet execution.
 
+An ordinary agent result without required originals waits for reconciliation when an earlier confirmed successful primary agent run on the same task retains a required original. Fleet records the reason in a result recovery Problem and refuses new offers and acceptance without that evidence. Existing cards stay open for review under their current authority. A completion report can refer to prior evidence while the original keeps its producing execution.
+
 Offers for explicitly selected earlier results survive reconciliation while execution, artifacts and required delivery evidence stay eligible. They need an explicit answer.
 
 If a later confirmed successful agent turn lacks a work report, Fleet can offer exact verified delivery with an earlier confirmed successful work report and eligible artifacts. Name the earlier execution and require an explicit answer.
