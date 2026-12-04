@@ -536,7 +536,11 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	if err != nil {
 		return contract.ProblemGetReply{}, err
 	}
-	return contract.ProblemGetReply{Problem: problemOut(q, p)}, nil
+	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
+	if p.Source == "task-recovery" && q.agent != "" {
+		out.Recovery, err = problemRecoveryEligibility(q, p, r)
+	}
+	return out, err
 }
 
 // problemCaller: the bot and conversation of the agent run calling, empty for a person.
@@ -765,7 +769,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
 		ids = append(ids, p.ID)
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, check the task, execution and scoped publishing status and follow problem_recover eligibility before applying a control. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
 	return lines, ids, nil
 }
 

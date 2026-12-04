@@ -101,6 +101,29 @@ func TestProblemRecoverSupersede(t *testing.T) {
 		return contract.ProblemRecoverReply{}
 	}
 	input := func() doc { return doc{"action": "supersede", "sourceTaskId": sourceCode, "prUrl": pr.URL} }
+	checkSupersession := func(status, reason string) {
+		t.Helper()
+		var result any
+		err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			q.person = &Person{Email: testOwnerEmail, Owner: true}
+			q.agent = "execution:" + dutyRun
+			var err error
+			result, err = e.app.runOp(q, "problem_get", jsonBytes(doc{"id": problem, "sourceTaskId": sourceCode, "prUrl": pr.URL}), nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovery := result.(contract.ProblemGetReply).Recovery
+		if recovery != nil {
+			for _, item := range recovery.Actions {
+				if item.Action == "supersede" && item.Status == status && deref(item.Reason) == reason {
+					return
+				}
+			}
+		}
+		t.Fatalf("want supersede %s with reason %q, got %+v", status, reason, recovery)
+	}
 	caller := "execution:" + dutyRun
 	run(caller, doc{"action": "offer"}, 409, "waiting for the required verified delivery")
 	run(caller, doc{"action": "unknown"}, 400, "Expected retry, offer, fail or supersede")
@@ -115,6 +138,7 @@ func TestProblemRecoverSupersede(t *testing.T) {
 	wrong := input()
 	wrong["prUrl"] = "https://github.com/taskqorg/fleet/pull/13"
 	run(caller, wrong, 409, "no verified merge and installation")
+	checkSupersession("needs_evidence", "The sibling task's current delivery and live check are unverified")
 	run(caller, input(), 409, "live check are unverified")
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,task_id,project_id,ended_at,data)
 		VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,now(),
@@ -147,6 +171,7 @@ func TestProblemRecoverSupersede(t *testing.T) {
 	run(caller, input(), 409, "work or an answer continuation is pending")
 	lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE id='fixture-duplicate-run'")
 
+	checkSupersession("eligible", "")
 	out := run(caller, input(), 200, "")
 	if out.Problem.State != "closed" || !strings.Contains(out.Problem.Note, sourceCode+" ("+pr.URL+")") ||
 		!strings.Contains(out.Problem.Note, reason) || out.QuestionId != nil || out.ExecutionId != nil {

@@ -192,6 +192,15 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	return len(refs) != 0, err
 }
 
+var (
+	errRequiredRecoveryDelivery            = fail(409, "Task is waiting for the required verified delivery")
+	errRequiredRecoveryDeliveryOrLiveCheck = fail(409, "Task is waiting for the required verified delivery or live check")
+	errRequiredRecoveryLiveCheck           = fail(409, "Task is waiting for the required live check")
+	errRequiredRecoverySiblingProof        = fail(409, "The sibling task has no retained delivery proof")
+	errRequiredRecoverySiblingLiveCheck    = fail(409, "The sibling task's current delivery and live check are unverified")
+	errRequiredRecoverySiblingRollout      = fail(409, "The sibling delivery is not confirmed installed on the current rollout")
+)
+
 func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, error) {
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
 	req, err := taskAcceptancePolicy(t)
@@ -215,7 +224,7 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fail(409, "Task is waiting for the required verified delivery")
+		return nil, errRequiredRecoveryDelivery
 	}
 	if err != nil {
 		return nil, err
@@ -233,7 +242,7 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 		return nil, err
 	}
 	if !verified {
-		return nil, fail(409, "Task is waiting for the required verified delivery or live check")
+		return nil, errRequiredRecoveryDeliveryOrLiveCheck
 	}
 	return &pr, nil
 }
@@ -376,7 +385,7 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL string) (deliveryMergedPR, error) {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), source.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return deliveryMergedPR{}, fail(409, "The sibling task has no retained delivery proof")
+		return deliveryMergedPR{}, errRequiredRecoverySiblingProof
 	}
 	if err != nil {
 		return deliveryMergedPR{}, err
@@ -408,7 +417,7 @@ func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL st
 		return deliveryMergedPR{}, err
 	}
 	if !verified || proof.VerificationKey != deliveryCheckKey(source.ID, check, pr) {
-		return deliveryMergedPR{}, fail(409, "The sibling task's current delivery and live check are unverified")
+		return deliveryMergedPR{}, errRequiredRecoverySiblingLiveCheck
 	}
 	// Closed tasks no longer receive rollout updates. Recheck current host evidence before reusing their proof.
 	rollout, err := unscoped(q, func() (taskDeliveryRollout, error) { return observeFleetTaskRollout(q, uiServed()) })
@@ -416,7 +425,7 @@ func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL st
 		return deliveryMergedPR{}, err
 	}
 	if len(rollout.installation(pr.Release)) == 0 {
-		return deliveryMergedPR{}, fail(409, "The sibling delivery is not confirmed installed on the current rollout")
+		return deliveryMergedPR{}, errRequiredRecoverySiblingRollout
 	}
 	return pr, nil
 }
@@ -605,7 +614,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 				return acceptanceResult(q, taskID, earlier, pending, false)
 			}
 			if landingCheckLine(deref(t.ExpectedOutcome)) != "" {
-				err = fail(409, "Task is waiting for the required verified delivery")
+				err = errRequiredRecoveryDelivery
 			} else {
 				err = fail(409, "This live check requires an explicit acceptance offer")
 			}
@@ -629,7 +638,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 			return taskAcceptanceResult{}, err
 		}
 		if !verified {
-			return taskAcceptanceResult{}, fail(409, "Task is waiting for the required live check")
+			return taskAcceptanceResult{}, errRequiredRecoveryLiveCheck
 		}
 		if visual {
 			return visualDeliveredResult(q, t, pr, pending)

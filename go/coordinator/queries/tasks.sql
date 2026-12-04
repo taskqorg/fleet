@@ -45,6 +45,21 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
 ))) AND e.kind IN ('pipeline_run','agent_run','host_job')
 ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE;
 
+-- name: TaskHasActiveLinkedExecutions :one
+-- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+WITH roots AS (
+ SELECT r.id,r.kind FROM execution r
+ WHERE r.task_id= @task_id OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= @task_id))
+)
+SELECT EXISTS (
+SELECT 1 FROM execution e
+WHERE e.state IN ('preparing','running','waiting')
+AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
+ (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
+ e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
+))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+)::boolean;
+
 -- name: TaskCancelQueuedMessages :exec
 UPDATE queued_message m SET state='cancelled',updated_at=now()
 WHERE m.state IN ('queued','steering') AND m.tombstoned_at IS NULL

@@ -1,0 +1,133 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var errRecoveryDeliveryPending = fail(409, "The task's delivery is still pending")
+
+// The duty read shares the recovery policy in a read-only snapshot. Apply still
+// rechecks under its locks and performs the normal admission and transitions.
+func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*contract.ProblemRecoveryEligibility, error) {
+	bot, _ := problemCaller(q)
+	if !assignedRecoveryBot(q, p, bot) {
+		return nil, nil
+	}
+	if err := checkRecoveryDuty(q, p, bot); err != nil {
+		return recoveryEligibilityRefusal("unauthorized", err)
+	}
+	t, latest, kind, err := recoveryTarget(q, p, false)
+	if err != nil {
+		state := "stale"
+		if p.State == "closed" {
+			state = "closed"
+		}
+		return recoveryEligibilityRefusal(state, err)
+	}
+	out := &contract.ProblemRecoveryEligibility{State: "current"}
+	for _, action := range []string{"retry", "offer", "fail", "supersede"} {
+		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
+		err := recoveryControlReady(q, t, latest, kind, action, false)
+		if err == nil {
+			switch action {
+			case "retry":
+				err = previewTaskRecoveryRetry(q, t, latest, kind)
+			case "offer":
+				err = previewTaskRecoveryOffer(q, t, latest)
+			case "supersede":
+				sourceID, prURL := strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl))
+				if sourceID == "" || prURL == "" {
+					item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
+				} else {
+					_, _, err = recoverySupersession(q, t, latest, sourceID, prURL)
+				}
+			}
+		}
+		if err != nil {
+			var refusal *HTTPError
+			if !errors.As(err, &refusal) || refusal.Code >= 500 {
+				return nil, err
+			}
+			item.Status, item.Reason = "blocked", &refusal.Msg
+			switch err {
+			case errRecoveryDeliveryPending, errRequiredRecoveryDelivery, errRequiredRecoveryDeliveryOrLiveCheck,
+				errRequiredRecoveryLiveCheck, errRequiredRecoverySiblingProof, errRequiredRecoverySiblingLiveCheck, errRequiredRecoverySiblingRollout:
+				item.Status = "needs_evidence"
+			}
+		}
+		out.Actions = append(out.Actions, item)
+	}
+	return out, nil
+}
+
+func recoveryEligibilityRefusal(state string, err error) (*contract.ProblemRecoveryEligibility, error) {
+	var refusal *HTTPError
+	if !errors.As(err, &refusal) || refusal.Code >= 500 {
+		return nil, err
+	}
+	return &contract.ProblemRecoveryEligibility{State: state, Reason: &refusal.Msg}, nil
+}
+
+func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) error {
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, true)
+	if err != nil {
+		return err
+	}
+	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	if err == nil {
+		progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
+		if err != nil {
+			return err
+		}
+		if stop := recoveryStopReason(time.Now(), r, progress); stop != "" {
+			return fail(409, stop)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if busy, err := taskSessionBusy(q, s.ID); err != nil {
+		return err
+	} else if busy {
+		return fail(409, "The task session is busy")
+	}
+	return nil
+}
+
+func previewTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) error {
+	offer, err := planTaskRecoveryOffer(q, t, latest)
+	if err != nil || offer.existing.ID != "" || !offer.task.AutoAccept {
+		return err
+	}
+	// The apply path withdraws ancillary offers before checking which remaining
+	// offers require an explicit answer. The read evaluates the same set.
+	unsupported, err := q.db().TaskUnsupportedAcceptanceOffers(q.ctx(), &t.ID)
+	if err != nil {
+		return err
+	}
+	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+	if err != nil {
+		return err
+	}
+	ignored := make(map[string]bool, len(unsupported))
+	for _, row := range unsupported {
+		ignored[row.ID] = true
+	}
+	for _, row := range open {
+		if !ignored[row.ID] {
+			if err := automaticOfferMaySupersede(row.Data); err != nil {
+				return err
+			}
+		}
+	}
+	if t.State == db.TaskStateWaiting && !taskCanReviewResult(t) {
+		return fail(409, "Task is still blocked")
+	}
+	return nil
+}
