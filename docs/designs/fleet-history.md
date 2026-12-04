@@ -52,7 +52,7 @@ The `audit()` writer's rows reach history through the trigger. The function writ
 - the reader sees its project;
 - or, for an entry without a project, the reader sees its session or holds the entry.
 
-The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries and removes audit-only entries and run starts. Entries have no default expiry ([R5](../../fleet.md)).
+The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries, removes audit-only entries and run starts, and restores task associations for older session-linked runs. Entries have no default expiry ([R5](../../fleet.md)).
 
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 

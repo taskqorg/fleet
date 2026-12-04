@@ -218,7 +218,11 @@ func TestHistorySemanticAudit(t *testing.T) {
 		{"definition:pipeline/history", "revision", "settings"},
 		{"project:fleet", "only", "settings"},
 		{"host:history", "maxConcurrent", "settings"},
+		{"bot:history", "identity", "settings"},
+		{"bot:history", "avatar", "settings"},
 		{"access-grant:history", "state", "access"},
+		{"project-app:history", "key", "access"},
+		{"project-app:history", "key-taken", ""},
 		{"people", "people", "access"},
 		{"host:history", "release", "release"},
 		{"publishing:owner/repo", "publish_draft", "delivery"},
@@ -277,7 +281,17 @@ FROM audit_log WHERE actor = $1 AND project_id = 'fleet'`, testOwnerEmail); err 
 		}
 		if _, err := q.tx.Exec(q.ctx(), `
 INSERT INTO activity (kind, verb, outcome, section, subject, group_key, project_id)
-VALUES ('run', 'started', 'running', 'work', 'execution:legacy', 'legacy:pipeline', 'fleet')`); err != nil {
+VALUES ('run', 'started', 'running', 'work', 'execution:legacy', 'legacy:pipeline', 'fleet');
+
+INSERT INTO task (id, project_id, title, expected_outcome) VALUES ('legacy-task', 'fleet', 'Prior task', 'An outcome');
+INSERT INTO session (id, project_id, task_id) VALUES
+ ('legacy-first', 'fleet', 'legacy-task'), ('legacy-second', 'fleet', 'legacy-task');
+INSERT INTO execution (id, kind, state, project_id, session_id) VALUES
+ ('legacy-first', 'agent_run', 'failed', 'fleet', 'legacy-first'),
+ ('legacy-second', 'agent_run', 'succeeded', 'fleet', 'legacy-second');
+INSERT INTO activity (kind, verb, outcome, section, subject, group_key, project_id, session_id) VALUES
+ ('run', 'failed', 'failed', 'work', 'execution:legacy-first', 'session:legacy-first', 'fleet', 'legacy-first'),
+ ('run', 'finished', 'ok', 'work', 'execution:legacy-second', 'session:legacy-second', 'fleet', 'legacy-second');`, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err
 		}
 		ms, err := migrations()
@@ -311,7 +325,10 @@ VALUES ('run', 'started', 'running', 'work', 'execution:legacy', 'legacy:pipelin
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM activity WHERE group_key = 'legacy:pipeline'`).Scan(&starts); err != nil || starts != 0 {
 		t.Fatalf("migration left %d run starts (%v)", starts, err)
 	}
-
+	e.opInto(t, "history_view", doc{"taskId": "legacy-task", "kinds": []string{"run"}}, e.ownerHeaders(), &view)
+	if len(view.Entries) != 1 || view.Entries[0].N != 2 || view.Entries[0].Outcome != "failed" {
+		t.Fatalf("migrated turns on one task: %+v", view.Entries)
+	}
 }
 
 // Pipeline runs are visible only at their first terminal observation.
@@ -387,14 +404,16 @@ func TestHistoryExecutionActors(t *testing.T) {
 	const botRun = "22222222-3333-4444-5555-666666666666"
 	const personRun = "33333333-4444-5555-6666-777777777777"
 	const missingRun = "44444444-5555-6666-7777-888888888888"
+	const unlistedDirectorRun = "55555555-6666-7777-8888-999999999999"
 	exec(`INSERT INTO bot (id, project_id, director, revision) VALUES ($1, 'fleet', $2, 1)`, bot, testOwnerEmail)
 	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
 		VALUES ($1, 1, 'History bot', 'Ops', 'worker', '', '', '', 'UTC', true)`, bot)
 	exec(`INSERT INTO session (id, project_id, bot_id, title) VALUES ('actor-session', 'fleet', $1, 'Conversation')`, bot)
 	exec(`INSERT INTO execution (id, kind, state, project_id, session_id, directed_by, started_at, ended_at)
 		VALUES ($1, 'agent_run', 'succeeded', 'fleet', 'actor-session', $3, now(), now()),
-		       ($2, 'agent_run', 'running', 'fleet', NULL, $3, now(), NULL)`, botRun, personRun, testOwnerEmail)
-	for id, actor := range map[string]string{"bot": botRun, "person": personRun, "missing": missingRun} {
+		       ($2, 'agent_run', 'running', 'fleet', NULL, $3, now(), NULL),
+		       ($4, 'agent_run', 'running', 'fleet', NULL, 'unlisted@trial.test', now(), NULL)`, botRun, personRun, testOwnerEmail, unlistedDirectorRun)
+	for id, actor := range map[string]string{"bot": botRun, "person": personRun, "missing": missingRun, "unlisted": unlistedDirectorRun} {
 		exec(`INSERT INTO audit_log (id, project_id, target, field, actor)
 			VALUES ($1, 'fleet', 'definition:pipeline/' || $1, 'revision', 'execution:' || $2)`, id, actor)
 	}
@@ -405,7 +424,7 @@ func TestHistoryExecutionActors(t *testing.T) {
 		actors[strings.TrimPrefix(entry.Subject, "definition:pipeline/")] = deref(entry.Actor)
 	}
 	owner := e.app.peopleSnapshot().person(testOwnerEmail)
-	if owner == nil || owner.Name == "" || actors["person"] != owner.Name || actors["bot"] != "History bot" || actors["missing"] != "Agent" {
+	if owner == nil || owner.Name == "" || actors["person"] != owner.Name || actors["bot"] != "History bot" || actors["missing"] != "Agent" || actors["unlisted"] != "Agent" {
 		t.Fatalf("actor resolution: %+v", actors)
 	}
 	e.opInto(t, "history_view", doc{"sessionId": "actor-session"}, e.ownerHeaders(), &view)

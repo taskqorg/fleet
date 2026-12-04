@@ -188,8 +188,7 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 		for _, row := range rows {
 			name := row.BotName
 			if name == "" {
-				name = row.DirectedBy
-				if person := q.peopleSnapshot().person(name); person != nil && person.Name != "" {
+				if person := q.peopleSnapshot().person(row.DirectedBy); person != nil {
 					name = person.Name
 				}
 			}
@@ -280,6 +279,6 @@ func (g *historyRuns) finish(e *contract.HistoryEntry) {
 	if g.trials {
 		e.Verb = "trials"
 		e.Detail = map[string]json.RawMessage{"trials": jsonBytes(e.N), "finished": jsonBytes(g.finished),
-			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped)}
+			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped), "running": jsonBytes(0)}
 	}
 }

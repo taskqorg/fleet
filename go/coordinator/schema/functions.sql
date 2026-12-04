@@ -259,11 +259,11 @@ BEGIN
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key')
-     OR (namespace = 'project-app' AND r.field = 'state') OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
+     OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
    WHEN namespace IN ('definition', 'project', 'trigger', 'connection', 'budget', 'deleted-account', 'deleted-connection', 'apps-edge')
      OR (namespace = 'project-app' AND r.field = 'settings')
      OR (namespace = 'host' AND r.field IN ('intake', 'paused', 'autoUpdate', 'harnesses', 'maxConcurrent', 'state'))
-     OR (namespace = 'bot' AND r.field IN ('settingsRevision', 'paused'))
+     OR (namespace = 'bot' AND r.field IN ('settingsRevision', 'paused', 'identity', 'avatar'))
      OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference'))
      OR (namespace = 'telegram-room' AND r.field = 'projectHint') THEN 'settings'
   END;
