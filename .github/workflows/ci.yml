@@ -49,18 +49,22 @@ jobs:
             ~/go/pkg/mod
           key: go-check-${{ hashFiles('go/**') }}
           restore-keys: go-check-
-      # A stopped or failed extraction can leave partial files even when the action reports a miss.
-      - name: Clear Go caches when no restore completed
-        if: steps.go-build-cache.outputs.cache-matched-key == ''
+      # A failed extraction can leave partial files even when the action reports a miss.
+      - name: Clear Go caches on a miss
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
         working-directory: go
         run: go clean -cache -modcache
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Run scripts/check.sh go (cache ${{ steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
+        # A timed-out restore may leave an extractor writing to the original directories.
+        env:
+          GOCACHE: ${{ steps.go-build-cache.outcome == 'failure' && format('{0}/go-build-fallback', runner.temp) || '' }}
+          GOMODCACHE: ${{ steps.go-build-cache.outcome == 'failure' && format('{0}/go-mod-fallback', runner.temp) || '' }}
         run: scripts/check.sh go
       - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cache/go-build
