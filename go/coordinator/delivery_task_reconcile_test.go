@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,7 +11,177 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// Closed PR and release history outlive both the worker and the recent PR poll.
+// A replay must settle the exact result or leave project duty a next action.
+func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "archived-delivery"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	rollout := taskDeliveryRollout{coordinator: "1.261203.58", coordinatorHealthy: true, hasHostObservation: true,
+		hosts: []taskDeliveryHostProof{{Target: "executor", Version: "1.261203.58"}}}
+	merged := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	published := merged.Add(time.Minute)
+	write := func(t *testing.T, fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range []struct {
+		name, policy, destination string
+		human, liveCheck, covered bool
+	}{
+		{"automatic", `{"visualImpact":"nonvisual"}`, "", false, false, true},
+		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true},
+		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true},
+		{"missing release target", `{}`, "", false, false, false},
+		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90005"}`, "", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$5,state='waiting',wait_reason='awaiting result',
+				completion_requirements=$2,result_destination=$3,created_at=$4 WHERE id=$1`,
+				id, tc.policy, tc.destination, merged.Add(-time.Hour), project)
+			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$3,ended_at=$2 WHERE id=$1", run, merged.Add(-time.Second), project)
+			required := newID()
+			if tc.human {
+				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,directed_by)
+					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6)`,
+					newID(), project, id, sid, published.Add(time.Minute), testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO artifact (id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required)
+					VALUES ($1,'prod',$2,5,'text/plain','required.txt',$3,$4,$5,'stored',true)`,
+					required, sha256hex([]byte("proof")), run, id, project)
+			}
+			head, merge := fmt.Sprintf("%040x", i+1), fmt.Sprintf("%040x", i+11)
+			number := int64(90001 + i)
+			tag := fmt.Sprintf("v1.261203.%d", 50+i)
+			pull := contract.DeliveryPr{Number: number, HeadSha: head, MergeSha: merge, Release: &tag,
+				Merged: merged.Format(time.RFC3339), Url: fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", number)}
+			write(t, func(q *Request) error {
+				if tc.name != "explicit PR without a review audit" {
+					if err := audit(q, "forge:"+githubPublicRepo+":"+head, "code-review", nil,
+						doc{"repo": githubPublicRepo, "host": "github.com", "taskId": id, "headSha": head,
+							"branch": "fleet/" + sid, "sourceExecutionId": run}, auditExtra{ProjectID: ptr(project)}); err != nil {
+						return err
+					}
+				}
+				if err := dhPut(q, "delivery-pr", fmt.Sprint(number), pull); err != nil {
+					return err
+				}
+				target := merge
+				if !tc.covered {
+					target = "unknown"
+				}
+				return dhPut(q, "delivery-release", tag, contract.DeliveryRelease{Tag: tag, Target: target, Published: published.Format(time.RFC3339)})
+			})
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				_, err := q.db().TaskDeliveryProof(q.ctx(), id)
+				return err
+			}); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("expected no task proof after worker exit, got %v", err)
+			}
+			prs, err := supplementFleetTaskMerges(e.ctx, e.app, []string{project}, nil, rollout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := qualifyFleetTaskDeliveries(e.ctx, e.app, []string{project}, prs, rollout); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(prs, func(pr deliveryMergedPR) bool { return pr.Number == number && pr.Delivered == tc.covered }) {
+				t.Fatalf("history did not produce a qualified candidate: %+v", prs)
+			}
+			write(t, func(q *Request) error {
+				snapshot := snapshotOf(deliveryState{repos: map[string]*deliveryRepo{
+					githubPublicRepo: {projects: []string{project}, delivered: prs},
+				}})
+				return q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshot))
+			})
+			settleStartupTasks(e.ctx, e.app)
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+				if err != nil {
+					return err
+				}
+				pr, err := retainedDelivery(proof)
+				if err != nil || pr.Delivered != tc.covered || pr.HeadSHA != head || pr.MergeSHA != merge {
+					t.Fatalf("retained delivery = %+v, %v", pr, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.liveCheck {
+				lifecycleSQL(t, e, "UPDATE task_delivery_result SET stage_since=$2 WHERE task_id=$1", id, published)
+			}
+			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			var task contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &task)
+			switch {
+			case !tc.covered:
+				assertTaskRecoveryProblem(t, e, id, "delivery", "could not verify delivery")
+			case tc.liveCheck:
+				var attempt string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM task_delivery_verification
+					WHERE task_id=$1 AND deadline>now()`, id).Scan(&attempt)
+				if err != nil || attempt == run || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindRun {
+					t.Fatalf("first check did not start after a stale observation: %q, %v, %+v", attempt, err, task.NextAction)
+				}
+			case tc.human:
+				if task.State != "waiting" || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance {
+					t.Fatalf("verified human result has no offer: %+v", task.NextAction)
+				}
+				first := task.NextAction.Reference
+				settleStartupTasks(e.ctx, e.app)
+				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &task)
+				var open int
+				for _, question := range task.Questions {
+					if question.Kind == "acceptance" && question.State == "open" {
+						open++
+						if deref(question.ExecutionId) != run || !slices.Contains(jsonStrings(question.ArtifactIds), required) {
+							t.Fatalf("offer did not retain the publisher and required original: %+v", question)
+						}
+					}
+				}
+				if task.NextAction == nil || task.NextAction.Reference != first || open != 1 {
+					t.Fatalf("replay changed the open offer %s: %+v, %d open", first, task.NextAction, open)
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					row, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					for _, pr := range prs {
+						if pr.Number == number {
+							pr.Delivered, pr.Stage = false, "installing"
+							pr.ObservedOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261203.49"}}
+							return retainTaskDelivery(q, row, pr)
+						}
+					}
+					return fmt.Errorf("missing qualified PR %d", number)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+				assertTaskRecoveryProblem(t, e, id, "delivery", "observed rollout no longer meets")
+			default:
+				if task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
+					t.Fatalf("verified automatic result was not completed: %s %+v", task.State, task.NextAction)
+				}
+			}
+		})
+	}
+}
 
 // Requirement: verified delivery completes eligible results without creating a question or PilotQ card.
 // Human policy, required live evidence, earlier offers and prior rejections still control acceptance.

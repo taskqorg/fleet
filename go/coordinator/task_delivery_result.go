@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fleet/contract"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,6 +86,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 			}
 			if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
 				return nil // A discarded branch cannot supersede confirmed delivery.
+			}
+			if old.RollbackConfirmed && !pr.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA &&
+				old.MergeSHA == pr.MergeSHA && old.Release == pr.Release {
+				pr.RollbackConfirmed = true
 			}
 			if old.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.MergeSHA == pr.MergeSHA {
 				if confirmedRolloutRollback(old, pr.ObservedOn) {
@@ -629,10 +634,53 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		}
 	}
 	if delivery != nil && !deliverySuppliesResult(t, *delivery) {
+		if !earlier && !pending && taskRequiresHuman(t) && deliveryRequirementsKnown(t) &&
+			prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(deref(t.ResultDestination), "")) {
+			selected, err := humanDeliveredPublisherResult(q, t, *delivery)
+			if err != nil || selected.id != "" {
+				return selected, err
+			}
+		}
 		requireReport = true
 		delivery = nil
 	}
 	return acceptanceResult(q, taskID, earlier, pending, requireReport && delivery == nil)
+}
+
+// A reportless tail turn cannot stand in for the exact reviewed publisher or
+// replace the publisher's required originals on a human acceptance offer.
+func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	ref, err := url.Parse(pr.URL)
+	if err != nil || pr.Branch == "" {
+		return none, nil
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" || designStageExecution(latest) {
+		return none, err
+	}
+	publisher, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && publisher == "" {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != deref(t.ProjectID) || run.SessionID == nil ||
+		deref(run.SessionID) != deref(latest.SessionID) {
+		return none, err
+	}
+	return acceptanceExecutionResult(q, t, run, false, "")
 }
 
 // Select the execution that published the exact delivered head. A later
@@ -744,7 +792,7 @@ func wakeRetainedTaskDelivery(q *Request, id string) error {
 	return wakeTask(q, id)
 }
 
-func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
+func deliveryRequirementsKnown(t db.Task) bool {
 	// Independent deliverables must remain with their own acceptance evidence. The current typed policy covers
 	// PR identity, verification, human approval and stored artifacts. Unknown requirements require the worker report.
 	var requirements rawObject
@@ -762,6 +810,13 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 		default:
 			return false
 		}
+	}
+	return true
+}
+
+func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
+	if !deliveryRequirementsKnown(t) {
+		return false
 	}
 	dest := strings.TrimSpace(deref(t.ResultDestination))
 	if dest == "" || dest == pr.URL {
@@ -803,10 +858,18 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if !pr.Delivered {
+		if pr.RollbackConfirmed {
+			return "delivery rolled back", time.Time{}, deliveredTaskDecision(q, t, e,
+				"The observed rollout no longer meets the verified release requirement for the linked pull request.")
+		}
 		switch pr.Stage {
 		case "ambiguous", "closed", string(contract.DeliveryStagePrFailed), string(contract.DeliveryStageMqFailed):
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
 				"The task has an ambiguous or blocked delivery. Inspect the linked changes before continuing.")
+		}
+		if !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
+				"Fleet could not verify delivery for the linked changes. Inspect the pull request and installation evidence.")
 		}
 		if err := problemClose(q, taskRecoveryCause(t.ID, "delivery")); err != nil {
 			return "", time.Time{}, err
@@ -837,9 +900,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if accepted {
-		return "delivered result settled", time.Time{}, problemsClose(q, []string{
+		return "delivered result settled", time.Time{}, errors.Join(closeTaskRecoveryKind(q, t.ID, "stalled"), problemsClose(q, []string{
 			taskRecoveryCause(t.ID, "delivery"), taskRecoveryCause(t.ID, recoveryContinuationBlocked), taskRecoveryCause(t.ID, "result"),
-		})
+		}))
 	}
 	return "delivery rejected", time.Time{}, deliveredTaskDecision(q, t, e, "The delivered result was previously rejected.")
 }
@@ -878,11 +941,13 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID); err != nil || blocked {
 		return "technical recovery blocked", time.Time{}, err
 	}
-	deadline := now.Add(recoveryWindow)
-	if installed {
-		deadline = proof.StageSince.Add(2 * deliveryCheckWindow)
+	windowEnd := now.Add(recoveryWindow)
+	if installed && len(attempts) > 0 {
+		// The first check receives one window when admitted. Its durable
+		// deadline also anchors the remaining time for an eligible retry.
+		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
 	}
-	if !now.Before(deadline) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
+	if !now.Before(windowEnd) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
 		if installed {
 			completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts)
 			if err != nil || completed {
@@ -894,6 +959,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
 		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
 	}
+	deadline := windowEnd
 	if installed {
 		if attemptDeadline := now.Add(deliveryCheckWindow); attemptDeadline.Before(deadline) {
 			deadline = attemptDeadline
@@ -910,7 +976,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code < 500 {
 			if len(attempts) == 1 && reportedDeliveryGap(e, key) {
-				return "", proof.StageSince.Add(2 * deliveryCheckWindow), nil
+				return "", windowEnd, nil
 			}
 			return recover(conflict.Msg)
 		}

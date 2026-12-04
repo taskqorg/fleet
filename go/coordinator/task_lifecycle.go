@@ -394,6 +394,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if t.State == db.TaskStatePaused {
 		return "operator pause", deadlineWake, rerouteTechnicalTaskQuestions(q, t)
 	}
+	if t.HeldBy != nil {
+		return "task held", deadlineWake, nil
+	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
@@ -462,12 +465,18 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	switch stage[t.ID] {
-	case contract.DeliveryStagePrFailed, contract.DeliveryStageMqFailed:
-		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "Delivery checks failed. Inspect the existing pull request before authorizing corrective work.")
-	case "":
-	default:
+	switch {
+	case deliveryInFlight(stage[t.ID]):
 		return "", now.Add(time.Minute), nil
+	case stage[t.ID] == contract.DeliveryStagePrFailed || stage[t.ID] == contract.DeliveryStageMqFailed:
+		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "Delivery checks failed. Inspect the existing pull request before authorizing corrective work.")
+	case stage[t.ID] != "":
+		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+		if err != nil || len(offers) > 0 {
+			return "acceptance pending", time.Time{}, err
+		}
+		return "missing delivery proof", time.Time{}, deliveredTaskDecision(q, t, e,
+			"The linked pull request has left active delivery, and Fleet has no retained verification proof.")
 	}
 	if refused, err := taskRetryRefused(q, t.ID, latest.ID); err != nil || refused {
 		return "retry prerequisite", time.Time{}, err
@@ -495,6 +504,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if state == "waiting" && latest.ID == "" {
 			return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, "", "",
 				"Fleet found no retained primary execution or queued work for this task.", "missing_result")
+		}
+		if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
+			open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+			if err != nil || len(open) != 0 {
+				return "acceptance pending", time.Time{}, err
+			}
+			return "result requires recovery", time.Time{}, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID),
+				"Fleet could not select an eligible result from the retained work.", "result")
 		}
 		wakeDispatchAfter(q)
 		return "existing task lifecycle", time.Time{}, nil

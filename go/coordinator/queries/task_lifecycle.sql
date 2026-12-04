@@ -193,6 +193,15 @@ WHERE (task_delivery_result.proof IS DISTINCT FROM excluded.proof
 -- name: TaskDeliveryProof :one
 SELECT * FROM task_delivery_result WHERE task_id=$1;
 
+-- name: TaskDeliveryReviewPublisher :one
+SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
+FROM audit_log
+WHERE project_id=sqlc.arg(project_id)::text AND split_part(target,':',1)='forge' AND field='code-review'
+ AND value->>'taskId'=sqlc.arg(task_id)::text AND lower(value->>'repo')=lower(sqlc.arg(repo)::text)
+ AND value->>'host'=sqlc.arg(host)::text AND value->>'branch'=sqlc.arg(branch)::text
+ AND value->>'headSha'=sqlc.arg(head_sha)::text
+ORDER BY seq DESC LIMIT 1;
+
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6);

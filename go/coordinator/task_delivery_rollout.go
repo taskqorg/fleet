@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -138,6 +139,64 @@ func confirmedRolloutRollback(previous deliveryMergedPR, observed []taskDelivery
 		}
 	}
 	return false
+}
+
+// supplementFleetTaskMerges fills gaps in the recent PR and release reads. History selects a
+// candidate target. Qualification still checks its ancestry and current installation.
+func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, recent []deliveryMergedPR, rollout taskDeliveryRollout) ([]deliveryMergedPR, error) {
+	var history []db.DeliveryTaskMergeHistoryRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		history, err = q.db().DeliveryTaskMergeHistory(q.ctx(), projects)
+		return err
+	}); err != nil {
+		return recent, err
+	}
+	byNumber := make(map[int64]int, len(recent))
+	for i, pr := range recent {
+		byNumber[pr.Number] = i
+	}
+	var failures error
+	for _, row := range history {
+		var p contract.DeliveryPr
+		if err := json.Unmarshal(row.Pull, &p); err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		merged, err := time.Parse(time.RFC3339, p.Merged)
+		if err != nil || !validCommitSHA(p.HeadSha) || !validCommitSHA(p.MergeSha) {
+			continue
+		}
+		pr := deliveryMergedPR{Repo: githubPublicRepo, Number: p.Number, URL: p.Url, Branch: row.Branch,
+			Title: p.Title, HeadSHA: p.HeadSha, MergeSHA: p.MergeSha, MergedAt: p.Merged, Stage: string(contract.DeliveryStageMerged)}
+		i, found := byNumber[p.Number]
+		if found {
+			pr = recent[i]
+			if pr.HeadSHA != p.HeadSha || pr.MergeSHA != p.MergeSha || pr.Release != "" {
+				continue
+			}
+		}
+		var r contract.DeliveryRelease
+		if len(row.Release) > 0 {
+			if err := json.Unmarshal(row.Release, &r); err != nil {
+				failures = errors.Join(failures, fmt.Errorf("PR %d release history: %w", pr.Number, err))
+				continue
+			}
+			published, err := time.Parse(time.RFC3339, r.Published)
+			if err == nil && !published.Before(merged) && deliveryReleaseTag(r.Tag) && validCommitSHA(r.Target) {
+				pr.Release, pr.ReleaseTarget = r.Tag, r.Target
+				pr.Stage = string(contract.DeliveryStageInstalling)
+				if len(rollout.installation(r.Tag)) > 0 {
+					pr.Stage, pr.DeliveredAt, pr.Delivered = string(contract.DeliveryStageInstalled), r.Published, true
+				}
+			}
+		}
+		if found {
+			recent[i] = pr
+		} else {
+			recent = append(recent, pr)
+		}
+	}
+	return recent, failures
 }
 
 // Qualify current task candidates and linked Problem fixes outside PostgreSQL write locks. Timestamp ordering provides a candidate
