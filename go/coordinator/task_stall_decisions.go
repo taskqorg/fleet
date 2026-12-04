@@ -342,7 +342,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 			return fail(409, "The Problems duty bot is unavailable")
 		}
 		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
-			ID: p.ID, OwnerBotID: &bot.Id, Text: p.Text, Data: p.Data,
+			ID: p.ID, OwnerBotID: &bot.Id, Text: p.Text, Data: p.Data, Wake: true,
 		}); err != nil {
 			return err
 		}
@@ -380,8 +380,16 @@ func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
 	if err != nil {
 		return t, err
 	}
-	if t.HeldBy != nil || string(t.State) != key.State || deref(t.WaitReason) != key.WaitReason {
+	if t.HeldBy != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused ||
+		(key.Kind != "blocked" && (string(t.State) != key.State || deref(t.WaitReason) != key.WaitReason)) {
 		return t, stale
+	}
+	if key.Kind == "idle" || key.Kind == "blocked" {
+		if pending, err := taskGitLabInstallationPending(q, t.ID); err != nil {
+			return t, err
+		} else if pending {
+			return t, stale
+		}
 	}
 	signals, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: &t.ID})
 	if err != nil {
@@ -418,7 +426,7 @@ func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
 		}
 		s := signals[0]
 		current := workStallEvidence{TaskID: t.ID, ExecutionID: s.ExecutionID, QuestionID: s.QuestionID, Kind: s.StallKind, Blocker: s.Blocker}
-		if current.stallKey(t, s.Since.Time) != key {
+		if !sameStallKey(new(current.stallKey(t, s.Since.Time)), &key) {
 			return t, stale
 		}
 	}

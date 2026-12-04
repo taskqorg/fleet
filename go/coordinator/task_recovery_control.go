@@ -273,6 +273,15 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 			return fail(409, "A task lifecycle wake is pending")
 		}
 	}
+	if kind != prCIRecovery {
+		pending, err := taskGitLabInstallationPending(q, t.ID)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return errRecoveryDeliveryPending
+		}
+	}
 	if action != "offer" && kind != prCIRecovery {
 		stages, err := taskDeliveryStages(q, []string{t.ID})
 		if err != nil {

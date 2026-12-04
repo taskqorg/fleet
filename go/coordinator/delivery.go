@@ -6,7 +6,7 @@
 // the release's target"), installed on hosts (every live host runs the required executor part under release pacing). A UI-only
 // release (ui-<backend>-v<UI version>, release.yml) ships the web app alone: hosts install nothing, so it is installed
 // when the site serves that UI or newer. Fleet releases and installs only the fleet repository: in every other one (GitLab
-// repositories, external projects' GitHub repositories) merged is the last stage, listed for the day after the merge.
+// repositories, external projects' GitHub repositories) merged is the last stage unless a CI deployment is configured.
 // Reads go through the gateway's github connection when it exists (the owner adds a read-only key: scripts/key-add.sh github); without it
 // the coordinator reads the fleet repository unauthenticated (60 requests an hour per address), which the reply says.
 // Each read also stores the per-stage counts, so the chart is the recorded history of the last 24 hours.
@@ -41,12 +41,13 @@ type deliveryState struct {
 }
 
 type deliveryRepo struct {
-	projects  []string
-	items     []contract.DeliveryItem
-	ci        deliveryEvidence
-	landing   int64
-	problem   string
-	delivered []deliveryMergedPR
+	projects       []string
+	items          []contract.DeliveryItem
+	ci             deliveryEvidence
+	landing        int64
+	problem        string
+	delivered      []deliveryMergedPR
+	gitLabInstalls map[string]map[string]*gitLabInstallation
 }
 
 // deliveryMergedPR records a merged pull request snapshot and whether its delivery/deployment has completed.
@@ -70,6 +71,8 @@ type deliveryMergedPR struct {
 	RollbackConfirmed bool                    `json:"rollbackConfirmed,omitempty"`
 	ReleaseCovered    bool                    `json:"releaseCovered,omitempty"`
 	InstalledOn       []taskDeliveryHostProof `json:"installedOn,omitempty"`
+	GitLab            *gitLabInstallation     `json:"gitLabInstallation,omitempty"`
+	gitLabExactMerge  bool
 	gitLabTarget      string
 	gitLabSource      int64
 	ownedHead         bool
@@ -249,13 +252,19 @@ func deliverySpanParent(span *obs.Span) bool {
 func deliveryPass(ctx context.Context, a *App) error {
 	preflightCtx, preflight := deliverySpan(ctx, "preflight")
 	ui := uiServed()
+	type gitLabScope struct {
+		deployment         gitLabDeployment
+		branch, connection string
+		linked             []int64
+	}
 	type target struct {
-		projects    []string
-		provider    string
-		host        string
-		owner, repo string
-		slug        string
-		repoConn    string
+		gitLabScopes map[string]gitLabScope
+		projects     []string
+		provider     string
+		host         string
+		owner, repo  string
+		slug         string
+		repoConn     string
 	}
 	var targets []string // keys of byKey in project order
 	byKey := map[string]*target{}
@@ -269,7 +278,16 @@ func deliveryPass(ctx context.Context, a *App) error {
 			return err
 		}
 		for _, id := range ids {
-			for _, spec := range projectRepoSpecs(q, id) {
+			settings := projectSettingsOf(q, id)
+			deploy, err := parseGitLabDeployment(settings["delivery"])
+			if err != nil {
+				return err
+			}
+			var settingsRepos struct {
+				Repos []projectRepo `json:"repos"`
+			}
+			jsonRoundTrip(settings, &settingsRepos)
+			for _, spec := range settingsRepos.Repos {
 				if ref, rok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); rok && ref.Provider == "gitlab" {
 					owner := strings.Split(ref.Slug, "/")[0]
 					_, conn, k, cerr := gitlabConnectionOf(q, ref.Host, owner, spec.Connection)
@@ -285,14 +303,25 @@ func deliveryPass(ctx context.Context, a *App) error {
 					keyed = true
 					key := "gitlab:" + strings.ToLower(ref.Host+"/"+ref.Slug)
 					keyedRepo[key] = true
-					if t := byKey[key]; t != nil {
-						if !slices.Contains(t.projects, id) {
-							t.projects = append(t.projects, id)
-						}
-						continue
+					t := byKey[key]
+					if t == nil {
+						t = &target{provider: "gitlab", host: ref.Host, owner: owner, repo: ref.Slug, slug: ref.Slug,
+							repoConn: spec.Connection, gitLabScopes: map[string]gitLabScope{}}
+						byKey[key] = t
+						targets = append(targets, key)
 					}
-					byKey[key] = &target{projects: []string{id}, provider: "gitlab", host: ref.Host, owner: owner, repo: ref.Slug, slug: ref.Slug, repoConn: spec.Connection}
-					targets = append(targets, key)
+					if !slices.Contains(t.projects, id) {
+						t.projects = append(t.projects, id)
+					}
+					if deploy != nil {
+						prefix := "https://" + ref.Host + "/" + ref.Slug + "/-/merge_requests/"
+						linked, err := q.db().TaskLinkedGitLabMRs(q.ctx(), db.TaskLinkedGitLabMRsParams{ProjectID: &id, Prefix: prefix})
+						if err != nil {
+							return err
+						}
+						t.gitLabScopes[id] = gitLabScope{deployment: *deploy, connection: spec.Connection,
+							branch: firstString(deploy.Branch, spec.DefaultBranch, "main"), linked: linked}
+					}
 					continue
 				}
 				m := githubRemote.FindStringSubmatch(spec.Remote)
@@ -377,7 +406,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error()}
 			if p := prev.repos[key]; p != nil {
-				r.items, r.landing, r.delivered, r.ci = p.items, p.landing, p.delivered, p.ci
+				r.items, r.landing, r.delivered, r.ci, r.gitLabInstalls = p.items, p.landing, p.delivered, p.ci, p.gitLabInstalls
 			}
 			return collection{repo: r}, err
 		}
@@ -408,7 +437,31 @@ func deliveryPass(ctx context.Context, a *App) error {
 				return retain(err)
 			}
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
-			return collection{repo: &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, now)}, fresh: true}, nil
+			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, now)}
+			if len(t.gitLabScopes) == 0 {
+				return collection{repo: r, fresh: true}, nil
+			}
+			r.gitLabInstalls = map[string]map[string]*gitLabInstallation{}
+			for _, project := range t.projects {
+				scope, configured := t.gitLabScopes[project]
+				if !configured {
+					continue
+				}
+				read := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+					args["project_id"] = projParam
+					return gitlabRead(ctx, a, project, t.host, t.owner, scope.connection, tool, args)
+				}
+				extra := readLinkedGitLabMerges(pollCtx, read, t.host, t.slug, scope.linked, r.delivered, gl.open)
+				r.delivered = append(r.delivered, extra...)
+				candidates, err := gitLabInstallationCandidates(pollCtx, a, project, r.delivered)
+				if err == nil {
+					r.gitLabInstalls[project], err = observeGitLabInstallation(pollCtx, read, scope.deployment, scope.branch, candidates, gitLabHealthSHA)
+				}
+				if err != nil {
+					log.Printf("delivery %s GitLab installation for %s: %v", t.slug, project, err)
+				}
+			}
+			return collection{repo: r, fresh: true}, nil
 		}
 		if !keyedRepo[key] && !readKeyless {
 			if p := prev.repos[key]; p != nil {
@@ -891,6 +944,7 @@ type glMRPipeline struct {
 	UpdatedAt string `json:"updated_at"`
 }
 type glMR struct {
+	State                     string        `json:"state"`
 	IID                       int64         `json:"iid"`
 	Title                     string        `json:"title"`
 	Description               string        `json:"description"`
@@ -927,11 +981,8 @@ type glRepo struct {
 	releases                 []glRelease
 }
 
-// gitlabDeliveryStages: a GitLab repository's merge requests by stage. Fleet runs no release or install for a GitLab
-// repository, so merged is its last stage and, as for a GitHub repository without releases, a merged row is listed for
-// the 24 hours after its merge only: the merges read from before then (a repository's history from before it was
-// connected, gradus/dam's 2023 merge requests on 2026-11-27) are done, not work in flight. Every merge read still goes to
-// the task reconcile (delivered).
+// gitlabDeliveryStages records forge stages. A task in a project with GitLab
+// CI deployment also needs the project's installation observation.
 func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) ([]contract.DeliveryItem, []deliveryMergedPR) {
 	items := []contract.DeliveryItem{}
 	delivered := []deliveryMergedPR{}
@@ -1011,22 +1062,23 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			items = append(items, mkItem(m, contract.DeliveryStageMerged, mergedAt))
 		}
 		delivered = append(delivered, deliveryMergedPR{
-			Repo:         repo,
-			Number:       m.IID,
-			Title:        m.Title,
-			Body:         m.Description,
-			URL:          m.WebURL,
-			Branch:       m.SourceBranch,
-			HeadSHA:      m.SHA,
-			MergeSHA:     firstString(m.MergeCommitSHA, m.SquashCommitSHA, m.SHA),
-			OpenedAt:     deliveryTimestamp(m.CreatedAt),
-			MergedAt:     mergedAt,
-			Stage:        string(contract.DeliveryStageMerged),
-			DeliveredAt:  mergedAt,
-			Delivered:    mergedAt != "",
-			gitLabTarget: m.TargetBranch,
-			gitLabSource: m.SourceProjectID,
-			ownedHead:    m.SourceProjectID > 0 && m.SourceProjectID == m.TargetProjectID,
+			Repo:             repo,
+			Number:           m.IID,
+			Title:            m.Title,
+			Body:             m.Description,
+			URL:              m.WebURL,
+			Branch:           m.SourceBranch,
+			HeadSHA:          m.SHA,
+			MergeSHA:         firstString(m.MergeCommitSHA, m.SquashCommitSHA, m.SHA),
+			OpenedAt:         deliveryTimestamp(m.CreatedAt),
+			MergedAt:         mergedAt,
+			Stage:            string(contract.DeliveryStageMerged),
+			DeliveredAt:      mergedAt,
+			Delivered:        mergedAt != "",
+			gitLabExactMerge: validCommitSHA(firstString(m.MergeCommitSHA, m.SquashCommitSHA)),
+			gitLabTarget:     m.TargetBranch,
+			gitLabSource:     m.SourceProjectID,
+			ownedHead:        m.SourceProjectID > 0 && m.SourceProjectID == m.TargetProjectID,
 		})
 	}
 	return items, delivered

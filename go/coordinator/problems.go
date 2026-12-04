@@ -118,16 +118,23 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 	}
 	var previous map[string]string
 	var current map[string]string
-	if open.Text == p.Text && deref(open.OwnerBotID) == deref(owner) &&
-		json.Unmarshal(open.Data, &previous) == nil && json.Unmarshal(data, &current) == nil && maps.Equal(previous, current) {
+	sameOwner := deref(open.OwnerBotID) == deref(owner)
+	comparable := json.Unmarshal(open.Data, &previous) == nil && json.Unmarshal(data, &current) == nil
+	if comparable && open.Text == p.Text && sameOwner && maps.Equal(previous, current) {
 		return nil
 	}
+	wake := true
+	if comparable && sameOwner && strings.HasSuffix(p.Cause, ":missing_result") {
+		// The same exhausted continuation can be described by both its
+		// deadline and its result check. Neither changes the bot's controls.
+		wake = previous["executionId"] != current["executionId"] || previous["sessionId"] != current["sessionId"]
+	}
 	if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
-		ID: open.ID, Text: p.Text, Data: data, OwnerBotID: owner,
+		ID: open.ID, Text: p.Text, Data: data, OwnerBotID: owner, Wake: wake,
 	}); err != nil {
 		return err
 	}
-	if q.app != nil {
+	if wake && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	return nil

@@ -134,7 +134,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	return d
 }()
 
-var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "risks", "approvals"}
+var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "risks", "approvals"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
@@ -238,13 +238,18 @@ func projectSettings(p any) (rawObject, []string, error) {
 		d := settingsDefaults[k]
 		v, present := in[k]
 		if !present {
-			if k == "agentSiteAccess" {
+			if k == "agentSiteAccess" || k == "delivery" {
 				continue
 			}
 			out[k] = d
 			continue
 		}
 		switch {
+		case k == "delivery":
+			if _, err := parseGitLabDeployment(v); err != nil {
+				return nil, nil, err
+			}
+			out[k] = v
 		case k == "agentSiteAccess":
 			if _, err := parseAgentSiteAccess(v, recOf(in["roles"])); err != nil {
 				return nil, nil, err

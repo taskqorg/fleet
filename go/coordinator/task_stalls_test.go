@@ -82,6 +82,22 @@ func TestAwaitingRecoveryWorkStall(t *testing.T) {
 	}
 	audit()
 	p := checkStage("manager")
+	if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+		t.Fatal(err)
+	}
+	admitted := checkStage("manager")
+	if admitted.StallPassID == nil {
+		t.Fatal("expected one manager pass")
+	}
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id) VALUES('temporary-reconcile','task',$1,$1)`, id)
+	if err := auditWorkStalls(e.ctx, e.app, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if current := checkStage("manager"); current.Reopened != admitted.Reopened ||
+		deref(current.StallPassID) != *admitted.StallPassID {
+		t.Fatal("a temporary reducer wake restarted duty on the same stall")
+	}
+	lifecycleSQL(t, e, `UPDATE task_wake SET disposition='settled' WHERE id='temporary-reconcile'`)
 	var evidence workStallEvidence
 	if err := lenientDecode(p.Data, &evidence); err != nil || !strings.Contains(p.Text, refusal) ||
 		!strings.Contains(p.Text, blockedCode) || !slices.Equal(evidence.BlockedTaskCodes, []string{blockedCode}) {

@@ -665,6 +665,43 @@ func (q *Queries) TaskLifecycleLock(ctx context.Context, id string) error {
 	return err
 }
 
+const taskLinkedGitLabMRs = `-- name: TaskLinkedGitLabMRs :many
+SELECT DISTINCT substring(link.url FROM length($1::text) + 1)::bigint AS iid
+FROM task t LEFT JOIN task_delivery_result p ON t.id = p.task_id
+CROSS JOIN LATERAL (VALUES (p.proof->>'url'), (btrim(t.result_destination)),
+ (btrim(t.completion_requirements->>'prUrl')), (btrim(t.completion_requirements->>'pullRequest'))) AS link(url)
+WHERE t.project_id = $2 AND t.state IN ('queued','in_progress','waiting')
+ AND t.tombstoned_at IS NULL AND starts_with(link.url, $1::text)
+ AND substring(link.url FROM length($1::text) + 1) ~ '^[0-9]{1,12}$'
+ORDER BY iid
+`
+
+type TaskLinkedGitLabMRsParams struct {
+	Prefix    string
+	ProjectID *string
+}
+
+// Keep observing exact linked requests after they leave GitLab's recent lists.
+func (q *Queries) TaskLinkedGitLabMRs(ctx context.Context, arg TaskLinkedGitLabMRsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, taskLinkedGitLabMRs, arg.Prefix, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var iid int64
+		if err := rows.Scan(&iid); err != nil {
+			return nil, err
+		}
+		items = append(items, iid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskLivenessDue = `-- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL

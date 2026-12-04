@@ -20,16 +20,32 @@ import (
 // observeTaskDeliveries records authoritative correlations in the same transaction as the delivery snapshot.
 func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	var candidates []deliveryMergedPR
-	projects := map[string][]string{}
+	reposByURL := map[string]*deliveryRepo{}
+	deployments := map[string]*gitLabDeployment{}
 	for _, repo := range repos {
 		if repo == nil || repo.problem != "" {
 			continue
 		}
 		for _, pr := range repo.delivered {
 			candidates = append(candidates, pr)
-			projects[pr.URL] = repo.projects
+			reposByURL[pr.URL] = repo
 		}
-		if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
+		if slices.ContainsFunc(repo.delivered, gitLabMerge) {
+			for _, project := range repo.projects {
+				d, err := parseGitLabDeployment(projectSettingsOf(q, project)["delivery"])
+				if err != nil {
+					return err
+				}
+				deployments[project] = d
+				prs := make([]deliveryMergedPR, 0, len(repo.delivered))
+				for _, pr := range repo.delivered {
+					prs = append(prs, applyGitLabInstallation(d, pr, repo.gitLabInstalls[project][pr.MergeSHA]))
+				}
+				if err := wakeLandedProblemFixes(q, []string{project}, prs); err != nil {
+					return err
+				}
+			}
+		} else if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
 			return err
 		}
 		for _, it := range repo.items {
@@ -38,7 +54,7 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 				contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStageMqFailed:
 				candidates = append(candidates, deliveryMergedPR{Repo: it.Repo, Number: it.Number, URL: it.Url,
 					Branch: deref(it.Branch), HeadSHA: deref(it.HeadSha), Stage: string(it.Stage)})
-				projects[it.Url] = repo.projects
+				reposByURL[it.Url] = repo
 			}
 		}
 	}
@@ -51,7 +67,8 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	}
 	slices.SortFunc(matches, func(a, b taskDeliveryMatch) int { return strings.Compare(a.taskID, b.taskID) })
 	for _, match := range matches {
-		if !slices.Contains(projects[match.pr.URL], match.projectID) {
+		repo := reposByURL[match.pr.URL]
+		if !slices.Contains(repo.projects, match.projectID) {
 			continue
 		}
 		t, err := taskLoad(q, match.taskID)
@@ -61,7 +78,8 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 		if err != nil {
 			return err
 		}
-		if err := retainTaskDelivery(q, t, match.pr); err != nil {
+		pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
+		if err := retainTaskDelivery(q, t, pr); err != nil {
 			return err
 		}
 	}
@@ -78,10 +96,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	landing := pr
-	if pr.Stage != "ambiguous" && (!pr.Delivered || strings.EqualFold(pr.Repo, githubPublicRepo)) {
+	if pr.Stage != "ambiguous" && (!pr.Delivered || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 		if err == nil {
-			old, err := retainedDelivery(previous)
+			old, err := scopedRetainedDelivery(q, previous)
 			if err != nil {
 				return err
 			}
@@ -98,7 +116,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 					if !pr.Delivered {
 						pr.RollbackConfirmed = true
 					}
-				} else if !pr.Delivered || laterNativeDeliveryRelease(old, pr) {
+				} else if !pr.Delivered || old.GitLab != nil || laterNativeDeliveryRelease(old, pr) {
 					old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
 					pr = old
 				}
@@ -229,7 +247,7 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 	if err != nil {
 		return nil, err
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +373,11 @@ func landingCheckLine(outcome string) string {
 }
 
 func deliveryCheckKey(taskID, requirement string, pr deliveryMergedPR) string {
-	return frameHash([]string{taskID, requirement, pr.URL, pr.HeadSHA, pr.MergeSHA, pr.Stage, pr.Release})
+	parts := []string{taskID, requirement, pr.URL, pr.HeadSHA, pr.MergeSHA, pr.Stage, pr.Release}
+	if pr.GitLab != nil {
+		parts = append(parts, pr.GitLab.Policy)
+	}
+	return frameHash(parts)
 }
 
 func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
@@ -390,7 +412,7 @@ func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL st
 	if err != nil {
 		return deliveryMergedPR{}, err
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return deliveryMergedPR{}, err
 	}
@@ -503,7 +525,7 @@ func withdrawDeliveredBindingFailureCard(q *Request, t db.Task, run db.TaskAccep
 		(t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
 		return false, nil
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil || !installedDeliveryBeforeBindingFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
 		return false, err
 	}
@@ -548,7 +570,7 @@ func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceE
 	if err != nil || reply {
 		return err
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return err
 	}
@@ -595,6 +617,15 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		return taskAcceptanceResult{}, err
 	}
 	visual := needsDesignSelection(t) || minorUITask(t)
+	if requirement == "" && delivery == nil && !visual {
+		pendingDeploy, err := taskGitLabInstallationPending(q, taskID)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		if pendingDeploy {
+			return taskAcceptanceResult{}, errRequiredRecoveryDelivery
+		}
+	}
 	if requirement != "" || delivery != nil || visual {
 		proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -625,7 +656,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		if deref(proof.ProjectID) != deref(t.ProjectID) {
 			return taskAcceptanceResult{}, fail(409, "The delivery evidence belongs to a different project")
 		}
-		pr, err := retainedDelivery(proof)
+		pr, err := scopedRetainedDelivery(q, proof)
 		if err != nil {
 			return taskAcceptanceResult{}, err
 		}
@@ -796,7 +827,7 @@ func wakeRetainedTaskDelivery(q *Request, id string) error {
 	if err != nil {
 		return err
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil || !pr.Delivered {
 		return err
 	}
@@ -833,6 +864,13 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	if dest == "" || dest == pr.URL {
 		return true
 	}
+	if pr.GitLab != nil {
+		normalized := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(dest, ".")))
+		switch normalized {
+		case "mr", "merge request", "a merge request", "reviewed merge request", "a reviewed merge request":
+			return true
+		}
+	}
 	return slices.ContainsFunc(explicitPRRefs(dest), func(ref deliveryPRRef) bool {
 		return strings.EqualFold(ref.repo, pr.Repo) && ref.number == pr.Number
 	})
@@ -864,7 +902,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if deref(proof.ProjectID) != deref(t.ProjectID) {
 		return "delivery project mismatch", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery evidence belongs to a different project.")
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -881,6 +919,11 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		if !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
 				"Fleet could not verify delivery for the linked changes. Inspect the pull request and installation evidence.")
+		}
+		if pr.Stage == string(contract.DeliveryStageInstalling) && gitLabMerge(pr) {
+			return "waiting for GitLab CI installation", time.Time{}, errors.Join(
+				closeTaskRecoveryKind(q, t.ID, "delivery"), closeTaskRecoveryKind(q, t.ID, "stalled"),
+			)
 		}
 		if err := problemClose(q, taskRecoveryCause(t.ID, "delivery")); err != nil {
 			return "", time.Time{}, err
@@ -939,9 +982,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "", time.Time{}, err
 	}
 	_, landedAtErr := time.Parse(time.RFC3339, pr.DeliveredAt)
-	installed := strings.EqualFold(pr.Repo, githubPublicRepo) && pr.Stage == string(contract.DeliveryStageInstalled) &&
-		pr.ReleaseCovered && !pr.RollbackConfirmed && len(pr.InstalledOn) > 0 && pr.Number > 0 && landedAtErr == nil &&
-		validCommitSHA(pr.ReleaseTarget) && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
+	nativeInstalled := strings.EqualFold(pr.Repo, githubPublicRepo) && pr.ReleaseCovered &&
+		!pr.RollbackConfirmed && len(pr.InstalledOn) > 0 && validCommitSHA(pr.ReleaseTarget)
+	installed := (nativeInstalled || pr.GitLab != nil) && pr.Stage == string(contract.DeliveryStageInstalled) &&
+		pr.Number > 0 && landedAtErr == nil && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
 	recover := func(reason string) (string, time.Time, error) {
 		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason)
 	}
@@ -959,7 +1003,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
 	}
 	if !now.Before(windowEnd) || len(attempts) >= 2 || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
-		if installed {
+		if installed && nativeInstalled {
 			completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts)
 			if err != nil || completed {
 				return "delivered with verification gap", time.Time{}, err
@@ -1126,7 +1170,7 @@ func withdrawEarlierDeliveryConflict(q *Request, taskID string) error {
 	if err != nil {
 		return err
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil || !pr.Delivered {
 		return err
 	}

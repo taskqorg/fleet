@@ -61,6 +61,8 @@ Before continuing a task session, [reconcile](../designs/fleet-system-management
 
 Delivery polling follows the task's exact linked pull request after the worker exits. For Fleet pull requests outside the recent forge window, reconcile retained merge and release history with verified commit ancestry and current installation evidence. Store the proof and schedule result reconciliation together. On startup, replay the last durable delivery snapshot and requeue idle waiting tasks with retained verified delivery, including when an earlier wake already finished.
 
+For projects that declare [GitLab CI deployment](../designs/fleet-host-updates.md#gitlab-ci-installation-evidence), a merged request waits in delivery until Fleet verifies installation through the project's connection. The retained GitLab proof drives delivery reconciliation and duty eligibility. Merge-only evidence from an earlier observer cannot satisfy a configured deployment. Keep any explicit task live check and acceptance requirements in force.
+
 Startup also requeues idle waiting tasks with a continuation Problem and a proven [machine subscription take](../designs/fleet-people-access.md#5-director-and-take). The ordinary recovery path checks current scope and authority, repairs the session director, and applies the existing continuation and acceptance requirements.
 
 When delivery and any required live check are verified, settle an eligible automatic result or offer it to a person according to the task's acceptance policy. Reuse a valid open offer and preserve rejection of the selected result. The installed-delivery live-check window starts with the first admitted check for that proof. The reducer preserves existing attempt limits and checks the task's current authority before admitting work.
@@ -85,7 +87,7 @@ Artifact progress requires stored, required original deliverables linked to the 
 
 Before retry, check external `worker_done.blockedConnection` reports against current grants and the session profile. An executor-provided server such as `fleet` follows normal bounded recovery and keeps its own operation-level access checks. Tell the owner the project and missing connection or tool for confirmed external gaps. Cross-project diagnosis needs its own read grant.
 
-Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card.
+Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card. When an authorized waiver or replacement removes the last failed dependency, Fleet clears the obsolete dependency recovery Problem and its generated decision. Preserve remaining dependencies and genuine questions.
 
 [Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results under the project and task acceptance rules, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
