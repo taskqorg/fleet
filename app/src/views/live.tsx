@@ -84,7 +84,7 @@ type Problem = { host: string | null; cause: string; text: string; n: number; si
 type LiveReturn = LiveIndicesSelection & { scroll: number; focus?: string; rowTop?: number };
 const LIVE_FOCUS = [
   '.li-plot[data-plot="flow"]', '.li-plot[data-plot="lead"]', '.li-plot[data-plot="cost"]',
-  '.li-window-day', '.li-window-week', '.li-wait-toggle', '.li-latest', '.li h2', '.live-bar button',
+  '.li-window-day', '.li-window-week', '.li-wait-toggle', '.li-release-toggle', '.li-latest', '.li h2', '.live-bar button',
 ];
 
 export function Live(props: { wall: boolean }) {

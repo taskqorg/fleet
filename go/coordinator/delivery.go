@@ -59,6 +59,7 @@ type deliveryMergedPR struct {
 	Branch            string                  `json:"branch,omitempty"`
 	HeadSHA           string                  `json:"headSha,omitempty"`
 	MergeSHA          string                  `json:"mergeSha,omitempty"`
+	OpenedAt          string                  `json:"openedAt,omitempty"`
 	MergedAt          string                  `json:"mergedAt"`
 	Stage             string                  `json:"stage"`
 	Release           string                  `json:"release,omitempty"`
@@ -69,7 +70,6 @@ type deliveryMergedPR struct {
 	RollbackConfirmed bool                    `json:"rollbackConfirmed,omitempty"`
 	ReleaseCovered    bool                    `json:"releaseCovered,omitempty"`
 	InstalledOn       []taskDeliveryHostProof `json:"installedOn,omitempty"`
-	gitLabOpenedAt    string
 	gitLabTarget      string
 	gitLabSource      int64
 	ownedHead         bool
@@ -773,7 +773,8 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 			Branch:    p.Head.Ref,
 			HeadSHA:   p.Head.SHA,
 			MergeSHA:  p.MergeSHA,
-			MergedAt:  m,
+			OpenedAt:  deliveryTimestamp(p.CreatedAt),
+			MergedAt:  deliveryTimestamp(m),
 			ownedHead: strings.EqualFold(p.Head.Repo.FullName, repo),
 		}
 		// Fleet releases and installs only its own repository: in another one (an external project's repository, whose v*
@@ -1002,33 +1003,39 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 		items = append(items, mkItem(m, st, since))
 	}
 	for _, m := range g.merged {
-		mergedAt := deref(m.MergedAt)
-		if mergedAt == "" {
-			continue
-		}
+		mergedAt := deliveryTimestamp(deref(m.MergedAt))
 		if at, err := time.Parse(time.RFC3339, mergedAt); err == nil && !at.Before(now.Add(-24*time.Hour)) {
 			items = append(items, mkItem(m, contract.DeliveryStageMerged, mergedAt))
 		}
 		delivered = append(delivered, deliveryMergedPR{
-			Repo:           repo,
-			Number:         m.IID,
-			Title:          m.Title,
-			Body:           m.Description,
-			URL:            m.WebURL,
-			Branch:         m.SourceBranch,
-			HeadSHA:        m.SHA,
-			MergeSHA:       firstString(m.MergeCommitSHA, m.SquashCommitSHA, m.SHA),
-			MergedAt:       mergedAt,
-			Stage:          string(contract.DeliveryStageMerged),
-			DeliveredAt:    mergedAt,
-			Delivered:      true,
-			gitLabOpenedAt: m.CreatedAt,
-			gitLabTarget:   m.TargetBranch,
-			gitLabSource:   m.SourceProjectID,
-			ownedHead:      m.SourceProjectID > 0 && m.SourceProjectID == m.TargetProjectID,
+			Repo:         repo,
+			Number:       m.IID,
+			Title:        m.Title,
+			Body:         m.Description,
+			URL:          m.WebURL,
+			Branch:       m.SourceBranch,
+			HeadSHA:      m.SHA,
+			MergeSHA:     firstString(m.MergeCommitSHA, m.SquashCommitSHA, m.SHA),
+			OpenedAt:     deliveryTimestamp(m.CreatedAt),
+			MergedAt:     mergedAt,
+			Stage:        string(contract.DeliveryStageMerged),
+			DeliveredAt:  mergedAt,
+			Delivered:    mergedAt != "",
+			gitLabTarget: m.TargetBranch,
+			gitLabSource: m.SourceProjectID,
+			ownedHead:    m.SourceProjectID > 0 && m.SourceProjectID == m.TargetProjectID,
 		})
 	}
 	return items, delivered
+}
+
+// deliveryTimestamp normalizes forge timestamps without inventing a boundary.
+func deliveryTimestamp(value string) string {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // installed: every host runs version or newer (1.261112.31 compares part by part); no host known is not installed.

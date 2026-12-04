@@ -321,7 +321,10 @@ WHERE (task_delivery_result.proof IS DISTINCT FROM excluded.proof
  OR task_delivery_result.verification_key IS DISTINCT FROM excluded.verification_key)
  AND (task_delivery_result.proof->>'url' IS DISTINCT FROM excluded.proof->>'url'
   OR excluded.proof->>'stage'='ambiguous'
-  OR coalesce(task_delivery_result.proof->>'mergedAt','')<=coalesce(excluded.proof->>'mergedAt',''))
+  OR coalesce(CASE WHEN pg_input_is_valid(task_delivery_result.proof->>'mergedAt', 'timestamp with time zone')
+       THEN (task_delivery_result.proof->>'mergedAt')::timestamptz END, '-infinity')
+     <= coalesce(CASE WHEN pg_input_is_valid(excluded.proof->>'mergedAt', 'timestamp with time zone')
+       THEN (excluded.proof->>'mergedAt')::timestamptz END, '-infinity'))
 `
 
 type TaskDeliveryProofPutParams struct {

@@ -42,13 +42,24 @@ type deliverySnapPR struct {
 	SnapGitLabSource int64  `json:"gitLabSource,omitempty"`
 }
 
+func (p deliverySnapPR) deliveryMerge() deliveryMergedPR {
+	pr := p.deliveryMergedPR
+	pr.OpenedAt = deliveryTimestamp(firstString(pr.OpenedAt, p.SnapGitLabOpened))
+	pr.MergedAt = deliveryTimestamp(pr.MergedAt)
+	return pr
+}
+
 func snapshotOf(s deliveryState) deliverySnapshot {
 	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, Samples: s.samples}
 	for key, r := range s.repos {
 		prs := []deliverySnapPR{}
 		for _, pr := range r.delivered {
-			prs = append(prs, deliverySnapPR{deliveryMergedPR: pr, SnapBody: pr.Body, SnapDelivered: pr.Delivered,
-				SnapGitLabOpened: pr.gitLabOpenedAt, SnapGitLabTarget: pr.gitLabTarget, SnapGitLabSource: pr.gitLabSource, SnapOwnedHead: pr.ownedHead})
+			p := deliverySnapPR{deliveryMergedPR: pr, SnapBody: pr.Body, SnapDelivered: pr.Delivered,
+				SnapGitLabTarget: pr.gitLabTarget, SnapGitLabSource: pr.gitLabSource, SnapOwnedHead: pr.ownedHead}
+			if pr.gitLabSource > 0 {
+				p.SnapGitLabOpened = pr.OpenedAt // Coordinators from before openedAt still read the GitLab snapshot.
+			}
+			prs = append(prs, p)
 		}
 		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, Landing: r.landing, Problem: r.problem, Delivered: prs}
 	}
@@ -60,9 +71,9 @@ func (s deliverySnapshot) state() deliveryState {
 	for key, r := range s.Repos {
 		prs := []deliveryMergedPR{}
 		for _, p := range r.Delivered {
-			pr := p.deliveryMergedPR
+			pr := p.deliveryMerge()
 			pr.Body, pr.Delivered, pr.ownedHead = p.SnapBody, p.SnapDelivered, p.SnapOwnedHead
-			pr.gitLabOpenedAt, pr.gitLabTarget, pr.gitLabSource = p.SnapGitLabOpened, p.SnapGitLabTarget, p.SnapGitLabSource
+			pr.gitLabTarget, pr.gitLabSource = p.SnapGitLabTarget, p.SnapGitLabSource
 			prs = append(prs, pr)
 		}
 		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, ci: r.CI, landing: r.Landing, problem: r.Problem, delivered: prs}

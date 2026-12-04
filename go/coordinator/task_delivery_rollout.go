@@ -167,13 +167,14 @@ func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, r
 			continue
 		}
 		pr := deliveryMergedPR{Repo: githubPublicRepo, Number: p.Number, URL: p.Url, Branch: row.Branch,
-			Title: p.Title, HeadSHA: p.HeadSha, MergeSHA: p.MergeSha, MergedAt: p.Merged, Stage: string(contract.DeliveryStageMerged)}
+			Title: p.Title, HeadSHA: p.HeadSha, MergeSHA: p.MergeSha, OpenedAt: p.Opened, MergedAt: p.Merged, Stage: string(contract.DeliveryStageMerged)}
 		i, found := byNumber[p.Number]
 		if found {
 			pr = recent[i]
 			if pr.HeadSHA != p.HeadSha || pr.MergeSHA != p.MergeSha || pr.Release != "" {
 				continue
 			}
+			pr.OpenedAt = firstString(pr.OpenedAt, p.Opened)
 		}
 		var r contract.DeliveryRelease
 		if len(row.Release) > 0 {
