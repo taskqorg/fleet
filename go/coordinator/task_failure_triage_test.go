@@ -54,6 +54,9 @@ func TestTaskFailureTriage(t *testing.T) {
 		id := fmt.Sprintf("terminal-failure-%d", index)
 		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome)
 			VALUES ($1,$2,'A failed import','in_progress',$3,'Preserve the full original brief')`, id, project, testOwnerEmail)
+		if index == 1 {
+			e.opInto(t, "task_update", doc{"taskId": id, "title": "  "}, h, &contract.TaskDetail{})
+		}
 		if index == 3 {
 			var edited contract.TaskDetail
 			e.opInto(t, "task_update", doc{"taskId": id, "title": "A failed import " + strings.Repeat("界", 520)}, h, &edited)
@@ -79,7 +82,7 @@ func TestTaskFailureTriage(t *testing.T) {
 	if visible.FailedTasks.Total != 4 || len(visible.FailedTasks.Rows) != 3 || len(visible.Questions) != 0 ||
 		visible.FailedTasks.Rows[0].Code != deref(tasks[3].Code) ||
 		visible.FailedTasks.Rows[0].Reason != contract.PlainCause("step:provider-429", "").Text ||
-		visible.FailedTasks.Rows[1].Reason != noTaskFailureReason {
+		visible.FailedTasks.Rows[1].Reason != noTaskFailureReason || visible.FailedTasks.Rows[2].Title != "Untitled task" {
 		t.Fatalf("scoped Home preview: %+v, questions=%v", visible.FailedTasks, visible.Questions)
 	}
 	if excluded := home(doc{"excludeProjectIds": []string{"hello-world"}}); excluded.FailedTasks.Total != 1 {
@@ -260,6 +263,20 @@ func TestTaskFailureTriage(t *testing.T) {
 	}
 	if n := logicalCount(`SELECT count(*) FROM task WHERE state='queued' AND expected_outcome='Preserve the full original brief'`); n != expected {
 		t.Fatalf("the %s outcome retained %d follow-ups, expected %d", a.answer, n, expected)
+	}
+	e.opInto(t, "task_update", doc{"taskId": tasks[0].Id, "title": "  "}, h, &contract.TaskDetail{})
+	e.opInto(t, "questions_answer", doc{"questionId": tasks[0].Questions[0].Id, "answer": retryFailedTask}, h, &contract.QuestionRow{})
+	if n := logicalCount(`SELECT count(*) FROM task t JOIN audit_log a ON a.target='task:'||t.id
+		WHERE t.state='queued' AND t.title='Untitled task' AND a.field='retry_of' AND a.value=to_jsonb($1::text)`, tasks[0].Id); n != 1 {
+		t.Fatal("retry of a blank-title task did not get a readable title")
+	}
+}
+
+func TestTaskFailureTriageCardPreservesUnspacedReason(t *testing.T) {
+	reason := strings.Repeat("接続失敗", 300)
+	card := telegramTaskFailureCard(db.TelegramPrivateDecisionsRow{Text: reason}, &taskFailureTriage{}, "en", "q:", true)
+	if !strings.HasPrefix(reason, strings.TrimSuffix(card.Details, "…")) || len([]rune(card.Details)) != 600 {
+		t.Fatalf("expected a readable failure excerpt, got %q", card.Details)
 	}
 }
 

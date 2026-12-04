@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"fleet/contract"
@@ -21,6 +22,13 @@ type taskFailureTriage struct {
 	Title         string `json:"title"`
 	FollowUpCode  string `json:"followUpCode,omitempty"`
 	RoomSessionID string `json:"roomSessionId,omitempty"`
+}
+
+func failureTaskTitle(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return "Untitled task"
+	}
+	return title
 }
 
 func recordTaskFailure(q *Request, t db.Task, reason string) error {
@@ -48,7 +56,7 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 		ID: newID(), Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
 		Text: reason, Options: jsonBytes([]string{retryFailedTask, ackFailedTask}),
 		Data: jsonBytes(questionData{HumanOnly: true, TaskFailureTriage: &taskFailureTriage{
-			Title: t.Title, RoomSessionID: roomSession,
+			Title: failureTaskTitle(t.Title), RoomSessionID: roomSession,
 		}}),
 	})
 }
@@ -81,7 +89,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	}
 	switch answer {
 	case retryFailedTask:
-		id, err := insertTask(q, newTask{ProjectID: task.ProjectID, Title: task.Title, ExpectedOutcome: task.ExpectedOutcome,
+		id, err := insertTask(q, newTask{ProjectID: task.ProjectID, Title: failureTaskTitle(task.Title), ExpectedOutcome: task.ExpectedOutcome,
 			Priority: &task.Priority, CompletionRequirements: task.CompletionRequirements, ResultDestination: task.ResultDestination,
 			CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), by)})
 		if err != nil {
@@ -112,9 +120,19 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	return questionRecord(q, row.ID)
 }
 
+func telegramFailureExcerpt(text string, limit int) string {
+	excerpt := telegramCardExcerpt(text, limit)
+	if excerpt == "…" {
+		if characters := []rune(strings.TrimSpace(text)); len(characters) > limit {
+			return string(characters[:limit-1]) + "…"
+		}
+	}
+	return excerpt
+}
+
 func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFailureTriage, lang, route string, open bool) telegramCardSpec {
 	code := deref(row.TaskCode)
-	details := telegramCardExcerpt(row.Text, 600)
+	details := telegramFailureExcerpt(row.Text, 600)
 	if triage.FollowUpCode != "" {
 		ref := triage.FollowUpCode
 		if href := telegramFleetLink("/tasks/", ref); href != "" {
@@ -124,7 +142,7 @@ func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFai
 	}
 	return telegramCardSpec{
 		Code: deref(row.Code), Context: code, Language: lang, Open: open, Warning: true,
-		Summary: telegramCardExcerpt(triage.Title, 400), Details: details, CallbackPrefix: route + row.ID + ":",
+		Summary: telegramFailureExcerpt(failureTaskTitle(triage.Title), 400), Details: details, CallbackPrefix: route + row.ID + ":",
 		FleetURL: telegramFleetLink("/tasks/", firstString(code, deref(row.TaskID))),
 		Options: []telegramCardOption{
 			{Value: retryFailedTask, Label: say(lang, "taskFailureRetry", ""), Effect: say(lang, "taskFailureRetryEffect", "")},

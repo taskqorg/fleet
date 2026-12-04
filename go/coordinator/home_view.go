@@ -320,7 +320,7 @@ func homeFailedTasks(q *Request, projects, exclude []string) (*contract.HomeFail
 	out := &contract.HomeFailedTasks{Rows: make([]contract.HomeFailedTask, 0, len(rows))}
 	for _, row := range rows {
 		out.Total = row.Total
-		out.Rows = append(out.Rows, contract.HomeFailedTask{Code: row.Code, Title: row.Title, Reason: row.Reason, FailedAt: row.FailedAt.UnixMilli()})
+		out.Rows = append(out.Rows, contract.HomeFailedTask{Code: row.Code, Title: failureTaskTitle(row.Title), Reason: row.Reason, FailedAt: row.FailedAt.UnixMilli()})
 	}
 	return out, nil
 }
