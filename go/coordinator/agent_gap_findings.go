@@ -311,7 +311,7 @@ func gapRollouts(ctx context.Context, a *App, now time.Time) (map[int64]gapRollo
 		return covered, err
 	}
 	for _, pr := range prs {
-		if _, linked := out[pr.Number]; linked && pr.Release != nil {
+		if _, linked := out[pr.Number]; linked {
 			out[pr.Number] = gapChangePoint(pr, releases, hosts, now, contains)
 		}
 	}
@@ -332,37 +332,50 @@ func gapChangePoint(pr contract.DeliveryPr, releases []contract.DeliveryRelease,
 			need = append(need, h.ID)
 		}
 	}
-	type sighting struct {
-		at     time.Time
-		tag    string
-		target string
+	type nativeRelease struct {
+		tag       string
+		target    string
+		published time.Time
 	}
-	var last time.Time
+	native := map[string]nativeRelease{}
+	for _, release := range releases {
+		v, ok := strings.CutPrefix(release.Tag, "v")
+		if !ok || !releaseVersionRe.MatchString(v) || !validCommitSHA(release.Target) {
+			continue
+		}
+		published, err := time.Parse(time.RFC3339, release.Published)
+		if err == nil {
+			native[v] = nativeRelease{release.Tag, release.Target, published}
+		}
+	}
+	type sighting struct {
+		at time.Time
+		nativeRelease
+	}
+	var last sighting
 	var waiting, observed []string
 	for _, id := range need {
 		var candidates []sighting
+		observe := func(version, raw string) {
+			build, ok := native[version]
+			if !ok || build.published.Before(merged) {
+				return
+			}
+			at, err := time.Parse(time.RFC3339, raw)
+			if err == nil && !at.Before(build.published) && !at.After(now) {
+				candidates = append(candidates, sighting{at, build})
+			}
+		}
 		for _, release := range releases {
-			v := releaseVersionOf(release.Tag)
-			if release.Tag != "v"+v || !releaseVersionRe.MatchString(v) || !validCommitSHA(release.Target) {
+			v := strings.TrimPrefix(release.Tag, "v")
+			if _, ok := native[v]; !ok {
 				continue
 			}
-			published, err := time.Parse(time.RFC3339, release.Published)
-			if err != nil || published.Before(merged) {
-				continue
+			// The observed build is the exact install's version or the availability observation's version.
+			if release.InstalledVersions[id] == v {
+				observe(v, release.Installed[id])
 			}
-			// Keep each date tied to the version observed at that date, including for legacy installs.
-			for _, observation := range []hostVersion{
-				{version: release.InstalledVersions[id], at: release.Installed[id]},
-				{version: pr.AvailabilityVersions[id], at: pr.Available[id]},
-			} {
-				if observation.version != v {
-					continue
-				}
-				at, err := time.Parse(time.RFC3339, observation.at)
-				if err == nil && !at.Before(published) && !at.After(now) {
-					candidates = append(candidates, sighting{at, release.Tag, release.Target})
-				}
-			}
+			observe(release.AvailabilityVersions[id], release.Available[id])
 		}
 		slices.SortStableFunc(candidates, func(a, b sighting) int { return a.at.Compare(b.at) })
 		var first sighting
@@ -381,14 +394,14 @@ func gapChangePoint(pr contract.DeliveryPr, releases []contract.DeliveryRelease,
 			continue
 		}
 		observed = append(observed, fmt.Sprintf("%s %s at %s", id, first.tag, first.at.UTC().Format(time.RFC3339)))
-		if first.at.After(last) {
-			last = first.at
+		if first.at.After(last.at) {
+			last = first
 		}
 	}
 	if len(waiting) > 0 {
 		return gapRollout{note: fmt.Sprintf("Waiting for a confirmed release containing #%d on: %s.", pr.Number, strings.Join(waiting, ", "))}
 	}
-	return gapRollout{at: last.UTC(), release: pr.Release, note: "Covering releases observed on " + strings.Join(observed, ", ") + "."}
+	return gapRollout{at: last.at.UTC(), release: &last.tag, note: "Covering releases observed on " + strings.Join(observed, ", ") + "."}
 }
 
 // gapVerdict: once watchDays passed since the change point, the class's failures per agent run after it against the

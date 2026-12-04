@@ -406,13 +406,13 @@ func TestAgentGapWatch(t *testing.T) {
 			}
 			return
 		}
-		if got.at.Format(time.RFC3339) != want || deref(got.release) != *pr.Release {
+		if got.at.Format(time.RFC3339) != want || deref(got.release) != "v1.261125.3" {
 			t.Fatalf("change point %+v, want %s", got, want)
 		}
 	}
 	check("", contains)
-	pr.Available = map[string]string{"pds18-native": "2026-11-25T02:00:00Z"}
-	pr.AvailabilityVersions = map[string]string{"pds18-native": "1.261125.2"}
+	releases[0].Available = map[string]string{"pds18-native": "2026-11-25T02:00:00Z"}
+	releases[0].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.2"}
 	check("", contains) // A numerically newer release can have a different ancestry.
 	releases[2].Installed = map[string]string{"pds18-native": "2026-11-25T03:00:00Z"}
 	check("", contains) // A legacy timestamp without the observed version cannot qualify.
@@ -424,8 +424,9 @@ func TestAgentGapWatch(t *testing.T) {
 		}
 		return contains(base, head)
 	})
-	pr.Available["pds18-native"] = "2026-11-25T02:55:00Z"
-	pr.AvailabilityVersions["pds18-native"] = "1.261125.3"
+	pr.Release = nil
+	releases[1].Available = map[string]string{"pds18-native": "2026-11-25T02:55:00Z"}
+	releases[1].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.3"}
 	check("2026-11-25T02:55:00Z", contains)
 	for _, c := range []struct {
 		bc, br, ac, ar int32
