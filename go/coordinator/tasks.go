@@ -645,10 +645,7 @@ func questionOptions(options []string) ([]byte, error) {
 	return jsonBytes(options), nil
 }
 
-func configureTaskBlocker(q *Request, r *contract.QuestionAskRequest, ask *questionAsk) (string, error) {
-	if r.Choice != nil || r.AddressedTo != nil || ask.ExecutionID == nil || ask.TaskID == "" || deref(r.TaskId) != ask.TaskID {
-		return "", fail(400, "A blocker requires the asking execution's taskId. Omit choice and addressedTo.")
-	}
+func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
 		return "", err
 	}
@@ -659,7 +656,7 @@ func configureTaskBlocker(q *Request, r *contract.QuestionAskRequest, ask *quest
 	if deref(task.ProjectID) != ask.ProjectID || !openTask[string(task.State)] {
 		return "", fail(409, "The blocker requires an open task in this project")
 	}
-	data := questionData{Blocker: deref(r.Blocker)}
+	data := questionData{Blocker: blocker}
 	var holder string
 	switch data.Blocker {
 	case "technical":

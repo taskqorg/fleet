@@ -749,6 +749,28 @@ func init() {
 		if r.Choice != nil && r.Options != nil {
 			return contract.QuestionAskReply{}, fail(400, "Use options or choice.options")
 		}
+		eid, fromExecution := strings.CutPrefix(q.agent, "execution:")
+		taskID := r.TaskId
+		var link db.TaskExecutionLinkRow
+		if r.Blocker != nil {
+			if r.Choice != nil || r.AddressedTo != nil {
+				return contract.QuestionAskReply{}, fail(400, "Omit choice and addressedTo for a blocker")
+			}
+			if !fromExecution {
+				return contract.QuestionAskReply{}, fail(400, "A blocker requires a task-bound execution")
+			}
+			link, err = q.db().TaskExecutionLink(q.ctx(), eid)
+			if err != nil {
+				return contract.QuestionAskReply{}, err
+			}
+			if deref(link.TaskID) == "" || deref(link.SessionID) == "" {
+				return contract.QuestionAskReply{}, fail(400, "A blocker requires a task-bound execution")
+			}
+			if taskID != nil && *taskID != *link.TaskID {
+				return contract.QuestionAskReply{}, fail(400, "The blocker taskId must match the asking execution's task")
+			}
+			taskID = link.TaskID
+		}
 		replay := func(row db.Question) (contract.QuestionAskReply, error) {
 			d := projectQuestionOf(row)
 			var data struct {
@@ -760,7 +782,7 @@ func init() {
 				data.Blocker != deref(r.Blocker) ||
 				r.Choice == nil && !slices.Equal(d.Options, r.Options) ||
 				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
-				r.TaskId != nil && *r.TaskId != deref(row.TaskID) {
+				taskID != nil && *taskID != deref(row.TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
 			d.Hint = productChoiceHint(r)
@@ -777,7 +799,9 @@ func init() {
 		at := time.UnixMilli(v.CreatedAt).UTC()
 		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options}
 		var parentBotID string
-		if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
+		if r.Blocker != nil {
+			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = *taskID, link.SessionID, &eid, &q.agent
+		} else if fromExecution {
 			ex, err := getExecution(q, eid)
 			if err != nil {
 				return contract.QuestionAskReply{}, err
@@ -795,7 +819,7 @@ func init() {
 		}
 		var holder string
 		if r.Blocker != nil {
-			holder, err = configureTaskBlocker(q, r, &ask)
+			holder, err = configureTaskBlocker(q, *r.Blocker, &ask)
 		} else {
 			holder, err = configureProductChoice(q, r, &ask)
 		}
