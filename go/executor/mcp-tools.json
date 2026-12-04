@@ -249,9 +249,9 @@
         "text"
       ],
       "properties": {
-        "taskId": {"type": "string", "description": "Task waiting for this choice or blocker"},
+        "taskId": {"type": "string", "description": "For a task-bound execution, omit to use its task. An explicit ID must match. For a decision on another task, use its authorized task handoff."},
         "blocker": {"type": "string", "enum": ["technical", "product", "authority", "access"], "description": "Route a blocking question on the task. Use without choice or addressedTo."},
-        "addressedTo": {"type": "string", "description": "Fleet person's email for a product choice; defaults to the task director or Fleet owner"},
+        "addressedTo": {"type": "string", "description": "Email of an authorized Fleet person with project access. Defaults to the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner."},
         "options": {"type": "array", "items": {"type": "string"}, "description": "Ordered answer values for a plain choice. Omit when supplying choice.options."},
         "choice": {
           "type": "object",

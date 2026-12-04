@@ -753,21 +753,22 @@ func init() {
 		taskID := r.TaskId
 		var link db.TaskExecutionLinkRow
 		if r.Blocker != nil {
+			const unboundBlocker = "A blocker requires a task-bound execution. Continue in the task's worker execution or report the blocker through the authorized task or project handoff. Changing taskId cannot bind this execution."
 			if r.Choice != nil || r.AddressedTo != nil {
 				return contract.QuestionAskReply{}, fail(400, "Omit choice and addressedTo for a blocker")
 			}
 			if !fromExecution {
-				return contract.QuestionAskReply{}, fail(400, "A blocker requires a task-bound execution")
+				return contract.QuestionAskReply{}, fail(400, unboundBlocker)
 			}
 			link, err = q.db().TaskExecutionLink(q.ctx(), eid)
 			if err != nil {
 				return contract.QuestionAskReply{}, err
 			}
 			if deref(link.TaskID) == "" || deref(link.SessionID) == "" {
-				return contract.QuestionAskReply{}, fail(400, "A blocker requires a task-bound execution")
+				return contract.QuestionAskReply{}, fail(400, unboundBlocker)
 			}
 			if taskID != nil && *taskID != *link.TaskID {
-				return contract.QuestionAskReply{}, fail(400, "The blocker taskId must match the asking execution's task")
+				return contract.QuestionAskReply{}, fail(400, "The blocker taskId must match the asking execution's task. Omit taskId to use the asking execution's task.")
 			}
 			taskID = link.TaskID
 		}

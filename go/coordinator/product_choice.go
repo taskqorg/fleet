@@ -51,7 +51,7 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	}
 	if r.TaskId != nil {
 		if ask.TaskID != "" && ask.TaskID != *r.TaskId {
-			return "", fail(400, "The choice must use the asking execution's task")
+			return "", fail(400, "The choice must use the asking execution's task. Omit taskId to use that task. For a decision on another task, use its authorized task handoff.")
 		}
 		ask.TaskID = *r.TaskId
 	}
@@ -101,7 +101,7 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	person := q.peopleSnapshot().person(holder)
 	if person == nil || person.machine() || !mayAccessProjectID(person, ask.ProjectID) ||
 		len(choice.UnsealedArtifacts) > 0 && !person.Owner {
-		return "", fail(400, "Choose a Fleet person authorized for this decision")
+		return "", fail(400, "Set addressedTo to the email of an authorized Fleet person with access to this project. If omitted, Fleet uses the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner.")
 	}
 	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
 	ask.Data = jsonBytes(productChoiceData{Choice: choice})
