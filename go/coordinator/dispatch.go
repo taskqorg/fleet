@@ -2311,6 +2311,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 				}
 				p.FleetOperations = rawList(opsList)
 			}
+		} else if toolPerson != nil && balancingAgent(q, profile.ID, deref(liveSession.Role), e.BotContext) {
+			opsDirector = toolPerson
+			for _, operation := range fleetOperations(toolPerson) {
+				if slices.Contains(balancingOperations, operation.Name) {
+					opsList = append(opsList, operation)
+				}
+			}
+			p.FleetOperations = rawList(opsList)
 		}
 	}
 	if len(dp.Inputs) > 0 {
