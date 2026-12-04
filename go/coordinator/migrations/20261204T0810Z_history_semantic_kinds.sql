@@ -29,7 +29,8 @@ WITH audit_entries AS (
 DELETE FROM activity a USING classified c WHERE a.seq = c.seq AND c.kind IS NULL;
 
 -- The original feed backfill copied the execution's task without checking its session.
-UPDATE activity a SET task_id = t.id, group_key = 'task:' || t.id
+UPDATE activity a SET task_id = t.id, group_key = 'task:' || t.id,
+ title = left(coalesce(t.code || ' ', '') || t.title, 300)
 FROM execution e
 LEFT JOIN session s ON s.id = e.session_id AND s.project_id IS NOT DISTINCT FROM e.project_id
 JOIN task t ON t.id = coalesce(e.task_id, s.task_id) AND t.project_id IS NOT DISTINCT FROM e.project_id

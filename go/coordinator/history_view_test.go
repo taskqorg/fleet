@@ -101,7 +101,7 @@ func TestHistoryView(t *testing.T) {
 	if len(lab.Entries) != 1 || lab.Entries[0].N != 1 || lab.Entries[0].Title != "code-mode trial" {
 		t.Fatalf("trials: %+v", lab.Entries)
 	}
-	if d := lab.Entries[0].Detail; string(d["finished"]) != "1" || string(d["trials"]) != "1" || lab.Entries[0].Verb != "trials" {
+	if d := lab.Entries[0].Detail; string(d["finished"]) != "1" || string(d["trials"]) != "1" || string(d["running"]) != "0" || lab.Entries[0].Verb != "trials" {
 		t.Fatalf("trial counts: %+v", lab.Entries[0])
 	}
 	// Leaving the project out leaves its trials out.
@@ -284,14 +284,14 @@ INSERT INTO activity (kind, verb, outcome, section, subject, group_key, project_
 VALUES ('run', 'started', 'running', 'work', 'execution:legacy', 'legacy:pipeline', 'fleet');
 
 INSERT INTO task (id, project_id, title, expected_outcome) VALUES ('legacy-task', 'fleet', 'Prior task', 'An outcome');
-INSERT INTO session (id, project_id, task_id) VALUES
- ('legacy-first', 'fleet', 'legacy-task'), ('legacy-second', 'fleet', 'legacy-task');
+INSERT INTO session (id, project_id, task_id, title) VALUES
+ ('legacy-first', 'fleet', 'legacy-task', 'First session'), ('legacy-second', 'fleet', 'legacy-task', 'Second session');
 INSERT INTO execution (id, kind, state, project_id, session_id) VALUES
  ('legacy-first', 'agent_run', 'failed', 'fleet', 'legacy-first'),
  ('legacy-second', 'agent_run', 'succeeded', 'fleet', 'legacy-second');
-INSERT INTO activity (kind, verb, outcome, section, subject, group_key, project_id, session_id) VALUES
- ('run', 'failed', 'failed', 'work', 'execution:legacy-first', 'session:legacy-first', 'fleet', 'legacy-first'),
- ('run', 'finished', 'ok', 'work', 'execution:legacy-second', 'session:legacy-second', 'fleet', 'legacy-second');`, pgx.QueryExecModeSimpleProtocol); err != nil {
+INSERT INTO activity (kind, verb, outcome, section, subject, group_key, project_id, session_id, title) VALUES
+ ('run', 'failed', 'failed', 'work', 'execution:legacy-first', 'session:legacy-first', 'fleet', 'legacy-first', 'First session'),
+ ('run', 'finished', 'ok', 'work', 'execution:legacy-second', 'session:legacy-second', 'fleet', 'legacy-second', 'Second session');`, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err
 		}
 		ms, err := migrations()
@@ -326,7 +326,8 @@ INSERT INTO activity (kind, verb, outcome, section, subject, group_key, project_
 		t.Fatalf("migration left %d run starts (%v)", starts, err)
 	}
 	e.opInto(t, "history_view", doc{"taskId": "legacy-task", "kinds": []string{"run"}}, e.ownerHeaders(), &view)
-	if len(view.Entries) != 1 || view.Entries[0].N != 2 || view.Entries[0].Outcome != "failed" {
+	if len(view.Entries) != 1 || view.Entries[0].N != 2 || view.Entries[0].Outcome != "failed" ||
+		!strings.HasSuffix(view.Entries[0].Title, " Prior task") {
 		t.Fatalf("migrated turns on one task: %+v", view.Entries)
 	}
 }
