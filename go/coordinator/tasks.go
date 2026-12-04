@@ -2123,6 +2123,15 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	failed, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), taskID) })
+	if err != nil {
+		return err
+	}
+	if !failed {
+		if err := problemClose(q, taskRecoveryCause(taskID, "dependency")); err != nil {
+			return err
+		}
+	}
 	return wakeTask(q, taskID)
 }
 

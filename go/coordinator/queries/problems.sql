@@ -169,8 +169,8 @@ FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=s
 
 -- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = @text,data = @data::jsonb,owner_bot_id = sqlc.narg(owner_bot_id)::text,seen_at=now(),
- wake_reason=CASE WHEN question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
- quiet_wakes=0 WHERE id = @id AND state='open';
+ wake_reason=CASE WHEN @wake::boolean AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes=CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemTally :exec
 -- A source that counts its own occurrences (agent gaps): count and last seen are the source's, not one per pass.

@@ -677,14 +677,15 @@ func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClos
 
 const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = $1,data = $2::jsonb,owner_bot_id = $3::text,seen_at=now(),
- wake_reason=CASE WHEN question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
- quiet_wakes=0 WHERE id = $4 AND state='open'
+ wake_reason=CASE WHEN $4::boolean AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes=CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
 `
 
 type ProblemRefreshRecoveryParams struct {
 	Text       string
 	Data       []byte
 	OwnerBotID *string
+	Wake       bool
 	ID         string
 }
 
@@ -693,6 +694,7 @@ func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefresh
 		arg.Text,
 		arg.Data,
 		arg.OwnerBotID,
+		arg.Wake,
 		arg.ID,
 	)
 	return err

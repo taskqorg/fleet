@@ -1670,6 +1670,26 @@ func TestTaskDependencyWake(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
+	var waived contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Failed dependency", "projectId": project, "blocksTaskId": dependent.Id}, h, &waived)
+	e.opInto(t, "task_update", doc{"taskId": waived.Id, "action": "cancel"}, h, &waived)
+	at := time.Now().Add(time.Second)
+	runLifecycleWake(t, e, "blocker:"+waived.Id, at)
+	runLifecycleWake(t, e, "task:"+dependent.Id, at)
+	cause := taskRecoveryCause(dependent.Id, "dependency")
+	assertTaskRecoveryProblem(t, e, dependent.Id, "dependency", "A required task failed")
+	e.opInto(t, "task_update", doc{"taskId": dependent.Id, "waiveDependencyId": waived.Id}, h, &dependent)
+	runLifecycleWake(t, e, "task:"+dependent.Id, time.Now().Add(time.Second))
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		open, err := q.db().ProblemIsOpen(q.ctx(), cause)
+		if err == nil && open {
+			return fmt.Errorf("obsolete dependency Problem still owns the task after waiver")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The task wake can be rebuilt after restart even when a handoff blocks progress.

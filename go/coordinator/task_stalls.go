@@ -166,7 +166,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
-		if old.Key != nil && evidence.Key != nil && *old.Key != *evidence.Key ||
+		if old.Key != nil && evidence.Key != nil && !sameStallKey(old.Key, evidence.Key) ||
 			old.Key == nil && (old.Kind != evidence.Kind || old.QuestionID != evidence.QuestionID || old.ExecutionID != evidence.ExecutionID) {
 			if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
 				return err
@@ -245,7 +245,17 @@ func workStallStage(q *Request, id, project string, bot *string, stage string, s
 }
 
 func sameStallKey(a, b *workStallKey) bool {
-	return a == b || a != nil && b != nil && *a == *b
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	if x.Kind == "blocked" && y.Kind == "blocked" {
+		// Delivery and recovery projections can change the task's wait reason
+		// while the same failed execution is still the source of the stall.
+		x.State, x.WaitReason = "", ""
+		y.State, y.WaitReason = "", ""
+	}
+	return x == y
 }
 
 func repairLegacyStallCard(q *Request, p db.Problem) error {
@@ -355,6 +365,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
 	}
 	if s.StallKind == "blocked" {
+		if pending, err := taskGitLabInstallationPending(q, taskID); err != nil || pending {
+			return err
+		}
 		run, err := executionMaybe(q, s.ExecutionID)
 		if err != nil {
 			return err
@@ -489,6 +502,13 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
 		return problemsCloseIDs(q, []string{p.ID}, "cleared")
 	}
+	if previous.StallKind == "idle" || previous.StallKind == "blocked" {
+		if pending, err := taskGitLabInstallationPending(q, previous.TaskID); err != nil {
+			return err
+		} else if pending {
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
+	}
 	if previous.StallKind == "idle" && !signal {
 		idleBefore := now.Add(-taskIdleInterval())
 		ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{
@@ -496,9 +516,6 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		})
 		if err != nil {
 			return err
-		}
-		if len(ids) == 0 {
-			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
 		stages, err := taskDeliveryStages(q, []string{previous.TaskID})
 		if err != nil {
@@ -512,6 +529,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return err
 		}
 		t, err := taskLoad(q, previous.TaskID)
+		if errors.Is(err, errNotFound) {
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
 		if err != nil {
 			return err
 		}
@@ -520,7 +540,17 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return err
 		}
 		if e.ExecutionID != latest.ID || !p.StallSince.Equal(idleStallSince(t, latest, taskIdleInterval())) ||
-			e.Key != nil && *e.Key != e.stallKey(t, *p.StallSince) {
+			e.Key != nil && !sameStallKey(e.Key, new(e.stallKey(t, *p.StallSince))) {
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
+		if len(ids) == 0 {
+			// A queued reducer pass has custody temporarily. If it leaves
+			// the underlying stall unchanged, keep its existing duty pass.
+			if wake, err := q.db().TaskWakeForAction(q.ctx(), &t.ID); err == nil && wake.Kind == "task" {
+				return nil
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
 	}

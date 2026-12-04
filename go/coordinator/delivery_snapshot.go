@@ -23,12 +23,13 @@ type deliverySnapshot struct {
 }
 
 type deliverySnapRepo struct {
-	Projects  []string                `json:"projects"`
-	Items     []contract.DeliveryItem `json:"items"`
-	CI        deliveryEvidence        `json:"ci,omitzero"`
-	Landing   int64                   `json:"landing"`
-	Problem   string                  `json:"problem"`
-	Delivered []deliverySnapPR        `json:"delivered"`
+	Projects       []string                                  `json:"projects"`
+	Items          []contract.DeliveryItem                   `json:"items"`
+	CI             deliveryEvidence                          `json:"ci,omitzero"`
+	Landing        int64                                     `json:"landing"`
+	Problem        string                                    `json:"problem"`
+	Delivered      []deliverySnapPR                          `json:"delivered"`
+	GitLabInstalls map[string]map[string]*gitLabInstallation `json:"gitLabInstalls,omitempty"`
 }
 
 // deliverySnapPR: a merged pull request with the fields deliveryMergedPR leaves out of its JSON.
@@ -61,7 +62,7 @@ func snapshotOf(s deliveryState) deliverySnapshot {
 			}
 			prs = append(prs, p)
 		}
-		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, Landing: r.landing, Problem: r.problem, Delivered: prs}
+		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
 	}
 	return out
 }
@@ -76,7 +77,7 @@ func (s deliverySnapshot) state() deliveryState {
 			pr.gitLabTarget, pr.gitLabSource = p.SnapGitLabTarget, p.SnapGitLabSource
 			prs = append(prs, pr)
 		}
-		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, ci: r.CI, landing: r.Landing, problem: r.Problem, delivered: prs}
+		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, ci: r.CI, landing: r.Landing, problem: r.Problem, delivered: prs, gitLabInstalls: r.GitLabInstalls}
 	}
 	return out
 }

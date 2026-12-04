@@ -218,6 +218,12 @@ For a native release, the required executor version defaults to the release vers
 - Retained proof records observed versions and any lower executor requirement used. A confirmed downgrade below a previously proven target's requirement invalidates the rollout proof. The full release version remains the coordinator and site requirement, and it applies to retained targets without a recorded lower requirement. Fleet retains prior proof when new observations are missing or unknown.
 - A UI-only release uses the UI version served by the site. [Task completion and human acceptance](../contracts/task-lifecycle.md#result-selection-and-acceptance) apply independently of rollout proof.
 
+### GitLab CI installation evidence
+
+A project that deploys through GitLab CI sets `delivery.gitlab.deployJobs` to the required job names, for example `["deploy-dev-next", "deploy-next"]`. `delivery.gitlab.branch` can name the deploy branch when it differs from the repository's default branch. Fleet uses the repository's granted GitLab connection to read the deploy branch head, a pipeline with status `success` for that exact head and branch, and the successful jobs of that pipeline. The linked merge commit must equal the pipeline SHA or be its ancestor. With `delivery.gitlab.healthUrl` configured, the public HTTPS endpoint must also return a JSON `sha` equal to the pipeline SHA.
+
+Retain the branch and SHA, pipeline ID, required job names and IDs, and optional health observation with the task's exact merge. Missing, refused, or incomplete reads leave new installation evidence unknown. Preserve previously verified installation of the same merge when an observation is missing or a newer deploy is pending. Without GitLab deployment settings, the merge remains the project's delivery boundary.
+
 ### Compatibility
 
 * `utcOffsetMinutes` is an optional poll field; `pacing` an added `hosts_list` field. The current release offer does not depend on the offset.

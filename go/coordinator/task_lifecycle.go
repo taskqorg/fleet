@@ -442,16 +442,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if blocked != "question" {
-		unresolvable, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), t.ID) })
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		if unresolvable {
-			return "dependency recovery", deadlineWake, taskRecoveryProblem(q, t, "", "",
-				"A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task.", "dependency")
-		}
-		if err := closeTaskRecoveryKind(q, t.ID, "dependency"); err != nil {
+	unresolvable, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), t.ID) })
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if unresolvable && blocked != "question" {
+		return "dependency recovery", deadlineWake, taskRecoveryProblem(q, t, "", "",
+			"A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task.", "dependency")
+	}
+	if !unresolvable {
+		if err := problemClose(q, taskRecoveryCause(t.ID, "dependency")); err != nil {
 			return "", time.Time{}, err
 		}
 	}
@@ -1090,7 +1090,7 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 		}
 		return questionsWithdraw(q, cleared)
 	}
-	pr, err := retainedDelivery(proof)
+	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return err
 	}
@@ -1200,6 +1200,20 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
+	proof, proofErr := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if proofErr != nil && !errors.Is(proofErr, pgx.ErrNoRows) {
+		return nil, proofErr
+	}
+	if proofErr == nil {
+		pr, err := scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return nil, err
+		}
+		if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) {
+			return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL,
+				"The GitLab deploy pipeline confirms installation of the linked merge request."), nil
+		}
+	}
 	if offer != nil {
 		return offer, nil
 	}
@@ -1229,15 +1243,12 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if wakeErr != nil && !errors.Is(wakeErr, pgx.ErrNoRows) {
 		return nil, wakeErr
 	}
-	if proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); err == nil {
+	if proofErr == nil {
 		pr, err := retainedDelivery(proof)
 		if err != nil {
 			return nil, err
 		}
-		action := makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL, "The required delivery and live verification are confirmed.")
-		return action, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+		return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL, "The required delivery and live verification are confirmed."), nil
 	}
 	if wake.ID != "" {
 		action := makeAction(contract.TaskNextActionKindReconcile, "coordinator", wake.ID, "Fleet reconciles the retained fact against current work.")

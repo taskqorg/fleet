@@ -42,14 +42,22 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, err
 	}
 	bot, _ := problemCaller(q)
-	if !assignedRecoveryBot(q, p, bot) {
-		return out, fail(403, "Only the assigned duty bot with access to this project can recover the task")
-	}
-	if err := kitLock(q, "bot:"+bot); err != nil {
-		return out, err
-	}
-	if err := checkRecoveryDuty(q, p, bot); err != nil {
-		return out, err
+	duty := assignedRecoveryBot(q, p, bot)
+	if duty {
+		if err := kitLock(q, "bot:"+bot); err != nil {
+			return out, err
+		}
+		if err := checkRecoveryDuty(q, p, bot); err != nil {
+			return out, err
+		}
+	} else {
+		allowed, err := recoveryOperatorAllowed(q, p)
+		if err != nil {
+			return out, err
+		}
+		if !allowed || action == "supersede" {
+			return out, recoveryAuthorityRefusal(action)
+		}
 	}
 	var retrySource string
 	if action == "retry" {
@@ -71,6 +79,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	t, latest, kind, err := recoveryTarget(q, p, true)
 	if err != nil {
 		return out, err
+	}
+	if !duty && !directsProjectRecoveryTask(q, p, t) {
+		return out, recoveryAuthorityRefusal(action)
 	}
 	if action == "retry" && latest.ID != retrySource {
 		return out, fail(409, "The worker turn is no longer current")
@@ -108,6 +119,37 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.Problem = problemOut(q, p)
 	}
 	return out, err
+}
+
+func recoveryAuthorityRefusal(action string) error {
+	if action == "supersede" {
+		return fail(403, "Only the assigned duty bot with access to this project can supersede the task")
+	}
+	return fail(403, "Only the assigned duty bot or a task operator with authority in this project can recover the task")
+}
+
+func recoveryOperatorAllowed(q *Request, p db.Problem) (bool, error) {
+	if q.agent != "" || q.person == nil || isViewer(q.person) ||
+		(!fullAccess(q.person) && !hasRole(q.person, "operator")) ||
+		deref(p.ProjectID) == "" || !mayAccessProjectID(q.person, *p.ProjectID) || p.Source != "task-recovery" {
+		return false, nil
+	}
+	var evidence struct {
+		TaskID string `json:"taskId"`
+	}
+	if json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
+		return false, nil
+	}
+	task, err := taskLoad(q, evidence.TaskID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	return err == nil && directsProjectRecoveryTask(q, p, task), err
+}
+
+func directsProjectRecoveryTask(q *Request, p db.Problem, task db.Task) bool {
+	return deref(task.ProjectID) == deref(p.ProjectID) && strings.HasPrefix(p.Cause, taskRecoveryCause(task.ID, "")) &&
+		(deref(task.DirectedBy) == q.person.Email || q.person.MachineProjects == nil && fullAccess(q.person))
 }
 
 func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {
@@ -271,6 +313,15 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		}
 		if pending {
 			return fail(409, "A task lifecycle wake is pending")
+		}
+	}
+	if kind != prCIRecovery {
+		pending, err := taskGitLabInstallationPending(q, t.ID)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return errRecoveryDeliveryPending
 		}
 	}
 	if action != "offer" && kind != prCIRecovery {
@@ -700,7 +751,7 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 		return nil, err
 	}
 	if existing := offer.existing; existing.ID != "" {
-		moved, err := returnBotAcceptance(q, existing.ID, existing.ProjectID, existing.AddressedTo, "The duty bot handed the existing acceptance to people.")
+		moved, err := returnBotAcceptance(q, existing.ID, existing.ProjectID, existing.AddressedTo, "Recovery returned the existing acceptance to people.")
 		if err != nil {
 			return nil, err
 		}

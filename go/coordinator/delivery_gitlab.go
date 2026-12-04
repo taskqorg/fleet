@@ -1,0 +1,344 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type gitLabDeployment struct {
+	Branch     string   `json:"branch,omitempty"`
+	DeployJobs []string `json:"deployJobs"`
+	HealthURL  string   `json:"healthUrl,omitempty"`
+}
+
+type gitLabInstallation struct {
+	Policy    string           `json:"policy"`
+	Branch    string           `json:"branch"`
+	SHA       string           `json:"sha"`
+	Pipeline  int64            `json:"pipeline"`
+	Jobs      map[string]int64 `json:"jobs"`
+	HealthSHA string           `json:"healthSha,omitempty"`
+	At        string           `json:"at"`
+}
+
+var gitLabDeployRef = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,200}$`)
+
+func parseGitLabDeployment(raw json.RawMessage) (*gitLabDeployment, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var settings struct {
+		GitLab *gitLabDeployment `json:"gitlab"`
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return nil, fail(400, "Invalid project setting delivery.gitlab")
+	}
+	d := settings.GitLab
+	if d == nil {
+		return nil, nil
+	}
+	if len(d.DeployJobs) == 0 || slices.ContainsFunc(d.DeployJobs, func(name string) bool {
+		return name == "" || strings.TrimSpace(name) != name
+	}) {
+		return nil, fail(400, "delivery.gitlab.deployJobs must list the required deploy job names")
+	}
+	if d.Branch != "" && !gitLabDeployRef.MatchString(d.Branch) {
+		return nil, fail(400, "Invalid deploy branch in delivery.gitlab.branch")
+	}
+	if d.HealthURL != "" {
+		u, err := url.Parse(d.HealthURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+			(u.Port() != "" && u.Port() != "443") || u.RawQuery != "" {
+			return nil, fail(400, "delivery.gitlab.healthUrl must be an HTTPS endpoint without credentials or query parameters")
+		}
+	}
+	slices.Sort(d.DeployJobs)
+	d.DeployJobs = slices.Compact(d.DeployJobs)
+	return d, nil
+}
+
+func (d gitLabDeployment) policyKey() string {
+	return sha256hex(jsonBytes(d))
+}
+
+type gitLabDeliveryRead func(context.Context, string, map[string]string) ([]byte, error)
+
+func readGitLabDelivery(ctx context.Context, read gitLabDeliveryRead, tool string, args map[string]string, into any) error {
+	raw, err := read(ctx, tool, args)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
+}
+
+// Read the pipeline once per project and repository. Compare immutable commits
+// so a branch update during the pass cannot lend evidence to a different SHA.
+func observeGitLabInstallation(ctx context.Context, read gitLabDeliveryRead, d gitLabDeployment,
+	branch string, merges []deliveryMergedPR, health func(context.Context, string) (string, error),
+) (map[string]*gitLabInstallation, error) {
+	qualified := map[string]*gitLabInstallation{}
+	if len(merges) == 0 {
+		return qualified, nil
+	}
+	var head struct {
+		Name   string `json:"name"`
+		Commit struct {
+			ID string `json:"id"`
+		} `json:"commit"`
+	}
+	if err := readGitLabDelivery(ctx, read, "delivery_branch", map[string]string{"branch": branch}, &head); err != nil {
+		return nil, err
+	}
+	sha := head.Commit.ID
+	if head.Name != branch || !validCommitSHA(sha) {
+		return nil, errors.New("GitLab returned no exact deploy branch head")
+	}
+	pipeline, err := gitLabDeployPipeline(ctx, read, d.DeployJobs, branch, sha)
+	if err != nil || pipeline == nil {
+		return nil, err
+	}
+	pipeline.Policy = d.policyKey()
+	if d.HealthURL != "" {
+		pipeline.HealthSHA, err = health(ctx, d.HealthURL)
+		if err != nil || pipeline.HealthSHA != sha {
+			return nil, err
+		}
+	}
+	finished, _ := time.Parse(time.RFC3339Nano, pipeline.At)
+	checked := map[string]bool{}
+	var readErr error
+	for _, mr := range merges {
+		merged, err := time.Parse(time.RFC3339Nano, mr.MergedAt)
+		if !mr.Delivered || !mr.gitLabExactMerge || !validCommitSHA(mr.MergeSHA) || err != nil ||
+			finished.Before(merged) || checked[mr.MergeSHA] {
+			continue
+		}
+		checked[mr.MergeSHA] = true
+		if mr.MergeSHA != sha {
+			var base struct {
+				ID string `json:"id"`
+			}
+			if err := readGitLabDelivery(ctx, read, "delivery_merge_base", map[string]string{"merge": mr.MergeSHA, "head": sha}, &base); err != nil {
+				readErr = errors.Join(readErr, err)
+				continue
+			}
+			if base.ID != mr.MergeSHA {
+				continue
+			}
+		}
+		qualified[mr.MergeSHA] = pipeline
+	}
+	return qualified, readErr
+}
+
+func gitLabDeployPipeline(ctx context.Context, read gitLabDeliveryRead, required []string, branch, sha string) (*gitLabInstallation, error) {
+	var pipelines []glPipeline
+	if err := readGitLabDelivery(ctx, read, "delivery_pipelines", map[string]string{"ref": branch, "sha": sha}, &pipelines); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(pipelines, func(a, b glPipeline) int { return strings.Compare(b.UpdatedAt, a.UpdatedAt) })
+	for _, p := range pipelines {
+		at := deliveryTimestamp(p.UpdatedAt)
+		if p.Status != "success" || p.Ref != branch || p.SHA != sha || p.ID <= 0 || at == "" {
+			continue
+		}
+		var jobs []struct {
+			ID     int64  `json:"id"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		}
+		if err := readGitLabDelivery(ctx, read, "pipeline_jobs", map[string]string{"pipeline_id": strconv.FormatInt(p.ID, 10)}, &jobs); err != nil {
+			return nil, err
+		}
+		observed := make(map[string]int64, len(required))
+		failed := false
+		for _, job := range jobs {
+			if !slices.Contains(required, job.Name) {
+				continue
+			}
+			if job.Status != "success" || job.ID <= 0 {
+				failed = true
+				break
+			}
+			observed[job.Name] = job.ID
+		}
+		if !failed && len(observed) == len(required) {
+			return &gitLabInstallation{Branch: branch, SHA: sha, Pipeline: p.ID, Jobs: observed, At: at}, nil
+		}
+	}
+	return nil, nil
+}
+
+// The probe gets no provider credential. Check each resolved address before
+// dialing it and never follow redirects.
+var gitLabHealthClient = http.Client{
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+			endpoint, err := netip.ParseAddrPort(address)
+			if err != nil || !publicGitLabHealthAddr(endpoint.Addr().Unmap()) {
+				return errors.New("GitLab deployment health endpoint has a non-public address")
+			}
+			return nil
+		}}).DialContext,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func gitLabHealthSHA(ctx context.Context, target string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", errors.New("invalid GitLab deployment health URL")
+	}
+	res, err := gitLabHealthClient.Do(req)
+	if err != nil {
+		return "", errors.New("GitLab deployment health endpoint unavailable")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GitLab deployment health endpoint returned HTTP %d", res.StatusCode)
+	}
+	var health struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&health); err != nil {
+		return "", errors.New("GitLab deployment health endpoint did not return the expected JSON")
+	}
+	return health.SHA, nil
+}
+
+var gitLabHealthSpecial = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+}
+var gitLabHealthIPv6 = netip.MustParsePrefix("2000::/3")
+
+func publicGitLabHealthAddr(ip netip.Addr) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && (ip.Is4() || gitLabHealthIPv6.Contains(ip)) &&
+		!slices.ContainsFunc(gitLabHealthSpecial, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+func gitLabMerge(pr deliveryMergedPR) bool {
+	return pr.MergedAt != "" && strings.Contains(pr.URL, "/-/merge_requests/")
+}
+
+func applyGitLabInstallation(d *gitLabDeployment, pr deliveryMergedPR, installed *gitLabInstallation) deliveryMergedPR {
+	if d == nil || pr.Stage == "ambiguous" || pr.Stage == "closed" || pr.RollbackConfirmed || !gitLabMerge(pr) {
+		return pr
+	}
+	pr.Stage, pr.Delivered, pr.DeliveredAt, pr.GitLab = string(contract.DeliveryStageInstalling), false, "", nil
+	if installed != nil && installed.Policy == d.policyKey() && installed.Pipeline > 0 &&
+		validCommitSHA(installed.SHA) && installed.Branch != "" && (d.Branch == "" || d.Branch == installed.Branch) &&
+		(d.HealthURL == "" || installed.HealthSHA == installed.SHA) &&
+		!slices.ContainsFunc(d.DeployJobs, func(job string) bool { return installed.Jobs[job] <= 0 }) {
+		at, atErr := time.Parse(time.RFC3339Nano, installed.At)
+		merged, mergeErr := time.Parse(time.RFC3339Nano, pr.MergedAt)
+		if atErr == nil && mergeErr == nil && !at.Before(merged) {
+			pr.Stage, pr.Delivered, pr.DeliveredAt, pr.GitLab = string(contract.DeliveryStageInstalled), true, installed.At, installed
+		}
+	}
+	return pr
+}
+
+func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMergedPR, error) {
+	pr, err := retainedDelivery(row)
+	if err != nil || !gitLabMerge(pr) {
+		return pr, err
+	}
+	d, err := parseGitLabDeployment(projectSettingsOf(q, deref(row.ProjectID))["delivery"])
+	if err != nil {
+		return pr, err
+	}
+	return applyGitLabInstallation(d, pr, pr.GitLab), nil
+}
+
+func readLinkedGitLabMerges(ctx context.Context, read gitLabDeliveryRead, host, repo string,
+	linked []int64, merged []deliveryMergedPR, open []glMR,
+) []deliveryMergedPR {
+	seen := map[int64]bool{}
+	for _, mr := range merged {
+		seen[mr.Number] = true
+	}
+	for _, mr := range open {
+		seen[mr.IID] = true
+	}
+	var found []glMR
+	for _, id := range linked {
+		if seen[id] {
+			continue
+		}
+		var mr glMR
+		if err := readGitLabDelivery(ctx, read, "delivery_mr", map[string]string{"mr_iid": strconv.FormatInt(id, 10)}, &mr); err != nil {
+			continue
+		}
+		if mr.IID == id && mr.State == "merged" && mr.WebURL == fmt.Sprintf("https://%s/%s/-/merge_requests/%d", host, repo, id) {
+			found = append(found, mr)
+		}
+	}
+	_, observed := gitlabDeliveryStages("", host, repo, glRepo{merged: found}, time.Now())
+	return observed
+}
+
+func gitLabInstallationCandidates(ctx context.Context, a *App, project string, candidates []deliveryMergedPR) ([]deliveryMergedPR, error) {
+	var out []deliveryMergedPR
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		matches, err := findTaskDeliveryMatches(q, candidates)
+		if err != nil {
+			return err
+		}
+		for _, match := range matches {
+			if match.projectID == project && match.pr.Delivered {
+				out = append(out, match.pr)
+			}
+		}
+		fixes, err := linkedProblemLandings(q, []string{project}, candidates)
+		if err != nil {
+			return err
+		}
+		for _, pr := range candidates {
+			if slices.ContainsFunc(fixes, func(fix db.TaskLandedProblemsRow) bool { return fix.Work == pr.URL }) {
+				out = append(out, pr)
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func taskGitLabInstallationPending(q *Request, taskID string) (bool, error) {
+	row, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	pr, err := scopedRetainedDelivery(q, row)
+	return gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling), err
+}

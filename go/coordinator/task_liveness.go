@@ -191,6 +191,9 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			if err != nil || deliveryInFlight(stages[id]) {
 				return err
 			}
+			if pending, err := taskGitLabInstallationPending(q, id); err != nil || pending {
+				return err
+			}
 			active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), &id)
 			if err != nil || len(active) != 0 {
 				return err

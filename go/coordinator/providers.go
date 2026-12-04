@@ -16,7 +16,7 @@ var providerCatalogue = func() map[string]json.RawMessage {
 	if err := json.Unmarshal([]byte(providersJSON), &p); err != nil {
 		panic(err)
 	}
-	for _, provider := range []string{youtrackConnection, "github"} {
+	for _, provider := range []string{youtrackConnection, "github", "gitlab"} {
 		body, _ := openObject(p[provider])
 		tools, _ := openObject(body["tools"])
 		for name, raw := range tools {
@@ -1634,6 +1634,51 @@ const providersJSON = `
     "description": "Projects the connection's account is a member of whose name or group path matches search (for example dam or gradus/dam), last active first, up to 50: id, path_with_namespace, default_branch, ssh_url_to_repo, http_url_to_repo, web_url.",
     "inputSchema": {"type": "object", "required": ["search"], "properties": {"search": {"type": "string", "description": "a project name or group/project path"}}},
     "pathPatterns": {"search": "^[^\\x00-\\x1f]{1,200}$"}
+   },
+   "delivery_branch": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/repository/branches/{branch}",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read a deploy branch's current commit.",
+    "inputSchema": {"type": "object", "required": ["project_id", "branch"], "properties": {"project_id": {"type": "string"}, "branch": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "branch": "^[A-Za-z0-9_./-]{1,200}$"},
+    "pathSegmentFields": ["branch"]
+   },
+   "delivery_pipelines": {
+    "coordinatorRequires": "pipelines_recent",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/pipelines?ref={ref}&sha={sha}&status=success&per_page=100",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Successful pipelines for an exact deploy branch and commit.",
+    "inputSchema": {"type": "object", "required": ["project_id", "ref", "sha"], "properties": {"project_id": {"type": "string"}, "ref": {"type": "string"}, "sha": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "ref": "^[A-Za-z0-9_.%/-]{1,600}$", "sha": "^[a-f0-9]{40}$"}
+   },
+   "delivery_merge_base": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/repository/merge_base?refs[]={merge}&refs[]={head}",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read the common ancestor of the merge and deploy commits.",
+    "inputSchema": {"type": "object", "required": ["project_id", "merge", "head"], "properties": {"project_id": {"type": "string"}, "merge": {"type": "string"}, "head": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "merge": "^[a-f0-9]{40}$", "head": "^[a-f0-9]{40}$"}
+   },
+   "delivery_mr": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read the state and exact commits of a linked merge request.",
+    "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
    },
    "pipelines_recent": {
     "method": "GET",

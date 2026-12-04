@@ -245,7 +245,7 @@ nodeTest('an exhausted recovery episode routes one Problem and leaves the origin
     const detail = await op('task_get', {taskId});
     assert.equal(detail.nextAction?.kind, 'reconcile');
     assert.match(detail.nextAction.reference, /^P-\d+$/);
-    const {problem} = await op('problem_get', {id: detail.nextAction.reference});
+    const {problem, recovery} = await op('problem_get', {id: detail.nextAction.reference});
     assert.equal(problem.data.taskId, taskId);
     assert.ok(events.events.some(({data}) => data?.kind === 'problem' && data.id === problem.id && data.op === 'I'));
     assert.equal(problem.count, 1);
@@ -254,12 +254,17 @@ nodeTest('an exhausted recovery episode routes one Problem and leaves the origin
     assert.equal(detail.executions.length, 2);
     assert.equal(detail.questions.length, 0);
     assert.deepEqual((await op('questions_list', {taskId, state: 'open', forPeople: true})).questions, []);
-    const denied = await browser('POST', '/api/ops/problem_recover', {id: problem.code, action: 'retry', reason: 'Smoke check'});
-    assert.equal(denied.status, 403, 'the recovery control is bound to the duty bot');
+    assert.equal(recovery.state, 'current');
+    assert.equal(recovery.actions.find((item: any) => item.action === 'fail')?.status, 'eligible');
     const original = await op('session_get', {sessionId});
     assert.equal(original.directedBy, OWNER);
     assert.equal(original.executions.length, detail.executions.length);
-    await op('task_cancel', {taskId});
+    const recovered = await op('problem_recover', {id: problem.code, action: 'fail', reason: 'The recovery episode exhausted the available work.'});
+    assert.equal(recovered.problem.state, 'closed');
+    const settled = await op('task_get', {taskId});
+    assert.equal(settled.state, 'failed');
+    assert.equal(settled.directedBy, OWNER);
+    assert.equal(settled.executions.length, detail.executions.length);
   } finally {
     events.close();
   }
