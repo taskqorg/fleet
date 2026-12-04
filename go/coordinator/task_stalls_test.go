@@ -184,7 +184,20 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	pass(time.Minute)
 	complete(problem("manager", manager))
 	pass(2 * time.Minute)
-	complete(problem("system", hal0))
+	watching := problem("system", hal0)
+	if watching.StallDeadline == nil {
+		t.Fatal("system duty pass has no stall deadline")
+	}
+	lifecycleSQL(t, e, "UPDATE problem SET phase='watching' WHERE id=$1", watching.ID)
+	complete(watching)
+	pass(3 * time.Minute)
+	if stillWatching := problem("system", hal0); stillWatching.QuestionID != nil ||
+		deref(stillWatching.StallPassID) != deref(watching.StallPassID) ||
+		stillWatching.StallDeadline == nil || !stillWatching.StallDeadline.Equal(*watching.StallDeadline) {
+		t.Fatalf("watching stall changed before its deadline: %+v", stillWatching)
+	}
+	// Advance the test clock to the existing deadline and keep later audits in order.
+	now = watching.StallDeadline.Add(-3 * time.Minute)
 	pass(3 * time.Minute)
 	owner := problem("owner", "")
 	legacyWait := deref(owner.QuestionID)

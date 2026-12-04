@@ -89,7 +89,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	switch action {
 	case "retry":
-		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind)
+		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind, true)
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
 	case "fail":
@@ -132,18 +132,8 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		}
 		return "", err
 	}
-	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
-		if err == nil {
-			err = fail(409, "The task already has scoped delivery evidence to reconcile")
-		}
+	if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
 		return "", err
-	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
-	if err != nil {
-		return "", err
-	}
-	if len(refs) != 0 {
-		return "", fail(409, "The task already has scoped delivery evidence to reconcile")
 	}
 	if code := strings.ToUpper(sourceID); strings.HasPrefix(code, "T-") && codePattern.FindString(code) == code {
 		found, err := resolveCodes(q, []string{code})
@@ -267,14 +257,32 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return nil
 }
 
-func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock bool) (*agentSession, error) {
+func requireNoTaskRecoveryDeliveryEvidence(q *Request, taskID string) error {
+	if _, err := q.db().TaskDeliveryProof(q.ctx(), taskID); !errors.Is(err, pgx.ErrNoRows) {
+		if err == nil {
+			err = fail(409, "The task already has scoped delivery evidence to reconcile")
+		}
+		return err
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{taskID})
+	if err == nil && len(refs) != 0 {
+		return fail(409, "The task already has scoped delivery evidence to reconcile")
+	}
+	return err
+}
+
+func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock, dutyRetry bool) (*agentSession, error) {
+	abandonedRetry := dutyRetry && kind == "abandoned" && latest.State == db.ExecutionStateFailed &&
+		deref(latest.Problem) == "unknown:abandoned"
 	switch kind {
 	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
 	default:
-		return nil, fail(409, "This recovery cause does not authorize a retry")
+		if !abandonedRetry {
+			return nil, fail(409, "This recovery cause does not authorize a retry")
+		}
 	}
-	if latest.Kind != db.ExecutionKindAgentRun || latest.Observation != db.ObservationConfirmed ||
-		deref(latest.Problem) == "unknown:abandoned" {
+	if latest.Kind != db.ExecutionKindAgentRun ||
+		(!abandonedRetry && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned")) {
 		return nil, fail(409, "The previous agent turn must have a confirmed terminal observation")
 	}
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
@@ -283,6 +291,11 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 		}
 		return nil, err
 	}
+	if abandonedRetry {
+		if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	e, err := executionMaybe(q, latest.ID)
 	if err != nil {
 		return nil, err
@@ -290,7 +303,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	if e != nil {
 		e.DirectedBy = deref(latest.DirectedBy)
 	}
-	s, err := checkTaskContinuationSession(q, t, e, lock)
+	s, err := checkTaskContinuationSession(q, t, e, lock, abandonedRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -394,8 +407,8 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	return "", nil
 }
 
-func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*string, error) {
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, true)
+func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, dutyRetry bool) (*string, error) {
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, true, dutyRetry)
 	if err != nil {
 		return nil, err
 	}

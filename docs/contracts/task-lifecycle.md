@@ -75,6 +75,8 @@ Open one Problem per task and cause for missing results, failed runs, incomplete
 
 [Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results under the project and task acceptance rules, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
+An assigned duty bot can explicitly retry a failed agent run marked `unknown:abandoned` through its current `abandoned` Problem. The bot records its verification of zero external side effects in the audited retry reason. Fleet checks for unreconciled replay receipts, retained delivery proof and forge references, and refuses retry if any exist. The retry uses the existing session, authority and recovery budget. The abandoned run retains its original observation. Automatic recovery and owner stall retries still require a confirmed outcome.
+
 An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Apply global Problem work codes in the bot's project. System fallback alone grants no session access.
 
 Home, Needs you and [Telegram](telegram-cards.md) share acceptance eligibility, [choices](../design-system/controls/decision-block.md#card), owner-only acts and authority. Telegram verifies instant cards.
@@ -87,7 +89,7 @@ Task details flag missing completion reports for the latest confirmed successful
 
 Commit PostgreSQL wakes with question settlements, dependency changes, confirmed turn closures and delivery observations. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
-When a task waiting for recovery has no active run, pending task wake or open human question, its open recovery Problem counts as evidence for the work-stall ladder. The liveness audit routes overdue waits to the managing bot, then system duty (HAL0 in Fleet), then the owner if unresolved. An automatic retry refusal fences replay and still allows the stall to be recorded and escalated. Stall evidence names the open tasks in the same project directly blocked by a Depends on relationship.
+When a task waiting for recovery has no active run, pending task wake or open human question, its open recovery Problem counts as evidence for the work-stall ladder. The liveness audit routes overdue waits to the managing bot, then system duty (HAL0 in Fleet), then the owner if unresolved. A system duty pass that ends while the Problem is in the `watching` phase leaves it with system duty until the existing stall deadline expires or progress clears the stall. An automatic retry refusal fences replay and still allows the stall to be recorded and escalated. Stall evidence names the open tasks in the same project directly blocked by a Depends on relationship.
 
 Task recovery wakes work and returns existing bot-addressed acceptance offers to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
 

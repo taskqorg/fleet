@@ -394,7 +394,7 @@ func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Tim
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
-	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind)
+	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind, false)
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
@@ -465,7 +465,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	}
 	passEnded := previous.PassObservation == "confirmed" &&
 		slices.Contains([]string{"succeeded", "failed", "cancelled"}, previous.PassState)
-	if passEnded || p.StallDeadline != nil && !p.StallDeadline.After(now) {
+	watching := *p.StallStage == "system" && p.Phase == "watching"
+	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
+	if deadlineElapsed || (passEnded && !watching) {
 		if *p.StallStage == "manager" {
 			bot, err := problemOwner(q, "")
 			if err != nil {

@@ -1424,6 +1424,66 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 			t.Fatalf("idle failure or its reason was not retained: %s, %+v", detail.State, failed.Problem)
 		}
 
+		for _, tc := range []struct {
+			name, receipt, refusal string
+		}{
+			{name: "clean"},
+			{"delivery proof", `INSERT INTO task_delivery_result(task_id,proof,verification_key) VALUES($1,'{}','fixture-proof')`, "scoped delivery evidence"},
+			{"forge receipt", `INSERT INTO audit_log(id,target,field,actor,value)
+				VALUES('fixture-review','forge:fixture','code-review','fixture',jsonb_build_object('taskId',$1::text))`, "scoped delivery evidence"},
+			{"unreconciled replay", `INSERT INTO problem(id,cause,source,text)
+				VALUES('fixture-replay','problem:task-recovery:'||$1||':reply','task-recovery','Unreconciled reply')`, "unreconciled receipt"},
+		} {
+			t.Run("abandoned "+tc.name, func(t *testing.T) {
+				id, session, abandoned := newID(), newID(), newID()
+				lifecycleTask(t, e, id, session, abandoned, "failed")
+				lifecycleSQL(t, e, `UPDATE execution SET observation='unconfirmed',problem='unknown:abandoned',ended_at=now() WHERE id=$1`, abandoned)
+				settleStartupTasks(e.ctx, e.app)
+				incident := assertTaskRecoveryProblem(t, e, id, "abandoned", "outcome is unknown")
+				if tc.receipt != "" {
+					lifecycleSQL(t, e, tc.receipt, id)
+				}
+				var result any
+				const retryReason = "Verified zero external side effects in retained fixture receipts"
+				err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					q.person = &Person{Email: testOwnerEmail, Owner: true}
+					q.agent = "execution:" + dutyRun
+					var err error
+					result, err = e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": incident, "action": "retry", "reason": retryReason}), nil)
+					return err
+				})
+				var executions, audits int
+				if readErr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM execution WHERE task_id=$1),
+					(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='recovery' AND value='"retry"' AND payload->>'reason' LIKE '%'||$2||'%')`,
+					id, retryReason).Scan(&executions, &audits); readErr != nil {
+					t.Fatal(readErr)
+				}
+				if tc.refusal != "" {
+					var refused *HTTPError
+					if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, tc.refusal) || executions != 1 || audits != 0 {
+						t.Fatalf("want 409 %q with no retry, got %v, executions=%d, audits=%d", tc.refusal, err, executions, audits)
+					}
+					assertTaskRecoveryProblem(t, e, id, "abandoned", "outcome is unknown")
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				retry := result.(contract.ProblemRecoverReply)
+				if retry.ExecutionId == nil || retry.Problem.State != "closed" || retry.Problem.Note != retryReason || executions != 2 || audits != 1 {
+					t.Fatalf("want one audited retry and closed Problem, got %+v, executions=%d, audits=%d", retry, executions, audits)
+				}
+				var originalObservation, retrySession, retryDirector string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT old.observation, retry.session_id, retry.directed_by
+					FROM execution old CROSS JOIN execution retry WHERE old.id=$1 AND retry.id=$2`, abandoned, *retry.ExecutionId).
+					Scan(&originalObservation, &retrySession, &retryDirector); err != nil ||
+					originalObservation != "unconfirmed" || retrySession != session || retryDirector != testOwnerEmail {
+					t.Fatalf("retry changed retained observation, session or director: %s, %s, %s (%v)", originalObservation, retrySession, retryDirector, err)
+				}
+			})
+		}
+
 		var prerequisite, blockedTask contract.TaskDetail
 		e.opInto(t, "task_create", doc{"title": "Prerequisite"}, h, &prerequisite)
 		e.opInto(t, "task_create", doc{"title": "Dependent", "dependsOn": []string{prerequisite.Id}}, h, &blockedTask)
