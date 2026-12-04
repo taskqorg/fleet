@@ -2543,6 +2543,19 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if err := takeTask(q, task, binding.Holder, takenFrom); err != nil {
 				return none, err
 			}
+			if liveSession.TaskID == task && liveSession.PipelineRunID == nil && liveSession.BotID == nil &&
+				liveSession.row.ArchivedAt == nil && liveSession.row.DirectorAccessRevokedAt == nil &&
+				deref(liveSession.row.DirectedBy) == takenFrom && sameText(liveSession.row.ProjectID, d.ProjectID) {
+				taken, err := machineSubscriptionTake(q, takenFrom, binding.Holder, deref(d.ProjectID))
+				if err != nil {
+					return none, err
+				}
+				if taken {
+					if err := q.db().SessionSetMachineDirector(q.ctx(), db.SessionSetMachineDirectorParams{ID: liveSession.ID, Holder: binding.Holder}); err != nil {
+						return none, err
+					}
+				}
+			}
 		}
 	}
 	return command, nil
