@@ -256,7 +256,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if pending || reply {
 		return fail(409, "Task work or an answer continuation is pending")
 	}
-	if kind == "stalled" {
+	if kind == "stalled" || kind == "result" {
 		offering := false
 		if action == "offer" {
 			_, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
@@ -305,10 +305,36 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if len(offers) > 0 && action != "offer" {
 		return fail(409, "A result is already awaiting acceptance")
 	}
+	if (action == "retry" || action == "fail") && t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
+		if err := protectRetainedRecoveryResult(q, t.ID, latest); err != nil {
+			return err
+		}
+	}
 	if action == "fail" && t.State == db.TaskStateQueued && kind != "dependency" {
 		return fail(409, "The task is queued for work")
 	}
 	return nil
+}
+
+func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow) error {
+	earlier := idleExecutionNeedsDecision(latest)
+	result, err := eligibleTaskResult(q, taskID, earlier, false, false, nil)
+	if err != nil {
+		var conflict *HTTPError
+		if errors.As(err, &conflict) && conflict.Code == 409 && conflict.Msg != retainedResultReconciliation {
+			return nil
+		}
+		return err
+	}
+	// Optional originals from a reportless turn may only describe the blocker.
+	if result.id == "" || (!earlier && latest.Outcome != "succeeded" && len(result.required) == 0) {
+		return nil
+	}
+	rejected, err := taskResultRejected(q, taskID, result.id)
+	if err == nil && !rejected {
+		return fail(409, "An eligible retained result is available. Offer it to settle the task.")
+	}
+	return err
 }
 
 func requireNoTaskRecoveryDeliveryEvidence(q *Request, taskID string) error {
