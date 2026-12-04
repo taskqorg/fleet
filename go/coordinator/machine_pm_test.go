@@ -1,0 +1,65 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"fleet/contract"
+)
+
+func TestMachineReviewStartGrant(t *testing.T) {
+	machine := &Person{Roles: []string{"operator"}, MachineProjects: []string{"fleet"}}
+	for _, tc := range []struct {
+		name, agent, args string
+		want              int
+	}{
+		{"bound review", "execution:worker-run", `"preset":"review","reviewer":"auto","access":"read","branch":false`, 0},
+		{"review defaults", "execution:worker-run", `"preset":"review"`, 0},
+		{"direct machine", "", `"preset":"review"`, 400},
+		{"different caller", "execution:other-run", `"preset":"review"`, 400},
+		{"taskless write", "execution:worker-run", `"preset":"fix","access":"write","branch":true`, 400},
+		{"task-bound call retains restrictions", "execution:worker-run", `"preset":"fix","taskId":"worker-task"`, 403},
+		{"alternate host", "execution:worker-run", `"preset":"review","hostId":"other-host"`, 403},
+		{"expanded focus", "execution:worker-run", `"preset":"review","projects":["other-project"]`, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &Request{person: machine, agent: tc.agent, body: json.RawMessage(
+				`{"projectId":"fleet","callerSessionId":"worker-session","callerExecutionId":"worker-run",` + tc.args + `}`)}
+			err := machineGrantOp(q, "session_start")
+			var denied *HTTPError
+			if tc.want == 0 && err != nil || tc.want != 0 && (!errors.As(err, &denied) || denied.Code != tc.want) {
+				t.Fatalf("session_start grant = %v, want status %d", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMachineReviewStartProfile(t *testing.T) {
+	q := &Request{person: &Person{Roles: []string{"operator"}, MachineProjects: []string{"fleet"}}}
+	settings := agentView[rawObject](doc{"roles": doc{"reviewer": claudeReviewProfile, "worker": "coding-worker"}})
+	review := &preset{ID: "review", Role: "reviewer", Access: "read"}
+	chooser := &contract.SessionStartRequest{Reviewer: ptr(reviewAuto)}
+	for _, tc := range []struct {
+		name, role, profile string
+		pre                 *preset
+		request             *contract.SessionStartRequest
+		review, allowed     bool
+	}{
+		{"configured reviewer with picker", "reviewer", claudeReviewProfile, review, chooser, true, true},
+		{"unmapped reviewer", "reviewer", codexReviewProfile, review, chooser, true, false},
+		{"mapped worker override", "worker", "coding-worker", review, chooser, true, false},
+		{"explicit profile override", "reviewer", claudeReviewProfile, review, &contract.SessionStartRequest{ProfileId: ptr(claudeReviewProfile)}, true, false},
+		{"task conversation with picker", "reviewer", claudeReviewProfile, nil, chooser, false, false},
+		{"task conversation with unmapped profile", "worker", "unmapped", nil, &contract.SessionStartRequest{}, false, false},
+		{"task conversation with mapped profile", "worker", "coding-worker", nil, &contract.SessionStartRequest{}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := machineRequestProfile(q, settings, tc.role, tc.profile, tc.pre, tc.request, tc.review)
+			var denied *HTTPError
+			if tc.allowed && err != nil || !tc.allowed && (!errors.As(err, &denied) || denied.Code != 403) {
+				t.Fatalf("session_start profile = %v, allowed = %t", err, tc.allowed)
+			}
+		})
+	}
+}

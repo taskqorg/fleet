@@ -80,14 +80,51 @@ func machineGrantOp(q *Request, operation string) error {
 		return fail(403, "A machine operator cannot change the task's design requirement")
 	}
 	if operation == "session_start" {
-		if jsonPathString(q.body, "projectId") == "" || jsonPathString(q.body, "taskId") == "" {
+		given := bodyKeys(q)
+		review := machineReviewStart(q, given)
+		if jsonPathString(q.body, "projectId") == "" || !review && jsonPathString(q.body, "taskId") == "" {
 			return fail(400, "A machine operator starts conversations for a named project task")
 		}
-		for _, key := range []string{"callerSessionId", "callerExecutionId", "siteTargetId", "account", "hostId"} {
-			if bodyKeys(q)[key] {
-				return fail(403, "A machine operator cannot set "+key+" on a task conversation")
+		restricted := []string{"siteTargetId", "account", "hostId"}
+		conversation := "a task conversation"
+		if review {
+			restricted = append(restricted, "projects")
+			conversation = "a detached Review"
+		} else {
+			restricted = append(restricted, "callerSessionId", "callerExecutionId")
+		}
+		for _, key := range restricted {
+			if given[key] {
+				return fail(403, "A machine operator cannot set "+key+" on "+conversation)
 			}
 		}
+	}
+	return nil
+}
+
+// The host agent route overwrites the caller fields through agentBoundArguments.
+// The resolved reviewer role and checkout are checked by sessionStart.
+func machineReviewStart(q *Request, given map[string]bool) bool {
+	if q.agent == "" || q.person == nil || q.person.MachineProjects == nil || given["taskId"] {
+		return false
+	}
+	execution := jsonPathString(q.body, "callerExecutionId")
+	return execution != "" && q.agent == "execution:"+execution &&
+		jsonPathString(q.body, "callerSessionId") != "" &&
+		jsonPathString(q.body, "preset") == "review"
+}
+
+func machineReviewCaller(q *Request, project, session string) error {
+	id, agent := strings.CutPrefix(q.agent, "execution:")
+	if !agent || id == "" || project == "" || session == "" {
+		return fail(403, "A machine Review requires its creating agent conversation")
+	}
+	e, err := getExecution(q, id)
+	if err != nil {
+		return err
+	}
+	if e.ProjectID != project || e.SessionID != session {
+		return fail(403, "A machine Review requires its creating agent conversation in the same project")
 	}
 	return nil
 }
@@ -97,6 +134,10 @@ func machineTaskConversation(q *Request, s agentSession) error {
 		return nil
 	}
 	if s.TaskID == "" {
+		if s.DirectedBy == q.person.Email && s.ReviewRequestHash != "" && s.Preset == "review" &&
+			s.Role == "reviewer" && s.Access == "read" && s.Branch != nil && !*s.Branch {
+			return machineReviewCaller(q, s.ProjectID, s.CreatedBySessionID)
+		}
 		return fail(403, "A machine operator messages only task conversations")
 	}
 	if s.DirectedBy != q.person.Email {
@@ -119,9 +160,16 @@ func machineTaskDirector(q *Request, id string) error {
 	return nil
 }
 
-func machineRequestProfile(q *Request, project rawObject, profile string, r *contract.SessionStartRequest) error {
+func machineRequestProfile(q *Request, project rawObject, role, profile string, pre *preset, r *contract.SessionStartRequest, review bool) error {
 	if q.person == nil || q.person.MachineProjects == nil {
 		return nil
+	}
+	if review {
+		if pre != nil && pre.Role == "reviewer" && role == "reviewer" && r.ProfileId == nil &&
+			profile != "" && presetSettingsOf(project).Roles["reviewer"] == profile {
+			return nil
+		}
+		return fail(403, "A machine Review requires the project's configured reviewer role")
 	}
 	if r.Reviewer != nil || !profileInRoles(project, profile) {
 		return fail(403, "A machine operator selects profiles from the task project's roles")

@@ -1179,6 +1179,7 @@ func reviewRequestHash(q *Request, r *contract.SessionStartRequest) string {
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
 	given := bodyKeys(q)
+	machineReview := machineReviewStart(q, given)
 	// A person with full access may start outside projects (no projectId); an agent's call always names its project (agentArgs).
 	pid := ""
 	if given["projectId"] || q.person == nil || q.agent != "" {
@@ -1189,6 +1190,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	rid := deref(r.RequestId)
 	if rid == "" {
 		return none, fail(400, "Expected requestId")
+	}
+	if machineReview {
+		if err := machineReviewCaller(q, pid, deref(r.CallerSessionId)); err != nil {
+			return none, err
+		}
 	}
 	reviewer := deref(r.Reviewer)
 	var project rawObject
@@ -1209,6 +1215,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, err
 	} else if len(old) > 0 {
 		o := old[0]
+		if machineReview && o.TaskID != "" {
+			return none, fail(409, "requestId already started a task conversation")
+		}
 		if err := machineTaskConversation(q, o); err != nil {
 			return none, err
 		}
@@ -1271,7 +1280,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			}
 		}
 	}
-	if err := machineRequestProfile(q, project, profileID, r); err != nil {
+	if err := machineRequestProfile(q, project, role, profileID, pre, r, machineReview); err != nil {
 		return none, err
 	}
 	mappedReviewer := pid != "" && (role == "" || role == "reviewer") &&
@@ -1373,6 +1382,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		access, branch = "read", false
 	}
+	if machineReview && (access != "read" || branch) {
+		return none, fail(400, "A machine Review uses a detached read-only checkout")
+	}
 	// Write work needs its own branch: commits on a detached worktree could never be delivered.
 	if design {
 		if given["branch"] && branch {
@@ -1462,7 +1474,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != ""}
-	if reviewer != "" {
+	if reviewer != "" || machineReview {
 		s.ReviewRequestHash = reviewRequestHash(q, r)
 	}
 	ids, err := attachmentIDs(r.Attachments)
