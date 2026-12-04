@@ -247,17 +247,17 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return s, nil
 }
 
-const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Resolve the cause within current grants and use problem_recover if the task is eligible. Record the observed result or remaining blocker with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
+const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Use problem_recover to apply an eligible recovery action, including failing idle work with an evidence-based reason if no safe continuation or offer remains. If a prerequisite still prevents settlement, record it with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
 
 func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
 	id, err := problemOwner(q, deref(p.ProjectID))
 	if err != nil || id == nil {
 		return nil, err
 	}
-	return readStallDiagnosticBot(q, *id)
+	return readStallDutyBot(q, *id)
 }
 
-func readStallDiagnosticBot(q *Request, id string) (*botFull, error) {
+func readStallDutyBot(q *Request, id string) (*botFull, error) {
 	bot, err := readBotFull(q, id)
 	if errors.Is(err, errNotFound) || err == nil && bot.Paused {
 		return nil, nil
@@ -329,7 +329,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		if err := authorizeTaskResultRetry(q, t.ID); err != nil {
 			return err
 		}
-		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), false); err != nil {
+		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), ""); err != nil {
 			return err
 		}
 		return recordStallRetry(q, t, ownerStallRetry, signature)

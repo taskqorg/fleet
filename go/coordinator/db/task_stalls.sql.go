@@ -381,6 +381,26 @@ func (q *Queries) WorkStallDecisionSeen(ctx context.Context, arg WorkStallDecisi
 	return column_1, err
 }
 
+const workStallDiagnosisStuck = `-- name: WorkStallDiagnosisStuck :execrows
+UPDATE problem SET phase='stuck', phase_at=now(), stall_deadline=NULL, wake_reason=NULL,
+  note=coalesce(nullif(note,''), $1::text)
+WHERE id = $2 AND state='open' AND stall_stage='diagnosis' AND question_id IS NULL
+  AND (stall_deadline IS NOT NULL OR phase<>'stuck')
+`
+
+type WorkStallDiagnosisStuckParams struct {
+	FallbackNote string
+	ID           string
+}
+
+func (q *Queries) WorkStallDiagnosisStuck(ctx context.Context, arg WorkStallDiagnosisStuckParams) (int64, error) {
+	result, err := q.db.Exec(ctx, workStallDiagnosisStuck, arg.FallbackNote, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const workStallPass = `-- name: WorkStallPass :many
 UPDATE problem SET stall_pass_id= $1::text
 WHERE id=ANY($2::text[]) AND stall_pass_id IS NULL AND state='open'

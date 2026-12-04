@@ -688,7 +688,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id
    AND ((p.stall_since IS NOT NULL AND NOT $3::boolean)
-     OR (p.stall_since IS NULL AND (t.state<>'waiting' OR t.wait_reason IS DISTINCT FROM 'awaiting recovery'
+     OR (p.stall_since IS NULL AND (t.state<>'waiting' OR coalesce(t.wait_reason,'') NOT IN ('awaiting result','awaiting recovery')
        OR EXISTS (SELECT 1 FROM question qq WHERE qq.id=p.question_id AND qq.state='open' AND qq.tombstoned_at IS NULL
          AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%')))))
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'

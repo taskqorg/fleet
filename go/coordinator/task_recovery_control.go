@@ -51,16 +51,36 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err := checkRecoveryDuty(q, p, bot); err != nil {
 		return out, err
 	}
+	var retrySource string
+	if action == "retry" {
+		_, latest, _, err := recoveryTarget(q, p, false)
+		if err != nil {
+			return out, err
+		}
+		retrySource = latest.ID
+		// Message admission locks its session before taking a share of the task.
+		if sid := deref(latest.SessionID); sid != "" {
+			if err := kitLock(q, "session:"+sid); err != nil {
+				return out, err
+			}
+			if _, err := sessionLocked(q, sid); err != nil && !errors.Is(err, errNotFound) {
+				return out, err
+			}
+		}
+	}
 	t, latest, kind, err := recoveryTarget(q, p, true)
 	if err != nil {
 		return out, err
+	}
+	if action == "retry" && latest.ID != retrySource {
+		return out, fail(409, "The worker turn is no longer current")
 	}
 	if err := recoveryControlReady(q, t, latest, kind, action, true); err != nil {
 		return out, err
 	}
 	switch action {
 	case "retry":
-		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind, true)
+		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind, reason)
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
 	case "fail":
@@ -310,6 +330,10 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 		deref(latest.Problem) == "unknown:abandoned"
 	switch kind {
 	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
+	case "result":
+		if !dutyRetry || t.State != db.TaskStateWaiting || deref(t.WaitReason) != awaitingResult {
+			return nil, fail(409, "This recovery cause does not authorize a retry")
+		}
 	default:
 		if !abandonedRetry {
 			return nil, fail(409, "This recovery cause does not authorize a retry")
@@ -318,6 +342,30 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	if latest.Kind != db.ExecutionKindAgentRun ||
 		(!abandonedRetry && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned")) {
 		return nil, fail(409, "The previous agent turn must have a confirmed terminal observation")
+	}
+	if dutyRetry && deref(t.WaitReason) == awaitingResult {
+		if designStageExecution(latest) {
+			return nil, fail(409, "The design needs an authorized selection before implementation")
+		}
+		rejected, err := taskResultRejected(q, t.ID, latest.ID)
+		if err != nil {
+			return nil, err
+		}
+		if rejected {
+			return nil, fail(409, "The latest result was rejected. Inspect the recorded decision before retrying.")
+		}
+		if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	if dutyRetry {
+		refused, err := taskRetryRefused(q, t.ID, latest.ID)
+		if err != nil {
+			return nil, err
+		}
+		if refused {
+			return nil, fail(409, "The retained retry refusal requires a task operator's review.")
+		}
 	}
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
 		if err == nil {
@@ -441,12 +489,12 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	return "", nil
 }
 
-func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, dutyRetry bool) (*string, error) {
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, true, dutyRetry)
+func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, dutyReason string) (*string, error) {
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, true, dutyReason != "")
 	if err != nil {
 		return nil, err
 	}
-	return retryTaskRecoveryInSession(q, t, s)
+	return retryTaskRecoveryInSession(q, t, s, dutyReason)
 }
 
 func legacyTaskResultRetry(row db.Question, data questionData) bool {
@@ -531,7 +579,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 	if err := reauthorizeTaskRecovery(q, t); err != nil {
 		return err
 	}
-	if _, err := retryTaskRecoveryInSession(q, t, s); err != nil {
+	if _, err := retryTaskRecoveryInSession(q, t, s, ""); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
 			return fail(refusal.Code, refusal.Msg+" Inspect the retained task session and resolve this prerequisite before retrying.")
@@ -542,7 +590,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 		closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked), closeTaskRecoveryKind(q, t.ID, recoveryRetryRefused))
 }
 
-func retryTaskRecoveryInSession(q *Request, t db.Task, s *agentSession) (*string, error) {
+func retryTaskRecoveryInSession(q *Request, t db.Task, s *agentSession, dutyReason string) (*string, error) {
 	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -555,7 +603,7 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, s *agentSession) (*string
 	if stop := recoveryStopReason(now, r, progress); stop != "" {
 		return nil, fail(409, stop)
 	}
-	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress)
+	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, dutyReason)
 	if err != nil {
 		return nil, err
 	}

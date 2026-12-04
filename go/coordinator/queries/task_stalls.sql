@@ -91,6 +91,12 @@ RETURNING id,project_id,stall_stage;
 UPDATE problem SET stall_since= @since::timestamptz, text= @text, data= @data::jsonb
 WHERE id= @id AND state='open';
 
+-- name: WorkStallDiagnosisStuck :execrows
+UPDATE problem SET phase='stuck', phase_at=now(), stall_deadline=NULL, wake_reason=NULL,
+  note=coalesce(nullif(note,''), @fallback_note::text)
+WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS NULL
+  AND (stall_deadline IS NOT NULL OR phase<>'stuck');
+
 -- name: WorkStallsView :many
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind
