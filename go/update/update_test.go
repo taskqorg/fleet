@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -259,22 +260,132 @@ func TestPruneDumps(t *testing.T) {
 	}
 }
 
-// The PDS18 smoke: up only when the guard refuses a request without an Access assertion (403); down otherwise.
-func TestSmoke(t *testing.T) {
-	code := 403
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
-	u := &updater{guardURL: srv.URL + "/verify"}
-	c := &http.Client{Timeout: time.Second}
-	if u.smoke(c) != up {
-		t.Fatal("403 from the guard must be up")
+// Requirement: persist the first decisive coordinator failure before trying another start.
+func TestCoordinatorFailureRetainedAcrossRollback(t *testing.T) {
+	const old, candidate, next = "1.261204.8", "1.261204.12", "1.261204.14"
+	const inventedSecret = "invented-secret-from-health"
+	const healthy = `{"database":"ok","version":"` + candidate + `"}`
+	for _, c := range []struct {
+		name, body             string
+		health, gateway, guard int
+		stage                  contract.CoordinatorFailureStage
+		outcome                contract.CoordinatorFailureOutcome
+		status                 int64
+	}{
+		{"coordinator-restart", "", 200, 200, 403, "coordinator-restart", "restart-failed", 0},
+		{"sidecar-restart", "", 200, 200, 403, "gateway-origin-guard-restart", "restart-failed", 0},
+		{"health-status", inventedSecret, 503, 200, 403, "coordinator-health", "http-status", 503},
+		{"database", `{"database":"unreachable","version":"` + candidate + `","secret":"` + inventedSecret + `"}`, 503, 200, 403, "coordinator-health", "database-mismatch", 503},
+		{"version", `{"database":"ok","version":"` + old + `","secret":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "version-mismatch", 0},
+		{"unknown", `{"database":"unknown","version":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "unknown", 0},
+		{"gateway", healthy, 200, 502, 403, "gateway-health", "http-status", 502},
+		{"guard", healthy, 200, 200, 404, "origin-guard", "http-status", 404},
+		{"unavailable-guard", healthy, 200, 200, 0, "origin-guard", "unavailable", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.u.window = 0
+			f.p.name = "coordinator"
+			f.release(old, 0)
+			if r := f.run(old); r == nil || r.State != "ok" {
+				t.Fatalf("baseline: %+v", r)
+			}
+			f.release(candidate, 0)
+			f.release(next, 0)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				status, body := c.health, c.body
+				switch r.URL.Path {
+				case "/gateway":
+					status, body = c.gateway, inventedSecret
+				case "/guard":
+					status, body = c.guard, inventedSecret
+				}
+				w.WriteHeader(status)
+				w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			f.u.coordURL, f.u.gatewayURL, f.u.guardURL = srv.URL+"/health", srv.URL+"/gateway", srv.URL+"/guard"
+			if c.guard == 0 {
+				f.u.guardURL = "invalid://guard/" + inventedSecret
+			}
+			stateFile := filepath.Join(t.TempDir(), "pds18-state.json")
+			state := contract.Pds18StateFile{}
+			f.p.st = &state.Coordinator
+			f.p.saveState = func() error { return writeJSON(stateFile, state, 0o644) }
+			f.p.coordinatorHealth = f.u.coordinatorHealth
+			f.p.restart = func() error {
+				f.restarts++
+				switch f.restarts {
+				case 2:
+					if c.outcome == "restart-failed" {
+						return coordinatorRestartFailure(c.stage)
+					}
+				case 3:
+					var saved contract.Pds18StateFile
+					if !readJSON(stateFile, &saved) || saved.Coordinator.FirstCoordinatorFailure == nil ||
+						saved.Coordinator.FirstCoordinatorFailure.Stage != c.stage {
+						t.Errorf("first failure missing before retry: %+v", saved.Coordinator.FirstCoordinatorFailure)
+					}
+					f.u.coordURL = "invalid://health/" + inventedSecret
+				}
+				return nil
+			}
+			if result := f.run(candidate); result == nil || result.State != "refused" || str(result.Error) != "unhealthy" ||
+				f.current() != old || f.restarts != 5 || f.run(candidate) != nil {
+				t.Fatalf("rollback or refusal changed: %+v, current=%s, restarts=%d", result, f.current(), f.restarts)
+			}
+			var saved contract.Pds18StateFile
+			if !readJSON(stateFile, &saved) {
+				t.Fatal("no durable diagnosis")
+			}
+			got := saved.Coordinator.FirstCoordinatorFailure
+			if got == nil || got.Release != candidate || got.Stage != c.stage || got.Outcome != c.outcome ||
+				got.AttemptAt <= 0 || got.At < got.AttemptAt || (got.Status == nil) != (c.status == 0) ||
+				got.Status != nil && *got.Status != c.status {
+				t.Fatalf("retained failure: %+v", got)
+			}
+			data, err := os.ReadFile(stateFile)
+			if err != nil || bytes.Contains(data, []byte(inventedSecret)) {
+				t.Fatalf("expected readable state without raw evidence: %v", err)
+			}
+			if result := f.run(next); result == nil || result.State != "refused" {
+				t.Fatalf("subsequent candidate: %+v", result)
+			}
+			if !readJSON(stateFile, &saved) || saved.Coordinator.FirstCoordinatorFailure.Release != next ||
+				saved.Coordinator.FirstCoordinatorFailure.Outcome != "unavailable" {
+				t.Fatalf("new candidate did not replace the evidence: %+v", saved.Coordinator.FirstCoordinatorFailure)
+			}
+		})
 	}
-	code = 404
-	if u.smoke(c) != down {
-		t.Fatal("another status must be down")
+}
+
+func TestCoordinatorReadinessRecovery(t *testing.T) {
+	const candidate = "1.261204.14"
+	u := newUpdater(nil)
+	u.tick = 0
+	now := time.Unix(1796057900, 0)
+	u.now = func() time.Time {
+		now = now.Add(time.Second)
+		return now
 	}
-	srv.Close()
-	if u.smoke(c) != down {
-		t.Fatal("guard not answering must be down")
+	var healthChecks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			if healthChecks.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"database":"ok","version":"` + candidate + `"}`))
+		case "/guard":
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	u.coordURL, u.gatewayURL, u.guardURL = srv.URL+"/health", srv.URL+"/gateway", srv.URL+"/guard"
+	p := &part{coordinatorHealth: u.coordinatorHealth}
+	if result, _, failure := u.probe(p, candidate); result != up || failure != nil || healthChecks.Load() != 2 {
+		t.Fatalf("transient health failure must clear within the same start: %v, %+v", result, failure)
 	}
 }
 

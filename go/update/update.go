@@ -121,7 +121,9 @@ type part struct {
 	selfExec          bool   // true lets an executor poller self-exec into cand before falling back to unit restart
 	restart           func() error
 	health            func(ver string) probe
-	executorSignal    string // executor health comes from this update.json
+	coordinatorHealth func(ver string) *contract.CoordinatorFailure
+	saveState         func() error // PDS18 persists the first coordinator failure before retry or rollback
+	executorSignal    string       // executor health comes from this update.json
 	st                *State
 }
 
@@ -543,23 +545,29 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			allowSelfExec = false
 			grace := min(5*time.Second, u.window/2)
 			for end := u.now().Add(grace); u.now().Before(end); {
-				if result, _ := p.checkHealth(ver); result == up {
+				if result, _, _ := p.checkHealth(ver); result == up {
 					restart = false
 					break
 				}
 				time.Sleep(u.tick)
 			}
 		}
-		if restart {
-			if release == nil {
-				var err error
-				release, err = p.beginDrain()
-				if err != nil {
-					return u.result(ver, "error", err.Error())
-				}
+		if restart && release == nil {
+			var err error
+			release, err = p.beginDrain()
+			if err != nil {
+				return u.result(ver, "error", err.Error())
 			}
+		}
+		attemptAt := u.now()
+		if restart {
 			if err := p.restart(); err != nil {
 				log.Printf("%s: restart: %v", p.name, err)
+				if stage, ok := err.(coordinatorRestartFailure); ok {
+					p.retainCoordinatorFailure(ver, attemptAt, u.now(), &contract.CoordinatorFailure{
+						Stage: contract.CoordinatorFailureStage(stage), Outcome: contract.CoordinatorFailureOutcomeRestartFailed,
+					})
+				}
 			}
 		}
 		if release != nil {
@@ -567,9 +575,12 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			release = nil
 		}
 		restart = true
-		result, evidence := u.probe(p, ver)
+		result, evidence, failure := u.probe(p, ver)
 		if prior := p.st.FirstExecutorProbe; evidence != nil && (prior == nil || prior.Release != ver) {
 			p.st.FirstExecutorProbe = evidence
+		}
+		if failure != nil {
+			p.retainCoordinatorFailure(ver, attemptAt, u.now(), failure)
 		}
 		switch result {
 		case up:
@@ -617,16 +628,28 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 	}
 }
 
-func (u *updater) probe(p *part, ver string) (probe, *contract.ExecutorProbeEvidence) {
+func (p *part) retainCoordinatorFailure(ver string, attemptAt, at time.Time, failure *contract.CoordinatorFailure) {
+	if prior := p.st.FirstCoordinatorFailure; prior != nil && prior.Release == ver {
+		return
+	}
+	failure.Release = ver
+	failure.AttemptAt, failure.At = attemptAt.UnixMilli(), max(attemptAt.UnixMilli(), at.UnixMilli())
+	p.st.FirstCoordinatorFailure = failure
+	if p.saveState != nil && p.saveState() != nil {
+		log.Print("coordinator: could not save first rollout failure")
+	}
+}
+
+func (u *updater) probe(p *part, ver string) (probe, *contract.ExecutorProbeEvidence, *contract.CoordinatorFailure) {
 	start := u.now()
 	for {
-		result, evidence := p.checkHealth(ver)
+		result, evidence, failure := p.checkHealth(ver)
 		at := u.now()
 		if result == up || !at.Before(start.Add(u.window)) {
 			if evidence != nil {
 				evidence.AttemptAt, evidence.At = start.UnixMilli(), at.UnixMilli()
 			}
-			return result, evidence
+			return result, evidence, failure
 		}
 		time.Sleep(u.tick)
 	}
@@ -646,53 +669,72 @@ func (u *updater) coordinatorSelf() (ver, autoUpdate string) {
 	return h.Version, h.AutoUpdate
 }
 
-func (u *updater) coordinatorHealth(ver string) probe {
+func (u *updater) coordinatorHealth(ver string) *contract.CoordinatorFailure {
 	c := httpClient(3 * time.Second)
+	stage := contract.CoordinatorFailureStageCoordinatorHealth
 	var h struct{ Version, Database string }
 	resp, err := c.Get(u.coordURL)
 	if err != nil {
-		return down
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnavailable}
 	}
-	json.NewDecoder(resp.Body).Decode(&h)
+	decodeErr := json.NewDecoder(resp.Body).Decode(&h)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || h.Database != "ok" || h.Version != ver {
-		return down
+	switch {
+	case decodeErr == nil && h.Database == "unreachable" && resp.StatusCode == http.StatusServiceUnavailable:
+		status := int64(resp.StatusCode)
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeDatabaseMismatch, Status: &status}
+	case resp.StatusCode != http.StatusOK:
+		return coordinatorHTTPFailure(stage, resp.StatusCode)
+	case h.Database == "ok" && h.Version == ver:
+		// Preserve the existing readiness predicate when the decoded fields already qualify.
+	case decodeErr != nil || h.Database == "" || h.Database == "unknown":
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnknown}
+	case h.Database != "ok":
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeDatabaseMismatch}
+	case h.Version != "dev" && !verRe.MatchString(h.Version):
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnknown}
+	default:
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeVersionMismatch}
 	}
-	g, err := c.Get(u.gatewayURL)
-	if err != nil {
-		return down
+	if failure := readinessStatus(c, u.gatewayURL, http.StatusOK, contract.CoordinatorFailureStageGatewayHealth); failure != nil {
+		return failure
 	}
-	g.Body.Close()
-	if g.StatusCode != 200 {
-		return down
-	}
-	return u.smoke(c)
-}
-
-// smoke: the Access origin guard, restarted with the coordinator, answers its /verify route; without a Cloudflare Access
-// assertion that is 403. A guard that is down takes the whole site down while health stays green (delivery pipeline §7).
-func (u *updater) smoke(c *http.Client) probe {
+	// Without a Cloudflare Access assertion the origin guard must answer 403.
 	if u.guardURL == "" {
-		return up
+		return nil
 	}
-	resp, err := c.Get(u.guardURL)
-	if err != nil {
-		log.Print("smoke: ", err)
-		return down
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 403 {
-		log.Printf("smoke: %s %s", u.guardURL, resp.Status)
-		return down
-	}
-	return up
+	return readinessStatus(c, u.guardURL, http.StatusForbidden, contract.CoordinatorFailureStageOriginGuard)
 }
 
-func (p *part) checkHealth(ver string) (probe, *contract.ExecutorProbeEvidence) {
-	if p.executorSignal != "" {
-		return executorHealth(p.executorSignal, ver)
+func readinessStatus(c *http.Client, url string, want int, stage contract.CoordinatorFailureStage) *contract.CoordinatorFailure {
+	resp, err := c.Get(url)
+	if err != nil {
+		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnavailable}
 	}
-	return p.health(ver), nil
+	resp.Body.Close()
+	if resp.StatusCode != want {
+		return coordinatorHTTPFailure(stage, resp.StatusCode)
+	}
+	return nil
+}
+
+func coordinatorHTTPFailure(stage contract.CoordinatorFailureStage, code int) *contract.CoordinatorFailure {
+	status := int64(code)
+	return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeHttpStatus, Status: &status}
+}
+
+func (p *part) checkHealth(ver string) (probe, *contract.ExecutorProbeEvidence, *contract.CoordinatorFailure) {
+	if p.executorSignal != "" {
+		result, evidence := executorHealth(p.executorSignal, ver)
+		return result, evidence, nil
+	}
+	if p.coordinatorHealth != nil {
+		if failure := p.coordinatorHealth(ver); failure != nil {
+			return down, nil, failure
+		}
+		return up, nil, nil
+	}
+	return p.health(ver), nil, nil
 }
 
 func executorHealth(signal, ver string) (probe, *contract.ExecutorProbeEvidence) {

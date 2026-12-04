@@ -43,7 +43,8 @@
           "additionalProperties": {"type": "string"}
         },
         "last": {"$ref": "host-protocol.schema.json#/$defs/UpdateResult"},
-        "firstExecutorProbe": {"$ref": "host-protocol.schema.json#/$defs/ExecutorProbeEvidence"}
+        "firstExecutorProbe": {"$ref": "host-protocol.schema.json#/$defs/ExecutorProbeEvidence"},
+        "firstCoordinatorFailure": {"$ref": "host-protocol.schema.json#/$defs/CoordinatorFailure"}
       }
     },
     "RendererQualificationState": {
