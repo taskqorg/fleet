@@ -172,6 +172,25 @@ WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND
  AND execution_id= @execution_id AND (task_id IS NULL OR task_id= @task_id)
 ORDER BY seq;
 
+-- name: TaskHasEarlierRequiredOriginal :one
+-- A required deliverable on earlier primary work cannot be silently dropped by a follow-up.
+SELECT EXISTS (
+ SELECT 1 FROM execution current_run
+ JOIN execution prior ON prior.task_id=current_run.task_id AND prior.seq<current_run.seq
+  AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
+ JOIN artifact a ON a.execution_id=prior.id AND (a.task_id IS NULL OR a.task_id=prior.task_id)
+  AND a.project_id IS NOT DISTINCT FROM prior.project_id
+ WHERE current_run.id= @execution_id AND current_run.task_id= @task_id
+  AND prior.kind='agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
+  AND prior.state='succeeded' AND prior.observation='confirmed'
+  AND prior.data->'report'->>'outcome' IS DISTINCT FROM 'failed'
+  AND (prior.parent_execution_id IS NULL OR EXISTS (
+   SELECT 1 FROM execution up WHERE up.id=prior.parent_execution_id
+    AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
+  AND a.required AND a.role='original' AND a.state='stored' AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
+)::boolean;
+
 -- name: TaskAcceptanceAskAgain :exec
 UPDATE question SET text= @text,asked_by= @asked_by,asked_at=now(),data=coalesce(data,'{}'::jsonb)||jsonb_build_object('artifactIds', @artifact_ids::jsonb) WHERE id= @id;
 

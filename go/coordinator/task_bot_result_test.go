@@ -188,13 +188,14 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
 
 	for _, tc := range []struct {
-		id, requirements     string
-		retained, autoAccept bool
+		id, requirements                     string
+		retained, autoAccept, needsReconcile bool
 	}{
-		{"diagnostic", `{"visualImpact":"nonvisual"}`, true, true},
-		{"human", `{"visualImpact":"nonvisual","requireHumanAcceptance":true}`, true, false},
-		{"visual", `{"visualImpact":"visual"}`, true, false},
-		{"no-artifact", `{"visualImpact":"nonvisual"}`, false, false},
+		{id: "diagnostic", requirements: `{"visualImpact":"nonvisual"}`, retained: true, autoAccept: true},
+		{id: "human", requirements: `{"visualImpact":"nonvisual","requireHumanAcceptance":true}`, retained: true},
+		{id: "visual", requirements: `{"visualImpact":"visual"}`, retained: true},
+		{id: "no-artifact", requirements: `{"visualImpact":"nonvisual"}`},
+		{id: "follow-up", requirements: `{"visualImpact":"nonvisual"}`, needsReconcile: true},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			sessionID, runID, artifactID := tc.id+"-session", tc.id+"-run", tc.id+"-report"
@@ -209,6 +210,17 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 					VALUES ($1,$2,$3,$4,'prod',$5,6,'text/plain','diagnosis.txt','stored')`,
 					artifactID, project, tc.id, runID, sha256hex([]byte("result")))
 			}
+			if tc.needsReconcile {
+				followUp := runID + "-follow-up"
+				lifecycleSQL(t, e, `UPDATE execution SET data='{}' WHERE id=$1`, runID)
+				lifecycleSQL(t, e, `INSERT INTO artifact (id,code,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state,required)
+					VALUES ($1,'R-FLT-990551',$2,$3,$4,'prod',$5,6,'text/plain','diagnosis.txt','stored',true)`,
+					artifactID, project, tc.id, runID, sha256hex([]byte("result")))
+				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,directed_by,ended_at,data)
+					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now(),
+					'{"report":{"outcome":"succeeded","summary":"Verified retained diagnosis R-FLT-990551."}}')`,
+					followUp, project, tc.id, sessionID, testOwnerEmail)
+			}
 			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='awaiting result' WHERE id=$1`, tc.id)
 			settleStartupTasks(e.ctx, e.app)
 
@@ -219,6 +231,46 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 			if tc.autoAccept {
 				if task.State != "completed" || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) || len(questions.Questions) != 0 {
 					t.Fatalf("diagnostic settled as %s with accepted artifacts %v and %d acceptance questions", task.State, task.AcceptedArtifactIds, len(questions.Questions))
+				}
+			} else if tc.needsReconcile {
+				if task.State != "waiting" || len(questions.Questions) != 0 {
+					t.Fatalf("want reconciliation wait, got task %s and acceptance questions %+v", task.State, questions.Questions)
+				}
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(tc.id, "result"))
+					if err == nil && !strings.Contains(problem.Text, "Reconcile the earlier required file on this task") {
+						t.Fatalf("unexpected recovery Problem: %s", problem.Text)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				status, body := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": tc.id}, headers)
+				if status != 409 || !strings.Contains(string(jsonBytes(body)), "Reconcile the earlier required file on this task") {
+					t.Fatalf("want reconciliation conflict, got %d: %s", status, body)
+				}
+				legacyQuestion := tc.id + "-legacy"
+				lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,execution_id,text,options,asked_by,data)
+					VALUES ($1,'acceptance',$2,$3,$4,'Review the result','["accepted","rejected"]','fleet','{"artifactIds":[]}')`,
+					legacyQuestion, project, tc.id, runID+"-follow-up")
+				settleStartupTasks(e.ctx, e.app)
+				e.opInto(t, "questions_list", doc{"taskId": tc.id, "kind": "acceptance", "state": "open"}, headers, &questions)
+				if len(questions.Questions) != 1 || questions.Questions[0].Id != legacyQuestion {
+					t.Fatalf("legacy card should remain open: %+v", questions.Questions)
+				}
+				status, body = e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": legacyQuestion, "answer": "accepted"}, headers)
+				if status != 409 || !strings.Contains(string(jsonBytes(body)), "Reconcile the earlier required file on this task") {
+					t.Fatalf("want legacy acceptance conflict, got %d: %s", status, body)
+				}
+				// Once the ordinary result includes its own required original, it can settle.
+				currentArtifact := artifactID + "-reconciled"
+				lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state,required)
+					VALUES ($1,$2,$3,$4,'prod',$5,10,'text/plain','diagnosis.txt','stored',true)`,
+					currentArtifact, project, tc.id, runID+"-follow-up", sha256hex([]byte("reconciled")))
+				settleStartupTasks(e.ctx, e.app)
+				e.opInto(t, "task_get", doc{"taskId": tc.id}, headers, &task)
+				if task.State != "completed" || !slices.Equal(task.AcceptedArtifactIds, []string{currentArtifact}) {
+					t.Fatalf("reconciled task settled as %s with artifacts %v", task.State, task.AcceptedArtifactIds)
 				}
 			} else if task.State != "waiting" || len(questions.Questions) != 1 {
 				t.Fatalf("manual result settled as %s with %d acceptance questions", task.State, len(questions.Questions))
