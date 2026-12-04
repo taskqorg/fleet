@@ -81,6 +81,8 @@ Machine operators can poll `changes_since`. The feed covers task, conversation, 
 
 A worker running under a machine operator can report its own execution result through the authenticated host's execution-bound `worker_done` tool.
 
+An agent running under a machine operator can start a taskless Review preset session in its own bound project. The preset resolves to the project's configured reviewer role and the checkout must be read-only and detached. Fleet binds the caller session and execution, and the creating agent's conversation can retry the start or send turns to that review. Standard Review provider choices use the existing reviewer placement rules. The review cannot expand the project scope or select a host, account, or site target.
+
 Human-only questions, owner operations, design and product decisions, people, roster, settings, connections, keys and triggers of other identities are outside machine PM authority. The operation or decision returns the reason for refusal. Managed viewers read the approved scope. A revoked machine cannot authenticate or direct new work.
 
 ### 3. Hosts: records, secrets and trust
