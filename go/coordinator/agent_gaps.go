@@ -662,7 +662,14 @@ func agentGapsCatchUp(ctx context.Context, a *App) error {
 			return err
 		}
 	}
-	return a.store.Write(ctx, nil, []string{gapLock}, func(q *Request) error { return agentGapFindingsPass(q, r, time.Now().UTC()) })
+	now := time.Now().UTC()
+	rollouts, err := gapRollouts(ctx, a, now)
+	if err != nil {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{gapLock}, func(q *Request) error {
+		return agentGapFindingsPass(q, r, now, rollouts)
+	})
 }
 
 func agentGapsReclassify(q *Request, r *contract.AgentGapsReclassifyRequest) (contract.AgentGapsReclassifyReply, error) {

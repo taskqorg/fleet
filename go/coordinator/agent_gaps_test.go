@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -384,15 +385,49 @@ func TestAgentGapWatch(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	seen := float64(now.Add(-10 * time.Minute).UnixMilli())
 	hosts := []db.DeliveryHostsSeenRow{{ID: "pds18-native", LastSeenMs: seen, Version: "1.2"}, {ID: "old", LastSeenMs: 1, Version: "1.0"}}
-	pr := contract.DeliveryPr{Number: 7, Merged: "2026-11-25T00:00:00Z", Release: ptr("v1.2"), Installed: map[string]string{"coordinator": "2026-11-25T01:00:00Z"}}
-	if _, _, waiting, ok := gapChangePoint([]contract.DeliveryPr{pr}, 7, hosts, now); ok || len(waiting) != 1 || waiting[0] != "pds18-native" {
-		t.Fatalf("a change point before the release ran on pds18-native, or the wait does not name it: %v", waiting)
+	merge, diverged, descendant := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	pr := contract.DeliveryPr{Number: 7, MergeSha: merge, Merged: "2026-11-25T00:00:00Z", Release: ptr("v1.261125.1")}
+	releases := []contract.DeliveryRelease{
+		{Tag: *pr.Release, Target: merge, Published: "2026-11-25T00:30:00Z",
+			Installed:         map[string]string{"coordinator": "2026-11-25T01:00:00Z"},
+			InstalledVersions: map[string]string{"coordinator": "1.261125.1"}},
+		{Tag: "v1.261125.2", Target: diverged, Published: "2026-11-25T01:30:00Z"},
+		{Tag: "v1.261125.3", Target: descendant, Published: "2026-11-25T02:30:00Z"},
 	}
-	pr.Installed["pds18-native"] = "2026-11-25T03:00:00Z"
-	at, rel, _, ok := gapChangePoint([]contract.DeliveryPr{pr}, 7, hosts, now)
-	if !ok || at.Format(time.RFC3339) != "2026-11-25T03:00:00Z" || deref(rel) != "v1.2" {
-		t.Fatalf("change point %v %v %v", at, deref(rel), ok)
+	contains := func(base, head string) (bool, error) {
+		return base == merge && (head == merge || head == descendant), nil
 	}
+	check := func(want string, contains func(string, string) (bool, error)) {
+		t.Helper()
+		got := gapChangePoint(pr, releases, hosts, now, contains)
+		if want == "" {
+			if !got.at.IsZero() || !strings.Contains(got.note, "pds18-native") {
+				t.Fatalf("missing host proof advanced watch: %+v", got)
+			}
+			return
+		}
+		if got.at.Format(time.RFC3339) != want || deref(got.release) != "v1.261125.3" {
+			t.Fatalf("change point %+v, want %s", got, want)
+		}
+	}
+	check("", contains)
+	releases[0].Available = map[string]string{"pds18-native": "2026-11-25T02:00:00Z"}
+	releases[0].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.2"}
+	check("", contains) // A numerically newer release can have a different ancestry.
+	releases[2].Installed = map[string]string{"pds18-native": "2026-11-25T03:00:00Z"}
+	check("", contains) // A legacy timestamp without the observed version cannot qualify.
+	releases[2].InstalledVersions = map[string]string{"pds18-native": "1.261125.3"}
+	check("2026-11-25T03:00:00Z", contains)
+	check("", func(base, head string) (bool, error) {
+		if head == diverged {
+			return false, fmt.Errorf("comparison unavailable")
+		}
+		return contains(base, head)
+	})
+	pr.Release = nil
+	releases[1].Available = map[string]string{"pds18-native": "2026-11-25T02:55:00Z"}
+	releases[1].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.3"}
+	check("2026-11-25T02:55:00Z", contains)
 	for _, c := range []struct {
 		bc, br, ac, ar int32
 		fixed          bool

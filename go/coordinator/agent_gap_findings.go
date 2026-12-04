@@ -2,13 +2,15 @@ package main
 
 // Agent gap findings (docs/designs/fleet-telemetry.md#10-agent-gaps): a class above the finding threshold of
 // config/agent-gaps.json opens a problem (cause gap:<class>, source agent-gaps) for its owner bot, which works it in
-// its problem conversation; agent_gaps_link names the pull request that changes the class's setting; once that release runs
-// on the coordinator and every host (the change point), the finding compares the class's failures per agent run over
+// its problem conversation; agent_gaps_link names the pull request that changes the class's setting. Once a release
+// containing that merge runs on the coordinator and every recent host, the finding compares failures per agent run over
 // the same window before and after, and closes as fixed or reopens its problem as still failing.
 // agentGapFindingTransition is the only writer of agent_gap_finding.state (S5).
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -142,7 +144,7 @@ func gapProblem(q *Request, c contract.AgentGapClass, text string) (*string, err
 }
 
 // agentGapFindingsPass: the finding half of the agent-gaps pass, one transaction.
-func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time) error {
+func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts map[int64]gapRollout) error {
 	fr := rules.Finding
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	from := today.AddDate(0, 0, -(fr.Days - 1))
@@ -206,11 +208,6 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time) error {
 			return err
 		}
 	}
-	hosts, err := deliveryHostsSeen(q)
-	if err != nil {
-		return err
-	}
-	var prs []contract.DeliveryPr
 	for _, f := range findings {
 		c, present := classes[f.Class]
 		switch f.State {
@@ -225,22 +222,20 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time) error {
 				return err
 			}
 		case "linked":
-			if prs == nil {
-				if prs, err = dhLoad[contract.DeliveryPr](q, "delivery-pr"); err != nil {
-					return err
-				}
+			rollout, read := rollouts[deref64(f.Pr)]
+			if !read {
+				continue // The link changed after the rollout read. Qualify it on the next pass.
 			}
-			at, release, waiting, ok := gapChangePoint(prs, deref64(f.Pr), hosts, now)
-			if !ok {
-				if note := gapWaitNote(f, waiting); note != f.Note {
-					f.Note = note
+			if rollout.at.IsZero() {
+				if rollout.note != f.Note {
+					f.Note = rollout.note
 					if _, err := agentGapFindingTransition(q, f, "linked"); err != nil {
 						return err
 					}
 				}
 				continue
 			}
-			f.ChangeAt, f.Release, f.Note = &at, release, ""
+			f.ChangeAt, f.Release, f.Note = &rollout.at, rollout.release, rollout.note
 			if _, err := agentGapFindingTransition(q, f, "watching"); err != nil {
 				return err
 			}
@@ -260,45 +255,153 @@ func deref64(p *int64) int64 {
 	return *p
 }
 
-// gapWaitNote: what a linked finding waits for, shown on the finding.
-func gapWaitNote(f gapFinding, waiting []string) string {
-	if len(waiting) == 0 {
-		return fmt.Sprintf("Waiting for #%d to merge and release.", deref64(f.Pr))
-	}
-	return fmt.Sprintf("Waiting for #%d's release on: %s.", deref64(f.Pr), strings.Join(waiting, ", "))
+type gapRollout struct {
+	at      time.Time
+	release *string
+	note    string
 }
 
-// gapChangePoint: when pull request pr's release ran on the coordinator and every host seen in the last hour (the
-// latest of those first runs); ok is false while it does not run everywhere yet, with the hosts it lacks (none while
-// the pull request is not merged and released).
-func gapChangePoint(prs []contract.DeliveryPr, pr int64, hosts []db.DeliveryHostsSeenRow, now time.Time) (time.Time, *string, []string, bool) {
-	i := slices.IndexFunc(prs, func(p contract.DeliveryPr) bool { return p.Number == pr })
-	if i < 0 || prs[i].Merged == "" || prs[i].Release == nil {
-		return time.Time{}, nil, nil, false
+// Read historical observations and qualify their immutable commit pairs before taking the findings lock.
+func gapRollouts(ctx context.Context, a *App, now time.Time) (map[int64]gapRollout, error) {
+	out := map[int64]gapRollout{}
+	var prs []contract.DeliveryPr
+	var releases []contract.DeliveryRelease
+	var hosts []db.DeliveryHostsSeenRow
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		findings, err := q.db().AgentGapFindings(q.ctx())
+		if err != nil {
+			return err
+		}
+		for _, f := range findings {
+			if f.State == "linked" {
+				pr := deref64(f.Pr)
+				out[pr] = gapRollout{note: fmt.Sprintf("Waiting for #%d to merge and release.", pr)}
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		if prs, err = dhLoad[contract.DeliveryPr](q, "delivery-pr"); err != nil {
+			return err
+		}
+		if releases, err = dhLoad[contract.DeliveryRelease](q, "delivery-release"); err != nil {
+			return err
+		}
+		hosts, err = deliveryHostsSeen(q)
+		return err
+	}); err != nil {
+		return nil, err
 	}
-	p := prs[i]
+
+	type comparison struct {
+		covered bool
+		err     error
+	}
+	compared := map[[2]string]comparison{}
+	contains := func(merge, target string) (bool, error) {
+		pair := [2]string{merge, target}
+		if previous, seen := compared[pair]; seen {
+			return previous.covered, previous.err
+		}
+		covered, err := fleetReleaseContains(ctx, a, ciProject, merge, target)
+		if err != nil {
+			log.Printf("agent gaps: release ancestry %s..%s: %v", merge, target, err)
+		}
+		compared[pair] = comparison{covered, err}
+		return covered, err
+	}
+	for _, pr := range prs {
+		if _, linked := out[pr.Number]; linked {
+			out[pr.Number] = gapChangePoint(pr, releases, hosts, now, contains)
+		}
+	}
+	return out, nil
+}
+
+// gapChangePoint takes the latest of the first qualifying observations on the coordinator and each recent host.
+// Availability dates are observations of their recorded builds. Exact installs provide other candidates when a host
+// skipped the projected build or its first availability is unknown. Every candidate needs exact commit coverage.
+func gapChangePoint(pr contract.DeliveryPr, releases []contract.DeliveryRelease, hosts []db.DeliveryHostsSeenRow, now time.Time, contains func(string, string) (bool, error)) gapRollout {
+	merged, err := time.Parse(time.RFC3339, pr.Merged)
+	if err != nil || !validCommitSHA(pr.MergeSha) {
+		return gapRollout{note: fmt.Sprintf("Waiting for #%d's exact merge commit.", pr.Number)}
+	}
 	need := []string{"coordinator"}
 	for _, h := range hosts {
-		if h.Version != "" && now.UnixMilli()-int64(h.LastSeenMs) <= 3600_000 {
+		if h.ID != "coordinator" && h.Version != "" && now.UnixMilli()-int64(h.LastSeenMs) <= 3600_000 {
 			need = append(need, h.ID)
 		}
 	}
-	var last time.Time
-	var waiting []string
+	type nativeRelease struct {
+		tag       string
+		target    string
+		published time.Time
+	}
+	native := map[string]nativeRelease{}
+	for _, release := range releases {
+		v, ok := strings.CutPrefix(release.Tag, "v")
+		if !ok || !releaseVersionRe.MatchString(v) || !validCommitSHA(release.Target) {
+			continue
+		}
+		published, err := time.Parse(time.RFC3339, release.Published)
+		if err == nil {
+			native[v] = nativeRelease{release.Tag, release.Target, published}
+		}
+	}
+	type sighting struct {
+		at time.Time
+		nativeRelease
+	}
+	var last sighting
+	var waiting, observed []string
 	for _, id := range need {
-		t, err := time.Parse(time.RFC3339, p.Installed[id])
-		if err != nil {
+		var candidates []sighting
+		observe := func(version, raw string) {
+			build, ok := native[version]
+			if !ok || build.published.Before(merged) {
+				return
+			}
+			at, err := time.Parse(time.RFC3339, raw)
+			if err == nil && !at.Before(build.published) && !at.After(now) {
+				candidates = append(candidates, sighting{at, build})
+			}
+		}
+		for _, release := range releases {
+			v := strings.TrimPrefix(release.Tag, "v")
+			if _, ok := native[v]; !ok {
+				continue
+			}
+			// The observed build is the exact install's version or the availability observation's version.
+			if release.InstalledVersions[id] == v {
+				observe(v, release.Installed[id])
+			}
+			observe(release.AvailabilityVersions[id], release.Available[id])
+		}
+		slices.SortStableFunc(candidates, func(a, b sighting) int { return a.at.Compare(b.at) })
+		var first sighting
+		for _, candidate := range candidates {
+			covered, err := contains(pr.MergeSha, candidate.target)
+			if err != nil {
+				break // A later descendant cannot establish the first sighting while an earlier one is unknown.
+			}
+			if covered {
+				first = candidate
+				break
+			}
+		}
+		if first.at.IsZero() {
 			waiting = append(waiting, id)
 			continue
 		}
-		if t.After(last) {
-			last = t
+		observed = append(observed, fmt.Sprintf("%s %s at %s", id, first.tag, first.at.UTC().Format(time.RFC3339)))
+		if first.at.After(last.at) {
+			last = first
 		}
 	}
 	if len(waiting) > 0 {
-		return time.Time{}, nil, waiting, false
+		return gapRollout{note: fmt.Sprintf("Waiting for a confirmed release containing #%d on: %s.", pr.Number, strings.Join(waiting, ", "))}
 	}
-	return last.UTC(), p.Release, nil, true
+	return gapRollout{at: last.at.UTC(), release: &last.tag, note: "Covering releases observed on " + strings.Join(observed, ", ") + "."}
 }
 
 // gapVerdict: once watchDays passed since the change point, the class's failures per agent run after it against the
