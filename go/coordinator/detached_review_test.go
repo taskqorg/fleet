@@ -23,21 +23,22 @@ func TestRetainDetachedReview(t *testing.T) {
 	const project, store, host = "hello-world", "review-store", "pds18"
 	env.registerHost(t, host)
 	var mu sync.Mutex
-	var object []byte
+	objects := map[string][]byte{}
 	writes := 0
 	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.Method {
 		case http.MethodPut:
-			var err error
-			object, err = io.ReadAll(r.Body)
+			object, err := io.ReadAll(r.Body)
 			if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			objects[r.URL.Path] = object
 			writes++
 		case http.MethodHead, http.MethodGet:
+			object := objects[r.URL.Path]
 			if object == nil {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -79,13 +80,25 @@ func TestRetainDetachedReview(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	recordReply := func(execution agentExecution, seq int, role, text string) {
+	recordReply := func(execution agentExecution, seq int, phase, text string, archive bool) {
 		t.Helper()
-		payload := jsonBytes(doc{"data": doc{"fleetNormalized": doc{"blocks": []doc{{"kind": "text", "role": role, "markdown": text}}}}})
+		payload := jsonBytes(doc{"data": doc{
+			"item":            doc{"type": "agent_message", "phase": phase, "text": text},
+			"fleetNormalized": doc{"blocks": []doc{{"kind": "text", "role": "agent", "markdown": text}}},
+		}})
+		var archiveStore, archiveDigest *string
+		if archive {
+			digest := payloadSHA(payload)
+			archiveStore, archiveDigest = ptr(store), &digest
+			mu.Lock()
+			objects["/fleet/"+eventArchiveKey(digest)] = payload
+			mu.Unlock()
+			payload = eventArchiveSummary("item.completed", payload)
+		}
 		_, err := env.ownerStore.pool.Exec(env.ctx, `INSERT INTO event
-			(id,execution_id,session_id,project_id,delta,type,event_seq,at,payload)
-			VALUES ($1,$2,$3,$4,false,'item.completed',$5,now(),$6)`,
-			fmt.Sprintf("event:%s:%d", execution.ID, seq), execution.ID, execution.SessionID, project, seq, payload)
+			(id,execution_id,session_id,project_id,delta,type,event_seq,at,payload,archive_store,archive_sha256)
+			VALUES ($1,$2,$3,$4,false,'item.completed',$5,now(),$6,$7,$8)`,
+			fmt.Sprintf("event:%s:%d", execution.ID, seq), execution.ID, execution.SessionID, project, seq, payload, archiveStore, archiveDigest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,12 +127,15 @@ func TestRetainDetachedReview(t *testing.T) {
 		return messagePut(q, &agentMessage{ID: newID(), SessionID: reviewer.SessionID, ExecutionID: reviewer.ID, ProjectID: project,
 			RequestID: "start:review", Text: "Review head_sha: " + head, SentBy: testOwnerEmail})
 	})
-	recordReply(reviewer, 1, "agent", alternate)
-	recordReply(reviewer, 2, "agent", report)
-	recordReply(reviewer, 3, "operator", alternate)
-	recordReply(writer, 1, "agent", report)
-
 	req := contract.ArtifactRetainReviewRequest{ExecutionId: reviewer.ID, TaskId: task.Id, ExpectedHeadSha: head}
+	recordReply(reviewer, 1, "commentary", report, false)
+	if status, reply := env.callJSON(t, "POST", "/api/ops/artifact_retain_review", req, owner); status != 409 {
+		t.Fatalf("commentary without a native final reply = %d, %v", status, reply)
+	}
+	recordReply(reviewer, 2, "final_answer", report, true)
+	recordReply(reviewer, 3, "commentary", alternate, false)
+	recordReply(writer, 1, "final_answer", report, false)
+
 	for _, tc := range []struct {
 		name string
 		req  contract.ArtifactRetainReviewRequest
@@ -158,7 +174,7 @@ func TestRetainDetachedReview(t *testing.T) {
 	env.opInto(t, "artifact_retain_review", req, owner, &replay)
 	art := replay.Artifact
 	mu.Lock()
-	gotBytes, puts := string(object), writes
+	gotBytes, puts := string(objects["/fleet/"+project+"/prod/"+art.Sha256]), writes
 	mu.Unlock()
 	if art.Id != first.Artifact.Id || deref(art.ExecutionId) != reviewer.ID || deref(art.TaskId) != task.Id ||
 		art.Sha256 != sha256hex([]byte(report)) || gotBytes != report || puts != 1 || replay.HeadSha != head || !replay.PublishingEligible || art.Required {
@@ -191,6 +207,14 @@ func TestRetainDetachedReview(t *testing.T) {
 	var refused *HTTPError
 	if !errors.As(err, &refused) || refused.Code != 403 {
 		t.Fatalf("reviewer cannot retain through the writer route: %v", err)
+	}
+
+	write(func(q *Request) error {
+		return commandPut(q, &agentCommand{ID: newID(), SessionID: reviewer.SessionID, ExecutionID: reviewer.ID,
+			ProjectID: project, HostID: host, Kind: "steer", Status: "completed", Payload: jsonBytes(doc{"text": "Invented steering"})})
+	})
+	if status, reply := env.callJSON(t, "POST", "/api/ops/artifact_retain_review", req, owner); status != 409 {
+		t.Fatalf("steered reply = %d, %v", status, reply)
 	}
 }
 

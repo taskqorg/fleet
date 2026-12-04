@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -157,11 +158,61 @@ func detachedReviewReply(q *Request, reviewer agentExecution, taskID, head strin
 		!reviewRequestMatches(deref(messages[0].Text), head) {
 		return detachedVerdict{}, fail(409, "The original review request does not bind this execution to the expected head")
 	}
-	text, err := finalReplyText(q, reviewer.ID)
+	commands, err := q.db().CommandsOfExecution(q.ctx(), &reviewer.ID)
+	if err != nil {
+		return detachedVerdict{}, err
+	}
+	for _, command := range commands {
+		if command.Kind == string(contract.CommandKindSteer) {
+			return detachedVerdict{}, fail(409, "The review received steering after its launch")
+		}
+	}
+	text, err := nativeReviewReply(q, reviewer, provider)
 	if err != nil {
 		return detachedVerdict{}, err
 	}
 	return detachedReviewReport(text, head)
+}
+
+// Use native final-response metadata. The transcript projection also includes interim commentary.
+func nativeReviewReply(q *Request, reviewer agentExecution, provider string) (string, error) {
+	events, err := q.db().EventsReviewReply(q.ctx(), db.EventsReviewReplyParams{
+		ExecutionID: &reviewer.ID, SessionID: &reviewer.SessionID, ProjectID: &reviewer.ProjectID, Harness: provider,
+	})
+	if err != nil {
+		return "", err
+	}
+	reader := eventPayloadReader{q: q}
+	for _, event := range events {
+		payload, err := reader.read(event)
+		if err != nil {
+			return "", err
+		}
+		var reply struct {
+			Data struct {
+				Item struct {
+					Phase string `json:"phase"`
+					Text  string `json:"text"`
+				} `json:"item"`
+				Subtype string `json:"subtype"`
+				IsError *bool  `json:"is_error"`
+				Result  string `json:"result"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(payload, &reply); err != nil {
+			return "", err
+		}
+		if provider == reviewClaude {
+			if reply.Data.Subtype == "success" && reply.Data.IsError != nil && !*reply.Data.IsError {
+				return reply.Data.Result, nil
+			}
+			break
+		}
+		if reply.Data.Item.Phase == "final_answer" {
+			return reply.Data.Item.Text, nil
+		}
+	}
+	return "", fail(409, "Reviewer execution has no retained native final reply")
 }
 
 func reviewRequestMatches(text, head string) bool {

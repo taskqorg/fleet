@@ -506,6 +506,66 @@ func (q *Queries) EventsOfExecutionByType(ctx context.Context, arg EventsOfExecu
 	return items, nil
 }
 
+const eventsReviewReply = `-- name: EventsReviewReply :many
+SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event
+WHERE execution_id = $1 AND session_id = $2 AND project_id = $3 AND NOT delta
+ AND CASE $4::text
+   WHEN 'codex' THEN type = 'item.completed' AND payload#>>'{data,item,type}' IN ('agent_message','agentMessage')
+   WHEN 'claude' THEN type = 'result'
+   ELSE false END
+ORDER BY event_seq DESC NULLS LAST, seq DESC
+`
+
+type EventsReviewReplyParams struct {
+	ExecutionID *string
+	SessionID   *string
+	ProjectID   *string
+	Harness     string
+}
+
+// The retained native reply candidates. Archived Codex items retain the item type in the online projection.
+func (q *Queries) EventsReviewReply(ctx context.Context, arg EventsReviewReplyParams) ([]Event, error) {
+	rows, err := q.db.Query(ctx, eventsReviewReply,
+		arg.ExecutionID,
+		arg.SessionID,
+		arg.ProjectID,
+		arg.Harness,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Event
+	for rows.Next() {
+		var i Event
+		if err := rows.Scan(
+			&i.ID,
+			&i.Delta,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.EventSeq,
+			&i.Type,
+			&i.At,
+			&i.Payload,
+			&i.Seq,
+			&i.UpdatedAt,
+			&i.TombstonedAt,
+			&i.PayloadRefs,
+			&i.ArchiveStore,
+			&i.ArchiveSha256,
+			&i.FrameDigest,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const eventsTransportAuditPut = `-- name: EventsTransportAuditPut :exec
 INSERT INTO transport_audit(id, execution_id, conflict_id, request_id, signature, actor, operation, at, native_effect_replayed)
 SELECT d->>'id', nullif(d->>'executionId', ''), nullif(d->>'conflictId', ''), nullif(d->>'requestId', ''), nullif(d->>'signature', ''), coalesce(d->>'actor', ''),
