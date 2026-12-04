@@ -22,9 +22,7 @@ func TestAwaitingRecoveryWorkStall(t *testing.T) {
 	}
 	id, run := newID(), newID()
 	lifecycleTask(t, e, id, newID(), run, "cancelled")
-	lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting recovery',
-		updated_at=now()-interval '3 hours' WHERE id=$1`, id)
-	lifecycleSQL(t, e, `UPDATE execution SET updated_at=now()-interval '3 hours' WHERE id=$1`, run)
+	lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id)
 	lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by)
 		VALUES($1,$2,'specq','managed',$3)`, manager, id, testOwnerEmail)
 	var blockedCode string
@@ -50,7 +48,7 @@ func TestAwaitingRecoveryWorkStall(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	now := time.Now().Add(taskIdleInterval() + time.Hour)
 	audit := func() {
 		t.Helper()
 		if err := auditTaskLiveness(e.ctx, e.app, now); err != nil {
