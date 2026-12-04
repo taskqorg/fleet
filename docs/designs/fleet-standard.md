@@ -41,7 +41,8 @@ mirror columns of `execution`/`task`/`question` go away. Delete = `deleted_at` c
 `live` policy; `archived_at` and similar are their own columns. Visibility = one SQL function
 `fleet_visible(project_id)` used by every policy; scope changes only through one Store helper that
 restores it. Migrations (`go/coordinator/migrations/`, one file each) only change tables; functions, triggers and policies live in idempotent
-files under `go/coordinator/schema/` re-applied on every start, so each has exactly one current definition.
+files under `go/coordinator/schema/`, so each has exactly one current definition. The
+[migration runner](../../go/coordinator/migrations/README.md#startup) checks their recorded hashes at startup.
 
 **S2 Queries.** Only sqlc (pgx/v5) from `go/coordinator/queries/<area>.sql` into package `fleet/coordinator/db`.
 No SQL string literals in Go, no `map[string]any` read from the database, no `doc{}`/`astr`/`num` accessors.

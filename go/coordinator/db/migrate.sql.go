@@ -10,16 +10,39 @@ import (
 )
 
 const migrationApplied = `-- name: MigrationApplied :one
-
 SELECT EXISTS(SELECT 1 FROM schema_migration WHERE id = $1::text)
 `
 
-// The migration steps of migrations.go (applyMigrations) and store.go (applySchemaFiles), each in one transaction under the migration lock.
 func (q *Queries) MigrationApplied(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, migrationApplied, id)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const migrationCurrent = `-- name: MigrationCurrent :one
+
+SELECT (NOT EXISTS (
+  SELECT unnest($1::text[])
+  EXCEPT SELECT id FROM schema_migration
+) AND NOT EXISTS (
+  SELECT unnest($2::text[]), unnest($3::text[])
+  EXCEPT SELECT name, sha256 FROM schema_file
+))::boolean AS current
+`
+
+type MigrationCurrentParams struct {
+	Ids    []string
+	Names  []string
+	Hashes []string
+}
+
+// Startup probes both ledgers in one snapshot before taking the migration lock.
+func (q *Queries) MigrationCurrent(ctx context.Context, arg MigrationCurrentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, migrationCurrent, arg.Ids, arg.Names, arg.Hashes)
+	var current bool
+	err := row.Scan(&current)
+	return current, err
 }
 
 const migrationRecord = `-- name: MigrationRecord :exec

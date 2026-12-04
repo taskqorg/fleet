@@ -1,4 +1,13 @@
--- The migration steps of migrations.go (applyMigrations) and store.go (applySchemaFiles), each in one transaction under the migration lock.
+-- Startup probes both ledgers in one snapshot before taking the migration lock.
+
+-- name: MigrationCurrent :one
+SELECT (NOT EXISTS (
+  SELECT unnest(@ids::text[])
+  EXCEPT SELECT id FROM schema_migration
+) AND NOT EXISTS (
+  SELECT unnest(@names::text[]), unnest(@hashes::text[])
+  EXCEPT SELECT name, sha256 FROM schema_file
+))::boolean AS current;
 
 -- name: MigrationApplied :one
 SELECT EXISTS(SELECT 1 FROM schema_migration WHERE id = @id::text);
