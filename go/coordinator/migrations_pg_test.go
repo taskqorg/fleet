@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -32,13 +33,7 @@ func TestMigrationConvertsNumberedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Build only the numbered schema, then give it the ledger used by the old runner.
-	numbered := ms
-	for i, m := range ms {
-		if migrationFileName.MatchString(m.id + ".sql") {
-			numbered = ms[:i]
-			break
-		}
-	}
+	numbered := ms[:timestampedMigrationStart(t, ms)]
 	if err := applyMigrations(ctx, url, numbered); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +65,111 @@ func TestMigrationConvertsNumberedDatabase(t *testing.T) {
 	var applied bool
 	if err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migration WHERE version = 1)`).Scan(&applied); err != nil || !applied {
 		t.Fatalf("version 1 applied = %v, %v", applied, err)
+	}
+}
+
+// Requirement: startup can upgrade a populated schema. Risk: an index build or backfill
+// that is cheap on an empty database stalls coordinator startup on existing data.
+func TestMigrationScale(t *testing.T) {
+	const rows = 20_000
+	const activityRows = 1000
+	const budget = 30 * time.Second
+
+	sock, port, bin := ensureTestPostgres(t)
+	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
+	t.Cleanup(func() { dropTestDB(sock, port, name) })
+	if err := provisionTestDB(bin, sock, port, name); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	url := testPGURL("fleet", name, sock, port)
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := timestampedMigrationStart(t, ms)
+	if err := applyMigrations(ctx, url, ms[:start]); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('fleet.project_ids', '*', true)`); err != nil {
+			return err
+		}
+		// Skip change-feed and projection triggers while loading rows, as in a data restore.
+		// Check foreign keys immediately so the same transaction can restore the user triggers.
+		if _, err := tx.Exec(ctx, `SET CONSTRAINTS ALL IMMEDIATE;
+			ALTER TABLE task DISABLE TRIGGER USER;
+			ALTER TABLE session DISABLE TRIGGER USER;
+			ALTER TABLE execution DISABLE TRIGGER USER;
+			ALTER TABLE event DISABLE TRIGGER USER;
+			ALTER TABLE activity DISABLE TRIGGER USER;`); err != nil {
+			return err
+		}
+		for _, seed := range []struct {
+			rows int
+			sql  string
+		}{
+			{rows, `INSERT INTO task(id, project_id, title) SELECT 'task-' || n, 'migration-scale', 'Scale task'
+			 FROM generate_series(1, $1) n`},
+			{rows, `INSERT INTO session(id, project_id, task_id) SELECT 'session-' || n, 'migration-scale', 'task-' || n
+			 FROM generate_series(1, $1) n`},
+			{rows, `INSERT INTO execution(id, kind, state, project_id, session_id, task_id, started_at, ended_at)
+			 SELECT 'execution-' || n, 'agent_run', 'succeeded', 'migration-scale', 'session-' || n,
+			        CASE WHEN n % 100 <> 0 THEN 'task-' || n END, now(), now()
+			 FROM generate_series(1, $1) n`},
+			{rows, `INSERT INTO event(id, execution_id, session_id, project_id, event_seq, type)
+			 SELECT 'event-' || n, 'execution-' || n, 'session-' || n, 'migration-scale', 1, 'item.completed'
+			 FROM generate_series(1, $1) n`},
+			{activityRows, `INSERT INTO activity(at, kind, verb, outcome, section, subject, project_id, session_id, task_id, group_key)
+			 SELECT now(), 'run', 'finished', 'ok', 'work', 'execution:execution-' || n, 'migration-scale', 'session-' || n,
+			        CASE WHEN n % 100 <> 0 THEN 'task-' || n END,
+			        CASE WHEN n % 100 <> 0 THEN 'task:task-' || n ELSE 'session:session-' || n END
+			 FROM generate_series(1, $1) n`},
+		} {
+			tag, err := tx.Exec(ctx, seed.sql, seed.rows)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != int64(seed.rows) {
+				return fmt.Errorf("scale seed: %s affected %d rows, want %d", seed.sql, tag.RowsAffected(), seed.rows)
+			}
+		}
+		_, err := tx.Exec(ctx, `ALTER TABLE task ENABLE TRIGGER USER;
+			ALTER TABLE session ENABLE TRIGGER USER;
+			ALTER TABLE execution ENABLE TRIGGER USER;
+			ALTER TABLE event ENABLE TRIGGER USER;
+			ALTER TABLE activity ENABLE TRIGGER USER;`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `ANALYZE task, session, execution, event, activity`); err != nil {
+		t.Fatal(err)
+	}
+
+	began := time.Now()
+	timed, cancel := context.WithDeadline(ctx, began.Add(budget))
+	defer cancel()
+	err = migrate(timed, url)
+	elapsed := time.Since(began)
+	if err != nil || elapsed > budget {
+		t.Fatalf("populated upgrade took %s (budget %s): %v", elapsed, budget, err)
+	}
+	t.Logf("applied %d timestamped migrations and current schema with %d rows per core table and %d activity rows in %s",
+		len(ms)-start, rows, activityRows, elapsed)
+
+	var recorded int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM schema_migration`).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != len(ms) {
+		t.Fatalf("recorded %d migrations after upgrade, want %d", recorded, len(ms))
 	}
 }
 

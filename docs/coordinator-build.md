@@ -54,6 +54,12 @@ The schema is `go/coordinator/schema.sql` (embedded in the binary); [fleet-data-
 
 `scripts/check.sh` runs every check of a change ([checks per change](designs/fleet-delivery-pipeline.md#checks-per-change)). The smoke `node tests/trial/run.ts` builds nothing; build first, then it runs `tests/trial/slice.test.ts` against `go/bin/fleet-coordinator` on a fresh local Postgres database. Go unit tests: `cd go && go test ./...`.
 
+### Migration checks
+
+The [timestamped migrations](../go/coordinator/migrations/README.md) run as multi-statement SQL inside transactions. `TestMigrationLint` parses each file without a database. Leave transaction control to the runner. Keep concurrent index operations, `VACUUM` and opaque `DO` blocks out of startup SQL. Every `UPDATE` and `DELETE` needs its own `WHERE` clause, including in a writable CTE. Explain an intentional whole-table change beside its explicit predicate. Use `DELETE` with an explicit predicate in place of `TRUNCATE`. Released exceptions are recorded per statement.
+
+`TestMigrationScale` upgrades a disposable Postgres database from the numbered schema. It seeds 20,000 linked rows each in task, session, execution and event, plus 1,000 activity rows with a mix of direct and session-derived task links. The 30-second gate covers the timestamped upgrade and current schema installation through the startup runner. Database setup and seeding happen before the timer. Production lock contention, table sizes and data distributions require separate evidence.
+
 ## Deployment
 
 [deploy/README.md](../deploy/README.md) owns units, environment files and Caddy. The Access origin guard (`fleet-gateway guard`, port 9471) validates Access and adds the browser bearer; the coordinator does not duplicate it and trusts no identity header without that bearer.
