@@ -975,11 +975,14 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 	}
 	key := deliveryCheckKey(t.ID, requirement, pr)
-	if proof.VerificationKey != key {
-		return "live check policy changed", time.Time{}, deliveredTaskDecision(q, t, e, "The required live check changed after the delivery was recorded.")
-	}
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
-	if !deliveryRepositoryAllowed(policy, pr) {
+	repositoryAllowed := deliveryRepositoryAllowed(policy, pr)
+	switch {
+	case recoveryBlocked != "" && (proof.VerificationKey != key || !repositoryAllowed):
+		return recoveryBlocked, time.Time{}, nil
+	case proof.VerificationKey != key:
+		return "live check policy changed", time.Time{}, deliveredTaskDecision(q, t, e, "The required live check changed after the delivery was recorded.")
+	case !repositoryAllowed:
 		return "delivery repository changed", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery repository is no longer allowed for the project.")
 	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
