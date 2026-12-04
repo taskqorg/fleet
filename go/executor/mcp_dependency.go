@@ -35,7 +35,7 @@ func mcpFileHash(path string) (string, error) {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
-func (o *mcpOwner) allowedPeer(pid int) (string, error) {
+func (o *mcpOwner) allowedPeer(pid int, executable string) (string, error) {
 	var root int
 	var rootID string
 	var fence int
@@ -53,8 +53,8 @@ func (o *mcpOwner) allowedPeer(pid int) (string, error) {
 		return "", errors.New("MCP peer belongs to another execution")
 	}
 	path, err := processExecutable(pid)
-	self, _ := filepath.EvalSymlinks(exe())
-	if err != nil || path != self {
+	expected, resolveErr := filepath.EvalSymlinks(executable)
+	if err != nil || resolveErr != nil || path != expected {
 		return "", errors.New("MCP peer executable differs")
 	}
 	return identity(pid)
@@ -64,11 +64,15 @@ func (o *mcpOwner) allowedPeer(pid int) (string, error) {
 // dependency generation.
 func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool, func(), error) {
 	request := ownerRequestOf(raw)
-	peerID, err := o.allowedPeer(pid)
+	action := request.Action
+	executable := exe()
+	if action == "browser-generation" && o.browser != nil {
+		executable = o.browser.Node
+	}
+	peerID, err := o.allowedPeer(pid, executable)
 	if err != nil {
 		return nil, false, nil, err
 	}
-	action := request.Action
 	if action == "prepare" {
 		targets := map[string]mcpTarget{}
 		for _, name := range request.OwnedDependencies {
@@ -89,7 +93,7 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 		if len(targets) == 0 {
 			return nil, false, nil, errors.New("no selected owned dependencies")
 		}
-		if current, e := o.allowedPeer(pid); e != nil || current != peerID {
+		if current, e := o.allowedPeer(pid, executable); e != nil || current != peerID {
 			return nil, false, nil, errors.New("MCP preparer changed")
 		}
 		generation := newID()
