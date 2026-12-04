@@ -26,12 +26,15 @@ func (q *Queries) BugsinkFleetProject(ctx context.Context, name string) (string,
 }
 
 const bugsinkHeldProblems = `-- name: BugsinkHeldProblems :many
-SELECT cause::text AS cause, coalesce(project_id,'')::text AS project FROM problem WHERE cause LIKE $1::text || '%' AND state = 'open' ORDER BY seq
+SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project
+ FROM problem WHERE cause LIKE $1::text || '%' AND state = 'open' ORDER BY seq
 `
 
 type BugsinkHeldProblemsRow struct {
-	Cause   string
-	Project string
+	ID       string
+	Reopened int32
+	Cause    string
+	Project  string
 }
 
 // The open problems of Bugsink issues, with their project (” for none).
@@ -44,7 +47,12 @@ func (q *Queries) BugsinkHeldProblems(ctx context.Context, prefix string) ([]Bug
 	var items []BugsinkHeldProblemsRow
 	for rows.Next() {
 		var i BugsinkHeldProblemsRow
-		if err := rows.Scan(&i.Cause, &i.Project); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reopened,
+			&i.Cause,
+			&i.Project,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
