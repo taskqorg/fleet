@@ -133,6 +133,10 @@ WHERE id = ANY(@ids::text[]) AND state = 'open';
 UPDATE problem SET phase = 'stuck', phase_at = now()
 WHERE state = 'open' AND phase = 'working' AND phase_at < now() - make_interval(hours => @stuck_hours::int);
 
+-- name: ProblemsExpireWatching :execrows
+UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired'
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz;
+
 -- name: ProblemStallExists :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text);
 

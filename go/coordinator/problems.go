@@ -27,6 +27,7 @@ const (
 	problemReopenHours = 24 // problems.reopenHours
 	problemStuckWakes  = 3  // problems.stuckWakes
 	problemStuckHours  = 48 // problems.stuckHours
+	problemWatchTTL    = 24 * time.Hour
 )
 
 // Problem is one current cause of a source.
@@ -586,6 +587,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	var phase *string
 	if r.Phase != nil {
 		phase = ptr(string(*r.Phase))
+		if *phase == "watching" && p.Source == "task-recovery" {
+			return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
+		}
 	}
 	if phase != nil || r.Note != nil || r.Work != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, Note: r.Note, Work: r.Work, WakeOwner: q.agent == ""}); err != nil {
@@ -751,6 +755,8 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "new problem"
 		case "back":
 			what = "problem back"
+		case "watch-expired":
+			what = "problem watch expired"
 		}
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
@@ -841,6 +847,17 @@ func problemsWatch(q *Request) error {
 		return err
 	}
 	now := time.Now()
+	ttl := envMs("FLEET_PROBLEMS_WATCH_TTL_MS", int(problemWatchTTL.Milliseconds()))
+	if ttl <= 0 {
+		ttl = problemWatchTTL
+	}
+	expired, err := q.db().ProblemsExpireWatching(q.ctx(), tstz(now.Add(-ttl)))
+	if err != nil {
+		return err
+	}
+	if expired > 0 && q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
 	if err := syncStuckProblemClusters(q, now); err != nil {
 		return err
 	}
