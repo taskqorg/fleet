@@ -1,5 +1,7 @@
 # Fleet Blueprint
 
+<!-- FLT-78 Windows publishing proof -->
+
 [Launch and inspect a Swarm task from an external agent](docs/designs/fleet-swarm.md#external-agent-quickstart).
 
 [Fleet’s native design-first workflow](docs/design-system/README.md#design-first) describes how Fleet presents a sealed owner choice. If the question is addressed to you, open its task link and select **Details**. The link may open on **History**, and switching tabs keeps the same URL. Open the linked originals to compare the options, then select an option (for example, **A** or **B**) or choose **Request changes**.
