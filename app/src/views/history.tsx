@@ -25,7 +25,7 @@ const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_AC
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant' };
+const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release' };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {

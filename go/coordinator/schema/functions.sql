@@ -203,17 +203,16 @@ AS $function$
 -- the same transaction as their write. It writes in the coordinator's scope, so recording never fails a write the
 -- writer may make; activity's policies decide who reads the entry.
 DECLARE prev text := current_setting('fleet.project_ids', true); r record; k text; v text; o text; sec text; subj text; ttl text; act text;
- tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb;
+ tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text;
 BEGIN
  r := NEW;
  IF TG_TABLE_NAME = 'execution' THEN
-  IF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL THEN RETURN NULL; END IF;
-  IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND (OLD.ended_at IS NOT NULL OR r.ended_at IS NULL) THEN RETURN NULL; END IF;
-  -- A host job records only its end: a host runs dozens an hour, and its start says nothing its end does not.
-  IF r.ended_at IS NULL AND r.kind = 'host_job' THEN RETURN NULL; END IF;
+  IF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL OR r.ended_at IS NULL
+     OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+  IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL
+     AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
   k := 'run';
-  IF r.ended_at IS NULL THEN v := 'started'; o := 'running';
-  ELSIF r.state = 'failed' THEN v := 'failed'; o := 'failed';
+  IF r.state = 'failed' THEN v := 'failed'; o := 'failed';
   ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
   ELSE v := 'finished'; o := 'ok'; END IF;
   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, r.directed_by);
@@ -254,7 +253,22 @@ BEGIN
  ELSIF TG_TABLE_NAME = 'audit_log' THEN
   -- A person's own preferences (pins, widths, panels) are not history.
   IF r.target = 'person:' || coalesce(r.actor, '') THEN RETURN NULL; END IF;
-  k := CASE WHEN r.target LIKE 'access-grant:%' OR r.target LIKE 'person:%' THEN 'access' ELSE 'settings' END;
+  -- Only operator-facing semantic changes project into History. The audit keeps every source row.
+  namespace := split_part(r.target, ':', 1);
+  k := CASE
+   WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
+   WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
+   WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key')
+     OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
+   WHEN namespace IN ('definition', 'project', 'trigger', 'connection', 'budget', 'deleted-account', 'deleted-connection', 'apps-edge')
+     OR (namespace = 'project-app' AND r.field = 'settings')
+     OR (namespace = 'host' AND r.field IN ('intake', 'paused', 'autoUpdate', 'harnesses', 'maxConcurrent', 'state'))
+     OR (namespace = 'bot' AND r.field IN ('settingsRevision', 'paused', 'identity', 'avatar'))
+     OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference'))
+     OR (namespace = 'telegram-room' AND r.field = 'projectHint') THEN 'settings'
+  END;
+  IF k IS NULL THEN RETURN NULL; END IF;
+  IF k = 'release' THEN hid := substr(r.target, length('host:') + 1); END IF;
   v := 'changed'; o := 'info'; sec := 'system'; subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field;
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
    'value', CASE WHEN length(r.value::text) <= 2000 THEN r.value END));
@@ -262,7 +276,7 @@ BEGIN
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN
   IF TG_TABLE_NAME = 'execution' THEN
-   SELECT t.id, coalesce(nullif(s.title, ''), s.code) INTO tid, ttl
+   SELECT t.id, coalesce(nullif(nullif(s.title, ''), 'Conversation'), s.code) INTO tid, ttl
    FROM session s
    LEFT JOIN task t ON t.id = s.task_id AND t.project_id IS NOT DISTINCT FROM r.project_id
    WHERE s.id = sid AND s.project_id IS NOT DISTINCT FROM r.project_id;

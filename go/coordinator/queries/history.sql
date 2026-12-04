@@ -3,7 +3,13 @@
 -- conversation's title, an experiment's lab group, a bot's code, a host's id.
 SELECT coalesce(
   (SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = sqlc.narg(task_id)::text),
-  (SELECT coalesce(s.title, s.code) FROM session s WHERE s.id = sqlc.narg(session_id)::text),
+  (SELECT coalesce(nullif(nullif(s.title, ''), 'Conversation'),
+    nullif(concat_ws(' · ', s.code, coalesce(nullif(concat_ws(' ', t.code, t.title), ''), r.name)), ''))
+   FROM session s
+   LEFT JOIN task t ON t.id = s.task_id
+   LEFT JOIN bot b ON b.id = s.bot_id
+   LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+   WHERE s.id = sqlc.narg(session_id)::text),
   (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) FROM experiment x WHERE x.id = sqlc.narg(experiment_id)::text),
   (SELECT coalesce(b.code, b.id) FROM bot b WHERE b.id = sqlc.narg(bot_id)::text),
   sqlc.narg(host_id)::text,
@@ -16,15 +22,33 @@ FROM bot b
 JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.id = ANY(@ids::text[]);
 
+-- name: HistoryExecutionActors :many
+-- Both execution and bot lookup use the caller's visibility.
+SELECT e.id, coalesce(r.name, '')::text AS bot_name, coalesce(e.directed_by, s.directed_by, '')::text AS directed_by
+FROM execution e
+LEFT JOIN session s ON s.id = e.session_id
+LEFT JOIN bot b ON b.id = coalesce(e.bot_id, s.bot_id)
+LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE e.id = ANY(@ids::text[]);
+
 -- name: HistoryRunTitles :many
 -- Refresh only fallback titles, with the usual session and task visibility rules.
-SELECT a.seq, left(coalesce(coalesce(t.code || ' ', '') || t.title, nullif(s.title, ''), s.code, a.title), 300)::text AS title
+SELECT a.seq, left(CASE
+  WHEN a.experiment_id IS NOT NULL THEN coalesce(coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial', 'Trial')
+  WHEN nullif(nullif(s.title, ''), 'Conversation') IS NULL
+  THEN coalesce(nullif(concat_ws(' · ', s.code, coalesce(nullif(concat_ws(' ', t.code, t.title), ''), r.name)), ''),
+                nullif(nullif(a.title, ''), 'Conversation'), 'Agent run')
+  ELSE coalesce(coalesce(t.code || ' ', '') || t.title, s.title)
+END, 300)::text AS title
 FROM activity a
-JOIN session s ON s.id = a.session_id
+LEFT JOIN session s ON s.id = a.session_id
+LEFT JOIN experiment x ON x.id = a.experiment_id
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
 LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
+LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
+LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE a.seq = ANY(@seqs::bigint[])
-  AND (a.title IN ('', s.code)
+  AND (nullif(nullif(s.title, ''), 'Conversation') IS NULL OR a.title IN ('', 'Conversation', s.code)
        OR a.title = CASE coalesce(a.detail->>'executionKind', e.kind::text)
           WHEN 'pipeline_run' THEN coalesce(e.pipeline_id, 'Pipeline') || ' run'
           WHEN 'host_job' THEN 'Host job'

@@ -2,8 +2,7 @@ package main
 
 // History (history_view, docs/designs/fleet-history.md): the activity entries fleet_activity() writes, read as one list
 // for every scope. The global feed, a section's history and an object's history differ only in the request's filters.
-// Consecutive entries of one group (subject, verb, outcome) fold into one with n, so a bot that runs every five minutes
-// is one row, not twelve an hour (OR-58).
+// Repeated turns fold across the page. Other repeats fold when consecutive (OR-58).
 
 import (
 	"encoding/json"
@@ -77,52 +76,52 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	// Fold: an entry joins the previous one (newer) when both are of one group with one verb and outcome. A page ends
-	// at a group boundary once it holds limit entries, so a group is never split by the page's own end.
-	// An experiment's trial runs are one entry per experiment in the page, whatever their order: their starts and ends
-	// alternate for hours, so consecutive folding would keep them apart. The entry counts trials by their latest state.
-	last := -1
-	trials := map[string]*historyTrials{}
+	// Consume a contiguous prefix so the cursor always leaves the next unseen group on the next page.
+	more := len(all) == raw
+	if more {
+		all = all[:raw-1]
+	}
+	type runGroup struct {
+		project, scope, id string
+	}
+	runs := map[runGroup]*historyRuns{}
+	consumed, previous := 0, -1
 	for i, s := range all {
-		if s.e.Kind == "run" && s.e.ExperimentId != nil {
-			if t := trials[*s.e.ExperimentId]; t != nil {
-				t.add(s.e)
-				last = i
-				continue
+		e := s.e
+		index := -1
+		if scope, id := historyRunScope(e); scope != "" {
+			key := runGroup{deref(e.ProjectId), scope, id}
+			group := runs[key]
+			if group == nil {
+				if len(out.Entries) == limit {
+					break
+				}
+				group = &historyRuns{index: len(out.Entries), trials: scope == "experiment", seen: map[string]bool{}}
+				runs[key] = group
+				out.Entries = append(out.Entries, e)
 			}
+			group.add(&out.Entries[group.index], e)
+		} else if i > 0 && previous >= 0 && all[i-1].group == s.group &&
+			all[i-1].e.Kind == e.Kind && deref(all[i-1].e.ProjectId) == deref(e.ProjectId) &&
+			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome {
+			index = previous
+			out.Entries[index].N++
+			out.Entries[index].FirstAt = e.At
+		} else {
 			if len(out.Entries) == limit {
 				break
 			}
-			t := &historyTrials{index: len(out.Entries), seen: map[string]bool{}}
-			trials[*s.e.ExperimentId] = t
-			e := s.e
-			e.Verb, e.N, e.Detail = "trials", 0, nil
+			index = len(out.Entries)
 			out.Entries = append(out.Entries, e)
-			t.add(s.e)
-			last = i
-			continue
 		}
-		if n := len(out.Entries); n > 0 {
-			p := &out.Entries[n-1]
-			if i > 0 && all[i-1].group == s.group && p.Verb == s.e.Verb && p.Outcome == s.e.Outcome {
-				p.N++
-				p.FirstAt = s.e.At
-				last = i
-				continue
-			}
-			if n == limit {
-				break
-			}
-		}
-		out.Entries = append(out.Entries, s.e)
-		last = i
+		previous, consumed = index, i+1
 	}
-	for _, t := range trials {
-		t.finish(&out.Entries[t.index])
+	for _, group := range runs {
+		group.finish(&out.Entries[group.index])
 	}
-	if len(all) == raw || last < len(all)-1 {
-		c := all[last].e.Seq
-		out.NextCursor = &c
+	if more || consumed < len(all) {
+		cursor := all[consumed-1].e.Seq
+		out.NextCursor = &cursor
 	}
 	if err := resolveHistoryBotActors(q, out.Entries); err != nil {
 		return out, err
@@ -136,7 +135,8 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
 	var seqs []int64
 	for _, e := range entries {
-		if e.Kind == "run" && e.SessionId != nil {
+		if e.Kind == "run" && (e.ExperimentId == nil && e.SessionId != nil ||
+			e.ExperimentId != nil && (e.Title == "" || e.Title == "Conversation")) {
 			seqs = append(seqs, e.Seq)
 		}
 	}
@@ -159,101 +159,126 @@ func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error 
 	return nil
 }
 
-// resolveHistoryBotActors replaces raw bot UUID actors with the bot's current name (OR-38), keeping activity.actor
-// intact in storage so actor=<bot_id> filters continue to work.
+// resolveHistoryBotActors resolves actor names in the caller's scope. The stored identity remains available as a filter.
 func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error {
-	seen := map[string]bool{}
-	var botIDs []string
-	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
+	var botIDs, executionIDs []string
+	for _, e := range entries {
+		actor := deref(e.Actor)
+		if id, ok := strings.CutPrefix(actor, "execution:"); ok {
+			executionIDs = append(executionIDs, id)
+		} else if id := historyBotActorID(e); id != "" {
 			botIDs = append(botIDs, id)
 		}
 	}
-	for _, e := range entries {
-		if e.BotId != nil {
-			add(*e.BotId)
+	botNames, executionNames := map[string]string{}, map[string]string{}
+	if len(botIDs) > 0 {
+		rows, err := q.db().HistoryBotNames(q.ctx(), botIDs)
+		if err != nil {
+			return err
 		}
-		if e.Actor != nil {
-			a := strings.TrimPrefix(*e.Actor, "bot:")
-			if idOK(a) && len(a) == 36 && strings.Count(a, "-") == 4 {
-				add(a)
+		for _, row := range rows {
+			botNames[row.ID] = row.Name
+		}
+	}
+	if len(executionIDs) > 0 {
+		rows, err := q.db().HistoryExecutionActors(q.ctx(), executionIDs)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			name := row.BotName
+			if name == "" {
+				if person := q.peopleSnapshot().person(row.DirectedBy); person != nil {
+					name = person.Name
+				}
 			}
-		}
-	}
-	if len(botIDs) == 0 {
-		return nil
-	}
-	rows, err := q.db().HistoryBotNames(q.ctx(), botIDs)
-	if err != nil {
-		return err
-	}
-	names := make(map[string]string, len(rows))
-	for _, r := range rows {
-		if r.Name != "" {
-			names[r.ID] = r.Name
+			executionNames[row.ID] = name
 		}
 	}
 	for i := range entries {
 		e := &entries[i]
-		var bid string
-		if e.BotId != nil && (e.Actor == nil || *e.Actor == "" || *e.Actor == *e.BotId || *e.Actor == "bot:"+*e.BotId) {
-			bid = *e.BotId
-		} else if e.Actor != nil {
-			a := strings.TrimPrefix(*e.Actor, "bot:")
-			if _, ok := names[a]; ok {
-				bid = a
+		if id, ok := strings.CutPrefix(deref(e.Actor), "execution:"); ok {
+			name := executionNames[id]
+			if name == "" {
+				name = "Agent"
 			}
-		}
-		if name := names[bid]; name != "" {
+			e.Actor = &name
+		} else if id := historyBotActorID(*e); id != "" {
+			name := botNames[id]
+			if name == "" {
+				name = "Bot"
+			}
 			e.Actor = &name
 		}
 	}
 	return nil
 }
 
-// historyTrials: one experiment's trial runs in a page. Entries come newest first, so a trial's first entry is its
-// latest state: a finished, failed or stopped run, or a start not yet ended.
-type historyTrials struct {
-	index                              int
-	seen                               map[string]bool
-	oldest                             float64
-	finished, failed, stopped, running int64
+func historyBotActorID(e contract.HistoryEntry) string {
+	actor := deref(e.Actor)
+	if actor == "" {
+		return deref(e.BotId)
+	}
+	id, prefixed := strings.CutPrefix(actor, "bot:")
+	if prefixed || id == deref(e.BotId) || botIDPattern.MatchString(strings.ToLower(id)) {
+		return id
+	}
+	return ""
 }
 
-func (t *historyTrials) add(e contract.HistoryEntry) {
-	t.oldest = e.At
-	if t.seen[e.Subject] {
+func historyRunScope(e contract.HistoryEntry) (scope, id string) {
+	if e.Kind != "run" {
+		return "", ""
+	}
+	if e.ExperimentId != nil {
+		return "experiment", *e.ExperimentId
+	}
+	if string(e.Detail["executionKind"]) == `"host_job"` {
+		return "", ""
+	}
+	if e.TaskId != nil {
+		return "task", *e.TaskId
+	}
+	if e.SessionId != nil {
+		return "session", *e.SessionId
+	}
+	return "", ""
+}
+
+type historyRuns struct {
+	index                     int
+	trials                    bool
+	seen                      map[string]bool
+	finished, failed, stopped int64
+}
+
+func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry) {
+	if g.seen[e.Subject] {
 		return
 	}
-	t.seen[e.Subject] = true
-	switch e.Verb {
-	case "finished":
-		t.finished++
+	g.seen[e.Subject] = true
+	entry.FirstAt = e.At
+	switch e.Outcome {
 	case "failed":
-		t.failed++
+		g.failed++
 	case "stopped":
-		t.stopped++
-	default:
-		t.running++
+		g.stopped++
+	case "ok":
+		g.finished++
 	}
 }
 
-// finish writes the counts on the experiment's entry: n trials, the outcome of the worst news (running while any run,
-// else failed while any failed) and the counts in detail.
-func (t *historyTrials) finish(e *contract.HistoryEntry) {
-	e.N = int64(len(t.seen))
-	e.FirstAt = t.oldest
+func (g *historyRuns) finish(e *contract.HistoryEntry) {
+	e.N = int64(len(g.seen))
 	switch {
-	case t.running > 0:
-		e.Outcome = "running"
-	case t.failed > 0:
-		e.Outcome = "failed"
-	case t.finished == 0:
-		e.Outcome = "stopped"
-	default:
-		e.Outcome = "ok"
+	case g.failed > 0:
+		e.Outcome, e.Verb = "failed", "failed"
+	case g.stopped > 0:
+		e.Outcome, e.Verb = "stopped", "stopped"
 	}
-	e.Detail = map[string]json.RawMessage{"trials": jsonBytes(e.N), "finished": jsonBytes(t.finished), "failed": jsonBytes(t.failed),
-		"stopped": jsonBytes(t.stopped), "running": jsonBytes(t.running)}
+	if g.trials {
+		e.Verb = "trials"
+		e.Detail = map[string]json.RawMessage{"trials": jsonBytes(e.N), "finished": jsonBytes(g.finished),
+			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped), "running": jsonBytes(0)}
+	}
 }

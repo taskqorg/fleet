@@ -16,10 +16,10 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 ## Model
 
-**An activity entry** (table `activity`, migration 122) records one thing that happened. It holds:
+**An activity entry** (table `activity`) records an event surfaced in History. It holds:
 
-- `kind`: `run`, `task`, `question`, `lab`, `settings` or `access`;
-- `verb`, such as started, finished, failed, created, answered or changed;
+- `kind`: `run`, `task`, `question`, `lab`, `settings`, `access`, `delivery` or `release`;
+- `verb`, such as finished, failed, created, answered or changed;
 - `outcome`: `ok`, `failed`, `stopped`, `waiting`, `running` or `info`;
 - `section`: `work`, `lab` or `system`;
 - `subject` (`task:<id>`, `execution:<id>`, an audit target) and its title at the time;
@@ -30,22 +30,29 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment` and `audit_log`, in the same transaction as the write it records. It records:
 
-- a run's start (agent and pipeline runs) and its end (also host jobs);
+- the end of an agent run, pipeline run or host job that started. Active runs belong in `/live`;
 - a task created or moving state;
 - a question asked, answered or withdrawn;
 - an experiment created, moving state or decided;
-- every audit row except a person's own preferences (target `person:<actor>`).
+- allowlisted audit changes.
 
-The design verifier updates its latest observations in `design_verifier_state`, with one row each for ready, unknown, pull request and merge group. Provider observations reach audit and History when state, revision or key fingerprint changes. Pull request and merge group verdicts reach audit and History on every observation. Upgrading seeds the latest observations from audit and clears repeated provider heartbeats from History while preserving transitions.
+| Audit change | Activity kind |
+|---|---|
+| Configuration and definition edits, including project, bot, trigger, host, account and connection settings | `settings` |
+| Grants, access administration and people changes | `access` |
+| Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
+| A host switching to a new release | `release` |
 
-A run uses the execution's task or its session's task, then the experiment title for a trial, then the session title or code. The reader refreshes fallback titles in one batch per page using the caller's access scope. This covers older generic run titles and runs recorded before a session received a title.
+All audit records stay in `audit_log`. Publishing status reads, problem stall checks, merge admissions, design verifier observations, personal preferences and other audit changes outside the allowlist have no activity entry. The design verifier retains its latest observations in `design_verifier_state`.
+
+A run uses its task title or the experiment title for a trial. Untitled sessions, including the placeholder `Conversation`, use the session code with available task or bot context. The reader refreshes fallback titles and resolves execution actors to their bot or person in batches under the caller's access scope. An unresolved execution actor reads as Agent.
 
 The `audit()` writer's rows reach history through the trigger. The function writes in the coordinator's scope, so recording never fails a write, and a reader sees an entry through the table's policy:
 
 - the reader sees its project;
 - or, for an entry without a project, the reader sees its session or holds the entry.
 
-Migration 122 backfills from what the source tables still hold. Entries have no default expiry ([R5](../../fleet.md)).
+The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries, removes audit-only entries and run starts, and restores task associations for older session-linked runs. Entries have no default expiry ([R5](../../fleet.md)).
 
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 
@@ -53,7 +60,9 @@ Migration 122 backfills from what the source tables still hold. Entries have no 
 - Filter with `kinds`, `actor` and `outcome`.
 - Page older entries with `before` set to the reply's `nextCursor`.
 
-Every condition compares a column that an index of migration 122 leads with, so under RLS a scoped page starts from its index ([data layer](fleet-data-layer.md)). Consecutive entries of one group with the same verb and outcome come back as one entry with `n` and the oldest `firstAt` (OR-58). An experiment's trial runs come back as one entry per experiment in a page (verb `trials`, `n` trials, their latest states counted in `detail`), since their starts and ends alternate for hours.
+Scope filters use the activity indexes ([data layer](fleet-data-layer.md)). Consecutive entries of one kind and group with the same verb and outcome fold together (OR-58). Completed turns of the same task, or the same session for taskless work, fold within a page even when other entries intervene. The newest turn determines the row position and identity, the oldest determines `firstAt`, and `n` counts distinct runs. A failure takes precedence over a stop, then a successful finish. Filters apply to stored entries before folding. Lab trials still fold by experiment and count outcomes in `detail`.
+
+The page consumes a contiguous prefix of matching rows. When full, it can absorb repeats of groups already shown until it reaches the next new group or the raw read boundary. The cursor is the last consumed sequence so intervening entries remain reachable. A group can appear again on a later page.
 
 **Live tail.** Each entry is a change of kind `activity`. A mounted history rereads its first page when one arrives. The first page is small, and entries are far fewer than execution changes.
 
@@ -86,7 +95,6 @@ The following have no entry yet:
 
 - delivery stages (`delivery_pr` is a GitHub mirror without an actor);
 - trigger quiet checks;
-- Telegram turns;
-- publishing actions.
+- Telegram turns.
 
 Each joins through `fleet_activity()` when its source table gets a trigger.

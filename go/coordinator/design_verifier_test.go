@@ -170,7 +170,12 @@ FROM (VALUES
  (4, 'provider-ready', '{"state":"ready","revision":"a","expiresAt":4000}'),
  (5, 'provider-ready', '{"state":"ready","revision":"a","expiresAt":5000}'),
  (6, 'pull_request', '{"state":"success","revision":"a"}')
-) seed(i, field, value) ORDER BY i;`+m.body, pgx.QueryExecModeSimpleProtocol)
+) seed(i, field, value) ORDER BY i;
+-- Seed the old History projection explicitly; the current trigger keeps verifier rows in audit only.
+INSERT INTO activity (at, kind, verb, outcome, section, subject, actor, project_id, group_key, detail)
+SELECT at, 'settings', 'changed', 'info', 'system', target, actor, project_id, target || ':' || field,
+       jsonb_build_object('field', field, 'value', value)
+FROM audit_log WHERE target = 'design-verifier:taskqorg/fleet' ORDER BY seq;`+m.body, pgx.QueryExecModeSimpleProtocol)
 			if err != nil {
 				return err
 			}
