@@ -2,16 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 )
 
 // Migrations (docs/designs/fleet-standard.md, S1 "Migrations"): one file per migration in migrations/, named
@@ -113,10 +118,10 @@ func migrationIDs(backupMetadata bool) (string, error) {
 	return strings.Join(ids, "\n"), nil
 }
 
-// schemaMigrationTable creates schema_migration keyed by the migration id, or converts the earlier table keyed by the
+// migrationLedgerDDL initializes both ledgers. It creates schema_migration keyed by ID or converts the earlier ledger keyed by
 // number (version int) in place: each number becomes its id ("120"). version stays as a column generated from a
 // numeric id, so an older coordinator's check (WHERE version = N) and an older updater's max(version) still read it.
-const schemaMigrationTable = `
+const migrationLedgerDDL = `
 CREATE TABLE IF NOT EXISTS schema_migration(
  id text PRIMARY KEY,
  applied_at timestamptz NOT NULL DEFAULT now(),
@@ -133,35 +138,129 @@ BEGIN
   ALTER TABLE schema_migration DROP COLUMN version;
   ALTER TABLE schema_migration ADD COLUMN version int GENERATED ALWAYS AS (CASE WHEN id ~ '^[0-9]+$' THEN id::int END) STORED;
  END IF;
-END $$;`
+END $$;
+CREATE TABLE IF NOT EXISTS schema_file(
+ name text PRIMARY KEY,
+ sha256 text NOT NULL,
+ applied_at timestamptz NOT NULL DEFAULT now()
+);`
 
-// migrate applies the migrations as the owner role: each once, in order, in one transaction that takes the migration
-// lock before it checks schema_migration, so concurrent starts never run one twice. Then applySchemaFiles brings every
-// function, trigger and policy to its one current definition in schema/*.sql.
+const (
+	migrationConnectTimeout = 5 * time.Second
+	migrationRunTimeout     = 10 * time.Minute
+	migrationCancelTimeout  = 5 * time.Second
+)
+
+// The connection uses a socket deadline during authentication, then can cancel SQL with its backend key.
+type migrationContextWatcher struct{ ctxwatch.Handler }
+
+// migrate checks both ledgers without the advisory lock. Pending steps recheck their ledger under the lock.
 // Migration 6's JavaScript document move is a no-op on an empty database and is not ported.
 func migrate(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, migrationRunTimeout)
+	defer cancel()
+
 	ms, err := migrations()
 	if err != nil {
 		return err
 	}
-	if err := applyMigrations(ctx, url, ms); err != nil {
+	files, err := schemaFiles()
+	if err != nil {
 		return err
 	}
-	return applySchemaFiles(ctx, url)
+	conn, err := connectMigration(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer closeMigration(conn)
+
+	current, err := migrationCurrent(ctx, conn, ms, files)
+	if err != nil {
+		return fmt.Errorf("migration startup probe: %w", err)
+	}
+	if !current {
+		if err := applyMigrationSteps(ctx, conn, ms); err != nil {
+			return err
+		}
+		if err := applySchemaFiles(ctx, conn, files); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func connectMigration(ctx context.Context, url string) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	// Append to existing startup options and enforce the migration settings even if the URL specifies them.
+	for _, key := range []string{"jit", "lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout"} {
+		delete(cfg.RuntimeParams, key)
+	}
+	cfg.RuntimeParams["options"] = strings.TrimSpace(cfg.RuntimeParams["options"] +
+		" -c jit=off -c lock_timeout=30s -c statement_timeout=2min -c idle_in_transaction_session_timeout=30s")
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+	var watcher *migrationContextWatcher
+	cfg.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+		watcher = &migrationContextWatcher{Handler: &pgconn.DeadlineContextWatcherHandler{Conn: conn.Conn()}}
+		return watcher
+	}
+	ctx, cancel := context.WithTimeout(ctx, migrationConnectTimeout)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	watcher.Handler = &pgconn.CancelRequestContextWatcherHandler{Conn: conn.PgConn(), DeadlineDelay: migrationCancelTimeout}
+	return conn, nil
+}
+
+func closeMigration(conn *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), migrationCancelTimeout)
+	defer cancel()
+	_ = conn.Close(ctx)
+}
+
+func migrationCurrent(ctx context.Context, conn *pgx.Conn, ms []migration, files []schemaFile) (bool, error) {
+	params := db.MigrationCurrentParams{
+		Ids:    make([]string, len(ms)),
+		Names:  make([]string, len(files)),
+		Hashes: make([]string, len(files)),
+	}
+	for i, m := range ms {
+		params.Ids[i] = m.id
+	}
+	for i, file := range files {
+		params.Names[i], params.Hashes[i] = file.name, file.hash
+	}
+	current, err := db.New(conn).MigrationCurrent(ctx, params)
+	var pgErr *pgconn.PgError
+	// A fresh database lacks the ledgers. A numbered ledger lacks schema_migration.id.
+	if errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703") {
+		return false, nil
+	}
+	return current, err
 }
 
 // applyMigrations applies the migrations schema_migration does not list yet, in the order given.
 func applyMigrations(ctx context.Context, url string, ms []migration) error {
-	conn, err := pgx.Connect(ctx, url)
+	ctx, cancel := context.WithTimeout(ctx, migrationRunTimeout)
+	defer cancel()
+	conn, err := connectMigration(ctx, url)
 	if err != nil {
 		return err
 	}
-	defer conn.Close(ctx)
+	defer closeMigration(conn)
+	return applyMigrationSteps(ctx, conn, ms)
+}
+
+func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
 	if err := migrateLocked(ctx, conn, func(_ *db.Queries, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, schemaMigrationTable, pgx.QueryExecModeSimpleProtocol)
+		_, err := tx.Exec(ctx, migrationLedgerDDL, pgx.QueryExecModeSimpleProtocol)
 		return err
 	}); err != nil {
-		return errors.New("schema_migration: " + err.Error())
+		return fmt.Errorf("migration ledgers: %w", err)
 	}
 	for _, m := range ms {
 		err := migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
@@ -187,7 +286,54 @@ func applyMigrations(ctx context.Context, url string, ms []migration) error {
 			return q.MigrationRecord(ctx, m.id)
 		})
 		if err != nil {
-			return errors.New("migration " + m.id + ": " + err.Error())
+			return fmt.Errorf("migration %s: %w", m.id, err)
+		}
+	}
+	return nil
+}
+
+// The canonical definitions load in dependency order.
+//
+//go:embed schema/*.sql
+var schemaFS embed.FS
+
+var schemaFileOrder = []string{"functions.sql", "triggers.sql", "policies.sql"}
+
+type schemaFile struct {
+	name string
+	body string
+	hash string
+}
+
+func schemaFiles() ([]schemaFile, error) {
+	files := make([]schemaFile, 0, len(schemaFileOrder))
+	for _, name := range schemaFileOrder {
+		body, err := schemaFS.ReadFile("schema/" + name)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, schemaFile{name: name, body: string(body), hash: fmt.Sprintf("%x", sha256.Sum256(body))})
+	}
+	return files, nil
+}
+
+func applySchemaFiles(ctx context.Context, conn *pgx.Conn, files []schemaFile) error {
+	for _, file := range files {
+		err := migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
+			have, err := q.SchemaFileHash(ctx, file.name)
+			if err == nil && have == file.hash {
+				return nil
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.Exec(ctx, file.body, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			return q.SchemaFileRecord(ctx, db.SchemaFileRecordParams{Name: file.name, Sha256: file.hash})
+		})
+		if err != nil {
+			return fmt.Errorf("schema/%s: %w", file.name, err)
 		}
 	}
 	return nil

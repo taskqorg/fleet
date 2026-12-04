@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"embed"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -536,60 +534,25 @@ func onEnd(tx pgx.Tx, fn func(committed bool)) {
 	*hooks = append(*hooks, fn)
 }
 
-// migrateLocked runs fn in one transaction holding the migration lock (GLOBAL), so concurrent starts apply each step once.
+// migrateLocked runs a step under GLOBAL, so concurrent starts apply it once.
 func migrateLocked(ctx context.Context, conn *pgx.Conn, fn func(q *db.Queries, tx pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		q := db.New(tx)
-		if err := q.AdvisoryXactLock(ctx, GLOBAL); err != nil {
-			return err
-		}
-		return fn(q, tx)
-	})
-}
-
-// The current definitions of functions, triggers and policies (S1): functions first, which the triggers and policies call.
-//
-//go:embed schema/*.sql
-var schemaFS embed.FS
-
-var schemaFileOrder = []string{"functions.sql", "triggers.sql", "policies.sql"}
-
-// applySchemaFiles runs each schema/*.sql file whose content schema_file does not record yet, in one transaction under
-// the migration lock, and records its hash: an unchanged file is not run again, so a start takes no table lock.
-func applySchemaFiles(ctx context.Context, url string) error {
-	conn, err := pgx.Connect(ctx, url)
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "CREATE TABLE IF NOT EXISTS schema_file(name text PRIMARY KEY,sha256 text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())"); err != nil {
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), migrationCancelTimeout)
+		defer cancel()
+		_ = tx.Rollback(cleanupCtx)
+	}()
+	q := db.New(tx)
+	if err := q.AdvisoryXactLock(ctx, GLOBAL); err != nil {
 		return err
 	}
-	for _, name := range schemaFileOrder {
-		body, err := schemaFS.ReadFile("schema/" + name)
-		if err != nil {
-			return err
-		}
-		sum := fmt.Sprintf("%x", sha256.Sum256(body))
-		err = migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
-			if have, err := q.SchemaFileHash(ctx, name); err == nil && have == sum || err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			// A policy is replaced under its table's exclusive lock: a start waits for no long reader past this; it fails
-			// and the next start applies the file.
-			if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '30s'"); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, string(body), pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
-			}
-			return q.SchemaFileRecord(ctx, db.SchemaFileRecordParams{Name: name, Sha256: sum})
-		})
-		if err != nil {
-			return errors.New("schema/" + name + ": " + err.Error())
-		}
+	if err := fn(q, tx); err != nil {
+		return err
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // unscoped runs fn with the transaction's row scope widened to '*' and restores the person's scope after it:
