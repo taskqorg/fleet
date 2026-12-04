@@ -241,6 +241,77 @@ func TestLiveTriad(t *testing.T) {
 
 }
 
+// Cost & Waste uses the task's delivery boundary and gives failed attempts precedence.
+func TestLiveWasteSpendDeliveryAttribution(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	to := time.Now().UTC().Truncate(time.Hour)
+	cases := []struct {
+		name, project, runState   string
+		acceptedMinute, endMinute int
+		siteRelease, rejected     bool
+		want                      string
+	}{
+		{"site-confirmed", "fleet", "succeeded", 10, 20, true, false, "delivered"},
+		{"after-site-confirmation", "fleet", "succeeded", 30, 21, true, false, "unattributed"},
+		{"accepted", "desiign", "succeeded", 20, 20, false, false, "delivered"},
+		{"after-acceptance", "desiign", "succeeded", 20, 21, false, false, "unattributed"},
+		{"state-timestamp", "desiign", "succeeded", 0, 30, false, false, "delivered"},
+		{"fleet-without-release", "fleet", "succeeded", 20, 20, false, false, "delivered"},
+		{"failed", "desiign", "failed", 20, 15, false, false, "failed"},
+		{"rejected", "desiign", "succeeded", 20, 15, false, true, "failed"},
+	}
+	from := to.Add(-time.Duration(len(cases)) * time.Hour)
+	for i, tc := range cases {
+		hour := from.Add(time.Duration(i) * time.Hour)
+		at := func(minute int) time.Time { return hour.Add(time.Duration(minute) * time.Minute) }
+		var acceptedAt *time.Time
+		if tc.acceptedMinute > 0 {
+			acceptedAt = ptr(at(tc.acceptedMinute))
+		}
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,created_at,accepted_at,state_at)
+			VALUES($1,$2,$1,'completed',$3,$4,$5)`, tc.name, tc.project, hour, acceptedAt, at(30))
+		run := tc.name + "-run"
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at)
+			VALUES($1,'agent_run',$2,'confirmed',$3,$4,$5,$6)`, run, tc.runState, tc.project, tc.name, at(5), at(tc.endMinute))
+		lifecycleSQL(t, e, `UPDATE execution_spend SET cost_currency='USD',cost_value=1,cost_unpriced=0,stale=false,payload=NULL
+			WHERE execution_id=$1`, run)
+		if tc.siteRelease {
+			target := strings.Repeat("a", 40)
+			lifecycleSQL(t, e, `INSERT INTO delivery_release(id,tag,payload,project_id) VALUES($1,$1,$2,'fleet')`, tc.name,
+				map[string]any{"target": target, "uiOnSite": at(20).Format(time.RFC3339)})
+			lifecycleSQL(t, e, `INSERT INTO task_site_release(task_id,project_id,pr_number,pr_url,merge_sha,head_sha,release_tag,release_target)
+				VALUES($1,'fleet',$2,$1,$3,$3,$1,$3)`, tc.name, i+1, target)
+		}
+		if tc.rejected {
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,project_id,task_id,execution_id,text,answer,answered_at)
+				VALUES($1,'acceptance','answered',$2,$3,$4,'Offer the result','rejected',$5)`, tc.name+"-offer", tc.project, tc.name, run, at(18))
+		}
+	}
+
+	var got contract.AnalyticsLiveIndicesReply
+	e.opInto(t, "analytics_live_indices", map[string]any{
+		"triad": true, "window": map[string]string{"from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339)},
+	}, e.ownerHeaders(), &got)
+	if len(got.Waste) != len(cases) {
+		t.Fatalf("got %d spend hours, want %d", len(got.Waste), len(cases))
+	}
+	for i, tc := range cases {
+		point := got.Waste[i]
+		for category, usd := range map[string]*float64{
+			"delivered": point.DeliveredUsd, "unattributed": point.UnattributedUsd,
+			"failed": point.FailedUsd, "progress": point.InProgressUsd,
+		} {
+			var want float64
+			if category == tc.want {
+				want = 1
+			}
+			if valueOr(usd) != want {
+				t.Errorf("%s %s spend: got %g USD, want %g USD", tc.name, category, valueOr(usd), want)
+			}
+		}
+	}
+}
+
 func TestLiveLeadStagesFollowMedianTask(t *testing.T) {
 	hour := time.Unix(0, 0)
 	got := liveLeadPoint(hour, []db.LiveLeadTasksRow{

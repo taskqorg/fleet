@@ -498,7 +498,7 @@ WITH relevant AS MATERIALIZED (
               AND e.ended_at <= $1::pg_catalog.timestamptz
               AND (e.state = 'succeeded' OR e.last_seen_at IS NOT NULL OR sp.cost_value > 0)))
       AND ($3::text IS NULL OR e.project_id = $3::text)
-), rated AS (
+), rated AS MATERIALIZED (
     SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.priced, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
         WHEN e.state IN ('failed','cancelled')
@@ -512,6 +512,9 @@ WITH relevant AS MATERIALIZED (
                     WHERE sr.task_id=e.task_id AND r.tombstoned_at IS NULL
                       AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
                       AND e.ended_at <= (r.payload->>'uiOnSite')::pg_catalog.timestamptz)
+          THEN 'delivered'
+        WHEN t.state = 'completed' AND e.ended_at <= coalesce(t.accepted_at, t.state_at)
+          AND NOT EXISTS (SELECT 1 FROM task_site_release sr WHERE sr.task_id=t.id)
           THEN 'delivered'
         WHEN (e.task_id IS NOT NULL AND t.id IS NULL) OR t.state IN ('completed','failed','cancelled') THEN 'unattributed'
         ELSE 'progress'
@@ -554,6 +557,7 @@ type LiveWasteSpendRow struct {
 	IncompleteRuns int64
 }
 
+// Classify each relevant run once before the hourly fan-out and aggregation.
 func (q *Queries) LiveWasteSpend(ctx context.Context, arg LiveWasteSpendParams) ([]LiveWasteSpendRow, error) {
 	rows, err := q.db.Query(ctx, liveWasteSpend, arg.WinTo, arg.WinFrom, arg.ProjectID)
 	if err != nil {
