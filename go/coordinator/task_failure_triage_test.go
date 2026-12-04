@@ -274,11 +274,23 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 	var task contract.TaskDetail
 	e.opInto(t, "task_update", doc{"taskId": "room-failure", "action": "fail"}, h, &task)
 	id := task.Questions[0].Id
+	var withdrawal contract.QuestionsWithdrawReply
+	e.opInto(t, "questions_withdraw", doc{"ids": []string{id}, "reason": "fixture"}, h, &withdrawal)
+	if len(withdrawal.Skipped) != 1 || withdrawal.Skipped[0].State != "open" {
+		t.Fatalf("withdrawal should skip this open task decision: %+v", withdrawal)
+	}
 	queue := func(choice, expected string) {
 		t.Helper()
 		var prefs contract.PersonSettings
 		e.opInto(t, "person_settings_set", doc{"telegramNotify": doc{"choice": choice}}, h, &prefs)
 		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			run, err := q.db().TelegramSessionRun(q.ctx(), strPtr("room-conversation"))
+			if err != nil || run.OpenQuestions != 0 {
+				return fmt.Errorf("task triage counted as a conversation question: %d, %v", run.OpenQuestions, err)
+			}
+			if triage, _, err := telegramRoomFailureSendAllowed(q, "removed-question", "room-work", now); triage || err != nil {
+				return fmt.Errorf("missing ordinary question changed legacy delivery: triage=%t, %v", triage, err)
+			}
 			if err := telegramQueueRoomDecisions(q, now); err != nil {
 				return err
 			}

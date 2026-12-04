@@ -415,7 +415,7 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskQuestionLock :one
-SELECT project_id,state FROM question WHERE id=$1 AND NOT (data ? 'taskFailureTriage') FOR UPDATE;
+SELECT project_id, state, (data ? 'taskFailureTriage')::boolean AS task_failure_triage FROM question WHERE id=$1 FOR UPDATE;
 
 -- name: TaskAgentQuestionProject :one
 -- An agent's question and the project of its question or session.

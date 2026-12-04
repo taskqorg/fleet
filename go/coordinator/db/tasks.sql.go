@@ -1639,18 +1639,19 @@ func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsert
 }
 
 const taskQuestionLock = `-- name: TaskQuestionLock :one
-SELECT project_id,state FROM question WHERE id=$1 AND NOT (data ? 'taskFailureTriage') FOR UPDATE
+SELECT project_id, state, (data ? 'taskFailureTriage')::boolean AS task_failure_triage FROM question WHERE id=$1 FOR UPDATE
 `
 
 type TaskQuestionLockRow struct {
-	ProjectID *string
-	State     QuestionState
+	ProjectID         *string
+	State             QuestionState
+	TaskFailureTriage bool
 }
 
 func (q *Queries) TaskQuestionLock(ctx context.Context, id string) (TaskQuestionLockRow, error) {
 	row := q.db.QueryRow(ctx, taskQuestionLock, id)
 	var i TaskQuestionLockRow
-	err := row.Scan(&i.ProjectID, &i.State)
+	err := row.Scan(&i.ProjectID, &i.State, &i.TaskFailureTriage)
 	return i, err
 }
 

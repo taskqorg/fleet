@@ -18,8 +18,9 @@ const (
 )
 
 type taskFailureTriage struct {
-	Title        string `json:"title"`
-	FollowUpCode string `json:"followUpCode,omitempty"`
+	Title         string `json:"title"`
+	FollowUpCode  string `json:"followUpCode,omitempty"`
+	RoomSessionID string `json:"roomSessionId,omitempty"`
 }
 
 func recordTaskFailure(q *Request, t db.Task) error {
@@ -45,8 +46,10 @@ func recordTaskFailure(q *Request, t db.Task) error {
 	// question ID is also the durable identity of its PilotQ card.
 	return q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{
 		ID: newID(), Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
-		SessionID: strPtr(roomSession), Text: reason, Options: jsonBytes([]string{retryFailedTask, ackFailedTask}),
-		Data: jsonBytes(questionData{HumanOnly: true, TaskFailureTriage: &taskFailureTriage{Title: t.Title}}),
+		Text: reason, Options: jsonBytes([]string{retryFailedTask, ackFailedTask}),
+		Data: jsonBytes(questionData{HumanOnly: true, TaskFailureTriage: &taskFailureTriage{
+			Title: t.Title, RoomSessionID: roomSession,
+		}}),
 	})
 }
 
@@ -127,14 +130,18 @@ func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFai
 func telegramRoomFailureSendAllowed(q *Request, questionID, workID string, now time.Time) (triage, allowed bool, err error) {
 	row, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return true, false, nil
+		return false, false, nil
 	}
 	if err != nil {
 		return false, false, err
 	}
-	var data telegramDecisionData
-	if err := json.Unmarshal(row.Data, &data); err != nil || data.TaskFailureTriage == nil {
-		return false, false, err
+	raw := recOf(json.RawMessage(row.Data))["taskFailureTriage"]
+	if !jsonGiven(raw) {
+		return false, false, nil
+	}
+	var decision taskFailureTriage
+	if err := json.Unmarshal(raw, &decision); err != nil {
+		return true, false, err
 	}
 	if row.State != "open" || workID == "" {
 		return true, false, nil
@@ -143,7 +150,7 @@ func telegramRoomFailureSendAllowed(q *Request, questionID, workID string, now t
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, false, nil
 	}
-	if err != nil || work.ClosedAt != nil || work.SessionID != deref(row.SessionID) {
+	if err != nil || work.ClosedAt != nil || work.SessionID != decision.RoomSessionID {
 		return true, false, err
 	}
 	creator := q.peopleSnapshot().person(work.CreatedBy)

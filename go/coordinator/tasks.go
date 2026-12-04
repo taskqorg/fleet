@@ -2793,7 +2793,7 @@ func init() {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return out, err
 			}
-			if err != nil || row.State != db.QuestionStateOpen {
+			if err != nil || row.State != db.QuestionStateOpen || row.TaskFailureTriage {
 				state := "unknown"
 				if err == nil {
 					state = string(row.State)
