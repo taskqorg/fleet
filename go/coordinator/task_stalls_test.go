@@ -61,7 +61,7 @@ func TestAwaitingRecoveryWorkStall(t *testing.T) {
 		t.Helper()
 		var p db.Problem
 		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
-			p, err = q.db().TaskWorkStallProblem(q.ctx(), id)
+			p, err = q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "stalled"))
 			return err
 		}); err != nil || deref(p.StallStage) != want {
 			t.Fatalf("want %s stall, got %s (%v)", want, deref(p.StallStage), err)
