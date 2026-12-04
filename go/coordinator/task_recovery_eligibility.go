@@ -13,15 +13,18 @@ import (
 
 var errRecoveryDeliveryPending = fail(409, "The task's delivery is still pending")
 
-// The duty read shares the recovery policy in a read-only snapshot. Apply still
+// The recovery read shares the recovery policy in a read-only snapshot. Apply still
 // rechecks under its locks and performs the normal admission and transitions.
 func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*contract.ProblemRecoveryEligibility, error) {
 	bot, _ := problemCaller(q)
-	if !assignedRecoveryBot(q, p, bot) {
-		return nil, nil
-	}
-	if err := checkRecoveryDuty(q, p, bot); err != nil {
-		return recoveryEligibilityRefusal("unauthorized", err)
+	actions := []string{"retry", "offer", "fail"}
+	if assignedRecoveryBot(q, p, bot) {
+		if err := checkRecoveryDuty(q, p, bot); err != nil {
+			return recoveryEligibilityRefusal("unauthorized", err)
+		}
+		actions = append(actions, "supersede")
+	} else if allowed, err := recoveryOperatorAllowed(q, p); err != nil || !allowed {
+		return nil, err
 	}
 	t, latest, kind, err := recoveryTarget(q, p, false)
 	if err != nil {
@@ -32,7 +35,7 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		return recoveryEligibilityRefusal(state, err)
 	}
 	out := &contract.ProblemRecoveryEligibility{State: "current"}
-	for _, action := range []string{"retry", "offer", "fail", "supersede"} {
+	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
 		err := recoveryControlReady(q, t, latest, kind, action, false)
 		if err == nil {

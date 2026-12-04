@@ -549,8 +549,11 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		return contract.ProblemGetReply{}, err
 	}
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
-	if p.Source == "task-recovery" && q.agent != "" {
+	if p.Source == "task-recovery" {
 		out.Recovery, err = problemRecoveryEligibility(q, p, r)
+	}
+	if err == nil && out.Recovery == nil && q.person != nil && q.person.MachineProjects != nil {
+		return contract.ProblemGetReply{}, errNotFound
 	}
 	return out, err
 }

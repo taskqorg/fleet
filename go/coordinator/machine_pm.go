@@ -43,7 +43,7 @@ func machineGrantPermits(p *Person, operation string) bool {
 		return false
 	}
 	switch operation {
-	case "changes_since", "task_create", "task_update", "task_take", "task_hold", "task_release", "task_cancel", "task_request_acceptance",
+	case "changes_since", "problem_get", "problem_recover", "task_create", "task_update", "task_take", "task_hold", "task_release", "task_cancel", "task_request_acceptance",
 		"session_start", "message_send", "question_answer", "questions_answer", "reply":
 		return true
 	}

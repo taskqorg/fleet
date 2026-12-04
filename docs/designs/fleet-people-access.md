@@ -77,6 +77,8 @@ Named project grants admit only those projects. The machine operator's `project:
 
 A machine operator reads scoped tasks, conversations, results and questions. It can create or edit tasks, take direction, pause, resume, hold, release and cancel them. It starts and messages task conversations it directs using the project's roles. After taking a task from another principal, it starts its own conversation on the same task. The previous conversation retains its original director and native context. It may answer technical questions and request or accept eligible results. Machine-created tasks start held unless the caller explicitly releases or opts into work. The existing task lifecycle and project checks apply.
 
+A machine operator acting directly may read recovery eligibility and apply the operator actions defined by [task recovery](fleet-system-management.md#work-stalls) for a project task it directs.
+
 Machine operators can poll `changes_since`. The feed covers task, conversation, event, execution, artifact and technical or result-question changes in granted projects. The authenticated machine must currently direct the task or conversation. Changes tied to a task conversation require both the task and conversation to be under its direction. The feed excludes human-only questions, administrative approvals and questions addressed to another identity. The same scope governs the head, cursor lookup, pages and held state. A cursor outside the current scope requests a resync at the scoped head.
 
 A worker running under a machine operator can report its own execution result through the authenticated host's execution-bound `worker_done` tool.

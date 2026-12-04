@@ -181,8 +181,9 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 					}
 					var direct contract.ProblemGetReply
 					e.opInto(t, "problem_get", doc{"id": problem}, headers, &direct)
-					if direct.Recovery != nil {
-						t.Fatal("person received eligibility reserved for duty")
+					if direct.Recovery == nil || direct.Recovery.State != "current" || len(direct.Recovery.Actions) != 3 ||
+						slices.ContainsFunc(direct.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool { return a.Action == "supersede" }) {
+						t.Fatalf("full-access operator did not receive the scoped recovery preview: %+v", direct.Recovery)
 					}
 				}
 			} else if deref(recovery.Reason) != tc.blockedReason || len(recovery.Actions) != 0 {
@@ -239,5 +240,98 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 				t.Fatalf("want a human-only offer, got humanOnly=%t, task %s, offers %+v", humanOnly, task.State, open.Questions)
 			}
 		})
+	}
+}
+
+// A scoped operator can use the duty checks for tasks it directs. The
+// operator's read, mutation and audit share the same scope.
+func TestTaskOperatorProblemRecovery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const machine, project, client = "fleet-machine-recovery", "desiign", "invented-recovery.access"
+	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles,owner,loaded_at) VALUES($1,$1,ARRAY['operator'],false,now())`, machine)
+	lifecycleSQL(t, e, `INSERT INTO service_grant(name,project_id,request_id,asked_by,role,project_ids,approved_at,adopted_at,expires_at,provider_check,binding_check,client_id)
+		VALUES($1,$2,'invented-recovery',$3,'operator',ARRAY[$2],now(),now(),now()+interval '1 hour','','',$4)`, machine, project, testOwnerEmail, client)
+	if err := e.app.loadMachinePeople(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := e.ownerHeaders()
+	h["X-Fleet-Person"] = client
+	newProblem := func(t *testing.T, project, director, state, cause string) (string, string, string) {
+		t.Helper()
+		task, sid, run := newID(), newID(), newID()
+		wait := awaitingRecovery
+		if state == "succeeded" {
+			wait = awaitingResult
+		}
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,directed_by,state,wait_reason)
+			VALUES($1,$1,$2,$3,'waiting',$4)`, task, project, director, wait)
+		lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid, task, project, director)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at)
+			VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,$5,$6,now()-interval '1 minute',now())`, run, state, task, sid, project, director)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			row, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			return taskRecoveryProblem(q, row, run, sid, "Recovery authority fixture", cause)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return task, sid, assertTaskRecoveryProblem(t, e, task, cause, "Recovery authority fixture")
+	}
+	const reason = "Recovered existing task evidence."
+	for _, tc := range []struct{ action, state, cause string }{
+		{"retry", "failed", "run_failed"},
+		{"offer", "succeeded", "missing_result"},
+		{"fail", "failed", "run_failed"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			task, sid, problem := newProblem(t, project, machine, tc.state, tc.cause)
+			var preview contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": problem}, h, &preview)
+			if preview.Recovery == nil || preview.Recovery.State != "current" ||
+				!slices.ContainsFunc(preview.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool { return a.Action == tc.action && a.Status == "eligible" }) ||
+				slices.ContainsFunc(preview.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool { return a.Action == "supersede" }) {
+				t.Fatalf("incorrect recovery preview: %+v", preview.Recovery)
+			}
+			if tc.action == "fail" {
+				args := doc{"id": problem, "action": "supersede", "reason": reason, "sourceTaskId": newID(), "prUrl": "https://github.com/example/project/pull/1"}
+				if status, _ := e.callJSON(t, "POST", "/api/ops/problem_recover", args, h); status != 403 {
+					t.Fatalf("operator supersession returned %d", status)
+				}
+				lifecycleSQL(t, e, `UPDATE task SET state='paused' WHERE id=$1`, task)
+				if status, _ := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "fail", "reason": reason}, h); status != 409 {
+					t.Fatalf("operator recovery bypassed the pause: %d", status)
+				}
+				lifecycleSQL(t, e, `UPDATE task SET state='waiting' WHERE id=$1`, task)
+			}
+			var result contract.ProblemRecoverReply
+			e.opInto(t, "problem_recover", doc{"id": problem, "action": tc.action, "reason": reason}, h, &result)
+			if result.Problem.State != "closed" || tc.action == "offer" && result.QuestionId == nil {
+				t.Fatalf("recovery did not settle: %+v", result)
+			}
+			if tc.action == "retry" {
+				var actualDirector, actualSession string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT directed_by,session_id FROM execution WHERE id=$1`, result.ExecutionId).
+					Scan(&actualDirector, &actualSession)
+				if err != nil || actualDirector != machine || actualSession != sid {
+					t.Fatalf("retry did not preserve its director and conversation: %s %s %v", actualDirector, actualSession, err)
+				}
+			}
+			var actor string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor FROM audit_log WHERE target=$1 AND field='recovery'`, "task:"+task).
+				Scan(&actor); err != nil || actor != machine {
+				t.Fatalf("recovery actor = %q (%v)", actor, err)
+			}
+		})
+	}
+	for _, tc := range []struct{ project, director string }{{project, testOwnerEmail}, {"fleet", machine}} {
+		_, _, problem := newProblem(t, tc.project, tc.director, "failed", "run_failed")
+		if status, _ := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": problem}, h); status != 404 {
+			t.Fatalf("out-of-scope problem read returned %d", status)
+		}
+		if status, _ := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "fail", "reason": reason}, h); status != 403 && status != 404 {
+			t.Fatalf("out-of-scope recovery returned %d", status)
+		}
 	}
 }

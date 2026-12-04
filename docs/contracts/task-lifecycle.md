@@ -37,7 +37,7 @@ With automatic delivery acceptance on, known PR results wait for delivery. `flee
 
 An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
 
-When a project explicitly sets `integration.autoAccept: true`, an eligible nonvisual result offered by an agent through `task_request_acceptance` or by project duty through `problem_recover` completes the task and returns an answered acceptance record. Fleet records the requesting actor, selected execution and accepted artifacts in the same transaction. Known PRs and required live checks still need verified delivery. An outstanding human-only or earlier-result offer and a prior rejection of the selected result retain their authority.
+When a project explicitly sets `integration.autoAccept: true`, an eligible nonvisual result offered through `task_request_acceptance` or an authorized `problem_recover` completes the task and returns an answered acceptance record. Fleet records the requesting actor, selected execution and accepted artifacts in the same transaction. Known PRs and required live checks still need verified delivery. An outstanding human-only or earlier-result offer and a prior rejection of the selected result retain their authority.
 
 The operation offers results to people when project auto-acceptance is disabled or unset, when the task requires visual or human acceptance, or when the task sets `autoAccept: false`. A direct operator request still opens an offer.
 
@@ -91,7 +91,9 @@ Open one Problem per task and cause for missing results, failed runs, incomplete
 
 [Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results under the project and task acceptance rules, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
-An assigned duty bot can explicitly retry a failed agent run marked `unknown:abandoned` through its current `abandoned` Problem. The bot records its verification of zero external side effects in the audited retry reason. Fleet checks for unreconciled replay receipts, retained delivery proof and forge references, and refuses retry if any exist. The retry uses the existing session, authority and recovery budget. The abandoned run retains its original observation. Automatic recovery and owner stall retries still require a confirmed outcome.
+A project task operator acting directly can also retry, offer or fail through `problem_recover`, using the same current evidence and eligibility as duty. Fleet requires current project access and task direction for a scoped operator. A full-access operator can recover a task in any project. Supersession remains a duty action. Verified delivery continues through automatic reconciliation.
+
+An authorized `problem_recover` caller can explicitly retry a failed agent run marked `unknown:abandoned` through its current `abandoned` Problem. The caller records its verification of zero external side effects in the audited retry reason. Fleet checks for unreconciled replay receipts, retained delivery proof and forge references, and refuses retry if any exist. The retry uses the existing session, authority and recovery budget. The abandoned run retains its original observation. Automatic recovery and owner stall retries still require a confirmed outcome.
 
 An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Apply global Problem work codes in the bot's project. System fallback alone grants no session access.
 
