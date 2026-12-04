@@ -41,16 +41,23 @@ jobs:
       # Restore on every event. Only main refreshes the shared build cache, so short-lived refs don't fill the cache store.
       - uses: actions/cache/restore@v4
         id: go-build-cache
+        timeout-minutes: 4
+        continue-on-error: true
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-check-${{ hashFiles('go/**') }}
           restore-keys: go-check-
+      # A stopped or failed extraction can leave partial files even when the action reports a miss.
+      - name: Clear Go caches when no restore completed
+        if: steps.go-build-cache.outputs.cache-matched-key == ''
+        working-directory: go
+        run: go clean -cache -modcache
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run scripts/check.sh go (cache ${{ steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
+      - name: Run scripts/check.sh go (cache ${{ steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
         run: scripts/check.sh go
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
