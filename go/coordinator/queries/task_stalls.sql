@@ -50,18 +50,6 @@ WITH signals AS (
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
-    AND (q.id IS NOT NULL OR t.wait_reason IS DISTINCT FROM 'awaiting recovery' OR (
-      NOT EXISTS (SELECT 1 FROM execution active
-        WHERE active.tombstoned_at IS NULL AND active.state IN ('preparing','running','waiting')
-          AND (active.task_id=t.id OR (active.task_id IS NULL AND EXISTS (
-            SELECT 1 FROM session s WHERE s.id=active.session_id AND s.task_id=t.id))))
-      AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
-        WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
-      AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.task_id=t.id AND w.disposition IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM question human WHERE human.task_id=t.id AND human.state='open' AND human.tombstoned_at IS NULL
-        AND (coalesce(human.addressed_to,'') NOT LIKE 'bot:%' OR human.kind='secret'
-          OR human.data ?| ARRAY['approval','deliveryAuthority','escalation']))
-    ))
 )
 SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;
 
