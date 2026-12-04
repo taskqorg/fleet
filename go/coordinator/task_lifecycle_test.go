@@ -1477,11 +1477,20 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		}
 		checkRetry("blocked", "The automatic recovery turn ended without new verified progress.")
 		recover(dutyRun, problem, "retry", 409) // second turn needs verified progress
+		stale := newID()
+		lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,text,asked_by,data)
+			SELECT $1,'operator_decision',project_id,'Retry the failed turn','fleet',
+			       jsonb_build_object('stallEscalation',true,'escalation','work-stall','problemId',id)
+			FROM problem WHERE id=$2`, stale, problem)
 		failed := recover(dutyRun, problem, "fail", 200)
 		var detail contract.TaskDetail
 		e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
-		if detail.State != "failed" || failed.Problem.Note != "Verified local fixture evidence" {
+		if detail.State != "failed" || failed.Problem.State != "closed" || failed.Problem.Note != "Verified local fixture evidence" {
 			t.Fatalf("idle failure or its reason was not retained: %s, %+v", detail.State, failed.Problem)
+		}
+		e.opInto(t, "questions_list", doc{"questionId": stale}, h, &qrows)
+		if len(qrows.Questions) != 1 || qrows.Questions[0].State != "withdrawn" {
+			t.Fatalf("duty failure left its generated recovery decision open: %+v", qrows)
 		}
 		if !slices.ContainsFunc(detail.Questions, func(question contract.QuestionRow) bool {
 			return question.State == "open" && question.Text == "Verified local fixture evidence"

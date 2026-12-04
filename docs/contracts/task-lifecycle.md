@@ -57,6 +57,8 @@ Operators may reject an open offer after its result loses eligibility. Reject on
 
 ## Recovery and reconciliation
 
+A task's terminal transition withdraws open Fleet-generated recovery decisions for that task. Closing a Problem withdraws its generated work-stall decision. Both record the withdrawal reason in question history and audit. The lifecycle audit reconciles older open cards against the same terminal state. Terminal failure triage and genuine product, authority and acceptance decisions retain their existing authority.
+
 Before continuing a task session, [reconcile](../designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 
 Delivery polling follows the task's exact linked pull request after the worker exits. For Fleet pull requests outside the recent forge window, reconcile retained merge and release history with verified commit ancestry and current installation evidence. Store the proof and schedule result reconciliation together. On startup, replay the last durable delivery snapshot and requeue idle waiting tasks with retained verified delivery, including when an earlier wake already finished.

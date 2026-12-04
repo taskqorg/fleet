@@ -113,6 +113,9 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		return "", err
 	}
 	if e.TaskID != "" {
+		if !openTask[string(t.State)] {
+			return "", nil
+		}
 		_, _, err := stallRetryLatest(q, t, *d.Key, ownerStallRetry)
 		if err != nil {
 			var refusal *HTTPError

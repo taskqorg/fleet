@@ -12,6 +12,60 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const staleRecoveryDecisions = `-- name: StaleRecoveryDecisions :many
+SELECT q.id, q.project_id, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
+  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason
+FROM question q
+LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
+LEFT JOIN task t ON t.id=coalesce(nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId',q.task_id)
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' AND q.asked_by='fleet'
+ AND NOT (q.data ? 'taskFailureTriage')
+ AND (
+  (q.data->>'stallEscalation'='true' AND q.data->>'escalation' IN ('work-stall','only-you')
+    AND (p.state='closed' OR t.state IN ('completed','failed','cancelled')))
+  OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
+    AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
+    AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
+ )
+ AND ($1::text IS NULL OR t.id=$1::text)
+ AND ($2::text[] IS NULL OR p.id=ANY($2::text[]))
+ORDER BY q.seq LIMIT $3::int
+`
+
+type StaleRecoveryDecisionsParams struct {
+	TaskID     *string
+	ProblemIds []string
+	Lim        *int32
+}
+
+type StaleRecoveryDecisionsRow struct {
+	ID        string
+	ProjectID *string
+	Reason    string
+}
+
+// A generated stall card can have only a problemId and stall key, without question.task_id.
+// The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
+func (q *Queries) StaleRecoveryDecisions(ctx context.Context, arg StaleRecoveryDecisionsParams) ([]StaleRecoveryDecisionsRow, error) {
+	rows, err := q.db.Query(ctx, staleRecoveryDecisions, arg.TaskID, arg.ProblemIds, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StaleRecoveryDecisionsRow
+	for rows.Next() {
+		var i StaleRecoveryDecisionsRow
+		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Reason); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskAskerQuestion = `-- name: TaskAskerQuestion :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decision')
  AND asked_by='execution:'||execution_id AND session_id IS NOT NULL
