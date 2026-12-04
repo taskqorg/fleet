@@ -9,6 +9,75 @@ import (
 	"fleet/coordinator/db"
 )
 
+func TestTechnicalBlockerProjectPMEligibility(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "hello-world"
+	const pm, duty, alternate, revoked = "invented-pm", "invented-duty", "invented-other-pm", "invented-revoked-pm"
+	addBot := func(id, projectID, director, assignment string) {
+		t.Helper()
+		lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,$2,$3,1)`, id, projectID, director)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision
+			(bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
+			VALUES ($1,1,$1,'Routing','pm','','',$2::jsonb)`, id, assignment)
+	}
+	addBot(pm, project, testOwnerEmail, `{}`)
+	addBot(duty, project, testOwnerEmail, `{"problems":{"system":true,"projects":["hello-world"]}}`)
+	addBot(alternate, project, testOwnerEmail, `{}`)
+	addBot(revoked, project, "invented-revoked@trial.test", `{}`)
+	addBot("invented-other-project-pm", "fleet", testOwnerEmail, `{}`)
+	lifecycleSQL(t, e, `INSERT INTO youtrack_binding (id, project_id, bot_id, instance, remote_project_id, remote_project_key,
+		issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms)
+		VALUES ('invented-duty-binding', $1, $2, 'example.test', 'invented-project', 'INV', '{}',
+		'invented-bot-user', 'invented-reviewer', $3, 'invented-digest', 0, 0)`, project, duty, testOwnerEmail)
+
+	for _, tc := range []struct {
+		name, want        string
+		eligible, manages []string
+		linkedHandoff     bool
+	}{
+		{name: "Fleet PM and HAL0 share a profile", eligible: []string{pm, duty}, want: pm},
+		{name: "explicit task affinity beats project fallback", eligible: []string{pm, duty}, manages: []string{duty}, want: duty},
+		{name: "active YouTrack handoff beats project fallback", eligible: []string{pm, duty}, linkedHandoff: true, want: duty},
+		{name: "explicit task affinity beats active YouTrack handoff", eligible: []string{pm, duty}, manages: []string{pm}, linkedHandoff: true, want: pm},
+		{name: "equal task affinity stays ambiguous", eligible: []string{pm, duty}, manages: []string{pm, duty}},
+		{name: "equal project affinity stays ambiguous", eligible: []string{pm, alternate, duty}},
+		{name: "director without access cannot outrank an eligible PM", eligible: []string{pm, revoked}, manages: []string{revoked}, want: pm},
+		{name: "Problems duty without task affinity has no eligible PM", eligible: []string{duty, revoked}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, id := range []string{pm, duty, alternate, revoked} {
+				lifecycleSQL(t, e, `UPDATE bot_revision SET profile_id=CASE WHEN $2::boolean THEN 'pm' ELSE 'worker' END WHERE bot_id=$1`,
+					id, slices.Contains(tc.eligible, id))
+			}
+			taskID := newID()
+			lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state) VALUES ($1,$2,'Blocker fixture','in_progress')`, taskID, project)
+			for _, id := range tc.manages {
+				lifecycleSQL(t, e, `INSERT INTO bot_task (bot_id, task_id, project_id, link_kind) VALUES ($1,$2,$3,'managed')`, id, taskID, project)
+			}
+			if tc.linkedHandoff {
+				lifecycleSQL(t, e, `INSERT INTO youtrack_task (instance, issue_id, binding_id, project_id, task_id,
+					decision_ms, assignment_ms, assignment_authorized, issue_updated_ms)
+					VALUES ('example.test', $1, 'invented-duty-binding', $2, $1, 0, 0, true, 0)`, taskID, project)
+			}
+			var holder string
+			req := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+			err := e.appStore.Write(e.ctx, req, nil, func(q *Request) error {
+				var err error
+				holder, err = configureTaskBlocker(q, "technical", &questionAsk{TaskID: taskID, ProjectID: project})
+				return err
+			})
+			if tc.want == "" {
+				var httpErr *HTTPError
+				if holder != "" || !asHTTP(err, &httpErr) || httpErr.Code != 409 {
+					t.Fatalf("unresolved route = %q, %v, want HTTP 409", holder, err)
+				}
+			} else if err != nil || holder != "bot:"+tc.want {
+				t.Fatalf("route = %q, %v, want bot:%s", holder, err, tc.want)
+			}
+		})
+	}
+}
+
 // A policy blocker can look like an incomplete worker turn. Keep the recovery budget untouched until
 // the addressed party answers, then deliver one ordinary continuation even if the answer is replayed.
 func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {

@@ -10,18 +10,21 @@ import (
 )
 
 const projectBlockerPMs = `-- name: ProjectBlockerPMs :many
-SELECT b.id, CASE WHEN EXISTS (
-  SELECT 1 FROM bot_task bt WHERE bt.task_id=$1::text AND bt.bot_id=b.id
-   AND bt.link_kind IN ('created','managed') AND bt.tombstoned_at IS NULL
-) THEN 2 WHEN EXISTS (
-  SELECT 1 FROM youtrack_task yt JOIN youtrack_binding yb ON yb.id=yt.binding_id
-  WHERE yt.task_id=$1::text AND yt.project_id=b.project_id AND yt.tombstoned_at IS NULL
-   AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
-) THEN 1 ELSE 0 END::integer AS affinity
-FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
-WHERE b.project_id=$2::text AND r.profile_id=$3::text AND b.tombstoned_at IS NULL
-ORDER BY affinity DESC,b.id
-LIMIT 2
+WITH candidates AS (
+  SELECT b.id, b.director, r.duty ? 'problems' AS problems_duty, CASE WHEN EXISTS (
+    SELECT 1 FROM bot_task bt WHERE bt.task_id=$1::text AND bt.bot_id=b.id AND bt.project_id=b.project_id
+     AND bt.link_kind IN ('created','managed') AND bt.tombstoned_at IS NULL
+  ) THEN 2 WHEN EXISTS (
+    SELECT 1 FROM youtrack_task yt JOIN youtrack_binding yb ON yb.id=yt.binding_id
+    WHERE yt.task_id=$1::text AND yt.project_id=b.project_id AND yt.tombstoned_at IS NULL
+     AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
+  ) THEN 1 ELSE 0 END::integer AS affinity
+  FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
+  WHERE b.project_id=$2::text AND r.profile_id=$3::text AND b.tombstoned_at IS NULL
+)
+SELECT id, director, affinity FROM candidates
+WHERE affinity > 0 OR NOT problems_duty
+ORDER BY affinity DESC
 `
 
 type ProjectBlockerPMsParams struct {
@@ -32,9 +35,11 @@ type ProjectBlockerPMsParams struct {
 
 type ProjectBlockerPMsRow struct {
 	ID       string
+	Director string
 	Affinity int32
 }
 
+// Task-specific authority can qualify a Problems duty bot. Sharing the PM profile alone cannot.
 func (q *Queries) ProjectBlockerPMs(ctx context.Context, arg ProjectBlockerPMsParams) ([]ProjectBlockerPMsRow, error) {
 	rows, err := q.db.Query(ctx, projectBlockerPMs, arg.TaskID, arg.ProjectID, arg.ProfileID)
 	if err != nil {
@@ -44,7 +49,7 @@ func (q *Queries) ProjectBlockerPMs(ctx context.Context, arg ProjectBlockerPMsPa
 	var items []ProjectBlockerPMsRow
 	for rows.Next() {
 		var i ProjectBlockerPMsRow
-		if err := rows.Scan(&i.ID, &i.Affinity); err != nil {
+		if err := rows.Scan(&i.ID, &i.Director, &i.Affinity); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -645,6 +645,40 @@ func questionOptions(options []string) ([]byte, error) {
 	return jsonBytes(options), nil
 }
 
+func technicalBlockerPM(q *Request, taskID, projectID string) (string, error) {
+	profile := firstString(presetSettingsOf(projectSettingsOf(q, projectID)).Roles["pm"], "pm")
+	bots, err := q.db().ProjectBlockerPMs(q.ctx(), db.ProjectBlockerPMsParams{
+		TaskID: taskID, ProjectID: projectID, ProfileID: profile,
+	})
+	if err != nil {
+		return "", err
+	}
+	var selected db.ProjectBlockerPMsRow
+	for _, bot := range bots {
+		if selected.ID != "" && bot.Affinity < selected.Affinity {
+			break
+		}
+		err := verifyPersonProjectAccess(q, bot.Director, projectID, "Bot director is no longer a person of this Fleet",
+			"Bot director no longer has access to project "+projectID)
+		if err != nil {
+			var httpErr *HTTPError
+			if asHTTP(err, &httpErr) && httpErr.Code == 403 {
+				continue
+			}
+			return "", err
+		}
+		if selected.ID != "" {
+			selected.ID = ""
+			break
+		}
+		selected = bot
+	}
+	if selected.ID == "" {
+		return "", fail(409, "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite.")
+	}
+	return selected.ID, nil
+}
+
 func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
 		return "", err
@@ -660,17 +694,11 @@ func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string,
 	var holder string
 	switch data.Blocker {
 	case "technical":
-		profile := firstString(presetSettingsOf(projectSettingsOf(q, ask.ProjectID)).Roles["pm"], "pm")
-		bots, err := q.db().ProjectBlockerPMs(q.ctx(), db.ProjectBlockerPMsParams{
-			TaskID: task.ID, ProjectID: ask.ProjectID, ProfileID: profile,
-		})
+		botID, err := technicalBlockerPM(q, task.ID, ask.ProjectID)
 		if err != nil {
 			return "", err
 		}
-		if len(bots) == 0 || len(bots) > 1 && bots[0].Affinity == bots[1].Affinity {
-			return "", fail(409, "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite.")
-		}
-		holder = "bot:" + bots[0].ID
+		holder = "bot:" + botID
 	case "product", "authority", "access":
 		holder = ownerEmail(q)
 		if holder == "" {
