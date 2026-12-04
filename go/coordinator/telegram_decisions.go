@@ -56,7 +56,7 @@ func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data
 	people := q.peopleSnapshot()
 	p := people.person(firstString(row.Holder, ownerEmail(q)))
 	if deref(row.AddressedTo) == "" && row.TaskDirector != "" && row.Holder == row.TaskDirector &&
-		p != nil && p.machine() && data.Approval == nil && (row.Kind == "acceptance" || data.HumanOnly) {
+		p != nil && p.machine() && data.Approval == nil && (row.Kind == "acceptance" || row.Kind == "agent_question" || data.HumanOnly) {
 		p = people.person(ownerEmail(q))
 	} else if (row.OutsideProject || row.TaskID == nil) && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
 		p = nil

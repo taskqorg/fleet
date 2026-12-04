@@ -1630,8 +1630,34 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 	}
 }
 
-func TestTelegramMachineDirectedHumanDecisions(t *testing.T) {
+func TestTelegramMachineDirectedAgentQuestionRecipient(t *testing.T) {
+	const machine = "fleet-machine-example"
+	app := &App{}
+	app.publishPeople(map[string]*Person{
+		testOwnerEmail: {Email: testOwnerEmail, Owner: true},
+		machine:        {Email: machine},
+	})
+	q := &Request{app: app}
+	row := db.TelegramPrivateDecisionsRow{
+		Kind: "agent_question", TaskID: new("machine-task"), Project: "hello-world",
+		TaskDirector: machine, Holder: machine,
+	}
+	if recipient := telegramDecisionPerson(q, row, telegramDecisionData{}); recipient == nil || recipient.Email != testOwnerEmail {
+		t.Errorf("unaddressed question: want owner, got %v", recipient)
+	}
+
+	row.Holder = "bot:fixture"
+	row.AddressedTo = new("bot:fixture")
+	if recipient := telegramDecisionPerson(q, row, telegramDecisionData{}); recipient != nil {
+		t.Errorf("bot-addressed question: want no private recipient, got %v", recipient)
+	}
+}
+
+func TestTelegramMachineDirectedDecisions(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	previousOrigin := browserOrigin
+	browserOrigin = "https://fleet.example.test"
+	t.Cleanup(func() { browserOrigin = previousOrigin })
 	const ownerChat, memberChat int64 = 918011, 918012 // invented
 	const member = "agents@trial.test"
 	people := make(map[string]*Person)
@@ -1653,23 +1679,38 @@ func TestTelegramMachineDirectedHumanDecisions(t *testing.T) {
 		('machine-acceptance','acceptance','hello-world','machine-task','Review the result','["accepted","rejected"]','{}',NULL,NULL),
 		('machine-human-only','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true}',NULL,NULL),
 		('machine-addressed','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true}',$1,NULL),
-		('machine-technical','agent_question','hello-world','machine-task','Check a technical detail','["A","B"]','{}',NULL,'machine-technical')`, member)
+		('machine-agent','agent_question','hello-world','machine-task','Check a technical detail','["A","B"]','{}',NULL,'machine-agent'),
+		('machine-overdue','agent_question','hello-world','machine-task','Check an earlier question',NULL,'{}',NULL,'machine-overdue'),
+		('machine-bot','agent_question','hello-world','machine-task','Check with the bot',NULL,'{}','bot:fixture','machine-bot')`, member)
+	now := time.Now()
+	lifecycleSQL(t, e, `UPDATE question SET asked_at=$1 WHERE id IN ('machine-overdue','machine-bot')`, now.Add(-6*time.Minute))
 
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		now := time.Now()
 		for range 2 {
+			if err := telegramCheckDecisionDelivery(q, now); err != nil {
+				return err
+			}
 			if err := telegramPrivateDecisions(q, now); err != nil {
 				return err
 			}
 		}
-		for id, chat := range map[string]int64{"machine-acceptance": ownerChat, "machine-human-only": ownerChat, "machine-addressed": memberChat} {
+		for id, chat := range map[string]int64{
+			"machine-acceptance": ownerChat, "machine-human-only": ownerChat, "machine-addressed": memberChat, "machine-agent": ownerChat,
+		} {
 			card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
 			if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), "qp:"+id+":0") {
 				t.Errorf("%s: want actionable card in chat %d, got chat=%d, error=%v", id, chat, card.ChatID, err)
 			}
 		}
-		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qp:machine-technical"); !errors.Is(err, pgx.ErrNoRows) {
-			t.Errorf("technical question: want no private card, got %v", err)
+		cards, err := q.db().TelegramCardDeliveries(q.ctx(), db.TelegramCardDeliveriesParams{QuestionID: "machine-overdue", ChatID: ownerChat})
+		if err != nil || len(cards) != 1 || cards[0].ID != "qp:machine-overdue:resend" ||
+			!telegramActionableCard(cards[0], "machine-overdue", "choice", "en", 0) {
+			t.Fatalf("overdue question: want one actionable recovery card to owner, got %d cards, error=%v", len(cards), err)
+		}
+		for _, id := range []string{"qp:machine-bot", "qp:machine-bot:resend"} {
+			if _, err := q.db().TelegramOutboxGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
+				t.Errorf("%s: want no private card, got %v", id, err)
+			}
 		}
 		return nil
 	}); err != nil {
