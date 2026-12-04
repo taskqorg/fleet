@@ -199,7 +199,7 @@ func connectMigration(ctx context.Context, url string) (*pgx.Conn, error) {
 		delete(cfg.RuntimeParams, key)
 	}
 	cfg.RuntimeParams["options"] = strings.TrimSpace(cfg.RuntimeParams["options"] +
-		" -c jit=off -c lock_timeout=30s -c statement_timeout=2min -c idle_in_transaction_session_timeout=30s")
+		" -c jit=off -c lock_timeout=30s -c statement_timeout=20s -c idle_in_transaction_session_timeout=30s")
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 	var watcher *migrationContextWatcher
 	cfg.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
