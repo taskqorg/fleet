@@ -244,6 +244,13 @@ func (s *Span) Fail(class string) {
 
 // End finishes the span once (by the goroutine that owns it): err (when the outcome is still ok) marks it an error, classed by Classify; the span goes to the sink.
 func (s *Span) End(err error) {
+	if s != nil && !s.ended {
+		s.EndAt(time.Now(), err)
+	}
+}
+
+// EndAt closes a span at a boundary timestamp shared with another span.
+func (s *Span) EndAt(t time.Time, err error) {
 	if s == nil || s.ended {
 		return
 	}
@@ -256,7 +263,7 @@ func (s *Span) End(err error) {
 		}
 	}
 	s.Start = s.begin.UTC().Format(TimeFormat)
-	s.DurationNs = uint64(time.Since(s.begin))
+	s.DurationNs = uint64(t.Sub(s.begin))
 	if f := sink.Load(); f != nil {
 		(*f)(s)
 	}

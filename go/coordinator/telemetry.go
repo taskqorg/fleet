@@ -531,9 +531,32 @@ func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string,
 func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
-	if w := r.DeliveryWindow; w != nil {
+	params := map[string]string{}
+	selection := "trace_id = {t:String}"
+	if w := r.GlobalLockWindow; w != nil {
+		if r.TraceId != nil || r.ExecutionId != nil || r.Pass != nil || r.DeliveryWindow != nil {
+			return out, fail(400, "globalLockWindow must be the only trace selector")
+		}
+		from, fromErr := time.Parse(time.RFC3339, w.From)
+		until, untilErr := time.Parse(time.RFC3339, w.Until)
+		from, until = from.Truncate(time.Microsecond), until.Truncate(time.Microsecond)
+		if fromErr != nil || untilErr != nil || !from.Before(until) {
+			return out, fail(400, "Specify an increasing RFC 3339 GLOBAL wait window")
+		}
+		if !fullAccess(q.person) {
+			return out, nil
+		}
+		if spanStore == nil {
+			return out, fail(503, "Span store unavailable")
+		}
+		params["from"], params["until"] = from.UTC().Format(obs.TimeFormat), until.UTC().Format(obs.TimeFormat)
+		params["hold"] = globalHoldSpan
+		selection = `service = 'coordinator' AND kind = 'check' AND name = {hold:String}
+		AND start < {until:DateTime64(6, 'UTC')}
+		AND start + toIntervalNanosecond(toInt64(duration_ns)) > {from:DateTime64(6, 'UTC')}`
+	} else if w := r.DeliveryWindow; w != nil {
 		if r.TraceId != nil || r.ExecutionId != nil || r.Pass != nil {
-			return out, fail(400, "Specify one of traceId, executionId, deliveryWindow or pass")
+			return out, fail(400, "Specify one trace selector")
 		}
 		if w.FromMs <= 0 || w.BeforeMs <= w.FromMs {
 			return out, fail(400, "deliveryWindow requires 0 < fromMs < beforeMs")
@@ -557,7 +580,7 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 		traceID = matches[0].TraceID
 	} else if r.Pass != nil {
 		if r.TraceId != nil || r.ExecutionId != nil {
-			return out, fail(400, "Specify one of traceId, executionId, deliveryWindow or pass")
+			return out, fail(400, "Specify one trace selector")
 		}
 		var err error
 		traceID, err = completedPassTrace(q, r.Pass)
@@ -586,14 +609,16 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 			return out, err
 		}
 	}
-	if len(traceID) != 32 || strings.Trim(traceID, "0123456789abcdef") != "" {
-		return out, fail(400, "traceId must be 32 lower-case hex characters")
+	if r.GlobalLockWindow == nil {
+		if len(traceID) != 32 || strings.Trim(traceID, "0123456789abcdef") != "" {
+			return out, fail(400, "traceId must be 32 lower-case hex characters")
+		}
+		out.TraceId = ptr(traceID)
+		params["t"] = traceID
 	}
-	out.TraceId = ptr(traceID)
 	if spanStore == nil {
 		return out, nil
 	}
-	params := map[string]string{"t": traceID}
 	where := spanScope(q.person, params)
 	var rows []struct {
 		TraceID, SpanID, Parent, Service, HostID, Name, Kind, Start, Outcome, ErrorClass, ExecutionID string
@@ -607,8 +632,8 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 	name AS Name, toString(kind) AS Kind, toString(start) AS Start, toString(outcome) AS Outcome, error_class AS ErrorClass,
 	ifNull(execution_id, '') AS ExecutionID, duration_ns / 1e6 AS DurationMs, cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak,
 	attrs AS Attrs, (`+where+`) AS Visible
-	FROM span WHERE trace_id = {t:String} ORDER BY start LIMIT 10000`, params, &rows); err != nil {
-		if r.Pass != nil {
+	FROM span WHERE `+selection+` ORDER BY start LIMIT 10000`, params, &rows); err != nil {
+		if r.Pass != nil || r.GlobalLockWindow != nil {
 			return out, fail(503, "Span store unavailable")
 		}
 		return out, fail(503, "Span store: "+err.Error())
