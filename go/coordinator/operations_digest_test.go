@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -81,7 +83,7 @@ func TestOperationsAnomalyRules(t *testing.T) {
 	}
 	want := []string{"activity-flood", "indices-coverage-gap", "youtrack-stale-open"}
 	for range 2 {
-		findings, err := digestStateRules(e.ctx, e.app)
+		findings, err := digestStateRules(e.ctx, e.app, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +134,134 @@ func TestOperationsAnomalyRules(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE youtrack_binding SET disconnected=true WHERE id='yt-fixture'`)
 	if s = observe(); s.youtrack != 0 {
 		t.Fatalf("disconnected binding counted: %d", s.youtrack)
+	}
+}
+
+// An index alert needs to explain the observation that opened it after the
+// completion cohort changes, through the same read used by operators.
+func TestOperationsIndexCoverageEvidenceSurvivesWindowRoll(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	at := time.Date(2026, 12, 5, 10, 35, 0, 123456000, time.UTC)
+	from := at.Add(-6 * time.Hour)
+	earlierSite, recentDone := from.Add(-time.Hour), at.Add(-10*time.Minute)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,created_at,state_at,accepted_at) VALUES
+		('older-site','fleet','Private fixture title','completed',$1,$2,$2),
+		('recent-done','fleet','Recent completion','completed',$1,$3,$3)`,
+		earlierSite.Add(-time.Hour), from.Add(time.Minute), recentDone)
+	var olderCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id='older-site'`).Scan(&olderCode); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO delivery_pr(id,number,project_id,payload)
+		VALUES ('fixture-pr',981,'fleet','{"url":"invented-pr","mergeSha":"invented-merge"}')`)
+	lifecycleSQL(t, e, `INSERT INTO delivery_release(id,tag,project_id,payload) VALUES
+		('old-site','old-site','fleet',jsonb_build_object('target','old-target','uiOnSite',$1::timestamptz)),
+		('new-site','new-site','fleet',jsonb_build_object('target','new-target','uiOnSite',$2::timestamptz))`,
+		earlierSite, from.Add(2*time.Minute))
+	lifecycleSQL(t, e, `INSERT INTO task_site_release(task_id,project_id,pr_number,pr_url,merge_sha,head_sha,release_tag,release_target) VALUES
+		('older-site','fleet',981,'invented-pr','invented-merge','invented-head','old-site','old-target'),
+		('older-site','fleet',981,'invented-pr','invented-merge','invented-head','new-site','new-target')`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at) VALUES
+		('evidence-delivered','agent_run','succeeded','confirmed','fleet','recent-done',$2,$3),
+		('evidence-unattributed','agent_run','succeeded','confirmed','fleet','recent-done',$3,$4),
+		('evidence-cross-hour','agent_run','succeeded','confirmed','fleet','recent-done',$1,$2),
+		('evidence-unpriced','agent_run','succeeded','confirmed','fleet','recent-done',$2,$3)`,
+		at.Add(-45*time.Minute), at.Add(-20*time.Minute), recentDone, at.Add(-time.Minute))
+	lifecycleSQL(t, e, `UPDATE execution_spend SET cost_currency='USD', stale=false, payload=NULL,
+		cost_unpriced=CASE WHEN execution_id='evidence-unpriced' THEN 1 ELSE 0 END,
+		cost_value=CASE execution_id WHEN 'evidence-delivered' THEN 7 WHEN 'evidence-unattributed' THEN 3
+			WHEN 'evidence-cross-hour' THEN 12 END WHERE execution_id LIKE 'evidence-%'`)
+	hour := at.Truncate(time.Hour)
+	lifecycleSQL(t, e, `INSERT INTO delivery_history_state(id,project_id,backfilled,installs_from,refreshed_at)
+		VALUES ('delivery-history','fleet',true,$1,$2)`, hour.Add(-time.Hour).Format(time.RFC3339), hour.Format(time.RFC3339))
+	lifecycleSQL(t, e, `INSERT INTO delivery_site_observation(first_seen,last_seen,covered_from,coordinator_version,ui_version,project_id)
+		VALUES ($1,$2,$1,'1','1','fleet')`, hour.Add(-time.Hour), hour)
+
+	pass := func(asOf time.Time) {
+		t.Helper()
+		if _, err := digestStateRules(e.ctx, e.app, asOf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(request doc) (contract.ProblemRow, ruleProblemData) {
+		t.Helper()
+		var out contract.ProblemGetReply
+		e.opInto(t, "problem_get", request, e.ownerHeaders(), &out)
+		var data ruleProblemData
+		if err := json.Unmarshal(out.Problem.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		return out.Problem, data
+	}
+	pass(at)
+	problem, data := get(doc{"cause": digestCausePrefix + indexCoverageRule})
+	first := data.IndexCoverageFirst
+	if first == nil || !first.AsOf.Equal(at) || !first.From.Equal(from) || first.Scope != "system" ||
+		!first.WasteFrom.Equal(from.Truncate(time.Hour)) || !first.WasteTo.Equal(hour.Add(time.Hour)) ||
+		first.Completed != 2 || first.LeadCovered != 1 || first.LeadRows != 1 ||
+		first.LeadExclusions["on_site"]["before_window"] != 1 || len(first.LeadExamples) != 1 {
+		t.Fatalf("first Lead observation: %+v", first)
+	}
+	example := first.LeadExamples[0]
+	if deref(example.TaskCode) != olderCode || !example.CompletedAt.Equal(from.Add(time.Minute)) ||
+		!example.MilestoneAt.Equal(earlierSite) || example.Reason != "before_window" {
+		t.Fatalf("earlier canonical site milestone: %+v", example)
+	}
+	if first.KnownUSD != 10 || first.UnattributedUSD != 3 || !first.Partial || len(first.WasteHours) != 2 {
+		t.Fatalf("Waste totals: %+v", first)
+	}
+	previous, current := first.WasteHours[0], first.WasteHours[1]
+	if previous.KnownUSD != 0 || previous.TimingOrAllocationGapRunHours != 1 || previous.PricingGapRunHours != 0 || previous.ReleaseCoverageGap != "" ||
+		current.KnownUSD != 10 || current.UnattributedUSD != 3 || current.UnattributedRunHours != 1 ||
+		current.PricingGapRunHours != 1 || current.TimingOrAllocationGapRunHours != 1 || current.ReleaseCoverageGap == "" {
+		t.Fatalf("Waste gap distinctions: %+v", first.WasteHours)
+	}
+
+	pass(at.Add(2 * time.Minute)) // The older completion rolls out while the Waste threshold still fires.
+	refreshed, data := get(doc{"id": problem.Code})
+	latest := data.IndexCoverage
+	if refreshed.Count != problem.Count || !bytes.Equal(jsonBytes(first), jsonBytes(data.IndexCoverageFirst)) ||
+		latest == nil || !latest.AsOf.Equal(at.Add(2*time.Minute)) || latest.Completed != 1 || len(latest.LeadExamples) != 0 {
+		t.Fatalf("rolling observation replaced the first snapshot or failed to refresh: %+v", data)
+	}
+	for range problemCleanRuns {
+		pass(at.Add(7 * time.Hour))
+	}
+	closed, closedData := get(doc{"id": problem.Code})
+	if closed.State != "closed" || !bytes.Equal(jsonBytes(data), jsonBytes(closedData)) {
+		t.Fatalf("closed Problem lost evidence: %s, %s", closed.State, closed.Data)
+	}
+	for _, private := range []string{"Private fixture title", "invented-pr", "evidence-cross-hour"} {
+		if bytes.Contains(closed.Data, []byte(private)) {
+			t.Fatalf("retained evidence leaked %q", private)
+		}
+	}
+
+	// An architect with project access may read the system summary. The
+	// cross-project task codes are governed by full system findings access.
+	var roster contract.PeopleSetReply
+	e.opInto(t, "people_set", doc{"people": []doc{
+		{"email": testOwnerEmail, "name": "Owner", "roles": []string{"operator", "architect"}, "owner": true},
+		{"email": "member@trial.test", "name": "Member", "roles": []string{"operator"}, "grants": []doc{{"kind": "project", "id": "desiign"}}},
+		{"email": "architect@trial.test", "name": "Architect", "roles": []string{"architect"}, "grants": []doc{{"kind": "project", "id": "*"}}},
+	}}, e.ownerHeaders(), &roster)
+	scoped := e.ownerHeaders()
+	scoped["X-Fleet-Person"] = "architect@trial.test"
+	var scopedResult contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"id": problem.Code}, scoped, &scopedResult)
+	for _, key := range []string{indexCoverageFirstKey, indexCoverageKey} {
+		if bytes.Contains(scopedResult.Problem.Data, []byte(key)) {
+			t.Fatalf("project-only architect received %s: %s", key, scopedResult.Problem.Data)
+		}
+	}
+	if scopedResult.Problem.Text != closed.Text {
+		t.Fatalf("project-only architect lost summary: %s", scopedResult.Problem.Text)
+	}
+	scoped["X-Fleet-Person"] = "member@trial.test"
+	status, body := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": problem.Code}, scoped)
+	if status != 404 {
+		t.Fatalf("project-only reader reached system evidence: %d, %v", status, body)
 	}
 }
 
@@ -205,7 +335,7 @@ func TestOperationsStuckClusterWake(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO activity (at,kind,verb,outcome,section,subject,group_key,title,project_id) VALUES
 		(now(),'settings','ready','ok','system','fixture','accepted','visible activity','specq'),
 		(now(),'settings','ready','ok','system','fixture','private','cross-project activity','desiign')`)
-	if _, err := digestStateRules(e.ctx, e.app); err != nil {
+	if _, err := digestStateRules(e.ctx, e.app, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := triggerPass(e.ctx, e.app, now.Add(2*time.Minute)); err != nil {

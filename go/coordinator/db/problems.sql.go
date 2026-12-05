@@ -588,18 +588,27 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 
 const problemPresent = `-- name: ProblemPresent :exec
 UPDATE problem SET misses = 0, seen_at = now(), text = coalesce($1, text),
- data = coalesce($2::jsonb, data) WHERE id = $3
+ data = CASE WHEN data ? $2::text AND $3::jsonb ? $2::text
+        THEN jsonb_set($3::jsonb, ARRAY[$2::text], data->$2::text)
+        ELSE coalesce($3::jsonb, data) END
+WHERE id = $4
 `
 
 type ProblemPresentParams struct {
-	Text *string
-	Data []byte
-	ID   string
+	Text            *string
+	PreserveDataKey *string
+	Data            []byte
+	ID              string
 }
 
 // A sync source still sees the cause: its miss count clears; text refreshed when given.
 func (q *Queries) ProblemPresent(ctx context.Context, arg ProblemPresentParams) error {
-	_, err := q.db.Exec(ctx, problemPresent, arg.Text, arg.Data, arg.ID)
+	_, err := q.db.Exec(ctx, problemPresent,
+		arg.Text,
+		arg.PreserveDataKey,
+		arg.Data,
+		arg.ID,
+	)
 	return err
 }
 

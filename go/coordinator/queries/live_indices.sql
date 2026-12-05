@@ -189,10 +189,10 @@ FROM results GROUP BY 1 ORDER BY 1;
 
 -- name: LiveLeadTasks :many
 WITH eligible_tasks AS MATERIALIZED (
-    SELECT t.id, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done
+    SELECT t.id, t.code, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done
     FROM task t
     WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
-      AND t.created_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+      AND (t.created_at < sqlc.arg(win_to)::pg_catalog.timestamptz OR t.id = ANY(sqlc.narg(explain_task_ids)::text[]))
       AND (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id)::text)
 ), release_timing AS NOT MATERIALIZED (
     SELECT r.tag, r.payload->>'target' AS target,
@@ -216,6 +216,7 @@ WITH eligible_tasks AS MATERIALIZED (
     -- from all three timestamps on the eligible tasks before choosing the canonical milestone.
     SELECT t.* FROM eligible_tasks t
     WHERE (t.done >= sqlc.arg(win_from)::pg_catalog.timestamptz AND t.done < sqlc.arg(win_to)::pg_catalog.timestamptz)
+       OR t.id = ANY(sqlc.narg(explain_task_ids)::text[])
        OR EXISTS (
            SELECT 1
            FROM task_site_release sr JOIN release_timing r ON r.tag = sr.release_tag AND r.target = sr.release_target
@@ -253,8 +254,8 @@ WITH eligible_tasks AS MATERIALIZED (
         AND p.payload->>'mergeSha' = m.proof->>'mergeSha' AND p.tombstoned_at IS NULL
     CROSS JOIN LATERAL (SELECT coalesce(nullif(m.proof->>'openedAt', ''),
         nullif(m.proof->>'gitLabOpenedAt', ''), nullif(p.payload->>'opened', '')) AS opened) o
-), candidates AS MATERIALIZED (
-    SELECT t.id, t.project_id, t.created_at, coalesce(s.landed, m.merged, t.done) AS landed,
+), canonical AS (
+    SELECT t.id, t.code, t.project_id, t.created_at, t.done, coalesce(s.landed, m.merged, t.done) AS landed,
            CASE WHEN s.id IS NOT NULL THEN s.opened ELSE m.opened END AS opened,
            CASE WHEN s.id IS NOT NULL THEN s.merged ELSE m.merged END AS merged,
            coalesce(s.number, m.number) AS number, s.payload, s.last_error,
@@ -264,8 +265,16 @@ WITH eligible_tasks AS MATERIALIZED (
            (CASE WHEN s.id IS NOT NULL THEN 'on_site' WHEN m.id IS NOT NULL THEN 'merged' ELSE 'done' END)::text AS milestone
     FROM completed t LEFT JOIN site_releases s ON s.id = t.id
     LEFT JOIN merged_delivery m ON m.id = t.id
-    WHERE coalesce(s.landed, m.merged, t.done) >= greatest(t.created_at, sqlc.arg(win_from)::pg_catalog.timestamptz)
-      AND coalesce(s.landed, m.merged, t.done) < sqlc.arg(win_to)::pg_catalog.timestamptz
+), classified AS (
+    SELECT c.*, (CASE
+        WHEN c.landed < c.created_at THEN 'before_creation'
+        WHEN c.landed < sqlc.arg(win_from)::pg_catalog.timestamptz THEN 'before_window'
+        WHEN c.landed >= sqlc.arg(win_to)::pg_catalog.timestamptz THEN 'at_or_after_window_end'
+        ELSE ''
+    END)::text AS exclusion
+    FROM canonical c
+), candidates AS MATERIALIZED (
+    SELECT * FROM classified WHERE exclusion = ''
 ), pr_runs AS MATERIALIZED (
     -- The candidates' delivery runs, read once: under RLS the cast blocks an index, so a per-candidate lookup scanned
     -- every run each time (FLT-91).
@@ -373,9 +382,16 @@ SELECT i.id AS task_id,
                     OR coalesce(jsonb_array_length(r.payload->'unplacedAttempts'),0) > 0))
           THEN 'first'
           ELSE 'unknown'
-        END)::text AS attempt
+        END)::text AS attempt,
+       i.code AS task_code, i.done::pg_catalog.timestamptz AS completed_at, i.landed::pg_catalog.timestamptz AS milestone_at,
+       i.exclusion
 FROM partitioned i
-ORDER BY 1, i.id;
+UNION ALL
+-- Diagnostic rows share the canonical selection but skip all duration and attempt work.
+SELECT c.id, date_bin('1 hour', c.landed, 'epoch'::pg_catalog.timestamptz),
+       0, 0, 0, 0, false, c.milestone, false, 'unknown', c.code, c.done, c.landed, c.exclusion
+FROM classified c WHERE c.exclusion <> '' AND c.id = ANY(sqlc.narg(explain_task_ids)::text[])
+ORDER BY 1;
 
 -- name: LiveWasteSpend :many
 WITH relevant AS MATERIALIZED (
@@ -426,8 +442,10 @@ WITH relevant AS MATERIALIZED (
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
-           (r.priced IS NOT TRUE OR r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
-              OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
+           r.priced IS NOT TRUE AS incomplete_pricing,
+           (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
+              OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at) AS incomplete_timing,
+           r.observation IS DISTINCT FROM 'confirmed' AS unconfirmed
     FROM rated r
     CROSS JOIN LATERAL generate_series(
         greatest(sqlc.arg(win_from)::pg_catalog.timestamptz, date_bin('1 hour', least(coalesce(r.started_at, r.ended_at - interval '1 microsecond'), r.ended_at),
@@ -440,5 +458,8 @@ WITH relevant AS MATERIALIZED (
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, category,
        coalesce(sum(known),0)::float8 AS usd, count(known)::bigint AS known_runs,
        bool_or(project_id IS DISTINCT FROM 'fleet')::bool AS external_spend,
-       count(*) FILTER (WHERE incomplete)::bigint AS incomplete_runs
+       count(*) FILTER (WHERE incomplete_pricing OR incomplete_timing OR category = 'unattributed')::bigint AS incomplete_runs,
+       count(*) FILTER (WHERE incomplete_pricing)::bigint AS pricing_gap_runs,
+       count(*) FILTER (WHERE incomplete_timing OR unconfirmed)::bigint AS timing_gap_runs,
+       count(*)::bigint AS run_count
 FROM buckets GROUP BY 1,2 ORDER BY 1,2;
