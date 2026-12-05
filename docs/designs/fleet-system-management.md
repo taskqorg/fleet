@@ -150,6 +150,8 @@ A project task operator acting directly may use `retry`, `offer` and `fail` on t
 
 Before calling `problem_recover`, the assigned duty bot or authorized task operator reads `problem_get`. Its read-only `recovery` guidance distinguishes a closed or stale Problem from a current one and shows each action's eligibility or specific blocker from retained evidence. The duty bot can check supersession by passing the candidate `sourceTaskId` and `prUrl`. Eligibility applies to the observed snapshot, and the mutation rechecks current state under its locks.
 
+The preview checks active work linked to the task directly or through a task session. It also checks delegated executions and pipeline jobs linked through that work.
+
 Read the current task and its latest execution with `task_get`. Read `publishing_status` with the task's `projectId` and `taskId`. Use `focus_set` to include the task's project when session focus excludes it, within existing grants. A failed or unobserved publishing read leaves the status unknown.
 
 For an idle duplicate with no scoped delivery, use `action: "supersede"` with `sourceTaskId` (a completed sibling in the same project, by ID or code), the exact `prUrl` and a reason explaining how the change fixed the duplicate. Fleet requires retained merge and installation proof for a project repository, a current installed rollout and any required live check on the sibling.

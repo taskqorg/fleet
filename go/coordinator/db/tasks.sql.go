@@ -928,8 +928,10 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 
 const taskHasActiveLinkedExecutions = `-- name: TaskHasActiveLinkedExecutions :one
 WITH roots AS (
- SELECT r.id,r.kind FROM execution r
- WHERE r.task_id= $1 OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= $1))
+ SELECT r.id,r.kind FROM execution r WHERE r.task_id= $1
+ UNION ALL
+ SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
+ WHERE s.task_id= $1 AND r.task_id IS NULL
 )
 SELECT EXISTS (
 SELECT 1 FROM execution e
@@ -942,6 +944,7 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
 `
 
 // Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+// Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
 func (q *Queries) TaskHasActiveLinkedExecutions(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasActiveLinkedExecutions, taskID)
 	var column_1 bool
