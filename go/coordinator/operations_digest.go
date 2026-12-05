@@ -8,8 +8,6 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -170,16 +168,7 @@ func (i digestIndices) captureWasteEvidence(q *Request, spend []db.LiveWasteSpen
 	if len(spend) == 0 {
 		return
 	}
-	// Supplement the alert from the same snapshot. A release coverage read
-	// failure must leave the spend-based rule usable.
-	var releases liveReleaseCoverage
-	releaseErr := pgx.BeginFunc(q.ctx(), q.tx, func(tx pgx.Tx) error {
-		read := *q
-		read.tx = tx
-		var err error
-		releases, err = readLiveReleaseCoverage(&read)
-		return err
-	})
+	releases, releaseErr := readDigestReleaseCoverage(q)
 	for _, row := range spend {
 		hour := row.HourAt.UTC()
 		last := len(e.WasteHours) - 1
@@ -201,6 +190,24 @@ func (i digestIndices) captureWasteEvidence(q *Request, spend []db.LiveWasteSpen
 		bucket.PricingGapRunHours += row.PricingGapRuns
 		bucket.SpendOutsideFleet = bucket.SpendOutsideFleet || row.ExternalSpend
 	}
+}
+
+// Supplement the alert from the same snapshot. A release coverage read
+// failure must leave the spend-based rule usable.
+func readDigestReleaseCoverage(q *Request) (liveReleaseCoverage, error) {
+	if err := exec(q, "SAVEPOINT digest_release_coverage"); err != nil {
+		return liveReleaseCoverage{}, err
+	}
+	releases, err := readLiveReleaseCoverage(q)
+	if err != nil {
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT digest_release_coverage"); rollbackErr != nil {
+			return releases, rollbackErr
+		}
+	}
+	if releaseErr := exec(q, "RELEASE SAVEPOINT digest_release_coverage"); releaseErr != nil {
+		return releases, releaseErr
+	}
+	return releases, err
 }
 
 func (i digestIndices) coverageGap() bool {
