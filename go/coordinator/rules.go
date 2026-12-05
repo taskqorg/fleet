@@ -72,7 +72,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			rulesMu.Unlock()
 		}
 	}()
-	digestFindings, digestErr := digestStateRules(ctx, a)
+	digestFindings, digestErr := digestStateRules(ctx, a, time.Now())
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
 	more, active, err := stateRules(ctx, a)
 	if err != nil {
@@ -198,8 +198,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 
 // digestStateRules has a separate sync source so an unavailable digest observation
 // cannot clear its Problems or interrupt the other PostgreSQL and span rules.
-func digestStateRules(ctx context.Context, a *App) ([]contract.Finding, error) {
-	at := time.Now()
+func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Finding, error) {
 	var signals operationsSignals
 	snapshots := map[string]string{}
 	err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -247,8 +246,15 @@ func digestStateRules(ctx context.Context, a *App) ([]contract.Finding, error) {
 			// Cross-project activity labels stay in the full-access findings.
 			message = fmt.Sprintf("Activity flood: %d patterns exceed 50 rows and 25%% of system activity over 3h. See telemetry_findings for the grouped evidence.", int(f.Value))
 		}
-		current = append(current, Problem{Cause: f.Cause, Rule: f.Rule, Text: message, RefreshText: true, RefreshData: true,
-			Data: ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}})
+		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}
+		p := Problem{Cause: f.Cause, Rule: f.Rule, Text: message, RefreshText: true, RefreshData: true}
+		if f.Rule == indexCoverageRule {
+			data.IndexCoverageFirst = signals.indices.evidence
+			data.IndexCoverage = signals.indices.evidence
+			p.PreserveDataKey = ptr(indexCoverageFirstKey)
+		}
+		p.Data = data
+		current = append(current, p)
 	}
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
 		return problemsSync(q, "digest-rules", current)
@@ -258,12 +264,14 @@ func digestStateRules(ctx context.Context, a *App) ([]contract.Finding, error) {
 
 // ruleProblemData: the data of a rule finding's problem (Problem.Data, problems.go, is still a map).
 type ruleProblemData struct {
-	Exemplars   []string                     `json:"exemplars"`
-	Value       *float64                     `json:"value,omitempty"`
-	HostID      *string                      `json:"hostId,omitempty"`
-	StoreID     *string                      `json:"storeId,omitempty"`
-	ExecutionID *string                      `json:"executionId,omitempty"`
-	DiskGrowth  *contract.DiskGrowthEvidence `json:"diskGrowth,omitempty"`
+	Exemplars          []string                     `json:"exemplars"`
+	Value              *float64                     `json:"value,omitempty"`
+	HostID             *string                      `json:"hostId,omitempty"`
+	StoreID            *string                      `json:"storeId,omitempty"`
+	ExecutionID        *string                      `json:"executionId,omitempty"`
+	DiskGrowth         *contract.DiskGrowthEvidence `json:"diskGrowth,omitempty"`
+	IndexCoverageFirst *digestIndexEvidence         `json:"indexCoverageFirst,omitempty"`
+	IndexCoverage      *digestIndexEvidence         `json:"indexCoverage,omitempty"`
 }
 
 func text(f *contract.Finding, s string) { f.Text = &s }

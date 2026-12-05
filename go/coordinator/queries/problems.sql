@@ -28,7 +28,10 @@ WHERE id = @id;
 -- name: ProblemPresent :exec
 -- A sync source still sees the cause: its miss count clears; text refreshed when given.
 UPDATE problem SET misses = 0, seen_at = now(), text = coalesce(sqlc.narg(text), text),
- data = coalesce(sqlc.narg(data)::jsonb, data) WHERE id = @id;
+ data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text AND sqlc.narg(data)::jsonb ? sqlc.narg(preserve_data_key)::text
+        THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+        ELSE coalesce(sqlc.narg(data)::jsonb, data) END
+WHERE id = @id;
 
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)

@@ -36,6 +36,7 @@ type Problem struct {
 	ProjectID         string     // "" for a system cause
 	RefreshText       bool       // Refresh the text while this problem is open.
 	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
+	PreserveDataKey   *string    // Keep the first captured value of this evidence field through syncs.
 	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
 	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
 	SeenAt            *time.Time // with Count: the last occurrence
@@ -301,7 +302,9 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 					return err
 				}
 			}
-			if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: h.ID, Text: text, Data: data}); err != nil {
+			if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{
+				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey,
+			}); err != nil {
 				return err
 			}
 			continue
@@ -474,6 +477,14 @@ func problemOutNamed(q *Request, p db.Problem, names map[string]*string, convers
 		OwnerBotId: p.OwnerBotID, Note: p.Note, Work: p.Work, QuestionId: p.QuestionID, Count: int64(p.Count),
 		Reopened: int64(p.Reopened), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
+	if p.Rule == indexCoverageRule && !fullAccess(q.person) {
+		out.Data = nil
+		if data, err := openObject(p.Data); err == nil {
+			delete(data, indexCoverageFirstKey)
+			delete(data, indexCoverageKey)
+			out.Data = jsonBytes(data)
+		}
+	}
 	if p.Rule != "" {
 		out.Rule = &p.Rule
 	}

@@ -318,11 +318,11 @@ func (q *Queries) LiveIndexSpend(ctx context.Context, arg LiveIndexSpendParams) 
 
 const liveLeadTasks = `-- name: LiveLeadTasks :many
 WITH eligible_tasks AS MATERIALIZED (
-    SELECT t.id, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done
+    SELECT t.id, t.code, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done
     FROM task t
     WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
-      AND t.created_at < $1::pg_catalog.timestamptz
-      AND ($2::text IS NULL OR t.project_id = $2::text)
+      AND (t.created_at < $1::pg_catalog.timestamptz OR t.id = ANY($2::text[]))
+      AND ($3::text IS NULL OR t.project_id = $3::text)
 ), release_timing AS NOT MATERIALIZED (
     SELECT r.tag, r.payload->>'target' AS target,
            CASE WHEN pg_input_is_valid(r.payload->>'uiOnSite', 'timestamp with time zone')
@@ -336,24 +336,25 @@ WITH eligible_tasks AS MATERIALIZED (
            CASE WHEN pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
                 THEN (dr.proof->>'mergedAt')::pg_catalog.timestamptz END AS merged
     FROM task_delivery_result dr
-    WHERE ($2::text IS NULL OR dr.project_id = $2::text)
+    WHERE ($3::text IS NULL OR dr.project_id = $3::text)
       AND dr.proof->>'stage' IS DISTINCT FROM 'ambiguous'
       AND dr.proof->>'stage' IS DISTINCT FROM 'closed'
       AND (dr.proof->>'stage' = 'merged' OR dr.proof->>'delivered' = 'true' OR nullif(dr.proof->>'mergedAt', '') IS NOT NULL)
 ), completed AS MATERIALIZED (
     -- A task can complete outside the hour of its merge or release. Seed the window
     -- from all three timestamps on the eligible tasks before choosing the canonical milestone.
-    SELECT t.id, t.project_id, t.created_at, t.done FROM eligible_tasks t
-    WHERE (t.done >= $3::pg_catalog.timestamptz AND t.done < $1::pg_catalog.timestamptz)
+    SELECT t.id, t.code, t.project_id, t.created_at, t.done FROM eligible_tasks t
+    WHERE (t.done >= $4::pg_catalog.timestamptz AND t.done < $1::pg_catalog.timestamptz)
+       OR t.id = ANY($2::text[])
        OR EXISTS (
            SELECT 1
            FROM task_site_release sr JOIN release_timing r ON r.tag = sr.release_tag AND r.target = sr.release_target
            WHERE sr.task_id = t.id
-             AND r.landed >= $3::pg_catalog.timestamptz AND r.landed < $1::pg_catalog.timestamptz
+             AND r.landed >= $4::pg_catalog.timestamptz AND r.landed < $1::pg_catalog.timestamptz
        )
        OR EXISTS (
            SELECT 1 FROM merge_times m WHERE m.task_id = t.id
-             AND m.merged >= $3::pg_catalog.timestamptz AND m.merged < $1::pg_catalog.timestamptz
+             AND m.merged >= $4::pg_catalog.timestamptz AND m.merged < $1::pg_catalog.timestamptz
        )
 ), site_releases AS MATERIALIZED (
     -- Pick the first valid release even when it is outside the requested window.
@@ -382,8 +383,8 @@ WITH eligible_tasks AS MATERIALIZED (
         AND p.payload->>'mergeSha' = m.proof->>'mergeSha' AND p.tombstoned_at IS NULL
     CROSS JOIN LATERAL (SELECT coalesce(nullif(m.proof->>'openedAt', ''),
         nullif(m.proof->>'gitLabOpenedAt', ''), nullif(p.payload->>'opened', '')) AS opened) o
-), candidates AS MATERIALIZED (
-    SELECT t.id, t.project_id, t.created_at, coalesce(s.landed, m.merged, t.done) AS landed,
+), canonical AS (
+    SELECT t.id, t.code, t.project_id, t.created_at, t.done, coalesce(s.landed, m.merged, t.done) AS landed,
            CASE WHEN s.id IS NOT NULL THEN s.opened ELSE m.opened END AS opened,
            CASE WHEN s.id IS NOT NULL THEN s.merged ELSE m.merged END AS merged,
            coalesce(s.number, m.number) AS number, s.payload, s.last_error,
@@ -393,8 +394,16 @@ WITH eligible_tasks AS MATERIALIZED (
            (CASE WHEN s.id IS NOT NULL THEN 'on_site' WHEN m.id IS NOT NULL THEN 'merged' ELSE 'done' END)::text AS milestone
     FROM completed t LEFT JOIN site_releases s ON s.id = t.id
     LEFT JOIN merged_delivery m ON m.id = t.id
-    WHERE coalesce(s.landed, m.merged, t.done) >= greatest(t.created_at, $3::pg_catalog.timestamptz)
-      AND coalesce(s.landed, m.merged, t.done) < $1::pg_catalog.timestamptz
+), classified AS (
+    SELECT c.id, c.code, c.project_id, c.created_at, c.done, c.landed, c.opened, c.merged, c.number, c.payload, c.last_error, c.head_sha, c.repo, c.host, c.milestone, (CASE
+        WHEN c.landed < c.created_at THEN 'before_creation'
+        WHEN c.landed < $4::pg_catalog.timestamptz THEN 'before_window'
+        WHEN c.landed >= $1::pg_catalog.timestamptz THEN 'at_or_after_window_end'
+        ELSE ''
+    END)::text AS exclusion
+    FROM canonical c
+), candidates AS MATERIALIZED (
+    SELECT id, code, project_id, created_at, done, landed, opened, merged, number, payload, last_error, head_sha, repo, host, milestone, exclusion FROM classified WHERE exclusion = ''
 ), pr_runs AS MATERIALIZED (
     -- The candidates' delivery runs, read once: under RLS the cast blocks an index, so a per-candidate lookup scanned
     -- every run each time (FLT-91).
@@ -415,7 +424,7 @@ WITH eligible_tasks AS MATERIALIZED (
     WHERE c.milestone <> 'done' AND r.created_at <= c.landed AND r.tombstoned_at IS NULL
     GROUP BY c.id
 ), task_intervals AS (
-    SELECT c.id, c.project_id, c.created_at, c.landed, c.opened, c.merged, c.number, c.payload, c.last_error, c.head_sha, c.repo, c.host, c.milestone,
+    SELECT c.id, c.code, c.project_id, c.created_at, c.done, c.landed, c.opened, c.merged, c.number, c.payload, c.last_error, c.head_sha, c.repo, c.host, c.milestone, c.exclusion,
            tstzrange(c.created_at, c.landed, '[)') AS lifetime,
            CASE WHEN isfinite(c.opened) AND c.opened <= c.landed AND (c.milestone = 'on_site' OR c.merged IS NOT NULL)
                 THEN tstzmultirange(tstzrange(greatest(c.created_at, c.opened), c.landed, '[)')) END AS delivery,
@@ -468,7 +477,7 @@ WITH eligible_tasks AS MATERIALIZED (
     ) a ON true
     LEFT JOIN ci_attempts ci ON ci.id = c.id
 ), partitioned AS (
-    SELECT i.id, i.project_id, i.created_at, i.landed, i.opened, i.merged, i.number, i.payload, i.last_error, i.head_sha, i.repo, i.host, i.milestone, i.lifetime, i.delivery, i.human, i.agent, i.rework, i.confirmed_attempt, i.unconfirmed_attempt, i.first_retry_at, i.timing_known, i.human * tstzmultirange(i.lifetime) AS wait_part,
+    SELECT i.id, i.code, i.project_id, i.created_at, i.done, i.landed, i.opened, i.merged, i.number, i.payload, i.last_error, i.head_sha, i.repo, i.host, i.milestone, i.exclusion, i.lifetime, i.delivery, i.human, i.agent, i.rework, i.confirmed_attempt, i.unconfirmed_attempt, i.first_retry_at, i.timing_known, i.human * tstzmultirange(i.lifetime) AS wait_part,
            (i.agent - i.human) * tstzmultirange(i.lifetime) AS agent_part,
            i.delivery - (i.human + i.agent) AS delivery_part
     FROM task_intervals i
@@ -502,15 +511,22 @@ SELECT i.id AS task_id,
                     OR coalesce(jsonb_array_length(r.payload->'unplacedAttempts'),0) > 0))
           THEN 'first'
           ELSE 'unknown'
-        END)::text AS attempt
+        END)::text AS attempt,
+       i.code AS task_code, i.done::pg_catalog.timestamptz AS completed_at, i.landed::pg_catalog.timestamptz AS milestone_at,
+       i.exclusion
 FROM partitioned i
-ORDER BY 1, i.id
+UNION ALL
+SELECT c.id, date_bin('1 hour', c.landed, 'epoch'::pg_catalog.timestamptz),
+       0, 0, 0, 0, false, c.milestone, false, 'unknown', c.code, c.done, c.landed, c.exclusion
+FROM classified c WHERE c.exclusion <> '' AND c.id = ANY($2::text[])
+ORDER BY 1
 `
 
 type LiveLeadTasksParams struct {
-	WinTo     time.Time
-	ProjectID *string
-	WinFrom   time.Time
+	WinTo          time.Time
+	ExplainTaskIds []string
+	ProjectID      *string
+	WinFrom        time.Time
 }
 
 type LiveLeadTasksRow struct {
@@ -524,10 +540,20 @@ type LiveLeadTasksRow struct {
 	Milestone     string
 	TimingKnown   bool
 	Attempt       string
+	TaskCode      *string
+	CompletedAt   time.Time
+	MilestoneAt   time.Time
+	Exclusion     string
 }
 
+// Diagnostic rows share the canonical selection but skip all duration and attempt work.
 func (q *Queries) LiveLeadTasks(ctx context.Context, arg LiveLeadTasksParams) ([]LiveLeadTasksRow, error) {
-	rows, err := q.db.Query(ctx, liveLeadTasks, arg.WinTo, arg.ProjectID, arg.WinFrom)
+	rows, err := q.db.Query(ctx, liveLeadTasks,
+		arg.WinTo,
+		arg.ExplainTaskIds,
+		arg.ProjectID,
+		arg.WinFrom,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -546,6 +572,10 @@ func (q *Queries) LiveLeadTasks(ctx context.Context, arg LiveLeadTasksParams) ([
 			&i.Milestone,
 			&i.TimingKnown,
 			&i.Attempt,
+			&i.TaskCode,
+			&i.CompletedAt,
+			&i.MilestoneAt,
+			&i.Exclusion,
 		); err != nil {
 			return nil, err
 		}
@@ -615,8 +645,10 @@ WITH relevant AS MATERIALIZED (
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
-           (r.priced IS NOT TRUE OR r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
-              OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at OR r.category = 'unattributed') AS incomplete
+           r.priced IS NOT TRUE AS incomplete_pricing,
+           (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
+              OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at) AS incomplete_timing,
+           r.observation IS DISTINCT FROM 'confirmed' AS unconfirmed
     FROM rated r
     CROSS JOIN LATERAL generate_series(
         greatest($2::pg_catalog.timestamptz, date_bin('1 hour', least(coalesce(r.started_at, r.ended_at - interval '1 microsecond'), r.ended_at),
@@ -629,7 +661,10 @@ WITH relevant AS MATERIALIZED (
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, category,
        coalesce(sum(known),0)::float8 AS usd, count(known)::bigint AS known_runs,
        bool_or(project_id IS DISTINCT FROM 'fleet')::bool AS external_spend,
-       count(*) FILTER (WHERE incomplete)::bigint AS incomplete_runs
+       count(*) FILTER (WHERE incomplete_pricing OR incomplete_timing OR category = 'unattributed')::bigint AS incomplete_runs,
+       count(*) FILTER (WHERE incomplete_pricing)::bigint AS pricing_gap_runs,
+       count(*) FILTER (WHERE incomplete_timing OR unconfirmed)::bigint AS timing_gap_runs,
+       count(*)::bigint AS run_count
 FROM buckets GROUP BY 1,2 ORDER BY 1,2
 `
 
@@ -647,6 +682,9 @@ type LiveWasteSpendRow struct {
 	KnownRuns      int64
 	ExternalSpend  bool
 	IncompleteRuns int64
+	PricingGapRuns int64
+	TimingGapRuns  int64
+	RunCount       int64
 }
 
 // Classify each relevant run once before the hourly fan-out and aggregation.
@@ -671,6 +709,9 @@ func (q *Queries) LiveWasteSpend(ctx context.Context, arg LiveWasteSpendParams) 
 			&i.KnownRuns,
 			&i.ExternalSpend,
 			&i.IncompleteRuns,
+			&i.PricingGapRuns,
+			&i.TimingGapRuns,
+			&i.RunCount,
 		); err != nil {
 			return nil, err
 		}

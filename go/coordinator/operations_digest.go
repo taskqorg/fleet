@@ -10,7 +10,12 @@ import (
 	"fleet/coordinator/db"
 )
 
-const digestCausePrefix = "problem:digest:"
+const (
+	digestCausePrefix     = "problem:digest:"
+	indexCoverageRule     = "indices-coverage-gap"
+	indexCoverageFirstKey = "indexCoverageFirst"
+	indexCoverageKey      = "indexCoverage"
+)
 
 type operationsSignals struct {
 	activity []db.RulesActivityGroupsRow
@@ -23,6 +28,43 @@ type digestIndices struct {
 	completed, leadRows, covered int
 	usd, unattributed            float64
 	partial                      bool
+	evidence                     *digestIndexEvidence
+}
+
+type digestIndexEvidence struct {
+	Scope           string                    `json:"scope"`
+	AsOf            time.Time                 `json:"asOf"`
+	From            time.Time                 `json:"completionAndLeadFrom"`
+	WasteFrom       time.Time                 `json:"wasteFrom"`
+	WasteTo         time.Time                 `json:"wasteToExclusive"`
+	Completed       int                       `json:"completed"`
+	LeadCovered     int                       `json:"leadCovered"`
+	LeadRows        int                       `json:"leadRows"`
+	LeadExclusions  map[string]map[string]int `json:"leadExclusionsByMilestone"`
+	LeadExamples    []digestLeadExclusion     `json:"leadExclusionExamples"`
+	KnownUSD        float64                   `json:"knownUsd"`
+	UnattributedUSD float64                   `json:"unattributedUsd"`
+	Partial         bool                      `json:"partial"`
+	WasteHours      []digestWasteHour         `json:"wasteHours"`
+}
+
+type digestLeadExclusion struct {
+	TaskCode    *string   `json:"taskCode,omitempty"`
+	CompletedAt time.Time `json:"completedAt"`
+	Milestone   string    `json:"milestone"`
+	MilestoneAt time.Time `json:"milestoneAt"`
+	Reason      string    `json:"reason"`
+}
+
+type digestWasteHour struct {
+	From                          time.Time `json:"from"`
+	KnownUSD                      float64   `json:"knownUsd"`
+	UnattributedUSD               float64   `json:"unattributedUsd"`
+	UnattributedRunHours          int64     `json:"unattributedRunHours"`
+	TimingOrAllocationGapRunHours int64     `json:"timingOrAllocationGapRunHours"`
+	PricingGapRunHours            int64     `json:"pricingGapRunHours"`
+	ReleaseCoverageGap            string    `json:"releaseCoverageGap,omitempty"`
+	SpendOutsideFleet             bool      `json:"spendOutsideFleet"`
 }
 
 func readOperationsSignals(q *Request, at time.Time, project *string) (operationsSignals, error) {
@@ -50,6 +92,7 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 
 func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices, error) {
 	var indices digestIndices
+	at = at.UTC().Truncate(time.Microsecond)
 	d, ctx := q.db(), q.ctx()
 	ids, err := d.RulesCompletedTasks(ctx, db.RulesCompletedTasksParams{ObservedAt: tstz(at), ProjectID: project})
 	if err != nil || len(ids) == 0 {
@@ -57,7 +100,18 @@ func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices
 	}
 	indices.completed = len(ids)
 	from := at.Add(-6 * time.Hour)
-	lead, err := d.LiveLeadTasks(ctx, db.LiveLeadTasksParams{WinFrom: from, WinTo: at, ProjectID: project})
+	// Live Waste reads hourly buckets. Include the hour containing each edge.
+	wasteFrom, wasteTo := from.Truncate(time.Hour), at.Truncate(time.Hour).Add(time.Hour)
+	leadParams := db.LiveLeadTasksParams{WinFrom: from, WinTo: at, ProjectID: project}
+	if project == nil {
+		leadParams.ExplainTaskIds = ids
+		indices.evidence = &digestIndexEvidence{
+			Scope: "system", AsOf: at, From: from, WasteFrom: wasteFrom, WasteTo: wasteTo,
+			Completed: len(ids), LeadExclusions: map[string]map[string]int{},
+			LeadExamples: []digestLeadExclusion{}, WasteHours: []digestWasteHour{},
+		}
+	}
+	lead, err := d.LiveLeadTasks(ctx, leadParams)
 	if err != nil {
 		return indices, err
 	}
@@ -65,16 +119,18 @@ func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices
 	for _, id := range ids {
 		completed[id] = true
 	}
-	indices.leadRows = len(lead)
 	for _, row := range lead {
+		if row.Exclusion != "" {
+			indices.evidence.addLeadExclusion(row)
+			continue
+		}
+		indices.leadRows++
 		if completed[row.TaskID] {
 			indices.covered++
 		}
 	}
-	// LiveWasteSpend reads hourly buckets. Include both edge hours to retain spend
-	// already observed for the exact set of recently completed tasks.
 	spend, err := d.LiveWasteSpend(ctx, db.LiveWasteSpendParams{
-		WinFrom: from.Truncate(time.Hour), WinTo: at.Truncate(time.Hour).Add(time.Hour), ProjectID: project, TaskIds: ids,
+		WinFrom: wasteFrom, WinTo: wasteTo, ProjectID: project, TaskIds: ids,
 	})
 	if err != nil {
 		return indices, err
@@ -86,7 +142,76 @@ func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices
 		}
 		indices.partial = indices.partial || row.IncompleteRuns > 0
 	}
+	if indices.evidence != nil && indices.coverageGap() {
+		indices.captureWasteEvidence(q, spend)
+	}
 	return indices, nil
+}
+
+func (e *digestIndexEvidence) addLeadExclusion(row db.LiveLeadTasksRow) {
+	if e.LeadExclusions[row.Milestone] == nil {
+		e.LeadExclusions[row.Milestone] = map[string]int{}
+	}
+	e.LeadExclusions[row.Milestone][row.Exclusion]++
+	if len(e.LeadExamples) < 5 {
+		e.LeadExamples = append(e.LeadExamples, digestLeadExclusion{
+			TaskCode: row.TaskCode, CompletedAt: row.CompletedAt.UTC(), Milestone: row.Milestone,
+			MilestoneAt: row.MilestoneAt.UTC(), Reason: row.Exclusion,
+		})
+	}
+}
+
+func (i digestIndices) captureWasteEvidence(q *Request, spend []db.LiveWasteSpendRow) {
+	e := i.evidence
+	e.LeadRows, e.LeadCovered = i.leadRows, i.covered
+	e.KnownUSD, e.UnattributedUSD, e.Partial = i.usd, i.unattributed, i.partial
+	if len(spend) == 0 {
+		return
+	}
+	releases, releaseErr := readDigestReleaseCoverage(q)
+	for _, row := range spend {
+		hour := row.HourAt.UTC()
+		last := len(e.WasteHours) - 1
+		if last < 0 || !e.WasteHours[last].From.Equal(hour) {
+			_, reason := releases.during(hour)
+			if releaseErr != nil {
+				reason = "Release coverage read unavailable"
+			}
+			e.WasteHours = append(e.WasteHours, digestWasteHour{From: hour, ReleaseCoverageGap: reason})
+			last++
+		}
+		bucket := &e.WasteHours[last]
+		bucket.KnownUSD += row.Usd
+		if row.Category == "unattributed" {
+			bucket.UnattributedUSD += row.Usd
+			bucket.UnattributedRunHours += row.RunCount
+		}
+		bucket.TimingOrAllocationGapRunHours += row.TimingGapRuns
+		bucket.PricingGapRunHours += row.PricingGapRuns
+		bucket.SpendOutsideFleet = bucket.SpendOutsideFleet || row.ExternalSpend
+	}
+}
+
+// Supplement the alert from the same snapshot. A release coverage read
+// failure must leave the spend-based rule usable.
+func readDigestReleaseCoverage(q *Request) (liveReleaseCoverage, error) {
+	if err := exec(q, "SAVEPOINT digest_release_coverage"); err != nil {
+		return liveReleaseCoverage{}, err
+	}
+	releases, err := readLiveReleaseCoverage(q)
+	if err != nil {
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT digest_release_coverage"); rollbackErr != nil {
+			return releases, rollbackErr
+		}
+	}
+	if releaseErr := exec(q, "RELEASE SAVEPOINT digest_release_coverage"); releaseErr != nil {
+		return releases, releaseErr
+	}
+	return releases, err
+}
+
+func (i digestIndices) coverageGap() bool {
+	return (i.completed > 0 && i.leadRows == 0) || (i.usd > 0 && i.unattributed/i.usd > 0.20)
 }
 
 func (s operationsSignals) findings() []contract.Finding {
@@ -107,8 +232,8 @@ func (s operationsSignals) findings() []contract.Finding {
 		add("activity-flood", "Activity patterns over both thresholds in the last 3h: "+strings.Join(floods, ", ")+".", float64(len(floods)))
 	}
 	i := s.indices
-	if (i.completed > 0 && i.leadRows == 0) || (i.usd > 0 && i.unattributed/i.usd > 0.20) {
-		add("indices-coverage-gap", "Live indices over the last 6h: "+i.summary()+".",
+	if i.coverageGap() {
+		add(indexCoverageRule, "Live indices over the last 6h: "+i.summary()+".",
 			float64(i.completed))
 	}
 	if s.youtrack > 0 {
