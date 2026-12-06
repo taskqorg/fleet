@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -203,4 +204,123 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		return err
 	})
 
+	whole := true
+	revision := int64(binding.Revision)
+	e.opInto(t, "youtrack_project_connect", contract.YoutrackProjectConnectRequest{BindingId: bindingID, ProjectId: project,
+		YoutrackProjectId: ytTestProject, WholeProject: &whole, BaseRevision: &revision, ReviewerUserId: strPtr(ytTestReviewer),
+		ReviewerPerson: testOwnerEmail, WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true}, e.ownerHeaders(), &bound)
+	binding, err = e.app.youtrackBinding(e.ctx, bindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := ytTestIssue(ytTestRemoteOther, ytTestProject, "", binding.CursorMs)
+	provider.issues[cancelled.ID] = cancelled
+	cancelledTask := create("A cancelled link", &cancelled.ID)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return cancelTask(q, cancelledTask)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution := func(want bool, version int64, staleCount int64) {
+		t.Helper()
+		read(func(q *Request) error {
+			for id, state := range map[string]db.TaskState{task: db.TaskStateCompleted, cancelledTask: db.TaskStateCancelled} {
+				link, err := q.db().YoutrackTaskByID(e.ctx, &id)
+				if err != nil {
+					return err
+				}
+				if link.IssueResolved == nil || *link.IssueResolved != want || link.IssueUpdatedMs != version {
+					t.Fatalf("%s: got resolution %s at %d, want %t at %d", state, jsonBytes(link.IssueResolved), link.IssueUpdatedMs, want, version)
+				}
+				row, err := q.db().TaskGet(e.ctx, id)
+				if err != nil {
+					return err
+				}
+				if row.State != state {
+					t.Fatalf("resolution observation changed task state to %s, want %s", row.State, state)
+				}
+			}
+			count, err := q.db().RulesStaleYoutrack(e.ctx, db.RulesStaleYoutrackParams{
+				ProjectID: strPtr(project), ObservedAt: tstz(clock.Add(25 * time.Hour)),
+			})
+			if err == nil && count != staleCount {
+				t.Fatalf("stale resolution indicator counted %d links, want %d", count, staleCount)
+			}
+			return err
+		})
+	}
+	setState := func(at int64, resolved bool) {
+		provider.events = make(map[string][]youtrackActivity)
+		for _, id := range []string{first.ID, cancelled.ID} {
+			issue := provider.issues[id]
+			issue.Updated, issue.Resolved = at, nil
+			if resolved {
+				issue.Resolved = &at
+			}
+			provider.issues[id] = issue
+			event := youtrackActivity{ID: "state." + id, Type: "CustomFieldActivityItem", At: at, Author: youtrackRef{ID: ytTestOther}}
+			event.Target.ID, event.Field.Name = id, "State"
+			provider.events[id] = []youtrackActivity{event}
+		}
+	}
+	reconcile := func(through int64) error {
+		return youtrackReconcile(e.ctx, e.app, time.UnixMilli(through))
+	}
+	doneAt := max(binding.CursorMs, first.Updated) + 10
+	setState(doneAt, true)
+	if err := reconcile(doneAt); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(true, doneAt, 0)
+
+	reopenAt := doneAt + 10
+	setState(reopenAt, false)
+	// A missing issue and a failed metadata call both leave the Done observation intact.
+	normalRead := provider.open
+	reopened := provider.issues[first.ID]
+	delete(provider.issues, first.ID)
+	youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCall, func(), error) {
+		call, release, err := normalRead(ctx, a, project)
+		return func(ctx context.Context, tool string, args any) contract.CallLine {
+			if tool == "handoff_issue" && args.(map[string]string)["issue"] == cancelled.ID {
+				return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 503}
+			}
+			return call(ctx, tool, args)
+		}, release, err
+	}
+	if err := reconcile(reopenAt); err == nil {
+		t.Fatal("failed metadata read did not hold the reconciliation cursor")
+	}
+	checkResolution(true, doneAt, 0)
+	saved, err := e.app.youtrackBinding(e.ctx, bindingID)
+	if err != nil || saved.CursorMs != doneAt {
+		t.Fatalf("failed pass left cursor at %d, want %d: %v", saved.CursorMs, doneAt, err)
+	}
+	cancelledReopened := provider.issues[cancelled.ID]
+	delete(provider.issues, cancelled.ID)
+	youtrackOpen = normalRead
+	if err := reconcile(reopenAt); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(true, doneAt, 0)
+
+	provider.issues[first.ID] = reopened
+	provider.issues[cancelled.ID] = cancelledReopened
+	if err := reconcile(reopenAt + 1); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(false, reopenAt, 2)
+	read(func(q *Request) error {
+		if _, err := q.db().YoutrackCommentGet(e.ctx, youtrackCommentID(binding, cancelled.ID, "accepted")); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("cancelled task has acceptance work: %v", err)
+		}
+		trigger, err := q.db().TriggerGet(e.ctx, bindingID)
+		if err == nil && trigger.Fires != 0 {
+			t.Fatalf("resolution-only activity woke the bot %d times", trigger.Fires)
+		}
+		return err
+	})
+	if provider.resolveCalls != 2 || len(provider.commentTexts) != 2 {
+		t.Fatal("reconciliation or cancellation wrote to the provider")
+	}
 }

@@ -184,14 +184,19 @@ func youtrackReadIssue(ctx context.Context, call youtrackCall, b db.YoutrackBind
 
 func youtrackResolveIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, ref string) (youtrackIssue, error) {
 	var empty youtrackIssue
-	issue, err := youtrackRead[youtrackIssue](ctx, call, "handoff_issue", map[string]string{"issue": ref})
+	snapshot, err := youtrackRead[struct {
+		youtrackIssue
+		Resolved json.RawMessage `json:"resolved"`
+	}](ctx, call, "handoff_issue", map[string]string{"issue": ref})
 	if err != nil {
 		return empty, err
 	}
+	issue := snapshot.youtrackIssue
 	if issue.ID != ref && !strings.EqualFold(issue.Key, ref) || issue.Project.ID != b.RemoteProjectID || issue.Visibility.restricted() {
 		return empty, errNotFound
 	}
-	if issue.Updated <= 0 || !youtrackIssueKey.MatchString(issue.Key) || !youtrackEntityID.MatchString(issue.ID) {
+	if issue.Updated <= 0 || !youtrackIssueKey.MatchString(issue.Key) || !youtrackEntityID.MatchString(issue.ID) ||
+		json.Unmarshal(snapshot.Resolved, &issue.Resolved) != nil {
 		return empty, fail(503, "YouTrack issue metadata is incomplete")
 	}
 	return issue, nil
@@ -295,7 +300,11 @@ func youtrackEvents(ctx context.Context, call youtrackCall, b db.YoutrackBinding
 	out := map[string][]youtrackActivity{}
 	complete := true
 	err := youtrackActivities(ctx, call, tool, args, func(e youtrackActivity) {
-		if e.At < from || e.At > through || !youtrackActivityID.MatchString(e.ID) || e.kind() == "" {
+		wakeActivity := e.kind() != ""
+		// Custom fields can affect resolution. Use the activity to locate the
+		// issue and verify current resolution through its metadata.
+		if e.At < from || e.At > through || !youtrackActivityID.MatchString(e.ID) ||
+			!wakeActivity && (issueID != "" || e.Type != "CustomFieldActivityItem") {
 			return
 		}
 		id := e.issueID()
@@ -303,7 +312,7 @@ func youtrackEvents(ctx context.Context, call youtrackCall, b db.YoutrackBinding
 			id = issueID // an issue's own activity endpoint already scopes its rows
 		}
 		if !youtrackEntityID.MatchString(id) {
-			complete = false
+			complete = complete && !wakeActivity
 			return
 		}
 		if (issueID == "" || id == issueID) && youtrackScopeContains(b, id) {
@@ -432,7 +441,17 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			continue
 		}
 		for issueID, list := range events {
+			list = slices.DeleteFunc(list, func(e youtrackActivity) bool { return e.kind() == "" })
 			if !slices.ContainsFunc(list, func(e youtrackActivity) bool { return e.kind() == "assignment" || e.Author.ID == b.ReviewerUserID }) {
+				if id != "" {
+					continue // allowlisted issue metadata was already read directly
+				}
+				issue, err := a.youtrackReadLinkedIssue(ctx, call, b, issueID)
+				if err == nil && issue.Updated <= through {
+					observed = append(observed, issue)
+				} else if err != nil && !errors.Is(err, errNotFound) {
+					failed = errors.Join(failed, err)
+				}
 				continue
 			}
 			err := a.youtrackProcessIssue(ctx, call, b, issueID, list, from, through, nil)
@@ -461,6 +480,21 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		return nil
 	})
+}
+
+func (a *App) youtrackReadLinkedIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string) (youtrackIssue, error) {
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		link, err := q.db().YoutrackTaskGet(q.ctx(), db.YoutrackTaskGetParams{Instance: b.Instance, IssueID: id})
+		if errors.Is(err, pgx.ErrNoRows) ||
+			err == nil && (link.BindingID != b.ID || link.ProjectID != b.ProjectID || link.TaskID == nil || link.TombstonedAt != nil) {
+			return errNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return youtrackIssue{}, err
+	}
+	return youtrackReadIssue(ctx, call, b, id)
 }
 
 func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string, events []youtrackActivity, from, through int64, hint *youtrackSignal) error {

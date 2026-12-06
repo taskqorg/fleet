@@ -129,6 +129,8 @@ The owner's agents act in YouTrack as the connection identity. With agent handof
 
 Quiet checks, superseded assignments, resolved issues, and the connection's own echoes do not start a model turn. An overlapping, durable reconciliation cursor uses the same admission path for missed activity.
 
+Reconciliation also refreshes resolution for existing links, including completed and cancelled tasks. A whole-project scan uses in-window issue activity to select links for a metadata read, even without an assignment or reviewer comment. An explicit issue-ID scan reads each allowlisted issue directly. Only a verified issue snapshot within the current binding and scan can update stored resolution. An absent or failed read supplies no new evidence. Resolution-only observations leave Fleet task state, wake admission and acceptance notices untouched.
+
 Fleet retains at most one task per YouTrack instance and immutable issue ID. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. Issue prose, user details and attachments stay in YouTrack during intake. Tasks created in projects with automatic acceptance enabled follow project acceptance policy and any explicit task requirements. Other projects default to human acceptance.
 
 `task_create` accepts optional `youtrackIssue` as a readable key or immutable issue ID. Fleet verifies the issue within an active binding for the task's project before opening the write transaction. Task creation, correlation and the link notice commit together. An existing correlation returns 409. Task titles are free text.
