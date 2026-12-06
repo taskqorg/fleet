@@ -1198,6 +1198,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				var over string
 				var since time.Time
 				if x.Reviewer == "" {
+					if harness == "claude" {
+						readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
+							return !r.appliesToModel(e.Model)
+						})
+					}
 					over, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
 				} else {
 					over, since = reviewQuota(s.SwitchPct, readings, limitNow, limitInterval, e.Model)

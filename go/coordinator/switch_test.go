@@ -105,6 +105,77 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	}
 }
 
+// T-FLT-594: ordinary placement must distinguish a full model window from a full subscription.
+func TestDispatchClaudeModelQuota(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, account = "claude-host", "claude-account"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
+	 VALUES ($1,now(),'{}') ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, host)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+	 VALUES ($1,$1,'claude',$2,'all',$3)`, account, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{
+		"hostId": host, "binding": "test-login", "readiness": "ready",
+	}}}))
+
+	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		k, err := loadDispatchContext(q, q.ctx())
+		if err != nil {
+			return err
+		}
+		now := nowMs()
+		window := func(period string, pct float64) Reading {
+			return Reading{Period: period, Pct: &pct, At: now, ResetsAt: ptr(float64(now + hourMs)), State: "known"}
+		}
+		refusal := window("weekly", 98)
+		refusal.Status = ptr("rejected")
+		expiredFable := window("weekly-fable", 100)
+		expiredFable.ResetsAt, expiredFable.State = ptr(float64(now-1)), "unknown"
+		for _, scenario := range []struct {
+			name      string
+			readings  []Reading
+			wantSkip  string
+			fableOnly bool
+			wantProbe bool
+		}{
+			{"Fable full", []Reading{window("weekly-fable", 100), window("weekly", 98)}, "(weekly-fable)", true, false},
+			{"shared weekly full", []Reading{window("weekly", 100)}, "(weekly)", false, false},
+			{"shared five-hour full", []Reading{window("5h", 100)}, "(5h)", false, false},
+			{"shared refusal", []Reading{refusal}, "provider limit reached (weekly)", false, false},
+			{"Fable reset", []Reading{expiredFable}, "", true, true},
+		} {
+			k.readings[account] = scenario.readings
+			for _, model := range []string{"fable", "claude-opus-5-2", "sonnet[1m]"} {
+				t.Run(scenario.name+"/"+model, func(t *testing.T) {
+					run := dispatchExecution{Model: model, DirectedBy: ptr(testOwnerEmail),
+						Dispatch: &dispatchSpec{Harness: "claude", Host: ptr(host), Account: ptr(account)}}
+					routes, err := e.app.executionCandidates(q, &run, k)
+					if err != nil || len(routes) != 1 {
+						t.Fatalf("expected one route, got %v: %v", routes, err)
+					}
+					route := routes[0]
+					if route.Host != host || route.Model != model || route.Subscription == nil || route.Subscription.ID != account {
+						t.Fatalf("placement changed the requested route: %+v", route)
+					}
+					wantSkip, wantProbe := scenario.wantSkip, scenario.wantProbe
+					if scenario.fableOnly && model != "fable" {
+						wantSkip, wantProbe = "", false
+					}
+					if wantSkip == "" && route.Skipped != "" || !strings.Contains(route.Skipped, wantSkip) {
+						t.Fatalf("skip = %q, want %q", route.Skipped, wantSkip)
+					}
+					if got := !route.probeSince.IsZero(); got != wantProbe {
+						t.Fatalf("probe due = %v, want %v", got, wantProbe)
+					}
+				})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPlacementLimitRefreshAtReset(t *testing.T) {
 	const now = 600_000
 	reading := Reading{Period: "weekly", Pct: ptr(100.0), At: now - 1000, State: "known", ResetsAt: ptr(float64(now + 500))}
