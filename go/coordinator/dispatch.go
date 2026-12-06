@@ -1200,7 +1200,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				if x.Reviewer == "" {
 					if harness == "claude" {
 						readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
-							return !r.appliesToModel(e.Model)
+							return !r.appliesToClaudeModel(e.Model)
 						})
 					}
 					over, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)

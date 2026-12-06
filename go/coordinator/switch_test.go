@@ -133,18 +133,27 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 		for _, scenario := range []struct {
 			name      string
 			readings  []Reading
+			models    []string
 			wantSkip  string
 			fableOnly bool
 			wantProbe bool
 		}{
-			{"Fable full", []Reading{window("weekly-fable", 100), window("weekly", 98)}, "(weekly-fable)", true, false},
-			{"shared weekly full", []Reading{window("weekly", 100)}, "(weekly)", false, false},
-			{"shared five-hour full", []Reading{window("5h", 100)}, "(5h)", false, false},
-			{"shared refusal", []Reading{refusal}, "provider limit reached (weekly)", false, false},
-			{"Fable reset", []Reading{expiredFable}, "", true, true},
+			{"Fable full", []Reading{window("weekly-fable", 100), window("weekly", 98)}, nil, "(weekly-fable)", true, false},
+			{"shared weekly full", []Reading{window("weekly", 100)}, nil, "(weekly)", false, false},
+			{"shared five-hour full", []Reading{window("5h", 100)}, nil, "(5h)", false, false},
+			{"shared refusal", []Reading{refusal}, nil, "provider limit reached (weekly)", false, false},
+			{"Fable reset", []Reading{expiredFable}, nil, "", true, true},
+			{"Opus full with provider-selected model", []Reading{window("weekly-opus", 100)}, []string{"default"}, "(weekly-opus)", false, false},
+			{"Opus full with best alias", []Reading{window("weekly-opus", 100)}, []string{"best"}, "(weekly-opus)", false, false},
+			{"Sonnet full with hybrid model", []Reading{window("weekly-sonnet", 100)}, []string{"opusplan[1m]"}, "(weekly-sonnet)", false, false},
+			{"Fable full with hybrid model", []Reading{window("weekly-fable", 100)}, []string{"opusplan"}, "", false, false},
 		} {
 			k.readings[account] = scenario.readings
-			for _, model := range []string{"fable", "claude-opus-5-2", "sonnet[1m]"} {
+			models := scenario.models
+			if models == nil {
+				models = []string{"fable", "claude-opus-5-2", "sonnet[1m]"}
+			}
+			for _, model := range models {
 				t.Run(scenario.name+"/"+model, func(t *testing.T) {
 					run := dispatchExecution{Model: model, DirectedBy: ptr(testOwnerEmail),
 						Dispatch: &dispatchSpec{Harness: "claude", Host: ptr(host), Account: ptr(account)}}
