@@ -619,9 +619,10 @@ func deliveryPass(ctx context.Context, a *App) error {
 	snapshotCtx, snapshot := deliverySpan(ctx, "snapshot")
 	err = a.store.Write(snapshotCtx, nil, []string{GLOBAL}, func(q *Request) error { return deliverySave(q, next) })
 	snapshot.End(err)
+	authorityCtx := context.WithValue(ctx, globalLockOperationKey{}, "delivery.authority-reconciliation")
 	if err != nil {
 		log.Printf("delivery snapshot: %v", err)
-	} else if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+	} else if err := a.store.Write(authorityCtx, nil, []string{GLOBAL}, func(q *Request) error {
 		if err := observeDeliveryProblems(q, next); err != nil {
 			return err
 		}
@@ -1119,6 +1120,7 @@ func versionLess(a, b string) bool {
 // hours. Written without a change row: nobody watches samples live, the page reads them with the status.
 func deliverySamples(ctx context.Context, a *App, counts map[string]map[string]int64, now time.Time) ([]contract.DeliverySample, error) {
 	out := []contract.DeliverySample{}
+	ctx = context.WithValue(ctx, globalLockOperationKey{}, "delivery.samples")
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		for k, c := range counts { // per "<first project> <owner/repo>": one sample per repository
 			p, repo, _ := strings.Cut(k, " ")

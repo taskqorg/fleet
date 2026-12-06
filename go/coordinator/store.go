@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -142,15 +144,48 @@ func sortLocks(keys []string) ([]string, error) {
 }
 
 type txLockState struct {
-	mu      sync.Mutex
-	write   bool
-	held    map[string]bool
-	hasMax  bool
-	maxRank int
-	maxKey  string
+	mu         sync.Mutex
+	write      bool
+	held       map[string]bool
+	hasMax     bool
+	maxRank    int
+	maxKey     string
+	globalHold *obs.Span
 }
 
 var txLockStates sync.Map // pgx.Tx -> *txLockState
+
+const globalHoldSpan = "tx.global.hold"
+
+type globalLockOperationKey struct{}
+
+func globalLockOperation(ctx context.Context) string {
+	if name, ok := ctx.Value(globalLockOperationKey{}).(string); ok {
+		return name
+	}
+	if parent := obs.From(ctx); parent != nil && (parent.Kind == obs.KindPass || parent.Kind == obs.KindInternal) {
+		return parent.Name
+	}
+	// Untraced background work and host routes still have a fixed Go caller.
+	var pcs [24]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if name, ok := strings.CutPrefix(frame.Function, "main."); ok {
+			switch filepath.Base(frame.File) {
+			case "store.go", "tx.go":
+			default:
+				if name != "kitLock" {
+					return name
+				}
+			}
+		}
+		if !more {
+			return "unknown"
+		}
+	}
+}
 
 // acquireTxLocks acquires keys in canonical sorted order within tx using 64-bit hashtextextended($1, 0),
 // skipping already-held keys and failing explicitly on any out-of-order re-locking attempt.
@@ -201,6 +236,7 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 		return fmt.Errorf("advisory lock order violation: cannot acquire %q after %q", pending[0], st.maxKey)
 	}
 	for _, k := range pending {
+		var acquired time.Time
 		if noWait {
 			held, err := tryAdvisoryLock(ctx, tx, k)
 			if err != nil {
@@ -209,7 +245,14 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 			if !held {
 				return advisoryBusyError(k)
 			}
+			if k == GLOBAL {
+				acquired = time.Now()
+			}
 		} else {
+			var wait *obs.Span
+			if k == GLOBAL {
+				_, wait = obs.Start(ctx, "tx.global.wait", obs.KindCheck)
+			}
 			timing, _ := ctx.Value(connIngestTimingKey{}).(*connIngestTiming)
 			var start time.Time
 			if timing != nil {
@@ -219,9 +262,20 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 			if timing != nil {
 				timing.writeLock += time.Since(start)
 			}
+			if wait != nil {
+				finished := time.Now()
+				wait.EndAt(finished, err)
+				if err == nil {
+					acquired = finished
+				}
+			}
 			if err != nil {
 				return err
 			}
+		}
+		if !acquired.IsZero() {
+			_, st.globalHold = obs.StartAt(obs.WithRun(ctx, obs.Run{}), globalHoldSpan, obs.KindCheck, acquired)
+			st.globalHold.Set("fleet.operation", globalLockOperation(ctx))
 		}
 		r, _ := lockRank(k)
 		st.held[k] = true
@@ -421,7 +475,11 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	if !write && s.readPool != nil {
 		pool = s.readPool
 	}
+	callerCtx := ctx
 	ctx, deliveryDB := deliverySpan(ctx, "db")
+	if write && deliveryDB != nil {
+		ctx = context.WithValue(ctx, globalLockOperationKey{}, globalLockOperation(callerCtx))
+	}
 	_, begin := deliverySpan(ctx, "db-begin")
 	// BeginTxFunc enters its callback only after the pool returns a connection
 	// and PostgreSQL acknowledges BEGIN.
@@ -437,6 +495,15 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	}
 	watchAdmission := telegramWatchAdmission(ctx, sortedLocks)
 	var watchWork *obs.Span
+	var lockState *txLockState
+	settled := false
+	defer func() {
+		if !settled && lockState != nil {
+			// pgx's deferred rollback has run before a callback panic reaches us.
+			lockState.globalHold.Fail("panic")
+			lockState.globalHold.End(nil)
+		}
+	}()
 	err := pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
 		if timing != nil {
 			workStart, lockBefore := time.Now(), timing.writeLock
@@ -449,7 +516,8 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		begin.End(nil)
 		t = tx
-		txLockStates.Store(tx, &txLockState{write: write, held: map[string]bool{}})
+		lockState = &txLockState{write: write, held: map[string]bool{}}
+		txLockStates.Store(tx, lockState)
 		q := db.New(tx)
 		if a, _ := ctx.Value(actorKey{}).(string); a != "" {
 			if err := q.TxSetActor(ctx, a); err != nil {
@@ -486,6 +554,10 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		return fn(tx)
 	})
+	settled = true
+	if lockState != nil {
+		lockState.globalHold.End(err)
+	}
 	if timing != nil {
 		if workEnd.IsZero() {
 			timing.writeAdmission += time.Since(admissionStart)

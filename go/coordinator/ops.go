@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -28,6 +29,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	nameHTTPSpan(q.ctx(), name)
 	sub := *q
+	if sub.r != nil {
+		sub.r = sub.r.WithContext(context.WithValue(sub.baseCtx(), globalLockOperationKey{}, name))
+	}
 	sub.body = b
 	if h, ok := longOperations[name]; ok {
 		sub.tx = nil
@@ -79,7 +83,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				lock = v
 			}
 		}
-		err = a.store.Write(q.ctx(), &sub, []string{lock}, run)
+		err = a.store.Write(context.WithValue(q.ctx(), globalLockOperationKey{}, name), &sub, []string{lock}, run)
 	}
 	if err == nil && !read {
 		a.wakeDispatch()
