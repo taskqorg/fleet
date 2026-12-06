@@ -213,13 +213,13 @@ func TestDeliveryHistoryDeriveAndCompare(t *testing.T) {
 	base := contract.DeliveryBaseline{Stats: []contract.DeliveryStat{{Key: "queue", N: 2, P50Ms: 10 * 60e3, P90Ms: 40 * 60e3}}}
 	now, _ := time.Parse(time.RFC3339, "2026-11-12T12:00:00Z")
 	cur := deliveryValues(prs, runs, now.Add(-24*time.Hour).Format(time.RFC3339), now.Format(time.RFC3339))
-	regs := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 2, MinDeltaMs: 60e3})
+	regs, _ := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 2, MinDeltaMs: 60e3})
 	// queue P50 is 32m (nearest rank of 12m, 32m) against 10m; P90 32m is under 40m.
 	if len(regs) != 1 || regs[0].Key != "queue" || regs[0].Metric != contract.DeliveryMetricP50 || regs[0].CurrentMs != 32*60e3 || regs[0].FirstPr == nil || *regs[0].FirstPr != 2 || regs[0].LastGoodPr == nil || *regs[0].LastGoodPr != 1 || deref(regs[0].CompareUrl) != "https://github.com/taskqorg/fleet/compare/m1...m2" {
 		t.Fatalf("regressions: %+v", regs)
 	}
-	if got := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 3, MinDeltaMs: 60e3}); len(got) != 0 {
-		t.Fatalf("too few values must not regress: %+v", got)
+	if got, evaluated := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 3, MinDeltaMs: 60e3}); len(got) != 0 || len(evaluated) != 0 {
+		t.Fatalf("undersampled metrics must be unevaluable: regressions %v, evaluated %v", got, evaluated)
 	}
 	pending := deliverySeries{}
 	deliveryPending(pending, []contract.DeliveryPr{{Number: 3, Merged: "2026-11-12T11:00:00Z"}}, "2026-11-12T00:00:00Z", "2026-11-12T12:00:00Z", "")
@@ -297,6 +297,78 @@ func TestDeliveryEvidenceIntegration(t *testing.T) {
 	}
 }
 
+// Requirement: closure needs two consecutive clean comparisons with enough values in both windows.
+// Risk: empty or undersampled checks clear an open delivery regression.
+func TestDeliveryRegressionClosure(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	releasePRs := func(first int64, count int, merged time.Time, duration int64) []contract.DeliveryPr {
+		prs := make([]contract.DeliveryPr, count)
+		released := merged.Add(time.Duration(duration) * time.Millisecond).Format(time.RFC3339)
+		for i := range prs {
+			prs[i] = contract.DeliveryPr{
+				Number: first + int64(i), Merged: merged.Format(time.RFC3339), Released: &released,
+				Durations: map[string]int64{"release": duration},
+			}
+		}
+		return prs
+	}
+	baseline := releasePRs(1, 5, now.Add(-48*time.Hour), 60_000)
+	for _, step := range []struct {
+		name            string
+		baselineSamples int
+		samples         int
+		duration        int64
+		regressions     int
+		misses          int32 // -1 means closed
+	}{
+		{"regression", 5, 5, 240_000, 2, 0},
+		{"empty", 5, 0, 0, 0, 0},
+		{"empty again", 5, 0, 0, 0, 0},
+		{"undersampled", 5, 4, 60_000, 0, 0},
+		{"undersampled again", 5, 4, 60_000, 0, 0},
+		{"absent baseline", 0, 5, 60_000, 0, 0},
+		{"clean", 5, 5, 60_000, 0, 1},
+		{"undersampled baseline interrupts the streak", 4, 5, 60_000, 0, 0},
+		{"first clean after unknown", 5, 5, 60_000, 0, 1},
+		{"second consecutive clean closes", 5, 5, 60_000, 0, -1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			current := releasePRs(6, step.samples, now.Add(-6*time.Hour), step.duration)
+			prs := slices.Concat(baseline[:step.baselineSamples], current)
+			err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				out, err := deliveryCheck(q, prs, nil, now, "")
+				if err != nil {
+					return err
+				}
+				if len(out.Regressions) != step.regressions {
+					t.Errorf("regressions = %v, want %d", out.Regressions, step.regressions)
+				}
+				open, err := q.db().ProblemsOpenOfSource(q.ctx(), "delivery")
+				if err != nil {
+					return err
+				}
+				want := 2
+				if step.misses == -1 {
+					want = 0
+				}
+				if len(open) != want {
+					t.Errorf("open regressions = %d, want %d", len(open), want)
+				}
+				for _, p := range open {
+					if p.Misses != step.misses {
+						t.Errorf("%s clean streak = %d, want %d", p.Cause, p.Misses, step.misses)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // Requirement: baseline basis affects only exact install populations; refusal is observed, not inferred.
 // Risk: old samples silently compare or a missed release is reported as failed.
 func TestDeliveryCompatibilityAndRefusal(t *testing.T) {
@@ -319,17 +391,17 @@ func TestDeliveryCompatibilityAndRefusal(t *testing.T) {
 	cur := deliverySeries{"install": {{ms: 100}}, "total": {{ms: 100}}, "queue": {{ms: 100}}}
 	base := contract.DeliveryBaseline{Stats: []contract.DeliveryStat{{Key: "install", N: 1, P50Ms: 10, P90Ms: 10}, {Key: "total", N: 1, P50Ms: 10, P90Ms: 10}, {Key: "queue", N: 1, P50Ms: 10, P90Ms: 10}}}
 	settings := contract.DeliverySettings{Ratio: 1.5, MinSamples: 1, MinDeltaMs: 1}
-	regs := deliveryCompare(nil, cur, base, settings)
-	if len(regs) != 2 || regs[0].Key != "queue" {
-		t.Fatal(regs)
+	regs, evaluated := deliveryCompare(nil, cur, base, settings)
+	if len(regs) != 2 || regs[0].Key != "queue" || len(evaluated) != 2 || !evaluated["problem:delivery:queue:p50"] || !evaluated["problem:delivery:queue:p90"] {
+		t.Fatalf("incompatible baseline: regressions %v, evaluated %v", regs, evaluated)
 	}
 	// exact-install-v1 measured install as now, but its total left UI-only releases out: total compares from delivered-v2 on.
 	base.MetricBasis = ptr("exact-install-v1")
-	if got := deliveryCompare(nil, cur, base, settings); len(got) != 4 || slices.ContainsFunc(got, func(r contract.DeliveryRegression) bool { return r.Key == "total" }) {
+	if got, _ := deliveryCompare(nil, cur, base, settings); len(got) != 4 || slices.ContainsFunc(got, func(r contract.DeliveryRegression) bool { return r.Key == "total" }) {
 		t.Fatal(got)
 	}
 	base.MetricBasis = ptr(deliveryBasis)
-	if got := deliveryCompare(nil, cur, base, settings); len(got) != 6 {
+	if got, _ := deliveryCompare(nil, cur, base, settings); len(got) != 6 {
 		t.Fatal(got)
 	}
 	if got := pctl([]int64{10, 20, 30}, .9); got != 30 {
@@ -344,9 +416,10 @@ func TestDeliveryPendingAvailabilityAlerts(t *testing.T) {
 	cur := deliverySeries{}
 	deliveryPending(cur, prs, "2026-11-14T00:00:00Z", "2026-11-14T12:00:00Z", "2026-11-14T00:00:00Z")
 	base := contract.DeliveryBaseline{MetricBasis: ptr("exact-install-v1"), Stats: []contract.DeliveryStat{{Key: "availability", N: 5, P50Ms: 60000, P90Ms: 60000}}}
-	regs := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 1, MinDeltaMs: 60000})
-	if len(regs) != 2 || regs[0].Key != "availability_wait" || len(cur["install"]) != 0 {
-		t.Fatalf("%+v %+v", regs, cur)
+	regs, evaluated := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 1, MinDeltaMs: 60000})
+	if len(regs) != 2 || regs[0].Key != "availability_wait" || len(cur["install"]) != 0 ||
+		len(evaluated) != 2 || !evaluated["problem:delivery:availability_wait:p50"] || !evaluated["problem:delivery:availability_wait:p90"] {
+		t.Fatalf("regressions %v, current %v, evaluated %v", regs, cur, evaluated)
 	}
 }
 
@@ -388,9 +461,10 @@ func TestDeliveryUIOnlyRelease(t *testing.T) {
 	}
 	// Against UI-only installs (ui_install), not ui, which native releases' coordinator restarts dominate.
 	base := contract.DeliveryBaseline{MetricBasis: ptr(deliveryBasis), Stats: []contract.DeliveryStat{{Key: "ui", N: 5, P50Ms: 3600e3, P90Ms: 7200e3}, {Key: "ui_install", N: 5, P50Ms: 150000, P90Ms: 200000}}}
-	regs := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 1, MinDeltaMs: 60000})
-	if len(regs) != 2 || regs[0].Key != "ui_wait" || regs[0].BaselineMs != 150000 {
-		t.Fatalf("a stalled UI release regresses against UI-only installs: %+v", regs)
+	regs, evaluated := deliveryCompare(prs, cur, base, contract.DeliverySettings{Ratio: 1.5, MinSamples: 1, MinDeltaMs: 60000})
+	if len(regs) != 2 || regs[0].Key != "ui_wait" || regs[0].BaselineMs != 150000 ||
+		!evaluated["problem:delivery:ui_wait:p50"] || !evaluated["problem:delivery:ui_wait:p90"] {
+		t.Fatalf("a stalled UI release regresses against UI-only installs: regressions %v, evaluated %v", regs, evaluated)
 	}
 	// An exact UI-only identity keeps the clock-skew allowance. Same-or-newer
 	// evidence must cover publication, including when the version was already served.
