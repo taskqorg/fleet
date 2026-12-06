@@ -300,11 +300,7 @@ func youtrackEvents(ctx context.Context, call youtrackCall, b db.YoutrackBinding
 	out := map[string][]youtrackActivity{}
 	complete := true
 	err := youtrackActivities(ctx, call, tool, args, func(e youtrackActivity) {
-		wakeActivity := e.kind() != ""
-		// Custom fields can affect resolution. Use the activity to locate the
-		// issue and verify current resolution through its metadata.
-		if e.At < from || e.At > through || !youtrackActivityID.MatchString(e.ID) ||
-			!wakeActivity && (issueID != "" || e.Type != "CustomFieldActivityItem") {
+		if e.At < from || e.At > through || !youtrackActivityID.MatchString(e.ID) || e.kind() == "" {
 			return
 		}
 		id := e.issueID()
@@ -312,7 +308,7 @@ func youtrackEvents(ctx context.Context, call youtrackCall, b db.YoutrackBinding
 			id = issueID // an issue's own activity endpoint already scopes its rows
 		}
 		if !youtrackEntityID.MatchString(id) {
-			complete = complete && !wakeActivity
+			complete = false
 			return
 		}
 		if (issueID == "" || id == issueID) && youtrackScopeContains(b, id) {
@@ -402,8 +398,15 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	if through <= b.CursorMs {
 		return nil
 	}
+	wholeProject := len(b.IssueIds) == 0
+	var linked []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		return youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0)
+		if err := youtrackGrant(q, b.ProjectID, wholeProject); err != nil || !wholeProject {
+			return err
+		}
+		var err error
+		linked, err = q.db().YoutrackLinkedIssueIDs(q.ctx(), b.ID)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -413,12 +416,13 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	}
 	defer release()
 	ids := b.IssueIds
-	if len(ids) == 0 {
+	if wholeProject {
 		ids = []string{""}
 	}
 	from := max(b.StartedMs, b.CursorMs-youtrackOverlap.Milliseconds())
 	var failed error
 	var observed []youtrackIssue
+	checked := make(map[string]bool)
 	for _, id := range ids {
 		if id != "" {
 			issue, err := youtrackReadIssue(ctx, call, b, id)
@@ -441,20 +445,11 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			continue
 		}
 		for issueID, list := range events {
-			list = slices.DeleteFunc(list, func(e youtrackActivity) bool { return e.kind() == "" })
 			if !slices.ContainsFunc(list, func(e youtrackActivity) bool { return e.kind() == "assignment" || e.Author.ID == b.ReviewerUserID }) {
-				if id != "" {
-					continue // allowlisted issue metadata was already read directly
-				}
-				issue, err := a.youtrackReadLinkedIssue(ctx, call, b, issueID)
-				if err == nil && issue.Updated <= through {
-					observed = append(observed, issue)
-				} else if err != nil && !errors.Is(err, errNotFound) {
-					failed = errors.Join(failed, err)
-				}
 				continue
 			}
 			err := a.youtrackProcessIssue(ctx, call, b, issueID, list, from, through, nil)
+			checked[issueID] = err == nil
 			var deferred *youtrackDeferred
 			if errors.As(err, &deferred) {
 				err = a.youtrackReceive(ctx, b, youtrackSignal{IssueID: issueID, Signal: deferred.event.kind(),
@@ -465,6 +460,22 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	}
 	if failed != nil {
 		return failed
+	}
+	// Linked issues can change outside the activity stream or before its saved cursor.
+	for _, id := range linked {
+		if checked[id] {
+			continue
+		}
+		issue, err := youtrackReadIssue(ctx, call, b, id)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if issue.Updated <= through {
+			observed = append(observed, issue)
+		}
 	}
 	return a.store.Write(ctx, nil, []string{"bot:" + b.BotID}, func(q *Request) error {
 		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: through, Revision: b.Revision})
@@ -480,21 +491,6 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		return nil
 	})
-}
-
-func (a *App) youtrackReadLinkedIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string) (youtrackIssue, error) {
-	err := a.store.Read(ctx, nil, func(q *Request) error {
-		link, err := q.db().YoutrackTaskGet(q.ctx(), db.YoutrackTaskGetParams{Instance: b.Instance, IssueID: id})
-		if errors.Is(err, pgx.ErrNoRows) ||
-			err == nil && (link.BindingID != b.ID || link.ProjectID != b.ProjectID || link.TaskID == nil || link.TombstonedAt != nil) {
-			return errNotFound
-		}
-		return err
-	})
-	if err != nil {
-		return youtrackIssue{}, err
-	}
-	return youtrackReadIssue(ctx, call, b, id)
 }
 
 func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string, events []youtrackActivity, from, through int64, hint *youtrackSignal) error {

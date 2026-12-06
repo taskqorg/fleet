@@ -30,6 +30,12 @@ SELECT * FROM youtrack_task WHERE instance = $1 AND issue_id = $2;
 -- name: YoutrackTaskByID :one
 SELECT * FROM youtrack_task WHERE task_id = $1;
 
+-- name: YoutrackLinkedIssueIDs :many
+SELECT l.issue_id FROM youtrack_task l
+JOIN task t ON t.id = l.task_id AND t.project_id = l.project_id AND t.tombstoned_at IS NULL
+WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL
+ORDER BY l.issue_id;
+
 -- name: YoutrackTaskReserve :execrows
 INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms,issue_resolved)
 VALUES ($1,$2,$3,$4,NULL,$5,$6,true,$7,false) ON CONFLICT DO NOTHING;

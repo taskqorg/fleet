@@ -608,6 +608,33 @@ func (q *Queries) YoutrackIssueObserveResolution(ctx context.Context, arg Youtra
 	return err
 }
 
+const youtrackLinkedIssueIDs = `-- name: YoutrackLinkedIssueIDs :many
+SELECT l.issue_id FROM youtrack_task l
+JOIN task t ON t.id = l.task_id AND t.project_id = l.project_id AND t.tombstoned_at IS NULL
+WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL
+ORDER BY l.issue_id
+`
+
+func (q *Queries) YoutrackLinkedIssueIDs(ctx context.Context, bindingID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, youtrackLinkedIssueIDs, bindingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var issue_id string
+		if err := rows.Scan(&issue_id); err != nil {
+			return nil, err
+		}
+		items = append(items, issue_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const youtrackManagedTask = `-- name: YoutrackManagedTask :one
 SELECT t.id FROM task t JOIN bot_task bt ON bt.task_id = t.id
 WHERE (t.id = $1 OR t.code = $1) AND t.project_id = $2

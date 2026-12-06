@@ -268,13 +268,34 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	}
 	doneAt := max(binding.CursorMs, first.Updated) + 10
 	setState(doneAt, true)
-	if err := reconcile(doneAt); err != nil {
+	// The previous implementation could advance past Done without observing it.
+	oldCursor := doneAt + youtrackOverlap.Milliseconds() + 1
+	if err := e.app.store.Write(e.ctx, nil, []string{"bot:" + binding.BotID}, func(q *Request) error {
+		n, err := q.db().YoutrackBindingAdvance(e.ctx, db.YoutrackBindingAdvanceParams{
+			ID: binding.ID, Revision: binding.Revision, PreviousMs: binding.CursorMs, CursorMs: oldCursor,
+		})
+		if err == nil && n != 1 {
+			t.Fatal("fixture failed to advance the activity cursor")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(oldCursor + 1); err != nil {
 		t.Fatal(err)
 	}
 	checkResolution(true, doneAt, 0)
 
-	reopenAt := doneAt + 10
+	reopenAt := oldCursor + 10
 	setState(reopenAt, false)
+	// A snapshot beyond the scan boundary is retried even when its event is gone.
+	beforeReopen := reopenAt - 1
+	if err := reconcile(beforeReopen); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(true, doneAt, 0)
+	clear(provider.events)
+
 	// A missing issue and a failed metadata call both leave the Done observation intact.
 	normalRead := provider.open
 	reopened := provider.issues[first.ID]
@@ -293,8 +314,8 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	}
 	checkResolution(true, doneAt, 0)
 	saved, err := e.app.youtrackBinding(e.ctx, bindingID)
-	if err != nil || saved.CursorMs != doneAt {
-		t.Fatalf("failed pass left cursor at %d, want %d: %v", saved.CursorMs, doneAt, err)
+	if err != nil || saved.CursorMs != beforeReopen {
+		t.Fatalf("failed pass left cursor at %d, want %d: %v", saved.CursorMs, beforeReopen, err)
 	}
 	cancelledReopened := provider.issues[cancelled.ID]
 	delete(provider.issues, cancelled.ID)
