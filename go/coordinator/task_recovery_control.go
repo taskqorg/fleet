@@ -95,7 +95,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
 	case "fail":
-		_, err = taskTransition(q, t.ID, "recovery_fail", reason)
+		err = failTaskRecovery(q, t, latest, kind, reason)
 	case "supersede":
 		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
 	default:
@@ -119,6 +119,23 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.Problem = problemOut(q, p)
 	}
 	return out, err
+}
+
+func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, reason string) error {
+	// The fail control already checked shared recovery fences under the task lock.
+	// Check retry-specific eligibility while the task is still open.
+	retryErr := previewTaskRecoveryRetry(q, t, latest, kind)
+	var refusal *HTTPError
+	if retryErr != nil && (!errors.As(retryErr, &refusal) || refusal.Code >= 500) {
+		return retryErr
+	}
+	if _, err := taskTransition(q, t.ID, "recovery_fail", reason); err != nil {
+		return err
+	}
+	if retryErr == nil {
+		return recordTaskFailure(q, t, reason)
+	}
+	return nil
 }
 
 func recoveryAuthorityRefusal(action string) error {

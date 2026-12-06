@@ -345,7 +345,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
 	}
-	if to == "failed" {
+	if trigger == "operator_fail" {
 		if err := recordTaskFailure(q, t, reason); err != nil {
 			return "", err
 		}
