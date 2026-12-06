@@ -1065,7 +1065,8 @@ func (q *Queries) TaskHasPriorDesignWriter(ctx context.Context, taskID *string) 
 }
 
 const taskHasStartedExecution = `-- name: TaskHasStartedExecution :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing')::boolean
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing'
+ AND NOT (state='waiting' AND host_id IS NULL AND coalesce(data->'designAdmissionPending'='true'::jsonb,false)))::boolean
 `
 
 func (q *Queries) TaskHasStartedExecution(ctx context.Context, taskID *string) (bool, error) {

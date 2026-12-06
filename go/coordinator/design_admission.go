@@ -34,6 +34,77 @@ func needsDesignSelection(t db.Task) bool {
 	return deref(t.ProjectID) == "fleet" && (impact == "visual" || impact == "unknown")
 }
 
+const firstDesignOfferWait = "Waiting for the first sealed design offer"
+const ownerDesignSelectionWait = "Waiting for the Fleet owner's design selection"
+
+func isFleetWriter(project, profile, sessionAccess, dispatchAccess string) bool {
+	return project == "fleet" && !fleetDesigner(project, profile) && sessionAccess != "read" && dispatchAccess != "read"
+}
+
+// designTurnPrerequisite is a read of the current decision, even when no host is eligible.
+// claimDesignInputs still fences the actual start and validates the selected inputs on that route.
+func designTurnPrerequisite(q *Request, task string) (gated bool, detail string, err error) {
+	if task == "" {
+		return false, "", nil
+	}
+	t, err := q.db().TaskGet(q.ctx(), task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil || !needsDesignSelection(t) {
+		return false, "", err
+	}
+	row, err := designSelection(q, t)
+	if err != nil {
+		return false, "", err
+	}
+	if hasDesignSelection(row) {
+		return true, "", nil
+	}
+	detail, err = designSelectionWait(q, task, row)
+	return true, detail, err
+}
+
+func designSelectionWait(q *Request, task string, row db.Question) (string, error) {
+	if row.ID != "" {
+		return ownerDesignSelectionWait, nil
+	}
+	unsealed, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &task)
+	if unsealed {
+		return ownerDesignSelectionWait, err
+	}
+	return firstDesignOfferWait, err
+}
+
+func dispatchDesignPrerequisite(q *Request, e *dispatchExecution) (bool, string, error) {
+	if deref(e.Dispatch.ProjectID) != "fleet" || deref(e.Dispatch.Access) == "read" {
+		return false, "", nil
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if errors.Is(err, errNotFound) {
+		// An orphan's normal start path owns the refusal and settlement.
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	profile, _ := profileOf(s.AgentConfig)
+	if !isFleetWriter("fleet", profile.ID, deref(s.Access), deref(e.Dispatch.Access)) {
+		return false, "", nil
+	}
+	return designTurnPrerequisite(q, firstString(e.DeliveryID, s.DeliveryID, s.TaskID))
+}
+
+func putDesignWait(q *Request, e *dispatchExecution, kind, detail string) error {
+	e.State, e.DesignAdmissionPending = "waiting", true
+	e.WaitReason, e.WaitDetail = &kind, &detail
+	e.HomeCapacityWait, e.HomeUpdateWaitSince = nil, nil
+	if err := executionPut(q, e); err != nil {
+		return err
+	}
+	return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: e.ID, WaitReason: &kind})
+}
+
 func minorUITask(t db.Task) bool {
 	return deref(t.ProjectID) == "fleet" && designImpactOf(t.CompletionRequirements) == minorUIImpact
 }
@@ -90,7 +161,11 @@ func activeDesignOffer(q *Request, task string) (db.Task, db.Question, error) {
 	}
 	row, err := designSelection(q, t)
 	if err == nil && row.ID == "" && needsDesignSelection(t) {
-		err = &designBuildWait{"Waiting for the first sealed design offer"}
+		detail, waitErr := designSelectionWait(q, task, row)
+		if waitErr != nil {
+			return t, row, waitErr
+		}
+		err = &designBuildWait{detail}
 	}
 	return t, row, err
 }
@@ -276,7 +351,7 @@ func selectedBuildSource(q *Request, row db.Question, repo string) (*contract.De
 		return nil, err
 	}
 	if s == nil || !hasDesignSelection(row) {
-		return nil, &designBuildWait{"Waiting for the Fleet owner's design selection"}
+		return nil, &designBuildWait{ownerDesignSelectionWait}
 	}
 	if repo != s.Request.Repository {
 		return nil, &designBuildWait{"The build repository differs from the selected design"}

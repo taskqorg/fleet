@@ -712,7 +712,8 @@ func executionPutRaw(q *Request, e rawObject) error {
 		}
 	}
 	if err == nil && q.app != nil {
-		needDispatch := state == "preparing" && !e.has("hostId") && kind == "agent_run"
+		designPending, _ := jsonBool(e["designAdmissionPending"])
+		needDispatch := (state == "preparing" || inserted && state == "waiting" && designPending) && !e.has("hostId") && kind == "agent_run"
 		newlySucceeded := state == "succeeded" && !executionEnds(prev)
 		if needDispatch || newlySucceeded {
 			afterCommit(q, func() {
