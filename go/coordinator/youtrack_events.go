@@ -184,14 +184,19 @@ func youtrackReadIssue(ctx context.Context, call youtrackCall, b db.YoutrackBind
 
 func youtrackResolveIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, ref string) (youtrackIssue, error) {
 	var empty youtrackIssue
-	issue, err := youtrackRead[youtrackIssue](ctx, call, "handoff_issue", map[string]string{"issue": ref})
+	snapshot, err := youtrackRead[struct {
+		youtrackIssue
+		Resolved json.RawMessage `json:"resolved"`
+	}](ctx, call, "handoff_issue", map[string]string{"issue": ref})
 	if err != nil {
 		return empty, err
 	}
+	issue := snapshot.youtrackIssue
 	if issue.ID != ref && !strings.EqualFold(issue.Key, ref) || issue.Project.ID != b.RemoteProjectID || issue.Visibility.restricted() {
 		return empty, errNotFound
 	}
-	if issue.Updated <= 0 || !youtrackIssueKey.MatchString(issue.Key) || !youtrackEntityID.MatchString(issue.ID) {
+	if issue.Updated <= 0 || !youtrackIssueKey.MatchString(issue.Key) || !youtrackEntityID.MatchString(issue.ID) ||
+		json.Unmarshal(snapshot.Resolved, &issue.Resolved) != nil {
 		return empty, fail(503, "YouTrack issue metadata is incomplete")
 	}
 	return issue, nil
@@ -393,8 +398,15 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	if through <= b.CursorMs {
 		return nil
 	}
+	wholeProject := len(b.IssueIds) == 0
+	var linked []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		return youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0)
+		if err := youtrackGrant(q, b.ProjectID, wholeProject); err != nil || !wholeProject {
+			return err
+		}
+		var err error
+		linked, err = q.db().YoutrackLinkedIssueIDs(q.ctx(), b.ID)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -404,12 +416,13 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	}
 	defer release()
 	ids := b.IssueIds
-	if len(ids) == 0 {
+	if wholeProject {
 		ids = []string{""}
 	}
 	from := max(b.StartedMs, b.CursorMs-youtrackOverlap.Milliseconds())
 	var failed error
 	var observed []youtrackIssue
+	checked := make(map[string]bool)
 	for _, id := range ids {
 		if id != "" {
 			issue, err := youtrackReadIssue(ctx, call, b, id)
@@ -436,6 +449,7 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 				continue
 			}
 			err := a.youtrackProcessIssue(ctx, call, b, issueID, list, from, through, nil)
+			checked[issueID] = err == nil
 			var deferred *youtrackDeferred
 			if errors.As(err, &deferred) {
 				err = a.youtrackReceive(ctx, b, youtrackSignal{IssueID: issueID, Signal: deferred.event.kind(),
@@ -444,11 +458,42 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			failed = errors.Join(failed, err)
 		}
 	}
-	if failed != nil {
+	if failed != nil && !wholeProject {
 		return failed
 	}
-	return a.store.Write(ctx, nil, []string{"bot:" + b.BotID}, func(q *Request) error {
-		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: through, Revision: b.Revision})
+	// Linked issues can change outside the activity stream or before its saved cursor.
+	var resolutionErr error
+	for _, id := range linked {
+		if checked[id] {
+			continue
+		}
+		issue, err := youtrackReadIssue(ctx, call, b, id)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			resolutionErr = errors.Join(resolutionErr, err)
+			continue
+		}
+		if issue.Updated <= through {
+			observed = append(observed, issue)
+		}
+	}
+	locks := []string{"bot:" + b.BotID}
+	if wholeProject {
+		locks = append(locks, GLOBAL)
+	}
+	cursor := through
+	if failed != nil {
+		cursor = b.CursorMs // Commit verified metadata without consuming failed activity.
+	}
+	err = a.store.Write(ctx, nil, locks, func(q *Request) error {
+		if wholeProject {
+			if _, _, err := youtrackEnabled(q, b); err != nil {
+				return err
+			}
+		}
+		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: cursor, Revision: b.Revision})
 		if err != nil || n == 0 {
 			return err
 		}
@@ -461,6 +506,7 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		return nil
 	})
+	return errors.Join(err, failed, resolutionErr)
 }
 
 func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string, events []youtrackActivity, from, through int64, hint *youtrackSignal) error {

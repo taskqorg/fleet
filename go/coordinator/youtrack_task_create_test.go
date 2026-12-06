@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -203,4 +204,198 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		return err
 	})
 
+	whole := true
+	revision := int64(binding.Revision)
+	e.opInto(t, "youtrack_project_connect", contract.YoutrackProjectConnectRequest{BindingId: bindingID, ProjectId: project,
+		YoutrackProjectId: ytTestProject, WholeProject: &whole, BaseRevision: &revision, ReviewerUserId: strPtr(ytTestReviewer),
+		ReviewerPerson: testOwnerEmail, WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true}, e.ownerHeaders(), &bound)
+	binding, err = e.app.youtrackBinding(e.ctx, bindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := ytTestIssue(ytTestRemoteOther, ytTestProject, "", binding.CursorMs)
+	provider.issues[cancelled.ID] = cancelled
+	cancelledTask := create("A cancelled link", &cancelled.ID)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return cancelTask(q, cancelledTask)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type resolution struct {
+		done bool
+		at   int64
+	}
+	checkResolution := func(completed, cancelled resolution, staleCount int64) {
+		t.Helper()
+		read(func(q *Request) error {
+			for _, want := range []struct {
+				id    string
+				state db.TaskState
+				resolution
+			}{{task, db.TaskStateCompleted, completed}, {cancelledTask, db.TaskStateCancelled, cancelled}} {
+				link, err := q.db().YoutrackTaskByID(e.ctx, &want.id)
+				if err != nil {
+					return err
+				}
+				if link.IssueResolved == nil || *link.IssueResolved != want.done || link.IssueUpdatedMs != want.at {
+					t.Fatalf("%s: got resolution %s at %d, want %t at %d", want.state, jsonBytes(link.IssueResolved), link.IssueUpdatedMs, want.done, want.at)
+				}
+				row, err := q.db().TaskGet(e.ctx, want.id)
+				if err != nil {
+					return err
+				}
+				if row.State != want.state {
+					t.Fatalf("resolution observation changed task state to %s, want %s", row.State, want.state)
+				}
+			}
+			count, err := q.db().RulesStaleYoutrack(e.ctx, db.RulesStaleYoutrackParams{
+				ProjectID: strPtr(project), ObservedAt: tstz(clock.Add(25 * time.Hour)),
+			})
+			if err == nil && count != staleCount {
+				t.Fatalf("stale resolution indicator counted %d links, want %d", count, staleCount)
+			}
+			return err
+		})
+	}
+	setState := func(at int64, resolved bool) {
+		provider.events = make(map[string][]youtrackActivity)
+		for _, id := range []string{first.ID, cancelled.ID} {
+			issue := provider.issues[id]
+			issue.Updated, issue.Resolved = at, nil
+			if resolved {
+				issue.Resolved = &at
+			}
+			provider.issues[id] = issue
+			event := youtrackActivity{ID: "state." + id, Type: "CustomFieldActivityItem", At: at, Author: youtrackRef{ID: ytTestOther}}
+			event.Target.ID, event.Field.Name = id, "State"
+			provider.events[id] = []youtrackActivity{event}
+		}
+	}
+	reconcile := func(through int64) error {
+		return youtrackReconcile(e.ctx, e.app, time.UnixMilli(through))
+	}
+	doneAt := max(binding.CursorMs, first.Updated) + 10
+	setState(doneAt, true)
+	// The previous implementation could advance past Done without observing it.
+	oldCursor := doneAt + youtrackOverlap.Milliseconds() + 1
+	if err := e.app.store.Write(e.ctx, nil, []string{"bot:" + binding.BotID}, func(q *Request) error {
+		n, err := q.db().YoutrackBindingAdvance(e.ctx, db.YoutrackBindingAdvanceParams{
+			ID: binding.ID, Revision: binding.Revision, PreviousMs: binding.CursorMs, CursorMs: oldCursor,
+		})
+		if err == nil && n != 1 {
+			t.Fatal("fixture failed to advance the activity cursor")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(oldCursor + 1); err != nil {
+		t.Fatal(err)
+	}
+	done := resolution{true, doneAt}
+	checkResolution(done, done, 0)
+
+	reopenAt := oldCursor + 10
+	setState(reopenAt, false)
+	// A snapshot beyond the scan boundary is retried even when its event is gone.
+	beforeReopen := reopenAt - 1
+	if err := reconcile(beforeReopen); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(done, done, 0)
+	clear(provider.events)
+
+	// A pause after the provider read fences both observations and cursor progress.
+	setTrigger := func(enabled bool) {
+		t.Helper()
+		if err := e.ownerStore.Write(e.ctx, nil, []string{"bot:" + binding.BotID}, func(q *Request) error {
+			_, err := q.tx.Exec(q.ctx(), "UPDATE trigger SET enabled=$2 WHERE id=$1", bindingID, enabled)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkCursor := func(want int64) {
+		t.Helper()
+		saved, err := e.app.youtrackBinding(e.ctx, bindingID)
+		if err != nil || saved.CursorMs != want {
+			t.Fatalf("cursor at %d, want %d: %v", saved.CursorMs, want, err)
+		}
+	}
+	normalRead := provider.open
+	youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCall, func(), error) {
+		call, release, err := normalRead(ctx, a, project)
+		return func(ctx context.Context, tool string, args any) contract.CallLine {
+			line := call(ctx, tool, args)
+			if tool == "handoff_issue" && args.(map[string]string)["issue"] == cancelled.ID {
+				setTrigger(false)
+			}
+			return line
+		}, release, err
+	}
+	if err := reconcile(reopenAt); err == nil {
+		t.Fatal("paused trigger allowed an in-flight scan to commit")
+	}
+	checkResolution(done, done, 0)
+	checkCursor(beforeReopen)
+	setTrigger(true)
+
+	// Fail a qualifying activity read and a quiet read while another link has fresh metadata.
+	provider.events[second.ID] = []youtrackActivity{
+		ytTestAssignment(second.ID, "assign.failed", ytTestReviewer, ytTestBot, reopenAt),
+	}
+	youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCall, func(), error) {
+		call, release, err := normalRead(ctx, a, project)
+		return func(ctx context.Context, tool string, args any) contract.CallLine {
+			if tool == "handoff_issue" {
+				id := args.(map[string]string)["issue"]
+				if id == cancelled.ID || id == second.ID {
+					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 503}
+				}
+			}
+			return call(ctx, tool, args)
+		}, release, err
+	}
+	reopened := resolution{false, reopenAt}
+	if err := reconcile(reopenAt); err == nil {
+		t.Fatal("failed activity verification was not reported")
+	}
+	checkResolution(reopened, done, 1)
+	checkCursor(beforeReopen)
+
+	// Once activity can complete, a quiet failure no longer holds its cursor.
+	clear(provider.events)
+	if err := reconcile(reopenAt); err == nil {
+		t.Fatal("failed metadata read was not reported")
+	}
+	checkResolution(reopened, done, 1)
+	checkCursor(reopenAt)
+
+	// An absent issue likewise cannot change its stored resolution.
+	cancelledReopened := provider.issues[cancelled.ID]
+	delete(provider.issues, cancelled.ID)
+	youtrackOpen = normalRead
+	if err := reconcile(reopenAt + 1); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(reopened, done, 1)
+
+	provider.issues[cancelled.ID] = cancelledReopened
+	if err := reconcile(reopenAt + 2); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(reopened, reopened, 2)
+	read(func(q *Request) error {
+		if _, err := q.db().YoutrackCommentGet(e.ctx, youtrackCommentID(binding, cancelled.ID, "accepted")); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("cancelled task has acceptance work: %v", err)
+		}
+		trigger, err := q.db().TriggerGet(e.ctx, bindingID)
+		if err == nil && trigger.Fires != 0 {
+			t.Fatalf("resolution-only activity woke the bot %d times", trigger.Fires)
+		}
+		return err
+	})
+	if provider.resolveCalls != 2 || len(provider.commentTexts) != 2 {
+		t.Fatal("reconciliation or cancellation wrote to the provider")
+	}
 }
