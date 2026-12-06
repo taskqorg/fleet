@@ -764,7 +764,7 @@ func (r Reading) appliesToClaudeModel(model string) bool {
 	case "", "default":
 		return true // Claude resolves the model using account and provider settings.
 	case "best":
-		return r.appliesToModel("opus")
+		return r.appliesToModel("opus") || r.appliesToModel("fable")
 	case "opusplan":
 		return r.appliesToModel("opus") || r.appliesToModel("sonnet")
 	default:

@@ -22,6 +22,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/harnessrelease"
 	"fleet/obs"
 	"fleet/projectpublisher"
 )
@@ -349,6 +350,21 @@ func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
 	return float64(now)-a.placementHostSeen(k.persistedSeen, id) < onlineMs
 }
 
+// claudeQuotaModel resolves the version-dependent alias for quota checks without changing the launch model.
+func (k *dispatchContext) claudeQuotaModel(host, model string, trial *contract.HarnessCandidate, now int64) string {
+	if modelKey(model) != "best" {
+		return model
+	}
+	usesOpus := k.hosts[host].ClaudeBestUsesOpus && float64(now)-k.persistedSeen[host] < onlineMs
+	if trial != nil {
+		usesOpus = trial.Name == "claude" && harnessrelease.ClaudeBestUsesOpus(trial.Asset.Version)
+	}
+	if usesOpus {
+		return "opus"
+	}
+	return model
+}
+
 // placementHostSeen refreshes liveness only for hosts whose observation was captured.
 func (a *App) placementHostSeen(persistedSeen map[string]float64, id string) float64 {
 	seen, observed := persistedSeen[id]
@@ -360,12 +376,13 @@ func (a *App) placementHostSeen(persistedSeen map[string]float64, id string) flo
 
 // dispatchHost: the fields dispatch reads of a live execution host record (hostsLive).
 type dispatchHost struct {
-	ID            string
-	ProjectID     *string
-	Holder        *string
-	Intake        *string
-	MaxConcurrent *int64
-	Harnesses     map[string]struct {
+	ID                 string
+	ProjectID          *string
+	Holder             *string
+	Intake             *string
+	MaxConcurrent      *int64
+	ClaudeBestUsesOpus bool
+	Harnesses          map[string]struct {
 		Allowed *bool `json:"allowed"`
 	}
 }
@@ -455,6 +472,12 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
+		if h, ok := k.hosts[r.ID]; ok {
+			h.ClaudeBestUsesOpus = slices.ContainsFunc(o.HarnessVersions, func(v contract.HarnessVersion) bool {
+				return v.Harness == "claude" && deref(v.Observed) == v.Expected && harnessrelease.ClaudeBestUsesOpus(v.Expected)
+			})
+			k.hosts[r.ID] = h
+		}
 		upd := &o.Update.UpdateResult
 		if len(o.Update.Parts) > 0 {
 			upd = o.Update.Parts["executor"]
@@ -1199,8 +1222,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				var since time.Time
 				if x.Reviewer == "" {
 					if harness == "claude" {
+						model := k.claudeQuotaModel(id, e.Model, prof.HarnessCandidate, limitNow)
 						readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
-							return !r.appliesToClaudeModel(e.Model)
+							return !r.appliesToClaudeModel(model)
 						})
 					}
 					over, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)

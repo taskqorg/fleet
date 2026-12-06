@@ -111,7 +111,8 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 	const host, account = "claude-host", "claude-account"
 	e.registerHost(t, host)
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
-	 VALUES ($1,now(),'{}') ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, host)
+	 VALUES ($1,now(),'{"harnessVersions":[{"harness":"claude","expected":"2.1.321","observed":"2.1.321"}]}')
+	 ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ($1,$1,'claude',$2,'all',$3)`, account, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{
 		"hostId": host, "binding": "test-login", "readiness": "ready",
@@ -122,6 +123,9 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if !k.hosts[host].ClaudeBestUsesOpus {
+			t.Fatal("the confirmed Claude Code version should map best to Opus")
+		}
 		now := nowMs()
 		window := func(period string, pct float64) Reading {
 			return Reading{Period: period, Pct: &pct, At: now, ResetsAt: ptr(float64(now + hourMs)), State: "known"}
@@ -131,24 +135,30 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 		expiredFable := window("weekly-fable", 100)
 		expiredFable.ResetsAt, expiredFable.State = ptr(float64(now-1)), "unknown"
 		for _, scenario := range []struct {
-			name      string
-			readings  []Reading
-			models    []string
-			wantSkip  string
-			fableOnly bool
-			wantProbe bool
+			name       string
+			readings   []Reading
+			models     []string
+			wantSkip   string
+			fableOnly  bool
+			wantProbe  bool
+			bestIsOpus bool
 		}{
-			{"Fable full", []Reading{window("weekly-fable", 100), window("weekly", 98)}, nil, "(weekly-fable)", true, false},
-			{"shared weekly full", []Reading{window("weekly", 100)}, nil, "(weekly)", false, false},
-			{"shared five-hour full", []Reading{window("5h", 100)}, nil, "(5h)", false, false},
-			{"shared refusal", []Reading{refusal}, nil, "provider limit reached (weekly)", false, false},
-			{"Fable reset", []Reading{expiredFable}, nil, "", true, true},
-			{"Opus full with provider-selected model", []Reading{window("weekly-opus", 100)}, []string{"default"}, "(weekly-opus)", false, false},
-			{"Opus full with best alias", []Reading{window("weekly-opus", 100)}, []string{"best"}, "(weekly-opus)", false, false},
-			{"Sonnet full with hybrid model", []Reading{window("weekly-sonnet", 100)}, []string{"opusplan[1m]"}, "(weekly-sonnet)", false, false},
-			{"Fable full with hybrid model", []Reading{window("weekly-fable", 100)}, []string{"opusplan"}, "", false, false},
+			{name: "Fable full", readings: []Reading{window("weekly-fable", 100), window("weekly", 98)}, wantSkip: "(weekly-fable)", fableOnly: true},
+			{name: "shared weekly full", readings: []Reading{window("weekly", 100)}, wantSkip: "(weekly)"},
+			{name: "shared five-hour full", readings: []Reading{window("5h", 100)}, wantSkip: "(5h)"},
+			{name: "shared refusal", readings: []Reading{refusal}, wantSkip: "provider limit reached (weekly)"},
+			{name: "Fable reset", readings: []Reading{expiredFable}, fableOnly: true, wantProbe: true},
+			{name: "Opus full with provider-selected model", readings: []Reading{window("weekly-opus", 100)}, models: []string{"default"}, wantSkip: "(weekly-opus)"},
+			{name: "Opus full with best alias", readings: []Reading{window("weekly-opus", 100)}, models: []string{"best"}, wantSkip: "(weekly-opus)"},
+			{name: "Fable full with unknown best alias", readings: []Reading{window("weekly-fable", 100)}, models: []string{"best"}, wantSkip: "(weekly-fable)"},
+			{name: "Fable full with best confirmed as Opus", readings: []Reading{window("weekly-fable", 100)}, models: []string{"best"}, bestIsOpus: true},
+			{name: "Sonnet full with hybrid model", readings: []Reading{window("weekly-sonnet", 100)}, models: []string{"opusplan[1m]"}, wantSkip: "(weekly-sonnet)"},
+			{name: "Fable full with hybrid model", readings: []Reading{window("weekly-fable", 100)}, models: []string{"opusplan"}},
 		} {
 			k.readings[account] = scenario.readings
+			observed := k.hosts[host]
+			observed.ClaudeBestUsesOpus = scenario.bestIsOpus
+			k.hosts[host] = observed
 			models := scenario.models
 			if models == nil {
 				models = []string{"fable", "claude-opus-5-2", "sonnet[1m]"}
