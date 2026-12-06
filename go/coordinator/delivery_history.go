@@ -1225,9 +1225,12 @@ func deliveryWindow(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from
 
 // ---- regression check ----
 
-// deliveryCompare: the regressions of current against base (a stat with enough values in both whose P50 or P90 grew
-// past ratio and by at least minDelta), each with the first value over the baseline's in the window and the range.
-func deliveryCompare(prs []contract.DeliveryPr, cur deliverySeries, base contract.DeliveryBaseline, s contract.DeliverySettings) []contract.DeliveryRegression {
+func deliveryRegressionCause(key string, metric contract.DeliveryMetric) string {
+	return "problem:delivery:" + key + ":" + string(metric)
+}
+
+// deliveryCompare returns regressions and the causes whose percentiles could be compared in this check.
+func deliveryCompare(prs []contract.DeliveryPr, cur deliverySeries, base contract.DeliveryBaseline, s contract.DeliverySettings) ([]contract.DeliveryRegression, map[string]bool) {
 	bs := map[string]contract.DeliveryStat{}
 	for _, b := range base.Stats {
 		if ok, listed := deliveryBasisOf[b.Key]; listed && !slices.Contains(ok, deref(base.MetricBasis)) {
@@ -1242,6 +1245,7 @@ func deliveryCompare(prs []contract.DeliveryPr, cur deliverySeries, base contrac
 		byNum[p.Number] = p
 	}
 	out := []contract.DeliveryRegression{}
+	evaluated := map[string]bool{}
 	for _, c := range cur.stats() {
 		baselineKey := c.Key
 		switch c.Key {
@@ -1258,6 +1262,7 @@ func deliveryCompare(prs []contract.DeliveryPr, cur deliverySeries, base contrac
 			metric contract.DeliveryMetric
 			cv, bv int64
 		}{{contract.DeliveryMetricP50, c.P50Ms, b.P50Ms}, {contract.DeliveryMetricP90, c.P90Ms, b.P90Ms}} {
+			evaluated[deliveryRegressionCause(c.Key, m.metric)] = true
 			if float64(m.cv) <= float64(m.bv)*s.Ratio || m.cv-m.bv < s.MinDeltaMs {
 				continue
 			}
@@ -1298,7 +1303,7 @@ func deliveryCompare(prs []contract.DeliveryPr, cur deliverySeries, base contrac
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, evaluated
 }
 
 func fmtMs(ms int64) string {
@@ -1312,8 +1317,8 @@ func fmtMs(ms int64) string {
 	return fmt.Sprintf("%ds", int(d.Seconds()))
 }
 
-// deliveryCheck: the last 24 h against the baseline (the named snapshot of the settings, else the 7 days before);
-// each regression holds the question problem:delivery:<key>:<metric>, gone ones withdraw (problemsSync).
+// deliveryCheck compares the last 24 h with the named snapshot or the preceding 7 days.
+// Only comparable checks can clear an open regression.
 func deliveryCheck(q *Request, prs []contract.DeliveryPr, runs []contract.DeliveryRun, now time.Time, pendingFrom string) (contract.DeliveryRegressionsReply, error) {
 	s, err := deliverySettingsOf(q)
 	if err != nil {
@@ -1337,7 +1342,7 @@ func deliveryCheck(q *Request, prs []contract.DeliveryPr, runs []contract.Delive
 	deliveryPending(cur, prs, f, u, pendingFrom)
 	current := deliveryWindow(prs, runs, day, now)
 	current.Stats = cur.stats() // with the pending waits the comparison uses
-	regs := deliveryCompare(prs, cur, base, s)
+	regs, evaluated := deliveryCompare(prs, cur, base, s)
 	var ps []Problem
 	for _, r := range regs {
 		times := ""
@@ -1353,10 +1358,12 @@ func deliveryCheck(q *Request, prs []contract.DeliveryPr, runs []contract.Delive
 			text += "."
 		}
 		// The pull request and compare links stay in the problem's data (links), never in its words (OR-38).
-		ps = append(ps, Problem{Cause: "problem:delivery:" + r.Key + ":" + string(r.Metric), Text: text, Rule: "delivery-regression", ProjectID: ciProject,
+		ps = append(ps, Problem{Cause: deliveryRegressionCause(r.Key, r.Metric), Text: text, Rule: "delivery-regression", ProjectID: ciProject,
 			Data: deliveryProblemData{r.Key, string(r.Metric), r.BaselineMs, r.CurrentMs, r.Links}})
 	}
-	if err := problemsSync(q, "delivery", ps); err != nil {
+	if err := problemsSyncExcept(q, "delivery", ps, func(cause string) (*Problem, bool) {
+		return nil, !evaluated[cause]
+	}); err != nil {
 		return contract.DeliveryRegressionsReply{}, err
 	}
 	// An open problem shows the latest numbers and range, not those of the check that opened it.
