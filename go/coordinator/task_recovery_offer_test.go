@@ -318,6 +318,14 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 			if result.Problem.State != "closed" || tc.action == "offer" && result.QuestionId == nil {
 				t.Fatalf("recovery did not settle: %+v", result)
 			}
+			if tc.action == "fail" {
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
+				if detail.State != "failed" || len(detail.Questions) != 1 || detail.Questions[0].State != "open" ||
+					!slices.Contains(tgChoices(detail.Questions[0].Options), retryFailedTask) {
+					t.Fatalf("eligible retry lost its failure triage: %s, %+v", detail.State, detail.Questions)
+				}
+			}
 			if tc.action == "retry" {
 				var actualDirector, actualSession string
 				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT directed_by,session_id FROM execution WHERE id=$1`, result.ExecutionId).

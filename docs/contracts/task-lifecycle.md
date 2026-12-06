@@ -4,7 +4,7 @@ Result artifacts and acceptance, recovery and durable wakes, YouTrack intake, an
 
 ## Failed-task triage
 
-A new terminal task failure records one triage decision in the same transaction as the state change. The decision uses a plain failure reason when known. Execution and infrastructure anomalies continue through task recovery and Problems. Existing failed tasks remain in history.
+A direct operator failure records one triage decision in the same transaction as the state change. A failure through `problem_recover` records a triage decision only if the current retry control was eligible before the transition. When retry is blocked, the recovery Problem and audit retain the failure reason. The decision uses a plain failure reason when known. Execution and infrastructure anomalies continue through task recovery and Problems. Existing failed tasks remain in history.
 
 Opening the task leaves it untriaged. The task director or an operator with full access may acknowledge the failure or create one fresh follow-up with the same project and brief. Retry records the original task in the follow-up’s `retry_of` audit entry and clears triage in the same transaction. The original PilotQ card links to the follow-up. The brief carries the title, expected outcome, completion requirements, priority and result destination. A stored blank title reads as “Untitled task” in triage and on its follow-up. The original stays failed. Repeated or competing answers cannot create another follow-up. A follow-up can independently enter triage.
 

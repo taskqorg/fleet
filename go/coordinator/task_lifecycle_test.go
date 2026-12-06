@@ -1477,6 +1477,12 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		}
 		checkRetry("blocked", "The automatic recovery turn ended without new verified progress.")
 		recover(dutyRun, problem, "retry", 409) // second turn needs verified progress
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now(),
+			data='{"report":{"outcome":"failed"}}' WHERE id=$1`, *retried.ExecutionId)
+		settleStartupTasks(e.ctx, e.app)
+		problem = assertTaskRecoveryProblem(t, e, taskID, "worker_incomplete", "reported that the task is incomplete")
+		checkRetry("blocked", "The automatic recovery turn ended without new verified progress.")
+		recover(dutyRun, problem, "offer", 409)
 		stale := newID()
 		lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,text,asked_by,data)
 			SELECT $1,'operator_decision',project_id,'Retry the failed turn','fleet',
@@ -1492,11 +1498,12 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		if len(qrows.Questions) != 1 || qrows.Questions[0].State != "withdrawn" {
 			t.Fatalf("duty failure left its generated recovery decision open: %+v", qrows)
 		}
-		if !slices.ContainsFunc(detail.Questions, func(question contract.QuestionRow) bool {
-			return question.State == "open" && question.Text == "Verified local fixture evidence"
+		if slices.ContainsFunc(detail.Questions, func(question contract.QuestionRow) bool {
+			return question.State == "open"
 		}) {
-			t.Fatal("failed-task triage omitted the recovery reason")
+			t.Fatalf("blocked technical recovery created a new decision: %+v", detail.Questions)
 		}
+		inbox()
 
 		for _, tc := range []struct {
 			name, receipt, refusal string
