@@ -221,23 +221,31 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	checkResolution := func(want bool, version int64, staleCount int64) {
+	type resolution struct {
+		done bool
+		at   int64
+	}
+	checkResolution := func(completed, cancelled resolution, staleCount int64) {
 		t.Helper()
 		read(func(q *Request) error {
-			for id, state := range map[string]db.TaskState{task: db.TaskStateCompleted, cancelledTask: db.TaskStateCancelled} {
-				link, err := q.db().YoutrackTaskByID(e.ctx, &id)
+			for _, want := range []struct {
+				id    string
+				state db.TaskState
+				resolution
+			}{{task, db.TaskStateCompleted, completed}, {cancelledTask, db.TaskStateCancelled, cancelled}} {
+				link, err := q.db().YoutrackTaskByID(e.ctx, &want.id)
 				if err != nil {
 					return err
 				}
-				if link.IssueResolved == nil || *link.IssueResolved != want || link.IssueUpdatedMs != version {
-					t.Fatalf("%s: got resolution %s at %d, want %t at %d", state, jsonBytes(link.IssueResolved), link.IssueUpdatedMs, want, version)
+				if link.IssueResolved == nil || *link.IssueResolved != want.done || link.IssueUpdatedMs != want.at {
+					t.Fatalf("%s: got resolution %s at %d, want %t at %d", want.state, jsonBytes(link.IssueResolved), link.IssueUpdatedMs, want.done, want.at)
 				}
-				row, err := q.db().TaskGet(e.ctx, id)
+				row, err := q.db().TaskGet(e.ctx, want.id)
 				if err != nil {
 					return err
 				}
-				if row.State != state {
-					t.Fatalf("resolution observation changed task state to %s, want %s", row.State, state)
+				if row.State != want.state {
+					t.Fatalf("resolution observation changed task state to %s, want %s", row.State, want.state)
 				}
 			}
 			count, err := q.db().RulesStaleYoutrack(e.ctx, db.RulesStaleYoutrackParams{
@@ -284,7 +292,8 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	if err := reconcile(oldCursor + 1); err != nil {
 		t.Fatal(err)
 	}
-	checkResolution(true, doneAt, 0)
+	done := resolution{true, doneAt}
+	checkResolution(done, done, 0)
 
 	reopenAt := oldCursor + 10
 	setState(reopenAt, false)
@@ -293,13 +302,45 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	if err := reconcile(beforeReopen); err != nil {
 		t.Fatal(err)
 	}
-	checkResolution(true, doneAt, 0)
+	checkResolution(done, done, 0)
 	clear(provider.events)
 
-	// A missing issue and a failed metadata call both leave the Done observation intact.
+	// A pause after the provider read fences both observations and cursor progress.
+	setTrigger := func(enabled bool) {
+		t.Helper()
+		if err := e.ownerStore.Write(e.ctx, nil, []string{"bot:" + binding.BotID}, func(q *Request) error {
+			_, err := q.tx.Exec(q.ctx(), "UPDATE trigger SET enabled=$2 WHERE id=$1", bindingID, enabled)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkCursor := func(want int64) {
+		t.Helper()
+		saved, err := e.app.youtrackBinding(e.ctx, bindingID)
+		if err != nil || saved.CursorMs != want {
+			t.Fatalf("cursor at %d, want %d: %v", saved.CursorMs, want, err)
+		}
+	}
 	normalRead := provider.open
-	reopened := provider.issues[first.ID]
-	delete(provider.issues, first.ID)
+	youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCall, func(), error) {
+		call, release, err := normalRead(ctx, a, project)
+		return func(ctx context.Context, tool string, args any) contract.CallLine {
+			line := call(ctx, tool, args)
+			if tool == "handoff_issue" && args.(map[string]string)["issue"] == cancelled.ID {
+				setTrigger(false)
+			}
+			return line
+		}, release, err
+	}
+	if err := reconcile(reopenAt); err == nil {
+		t.Fatal("paused trigger allowed an in-flight scan to commit")
+	}
+	checkResolution(done, done, 0)
+	checkCursor(beforeReopen)
+	setTrigger(true)
+
+	// A failed read leaves that link alone and does not block healthy observations.
 	youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCall, func(), error) {
 		call, release, err := normalRead(ctx, a, project)
 		return func(ctx context.Context, tool string, args any) contract.CallLine {
@@ -310,27 +351,26 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		}, release, err
 	}
 	if err := reconcile(reopenAt); err == nil {
-		t.Fatal("failed metadata read did not hold the reconciliation cursor")
+		t.Fatal("failed metadata read was not reported")
 	}
-	checkResolution(true, doneAt, 0)
-	saved, err := e.app.youtrackBinding(e.ctx, bindingID)
-	if err != nil || saved.CursorMs != beforeReopen {
-		t.Fatalf("failed pass left cursor at %d, want %d: %v", saved.CursorMs, beforeReopen, err)
-	}
+	open := resolution{false, reopenAt}
+	checkResolution(open, done, 1)
+	checkCursor(reopenAt)
+
+	// An absent issue likewise cannot change its stored resolution.
 	cancelledReopened := provider.issues[cancelled.ID]
 	delete(provider.issues, cancelled.ID)
 	youtrackOpen = normalRead
-	if err := reconcile(reopenAt); err != nil {
-		t.Fatal(err)
-	}
-	checkResolution(true, doneAt, 0)
-
-	provider.issues[first.ID] = reopened
-	provider.issues[cancelled.ID] = cancelledReopened
 	if err := reconcile(reopenAt + 1); err != nil {
 		t.Fatal(err)
 	}
-	checkResolution(false, reopenAt, 2)
+	checkResolution(open, done, 1)
+
+	provider.issues[cancelled.ID] = cancelledReopened
+	if err := reconcile(reopenAt + 2); err != nil {
+		t.Fatal(err)
+	}
+	checkResolution(open, open, 2)
 	read(func(q *Request) error {
 		if _, err := q.db().YoutrackCommentGet(e.ctx, youtrackCommentID(binding, cancelled.ID, "accepted")); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("cancelled task has acceptance work: %v", err)

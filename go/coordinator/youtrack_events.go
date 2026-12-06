@@ -462,6 +462,7 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		return failed
 	}
 	// Linked issues can change outside the activity stream or before its saved cursor.
+	var resolutionErr error
 	for _, id := range linked {
 		if checked[id] {
 			continue
@@ -471,13 +472,23 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			continue
 		}
 		if err != nil {
-			return err
+			resolutionErr = errors.Join(resolutionErr, err)
+			continue
 		}
 		if issue.Updated <= through {
 			observed = append(observed, issue)
 		}
 	}
-	return a.store.Write(ctx, nil, []string{"bot:" + b.BotID}, func(q *Request) error {
+	locks := []string{"bot:" + b.BotID}
+	if wholeProject {
+		locks = append(locks, GLOBAL)
+	}
+	err = a.store.Write(ctx, nil, locks, func(q *Request) error {
+		if wholeProject {
+			if _, _, err := youtrackEnabled(q, b); err != nil {
+				return err
+			}
+		}
 		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: through, Revision: b.Revision})
 		if err != nil || n == 0 {
 			return err
@@ -491,6 +502,7 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		return nil
 	})
+	return errors.Join(err, resolutionErr)
 }
 
 func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string, events []youtrackActivity, from, through int64, hint *youtrackSignal) error {
