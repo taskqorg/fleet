@@ -101,7 +101,7 @@ func reviewQuota(switchPct *float64, readings []Reading, now int64, interval tim
 	var expired, freshAt int64
 	for i := range readings {
 		r := &readings[i]
-		if scoped, ok := strings.CutPrefix(r.Period, "weekly-"); ok && !modelOffered([]string{scoped}, model) {
+		if !r.appliesToModel(model) {
 			continue
 		}
 		status := deref(r.Status)

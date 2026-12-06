@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -233,6 +234,12 @@ func versionParts(v string) ([3]int, bool) {
 		}
 	}
 	return out, true
+}
+
+// ClaudeBestUsesOpus reports whether the CLI maps best to Opus regardless of Fable availability.
+func ClaudeBestUsesOpus(version string) bool {
+	got, known := versionParts(version)
+	return known && slices.Compare(got[:], []int{2, 1, 321}) >= 0
 }
 
 // ModelError uses only known incompatibilities. Unknown combinations still reach the provider.

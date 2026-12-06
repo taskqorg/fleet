@@ -753,6 +753,25 @@ func placementReadings(shared, local []Reading, switchPct *float64) []Reading {
 	return out
 }
 
+// appliesToModel uses the window period, which is retained for both legacy run events and native usage reads.
+func (r Reading) appliesToModel(model string) bool {
+	scoped, ok := strings.CutPrefix(r.Period, "weekly-")
+	return !ok || modelOffered([]string{scoped}, model)
+}
+
+func (r Reading) appliesToClaudeModel(model string) bool {
+	switch modelKey(model) {
+	case "", "default":
+		return true // Claude resolves the model using account and provider settings.
+	case "best":
+		return r.appliesToModel("opus") || r.appliesToModel("fable")
+	case "opusplan":
+		return r.appliesToModel("opus") || r.appliesToModel("sonnet")
+	default:
+		return r.appliesToModel(model)
+	}
+}
+
 // placementLimit returns the quota skip and, when a probe is due, the oldest attempt that can satisfy it.
 // An expired reading can request a probe while remaining unknown to placement.
 func placementLimit(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, time.Time) {

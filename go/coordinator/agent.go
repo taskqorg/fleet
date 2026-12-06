@@ -177,12 +177,13 @@ func isTrue(b *bool) bool { return b != nil && *b }
 
 // agentProfile: the fields of an agent profile (agentConfig) this area reads.
 type agentProfile struct {
-	ID         string            `json:"id"`
-	Harness    string            `json:"harness"`
-	ModelClass string            `json:"modelClass"`
-	Model      string            `json:"model"`
-	Effort     json.RawMessage   `json:"effort"`
-	Skills     []json.RawMessage `json:"skills"`
+	ID               string                     `json:"id"`
+	Harness          string                     `json:"harness"`
+	ModelClass       string                     `json:"modelClass"`
+	Model            string                     `json:"model"`
+	Effort           json.RawMessage            `json:"effort"`
+	Skills           []json.RawMessage          `json:"skills"`
+	HarnessCandidate *contract.HarnessCandidate `json:"harnessCandidate,omitempty"`
 }
 
 // profileOf: an agentConfig's fields; ok false when there is no profile object.
