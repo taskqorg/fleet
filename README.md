@@ -62,3 +62,5 @@ On `pds18-native`, the managed Linux designer can read the prewarmed pnpm 10 sto
 Reuse the same store path for subsequent installs in that checkout. The offline path requires the pinned pnpm version and the lockfile's packages to be prewarmed on the host. If the seed is missing or pnpm reports an offline cache miss, the host's dependency cache needs preparation before the sandboxed install can proceed.
 
 [package.json](package.json) exposes `pnpm run build`, `pnpm test`, `pnpm run check:design` and focused build commands. [fleet.md](fleet.md) defines the exact merge gate and local-test restriction: the full gate runs in CI, never on the owner's Mac. A documentation bootstrap does not qualify production services, native harnesses or deployment.
+
+<!-- FLT-78 owner-mac publishing proof. -->
