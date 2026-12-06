@@ -351,11 +351,13 @@ func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
 }
 
 // claudeQuotaModel resolves the version-dependent alias for quota checks without changing the launch model.
-func (k *dispatchContext) claudeQuotaModel(host, model string, trial *contract.HarnessCandidate, now int64) string {
+func (k *dispatchContext) claudeQuotaModel(host, model string, trial *contract.HarnessCandidate) string {
 	if modelKey(model) != "best" {
 		return model
 	}
-	usesOpus := k.hosts[host].ClaudeBestUsesOpus && float64(now)-k.persistedSeen[host] < onlineMs
+	// Version changes flush the observation immediately. The route checks live liveness separately
+	// because unchanged polls can extend it beyond the database write interval.
+	usesOpus := k.hosts[host].ClaudeBestUsesOpus
 	if trial != nil {
 		usesOpus = trial.Name == "claude" && harnessrelease.ClaudeBestUsesOpus(trial.Asset.Version)
 	}
@@ -1222,7 +1224,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				var since time.Time
 				if x.Reviewer == "" {
 					if harness == "claude" {
-						model := k.claudeQuotaModel(id, e.Model, prof.HarnessCandidate, limitNow)
+						model := k.claudeQuotaModel(id, e.Model, prof.HarnessCandidate)
 						readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
 							return !r.appliesToClaudeModel(model)
 						})

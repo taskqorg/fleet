@@ -127,6 +127,10 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 			t.Fatal("the confirmed Claude Code version should map best to Opus")
 		}
 		now := nowMs()
+		// An unchanged long poll keeps the host online without another database write.
+		k.persistedSeen[host] = float64(now - 2*onlineMs)
+		e.app.enterHostPoll(host)
+		defer e.app.exitHostPoll(host)
 		window := func(period string, pct float64) Reading {
 			return Reading{Period: period, Pct: &pct, At: now, ResetsAt: ptr(float64(now + hourMs)), State: "known"}
 		}
