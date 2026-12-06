@@ -340,21 +340,35 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	checkCursor(beforeReopen)
 	setTrigger(true)
 
-	// A failed read leaves that link alone and does not block healthy observations.
+	// Fail a qualifying activity read and a quiet read while another link has fresh metadata.
+	provider.events[second.ID] = []youtrackActivity{
+		ytTestAssignment(second.ID, "assign.failed", ytTestReviewer, ytTestBot, reopenAt),
+	}
 	youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCall, func(), error) {
 		call, release, err := normalRead(ctx, a, project)
 		return func(ctx context.Context, tool string, args any) contract.CallLine {
-			if tool == "handoff_issue" && args.(map[string]string)["issue"] == cancelled.ID {
-				return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 503}
+			if tool == "handoff_issue" {
+				id := args.(map[string]string)["issue"]
+				if id == cancelled.ID || id == second.ID {
+					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 503}
+				}
 			}
 			return call(ctx, tool, args)
 		}, release, err
 	}
+	reopened := resolution{false, reopenAt}
+	if err := reconcile(reopenAt); err == nil {
+		t.Fatal("failed activity verification was not reported")
+	}
+	checkResolution(reopened, done, 1)
+	checkCursor(beforeReopen)
+
+	// Once activity can complete, a quiet failure no longer holds its cursor.
+	clear(provider.events)
 	if err := reconcile(reopenAt); err == nil {
 		t.Fatal("failed metadata read was not reported")
 	}
-	open := resolution{false, reopenAt}
-	checkResolution(open, done, 1)
+	checkResolution(reopened, done, 1)
 	checkCursor(reopenAt)
 
 	// An absent issue likewise cannot change its stored resolution.
@@ -364,13 +378,13 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	if err := reconcile(reopenAt + 1); err != nil {
 		t.Fatal(err)
 	}
-	checkResolution(open, done, 1)
+	checkResolution(reopened, done, 1)
 
 	provider.issues[cancelled.ID] = cancelledReopened
 	if err := reconcile(reopenAt + 2); err != nil {
 		t.Fatal(err)
 	}
-	checkResolution(open, open, 2)
+	checkResolution(reopened, reopened, 2)
 	read(func(q *Request) error {
 		if _, err := q.db().YoutrackCommentGet(e.ctx, youtrackCommentID(binding, cancelled.ID, "accepted")); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("cancelled task has acceptance work: %v", err)

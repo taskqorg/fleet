@@ -458,7 +458,7 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			failed = errors.Join(failed, err)
 		}
 	}
-	if failed != nil {
+	if failed != nil && !wholeProject {
 		return failed
 	}
 	// Linked issues can change outside the activity stream or before its saved cursor.
@@ -483,13 +483,17 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	if wholeProject {
 		locks = append(locks, GLOBAL)
 	}
+	cursor := through
+	if failed != nil {
+		cursor = b.CursorMs // Commit verified metadata without consuming failed activity.
+	}
 	err = a.store.Write(ctx, nil, locks, func(q *Request) error {
 		if wholeProject {
 			if _, _, err := youtrackEnabled(q, b); err != nil {
 				return err
 			}
 		}
-		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: through, Revision: b.Revision})
+		n, err := q.db().YoutrackBindingAdvance(q.ctx(), db.YoutrackBindingAdvanceParams{ID: b.ID, PreviousMs: b.CursorMs, CursorMs: cursor, Revision: b.Revision})
 		if err != nil || n == 0 {
 			return err
 		}
@@ -502,7 +506,7 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		return nil
 	})
-	return errors.Join(err, resolutionErr)
+	return errors.Join(err, failed, resolutionErr)
 }
 
 func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string, events []youtrackActivity, from, through int64, hint *youtrackSignal) error {
