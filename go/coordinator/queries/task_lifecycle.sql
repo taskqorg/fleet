@@ -82,7 +82,7 @@ SELECT EXISTS (
 SELECT qq.id FROM question qq LEFT JOIN session s ON s.id=qq.session_id AND qq.asked_by='execution:'||qq.execution_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
- AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation'])
+ AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation','designUnsealedSelection'])
  AND qq.data->>'idle' IS DISTINCT FROM 'true'
  AND (t.state IN ('queued','in_progress','waiting','paused')
   OR (s.id IS NOT NULL AND qq.task_id IS NULL AND s.task_id IS NULL
