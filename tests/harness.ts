@@ -23,7 +23,10 @@ Object.assign(process.env, {FLEET_TEST_PGDATA: pgdata, FLEET_TEST_PGPORT: pgport
 const pgArgs = ['-h', pgdata, '-p', pgport, '-U', 'postgres'];
 // The PostgreSQL programs get a UTF-8 locale: initdb refuses a missing one ("invalid locale settings"), the macOS default without LANG.
 const sh = (cmd: string, args: string[], input?: string, timeout?: number) => execFileSync(cmd, args, {input, timeout, encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: {...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8'}});
-const ready = () => { try { sh('pg_isready', pgArgs); return true; } catch { return false; } };
+const ready = (deadline?: TrialDeadline) => {
+  try { sh('pg_isready', pgArgs, undefined, remainingMs(deadline)); return true; }
+  catch { remainingMs(deadline); return false; }
+};
 // startPostgres: the server ready, as the Go tests' startTestCluster (go/coordinator/pg_fixture_test.go) does it, with the
 // same options, durable (fsync and synchronous_commit on; Go test databases
 // turn synchronous_commit off per database). initdb runs only without PG_VERSION, into a private directory
@@ -31,21 +34,25 @@ const ready = () => { try { sh('pg_isready', pgArgs); return true; } catch { ret
 // answer, and a lost start race waits for the winner's server. The server runs without the executor's run marker
 // (FLEET_EXECUTION_ID): it outlives the run that started it.
 // ponytail: max_connections 400 fits about 4 worktrees' coordinators and Go test processes at once; raise it for more.
-function startPostgres() {
-  if (ready()) return;
+function startPostgres(deadline?: TrialDeadline) {
+  if (ready(deadline)) return;
   if (!existsSync(join(pgdata, 'PG_VERSION'))) {
     mkdirSync(dirname(pgdata), {recursive: true});
     const tmp = `${pgdata}.init-${process.pid}`;
     rmSync(tmp, {recursive: true, force: true});
-    sh('initdb', ['-D', tmp, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-instructions', '--no-sync']);
-    try { renameSync(tmp, pgdata); } catch (e) { rmSync(tmp, {recursive: true, force: true}); if (!existsSync(join(pgdata, 'PG_VERSION'))) throw e; }
+    try {
+      sh('initdb', ['-D', tmp, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-instructions', '--no-sync'], undefined, remainingMs(deadline));
+      try { renameSync(tmp, pgdata); } catch (err) { if (!existsSync(join(pgdata, 'PG_VERSION'))) throw err; }
+    } finally { rmSync(tmp, {recursive: true, force: true}); }
   }
   const {FLEET_EXECUTION_ID: _, ...env} = process.env;
   try {
     execFileSync('pg_ctl', ['-D', pgdata, '-l', join(pgdata, 'server.log'), '-w', '-t', '60', '-o', `-k '${pgdata.replaceAll("'", "'\\''")}' -p ${pgport} -c listen_addresses= -c max_connections=400`, 'start'],
-      {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {...env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8'}});
+      {encoding: 'utf8', timeout: remainingMs(deadline), stdio: ['ignore', 'pipe', 'pipe'], env: {...env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8'}});
   } catch (e) {
-    for (const until = Date.now() + 60_000; Date.now() < until; execFileSync('sleep', ['0.2'])) if (ready()) return;
+    for (const until = Date.now() + 60_000; Date.now() < until; execFileSync('sleep', ['0.2'], {timeout: remainingMs(deadline)})) {
+      if (ready(deadline)) return;
+    }
     throw e;
   }
 }
@@ -65,6 +72,7 @@ export const lit = (v: unknown): string => v === null || v === undefined ? 'NULL
   : "'" + (typeof v === 'string' ? v : JSON.stringify(v)).replace(/'/g, "''") + "'";
 
 export type TrialDeadline = {end: number, signal: AbortSignal};
+const cleanupTimeoutMs = 5000;
 function remainingMs(deadline?: TrialDeadline): number | undefined {
   if (!deadline) return;
   deadline.signal.throwIfAborted();
@@ -77,7 +85,7 @@ export type Coordinator = {base: string, secret: string, pid: number, sql: (text
 
 // name: a database name suffix, so parallel users in one worktree do not share a database.
 export async function startCoordinator(o: {name?: string, env?: Record<string, string>, people?: string, deadline?: TrialDeadline} = {}): Promise<Coordinator> {
-  startPostgres();
+  startPostgres(o.deadline);
   // deploy/infrastructure/fleet-postgres.sql itself, with only the database name changed (roles are per server).
   // scope: the run (FLEET_TRIAL_NAME), so runs at once on the one server never share a
   // database, also for their unnamed or same-named coordinators.
@@ -85,13 +93,17 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   const db = 'fleet_trial_' + basename(root.replace(/\/$/, '')).replace(/\W/g, '_').toLowerCase().slice(0, 24) + '_' + createHash('sha256').update(root + scope + (o.name ?? '')).digest('hex').slice(0, 6) + (o.name ? '_' + o.name.replace(/\W/g, '_').slice(0, 10) : '');
   const psql = (args: string[], input?: string, deadline?: TrialDeadline) => sh('psql', [...pgArgs, '-v', 'ON_ERROR_STOP=1', '-q', ...args], input, remainingMs(deadline));
   const dropDb = (deadline?: TrialDeadline) => psql(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${db} WITH (FORCE)`], undefined, deadline);
+  const cleanupDb = () => dropDb({end: performance.now() + cleanupTimeoutMs, signal: AbortSignal.timeout(cleanupTimeoutMs)});
   dropDb(o.deadline);
   const roles = readFileSync(join(root, 'deploy/infrastructure/fleet-postgres.sql'), 'utf8')
     .replace(/DATABASE fleet\b/g, `DATABASE ${db}`).replace(/datname = 'fleet'/, `datname = '${db}'`).replace(/^\\connect fleet$/m, `\\connect ${db}`);
   try {
     try { psql(['-d', 'postgres'], roles, o.deadline); }
     catch { psql(['-d', 'postgres'], roles, o.deadline); } // two worktrees at once: the loser retries
-  } catch (err) { dropDb(); throw err; }
+  } catch (err) {
+    try { cleanupDb(); } catch (cleanupErr) { throw new AggregateError([err, cleanupErr], 'Trial database setup and cleanup failed'); }
+    throw err;
+  }
   const url = (user: string) => `postgresql://${user}@/${db}?host=${encodeURIComponent(pgdata)}&port=${pgport}`;
   // A copy: people_set rewrites the file it was started with.
   const people = join(mkdtempSync(join(tmpdir(), 'fleet-people-')), 'people.json');
@@ -137,14 +149,25 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   };
   // A crashed caller must not leave the coordinator running (it holds the caller's stdout open).
   process.on('exit', () => { if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} });
-  const kill = async () => { if (!exited) { try { process.kill(-server.pid!, 'SIGTERM'); } catch {} for (let i = 0; i < 50 && !exited; i++) await new Promise(r => setTimeout(r, 100)); if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} await gone; } };
-  const stop = async () => { await kill(); dropDb(); rmSync(config, {recursive: true, force: true}); };
+  const kill = async () => { if (!exited) { try { process.kill(-server.pid!, 'SIGTERM'); } catch {} for (const end = performance.now() + cleanupTimeoutMs; !exited && performance.now() < end;) await delay(100); if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} await gone; } };
+  const stop = async () => {
+    try {
+      await kill();
+      cleanupDb();
+    } finally {
+      try { rmSync(config, {recursive: true, force: true}); }
+      finally { rmSync(dirname(people), {recursive: true, force: true}); }
+    }
+  };
   // restart: a new coordinator process on the same database (what a deploy does).
   const restart = async (deadline?: TrialDeadline) => {
     await kill();
     try { await launch(deadline); } catch (err) { await kill(); throw err; }
   };
-  try { await launch(o.deadline); } catch (err) { await stop(); throw err; }
+  try { await launch(o.deadline); } catch (err) {
+    try { await stop(); } catch (cleanupErr) { throw new AggregateError([err, cleanupErr], 'Coordinator startup and cleanup failed'); }
+    throw err;
+  }
   // Seeds run as the owner role, after the coordinator applied the schema.
   return {base, secret, get pid() { return server.pid!; }, sql: (text, deadline) => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text, deadline), exited: () => exited, stop, restart};
 }
