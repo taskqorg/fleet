@@ -25,6 +25,7 @@ func init() {
 	op("publishing_mark_ready", publishingMarkReady)
 	op("publishing_request_merge", publishingRequestMerge)
 	op("publishing_cancel_merge_request", publishingCancelMergeRequest)
+	op("publishing_close_pr", publishingClosePR)
 	hostRoute(contract.RoutePublishingRecord, publishingRecordRoute)
 }
 
@@ -46,11 +47,16 @@ type publishingCmdOutcome struct {
 
 var (
 	pubMu          sync.Mutex
-	pubRecords     = map[string]contract.PublishingRecord{}
+	pubRecords     = map[string]cachedPublishingRecord{}
 	pubCmdOutcomes = map[string]publishingCmdOutcome{}
-	pubCmdWaiters  = map[string]chan struct{}{}
+	pubCmdWaiters  = map[string][]chan struct{}{}
 	pubIdempotent  = map[string]json.RawMessage{}
 )
+
+type cachedPublishingRecord struct {
+	contract.PublishingRecord
+	observedAt time.Time
+}
 
 func publishingRecordKey(projectID string, r contract.PublishingRecord) string {
 	return fmt.Sprintf("%s|%s|%s|%s#%d", projectID, r.Provider, strings.ToLower(r.Host), strings.ToLower(r.Repo), r.Number)
@@ -61,24 +67,32 @@ func publishingIdempotencyKey(projectID, action, requestID string) string {
 }
 
 func publishingRegisterWaiter(cmdID string) (chan struct{}, func()) {
-	ch := make(chan struct{}, 1)
+	ch := make(chan struct{})
 	pubMu.Lock()
 	if _, done := pubCmdOutcomes[cmdID]; done {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
+		close(ch)
 	} else {
-		pubCmdWaiters[cmdID] = ch
+		pubCmdWaiters[cmdID] = append(pubCmdWaiters[cmdID], ch)
 	}
 	pubMu.Unlock()
 	return ch, func() {
 		pubMu.Lock()
-		if cur, ok := pubCmdWaiters[cmdID]; ok && cur == ch {
+		remaining := slices.DeleteFunc(pubCmdWaiters[cmdID], func(waiter chan struct{}) bool { return waiter == ch })
+		if len(remaining) == 0 {
 			delete(pubCmdWaiters, cmdID)
+		} else {
+			pubCmdWaiters[cmdID] = remaining
 		}
 		pubMu.Unlock()
 	}
+}
+
+// The caller holds pubMu.
+func publishingWakeWaitersLocked(cmdID string) {
+	for _, waiter := range pubCmdWaiters[cmdID] {
+		close(waiter)
+	}
+	delete(pubCmdWaiters, cmdID)
 }
 
 func publishingWakeCommand(cmdID string) {
@@ -86,15 +100,8 @@ func publishingWakeCommand(cmdID string) {
 		return
 	}
 	pubMu.Lock()
-	ch := pubCmdWaiters[cmdID]
-	delete(pubCmdWaiters, cmdID)
+	publishingWakeWaitersLocked(cmdID)
 	pubMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func publishingNotifyCommand(cmdID, status, errMsg string) {
@@ -109,15 +116,8 @@ func publishingNotifyCommand(cmdID, status, errMsg string) {
 		}
 		pubCmdOutcomes[cmdID] = publishingCmdOutcome{outcome: status, errMsg: msg}
 	}
-	ch := pubCmdWaiters[cmdID]
-	delete(pubCmdWaiters, cmdID)
+	publishingWakeWaitersLocked(cmdID)
 	pubMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func publishingAwaitCommand(ctx context.Context, cmdID string, timeout time.Duration) (publishingCmdOutcome, error) {
@@ -597,7 +597,7 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 		if branchFilter != "" && deref(rec.Branch) != branchFilter {
 			continue
 		}
-		recs = append(recs, rec)
+		recs = append(recs, rec.PublishingRecord)
 	}
 	pubMu.Unlock()
 
@@ -736,15 +736,33 @@ func keepsInstalledDelivery(item contract.DeliveryItem, rec contract.PublishingR
 
 func publishingRecordToContract(b *contract.PublishingHostRecord, now string) contract.PublishingRecord {
 	stage := string(contract.DeliveryStagePrOpen)
+	checksState := b.ChecksState
+	autoMerge := b.AutoMergeEnabled
 	switch strings.ToUpper(b.State) {
 	case "MERGED":
 		stage = string(contract.DeliveryStageMerged)
 	case "OPEN":
-		if b.AutoMergeEnabled != nil && *b.AutoMergeEnabled {
+		facts := publishingFacts(*b)
+		// Older dispatched cancellation receipts only carry the outcome in the result.
+		if autoMerge == nil && deref(b.Action) == "cancel_merge_request" && (facts.Cancelled || facts.AlreadyInactive) {
+			autoMerge = ptr(false)
+		}
+		checks, observed := publishingChecks(*b, facts)
+		if observed && deref(checksState) == "" {
+			switch checks {
+			case contract.ThreadDeliveryStageChecks:
+				checksState = ptr("running")
+			case contract.ThreadDeliveryStageChecksFailed:
+				checksState = ptr("failed")
+			default:
+				checksState = ptr("completed")
+			}
+		}
+		if isTrue(autoMerge) {
 			stage = string(contract.DeliveryStageMqWait)
-		} else if cs := strings.ToLower(deref(b.ChecksState)); cs == "failed" || cs == "failure" {
+		} else if checks == contract.ThreadDeliveryStageChecksFailed {
 			stage = string(contract.DeliveryStagePrFailed)
-		} else if cs == "running" || cs == "pending" {
+		} else if checks == contract.ThreadDeliveryStageChecks {
 			stage = string(contract.DeliveryStagePrCi)
 		}
 	}
@@ -765,10 +783,10 @@ func publishingRecordToContract(b *contract.PublishingHostRecord, now string) co
 		HeadSha:           optStr(b.HeadSha),
 		IsDraft:           ptr(b.IsDraft),
 		State:             optStr(b.State),
-		AutoMergeEnabled:  b.AutoMergeEnabled,
+		AutoMergeEnabled:  autoMerge,
 		MergeMethod:       b.MergeMethod,
 		Mergeable:         b.Mergeable,
-		ChecksState:       b.ChecksState,
+		ChecksState:       checksState,
 		ReviewState:       b.ReviewState,
 		SourceExecutionId: b.SourceExecutionId,
 	}
@@ -792,33 +810,49 @@ func threadDeliveryStage(raw []byte) (*contract.ThreadDeliveryStage, error) {
 	return &stage, nil
 }
 
-func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliveryStage {
-	var result struct {
-		MergeQueueEntry   *struct{ State string }                      `json:"mergeQueueEntry"`
-		HeadPipeline      *struct{ SHA, Status string }                `json:"headPipeline"`
-		StatusCheckRollup []struct{ Status, Conclusion, State string } `json:"statusCheckRollup"`
-	}
+type publishingStatusFacts struct {
+	Cancelled         bool                                         `json:"cancelled"`
+	AlreadyInactive   bool                                         `json:"alreadyInactive"`
+	MergeQueueEntry   *struct{ State string }                      `json:"mergeQueueEntry"`
+	HeadPipeline      *struct{ SHA, Status string }                `json:"headPipeline"`
+	StatusCheckRollup []struct{ Status, Conclusion, State string } `json:"statusCheckRollup"`
+}
+
+func publishingFacts(b contract.PublishingHostRecord) publishingStatusFacts {
+	var result publishingStatusFacts
 	// Older or partial receipts may carry no provider detail.
 	if json.Unmarshal(b.Result, &result) != nil {
-		result.MergeQueueEntry, result.HeadPipeline, result.StatusCheckRollup = nil, nil, nil
+		return publishingStatusFacts{}
 	}
+	return result
+}
+
+func publishingChecks(b contract.PublishingHostRecord, result publishingStatusFacts) (contract.ThreadDeliveryStage, bool) {
 	state := deref(b.ChecksState)
 	if state == "" && b.Provider == "gitlab" && result.HeadPipeline != nil && b.HeadSha != "" && result.HeadPipeline.SHA == b.HeadSha {
 		state = result.HeadPipeline.Status
 	}
-	checks := observedPublishingCheck(state)
-	if state == "" && b.Provider == "github" {
-		for _, check := range result.StatusCheckRollup {
-			observed := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
-			if observed == contract.ThreadDeliveryStageChecksFailed {
-				checks = observed
-				break
-			}
-			if observed == contract.ThreadDeliveryStageChecks {
-				checks = observed
-			}
+	checks, _ := observedPublishingCheck(state)
+	if state != "" || b.Provider != "github" {
+		return checks, state != ""
+	}
+	complete := result.StatusCheckRollup != nil
+	for _, check := range result.StatusCheckRollup {
+		stage, known := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
+		complete = complete && known
+		if stage == contract.ThreadDeliveryStageChecksFailed {
+			return stage, true
+		}
+		if stage == contract.ThreadDeliveryStageChecks {
+			checks = stage
 		}
 	}
+	return checks, checks == contract.ThreadDeliveryStageChecks || complete
+}
+
+func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliveryStage {
+	result := publishingFacts(b)
+	checks, _ := publishingChecks(b, result)
 	// Requested auto-merge is permission to merge later. Use the provider's observed queue state.
 	if result.MergeQueueEntry != nil && checks != contract.ThreadDeliveryStageChecksFailed {
 		switch result.MergeQueueEntry.State {
@@ -829,14 +863,16 @@ func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliver
 	return checks
 }
 
-func observedPublishingCheck(state string) contract.ThreadDeliveryStage {
+func observedPublishingCheck(state string) (contract.ThreadDeliveryStage, bool) {
 	switch strings.ToLower(state) {
 	case "failed", "failure", "error", "timed_out", "startup_failure", "action_required":
-		return contract.ThreadDeliveryStageChecksFailed
-	case "running", "pending", "queued", "in_progress":
-		return contract.ThreadDeliveryStageChecks
+		return contract.ThreadDeliveryStageChecksFailed, true
+	case "running", "pending", "queued", "in_progress", "waiting", "requested":
+		return contract.ThreadDeliveryStageChecks, true
+	case "completed", "success", "cancelled", "neutral", "skipped", "stale":
+		return contract.ThreadDeliveryStagePrOpen, true
 	default:
-		return contract.ThreadDeliveryStagePrOpen
+		return contract.ThreadDeliveryStagePrOpen, false
 	}
 }
 
@@ -848,8 +884,13 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	cmdID := deref(b.CommandId)
 	execID := deref(b.ExecutionId)
 	action := deref(b.Action)
-	now := time.Now().UTC().Format(time.RFC3339)
+	receivedAt := time.Now().UTC()
+	now := receivedAt.Format(time.RFC3339)
 	rec := publishingRecordToContract(b, now)
+	observationTime := publishingObservationTime(b.Result)
+	if observationTime.After(receivedAt) {
+		observationTime = receivedAt
+	}
 	outcome := "completed"
 	if deref(b.Error) != "" {
 		outcome = "failed"
@@ -873,6 +914,12 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				var payload contract.PublishingCommandPayload
 				if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 					return err
+				}
+				if payload.Action == projectpublisher.ClosePR && (action != payload.Action || b.Number != valueOr(payload.Number) ||
+					b.Branch != deref(payload.Branch) || deref(b.RequestId) != payload.RequestId ||
+					b.Repo != payload.Repo || b.Provider != payload.Provider || b.Host != payload.Host || rec.ProjectId != payload.ProjectId ||
+					(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha)))) {
+					return fail(403, "Publishing close receipt does not match its command")
 				}
 				sourceID = deref(payload.SourceExecutionId)
 			}
@@ -939,7 +986,16 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		afterCommit(wq, func() {
 			pubMu.Lock()
 			if outcome == "completed" && rec.Number > 0 {
-				pubRecords[publishingRecordKey(rec.ProjectId, rec)] = rec
+				key := publishingRecordKey(rec.ProjectId, rec)
+				if action != projectpublisher.ClosePR {
+					old := pubRecords[key]
+					if old.observedAt.IsZero() || !observationTime.Before(old.observedAt) {
+						pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime}
+					}
+				} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
+					// The audit retains the close receipt. Delivery's open list comes from the forge.
+					delete(pubRecords, key)
+				}
 			}
 			if cmdID != "" {
 				pubCmdOutcomes[cmdID] = publishingCmdOutcome{
@@ -949,7 +1005,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 					result:   b.Result,
 				}
 			}
-			if outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
+			if action != projectpublisher.ClosePR && outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
 				pubIdempotent[publishingIdempotencyKey(rec.ProjectId, action, *b.RequestId)] = b.Result
 			}
 			pubMu.Unlock()
@@ -1152,6 +1208,15 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return "", "", "", fail(403, "Branch is outside project branchPrefix")
 	}
 
+	if p.action == projectpublisher.ClosePR {
+		if !validForgeBranch(branch) || !projectpublisher.ManagedCloseBranch(branch, prefix, firstString(chosen.DefaultBranch, "main")) {
+			return "", "", "", fail(403, "Close requires a non-default branch inside the project branchPrefix")
+		}
+		if err := checkPublishingCloseOwner(q, projectID, prefix, branch, chosenRef); err != nil {
+			return "", "", "", err
+		}
+	}
+
 	online, err := publishingOnlineHosts(q)
 	if err != nil {
 		return "", "", "", err
@@ -1176,6 +1241,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			(requireHost == "" || h.id == requireHost) &&
 			(len(envHosts) == 0 || envHosts[h.id]) &&
 			(p.action != "request_merge" || app || contract.HasCapability(h.caps, string(contract.CapabilityPublishingMergeAdmissionV1))) &&
+			(p.action != projectpublisher.ClosePR || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrV2))) &&
 			hostHolderAllowsProject(q, h.holder, projectID)
 	})
 	if targetHost == "" {
@@ -1240,6 +1306,15 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			decision = "merge_resume"
 		}
 	}
+	if p.action == projectpublisher.ClosePR {
+		cmdID, err = queueRetirementCommand(q, targetHost, payload)
+		if err == nil {
+			var cmd agentCommand
+			cmd, err = commandGet(q, cmdID)
+			targetHost = cmd.HostID
+		}
+		return projectID, targetHost, cmdID, err
+	}
 	cmdID, err = queuePublishingCommand(q, targetHost, payload)
 	if err == nil && decision != "" {
 		scope := struct {
@@ -1280,7 +1355,8 @@ func queuePublishingCommand(q *Request, targetHost string, payload contract.Publ
 func insertPublishingCommand(q *Request, targetHost, cmdID string, payload contract.PublishingCommandPayload) error {
 	eid := newID() // a host job: no session
 	var director string
-	if projectpublisher.Required(contract.RepoRef{Provider: payload.Provider, Host: payload.Host, Slug: payload.Repo}) && q.person != nil {
+	if q.person != nil && (payload.Action == projectpublisher.ClosePR ||
+		projectpublisher.Required(contract.RepoRef{Provider: payload.Provider, Host: payload.Host, Slug: payload.Repo})) {
 		director = q.person.Email
 	}
 	if err := executionWrite(q, struct {
@@ -1325,7 +1401,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 	if strings.TrimSpace(p.requestID) == "" {
 		return none, fail(400, "Expected requestId")
 	}
-	if deref(p.projectID) != "" {
+	if p.action != projectpublisher.ClosePR && deref(p.projectID) != "" {
 		pubMu.Lock()
 		cached, ok := pubIdempotent[publishingIdempotencyKey(*p.projectID, p.action, p.requestID)]
 		pubMu.Unlock()
@@ -1349,7 +1425,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 					pid = se.ProjectID
 				}
 			}
-			if pid != "" {
+			if p.action != projectpublisher.ClosePR && pid != "" {
 				pubMu.Lock()
 				cached, ok := pubIdempotent[publishingIdempotencyKey(pid, p.action, p.requestID)]
 				pubMu.Unlock()
@@ -1395,10 +1471,10 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		if err != nil {
 			return none, err
 		}
+		if (p.action == "request_merge" || p.action == projectpublisher.ClosePR) && !out.reported {
+			return none, fail(502, "project-delivery-unconfirmed: publishing receipt missing; inspect exact-head status before retry")
+		}
 		if p.action == "request_merge" {
-			if !out.reported {
-				return none, fail(502, "project-delivery-unconfirmed: publishing receipt missing; inspect exact-head status before retry")
-			}
 			if strings.HasPrefix(out.errMsg, contract.PublishingMergeRefused) ||
 				strings.HasPrefix(out.errMsg, "project-delivery-unconfirmed") {
 				return none, fail(502, out.errMsg)
@@ -1415,7 +1491,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 			if strings.Contains(msg, "head changed") || strings.Contains(msg, "draft") || strings.Contains(msg, "not open") {
 				return none, fail(409, msg)
 			}
-			if !p.requireLocalHost && deref(p.hostID) == "" && targetHost != "" && !tried[targetHost] {
+			if p.action != projectpublisher.ClosePR && !p.requireLocalHost && deref(p.hostID) == "" && targetHost != "" && !tried[targetHost] {
 				tried[targetHost] = true
 				lastMsg = msg
 				continue
@@ -1428,7 +1504,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		if err := json.Unmarshal(out.result, &none); err != nil {
 			return none, fail(502, "Invalid publishing result payload: "+err.Error())
 		}
-		if projectID != "" {
+		if p.action != projectpublisher.ClosePR && projectID != "" {
 			pubMu.Lock()
 			pubIdempotent[publishingIdempotencyKey(projectID, p.action, p.requestID)] = out.result
 			pubMu.Unlock()
@@ -1515,6 +1591,58 @@ func publishingCancelMergeRequest(q *Request, r *contract.PublishingCancelMergeR
 		expectedHeadSha:   r.ExpectedHeadSha,
 		sourceExecutionID: r.SourceExecutionId,
 	})
+}
+
+// Close is destructive, so match the managed branch to its owning Fleet execution and repository.
+func checkPublishingCloseOwner(q *Request, project, prefix, branch string, ref contract.RepoRef) error {
+	owner, err := appBranchExecution(q, prefix, branch)
+	if err != nil {
+		return err
+	}
+	if owner.ID == "" || firstString(owner.dispatchProject(), owner.ProjectID) != project {
+		return fail(403, "Publishing close requires a branch owned by this Fleet project")
+	}
+	session, err := sessionByID(q, owner.SessionID)
+	if err != nil {
+		return err
+	}
+	if session.ProjectID != project || session.Access != "write" || !isTrue(session.Branch) ||
+		(owner.Dispatch != nil && (deref(owner.Dispatch.Access) == "read" || owner.Dispatch.Branch != nil && !*owner.Dispatch.Branch)) {
+		return fail(403, "Publishing close requires a writable managed workspace")
+	}
+
+	settings, pinnedPrefix, err := forgeProjectSettings(q, owner, project)
+	if err != nil {
+		return err
+	}
+	pinned, ok := forgeSelectedRepoRef(settings, deref(owner.HostID))
+	if !ok || pinned != ref || pinnedPrefix != prefix || settings.Execution == nil || !settings.Execution.Forge {
+		return fail(403, "Publishing close branch owner is outside the repository grant")
+	}
+	return nil
+}
+
+func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
+	if q.person == nil || !fullAccess(q.person) || q.agent != "" {
+		return contract.PublishingClosePrReply{}, fail(403, "Closing a request requires a Fleet operator with full access")
+	}
+	if strings.TrimSpace(r.ProjectId) == "" || r.Number <= 0 || !validForgeBranch(r.Branch) || !contract.ValidPublishingSHA(r.ExpectedHeadSha) {
+		return contract.PublishingClosePrReply{}, fail(400, "Close requires a project, request number, branch and exact expectedHeadSha")
+	}
+	requestID := strings.TrimSpace(r.RequestId)
+	result, err := runPublishingMutation[contract.PublishingClosePrReply](q, publishingMutationParams{
+		action: projectpublisher.ClosePR, requestID: requestID, projectID: &r.ProjectId,
+		repoID: r.RepoId, repo: r.Repo, hostID: r.HostId, branch: &r.Branch, number: &r.Number,
+		expectedHeadSha: &r.ExpectedHeadSha, body: r.Comment,
+	})
+	if err != nil {
+		return result, err
+	}
+	if result.State != "CLOSED" || result.Number != r.Number || result.Branch != r.Branch ||
+		result.HeadSha != r.ExpectedHeadSha || result.RequestId != requestID {
+		return contract.PublishingClosePrReply{}, fail(409, "Publishing close receipt differs from the requested target")
+	}
+	return result, nil
 }
 
 // Keep unused pgx reference satisfied cleanly across build tags if needed.

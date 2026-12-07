@@ -44,6 +44,7 @@ type deliveryRepo struct {
 	projects       []string
 	items          []contract.DeliveryItem
 	ci             deliveryEvidence
+	checkedAt      time.Time
 	landing        int64
 	problem        string
 	delivered      []deliveryMergedPR
@@ -402,9 +403,10 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
+		var replyAt, openReadAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
-			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error()}
+			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
 			if p := prev.repos[key]; p != nil {
 				r.items, r.landing, r.delivered, r.ci, r.gitLabInstalls = p.items, p.landing, p.delivered, p.ci, p.gitLabInstalls
 			}
@@ -426,7 +428,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 				{"releases", &gl.releases},
 			} {
 				var body []byte
-				if body, err = gitlabRead(pollCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
+				readCtx := pollCtx
+				if r.tool == "mrs_open" {
+					readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+				}
+				if body, err = gitlabRead(readCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
+					if r.tool == "mrs_open" {
+						gl.openReadAt = replyAt
+					}
 					err = json.Unmarshal(body, r.into)
 				}
 				if err != nil {
@@ -436,8 +445,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 			if err != nil {
 				return retain(err)
 			}
+			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
-			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, now)}
+			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
 			if len(t.gitLabScopes) == 0 {
 				return collection{repo: r, fresh: true}, nil
 			}
@@ -465,7 +475,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		if !keyedRepo[key] && !readKeyless {
 			if p := prev.repos[key]; p != nil {
-				return collection{repo: &deliveryRepo{projects: t.projects, items: p.items, landing: p.landing, problem: p.problem, delivered: p.delivered, ci: p.ci}}, nil
+				r := *p
+				r.projects = t.projects
+				return collection{repo: &r}, nil
 			}
 		}
 		var g ghRepo
@@ -478,8 +490,15 @@ func deliveryPass(ctx context.Context, a *App) error {
 			into any
 		}{{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases}} {
 			var body []byte
+			readCtx := pollCtx
+			if r.tool == "pulls_open" {
+				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+			}
 			// The read is made for the first project listing the repository (its token's access check).
-			if body, _, err = githubRead(pollCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
+			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
+				if r.tool == "pulls_open" {
+					openReadAt = replyAt
+				}
 				err = json.Unmarshal(body, r.into)
 			}
 			if err != nil {
@@ -511,6 +530,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			}
 		}
 		g.runs, g.finished, g.queueDone = append(active.Runs, queued.Runs...), finished.Runs, queueDone.Runs
+		observedAt := time.Now().UTC()
 		if strings.EqualFold(name, githubPublicRepo) {
 			g.releases = withReleases(g.releases, recordedUI)
 			pinsCtx, pins := deliverySpan(repoCtx, "pins")
@@ -539,7 +559,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
 		}
-		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: githubDeliveryFacts(g, now)}, fresh: true}, nil
+		facts := githubDeliveryFacts(g, observedAt)
+		facts.OpenListReadAt = openReadAt
+		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}, fresh: true}, nil
 	})
 	for i, result := range results {
 		key := targets[i]
@@ -977,6 +999,7 @@ type glRelease struct {
 }
 type glRepo struct {
 	open, merged             []glMR
+	openReadAt               time.Time
 	running, pending, failed []glPipeline
 	releases                 []glRelease
 }

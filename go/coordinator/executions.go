@@ -1313,8 +1313,10 @@ func reconcileLostReason(cause string) string {
 		return "reconciled (outbox_failed_receipt): host terminal receipt failed delivery"
 	case "process_closed_no_receipt":
 		return "reconciled (process_closed_no_receipt): worker process exited without terminal receipt"
+	case "retirement_host_offline":
+		return "reconciled (retirement_host_offline): retirement host stopped polling"
 	case "terminal_command_open_execution":
-		return "reconciled (terminal_command_open_execution): start or script command already terminal"
+		return "reconciled (terminal_command_open_execution): startup or host job command already terminal"
 	case "workspace_teardown":
 		return "reconciled (workspace_teardown): workspace already torn down"
 	case "host_removed":

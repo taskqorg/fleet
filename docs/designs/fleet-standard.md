@@ -107,7 +107,7 @@ hidden tab reads nothing. View replies carry no stored blobs (`go/contract/view_
 in views, no `any`. Contract list rows are closed types. One JSON source for presets, view grammar and harness
 lists. See [data layer](fleet-data-layer.md).
 
-**S10 Enforcement.** `go/coordinator/DESIGN_RULES.md` lists S1–S10; `design_rules_test.go` scans the
+**S10 Enforcement.** `go/coordinator/DESIGN_RULES.md` lists S1–S11; `design_rules_test.go` scans the
 coordinator source (go/parser) and fails on SQL literals (`R-SQL`), map accessors and `map[string]any`
 (`R-MAP`), goroutines, sleeps and tickers (`R-GO`), non-S3 transaction and `onEnd` calls (`R-TX`) and raw op registration (`R-OP`) in every file (the legacy
 allowlist emptied with the `doc` map type and `docOf`, stage 8f). A short owner list names what one file owns (the work kit: its
@@ -116,6 +116,13 @@ alongside startup-only pass registration and kit-area bans by `TestDesignSchedul
 and transition tables are checked by `TestDesignStateWrites` and `TestDesignTransitions` across all declared state machines
 (`resource_build`, `resource_project_summary`, `resource_metadata_repair`, `command`, `execution`, `pipeline step`,
 `task`, `question`, `experiment`, `host`, `connection_key`, `artifact_copy`, `store`, `question.cause` and `audit_log`).
+
+**S11 External resource lifecycle.** Every resource Fleet creates outside PostgreSQL has one owning
+Fleet entity, a symmetrical close or retire operation, and a level-triggered idempotent reconciler.
+This includes forge pull and merge requests, managed remote branches, host worktrees and SQLite
+journal state. The owner records the desired state. A work kit queue or an `every()` pass compares
+that state with the external observation and keeps reconciling until they agree, including after
+restart or partial completion. A one-shot cleanup callback cannot satisfy this rule.
 
 ## Engineering principles
 
@@ -169,7 +176,7 @@ restate them. UI principles: [the principles card](../design-system/owner-rules.
 
 ## What remains
 
-None: every S1–S10 standard and enforcement gap is closed.
+S1–S10 enforcement is complete. S11 adds the external lifecycle requirement. Resource owners must still account for any teardown paths that lack level-triggered reconciliation.
 
 The remaining items from Stage 11 and post-Stage 11 cleanups are all resolved:
 - **Executor:** `jStr`, `jObj` and `jBoolOr` are gone from non-test code and forbidden by `E-MAP` in `go/executor/design_rules_test.go`; all five stdio MCP servers serve through `go/mcpserve`.

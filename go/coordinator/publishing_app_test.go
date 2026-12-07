@@ -383,3 +383,334 @@ func TestPassingRepublishReview(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetAppPublishingCloseFence(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	const host = projectpublisher.Executor
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "app-close-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}, "execution": doc{"forge": true},
+			"repos": []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented publishing fixture."}},
+	}}, env.ownerHeaders(), &project)
+	head := strings.Repeat("a", 40)
+	session := newID()
+	branch := "fleet/" + session
+	if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := sessionPut(q, &agentSession{ID: session, ProjectID: "fleet", Access: "write", Branch: ptr(true), HostID: host,
+			DirectedBy: testOwnerEmail}); err != nil {
+			return err
+		}
+		return executionWrite(q, &agentExecution{ID: newID(), SessionID: session, ProjectID: "fleet", HostID: ptr(host),
+			State: "succeeded", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		branch, prefix string
+		allowed        bool
+	}{
+		{branch, "fleet", true},
+		{"fleet/invented-unowned", "fleet", false},
+		{"fleet-other/invented", "fleet", false},
+		{branch, "changed", false},
+	} {
+		t.Run(tc.branch+"/"+tc.prefix, func(t *testing.T) {
+			var cmd, job string
+			if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				now := time.Now()
+				if err := q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
+					LastSeenAt: &now, Payload: jsonBytes(hostPollObservationPayload{Capabilities: &[]string{
+						projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2),
+					}})}); err != nil {
+					return err
+				}
+				job, cmd = newID(), newID()
+				if err := executionWrite(q, &agentExecution{ID: job, ProjectID: "fleet", HostID: ptr(host),
+					DirectedBy: testOwnerEmail, State: "running", CreatedAt: now.UnixMilli()}); err != nil {
+					return err
+				}
+				return commandPut(q, &agentCommand{ID: cmd, ExecutionID: job, ProjectID: "fleet", HostID: host, Kind: "publishing", Status: "accepted",
+					Payload: jsonBytes(contract.PublishingCommandPayload{Action: projectpublisher.ClosePR, ProjectId: "fleet", RequestId: cmd, RepoId: ptr("main"),
+						Repo: projectpublisher.Repo, Provider: "github", Host: projectpublisher.Host, BaseBranch: "main",
+						Branch: &tc.branch, Prefix: &tc.prefix, Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
+						Body: ptr("Invented authorized comment")})})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+			b := contract.PublishingAppRequest{HostId: host, ExecutionId: job, CommandId: cmd, AgentToolKey: "invented-close",
+				Action: projectpublisher.ClosePR, ExpectedHeadSha: &head, Body: ptr("Invented host override")}
+			called := false
+			_, err := publishApp(q, &b, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+				called = true
+				if op.Number != 42 || op.Branch != tc.branch || op.Prefix != tc.prefix || op.Head != head || op.Body != "Invented authorized comment" {
+					t.Fatalf("close escaped command scope: %+v", op)
+				}
+				return projectpublisher.Reply{Result: json.RawMessage(`{"state":"closed","providerRepositoryId":1}`)}, nil
+			})
+			if called != tc.allowed || (err == nil) != tc.allowed {
+				t.Fatalf("allowed %v, called %v, error %v", tc.allowed, called, err)
+			}
+		})
+	}
+
+	t.Run("operator cannot retire a branchless or read-only workspace", func(t *testing.T) {
+		for _, tc := range []struct {
+			access string
+			branch bool
+		}{{"read", true}, {"write", false}} {
+			owner := newID()
+			if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := sessionPut(q, &agentSession{ID: owner, ProjectID: "fleet", Access: tc.access, Branch: &tc.branch,
+					HostID: host, DirectedBy: testOwnerEmail}); err != nil {
+					return err
+				}
+				return executionWrite(q, &agentExecution{ID: newID(), SessionID: owner, ProjectID: "fleet",
+					HostID: ptr(host), State: "succeeded", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			code, got := env.callJSON(t, "POST", "/api/ops/publishing_close_pr", contract.PublishingClosePrRequest{
+				RequestId: "invented-unwritable-" + tc.access, ProjectId: "fleet",
+				Branch: "fleet/" + owner, ExpectedHeadSha: head, Number: 42,
+			}, env.ownerHeaders())
+			if code != 403 || !strings.Contains(fmt.Sprint(got), "writable managed workspace") {
+				t.Fatalf("operator close for %s branch=%t returned %d: %v", tc.access, tc.branch, code, got)
+			}
+		}
+	})
+
+	retryRetirement := func(t *testing.T, lostPollReply bool) {
+		requestID := "invented-retirement-retry-" + t.Name()
+		var cmd, job string
+		write := func(fn func(*Request) error) {
+			t.Helper()
+			if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload := contract.PublishingCommandPayload{
+			Action: projectpublisher.ClosePR, ProjectId: "fleet", RequestId: requestID, RepoId: ptr("main"),
+			Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, BaseBranch: "main",
+			Branch: &branch, Prefix: ptr("fleet"), Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
+			Body: ptr("invented closing comment"),
+		}
+		pollAt := func(q *Request, seen time.Time) error {
+			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
+				LastSeenAt: &seen, Payload: jsonBytes(hostPollObservationPayload{
+					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
+				})})
+		}
+		queueAndHandOut := func(q *Request) error {
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			var err error
+			cmd, err = queueRetirementCommand(q, host, payload)
+			if err != nil {
+				return err
+			}
+			c, err := commandGet(q, cmd)
+			if err != nil {
+				return err
+			}
+			job = c.ExecutionID
+			return q.db().CommandHandOut(q.ctx(), cmd)
+		}
+		abandon := func() {
+			t.Helper()
+			lifecycleSQL(t, env, `UPDATE execution SET started_at = now()-interval '20 minutes', last_seen_at = NULL WHERE id=$1`, job)
+			if err := reconcileLostExecutions(env.ctx, env.app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(queueAndHandOut)
+		if lostPollReply {
+			// A dropped first poll leaves only the command, before any provider inspection.
+			oldCommand := cmd
+			write(func(q *Request) error {
+				q.person = q.peopleSnapshot().person(testOwnerEmail)
+				got, err := queueRetirementCommand(q, host, payload)
+				if err != nil || got != oldCommand {
+					t.Fatalf("initial replay did not reuse the outstanding command: %q, %v", got, err)
+				}
+				return pollAt(q, time.Now().Add(-20*time.Minute))
+			})
+			abandon()
+			write(func(q *Request) error {
+				status, err := commandStatus(q, oldCommand)
+				if err != nil || status != "stopped" {
+					t.Fatalf("unconfirmed initial handout not fenced: %q, %v", status, err)
+				}
+				if err := pollAt(q, time.Now()); err != nil {
+					return err
+				}
+				return queueAndHandOut(q)
+			})
+			if cmd == oldCommand {
+				t.Fatal("fenced initial command was reused")
+			}
+		}
+
+		readRetirement := func() db.ForgeRetirement {
+			t.Helper()
+			var row db.ForgeRetirement
+			write(func(q *Request) error {
+				var err error
+				row, err = q.db().ForgeRetirementGet(q.ctx(), retirementID("fleet", requestID))
+				return err
+			})
+			return row
+		}
+		q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+		b := contract.PublishingAppRequest{HostId: host, ExecutionId: job, CommandId: cmd, AgentToolKey: "invented-retry",
+			Action: projectpublisher.ClosePR, ExpectedHeadSha: &head}
+		assertSharedCommand := func() {
+			t.Helper()
+			write(func(q *Request) error {
+				q.person = q.peopleSnapshot().person(testOwnerEmail)
+				got, err := queueRetirementCommand(q, host, payload)
+				if err != nil || got != b.CommandId {
+					t.Fatalf("active retirement replay returned %q, %v, want %q", got, err, b.CommandId)
+				}
+				return nil
+			})
+		}
+		const closedAt = "2026-12-07T21:00:00Z"
+		const providerRepo = int64(123)
+		var steps []string
+		allowDelete := false
+		authorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+			steps = append(steps, op.RetirementStep)
+			out := projectpublisher.RetirementObservation{URL: "https://github.com/" + projectpublisher.Repo + "/pull/42", ProviderRepositoryID: providerRepo}
+			switch op.RetirementStep {
+			case projectpublisher.RetireInspect:
+				out.State = "open"
+			case projectpublisher.RetireClose:
+				assertSharedCommand()
+				row := readRetirement()
+				if row.State != "closing" || row.ProviderRepositoryID != providerRepo ||
+					row.ExpectedHeadSha != head || row.SourceRef != branch || op.ProviderRepositoryID != providerRepo {
+					t.Fatalf("close before durable and exact intent: %+v", row)
+				}
+				out.State, out.ClosedAt, out.ClosedBy = "closed", closedAt, projectpublisher.Actor
+			case projectpublisher.RetireDelete:
+				assertSharedCommand()
+				row := readRetirement()
+				if row.State != "closed" || op.ClosedAt != closedAt || op.ClosedBy != projectpublisher.Actor || op.Head != head {
+					t.Fatalf("deletion without matching closure proof: %+v", row)
+				}
+				if !allowDelete {
+					return projectpublisher.Reply{}, fmt.Errorf("invented transport failure deleting branch")
+				}
+				out.State, out.BranchAbsent = "closed", true
+			case projectpublisher.RetireComment:
+				row := readRetirement()
+				if row.State != "done" || row.BlockedReason == nil {
+					t.Fatalf("comment before branch removal was recorded: %+v", row)
+				}
+				assertSharedCommand()
+			default:
+				t.Fatalf("unexpected retirement step %+v", op)
+			}
+			return projectpublisher.Reply{Result: jsonBytes(out)}, nil
+		}
+		reply, err := publishApp(q, &b, authorize)
+		if err != nil || !strings.Contains(deref(reply.Error), "transport failure") {
+			t.Fatalf("first retirement attempt = %+v, %v", reply, err)
+		}
+		if row := readRetirement(); row.State != "closed" || deref(row.CommandID) != cmd {
+			t.Fatalf("failed deletion lost the closure: %+v", row)
+		}
+		write(func(q *Request) error {
+			if lostPollReply {
+				return pollAt(q, time.Now().Add(-20*time.Minute))
+			}
+			if err := commandTransition(q, cmd, "accepted", nil); err != nil {
+				return err
+			}
+			return pollAt(q, time.Now())
+		})
+		abandon()
+		write(func(q *Request) error { return pollAt(q, time.Now()) })
+		if err := kitOf(env.app).runOne(env.ctx, retirementQueue, &kitClaim{Key: retirementID("fleet", requestID)}); err != nil {
+			t.Fatal(err)
+		}
+		row := readRetirement()
+		if deref(row.CommandID) == "" || deref(row.CommandID) == cmd {
+			t.Fatalf("reconciliation did not hand off the same retirement: %+v", row)
+		}
+		write(func(q *Request) error {
+			retry, err := commandGet(q, *row.CommandID)
+			if err != nil {
+				return err
+			}
+			b.CommandId, b.ExecutionId = retry.ID, retry.ExecutionID
+			return q.db().CommandHandOut(q.ctx(), retry.ID)
+		})
+		allowDelete = true
+		reply, err = publishApp(q, &b, authorize)
+		var result contract.PublishingClosePrReply
+		if err != nil || reply.Error != nil || json.Unmarshal(reply.Result, &result) != nil ||
+			!result.BranchAbsent || result.RequestId != requestID {
+			t.Fatalf("resumed retirement = %+v, %v", reply, err)
+		}
+		if got := strings.Join(steps, ","); got != "inspect,close,delete,delete,comment" {
+			t.Fatalf("resumed retirement repeated a provider effect: %s", got)
+		}
+		if row := readRetirement(); row.State != "done" || row.BlockedReason != nil {
+			t.Fatalf("branch absence and comment confirmation were not retained: %+v", row)
+		}
+	}
+	t.Run("accepted-job-missing", func(t *testing.T) { retryRetirement(t, false) })
+	t.Run("poll-reply-lost-and-host-offline", func(t *testing.T) { retryRetirement(t, true) })
+}
+
+func TestRetirementPublishingWakesEveryCaller(t *testing.T) {
+	cmd := newID()
+	t.Cleanup(func() {
+		pubMu.Lock()
+		delete(pubCmdOutcomes, cmd)
+		pubMu.Unlock()
+	})
+	first, cancelFirst := publishingRegisterWaiter(cmd)
+	defer cancelFirst()
+	second, cancelSecond := publishingRegisterWaiter(cmd)
+	defer cancelSecond()
+	_, cancelThird := publishingRegisterWaiter(cmd)
+	cancelThird()
+	publishingNotifyCommand(cmd, "completed", "")
+	for _, signal := range []chan struct{}{first, second} {
+		select {
+		case <-signal:
+		default:
+			t.Fatal("a caller waiting on the shared retirement missed completion")
+		}
+	}
+}
+
+func TestPublishingReceiptCheckActivity(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	for _, b := range []contract.PublishingHostRecord{
+		{State: "OPEN", Provider: "github", HeadSha: head, Result: json.RawMessage(`{"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}`)},
+		{State: "OPEN", Provider: "gitlab", HeadSha: head, Result: jsonBytes(doc{"headPipeline": doc{"sha": head, "status": "success"}})},
+	} {
+		record := publishingRecordToContract(&b, "")
+		if record.Stage != string(contract.DeliveryStagePrOpen) || deref(record.ChecksState) != "completed" {
+			t.Fatalf("%s check completion not recorded: %+v", b.Provider, record)
+		}
+	}
+	for _, status := range []string{"WAITING", "REQUESTED", "UNRECOGNIZED"} {
+		t.Run(status, func(t *testing.T) {
+			b := contract.PublishingHostRecord{State: "OPEN", Provider: "github", HeadSha: head,
+				Result: jsonBytes(doc{"statusCheckRollup": []doc{{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": status}}})}
+			record := publishingRecordToContract(&b, "")
+			if status == "UNRECOGNIZED" {
+				if record.ChecksState != nil {
+					t.Fatalf("unknown check status settled activity: %+v", record)
+				}
+			} else if record.Stage != string(contract.DeliveryStagePrCi) || deref(record.ChecksState) != "running" {
+				t.Fatalf("pending check did not preserve activity: %+v", record)
+			}
+		})
+	}
+}

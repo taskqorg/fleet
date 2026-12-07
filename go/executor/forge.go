@@ -63,6 +63,7 @@ type forgeContext struct {
 	ReportPublishing bool   `json:"reportPublishing,omitempty"`
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
+	checkpointRetirement func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error)
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	mergeProbeDeadline   time.Time
@@ -1958,6 +1959,12 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		recordPublishingToJournal(ctx, ref, adapter, action, pr, reqID, out)
 		return out, nil
 
+	case projectpublisher.ClosePR:
+		if !ctx.SkipWorktreeHead || ctx.checkpointRetirement == nil {
+			return nil, errors.New("close_pr requires a coordinator publishing command")
+		}
+		return closeForgeRequest(ctx, ref, expectedSha, reqID, str0(args.Body))
+
 	case "cancel_merge_request":
 		pr, err := publishingLiveOpen(ctx, adapter, expectedSha)
 		if err != nil {
@@ -1972,7 +1979,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		out := M{
 			"action": "cancel_merge_request", "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
 			"branch": firstStr(pr.HeadRefName, ctx.Branch), "kind": adapter.kind(),
-			"cancelled": cancelled, "alreadyInactive": alreadyInactive,
+			"cancelled": cancelled, "alreadyInactive": alreadyInactive, "autoMergeEnabled": false,
 			"prNumber": pr.Number, "number": pr.Number, "prUrl": pr.URL, "url": pr.URL,
 			"headSha": pr.HeadRefOid,
 		}
@@ -2250,6 +2257,15 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 			}
 			return reply, nil
 		},
+		checkpointRetirement: func(r contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
+			r.HostId, r.ExecutionId, r.CommandId = e.host, execution, cid
+			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
+			reply, failure := transferReply(client, contract.RoutePublishingRetirement, r)
+			if failure != nil {
+				return reply, failure
+			}
+			return reply, nil
+		},
 		requestAppPublishing: func(r contract.PublishingAppRequest) (contract.PublishingAppReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, f := transferReply(client, contract.RoutePublishingApp, r)
@@ -2345,7 +2361,10 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		} else {
 			rec.State = "OPEN"
 		}
-		rec.Result = json.RawMessage(enc(res))
+		observed := make(M, len(res)+1)
+		maps.Copy(observed, res)
+		observed["observedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
+		rec.Result = json.RawMessage(enc(observed))
 	}
 	if qerr := queueTo(e.ex, contract.RoutePublishingRecord, rec); qerr != nil {
 		return qerr

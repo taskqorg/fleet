@@ -374,7 +374,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		}
 	}
 	if action != "offer" && kind != prCIRecovery {
-		stages, err := taskDeliveryStages(q, []string{t.ID})
+		stages, err := taskDeliveryActivity(q, []string{t.ID})
 		if err != nil {
 			return err
 		}

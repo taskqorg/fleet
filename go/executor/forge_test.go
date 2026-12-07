@@ -447,8 +447,26 @@ esac
 	if got := call("status"); got["mergeQueued"] != true || got["autoMergeRequest"] == nil || got["headMatchesExpected"] != true {
 		t.Fatalf("status did not report queued at the reviewed head: %v", got)
 	}
-	if got := call("cancel_merge_request"); got["cancelled"] != true {
-		t.Fatalf("queued request was not cancelled: %v", got)
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", dir)
+	t.Setenv("FLEET_FORGE_REPOSITORIES", ctx.Repositories)
+	e, _ := scriptExecutor(t)
+	number := int64(ctx.Number)
+	payload := contract.PublishingCommandPayload{
+		Action: "cancel_merge_request", ProjectId: "invented", RequestId: "invented-cancel",
+		Provider: ctx.Provider, Host: ctx.Host, Repo: ctx.Repo, BaseBranch: ctx.Base,
+		Branch: &ctx.Branch, Number: &number, ExpectedHeadSha: new(head),
+	}
+	if err := e.run(M{"id": "gitlab-cancel", "executionId": "gitlab-host-job", "kind": "publishing", "payload": payload}); err != nil {
+		t.Fatal(err)
+	}
+	var encoded string
+	if err := e.db.QueryRow("SELECT body FROM outbox WHERE route=?", contract.RoutePublishingRecord.Path).Scan(&encoded); err != nil {
+		t.Fatal(err)
+	}
+	var receipt contract.PublishingHostRecord
+	if err := json.Unmarshal([]byte(encoded), &receipt); err != nil || receipt.Error != nil ||
+		receipt.Number != number || receipt.HeadSha != head || receipt.AutoMergeEnabled == nil || *receipt.AutoMergeEnabled {
+		t.Fatalf("dispatched cancellation did not record inactive auto-merge on the exact head: %+v (%v)", receipt, err)
 	}
 	if got := call("status"); got["mergeQueued"] == true || got["autoMergeRequest"] != nil {
 		t.Fatalf("status reported queued after label removal: %v", got)

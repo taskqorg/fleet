@@ -1284,6 +1284,33 @@ type ExperimentNote struct {
 	TombstonedAt *time.Time
 }
 
+type ForgeRetirement struct {
+	ID                   string
+	ProjectID            string
+	RequestID            string
+	Provider             string
+	ForgeHost            string
+	Repo                 string
+	RepoID               string
+	ProviderRepositoryID int64
+	RequestNumber        int64
+	SourceRef            string
+	BaseRef              string
+	BranchPrefix         string
+	ExpectedHeadSha      string
+	DirectedBy           string
+	ClosingComment       *string
+	CommandID            *string
+	State                string
+	ClosedAt             *string
+	ClosedBy             *string
+	BlockedReason        *string
+	Attempts             int32
+	NextAttemptAt        time.Time
+	LastError            *string
+	DeletedAt            *time.Time
+}
+
 type Handoff struct {
 	ID           string
 	SessionID    string

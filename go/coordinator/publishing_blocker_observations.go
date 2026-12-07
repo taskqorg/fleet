@@ -18,6 +18,7 @@ import (
 type deliveryEvidence struct {
 	Changes          map[int64]deliveryRevision `json:"changes,omitempty"`
 	ReadAt           time.Time                  `json:"readAt,omitzero"`
+	OpenListReadAt   time.Time                  `json:"openListReadAt,omitzero"`
 	OpenListComplete bool                       `json:"openListComplete,omitempty"`
 	Runs             []ghRun                    `json:"runs,omitempty"`
 }
@@ -49,7 +50,7 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 
 func gitLabDeliveryFacts(g glRepo, readAt time.Time) deliveryEvidence {
 	// The configured mrs_open read returns up to 30 entries; a full page is incomplete.
-	e := deliveryEvidence{ReadAt: readAt, OpenListComplete: g.open != nil && len(g.open) < 30,
+	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
 		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.merged))}
 	for _, m := range g.merged {
 		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true}
@@ -134,13 +135,23 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 		}
 		repo := s.repos[data.Delivery.repositoryKey()]
 		if repo != nil && slices.Contains(repo.projects, deref(p.ProjectID)) &&
-			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, true) {
+			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
 			if err := closeDeliveryBlocker(q, p, "cleared", "The delivery head or CI run changed"); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func publishingObservationTime(result json.RawMessage) time.Time {
+	var evidence struct {
+		ObservedAt time.Time `json:"observedAt"`
+	}
+	if json.Unmarshal(result, &evidence) != nil {
+		return time.Time{}
+	}
+	return evidence.ObservedAt
 }
 
 // The publishing mediator already journals status and publication receipts.
@@ -150,10 +161,8 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 		deref(b.Error) != "" {
 		return nil
 	}
-	var evidence struct {
-		ObservedAt time.Time `json:"observedAt"`
-	}
-	if json.Unmarshal(b.Result, &evidence) != nil || evidence.ObservedAt.IsZero() {
+	observedAt := publishingObservationTime(b.Result)
+	if observedAt.IsZero() {
 		return nil // Older host receipts can arrive late. Use the delivery pass for those.
 	}
 	ps, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{Host: &b.Host, Repo: &b.Repo, ProjectID: b.ProjectId})
@@ -161,7 +170,7 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 		return err
 	}
 	for _, p := range ps {
-		if evidence.ObservedAt.Before(p.SeenAt) {
+		if observedAt.Before(p.SeenAt) {
 			continue
 		}
 		var data publishingBlockerData

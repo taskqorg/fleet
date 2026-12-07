@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 )
@@ -14,7 +15,7 @@ import (
 // project-forge, so the link needs no step from the worker and no stored row: it is read from the session each time.
 // Branches of other tools (claude/<name>) name no session and link to nothing.
 
-var sessionBranchID = regexp.MustCompile(`/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+var sessionBranchID = regexp.MustCompile(`/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-[0-9a-f]{64})?$`)
 
 // branchSession: the session id a session branch names, or "".
 func branchSession(branch string) string {
@@ -86,27 +87,55 @@ func linkDeliveryItems(q *Request, items []contract.DeliveryItem) error {
 // stage follows publishing_status: a host receipt preserves installed evidence for the exact merged head. A record's
 // source execution links it when its branch names no session.
 func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.DeliveryStage, error) {
+	return selectTaskDeliveryStages(q, taskIDs, false)
+}
+
+// Liveness and recovery use any in-flight delivery before considering idle or failed work.
+func taskDeliveryActivity(q *Request, taskIDs []string) (map[string]contract.DeliveryStage, error) {
+	return selectTaskDeliveryStages(q, taskIDs, true)
+}
+
+func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (map[string]contract.DeliveryStage, error) {
 	type pr struct {
-		repo     string
-		number   int64
-		branch   string
-		source   string
-		stage    contract.DeliveryStage
-		delivery contract.DeliveryItem
+		repo       string
+		number     int64
+		branch     string
+		source     string
+		stage      contract.DeliveryStage
+		delivery   contract.DeliveryItem
+		observedAt time.Time
 	}
 	byKey := map[string]pr{}
 	deliveryMu.Lock()
-	for _, r := range deliveryLast.repos {
+	providerRepos := deliveryLast.repos
+	for repoKey, r := range providerRepos {
 		for _, it := range r.items {
-			if b := deref(it.Branch); branchSession(b) != "" {
-				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{it.Repo, it.Number, b, "", it.Stage, it}
+			if b := deref(it.Branch); b != "" && (preferActive || branchSession(b) != "") {
+				stage := it.Stage
+				observedAt := r.ci.ReadAt
+				// GitLab queue CI also depends on auto-merge from the open-list sample.
+				queueFromOpenList := stage == contract.DeliveryStageMqWait ||
+					(stage == contract.DeliveryStageMqCi && deref(it.Provider) == string(contract.PublishingProviderGitlab))
+				if queueFromOpenList && !r.ci.OpenListReadAt.IsZero() {
+					observedAt = r.ci.OpenListReadAt
+				}
+				if preferActive && r.problem != "" {
+					stage = ""
+					observedAt = r.checkedAt
+				}
+				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
+					repo: it.Repo, number: it.Number, branch: b, stage: stage, delivery: it, observedAt: observedAt,
+				}
 			}
 		}
 	}
 	deliveryMu.Unlock()
 	pubMu.Lock()
-	for _, rec := range pubRecords {
-		key := strings.ToLower(rec.Repo) + "#" + strconv.FormatInt(rec.Number, 10)
+	for _, cached := range pubRecords {
+		rec := cached.PublishingRecord
+		repoKey := deliveryBlocker{Provider: string(rec.Provider), Host: rec.Host, Repo: rec.Repo}.repositoryKey()
+		repoKey = firstString(repoKey, strings.ToLower(rec.Repo))
+		key := repoKey + "#" + strconv.FormatInt(rec.Number, 10)
 		existing := byKey[key]
 		b := deref(rec.Branch)
 		if b == "" {
@@ -118,9 +147,35 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 		}
 		if keepsInstalledDelivery(existing.delivery, rec) {
 			stage = existing.delivery.Stage
+		} else if preferActive {
+			if r := providerRepos[repoKey]; r != nil {
+				revision, listed := r.ci.Changes[rec.Number]
+				closed := revision.Closed && !cached.observedAt.After(r.ci.ReadAt)
+				omitted := !listed && r.ci.OpenListComplete && !cached.observedAt.After(r.ci.OpenListReadAt)
+				if closed || omitted {
+					continue
+				}
+				if r.problem != "" && !cached.observedAt.After(r.checkedAt) {
+					stage = ""
+				}
+			}
+			if existing.branch != "" && !cached.observedAt.After(existing.observedAt) {
+				stage, b = existing.stage, existing.branch
+			} else if cached.observedAt.IsZero() && deliveryInFlight(stage) {
+				stage = ""
+			}
+			// Clearing GitLab auto-merge leaves any observed same-head pipeline running.
+			head := deref(rec.HeadSha)
+			gitLabQueueCleared := rec.Provider == contract.PublishingProviderGitlab && rec.AutoMergeEnabled != nil &&
+				!*rec.AutoMergeEnabled && existing.stage == contract.DeliveryStageMqCi
+			if stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil &&
+				(existing.stage == contract.DeliveryStagePrCi || gitLabQueueCleared) &&
+				existing.branch == b && validCommitSHA(head) && deref(existing.delivery.HeadSha) == head {
+				stage = contract.DeliveryStagePrCi
+			}
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
-			byKey[key] = pr{rec.Repo, rec.Number, b, src, stage, existing.delivery}
+			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, source: src, stage: stage, delivery: existing.delivery, observedAt: existing.observedAt}
 		}
 	}
 	pubMu.Unlock()
@@ -152,12 +207,17 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 		return nil, err
 	}
 	for _, p := range prs {
+		if !p.stage.Valid() {
+			continue
+		}
 		t, ok := tasks[branchSession(p.branch)]
 		if !ok && p.source != "" {
 			st, found := bySource[p.source]
 			t, ok = st[1], found
 		}
-		if _, seen := out[t]; ok && !seen && slices.Contains(taskIDs, t) {
+		stage, seen := out[t]
+		needsActive := preferActive && !deliveryInFlight(stage) && deliveryInFlight(p.stage)
+		if ok && (!seen || needsActive) && slices.Contains(taskIDs, t) {
 			out[t] = p.stage
 		}
 	}

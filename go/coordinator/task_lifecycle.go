@@ -560,7 +560,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, "Inspect the retained delivery and remaining result requirements.")
 	}
-	stage, err := taskDeliveryStages(q, []string{t.ID})
+	stage, err := taskDeliveryActivity(q, []string{t.ID})
 	if err != nil {
 		return "", time.Time{}, err
 	}

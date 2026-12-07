@@ -98,6 +98,14 @@
       "agent": "bound:session",
       "description": "Enable provider auto-merge / merge-when-pipeline-succeeds (or enqueue in merge queue) using project mergeMethod and autoMerge authority without admin bypass, fenced by optional expectedHeadSha."
     },
+    "publishing_close_pr": {
+      "read": false,
+      "long": true,
+      "errors": [400, 403, 404, 409, 502],
+      "auth": "person",
+      "agent": "no",
+      "description": "Close an unmerged GitHub pull request or GitLab merge request and delete its managed remote head branch. Requires the exact request number, branch and head SHA. An already closed request is a read-only success."
+    },
     "publishing_cancel_merge_request": {
       "read": false,
       "long": true,
@@ -632,6 +640,41 @@
         "autoMergeEnabled": {"type": "boolean"},
         "mergeMethod": {"type": "string"},
         "note": {"type": "string"}
+      }
+    },
+    "PublishingClosePrRequest": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["requestId", "projectId", "number", "branch", "expectedHeadSha"],
+      "properties": {
+        "requestId": {"type": "string"},
+        "projectId": {"type": "string"},
+        "repoId": {"type": "string"},
+        "repo": {"type": "string"},
+        "hostId": {"type": "string"},
+        "number": {"type": "integer", "minimum": 1},
+        "branch": {"type": "string"},
+        "expectedHeadSha": {"type": "string"},
+        "comment": {"type": "string"}
+      }
+    },
+    "PublishingClosePrReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "provider", "host", "repo", "kind", "number", "branch", "headSha", "url", "state", "alreadyClosed", "branchAbsent"],
+      "properties": {
+        "requestId": {"type": "string"},
+        "provider": {"$ref": "#/$defs/PublishingProvider"},
+        "host": {"type": "string"},
+        "repo": {"type": "string"},
+        "kind": {"$ref": "#/$defs/PublishingKind"},
+        "number": {"type": "integer"},
+        "branch": {"type": "string"},
+        "headSha": {"type": "string"},
+        "url": {"type": "string"},
+        "state": {"const": "CLOSED", "type": "string"},
+        "alreadyClosed": {"type": "boolean"},
+        "branchAbsent": {"type": "boolean"}
       }
     },
     "PublishingCancelMergeRequestRequest": {

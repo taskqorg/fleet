@@ -320,6 +320,13 @@ CREATE POLICY live ON experiment_note AS RESTRICTIVE FOR SELECT TO public USING 
 DROP POLICY IF EXISTS project_scope ON experiment_note;
 CREATE POLICY project_scope ON experiment_note FOR ALL TO public USING (fleet_visible(project_id));
 
+-- forge_retirement
+ALTER TABLE forge_retirement ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON forge_retirement;
+CREATE POLICY live ON forge_retirement AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((deleted_at IS NULL) AND (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[]))))));
+DROP POLICY IF EXISTS project_scope ON forge_retirement;
+CREATE POLICY project_scope ON forge_retirement FOR ALL TO public USING (fleet_visible(project_id));
+
 -- handoff
 ALTER TABLE handoff ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS directed_session ON handoff;

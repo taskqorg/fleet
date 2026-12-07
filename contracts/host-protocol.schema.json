@@ -26,6 +26,7 @@
     "/api/hosts/artifacts/list": {"$comment": "answers HostArtifactListReply with the full artifact rows", "request": "HostArtifactListRequest", "long": true, "decode": "checked"},
     "/api/hosts/publishing/ci-claim": {"request": "PublishingCIClaim", "reply": "OkReply", "decode": "checked"},
     "/api/hosts/publishing/ci-observation": {"request": "PublishingCIReport", "reply": "OkReply", "decode": "checked"},
+    "/api/hosts/publishing/retirement": {"request": "PublishingRetirementRequest", "reply": "PublishingRetirementReply", "long": true, "decode": "checked"},
     "/api/hosts/publishing/app": {"request": "PublishingAppRequest", "reply": "PublishingAppReply", "long": true, "decode": "checked"},
     "/api/hosts/forge/review": {"request": "ForgeReviewRequest", "reply": "ForgeReviewReply", "long": true, "decode": "checked"},
     "/api/hosts/publishing/record": {"request": "PublishingHostRecord", "reply": "PublishingHostRecordReply", "long": true, "decode": "checked"},
@@ -33,6 +34,32 @@
     "/api/hosts/stores": {"request": "StoresRequest", "reply": "StoresReply", "long": true, "decode": "checked"}
   },
   "$defs": {
+    "PublishingRetirementRequest": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["hostId", "executionId", "commandId", "checkpoint"],
+      "properties": {
+        "hostId": {"type": "string"},
+        "executionId": {"type": "string"},
+        "commandId": {"type": "string"},
+        "checkpoint": {"type": "string"},
+        "providerRepositoryId": {"type": "integer"},
+        "closedAt": {"type": "string"},
+        "closedBy": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
+    "PublishingRetirementReply": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": {"type": "string"},
+        "providerRepositoryId": {"type": "integer"},
+        "closedAt": {"type": "string"},
+        "closedBy": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
     "PublishingAppRequest": {
       "type": "object",
       "unevaluatedProperties": false,
@@ -1035,7 +1062,7 @@
     "Capability": {
       "$comment": "A capability a host reports in its poll (PollRequest.capabilities, strings so older and newer names pass). Besides these: tool:<name> (a coding tool on PATH, tool:browser), forge:<owner>/<repo> (a forge connection), ffmpeg:<version>. contract.MissingCapability is the one gate on them.",
       "type": "string",
-      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "agent-site-access-v1", "retention-teardown-v1"]
+      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "agent-site-access-v1", "retention-teardown-v1"]
     },
     "Receipt": {
       "$comment": "Execution status receipt; delegation and account envelopes have their own generated types.",

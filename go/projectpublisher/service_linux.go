@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"fleet/contract"
 	"fleet/executor/supervise"
 
 	"golang.org/x/sys/unix"
@@ -200,7 +201,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{Ticket: ticket}, nil)
 			return
 		}
-		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" {
+		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" || op.Action == ClosePR {
 			p.recoveryMu.Lock()
 			defer p.recoveryMu.Unlock()
 		}
@@ -304,6 +305,9 @@ func validOperation(op Operation) bool {
 		return validSHA(op.Head) && op.Number == 0 && strings.TrimSpace(op.Title) != ""
 	case RepublishDraft:
 		return validSHA(op.Head) && validSHA(op.Lease) && op.Head != op.Lease && op.Number > 0
+	case ClosePR:
+		return op.Prefix == "fleet" && ManagedCloseBranch(op.Branch, op.Prefix, op.Base) && op.Number > 0 && validSHA(op.Head) &&
+			(op.RetirementStep == RetireInspect || op.RetirementStep == RetireClose || op.RetirementStep == RetireDelete || op.RetirementStep == RetireComment)
 	case "mark_ready":
 		return true
 	case "record_code_review":
@@ -338,6 +342,21 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 			p.installation.invalidate(t.value)
 		}
 		return err
+	}
+	if op.Action == ClosePR {
+		ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
+		result, err := ManagedRetirementStep(ref, op, func(method, path string, payload, out any) error {
+			return g.rest(ctx, method, path, payload, out)
+		}, Actor, func(branch, head string) error {
+			return deleteRemoteBranch(ctx, branch, head, t)
+		})
+		if err != nil {
+			writeReply(w, Reply{}, err)
+			return
+		}
+		body, err := json.Marshal(result)
+		writeReply(w, Reply{Result: body}, err)
+		return
 	}
 	var result map[string]any
 	switch op.Action {
@@ -376,6 +395,21 @@ func push(ctx context.Context, op Operation, pack io.Reader, t token) error {
 	}
 	args = append(args, "--", gitRemote, op.Head+":"+ref)
 	if _, err := git(ctx, dir, nil, t.value, args...); err != nil {
+		return pushUnconfirmed
+	}
+	return nil
+}
+
+func deleteRemoteBranch(ctx context.Context, branch, head string, t token) error {
+	dir, err := os.MkdirTemp("", "fleet-publisher-")
+	if err != nil {
+		return errors.New("publisher-object-directory-unavailable")
+	}
+	defer os.RemoveAll(dir)
+	if _, err := git(ctx, dir, nil, "", "init", "--bare", "--template=", "--object-format=sha1", "."); err != nil {
+		return errors.New("publisher-object-directory-unavailable")
+	}
+	if _, err := git(ctx, dir, nil, t.value, DeleteBranchArgs(branch, head, gitRemote)...); err != nil {
 		return pushUnconfirmed
 	}
 	return nil
