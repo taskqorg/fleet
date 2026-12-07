@@ -1909,3 +1909,309 @@ func TestTaskAcceptancePrimaryPipelineResult(t *testing.T) {
 		})
 	}
 }
+
+// Qualified installation replaces pre-merge failure evidence for a PR-only result.
+func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name, policy                                      string
+		abandoned, postMerge, tail                        bool
+		reportless                                        bool
+		refusedArtifact, changedDirector, optionalRefusal bool
+		want                                              string
+	}{
+		{name: "pre-merge incomplete", policy: "{}", want: "complete"},
+		{name: "pre-merge abandoned", policy: "{}", abandoned: true, want: "complete"},
+		{name: "human acceptance", policy: `{"acceptance":"human"}`, abandoned: true, want: "offer"},
+		{name: "requires artifacts", policy: `{"artifacts":["report.txt"]}`, want: "recovery"},
+		{name: "refused mandatory artifact", policy: `{"artifacts":["report.txt"]}`, refusedArtifact: true, want: "recovery"},
+		{name: "refused mandatory artifact before abandoned tail", policy: "{}", refusedArtifact: true, tail: true, abandoned: true, want: "recovery"},
+		{name: "optional upload refusal", policy: "{}", optionalRefusal: true, want: "complete"},
+		{name: "post-merge incomplete", policy: "{}", postMerge: true, want: "recovery"},
+		{name: "post-merge incomplete before abandoned tail", policy: "{}", tail: true, abandoned: true, want: "recovery"},
+		{name: "post-merge incomplete before reportless tail", policy: "{}", tail: true, reportless: true, want: "recovery"},
+		{name: "verification preserves refused mandatory artifact", policy: `{"liveCheck":"Read installed status"}`, abandoned: true, refusedArtifact: true, want: "verify_recovery"},
+		{name: "first live check after abandonment and takeover", policy: `{"liveCheck":"Read installed status"}`, abandoned: true, changedDirector: true, want: "verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-20 * time.Minute)
+			ended := merged.Add(-time.Minute)
+			if tc.postMerge {
+				ended = merged.Add(time.Minute)
+			} else if tc.tail && !tc.refusedArtifact {
+				ended = merged.Add(10 * time.Second)
+			}
+			director, account := testOwnerEmail, ""
+			if tc.changedDirector {
+				director, account = "invented-former-director@example.test", "invented-prior-account"
+			}
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,completion_requirements,directed_by)
+				VALUES($1,$1,$2,'waiting','awaiting recovery',$3,$4)`, id, project, tc.policy, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by,payload)
+				VALUES($1,$2,$3,$4,jsonb_build_object('account',$5::text))`, sid, id, project, director, account)
+			if tc.reportless {
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,ended_at,directed_by,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,'{"report":{"outcome":"succeeded"}}')`,
+					newID(), id, sid, project, ended.Add(-time.Second), director)
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,ended_at,directed_by,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,'{"report":{"outcome":"failed"}}')`, run, id, sid, project, ended, director)
+			if tc.refusedArtifact {
+				lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"requiredArtifacts":["report.txt"],"refusedArtifacts":[{"name":"report.txt","error":"Invented upload refusal"}]}' WHERE id=$1`, run)
+			} else if tc.optionalRefusal {
+				lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"refusedArtifacts":[{"name":"diagnostic.txt","error":"Invented optional upload refusal"}]}' WHERE id=$1`, run)
+			}
+			if tc.tail {
+				run = newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,ended_at,directed_by)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6)`, run, id, sid, project, ended.Add(time.Second), testOwnerEmail)
+			}
+			kind := "worker_incomplete"
+			if tc.abandoned {
+				kind = "abandoned"
+				lifecycleSQL(t, e, `UPDATE execution SET state='failed',observation='unconfirmed',problem='unknown:abandoned',data=data-'report'
+					WHERE id=$1`, run)
+			}
+			pr := installedRecoveryTestPR(sid, merged)
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				for _, cause := range []string{kind, recoveryContinuationBlocked, "missing_result"} {
+					if err := taskRecoveryProblem(q, task, run, sid, "Invented stale recovery", cause); err != nil {
+						return err
+					}
+				}
+				return retainTaskDelivery(q, task, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
+			var state string
+			var oldProblems, offers, attempts int
+			var checkSession string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,
+				(SELECT count(*) FROM problem p WHERE p.state='open' AND p.data->>'taskId'=t.id
+					AND p.cause IN ('problem:task-recovery:'||t.id||':'||$2,'problem:task-recovery:'||t.id||':continuation_blocked','problem:task-recovery:'||t.id||':missing_result')),
+				(SELECT count(*) FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.kind='acceptance' AND q.data->'delivery'->>'stage'='installed'),
+				(SELECT count(*) FROM task_delivery_verification v WHERE v.task_id=t.id),
+				coalesce((SELECT x.session_id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
+					JOIN session s ON s.id=x.session_id WHERE v.task_id=t.id AND s.payload->>'access'='read'
+					AND s.directed_by=t.directed_by AND coalesce(s.payload->>'account','')=''), '')
+				FROM task t WHERE t.id=$1`, id, kind).Scan(&state, &oldProblems, &offers, &attempts, &checkSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (oldProblems != 0) != tc.postMerge {
+				t.Fatalf("retained recovery Problems = %d, post-merge = %t", oldProblems, tc.postMerge)
+			}
+			switch tc.want {
+			case "complete":
+				if state != "completed" || offers != 0 || attempts != 0 {
+					t.Fatalf("state %s offers %d attempts %d", state, offers, attempts)
+				}
+			case "offer":
+				if state != "waiting" || offers != 1 {
+					t.Fatalf("state %s offers %d", state, offers)
+				}
+				var questionID string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'`, id).Scan(&questionID); err != nil {
+					t.Fatal(err)
+				}
+				var answer contract.QuestionRow
+				e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": "accepted"}, e.ownerHeaders(), &answer)
+				if answer.State != "answered" {
+					t.Fatalf("installed result answer = %+v", answer)
+				}
+			case "verify", "verify_recovery":
+				if state == "completed" || attempts != 1 || checkSession == "" || checkSession == sid {
+					var problem string
+					_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT text FROM problem WHERE data->>'taskId'=$1 AND state='open' ORDER BY seq DESC LIMIT 1), '')`, id).Scan(&problem)
+					t.Fatalf("state %s attempts %d verification session %q, Problem %q", state, attempts, checkSession, problem)
+				}
+				lifecycleSQL(t, e, `UPDATE execution x SET state='succeeded',observation='confirmed',ended_at=$2,
+					data=data||jsonb_build_object('report',jsonb_build_object('outcome','succeeded','liveCheck',v.verification_key))
+					FROM task_delivery_verification v WHERE v.execution_id=x.id AND v.task_id=$1`, id, now)
+				runLifecycleWake(t, e, "task:"+id, now.Add(time.Minute))
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM task WHERE id=$1", id).Scan(&state); err != nil || (state == "completed") != (tc.want == "verify") {
+					t.Fatalf("verified task state = %q, error = %v", state, err)
+				}
+				if tc.want == "verify_recovery" {
+					assertTaskRecoveryProblem(t, e, id, "delivery", "required implementation artifact")
+				}
+			case "recovery":
+				if state == "completed" || offers != 0 || attempts != 0 {
+					t.Fatalf("state %s offers %d attempts %d", state, offers, attempts)
+				}
+				assertTaskRecoveryProblem(t, e, id, "delivery", "")
+			}
+		})
+	}
+}
+
+func installedRecoveryTestProject(t *testing.T, e *testCoordEnv) string {
+	t.Helper()
+	const project = "installed-recovery"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	return project
+}
+
+func installedRecoveryTestPR(session string, merged time.Time) deliveryMergedPR {
+	return deliveryMergedPR{
+		Repo: githubPublicRepo, Number: 42, URL: "https://github.com/taskqorg/fleet/pull/42", Branch: "fleet/" + session,
+		HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("b", 40),
+		MergedAt: merged.Format(time.RFC3339), DeliveredAt: merged.Add(time.Minute).Format(time.RFC3339),
+		Delivered: true, Stage: "installed", ReleaseCovered: true, Release: "v1.261207.1",
+		InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261207.1"}},
+	}
+}
+
+func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name                                                 string
+		legacy, report, ci, active, lands, lateReport, pause bool
+		wantOffers, wantTriage                               int
+	}{
+		{name: "expired lease without result", wantTriage: 1},
+		{name: "legacy orphan with settled wake and no primary", legacy: true, wantTriage: 1},
+		{name: "expired lease with eligible result", report: true, wantOffers: 1},
+		{name: "active CI keeps custody", ci: true},
+		{name: "active execution keeps custody", active: true},
+		{name: "late delivery supersedes owner decision", lands: true, wantTriage: 1},
+		{name: "late report supersedes owner decision", lateReport: true, wantTriage: 1},
+		{name: "pause and resume can renew current owner decision", pause: true, legacy: true, wantTriage: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting result'
+				WHERE id=$1`, id, project)
+			// State changes set state_at through the database trigger.
+			lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, id, now.Add(-3*time.Hour))
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=$3 WHERE id=$1`, run, project, now.Add(-3*time.Hour))
+			if tc.report {
+				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+			}
+			if !tc.legacy {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+					VALUES ($1,$2,$3,1,$4)`, id, project, now.Add(-time.Minute), run)
+			} else {
+				lifecycleSQL(t, e, `DELETE FROM execution WHERE id=$1`, run)
+				run = ""
+			}
+			if tc.active {
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id)
+					VALUES($1,'agent_run','running','confirmed',$2,$3,$4)`, newID(), id, sid, project)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if err := taskRecoveryProblem(q, task, run, sid, "Invented orphaned result", "missing_result"); err != nil {
+					return err
+				}
+				if tc.ci {
+					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+					pr.Delivered, pr.Stage = false, "pr_ci"
+					return retainTaskDelivery(q, task, pr)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.ci {
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition)
+					VALUES('task:'||$1,'task',$1,$1,$2,'technical recovery blocked')
+					ON CONFLICT (id) DO UPDATE SET disposition=excluded.disposition`, id, project)
+			}
+			if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.active {
+				runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
+			}
+			if tc.wantTriage > 0 {
+				// A repeated wake and work-stall audit must leave one owner decision.
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+					t.Fatal(err)
+				}
+				runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
+				if err := auditWorkStalls(e.ctx, e.app, now.Add(3*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var offers, triage int
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+				(SELECT count(*) FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'),
+				(SELECT count(*) FROM question q JOIN problem p ON p.id=q.data->>'problemId'
+					WHERE p.data->>'taskId'=$1 AND q.state='open' AND q.addressed_to=$2
+					AND q.data->>'humanOnly'='true' AND q.options ? 'Cancel task' AND q.text LIKE '%90-minute%')`, id, testOwnerEmail).Scan(&offers, &triage)
+			if err != nil || offers != tc.wantOffers || triage != tc.wantTriage {
+				t.Fatalf("offers=%d triage=%d, want %d/%d (%v)", offers, triage, tc.wantOffers, tc.wantTriage, err)
+			}
+			if tc.pause {
+				var detail contract.TaskDetail
+				e.opInto(t, "task_update", doc{"taskId": id, "action": "pause"}, e.ownerHeaders(), &detail)
+				if err := auditWorkStalls(e.ctx, e.app, now.Add(4*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				e.opInto(t, "task_update", doc{"taskId": id, "action": "resume"}, e.ownerHeaders(), &detail)
+				runLifecycleWake(t, e, "task:"+id, now.Add(5*time.Second))
+			}
+			if tc.legacy || tc.lands || tc.lateReport || tc.pause {
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.NextAction == nil || detail.NextAction.Kind != "question" || detail.NextAction.Owner != testOwnerEmail {
+					t.Fatalf("legacy ghost next action = %+v", detail.NextAction)
+				}
+				if tc.lands {
+					if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						task, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						return retainTaskDelivery(q, task, installedRecoveryTestPR(sid, now.Add(-time.Minute)))
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.lateReport {
+					lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+				}
+				if tc.lands || tc.lateReport {
+					if status, body := e.callJSON(t, "POST", "/api/ops/question_answer",
+						doc{"questionId": detail.NextAction.Reference, "answer": "Cancel task"}, e.ownerHeaders()); status != 409 {
+						t.Fatalf("stale decision returned %d, body %v", status, body)
+					}
+					if tc.lateReport {
+						return
+					}
+					runLifecycleWake(t, e, "task:"+id, now.Add(4*time.Second))
+					e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+					if detail.State != "completed" {
+						t.Fatalf("late delivery state = %s", detail.State)
+					}
+					return
+				}
+				var answer contract.QuestionRow
+				e.opInto(t, "question_answer", doc{"questionId": detail.NextAction.Reference, "answer": "Cancel task"}, e.ownerHeaders(), &answer)
+				if answer.State != "answered" {
+					t.Fatalf("lease decision answer = %+v", answer)
+				}
+			}
+		})
+	}
+}

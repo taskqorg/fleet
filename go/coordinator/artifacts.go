@@ -1960,11 +1960,12 @@ func glob(p string) *regexp.Regexp {
 // completion_requirements.artifacts (names or globs) plus artifacts saved or declared required; the outputs a completed
 // receipt declared are waited for while they upload.
 type ArtifactRequirement struct {
-	Pending        []string          `json:"pending"`
-	Failed         []artifactFailure `json:"failed"`
-	Missing        []string          `json:"missing"`
-	Refused        []artifactFailure `json:"refused,omitempty"` // a refused save fails the execution, required or not
-	storedRequired []string
+	Pending         []string          `json:"pending"`
+	Failed          []artifactFailure `json:"failed"`
+	Missing         []string          `json:"missing"`
+	Refused         []artifactFailure `json:"refused,omitempty"` // a refused save fails the execution, required or not
+	storedRequired  []string
+	requiredRefused bool
 }
 
 // artifactFailure: a required artifact that failed, with its reason.
@@ -2027,6 +2028,11 @@ func artifactRequirement(ctx context.Context, a *App, executionID string, declar
 	out := &ArtifactRequirement{Pending: []string{}, Failed: []artifactFailure{}, Missing: []string{}, Refused: e.Refused}
 	for _, f := range e.Refused {
 		have[f.Name] = true // refused: neither pending nor missing
+		if (contains(named, f.Name) || match(f.Name)) && !slices.ContainsFunc(rows, func(a Artifact) bool {
+			return a.Name == f.Name && a.State == "stored" && a.Role == "original"
+		}) {
+			out.requiredRefused = true
+		}
 	}
 	for _, r := range rows {
 		if r.Required || contains(named, r.Name) || match(r.Name) {

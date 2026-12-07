@@ -27,7 +27,7 @@ Acceptance selects primary work. Directors start primary workers outside the tas
 
 The task director or Fleet owner starts stored primary pipelines via `pipeline_run_create` with task and project. Reruns retain the task. Check task state, blocking questions, dependencies and pending work at admission.
 
-Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, absent a contradictory report or pending work. Both result sources follow human acceptance policy.
+Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, subject to pending work and contradictory reports at or after merge. Both result sources follow human acceptance policy.
 
 When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report. The offer retains the publisher's required originals. Named live checks and contradictory reports still gate the offer.
 
@@ -71,11 +71,13 @@ Startup also requeues idle waiting tasks with a continuation Problem and a prove
 
 When delivery and any required live check are verified, settle an eligible automatic result or offer it to a person according to the task's acceptance policy. Reuse a valid open offer and preserve rejection of the selected result. The installed-delivery live-check window starts with the first admitted check for that proof. The reducer preserves existing attempt limits and checks the task's current authority before admitting work.
 
+Verified installation supersedes pre-install recovery Problems, generated decisions and stalls for the linked delivery. Where delivery supplies the required result, a pre-install execution failure or unknown outcome does not require old-session ownership for acceptance. A first check of the installed delivery after an abandoned run can use a fresh task-bound verification conversation under the current director. Reports at or after merge, mandatory artifacts, design evidence, rejection and human acceptance retain their gates.
+
 The hosted `worker_done` tool exposes the worker report contract's `liveCheckGap` enum. An evidence gap requires a failed outcome, a summary of the missing evidence and the exact `liveCheck` key issued to the reporting execution. An ordinary continuation without a verification admission cannot submit a gap.
 
 An idle task waiting for a result with no open question, pending work or delivery in flight needs a task-recovery Problem owned by project duty when the reducer cannot accept or offer a result. Keep the Problem current and clear it when its prerequisite is resolved.
 
-Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
+Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision. An expired lease with no execution, queued work or active delivery runs the ordinary settlement checks before escalation. If settlement cannot advance and no existing question carries the work, Fleet raises one actionable owner triage decision for that lease. For legacy tasks without a recorded lease, the same fuse applies after 90 minutes in an idle result or recovery wait. Pause, Holds, dependencies and genuine questions still fence progression.
 
 Assigned duty may use the remaining shared budget to continue a confirmed worker turn with a result gap after checking the retained work. Retry uses the same session and includes the duty bot's recorded reason. An eligible result with a successful report or a stored required deliverable takes priority over retrying or failing idle work awaiting a result. A rejected result, a design run awaiting selection, or delivery evidence requiring reconciliation blocks the retry.
 
@@ -115,7 +117,7 @@ Task details flag missing completion reports for the latest confirmed successful
 
 Commit PostgreSQL wakes with question settlements, dependency changes, confirmed turn closures and delivery observations. The reducer uses existing queues and records dispositions. An auditor restores missing wakes.
 
-When a task awaiting a result or recovery has no active run, pending task wake or open human question, its open recovery Problem counts as evidence for the work-stall ladder. The liveness audit routes overdue waits through the [work-stall ladder](../designs/fleet-system-management.md#work-stalls), from the managing bot to system duty (HAL0 in Fleet) and focused diagnosis in the Problem conversation. Owner escalation requires an owner-only blocker or an explicit escalation from the duty bot. Task recovery Problems cannot enter `watching`. The audit advances unresolved recovery when the duty pass ends or reaches its deadline. An automatic retry refusal fences replay and still allows the stall to be recorded and diagnosed. Stall evidence names the open tasks in the same project directly blocked by a Depends on relationship.
+When a task awaiting a result or recovery has no active run, pending task wake or open human question, its open recovery Problem counts as evidence for the work-stall ladder. The liveness audit routes overdue waits through the [work-stall ladder](../designs/fleet-system-management.md#work-stalls), from the managing bot to system duty (HAL0 in Fleet) and focused diagnosis in the Problem conversation. Owner escalation follows an expired recovery lease, an owner-only blocker or an explicit escalation from the duty bot. Task recovery Problems cannot enter `watching`. The audit advances unresolved recovery when the duty pass ends or reaches its deadline. An automatic retry refusal fences replay and still allows the stall to be recorded and diagnosed. Stall evidence names the open tasks in the same project directly blocked by a Depends on relationship.
 
 Task recovery wakes work and returns existing bot-addressed acceptance offers to people. Stall cards offer eligible retry, diagnosis and cancellation. On Home and normal Live, the addressed owner can apply one eligible action to selected current stall decisions. Bulk recovery uses individual answer authority and reports each task’s outcome. Confirmation names exact cancellation targets.
 

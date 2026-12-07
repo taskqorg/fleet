@@ -404,6 +404,21 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 	})
 }
 
+func taskDeliveryInstalled(pr deliveryMergedPR) bool {
+	return pr.Delivered && pr.Stage == string(contract.DeliveryStageInstalled) && !pr.RollbackConfirmed &&
+		validCommitSHA(pr.HeadSHA) && validCommitSHA(pr.MergeSHA)
+}
+
+func deliverySupersedesExecution(pr deliveryMergedPR, endedAt *time.Time, outcome string) bool {
+	cutoff := pr.DeliveredAt
+	if outcome == "failed" {
+		// Failed reports at or after merge may contain evidence about delivery.
+		cutoff = pr.MergedAt
+	}
+	at, err := time.Parse(time.RFC3339, cutoff)
+	return err == nil && endedAt != nil && endedAt.Before(at)
+}
+
 func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL string) (deliveryMergedPR, error) {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), source.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -671,8 +686,26 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		if !verified {
 			return taskAcceptanceResult{}, errRequiredRecoveryLiveCheck
 		}
+		if delivery != nil && !pending && taskDeliveryInstalled(pr) {
+			report, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
+				TaskID: &t.ID, ImplementationReport: true,
+			})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return taskAcceptanceResult{}, err
+			}
+			if report.Outcome == "failed" && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
+				return taskAcceptanceResult{}, fail(409, "The worker reported incomplete work at or after merge")
+			}
+			if !visual && !earlier && deliverySuppliesResult(t, pr) {
+				result, supplied, err := installedTaskResult(q, t, pr)
+				if err != nil || supplied {
+					return result, err
+				}
+			}
+		}
 		if visual {
-			return visualDeliveredResult(q, t, pr, pending)
+			selected, err := visualDeliveredResult(q, t, pr, pending)
+			return checkInstalledArtifactRefusals(q, t, &pr, selected, err)
 		}
 	}
 	if delivery != nil && !deliverySuppliesResult(t, *delivery) {
@@ -680,13 +713,84 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 			prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(deref(t.ResultDestination), "")) {
 			selected, err := humanDeliveredPublisherResult(q, t, *delivery)
 			if err != nil || selected.id != "" {
-				return selected, err
+				return checkInstalledArtifactRefusals(q, t, delivery, selected, err)
 			}
 		}
 		requireReport = true
-		delivery = nil
 	}
-	return acceptanceResult(q, taskID, earlier, pending, requireReport && delivery == nil)
+	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
+	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
+	return checkInstalledArtifactRefusals(q, t, delivery, result, err)
+}
+
+func checkInstalledArtifactRefusals(q *Request, t db.Task, delivery *deliveryMergedPR, result taskAcceptanceResult, err error) (taskAcceptanceResult, error) {
+	if err != nil || delivery == nil || !taskDeliveryInstalled(*delivery) || result.id == "" {
+		return result, err
+	}
+	refused, err := installedResultArtifactRefused(q, t.ID, result.id, result.liveEvidence)
+	if refused {
+		return taskAcceptanceResult{}, fail(409, "A required implementation artifact could not be stored")
+	}
+	return result, err
+}
+
+func installedResultArtifactRefused(q *Request, taskID, executionID string, liveEvidence []Artifact) (bool, error) {
+	rows, err := q.db().TaskEarlierArtifactRefusals(q.ctx(), db.TaskEarlierArtifactRefusalsParams{
+		TaskID: &taskID, ExecutionID: executionID,
+	})
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	rules, err := q.db().ArtTaskArtifactRules(q.ctx(), taskID)
+	if err != nil {
+		return false, err
+	}
+	originals, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &executionID, StoredOnly: true})
+	if err != nil {
+		return false, err
+	}
+	patterns := jsonStrings(rules)
+	for _, refused := range rows {
+		required := refused.Declared || slices.ContainsFunc(patterns, func(pattern string) bool {
+			return glob(pattern).MatchString(refused.Name)
+		})
+		if required &&
+			!slices.ContainsFunc(originals, func(a db.Artifact) bool { return a.Name == refused.Name && a.TombstonedAt == nil }) &&
+			!slices.ContainsFunc(liveEvidence, func(a Artifact) bool { return a.Name == refused.Name && a.State == "stored" && a.Role == "original" }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Installation can supply the PR result independently of a superseded run.
+func installedTaskResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, bool, error) {
+	var result taskAcceptanceResult
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, false, nil
+	}
+	if err != nil || run.Kind != db.ExecutionKindAgentRun || !idleExecutionNeedsDecision(run) || !deliverySupersedesExecution(pr, run.EndedAt, run.Outcome) {
+		return result, false, err
+	}
+	requirements, err := artifactRequirement(withTx(q), q.app, run.ID, nil)
+	if err != nil {
+		return result, false, err
+	}
+	if requirements.requiredRefused || len(requirements.Missing)+len(requirements.Failed)+len(requirements.Pending)+len(requirements.storedRequired) > 0 {
+		return result, false, nil
+	}
+	required, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+		TaskID: &t.ID, ExecutionID: run.ID,
+	})
+	if err != nil || required {
+		return result, false, err
+	}
+	refused, err := installedResultArtifactRefused(q, t.ID, run.ID, nil)
+	if err != nil || refused {
+		return result, false, err
+	}
+	return taskAcceptanceResult{delivery: &pr}, true, nil
 }
 
 // A reportless tail turn cannot stand in for the exact reviewed publisher or
@@ -806,7 +910,27 @@ func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.
 		TaskID: &t.ID, SessionID: run.SessionID, Publisher: run.ID, Admissions: admissions,
 		VerificationKey: deliveryCheckKey(t.ID, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: landed, Valid: true},
 	})
-	return artRows(rows), err
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	executions := map[string]bool{rows[0].VerificationID: true}
+	originals := make([]Artifact, 0, len(rows))
+	for _, row := range rows {
+		originals = append(originals, artifactOf(row.Artifact))
+		if row.Artifact.ExecutionID != nil {
+			executions[*row.Artifact.ExecutionID] = true
+		}
+	}
+	for executionID := range executions {
+		requirements, err := artifactRequirement(withTx(q), q.app, executionID, nil)
+		if err != nil {
+			return nil, err
+		}
+		if requirements.requiredRefused {
+			return nil, fail(409, "A required verification artifact could not be stored")
+		}
+	}
+	return originals, nil
 }
 
 // Revisit retained delivery at startup even if an earlier wake ended in recovery.
@@ -1012,6 +1136,12 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "", time.Time{}, err
 	}
 	nativeInstalled, installed := deliveryCheckInstallation(pr)
+	fresh := installed && len(attempts) == 0 && e != nil && e.Problem == "unknown:abandoned"
+	if fresh {
+		// A refusal to replay the abandoned run does not authorize or block
+		// the first isolated check of the newly installed target.
+		recoveryBlocked = ""
+	}
 	recover := func(reason string) (string, time.Time, error) {
 		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason)
 	}
@@ -1064,7 +1194,12 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if len(attempts) == 1 {
 		requestID += ":retry"
 	}
-	continued, err := admitTaskContinuation(q, t, e, requestID, input)
+	var continued *agentExecution
+	if fresh {
+		continued, err = admitFreshDeliveryCheck(q, t, e, requestID, input)
+	} else {
+		continued, err = admitTaskContinuation(q, t, e, requestID, input)
+	}
 	if err != nil {
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code < 500 {
@@ -1083,6 +1218,50 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		Deadline: deadline, Attempt: int32(len(attempts) + 1),
 	})
 	return "", now.Add(5 * time.Second), err
+}
+
+func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string) (*agentExecution, error) {
+	s, err := sessionMaybe(q, e.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || !taskContinuationScope(t, e, s) {
+		return nil, fail(409, "The prior execution has no scoped task session for verification")
+	}
+	// Keep the scoped director and profile, while isolating the new check from
+	// the previous native thread and worktree whose ownership is uncertain.
+	check := agentSession{
+		ID: newID(), CreatedAt: nowMs(), ProjectID: s.ProjectID, TaskID: t.ID,
+		DirectedBy: firstString(deref(t.DirectedBy), s.DirectedBy),
+		Role:       s.Role, AgentConfig: s.AgentConfig, ModelBinding: s.ModelBinding,
+		Access: "read", Branch: ptr(false), SiteTargetID: s.SiteTargetID,
+	}
+	authorized, err := taskSessionAuthorized(q, t, &check)
+	if err != nil {
+		return nil, err
+	}
+	if !authorized {
+		return nil, fail(409, "The current task director lacks authority for delivery verification")
+	}
+	if check.DirectedBy == s.DirectedBy {
+		check.Account = s.Account
+	}
+	if err := exec(q, "SAVEPOINT fresh_delivery_check"); err != nil {
+		return nil, err
+	}
+	if err := sessionPut(q, &check); err != nil {
+		return nil, err
+	}
+	continued, err := submitTaskContinuation(q, &check, requestID, input)
+	if err != nil || continued == nil {
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT fresh_delivery_check"); rollbackErr != nil {
+			return nil, rollbackErr
+		}
+	}
+	if releaseErr := exec(q, "RELEASE SAVEPOINT fresh_delivery_check"); releaseErr != nil {
+		return nil, releaseErr
+	}
+	return continued, err
 }
 
 func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr deliveryMergedPR, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, requiredGap contract.LiveCheckGap) (bool, error) {
@@ -1352,7 +1531,8 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 			return err == nil, err
 		}
 	}
-	return true, nil
+	_, err = settleTask(q, taskID, "")
+	return err == nil, err
 }
 
 // A reportless successful tail turn cannot replace an earlier eligible work

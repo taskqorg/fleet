@@ -520,3 +520,47 @@ func TestSystemWorkStallEligibility(t *testing.T) {
 	now = time.Now()
 	check(0)
 }
+
+// Installed delivery clears an existing pre-merge signal and prevents reopening it.
+func TestWorkStallAuditSupersedesPreMergeStall(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, kind := range []string{"blocked", "idle"} {
+		t.Run(kind, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			now := time.Now().UTC()
+			pr := installedRecoveryTestPR(sid, now.Add(-time.Hour).Truncate(time.Second))
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=$3,data='{"report":{"outcome":"failed"}}' WHERE id=$1`, run, project, now.Add(-2*time.Hour))
+			cause := "stalled"
+			if kind == "blocked" {
+				cause = "worker_incomplete"
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := recordWorkStall(q, now, now.Add(-30*time.Minute), project, "Invented pre-merge stall", workStallEvidence{
+					TaskID: id, ExecutionID: run, Kind: kind, RecoveryKind: cause, Reason: "Invented incomplete work",
+				}); err != nil {
+					return err
+				}
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, task, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1`,
+				taskRecoveryCause(id, cause)).Scan(&state); err != nil || state != "closed" {
+				t.Fatalf("stall state = %q, error = %v", state, err)
+			}
+		})
+	}
+}

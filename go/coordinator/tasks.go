@@ -542,7 +542,7 @@ func settleTask(q *Request, id, target string) (string, error) {
 				return state, err
 			}
 		}
-		reason, err = taskResultWait(q, t, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery)
+		reason, err = taskResultWait(q, t, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult)
 		if err != nil {
 			return "", err
 		}
@@ -591,6 +591,11 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 		if started {
 			return awaitingRecovery, nil
 		}
+		if t.State == db.TaskStateWaiting {
+			if _, err := q.db().TaskRecoveryGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
+				return awaitingRecovery, err
+			}
+		}
 		return "", nil
 	}
 	if err != nil {
@@ -601,6 +606,15 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	}
 	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" ||
 		(latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun) {
+		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &id)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(offers, func(offer db.TaskOpenAcceptancesRow) bool {
+			return deref(offer.AskedBy) == deliveryActor && jsonPathString(offer.Data, "delivery.stage") == string(contract.DeliveryStageInstalled)
+		}) {
+			return awaitingResult, nil
+		}
 		return awaitingRecovery, nil
 	}
 	if designStageExecution(latest) {
@@ -1022,6 +1036,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		}
 		return true, errors.Join(closeTaskRecoveryKind(q, id, "result"), closeTaskRecoveryKind(q, id, recoveryContinuationBlocked), closeTaskRecoveryKind(q, id, "missing_result"))
 	}
+	if installed, err := installedDeliverySupersedesStall(q, task.ID, latest.ID); err != nil || installed {
+		return false, err
+	}
 	// The delivery reducer owns the retry and final Problem for its verification turns.
 	if owned, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID); err != nil || owned {
 		return false, err
@@ -1114,11 +1131,12 @@ func withdrawSettledIdleDecision(q *Request, id string, pending bool) error {
 }
 
 type taskAcceptanceResult struct {
-	id        string
-	artifacts []string
-	required  []string
-	delivery  *deliveryMergedPR
-	humanOnly bool
+	id           string
+	artifacts    []string
+	required     []string
+	liveEvidence []Artifact
+	delivery     *deliveryMergedPR
+	humanOnly    bool
 }
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
@@ -1238,7 +1256,11 @@ func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExec
 	if len(requirements.Missing)+len(requirements.Failed)+len(requirements.Pending) > 0 {
 		return result, fail(409, "Required artifacts are unavailable for this execution")
 	}
+	if requirements.requiredRefused {
+		return result, fail(409, "A required implementation artifact could not be stored")
+	}
 	result.id = e.ID
+	result.liveEvidence = liveEvidence
 	result.required = append(result.required, requirements.storedRequired...)
 	for _, id := range result.artifacts {
 		if !slices.Contains(result.required, id) {

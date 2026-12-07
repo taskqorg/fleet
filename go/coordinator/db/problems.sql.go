@@ -1354,7 +1354,7 @@ func (q *Queries) TaskRecoveryAuthorityDecision(ctx context.Context, arg TaskRec
 }
 
 const taskRecoveryProblems = `-- name: TaskRecoveryProblems :many
-SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id
+SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=$1::text
 `
 
@@ -1363,6 +1363,7 @@ type TaskRecoveryProblemsRow struct {
 	ExecutionID string
 	Cause       string
 	QuestionID  *string
+	StallKind   string
 }
 
 func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]TaskRecoveryProblemsRow, error) {
@@ -1379,6 +1380,7 @@ func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]Ta
 			&i.ExecutionID,
 			&i.Cause,
 			&i.QuestionID,
+			&i.StallKind,
 		); err != nil {
 			return nil, err
 		}
