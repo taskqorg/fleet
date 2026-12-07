@@ -1,20 +1,20 @@
 # PDS18 warm runner pool
 
-One persistent Ubuntu 24.04 KVM guest, 12 vCPU / 8 GiB / 160 GiB disk, four GitHub runners sharing one warm cache tree. Since 2026-11-25 it runs only the `build` job of `release.yml` (archives, Linux selftests, migration check) on pushes to `main`; every `ci.yml` job, pull requests included, is GitHub-hosted ([checks per change](../../../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). This is **not** an ephemeral or fork-safe runner. No Fleet production mounts, credentials, sockets or host root access enter the guest.
+One persistent Ubuntu 24.04 KVM guest, 12 vCPU / 8 GiB / 160 GiB disk, four GitHub runners sharing one warm cache tree. It runs the release build and, after CI admission and enablement, the `go` and `app` jobs for pushes to `main` ([checks per change](../../../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). This is **not** an ephemeral or fork-safe runner. No Fleet production mounts, credentials, sockets or host root access enter the guest.
 
 ## Trust
 
-The pool runs code that reached `main`: a reviewed pull request with the `code-review` status that passed the merge queue, or an admin push. Pull request runs, a fork's included, never reach it. The slots share the warm caches (Go build and module caches) and the docker daemon, so one admitted job can leave entries a later job reads; every job is a release build of `main`. Per-slot users isolate jobs from each other's processes, ports-by-socket, `/dev/shm` and `HOME`; they are not a security boundary.
+The pool runs code that reached `main`: a reviewed pull request with the `code-review` status that passed the merge queue, or an admin push. Pull request and merge-group runs stay on hosted runners. The slots share the warm caches (Go build and module caches) and the docker daemon, so one admitted job can leave entries a later job reads; every admitted job checks or builds `main`. Per-slot users isolate jobs from each other's processes, ports-by-socket, `/dev/shm` and `HOME`; they are not a security boundary.
 
 ## Admission
 
-Organization runner group `fleet-pds18-trusted-main` (id 6) admits only repository `taskqorg/fleet` and jobs defined in the selected workflows at `refs/heads/main`. The release `build` job asks for the pool only on `refs/heads/main` and runs hosted otherwise. Selected workflows to keep: `taskqorg/fleet/.github/workflows/release.yml@refs/heads/main` (the `ci.yml`, `pds18.yml` and `pds18-heartbeat.yml` entries are obsolete since 2026-11-25).
+Organization runner group `fleet-pds18-trusted-main` (id 6) admits only repository `taskqorg/fleet` and jobs defined in the selected workflows at `refs/heads/main`. The release `build` job asks for the pool only on `refs/heads/main` and runs hosted otherwise. Keep `taskqorg/fleet/.github/workflows/release.yml@refs/heads/main`. To enable warm CI, add `taskqorg/fleet/.github/workflows/ci.yml@refs/heads/main` to the same allowlist, read back the selection and confirm the pool is online, then set the repository Actions variable `FLEET_CI_PDS18=true`. Verify both required jobs ran on the pool on the next push to `main`. Clear the variable to route subsequent CI runs back to hosted runners.
 
 Labels and `if` conditions are routing, not the security boundary. Never enable public access on Default or reuse another provider's group.
 
 ## Routing and fallback
 
-`release.yml` `build` names the pool's labels on `main`; it waits for a free slot. When the pool is down, dispatch the release with the job on hosted runners through a reviewed change of `runs-on`. The test-job routing (`scripts/pds18-route.ts`, `pds18.yml`, the heartbeat) was removed on 2026-11-25 with the test jobs it routed.
+`release.yml` `build` names the pool's labels on `main`; it waits for a free slot. When the pool is down, dispatch the release with the job on hosted runners through a reviewed change of `runs-on`. With warm CI enabled, its `go` and `app` jobs on pushes to `main` also wait for a free slot. They use the guest's Go caches and each slot's pnpm store.
 
 ## Provision
 
