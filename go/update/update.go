@@ -223,9 +223,9 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if p.app != "" {
 		u.uploadSourcemaps(filepath.Join(p.root, cand, p.app), cand)
 	}
-	release, err := p.beginDrain()
+	release, err := p.beginDrain(p.selfExec)
 	if err != nil {
-		return u.result(cand, "error", err.Error())
+		return u.drainResult(cand, err)
 	}
 	if err := switchCurrent(p.r, cand); err != nil {
 		release()
@@ -524,11 +524,18 @@ func relink(r *os.Root, name, target string) error {
 	return r.Rename(tmp, name)
 }
 
-func (p *part) beginDrain() (func(), error) {
+func (p *part) beginDrain(allowSelfExec bool) (func(), error) {
 	if p.drainHome == "" {
 		return func() {}, nil
 	}
-	return updatedrain.Begin(p.drainHome, p.name)
+	return updatedrain.Begin(p.drainHome, p.name, allowSelfExec)
+}
+
+func (u *updater) drainResult(ver string, err error) *Result {
+	if errors.Is(err, updatedrain.ErrBusy) {
+		return u.result(ver, "pending", err.Error())
+	}
+	return u.result(ver, "error", err.Error())
 }
 
 // settle restarts and probes ver up to three unhealthy starts, then rolls back (section 3.4). restart false first
@@ -541,6 +548,7 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 	startsFile, healthyFile := ver+"/starts", ver+"/healthy"
 	allowSelfExec := restart && p.selfExec
 	for {
+		resumeExecutor := p.name == "executor" && !restart
 		if allowSelfExec {
 			allowSelfExec = false
 			grace := min(5*time.Second, u.window/2)
@@ -551,12 +559,18 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 				}
 				time.Sleep(u.tick)
 			}
+			// A poller may already have replaced itself without passing health.
+			// Its predecessor's lease cannot authorize a unit restart.
+			if restart && release != nil {
+				release()
+				release = nil
+			}
 		}
 		if restart && release == nil {
 			var err error
-			release, err = p.beginDrain()
+			release, err = p.beginDrain(false)
 			if err != nil {
-				return u.result(ver, "error", err.Error())
+				return u.drainResult(ver, err)
 			}
 		}
 		attemptAt := u.now()
@@ -601,9 +615,11 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		}
 		b, _ := p.r.ReadFile(startsFile)
 		n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-		n++
-		p.r.WriteFile(startsFile, []byte(strconv.Itoa(n)+"\n"), 0o644)
-		log.Printf("%s %s: unhealthy start %d", p.name, ver, n)
+		if !resumeExecutor {
+			n++
+			p.r.WriteFile(startsFile, []byte(strconv.Itoa(n)+"\n"), 0o644)
+			log.Printf("%s %s: unhealthy start %d", p.name, ver, n)
+		}
 		if n < 3 {
 			continue
 		}
@@ -613,9 +629,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			r.Error = optional("unhealthy")
 			return r
 		}
-		release, err := p.beginDrain()
+		release, err := p.beginDrain(false)
 		if err != nil {
-			return u.result(ver, "error", err.Error())
+			return u.drainResult(ver, err)
 		}
 		defer release()
 		if err := relink(p.r, "current", filepath.Base(prev)); err != nil {

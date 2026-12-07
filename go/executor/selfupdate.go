@@ -187,6 +187,13 @@ func selftest([]string) error {
 
 func sameStr(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
+func (e *executor) drainedExecTarget() string {
+	if !e.updateDrain.CanSelfExec() {
+		return ""
+	}
+	return selfExecTarget()
+}
+
 // updateIdle reads one journal snapshot, including terminal receipts which
 // still need delivery. Best-effort telemetry cannot hold the drain.
 func (e *executor) updateIdle(ctx context.Context) (bool, error) {
