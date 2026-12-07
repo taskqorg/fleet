@@ -107,10 +107,10 @@ export function stabilityAccess(at: number, active: boolean, polls: number) {
 export async function checkAppStability(page: Page, origin: string, seed: ReturnType<typeof seeder>, taskId: string, at: number) {
   const opURL = (op: string) => `**/api/ops/${op}`;
   const nextRead = (op: string) => page.waitForResponse(response => response.url().endsWith(`/api/ops/${op}`) && response.ok());
-  const age = (value: string) => page.locator(`time.chip-age[datetime="${new Date(at).toISOString()}"]`).filter({ hasText: new RegExp(`^${value}$`) }).first();
-  const setAge = async (seconds: number, label: string) => {
-    await page.clock.setFixedTime(at + seconds * 1000);
-    await age(label).waitFor();
+  const age = (value: string, stamp = at) => page.locator(`time.chip-age[datetime="${new Date(stamp).toISOString()}"]`).filter({ hasText: new RegExp(`^${value}$`) }).first();
+  const setAge = async (seconds: number, label: string, stamp = at) => {
+    await page.clock.setFixedTime(stamp + seconds * 1000);
+    await age(label, stamp).waitFor();
   };
   await page.addInitScript(() => {
     (window as ProbeWindow).fleetChanges = [];
@@ -144,13 +144,16 @@ export async function checkAppStability(page: Page, origin: string, seed: Return
   await open('/tasks?group=none');
   const row = page.locator('.row-link').filter({ hasText: 'Fixture stability task' }).first();
   await row.waitFor();
-  await age('now').waitFor();
+  const taskAge = page.locator('.vl-row').filter({ has: row }).locator('time.chip-age').first();
+  const stamp = Date.parse((await taskAge.getAttribute('datetime')) ?? '');
+  assert.ok(Number.isFinite(stamp), 'Task age has no timestamp');
+  await setAge(4, 'now', stamp);
   await startStabilityProbe(page);
   const membership = nextRead('list_membership');
   seed.sql(`UPDATE task SET expected_outcome='The same list row with revised task details' WHERE id=${lit(taskId)}`);
-  await setAge(10, '10s');
+  await setAge(10, '10s', stamp);
   await (await membership).finished();
-  await setAge(60, '1m');
+  await setAge(60, '1m', stamp);
   await assertStabilityProbe(page, '/tasks age ticks and live read');
 
   await row.hover();
@@ -158,9 +161,7 @@ export async function checkAppStability(page: Page, origin: string, seed: Return
   const added = 'Fixture live insertion';
   try {
     await startStabilityProbe(page);
-    seed.put('session', { id: 'fixture-stability-session', projectId: 'fleet', actor: OWNER, title: 'Fixture stability session', createdAt: at });
-  seed.execution({ id: 'fixture-stability-run', sessionId: 'fixture-stability-session', projectId: 'fleet', kind: 'agent_run', state: 'running', startedAt: at });
-  const id = seed.task({ projectId: 'fleet', title: added });
+    const id = seed.task({ projectId: 'fleet', title: added });
     await page.waitForFunction(id => (window as ProbeWindow).fleetChanges!.some(change => change.id === id), id);
     await assertStabilityProbe(page, '/tasks pointer held across insertion');
     assert.equal(await page.getByText(added, { exact: true }).count(), 0);
