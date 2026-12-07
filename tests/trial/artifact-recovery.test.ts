@@ -29,7 +29,9 @@ function gate() {
 // Requirement T-FLT-103: a missing remote stage recovers from the owner's exact spool bytes.
 // Risks: replacing an in-flight reservation, treating authorization/signature errors as loss,
 // or uploading again after the destination was already promoted.
-test('remote verification recovers missing staging from the uploader spool', {timeout: 45_000}, async t => {
+test('remote verification recovers missing staging from the uploader spool', async t => {
+  const phaseSignal = () => AbortSignal.any([t.signal, AbortSignal.timeout(45_000)]);
+  let signal = phaseSignal();
   const dir = mkdtempSync(join(tmpdir(), 'fleet-recovery-'));
   let stopCoordinator: (() => Promise<void>) | undefined;
   const stopWorkers: (() => Promise<void>)[] = [];
@@ -123,9 +125,9 @@ test('remote verification recovers missing staging from the uploader spool', {ti
   }});
   stopCoordinator = coordinator.stop;
 
-  async function post(path: string, token: string, body: unknown, person?: string, signal = t.signal) {
+  async function post(path: string, token: string, body: unknown, person?: string, requestSignal = signal) {
     const response = await fetch(coordinator.base + path, {
-      method: 'POST', signal, headers: {
+      method: 'POST', signal: requestSignal, headers: {
         authorization: 'Bearer ' + token, 'content-type': 'application/json',
         ...(person ? {'x-fleet-person': person} : {}),
       }, body: JSON.stringify(body),
@@ -181,9 +183,12 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       probe.exec('PRAGMA busy_timeout=5000');
       if (probe.prepare("SELECT 1 FROM sqlite_master WHERE name='transfers'").get()) return db = probe;
       probe.close();
-    }, 'executor started its transfer journal', t.signal);
+    }, 'executor started its transfer journal', signal);
   }
   const uploaderDB = await startExecutor(uploader), verifierDB = await startExecutor(verifier);
+  // Start the recovery deadline once its coordinator and initial workers are ready.
+  signal.throwIfAborted();
+  signal = phaseSignal();
   function enqueue(s: typeof scenarios[number]) {
     const path = join(dir, s.id + '.bin');
     writeFileSync(path, s.bytes);
@@ -195,26 +200,26 @@ test('remote verification recovers missing staging from the uploader spool', {ti
 
   const missing = scenarios[0];
   const request = {artifactId: missing.id, storeId: 'test-store'};
-  await until(() => missing.stage || undefined, 'first remote verifier reached staging', t.signal);
+  await until(() => missing.stage || undefined, 'first remote verifier reached staging', signal);
   const renew = await uploader.post('artifacts/renew', request);
   assert.deepEqual(renew, {status: 200, body: {state: 'pending'}}, 'open verifier fences recovery');
   assert.equal(missing.uploads, 1);
   const spool = join(dir, missing.id + '.bin');
   assert.deepEqual(readFileSync(spool), missing.bytes);
   missing.first.release();
-  await until(() => missing.deniedProbes || undefined, 'owner checked missing staging with the store', t.signal);
+  await until(() => missing.deniedProbes || undefined, 'owner checked missing staging with the store', signal);
   assert.equal(missing.uploads, 1, 'store authorization failure did not trigger a replacement');
   const firstVerify = verifierDB.prepare("SELECT state,response FROM transfers WHERE kind='verify' AND json_extract(body,'$.artifactId')=? ORDER BY created_at LIMIT 1").get(missing.id);
   assert.equal(firstVerify?.state, 'failed');
   assert.match(String(firstVerify?.response), /NoSuchKey/);
   await until(() => Number(coordinator.sql(
     `SELECT count(*) FROM command WHERE kind='artifact-verify' AND status='failed' AND payload->'payload'->>'artifactId'=${lit(missing.id)}`,
-  )) >= 2 || undefined, 'the old key recheck finished after the denied probe', t.signal);
+  )) >= 2 || undefined, 'the old key recheck finished after the denied probe', signal);
   missing.holdNextProbe = true;
   missing.denyProbe = false;
   const staleRenew = uploader.post('artifacts/renew', request);
-  await until(() => missing.staleProbeStarted || undefined, 'second renewal is probing the old key', t.signal);
-  await until(() => missing.newStage || undefined, 'owner re-uploaded retained bytes', t.signal);
+  await until(() => missing.staleProbeStarted || undefined, 'second renewal is probing the old key', signal);
+  await until(() => missing.newStage || undefined, 'owner re-uploaded retained bytes', signal);
   assert.notEqual(missing.newStage, missing.stage);
   missing.staleProbe.release();
   assert.deepEqual(await staleRenew, {status: 200, body: {state: 'pending'}}, 'a late missing-key probe cannot recover the replacement');
@@ -229,7 +234,7 @@ test('remote verification recovers missing staging from the uploader spool', {ti
   ).trim();
   async function checkLegacyDigest(sha256: string) {
     assert.equal(ok(await verifier.post('artifacts/verified', {...request, sha256})).state, 'verifying');
-    await until(() => queuedLegacyWork(missing.id) === 0 || undefined, 'legacy check settled its work', t.signal);
+    await until(() => queuedLegacyWork(missing.id) === 0 || undefined, 'legacy check settled its work', signal);
     assert.equal(copyState(missing.id), 'copying', 'an old legacy digest cannot settle a replacement with different bytes');
     assert.equal(s3.objects.has(finalKey(missing.bytes)), false);
   }
@@ -238,21 +243,21 @@ test('remote verification recovers missing staging from the uploader spool', {ti
   await checkLegacyDigest(createHash('sha256').update(missing.bytes).digest('hex'));
   s3.objects.set(missing.newStage, missing.bytes);
   missing.replacement.release();
-  await until(() => missing.thirdStage || undefined, 'the owner can recover a missing replacement too', t.signal);
+  await until(() => missing.thirdStage || undefined, 'the owner can recover a missing replacement too', signal);
   assert.notEqual(missing.thirdStage, missing.newStage);
 
   for (const s of scenarios) {
     if (s.mode === 'legacy-slow') {
       enqueue(s);
-      await until(() => s.stage || undefined, 'legacy verification staged the object', t.signal);
+      await until(() => s.stage || undefined, 'legacy verification staged the object', signal);
       const receipt = {artifactId: s.id, storeId: 'test-store', sha256: createHash('sha256').update(s.bytes).digest('hex')};
       for (let retry = 0; retry < 2; retry++) {
-        const deadline = AbortSignal.any([t.signal, AbortSignal.timeout(800)]);
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(800)]);
         const accepted = ok(await verifier.post('artifacts/verified', receipt, deadline));
         assert.equal(accepted.state, 'verifying');
       }
       assert.equal(s.streamFinished, false, 'the legacy callback answered before the slow read finished');
-      await until(() => s.streams || undefined, 'background verification opened the object', t.signal);
+      await until(() => s.streams || undefined, 'background verification opened the object', signal);
       assert.equal(s.streams, 1, 'duplicate callbacks share one read');
       assert.equal(queuedLegacyWork(s.id), 1);
       assert.equal(copyState(s.id), 'pending');
@@ -271,14 +276,14 @@ test('remote verification recovers missing staging from the uploader spool', {ti
         VALUES(${lit(local)},'test-store','pending',${lit('_/prod/.pending/' + local)},now() + interval '1 hour')`);
       const localCopy = {artifactId: local, storeId: 'test-store'};
       assert.equal(ok(await verifier.post('artifacts/verified', {...localCopy, sha256: hash})).state, 'verifying');
-      await until(() => queuedLegacyWork(local) === 0 || undefined, 'legacy proof with missing bytes closed', t.signal);
+      await until(() => queuedLegacyWork(local) === 0 || undefined, 'legacy proof with missing bytes closed', signal);
       assert.equal(ok(await verifier.post('artifacts/renew', {artifactId: local})).state, 'pending');
       const missingLocal = await verifier.post('artifacts/renew', localCopy);
       assert.deepEqual(missingLocal, {status: 200, body: {state: 'missing'}});
 
       await startExecutor(alternate);
       enqueue(s);
-      await until(() => s.stage || undefined, 'initial verifier opened the prior store', t.signal);
+      await until(() => s.stage || undefined, 'initial verifier opened the prior store', signal);
       coordinator.sql("UPDATE store SET state='unreachable' WHERE id='test-store'");
       const pending = await uploader.post('artifacts/renew', {artifactId: s.id, storeId: 'test-store'});
       assert.deepEqual(pending, {status: 200, body: {state: 'pending'}});
@@ -288,7 +293,7 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       const r = uploaderDB.prepare('SELECT state,body,response FROM transfers WHERE id=?').get(s.id);
       if (r?.state === 'failed') assert.fail(String(r.response));
       if (r?.state === 'done') return r;
-    }, s.mode + ' transfer reached stored', t.signal);
+    }, s.mode + ' transfer reached stored', signal);
     assert.deepEqual(JSON.parse(String(row.response)), {artifactId: s.id, state: 'stored'});
     assert.equal(JSON.parse(String(row.body)).recoveries ?? 0, s.mode === 'missing' ? 2 : s.mode === 'unreachable' ? 1 : 0);
     assert.equal(s.uploads, s.mode === 'missing' ? 3 : s.mode === 'unreachable' ? 2 : 1);
@@ -305,7 +310,7 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       assert.deepEqual(s.reads, [s.stage, ...retryKeys]);
     }
     const view = ok(await uploader.post('artifacts/get', {artifactId: s.id, executionId}));
-    const downloaded = await fetch(view.url, {signal: t.signal});
+    const downloaded = await fetch(view.url, {signal});
     assert.equal(downloaded.status, 200);
     assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), s.bytes);
   }
