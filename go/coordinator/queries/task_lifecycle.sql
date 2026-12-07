@@ -371,10 +371,11 @@ SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
 ORDER BY seq;
 
--- name: StaleRecoveryDecisions :many
+-- name: StaleLifecycleDecisions :many
 -- A generated stall card can have only a problemId and stall key, without question.task_id.
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
-SELECT q.id, q.project_id, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
+SELECT decision.id,decision.project_id,decision.reason FROM (
+SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason
 FROM question q
 LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
@@ -390,7 +391,16 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  )
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND (sqlc.narg(problem_ids)::text[] IS NULL OR p.id=ANY(sqlc.narg(problem_ids)::text[]))
-ORDER BY q.seq LIMIT sqlc.narg(lim)::int;
+UNION ALL
+-- The validated question target stays fixed when the asking conversation attaches to another task.
+SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason
+FROM question q JOIN task t ON t.id=q.task_id
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
+ AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
+ AND q.project_id IS NOT DISTINCT FROM t.project_id
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND sqlc.narg(problem_ids)::text[] IS NULL
+) decision ORDER BY decision.seq LIMIT sqlc.narg(lim)::int;
 
 -- name: TaskRecoveryTaskLock :one
 -- Serialize recovery controls with the task share lock acquired by new messages.

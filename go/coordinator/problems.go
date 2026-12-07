@@ -233,7 +233,7 @@ func problemsCloseIDs(q *Request, ids []string, reason string) error {
 	if err := wakeFixedProblems(q, closed); err != nil {
 		return err
 	}
-	if err := withdrawStaleRecoveryDecisions(q, db.StaleRecoveryDecisionsParams{ProblemIds: ids}); err != nil {
+	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{ProblemIds: ids}); err != nil {
 		return err
 	}
 	return questionsWithdraw(q, asked)
@@ -737,7 +737,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 }
 
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
-	existing, err := openTaskDecision(q, ask.TaskID)
+	existing, err := openTaskDecision(q, ask.TaskID, false)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}

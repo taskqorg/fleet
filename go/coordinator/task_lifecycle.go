@@ -93,7 +93,7 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
 	var answers, tasks, inactive []string
-	var staleRecovery bool
+	var staleDecisions bool
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -108,16 +108,16 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		if err != nil {
 			return err
 		}
-		stale, err := q.db().StaleRecoveryDecisions(q.ctx(), db.StaleRecoveryDecisionsParams{Lim: ptr(int32(1))})
-		staleRecovery = len(stale) > 0
+		stale, err := q.db().StaleLifecycleDecisions(q.ctx(), db.StaleLifecycleDecisionsParams{Lim: ptr(int32(1))})
+		staleDecisions = len(stale) > 0
 		return err
 	}); err != nil {
 		return err
 	}
 	var failed error
-	if staleRecovery {
+	if staleDecisions {
 		failed = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			return withdrawStaleRecoveryDecisions(q, db.StaleRecoveryDecisionsParams{Lim: ptr(int32(taskWakeCohort))})
+			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{Lim: ptr(int32(taskWakeCohort))})
 		})
 	}
 	for _, id := range inactive {
@@ -154,20 +154,20 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 	return failed
 }
 
-func withdrawStaleRecoveryDecisions(q *Request, filter db.StaleRecoveryDecisionsParams) error {
-	rows, err := q.db().StaleRecoveryDecisions(q.ctx(), filter)
+func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisionsParams) error {
+	rows, err := q.db().StaleLifecycleDecisions(q.ctx(), filter)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if err := withdrawRecoveryDecision(q, row.ID, row.ProjectID, row.Reason); err != nil {
+		if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, row.Reason); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func withdrawRecoveryDecision(q *Request, id string, projectID *string, reason string) error {
+func withdrawLifecycleDecision(q *Request, id string, projectID *string, reason string) error {
 	withdrawal := jsonBytes(struct {
 		Reason string `json:"reason"`
 		Actor  string `json:"actor"`
@@ -1022,7 +1022,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 
 func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {
 	if !openTask[string(t.State)] {
-		if err := withdrawStaleRecoveryDecisions(q, db.StaleRecoveryDecisionsParams{TaskID: &t.ID}); err != nil {
+		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &t.ID}); err != nil {
 			return err
 		}
 		return closeUnescalatedTaskRecovery(q, t.ID)
@@ -1044,7 +1044,7 @@ func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {
 			return err
 		}
 		why := "Technical recovery moved to " + problemCode(problem.Seq) + "."
-		if err := withdrawRecoveryDecision(q, row.ID, t.ProjectID, why); err != nil {
+		if err := withdrawLifecycleDecision(q, row.ID, t.ProjectID, why); err != nil {
 			return err
 		}
 	}

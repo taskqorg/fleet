@@ -1435,11 +1435,18 @@ const taskOpenDecision = `-- name: TaskOpenDecision :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
 WHERE task_id = $1::text AND state = 'open' AND tombstoned_at IS NULL
  AND kind IN ('agent_question', 'operator_decision')
+ AND (data @> '{"taskLaunch":true}'::jsonb) = $2::boolean
 ORDER BY seq LIMIT 1
 `
 
-func (q *Queries) TaskOpenDecision(ctx context.Context, taskID string) (Question, error) {
-	row := q.db.QueryRow(ctx, taskOpenDecision, taskID)
+type TaskOpenDecisionParams struct {
+	TaskID     string
+	TaskLaunch bool
+}
+
+// Reuse within the same cancellation scope so a launch cannot inherit another decision's lifecycle.
+func (q *Queries) TaskOpenDecision(ctx context.Context, arg TaskOpenDecisionParams) (Question, error) {
+	row := q.db.QueryRow(ctx, taskOpenDecision, arg.TaskID, arg.TaskLaunch)
 	var i Question
 	err := row.Scan(
 		&i.ID,

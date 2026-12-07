@@ -179,10 +179,16 @@ func TestProjectToolSchemas(t *testing.T) {
 	ctx := M{"projectId": "p1", "hostId": "h", "commandId": "c", "executionId": "e"}
 	listed := []string{}
 	for _, x := range mcpTools(ctx)["tools"].([]any) {
-		if slices.Contains(projectTools, jStr(x, "name")) {
-			listed = append(listed, jStr(x, "name"))
+		name := jStr(x, "name")
+		if name == "ask" || name == "question_ask" {
+			if jAt(x, "inputSchema", "properties", "taskLaunch", "type") != "boolean" {
+				t.Errorf("%s: taskLaunch must be discoverable as a boolean", name)
+			}
+		}
+		if slices.Contains(projectTools, name) {
+			listed = append(listed, name)
 			if jAt(x, "inputSchema", "additionalProperties") != false {
-				t.Errorf("%s: open schema", jStr(x, "name"))
+				t.Errorf("%s: open schema", name)
 			}
 		}
 	}
