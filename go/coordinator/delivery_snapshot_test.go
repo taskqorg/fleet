@@ -136,3 +136,47 @@ func TestDeliveryStateSurvivesRestart(t *testing.T) {
 		t.Fatalf("a live pass wins over the stored one: %v", got)
 	}
 }
+
+// A retained plain-open receipt cannot hide the provider's active CI or queue observation.
+func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, session := newID(), newID()
+	lifecycleTask(t, e, task, session, newID(), "succeeded")
+	branch := "fleet/" + session
+	const repo = "taskqorg/fleet"
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	records := pubRecords
+	pubRecords = map[string]contract.PublishingRecord{
+		"fixture": {Repo: repo, Number: 42, Branch: &branch, Stage: string(contract.DeliveryStagePrOpen)},
+	}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = records
+		pubMu.Unlock()
+	})
+	for _, stage := range []contract.DeliveryStage{
+		contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
+	} {
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+			repo: {items: []contract.DeliveryItem{{Repo: repo, Number: 42, Branch: &branch, Stage: stage}}},
+		}}
+		deliveryMu.Unlock()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			stages, err := taskDeliveryStages(q, []string{task})
+			if err == nil && stages[task] != stage {
+				t.Fatalf("observed %q, task shows %q", stage, stages[task])
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

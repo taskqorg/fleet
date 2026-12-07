@@ -962,7 +962,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 					result:   b.Result,
 				}
 			}
-			if outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
+			if action != projectpublisher.ClosePR && outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
 				pubIdempotent[publishingIdempotencyKey(rec.ProjectId, action, *b.RequestId)] = b.Result
 			}
 			pubMu.Unlock()
@@ -1165,9 +1165,13 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return "", "", "", fail(403, "Branch is outside project branchPrefix")
 	}
 
-	if p.action == projectpublisher.ClosePR &&
-		(!validForgeBranch(branch) || !projectpublisher.ManagedCloseBranch(branch, prefix, firstString(chosen.DefaultBranch, "main"))) {
-		return "", "", "", fail(403, "Close requires a non-default branch inside the project branchPrefix")
+	if p.action == projectpublisher.ClosePR {
+		if !validForgeBranch(branch) || !projectpublisher.ManagedCloseBranch(branch, prefix, firstString(chosen.DefaultBranch, "main")) {
+			return "", "", "", fail(403, "Close requires a non-default branch inside the project branchPrefix")
+		}
+		if err := checkPublishingCloseOwner(q, projectID, prefix, branch, chosenRef); err != nil {
+			return "", "", "", err
+		}
 	}
 
 	online, err := publishingOnlineHosts(q)
@@ -1299,7 +1303,8 @@ func queuePublishingCommand(q *Request, targetHost string, payload contract.Publ
 func insertPublishingCommand(q *Request, targetHost, cmdID string, payload contract.PublishingCommandPayload) error {
 	eid := newID() // a host job: no session
 	var director string
-	if projectpublisher.Required(contract.RepoRef{Provider: payload.Provider, Host: payload.Host, Slug: payload.Repo}) && q.person != nil {
+	if q.person != nil && (payload.Action == projectpublisher.ClosePR ||
+		projectpublisher.Required(contract.RepoRef{Provider: payload.Provider, Host: payload.Host, Slug: payload.Repo})) {
 		director = q.person.Email
 	}
 	if err := executionWrite(q, struct {
@@ -1344,7 +1349,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 	if strings.TrimSpace(p.requestID) == "" {
 		return none, fail(400, "Expected requestId")
 	}
-	if deref(p.projectID) != "" {
+	if p.action != projectpublisher.ClosePR && deref(p.projectID) != "" {
 		pubMu.Lock()
 		cached, ok := pubIdempotent[publishingIdempotencyKey(*p.projectID, p.action, p.requestID)]
 		pubMu.Unlock()
@@ -1368,7 +1373,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 					pid = se.ProjectID
 				}
 			}
-			if pid != "" {
+			if p.action != projectpublisher.ClosePR && pid != "" {
 				pubMu.Lock()
 				cached, ok := pubIdempotent[publishingIdempotencyKey(pid, p.action, p.requestID)]
 				pubMu.Unlock()
@@ -1447,7 +1452,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		if err := json.Unmarshal(out.result, &none); err != nil {
 			return none, fail(502, "Invalid publishing result payload: "+err.Error())
 		}
-		if projectID != "" {
+		if p.action != projectpublisher.ClosePR && projectID != "" {
 			pubMu.Lock()
 			pubIdempotent[publishingIdempotencyKey(projectID, p.action, p.requestID)] = out.result
 			pubMu.Unlock()
@@ -1534,6 +1539,26 @@ func publishingCancelMergeRequest(q *Request, r *contract.PublishingCancelMergeR
 		expectedHeadSha:   r.ExpectedHeadSha,
 		sourceExecutionID: r.SourceExecutionId,
 	})
+}
+
+// Close is destructive, so match the managed branch to its owning Fleet execution and repository.
+func checkPublishingCloseOwner(q *Request, project, prefix, branch string, ref contract.RepoRef) error {
+	owner, err := appBranchExecution(q, prefix, branch)
+	if err != nil {
+		return err
+	}
+	if owner.ID == "" || firstString(owner.dispatchProject(), owner.ProjectID) != project {
+		return fail(403, "Publishing close requires a branch owned by this Fleet project")
+	}
+	settings, pinnedPrefix, err := forgeProjectSettings(q, owner, project)
+	if err != nil {
+		return err
+	}
+	pinned, ok := forgeSelectedRepoRef(settings, deref(owner.HostID))
+	if !ok || pinned != ref || pinnedPrefix != prefix || settings.Execution == nil || !settings.Execution.Forge {
+		return fail(403, "Publishing close branch owner is outside the repository grant")
+	}
+	return nil
 }
 
 func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {

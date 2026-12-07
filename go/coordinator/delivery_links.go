@@ -116,7 +116,8 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 		if !stage.Valid() {
 			stage = contract.DeliveryStagePrOpen
 		}
-		if keepsInstalledDelivery(existing.delivery, rec) {
+		if keepsInstalledDelivery(existing.delivery, rec) ||
+			(stage == contract.DeliveryStagePrOpen && existing.branch == b && deliveryInFlight(existing.delivery.Stage)) {
 			stage = existing.delivery.Stage
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {

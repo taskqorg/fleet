@@ -394,13 +394,26 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented publishing fixture."}},
 	}}, env.ownerHeaders(), &project)
 	head := strings.Repeat("a", 40)
+	session := newID()
+	branch := "fleet/" + session
+	if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := sessionPut(q, &agentSession{ID: session, ProjectID: "fleet", Access: "write", Branch: ptr(true), HostID: host,
+			DirectedBy: testOwnerEmail}); err != nil {
+			return err
+		}
+		return executionWrite(q, &agentExecution{ID: newID(), SessionID: session, ProjectID: "fleet", HostID: ptr(host),
+			State: "succeeded", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		branch, prefix string
 		allowed        bool
 	}{
-		{"fleet/invented", "fleet", true},
+		{branch, "fleet", true},
+		{"fleet/invented-unowned", "fleet", false},
 		{"fleet-other/invented", "fleet", false},
-		{"fleet/invented", "changed", false},
+		{branch, "changed", false},
 	} {
 		t.Run(tc.branch+"/"+tc.prefix, func(t *testing.T) {
 			var cmd, job string

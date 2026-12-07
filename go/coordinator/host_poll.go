@@ -826,9 +826,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if !automaticDeadline.IsZero() && !time.Now().Before(automaticDeadline) {
 		return nil, nil
 	}
-	if cv.Kind == string(contract.CommandKindPublishing) &&
-		(!contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) ||
-			!contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV1))) {
+	if cv.Kind == string(contract.CommandKindPublishing) {
 		c, err := commandGet(wq, cv.ID)
 		if err != nil {
 			return nil, err
@@ -841,6 +839,12 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			!projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo})) ||
 			(p.Action == projectpublisher.ClosePR && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV1))) {
 			return nil, nil
+		}
+		if p.Action == projectpublisher.ClosePR {
+			person := wq.peopleSnapshot().person(rawText(ev.DirectedBy))
+			if person == nil || !fullAccess(person) || !mayAccessProjectID(person, p.ProjectId) {
+				return nil, fail(403, "Publishing close operator no longer has full access")
+			}
 		}
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut {
