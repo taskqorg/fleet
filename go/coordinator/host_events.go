@@ -469,6 +469,13 @@ func ingestIn(q *Request, b rawObject, batch *contract.HostEvents) (contract.OkR
 			if err := noteModelRejected(q, deref(execution.AccountID), deref(execution.HostID), deref(execution.Model), problem); err != nil {
 				return none, err
 			}
+			authDiagnostic := problem
+			if typ == string(contract.FleetEventTypeProcessClosed) {
+				authDiagnostic = d.text("stderrTail")
+			}
+			if err := noteAccountAuthFailure(q, execution, authDiagnostic); err != nil {
+				return none, err
+			}
 			if typ == string(contract.FleetEventTypeProtocolFailed) && resumeRefused(d) || problem == nativeBindingPreparationFailure {
 				if err := forgetRejectedNative(q, xid); err != nil {
 					return none, err

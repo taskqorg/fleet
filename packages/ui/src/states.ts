@@ -125,6 +125,13 @@ export const states = {
     paused: { label: 'Paused', tone: 'neutral', icon: 'circle-pause' },
     unknown: { label: 'Not checked', tone: 'neutral', icon: 'circle-dashed' },
   },
+  /** OAuth readiness of one host binding on System › Access. */
+  accessHost: {
+    works: { label: 'Works', tone: 'success', icon: 'circle-check' },
+    'needs-login': { label: 'Needs login', tone: 'attention', icon: 'log-out' },
+    expired: { label: 'Expired', tone: 'danger', icon: 'octagon-x' },
+    unverified: { label: 'Unverified', tone: 'neutral', icon: 'circle-dashed' },
+  },
   /** A project server Fleet's provisioner reaches (access_grants servers, docs/designs/fleet-project-access.md). */
   accessServer: {
     enrolled: { label: 'Enrolled', tone: 'success', icon: 'circle-check' },

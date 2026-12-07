@@ -194,7 +194,11 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 	if o.Login != nil && p.Mode != "login" {
 		return nil, fail(403, "Account login ownership rejected")
 	}
-	return accountReport(q, o, p.NativeHostID, c.HostID)
+	e, err := q.db().ExecutionByID(q.ctx(), b.ExecutionId)
+	if err != nil {
+		return nil, err
+	}
+	return accountReport(q, o, p.NativeHostID, c.HostID, authExecutionStartedAt(e))
 }
 
 // projectReceiptRoute: an operation registered with read=true (project_context, catalogue, ...) runs in a read
@@ -375,6 +379,21 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 		}
 		if e, err = asT[agentExecution](record); err != nil {
 			return nil, "", err
+		}
+	}
+	if (kind == "start" || kind == "account-inspect") && (status == "completed" || status == "failed") {
+		var payload rawObject
+		_ = lenientDecode(c.Payload, &payload)
+		cause := accountAuthFailureCause(deref(b.Error))
+		if binding := authCommandBinding(kind, payload); binding != "" && (status == "completed" || cause != "") {
+			accountID := firstString(effectiveAccountID(e.EffectiveAccount), payload.text("accountId"))
+			startedAt, _ := jsonAs[int64](e.StartedAt)
+			if startedAt == 0 {
+				startedAt = e.CreatedAt
+			}
+			if err := observeAccountAuthUse(q, accountID, c.HostID, binding, startedAt, cause); err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	if err := executionPut(q, &e); err != nil {

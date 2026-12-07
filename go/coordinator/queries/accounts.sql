@@ -200,3 +200,20 @@ SELECT (SELECT count(*) FROM account_inspection i WHERE i.account_id = @id::text
 
 -- name: AccountDelete :execrows
 DELETE FROM managed_account WHERE id = @id::text;
+
+-- name: AccountRowOfForUpdate :one
+SELECT * FROM managed_account WHERE id=$1 FOR UPDATE;
+
+-- name: AccountBindingAuthPut :exec
+-- Replace the exact binding while holding the subscription row lock.
+UPDATE managed_account SET updated_at=now(), payload=jsonb_set(payload, '{bindings}', (
+ SELECT jsonb_agg(CASE WHEN b->>'hostId' = sqlc.arg(host_id)::text AND b->>'binding' = sqlc.arg(binding)::text
+  THEN sqlc.arg(observation)::jsonb ELSE b END ORDER BY ord)
+ FROM jsonb_array_elements(payload->'bindings') WITH ORDINALITY AS x(b, ord)))
+WHERE id = sqlc.arg(id)::text;
+
+-- name: AccountAuthCommand :one
+SELECT kind, payload FROM command
+WHERE execution_id = @execution_id AND host_id = @host_id
+  AND (kind='start' OR (kind='account-inspect' AND payload #>> '{payload,mode}'='limits'))
+ORDER BY seq DESC LIMIT 1;
