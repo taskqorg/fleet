@@ -946,14 +946,34 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 			}
 		}
 	}
-	if binding == nil {
-		return no, fail(409, "Discover a protected host binding first; browser cannot supply roots")
-	}
 	var existing *accountBinding
 	for _, b := range a.bindings() { // the last matching one, as the record lists them
 		if deref(b.HostID) == host.ID && sameText(b.Binding, r.Binding) {
 			existing = &b
 		}
+	}
+	if binding == nil && existing != nil && len(existing.Roots) > 0 {
+		var roots contract.AccountRoots
+		if err := json.Unmarshal(existing.Roots, &roots); err == nil && roots.Executable != nil && strings.HasPrefix(*roots.Executable, "/") {
+			env := map[string]string{}
+			if roots.Home != nil && strings.HasPrefix(*roots.Home, "/") {
+				env["HOME"] = *roots.Home
+			}
+			if roots.NativeHome != nil && strings.HasPrefix(*roots.NativeHome, "/") {
+				switch a.Harness {
+				case "codex":
+					env["CODEX_HOME"] = *roots.NativeHome
+				case "claude":
+					env["CLAUDE_CONFIG_DIR"] = *roots.NativeHome
+				case "antigravity":
+					env["GEMINI_HOME"] = *roots.NativeHome
+				}
+			}
+			binding = &catalogueBinding{Name: existing.Binding, Executable: jsonBytes(*roots.Executable), Environment: jsonBytes(env)}
+		}
+	}
+	if binding == nil {
+		return no, fail(409, "Discover a protected host binding first; browser cannot supply roots")
 	}
 	checks, err := accountChecks(q, a.ID, &host.ID, r.Binding)
 	if err != nil {
@@ -1282,13 +1302,18 @@ func accountReport(q *Request, b *contract.AccountObservation, host string) (any
 	return a, accountPut(q, a)
 }
 
-// accountCatalogue: the safe binding metadata the default host's inspector reports.
+// accountCatalogue: the safe binding metadata an eligible onboarding host's inspector reports.
 func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (any, error) {
 	a, err := accountGet(q, b.AccountId)
 	if err != nil {
 		return nil, err
 	}
-	if host != defaultHostID(q) || len(b.Bindings) > 100 {
+	hs, err := accountHosts(q, a.Harness)
+	if err != nil {
+		return nil, err
+	}
+	h := accountHostOf(hs, host)
+	if h == nil || !h.Eligible || !h.OnboardingSupported || len(b.Bindings) > 100 {
 		return nil, fail(400, "Invalid host catalogue")
 	}
 	out := []catalogueBinding{}

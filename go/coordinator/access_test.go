@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	osexec "os/exec"
@@ -355,5 +357,92 @@ func TestAccessGrantItem(t *testing.T) {
 	g.State = "ready"
 	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, true); it.State != contract.AccessStatePaused {
 		t.Fatalf("paused intake: %+v", it)
+	}
+}
+
+// Requirement: account onboarding works for eligible non-default hosts (such as windows), both via host-reported
+// catalogue metadata and via already-bound host roots, without rejecting valid hosts or trusting unbound browsers.
+func TestAccountOnboardingNonDefaultHost(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,holder,last_seen_at,payload)
+	 VALUES ('windows',$1,now(),'{"platform":"win32"}')
+	 ON CONFLICT (id) DO UPDATE SET holder=excluded.holder,last_seen_at=excluded.last_seen_at,payload=excluded.payload`, testOwnerEmail)
+
+	// Bound account on non-default host without an account_catalogue entry.
+	const boundID = "acct-bound-win"
+	const execPath = "/home/alexk/.local/bin/claude"
+	const homePath = "/home/alexk/.local/share/fleet/accounts/claude/home"
+	const nativePath = "/home/alexk/.config/fleet/claude"
+	lifecycleSQL(t, e, `INSERT INTO managed_account (id, name, harness, holder, payload) VALUES (
+	  $1, 'claude-owner', 'claude', $2,
+	  jsonb_build_object('bindings', jsonb_build_array(jsonb_build_object(
+	    'hostId', 'windows',
+	    'binding', 'fleet-claude',
+	    'platform', 'win32',
+	    'readiness', 'ready',
+	    'roots', jsonb_build_object('home', $3::text, 'nativeHome', $4::text, 'executable', $5::text),
+	    'lastCheck', jsonb_build_object('reason', 'login-absent', 'readiness', 'ready')
+	  )))
+	)`, boundID, testOwnerEmail, homePath, nativePath, execPath)
+
+	var handoff contract.AccountLoginHandoffReply
+	e.opInto(t, "account_login_handoff", doc{"accountId": boundID, "hostId": "windows", "binding": "fleet-claude"}, e.ownerHeaders(), &handoff)
+	var gotExec string
+	if err := json.Unmarshal(handoff.Executable, &gotExec); err != nil || gotExec != execPath {
+		t.Fatalf("handoff executable = %s (%v), want %s", handoff.Executable, err, execPath)
+	}
+	var gotEnv map[string]string
+	if err := json.Unmarshal(handoff.Environment, &gotEnv); err != nil || gotEnv["HOME"] != homePath || gotEnv["CLAUDE_CONFIG_DIR"] != nativePath {
+		t.Fatalf("handoff environment = %s (%v), want HOME=%s CLAUDE_CONFIG_DIR=%s", handoff.Environment, err, homePath, nativePath)
+	}
+
+	var onboard contract.AccessOnboardReply
+	e.opInto(t, "access_onboard", doc{
+		"kind": "login", "accountId": boundID, "hostId": "windows", "binding": "fleet-claude", "start": true,
+	}, e.ownerHeaders(), &onboard)
+	if onboard.Started == nil || !*onboard.Started {
+		t.Fatalf("access_onboard started = %v, want true", onboard.Started)
+	}
+
+	// Unbound account with neither catalogue nor host-reported roots must still return 409.
+	const unboundID = "acct-unbound-win"
+	lifecycleSQL(t, e, `INSERT INTO managed_account (id, name, harness, holder, payload) VALUES ($1, 'claude-unbound', 'claude', $2, '{"bindings":[]}')`,
+		unboundID, testOwnerEmail)
+	if code, _ := e.callJSON(t, "POST", "/api/ops/account_login_handoff",
+		doc{"accountId": unboundID, "hostId": "windows", "binding": "fleet-claude"}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("unbound handoff status = %d, want 409", code)
+	}
+
+	// Catalogue report from an eligible non-default host succeeds; unknown host is rejected with 400.
+	cat := &contract.AccountCatalogue{
+		AccountId: unboundID,
+		Bindings: []contract.AccountBinding{{
+			Name:        "fleet-claude",
+			Executable:  execPath,
+			Environment: contract.AccountEnvironment{HOME: strPtr(homePath), CLAUDECONFIGDIR: strPtr(nativePath)},
+		}},
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		_, err := accountCatalogue(q, cat, "windows")
+		return err
+	}); err != nil {
+		t.Fatalf("accountCatalogue(windows): %v", err)
+	}
+	var he *HTTPError
+	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		_, err := accountCatalogue(q, cat, "unknown-host")
+		return err
+	})
+	if !errors.As(err, &he) || he.Code != 400 {
+		t.Fatalf("accountCatalogue(unknown-host) err = %v, want 400", err)
+	}
+
+	// Now handoff for the previously unbound account succeeds using the persisted windows catalogue.
+	handoff = contract.AccountLoginHandoffReply{}
+	e.opInto(t, "account_login_handoff", doc{"accountId": unboundID, "hostId": "windows", "binding": "fleet-claude"}, e.ownerHeaders(), &handoff)
+	gotEnv = nil
+	if err := json.Unmarshal(handoff.Environment, &gotEnv); err != nil || gotEnv["CLAUDE_CONFIG_DIR"] != nativePath {
+		t.Fatalf("catalogue handoff environment = %s (%v), want CLAUDE_CONFIG_DIR=%s", handoff.Environment, err, nativePath)
 	}
 }
