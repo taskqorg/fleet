@@ -864,6 +864,43 @@ type catalogueBinding struct {
 	BehaviorApproved json.RawMessage `json:"behaviorApproved,omitempty"`
 }
 
+// bindingLoginMetadata uses only the roots retained for the selected subscription binding.
+func bindingLoginMetadata(b *accountBinding, harness string) *catalogueBinding {
+	if b == nil {
+		return nil
+	}
+	roots, ok := jsonAs[contract.AccountRoots](b.Roots)
+	if !ok || !absoluteAccountPath(deref(roots.Executable)) || !absoluteAccountPath(deref(roots.Home)) {
+		return nil
+	}
+	env := contract.AccountEnvironment{HOME: roots.Home}
+	switch harness {
+	case "codex":
+		env.CODEXHOME = roots.NativeHome
+	case "claude":
+		env.CLAUDECONFIGDIR = roots.NativeHome
+	case "antigravity":
+		env.GEMINIHOME = roots.NativeHome
+	}
+	if harness != "acp" && !absoluteAccountPath(deref(roots.NativeHome)) {
+		return nil
+	}
+	if authority := deref(roots.CredentialAuthority); authority != "" {
+		if authority != "native-current" || !absoluteAccountPath(deref(roots.CredentialHome)) {
+			return nil
+		}
+		if harness == "claude" || harness == "antigravity" {
+			env.HOME = roots.CredentialHome
+		}
+	}
+	return &catalogueBinding{Name: b.Binding, Executable: jsonBytes(roots.Executable), Environment: jsonBytes(env)}
+}
+
+// Native executors and the Mac inspector report paths in Unix form, including WSL.
+func absoluteAccountPath(p string) bool {
+	return strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\x00\r\n")
+}
+
 type accountCheckPayload struct {
 	Readiness           string          `json:"readiness"`
 	Roots               json.RawMessage `json:"roots"`
@@ -930,6 +967,14 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 	if host == nil || !host.Eligible || !host.OnboardingSupported || host.Connectivity != "online" {
 		return no, fail(409, "No eligible supported online native login host")
 	}
+	name := r.Binding
+	existing := a.binding(host.ID, name, name != nil)
+	if name == nil && existing != nil {
+		name = existing.Binding
+	}
+	if !accountName.MatchString(deref(name)) {
+		return no, fail(409, "Choose a protected host binding first")
+	}
 	cats, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{HostID: &host.ID, Harness: &a.Harness})
 	if err != nil {
 		return no, err
@@ -941,21 +986,20 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 			return no, err
 		}
 		for _, x := range cp.Bindings {
-			if m, ok := jsonAs[catalogueBinding](x); ok && sameText(m.Name, r.Binding) {
-				binding = &m
+			if m, ok := jsonAs[catalogueBinding](x); ok && sameText(m.Name, name) {
+				if executable, _ := jsonAs[string](m.Executable); absoluteAccountPath(executable) {
+					binding = &m
+				}
 			}
 		}
 	}
 	if binding == nil {
+		binding = bindingLoginMetadata(existing, a.Harness)
+	}
+	if binding == nil {
 		return no, fail(409, "Discover a protected host binding first; browser cannot supply roots")
 	}
-	var existing *accountBinding
-	for _, b := range a.bindings() { // the last matching one, as the record lists them
-		if deref(b.HostID) == host.ID && sameText(b.Binding, r.Binding) {
-			existing = &b
-		}
-	}
-	checks, err := accountChecks(q, a.ID, &host.ID, r.Binding)
+	checks, err := accountChecks(q, a.ID, &host.ID, name)
 	if err != nil {
 		return no, err
 	}
@@ -980,9 +1024,9 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 	var command []string
 	var warning *string
 	interaction := "Login need is not established: inspect status first; missing executable/config requires host provisioning."
-	if reasonText == "login-absent" {
+	if reasonText == "login-absent" && len(loginArgv[a.Harness]) > 0 {
 		command = loginArgv[a.Harness]
-		interaction = "On the selected Mac, run this executable/argv with exactly the displayed host-owned environment, complete the native flow locally, then Recheck. Never paste credentials/codes into Fleet."
+		interaction = "On the selected host, run this executable/argv with exactly the displayed host-owned environment, complete the native flow locally, then Recheck. Never paste credentials/codes into Fleet."
 	} else if existing != nil && deref(existing.Readiness) == "ready" {
 		interaction = "Existing ready binding: no login needed; recheck metadata only."
 	}
@@ -990,7 +1034,7 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 		w := "Native-current login may replace the shared principal; explicit operator review before any login."
 		warning = &w
 	}
-	return contract.AccountLoginHandoffReply{ObservedAt: nowMs(), BasedOnCheckAt: orNull(basedOn), HostId: host.ID, Binding: jsonBytes(r.Binding),
+	return contract.AccountLoginHandoffReply{ObservedAt: nowMs(), BasedOnCheckAt: orNull(basedOn), HostId: host.ID, Binding: jsonBytes(name),
 		Environment: orNull(binding.Environment), Executable: orNull(binding.Executable), Command: jsonBytes(command), RequiredUserInteraction: jsonBytes(interaction),
 		Warning: jsonBytes(warning), Quota: "unknown", AuthChanged: false}, nil
 }
@@ -1282,13 +1326,13 @@ func accountReport(q *Request, b *contract.AccountObservation, host string) (any
 	return a, accountPut(q, a)
 }
 
-// accountCatalogue: the safe binding metadata the default host's inspector reports.
+// accountCatalogue stores metadata under the native host from the matched inspection command.
 func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (any, error) {
 	a, err := accountGet(q, b.AccountId)
 	if err != nil {
 		return nil, err
 	}
-	if host != defaultHostID(q) || len(b.Bindings) > 100 {
+	if host == "" || len(b.Bindings) > 100 {
 		return nil, fail(400, "Invalid host catalogue")
 	}
 	out := []catalogueBinding{}
@@ -1298,12 +1342,12 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (an
 			if v == nil {
 				continue
 			}
-			if !strings.HasPrefix(*v, "/") {
+			if !absoluteAccountPath(*v) {
 				return nil, fail(400, "Invalid safe host binding metadata")
 			}
 			env[k] = *v
 		}
-		if !accountName.MatchString(m.Name) {
+		if !accountName.MatchString(m.Name) || !absoluteAccountPath(m.Executable) {
 			return nil, fail(400, "Invalid safe host binding metadata")
 		}
 		name := m.Name

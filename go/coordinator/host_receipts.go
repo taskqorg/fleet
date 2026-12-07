@@ -170,6 +170,7 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 		AccountID    *string `json:"accountId"`
 		Binding      *string `json:"binding"`
 		NativeHostID string  `json:"nativeHostId"`
+		Mode         string  `json:"mode"`
 	}
 	json.Unmarshal(c.Payload, &p) // a field of another type reads as absent, and fails the match below
 	var accountID string
@@ -184,6 +185,9 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 		return nil, fail(403, "Account inspection ownership rejected")
 	}
 	if b.AccountCatalogue != nil {
+		if p.Mode != "catalogue" || p.Binding != nil {
+			return nil, fail(403, "Account catalogue inspection ownership rejected")
+		}
 		return accountCatalogue(q, b.AccountCatalogue, p.NativeHostID)
 	}
 	return accountReport(q, b.AccountObservation, p.NativeHostID)
