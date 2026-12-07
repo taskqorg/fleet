@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/system.md",
+  "route": "/system",
+  "states": { "default": "/system/access-ledger" },
+  "landmark": "[data-ui=detail][aria-label=Access]:has([data-ui=detail-section])"
+}

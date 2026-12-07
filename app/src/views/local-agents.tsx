@@ -4,7 +4,7 @@
 // connections with their last success and failure, Refresh and Disconnect. Connect picks a machine and harnesses and
 // shows one command per harness (local_agent_connect); a new token's value is inside its command, shown once.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { AgeChip, Button, Choice, CopyButton, DetailSection, ErrorBanner, KvRow, ReflowRow, ReflowTable, StateBadge, harnesses } from '../../../packages/ui/src/index.ts';
+import { AgeChip, Button, Choice, CopyButton, DetailSection, ErrorBanner, KvRow, ReflowRow, ReflowTable, StateBadge, focusOnMount, harnesses } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 
@@ -29,20 +29,17 @@ function sentence(a: Agent): string {
   }
 }
 
-export function LocalAgents() {
+export function useLocalAgents() {
   const read = useOp('local_agents', {});
-  const [open, setOpen] = createSignal('');
   const [err, setErr] = createSignal('');
   const [busy, setBusy] = createSignal('');
-  const [connecting, setConnecting] = createSignal(false);
   const [commands, setCommands] = createSignal<Connected[]>([]);
+  const [refresh, setRefresh] = createSignal<{ commands: Connected[]; errors: string[] }>();
   const agents = createMemo(() => read.data?.agents ?? []);
-  const counts = createMemo(() => {
-    const by = (s: Agent['state']) => agents().filter(a => a.state === s).length;
-    const parts = [[by('connected'), 'connected'], [by('refresh'), 'need a refresh'], [by('unused'), 'unused']] as const;
-    return parts.filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`).join(', ');
-  });
+  const drift = createMemo(() => agents().filter(a => a.state === 'refresh'));
+  const newestDrift = createMemo(() => Math.max(0, ...drift().map(a => a.lastOkAt ?? a.connectedAt ?? 0)) || undefined);
   const connect = (machine: string, harness: string, reissue = false) => {
+    if (busy()) return Promise.resolve();
     setBusy(machine + harness); setErr('');
     return op('local_agent_connect', { machine, harness, ...(reissue ? { reissue } : {}) }).then(r => {
       setBusy(''); read.reload();
@@ -51,12 +48,59 @@ export function LocalAgents() {
     }, e => { setBusy(''); setErr(String(e.message ?? e)); });
   };
   const disconnect = (a: Agent) => {
+    if (busy()) return;
     setBusy(a.name); setErr('');
     void op('local_agent_disconnect', { machine: a.machine, harness: a.harness }).then(() => { setBusy(''); read.reload(); }, e => { setBusy(''); setErr(String(e.message ?? e)); });
   };
+  const refreshDrift = async () => {
+    if (busy() || !drift().length) return;
+    setBusy('drift');
+    const targets = drift();
+    // Keep commands from earlier successes if the remaining targets need another try.
+    const refreshed = new Map(refresh()?.commands.map(c => [c.name, c]));
+    const errors: string[] = [];
+    for (const a of targets) {
+      try {
+        const command = await op('local_agent_connect', { machine: a.machine, harness: a.harness });
+        // A retry against stale status can return a command without the newly issued token.
+        if (!refreshed.get(command.name)?.newToken || command.newToken) refreshed.set(command.name, command);
+      } catch (e) {
+        errors.push(`${HARNESS(a.harness)} · ${a.machine}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setRefresh({ commands: [...refreshed.values()], errors });
+    setBusy('');
+    read.reload();
+  };
+  return { agents, busy, err, commands, connect, disconnect, drift, newestDrift, refresh, refreshDrift, closeRefresh: () => setRefresh(undefined) };
+}
+
+type LocalAgentModel = ReturnType<typeof useLocalAgents>;
+
+export function LocalAgentRefresh(props: { model: LocalAgentModel; onClose: () => void }) {
+  return <Show when={props.model.busy() === 'drift' || props.model.refresh()}>
+    <DetailSection title="Refresh local agents">
+      <div class="stack access-detail" tabindex={-1} ref={focusOnMount}>
+        <Show when={props.model.busy() === 'drift'}><span role="status">Refreshing local agents…</span></Show>
+        <For each={props.model.refresh()?.errors}>{error => <ErrorBanner text={error} />}</For>
+        <For each={props.model.refresh()?.commands}>{command =>
+          <div class="stack"><strong>{HARNESS(command.harness)}</strong><Command c={command} /></div>
+        }</For>
+        <div class="res-bar">
+          <Button label="Close" kind="quiet" disabledReason={props.model.busy() === 'drift' ? 'Refreshing' : undefined} onClick={props.onClose} />
+        </div>
+      </div>
+    </DetailSection>
+  </Show>;
+}
+
+export function LocalAgents(props: { model: LocalAgentModel }) {
+  const { agents, busy, err, commands, connect, disconnect } = props.model;
+  const [open, setOpen] = createSignal('');
+  const [connecting, setConnecting] = createSignal(false);
   return <DetailSection title="Local agents" count={agents().length || undefined}
     action={<Button label="Connect a local agent" icon="plus" kind="primary" onClick={() => setConnecting(v => !v)} />}>
-    <div class="stack"><p class="muted">{counts() ? counts() + '. ' : ''}Your own Claude Code, Codex and Antigravity with Fleet tools. Fleet runs need none of this: each run gets its tools at dispatch.</p>
+    <div class="stack">
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={connecting()}><ConnectFlow busy={busy()} onConnect={(m, h) => connect(m, h)} commands={commands()} /></Show>
     <Show when={agents().length}>
@@ -64,11 +108,12 @@ export function LocalAgents() {
         <For each={agents()}>{a =>
           <ReflowRow name={`${HARNESS(a.harness)} · ${a.machine}`} selected={open() === a.name} onOpen={() => setOpen(o => o === a.name ? '' : a.name)}
             cells={[
-              { part: 'state', el: <span class="res-bar"><StateBadge family="localAgent" state={a.state} /> <span class="muted">{sentence(a)}</span></span> },
-              { part: 'meta', el: a.state === 'refresh' ? `${a.connections.length} of ${a.connections.length + a.missing.length}` : `${a.connections.length} connections` },
+              { part: 'state', el: <StateBadge family="localAgent" state={a.state} /> },
+              { part: 'meta', el: a.state === 'refresh' ? `${a.connections.length} of ${a.connections.length + a.missing.length}` : a.connections.length || undefined },
               { part: 'time', el: a.lastOkAt ? <AgeChip t={a.lastOkAt} /> : undefined },
             ]}
             detail={<div class="stack access-detail">
+              <span class="muted">{sentence(a)}</span>
               <span class="muted">Token {a.name}{a.connectedAt ? ' · connected ' : ''}<Show when={a.connectedAt}>{t => <AgeChip t={t()} />}</Show></span>
               <For each={a.connections}>{c =>
                 <KvRow icon="shield" label={c.name} meta={c.okTool ?? c.failTool ?? 'no call yet'}

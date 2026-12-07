@@ -29,15 +29,32 @@ export const accessReplacementStatus = {
 export async function checkAccessReplacement(page: Page, origin: string) {
   const status = '**/api/ops/access_status';
   const add = '**/api/ops/connections_key_add';
+  const local = '**/api/ops/local_agents';
+  const refresh = '**/api/ops/local_agent_connect';
   const saves: Ops['connections_key_add']['request'][] = [];
+  const refreshed: Ops['local_agent_connect']['request'][] = [];
+  const drift = ['workshop', 'studio-mac'].map(machine => ({
+    name: `fixture-${machine}`, machine, harness: 'codex', state: 'refresh' as const, connections: [], missing: ['fixture-service'],
+  }));
   await page.route(status, route => route.fulfill({ json: accessReplacementStatus }));
+  await page.route(local, route => route.fulfill({ json: { agents: drift.filter(agent => !refreshed.some(req => req.machine === agent.machine)) } }));
+  await page.route(refresh, route => {
+    const req: Ops['local_agent_connect']['request'] = route.request().postDataJSON();
+    refreshed.push(req);
+    return route.fulfill({ json: { ...req, name: `fixture-${req.machine}`, command: `fixture-refresh ${req.machine}`, connections: ['fixture-service'] } });
+  });
   await page.route(add, route => {
     saves.push(route.request().postDataJSON());
     return route.fulfill({ status: 409, json: { message: 'Key already added', statusCode: 409 } });
   });
   try {
     await page.goto(origin + '/system/access');
-    const button = page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: 'Replace the key' });
+    const needs = page.getByRole('region', { name: 'Needs you' });
+    const button = needs.getByRole('button', { name: `Replace the key · ${name}` });
+    await needs.getByText(replacement.stateText, { exact: true }).waitFor();
+    const access = page.getByRole('article', { name: 'Access' });
+    assert.ok(!(await access.innerText()).includes('0 not added'));
+    const top = await access.evaluate(el => el.scrollTop);
     await button.click();
     const key = page.getByLabel('Key', { exact: true });
     await key.waitFor();
@@ -54,8 +71,19 @@ export async function checkAccessReplacement(page: Page, origin: string) {
     assert.equal(await key.inputValue(), '');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     await key.waitFor({ state: 'detached' });
-    assert.ok(await button.evaluate(el => document.activeElement === el));
+    await page.waitForFunction(label => document.activeElement?.textContent === label, `Replace the key · ${name}`);
+    assert.equal(await access.evaluate(el => el.scrollTop), top);
+
+    await needs.getByText('Local agents ×2', { exact: true }).waitFor();
+    assert.equal(await needs.getByRole('button', { name: 'Refresh local agents', exact: true }).count(), 1);
+    await needs.getByRole('button', { name: 'Refresh local agents', exact: true }).click();
+    await page.getByText('fixture-refresh workshop', { exact: true }).waitFor();
+    await page.getByText('fixture-refresh studio-mac', { exact: true }).waitFor();
+    assert.deepEqual(refreshed, [{ machine: 'workshop', harness: 'codex' }, { machine: 'studio-mac', harness: 'codex' }]);
+    await needs.getByText('Local agents ×2', { exact: true }).waitFor({ state: 'detached' });
   } finally {
+    await page.unroute(refresh);
+    await page.unroute(local);
     await page.unroute(add);
     await page.unroute(status);
   }
@@ -92,6 +120,7 @@ export async function checkAccessSubscription(page: Page, origin: string) {
   const onboard = '**/api/ops/access_onboard';
   const check = '**/api/ops/access_check';
   const at = Date.now();
+  const viewport = page.viewportSize();
   let state: Parameters<typeof accessSubscriptionFixture>[1] = 'idle';
   const starts: Ops['access_onboard']['request'][] = [];
   const submissions: Ops['access_onboard']['request'][] = [];
@@ -108,22 +137,31 @@ export async function checkAccessSubscription(page: Page, origin: string) {
     return route.fulfill({ json: { item: accessSubscriptionFixture(at, state).items[0], queued: true } });
   });
   try {
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(origin + '/system/access');
-    const subscription = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Fixture subscription' }) });
+    const ledger = page.getByRole('region', { name: 'Accounts and keys' });
+    const subscription = ledger.getByRole('row').filter({ has: page.getByRole('button', { name: 'Fixture subscription' }) });
     await subscription.getByText('Failing', { exact: true }).waitFor();
-    await subscription.getByText('Needs attention on windows').waitFor();
-    const windows = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'windows', exact: true }) });
-    await windows.getByText('Expired', { exact: true }).waitFor();
-    const mac = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'owner-mac', exact: true }) });
-    await mac.getByText('Works', { exact: true }).waitFor();
-    await windows.getByRole('button', { name: 'Check windows' }).click();
+    assert.equal(await ledger.locator('thead th').count(), 4);
+    const windows = subscription.getByRole('button', { name: 'windows · Expired · Fixture subscription', exact: true });
+    const mac = subscription.getByRole('button', { name: 'owner-mac · Works · Fixture subscription', exact: true });
+    assert.equal(await ledger.getByRole('rowheader').count(), 1);
+    assert.ok(await windows.evaluate(el => el.getBoundingClientRect().height >= 44 && el.getBoundingClientRect().width >= 44));
+    assert.ok(await mac.isVisible());
+    assert.ok(await ledger.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await windows.press('Enter');
+    assert.equal(await windows.getAttribute('aria-expanded'), 'true');
+    await ledger.getByRole('button', { name: 'Check windows' }).click();
     assert.deepEqual(checks, [{ id: 'account:fixture-login', hostId: 'windows' }]);
+    assert.equal(starts.length, 0);
 
-    const trigger = windows.getByRole('button', { name: 'Sign in on windows', exact: true });
+    const needs = page.getByRole('region', { name: 'Needs you' });
+    const trigger = needs.getByRole('button', { name: 'Sign in · Fixture subscription · windows', exact: true });
+    await needs.getByText('The provider’s OAuth session expired', { exact: true }).waitFor();
     await trigger.press('Enter');
     const link = page.getByRole('link', { name: 'Provider sign-in', exact: true });
     await link.waitFor();
-    assert.equal(await link.evaluate(el => el.closest('tr')?.previousElementSibling?.querySelector('th')?.textContent), 'windows');
+    assert.ok(await link.evaluate(el => el.closest('tr')?.previousElementSibling?.querySelector('th')?.textContent?.includes('Fixture subscription')));
     await page.waitForFunction(() => {
       const link = document.activeElement;
       const bounds = link?.getBoundingClientRect();
@@ -140,12 +178,15 @@ export async function checkAccessSubscription(page: Page, origin: string) {
       binding: 'windows-binding', startedAt: at + 1, code: 'invented-synthetic-code' }]);
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await link.waitFor({ state: 'detached' });
-    assert.ok(await trigger.evaluate(el => document.activeElement === el));
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'windows · Works · Fixture subscription');
+    await needs.waitFor({ state: 'detached' });
     assert.equal(new URL(page.url()).pathname, '/system/access');
     await subscription.getByText('Works', { exact: true }).waitFor();
+    assert.equal(await subscription.getByRole('button', { name: 'Check Fixture subscription', exact: true }).textContent(), '');
     assert.equal(starts.length, 1);
     assert.equal(checks.length, 1);
   } finally {
+    if (viewport) await page.setViewportSize(viewport);
     await page.unroute(check);
     await page.unroute(onboard);
     await page.unroute(status);

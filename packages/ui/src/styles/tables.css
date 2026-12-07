@@ -60,11 +60,6 @@
 
   .limit-table thead th:has(> .sort-btn) { padding: 0; }
 
-  /* System › Access: sentences wrap inside the work area instead of widening the table. */
-  .access-table td { white-space: normal; overflow-wrap: anywhere; }
-  .access-table td:last-child { white-space: nowrap; overflow-wrap: normal; }
-  .access-table th.access-host-name { padding-inline-start: calc(var(--space-3) + var(--space-2)); font-weight: normal; }
-  .access-table .access-host-login { white-space: normal; overflow-wrap: anywhere; }
   .machine-grants td:nth-child(3), .machine-grants td:nth-child(4) { white-space: normal; overflow-wrap: break-word; }
   /* Reflow table (ReflowTable): columns while wide, two lines per row while narrow; never a sideways scroll. */
   .reflow-frame { container-type: inline-size; min-inline-size: 0; }
@@ -164,5 +159,91 @@
     cursor: pointer;
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
+  }
+}
+
+@layer controls {
+  .access-ledger-page .access-needs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--attention-line);
+    border-radius: var(--radius-md);
+    background: var(--attention-soft);
+  }
+  .access-needs h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--attention-fg); font-size: var(--font-size-sm); }
+  .access-actions, .access-hosts, .access-host-detail, .access-uses { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-inline-size: 0; }
+  .access-actions .btn { white-space: normal; text-align: start; height: auto; min-height: var(--size-control); padding-block: var(--space-1); }
+  .access-need { flex: 0 1 auto; min-inline-size: 0; max-inline-size: min(100%, 25rem); }
+  .access-need-reason { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xs); }
+  .access-check-age { display: flex; align-items: center; justify-content: end; gap: var(--space-1); white-space: nowrap; }
+  .access-ledger-frame { container: access-ledger / inline-size; min-inline-size: 0; }
+  .access-ledger { table-layout: fixed; }
+  .access-ledger thead th:first-child { width: 26%; }
+  .access-ledger thead th:nth-child(2) { width: 17%; }
+  .access-ledger thead th:last-child { width: 6rem; }
+  .access-ledger th, .access-ledger td { white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+  .access-ledger thead th:last-child, .access-ledger td.access-verified { text-align: end; }
+  .access-ledger .access-group { background: var(--surface-raised); color: var(--fg-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
+  .access-identity > .muted { display: block; font-size: var(--font-size-xs); font-weight: normal; }
+  .access-identity .access-name { padding: 0; max-inline-size: 100%; height: auto; min-height: var(--size-chip); color: var(--fg); font-weight: var(--font-weight-medium); text-align: start; white-space: normal; }
+  .access-host.btn { height: auto; min-block-size: 44px; min-inline-size: 44px; border-radius: var(--radius-pill); border-color: var(--line); color: var(--fg); font-size: var(--font-size-xs); max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  .access-host.btn.works .icon { color: var(--success-fg); }
+  .access-host.btn.expired .icon { color: var(--danger-fg); }
+  .access-host.btn.needs-login .icon { color: var(--attention-fg); }
+  .access-host.btn.unverified .icon { color: var(--fg-muted); }
+  .access-usage { font-size: var(--font-size-xs); }
+  .access-open { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
+  .access-open > * + * { margin-block-start: var(--space-2); }
+  .access-facts { display: grid; gap: var(--space-1); }
+  @container access-ledger (inline-size < 38rem) {
+    .access-ledger-frame > .table-frame > .access-ledger { display: block; }
+    .access-ledger-frame > .table-frame > .access-ledger > thead { display: none; }
+    .access-ledger-frame > .table-frame > .access-ledger > tbody { display: block; }
+    .access-ledger-frame > .table-frame > .access-ledger > tbody > tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      padding: var(--space-2) var(--space-3);
+      gap: 0 var(--space-2);
+      border-top: 1px solid var(--line);
+    }
+    .access-ledger-frame > .table-frame > .access-ledger > tbody > tr:has(.access-group) { background: var(--surface-raised); }
+    .access-ledger-frame > .table-frame > .access-ledger > tbody > tr > :is(th, td) { display: block; min-inline-size: 0; padding: 0; border: 0; }
+    .access-ledger-frame > .table-frame > .access-ledger > tbody > tr > td::before { display: none; }
+    .access-ledger .access-group, .access-ledger .access-open { grid-column: 1 / -1; }
+    .access-ledger-frame > .table-frame > .access-ledger > tbody > tr:has(.access-open) { background: var(--selected); }
+    .access-ledger .access-open { box-shadow: none; }
+    .access-ledger .access-state { align-self: start; text-align: end; }
+    .access-ledger .access-verified { align-self: end; }
+    .access-ledger .access-use { margin-block-start: var(--space-1); }
+  }
+  @media (pointer: coarse), (max-width: 480px) {
+    .access-ledger-page .access-actions .btn, .access-ledger-page .access-name.btn, .access-check-age .btn {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+  }
+}
+
+@layer controls {
+  .access-ledger-page > .dhead {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+  }
+  .access-ledger-page > .dhead .detail-h { grid-column: 2; grid-row: 1 / 3; margin: 0; }
+  .access-ledger-page > .dhead .dh-title-row { grid-column: 1; grid-row: 1; }
+  @container access-ledger (inline-size < 38rem) {
+    .access-ledger-frame > .table-frame > .access-ledger > tbody > tr > .access-use, .access-ledger .access-uses { display: contents; }
+    .access-ledger .access-hosts { grid-column: 1 / -1; margin-block-start: var(--space-1); }
+    .access-ledger .access-usage { grid-column: 1; align-self: end; margin-block-start: var(--space-1); }
+    .access-ledger td.access-verified { grid-column: 2; justify-self: end; margin-block-start: var(--space-1); }
+  }
+  @media (pointer: coarse), (max-width: 480px) {
+    .access-ledger-page > .dhead .btn { min-block-size: 44px; min-inline-size: 44px; }
   }
 }

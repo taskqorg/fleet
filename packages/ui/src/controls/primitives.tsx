@@ -27,6 +27,8 @@ type ButtonProps = {
   /** A fuller accessible name than the visible label ("Wake Release manager"). */
   name?: string;
   returnKey?: string;
+  expanded?: boolean;
+  controls?: string;
   onClick?: (event: MouseEvent) => void;
 };
 export function Button(p: ButtonProps) {
@@ -42,6 +44,8 @@ export function Button(p: ButtonProps) {
       data-tip={p.disabledReason ?? p.tip ?? (p.iconOnly ? p.label : undefined)}
       data-return-key={p.returnKey}
       aria-pressed={p.pressed === undefined ? undefined : p.pressed ? 'true' : 'false'}
+      aria-expanded={p.expanded === undefined ? undefined : p.expanded ? 'true' : 'false'}
+      aria-controls={p.controls}
       onClick={e => {
         if (!disabled()) p.onClick?.(e);
       }}

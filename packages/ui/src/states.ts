@@ -119,16 +119,16 @@ export const states = {
   access: {
     works: { label: 'Works', tone: 'success', icon: 'circle-check' },
     failing: { label: 'Failing', tone: 'danger', icon: 'octagon-x' },
-    'needs-login': { label: 'Needs a login', tone: 'attention', icon: 'log-out' },
-    'needs-key': { label: 'Needs a key', tone: 'attention', icon: 'shield' },
-    'not-added': { label: 'Not added', tone: 'attention', icon: 'plus' },
-    paused: { label: 'Paused', tone: 'neutral', icon: 'circle-pause' },
+    'needs-login': { label: 'Needs a login', tone: 'attention', icon: 'circle-alert' },
+    'needs-key': { label: 'Needs a key', tone: 'attention', icon: 'circle-alert' },
+    'not-added': { label: 'Not added', tone: 'attention', icon: 'circle-alert' },
+    paused: { label: 'Paused', tone: 'neutral', icon: 'circle-dashed' },
     unknown: { label: 'Not checked', tone: 'neutral', icon: 'circle-dashed' },
   },
   /** OAuth readiness of one host binding on System › Access. */
   accessHost: {
     works: { label: 'Works', tone: 'success', icon: 'circle-check' },
-    'needs-login': { label: 'Needs login', tone: 'attention', icon: 'log-out' },
+    'needs-login': { label: 'Needs login', tone: 'attention', icon: 'circle-alert' },
     expired: { label: 'Expired', tone: 'danger', icon: 'octagon-x' },
     unverified: { label: 'Unverified', tone: 'neutral', icon: 'circle-dashed' },
   },
