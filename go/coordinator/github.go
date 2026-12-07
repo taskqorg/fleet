@@ -72,6 +72,7 @@ var (
 // run one at a time (a concurrent miss waits and gets the first one's reply); different keys never wait on each other,
 // so a slow screen (Runners reads jobs run by run) does not hold up Delivery's pass.
 func githubOnce(ctx context.Context, key string, ttl time.Duration, fetch func() ([]byte, error), keep func(error) bool) ([]byte, error) {
+	observedAt, _ := ctx.Value(forgeReadAtKey{}).(*time.Time)
 	_, wait := deliverySpan(ctx, "forge-cache-wait")
 	unlock := githubLocks.lock(key)
 	wait.End(nil)
@@ -88,16 +89,25 @@ func githubOnce(ctx context.Context, key string, ttl time.Duration, fetch func()
 	c, ok := githubCache[key]
 	githubMu.Unlock()
 	if ok && time.Since(c.at) < ttl {
+		if observedAt != nil {
+			*observedAt = c.at
+		}
 		return c.body, c.err
 	}
 	body, err := fetch()
+	at := time.Now()
+	if observedAt != nil {
+		*observedAt = at
+	}
 	if keep(err) {
 		githubMu.Lock()
-		githubCache[key] = githubCached{time.Now(), body, err}
+		githubCache[key] = githubCached{at, body, err}
 		githubMu.Unlock()
 	}
 	return body, err
 }
+
+type forgeReadAtKey struct{}
 
 type githubCached struct {
 	at   time.Time

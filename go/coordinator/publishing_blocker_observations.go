@@ -135,7 +135,7 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 		}
 		repo := s.repos[data.Delivery.repositoryKey()]
 		if repo != nil && slices.Contains(repo.projects, deref(p.ProjectID)) &&
-			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, true) {
+			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
 			if err := closeDeliveryBlocker(q, p, "cleared", "The delivery head or CI run changed"); err != nil {
 				return err
 			}

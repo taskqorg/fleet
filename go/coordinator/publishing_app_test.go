@@ -563,6 +563,17 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
 		b := contract.PublishingAppRequest{HostId: host, ExecutionId: job, CommandId: cmd, AgentToolKey: "invented-retry",
 			Action: projectpublisher.ClosePR, ExpectedHeadSha: &head}
+		assertSharedCommand := func() {
+			t.Helper()
+			write(func(q *Request) error {
+				q.person = q.peopleSnapshot().person(testOwnerEmail)
+				got, err := queueRetirementCommand(q, host, payload)
+				if err != nil || got != b.CommandId {
+					t.Fatalf("active retirement replay returned %q, %v, want %q", got, err, b.CommandId)
+				}
+				return nil
+			})
+		}
 		const closedAt = "2026-12-07T21:00:00Z"
 		const providerRepo = int64(123)
 		var steps []string
@@ -574,6 +585,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			case projectpublisher.RetireInspect:
 				out.State = "open"
 			case projectpublisher.RetireClose:
+				assertSharedCommand()
 				row := readRetirement()
 				if row.State != "closing" || row.ProviderRepositoryID != providerRepo ||
 					row.ExpectedHeadSha != head || row.SourceRef != branch || op.ProviderRepositoryID != providerRepo {
@@ -581,6 +593,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 				}
 				out.State, out.ClosedAt, out.ClosedBy = "closed", closedAt, projectpublisher.Actor
 			case projectpublisher.RetireDelete:
+				assertSharedCommand()
 				row := readRetirement()
 				if row.State != "closed" || op.ClosedAt != closedAt || op.ClosedBy != projectpublisher.Actor || op.Head != head {
 					t.Fatalf("deletion without matching closure proof: %+v", row)
@@ -664,6 +677,19 @@ func TestRetirementPublishingWakesEveryCaller(t *testing.T) {
 		case <-signal:
 		default:
 			t.Fatal("a caller waiting on the shared retirement missed completion")
+		}
+	}
+}
+
+func TestPublishingReceiptCompletedChecksSettleActivity(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	for _, b := range []contract.PublishingHostRecord{
+		{State: "OPEN", Provider: "github", HeadSha: head, Result: json.RawMessage(`{"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}`)},
+		{State: "OPEN", Provider: "gitlab", HeadSha: head, Result: jsonBytes(doc{"headPipeline": doc{"sha": head, "status": "success"}})},
+	} {
+		record := publishingRecordToContract(&b, "")
+		if record.Stage != string(contract.DeliveryStagePrOpen) || deref(record.ChecksState) != "completed" {
+			t.Fatalf("%s check completion not recorded: %+v", b.Provider, record)
 		}
 	}
 }

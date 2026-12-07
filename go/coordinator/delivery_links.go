@@ -113,6 +113,9 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 			if b := deref(it.Branch); b != "" && (preferActive || branchSession(b) != "") {
 				stage := it.Stage
 				observedAt := r.ci.ReadAt
+				if stage == contract.DeliveryStageMqWait && !r.ci.OpenListReadAt.IsZero() {
+					observedAt = r.ci.OpenListReadAt
+				}
 				if preferActive && r.problem != "" {
 					stage = ""
 					observedAt = r.checkedAt

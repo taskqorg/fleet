@@ -403,6 +403,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
+		var replyAt, openReadAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
@@ -427,9 +428,13 @@ func deliveryPass(ctx context.Context, a *App) error {
 				{"releases", &gl.releases},
 			} {
 				var body []byte
-				if body, err = gitlabRead(pollCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
+				readCtx := pollCtx
+				if r.tool == "mrs_open" {
+					readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+				}
+				if body, err = gitlabRead(readCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
 					if r.tool == "mrs_open" {
-						gl.openReadAt = time.Now().UTC()
+						gl.openReadAt = replyAt
 					}
 					err = json.Unmarshal(body, r.into)
 				}
@@ -485,8 +490,15 @@ func deliveryPass(ctx context.Context, a *App) error {
 			into any
 		}{{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases}} {
 			var body []byte
+			readCtx := pollCtx
+			if r.tool == "pulls_open" {
+				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+			}
 			// The read is made for the first project listing the repository (its token's access check).
-			if body, _, err = githubRead(pollCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
+			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
+				if r.tool == "pulls_open" {
+					openReadAt = replyAt
+				}
 				err = json.Unmarshal(body, r.into)
 			}
 			if err != nil {
@@ -547,7 +559,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
 		}
-		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: githubDeliveryFacts(g, observedAt), checkedAt: observedAt}, fresh: true}, nil
+		facts := githubDeliveryFacts(g, observedAt)
+		facts.OpenListReadAt = openReadAt
+		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}, fresh: true}, nil
 	})
 	for i, result := range results {
 		key := targets[i]

@@ -736,15 +736,27 @@ func keepsInstalledDelivery(item contract.DeliveryItem, rec contract.PublishingR
 
 func publishingRecordToContract(b *contract.PublishingHostRecord, now string) contract.PublishingRecord {
 	stage := string(contract.DeliveryStagePrOpen)
+	checksState := b.ChecksState
 	switch strings.ToUpper(b.State) {
 	case "MERGED":
 		stage = string(contract.DeliveryStageMerged)
 	case "OPEN":
+		checks, observed := publishingChecks(*b, publishingFacts(*b))
+		if observed && deref(checksState) == "" {
+			switch checks {
+			case contract.ThreadDeliveryStageChecks:
+				checksState = ptr("running")
+			case contract.ThreadDeliveryStageChecksFailed:
+				checksState = ptr("failed")
+			default:
+				checksState = ptr("completed")
+			}
+		}
 		if b.AutoMergeEnabled != nil && *b.AutoMergeEnabled {
 			stage = string(contract.DeliveryStageMqWait)
-		} else if cs := strings.ToLower(deref(b.ChecksState)); cs == "failed" || cs == "failure" {
+		} else if checks == contract.ThreadDeliveryStageChecksFailed {
 			stage = string(contract.DeliveryStagePrFailed)
-		} else if cs == "running" || cs == "pending" {
+		} else if checks == contract.ThreadDeliveryStageChecks {
 			stage = string(contract.DeliveryStagePrCi)
 		}
 	}
@@ -768,7 +780,7 @@ func publishingRecordToContract(b *contract.PublishingHostRecord, now string) co
 		AutoMergeEnabled:  b.AutoMergeEnabled,
 		MergeMethod:       b.MergeMethod,
 		Mergeable:         b.Mergeable,
-		ChecksState:       b.ChecksState,
+		ChecksState:       checksState,
 		ReviewState:       b.ReviewState,
 		SourceExecutionId: b.SourceExecutionId,
 	}
@@ -792,16 +804,22 @@ func threadDeliveryStage(raw []byte) (*contract.ThreadDeliveryStage, error) {
 	return &stage, nil
 }
 
-func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliveryStage {
-	var result struct {
-		MergeQueueEntry   *struct{ State string }                      `json:"mergeQueueEntry"`
-		HeadPipeline      *struct{ SHA, Status string }                `json:"headPipeline"`
-		StatusCheckRollup []struct{ Status, Conclusion, State string } `json:"statusCheckRollup"`
-	}
+type publishingStatusFacts struct {
+	MergeQueueEntry   *struct{ State string }                      `json:"mergeQueueEntry"`
+	HeadPipeline      *struct{ SHA, Status string }                `json:"headPipeline"`
+	StatusCheckRollup []struct{ Status, Conclusion, State string } `json:"statusCheckRollup"`
+}
+
+func publishingFacts(b contract.PublishingHostRecord) publishingStatusFacts {
+	var result publishingStatusFacts
 	// Older or partial receipts may carry no provider detail.
 	if json.Unmarshal(b.Result, &result) != nil {
-		result.MergeQueueEntry, result.HeadPipeline, result.StatusCheckRollup = nil, nil, nil
+		return publishingStatusFacts{}
 	}
+	return result
+}
+
+func publishingChecks(b contract.PublishingHostRecord, result publishingStatusFacts) (contract.ThreadDeliveryStage, bool) {
 	state := deref(b.ChecksState)
 	if state == "" && b.Provider == "gitlab" && result.HeadPipeline != nil && b.HeadSha != "" && result.HeadPipeline.SHA == b.HeadSha {
 		state = result.HeadPipeline.Status
@@ -819,6 +837,12 @@ func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliver
 			}
 		}
 	}
+	return checks, state != "" || b.Provider == "github" && result.StatusCheckRollup != nil
+}
+
+func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliveryStage {
+	result := publishingFacts(b)
+	checks, _ := publishingChecks(b, result)
 	// Requested auto-merge is permission to merge later. Use the provider's observed queue state.
 	if result.MergeQueueEntry != nil && checks != contract.ThreadDeliveryStageChecksFailed {
 		switch result.MergeQueueEntry.State {
