@@ -228,26 +228,68 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 			}
 		})
 	}
+	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name                string
+		providerStage, want contract.DeliveryStage
+		receiptHead         string
+	}{
+		{"retain CI on the same head", contract.DeliveryStagePrCi, contract.DeliveryStagePrCi, oldHead},
+		{"ignore CI from a previous head", contract.DeliveryStagePrCi, contract.DeliveryStagePrOpen, newHead},
+		{"respect explicit auto-merge cancellation", contract.DeliveryStageMqWait, contract.DeliveryStagePrOpen, oldHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deliveryMu.Lock()
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{repo: {
+				ci: deliveryEvidence{ReadAt: readAt}, items: []contract.DeliveryItem{
+					{Repo: repo, Number: 42, Branch: &keyedBranch, HeadSha: &oldHead, Stage: tc.providerStage},
+				},
+			}}}
+			deliveryMu.Unlock()
+			pubMu.Lock()
+			cached := pubRecords["fixture"]
+			cached.observedAt, cached.Stage = readAt.Add(time.Minute), string(contract.DeliveryStagePrOpen)
+			cached.HeadSha, cached.AutoMergeEnabled = &tc.receiptHead, ptr(false)
+			pubRecords["fixture"] = cached
+			pubMu.Unlock()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				stages, err := taskDeliveryActivity(q, []string{task})
+				if err == nil && stages[task] != tc.want {
+					t.Fatalf("task shows %q, want %q", stages[task], tc.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	t.Run("complete GitLab open list supersedes omitted merge request", func(t *testing.T) {
 		const host = "gitlab.example.test"
+		openRead := readAt.Add(-2 * time.Minute)
 		deliveryMu.Lock()
 		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"gitlab:" + host + "/" + repo: {
-			ci: gitLabDeliveryFacts(glRepo{open: []glMR{}}, readAt), checkedAt: readAt,
+			ci: gitLabDeliveryFacts(glRepo{open: []glMR{}, openReadAt: openRead}, readAt), checkedAt: readAt,
 		}}}
 		deliveryMu.Unlock()
-		pubMu.Lock()
-		cached := pubRecords["fixture"]
-		cached.Provider, cached.Host, cached.observedAt = "gitlab", host, readAt.Add(-time.Minute)
-		pubRecords["fixture"] = cached
-		pubMu.Unlock()
-		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-			stages, err := taskDeliveryActivity(q, []string{task})
-			if err == nil && stages[task] != "" {
-				t.Fatalf("omitted MR still shows %q", stages[task])
+		for _, tc := range []struct {
+			seen time.Time
+			want contract.DeliveryStage
+		}{{openRead.Add(-time.Second), ""}, {openRead.Add(time.Second), contract.DeliveryStageMqWait}} {
+			pubMu.Lock()
+			cached := pubRecords["fixture"]
+			cached.Provider, cached.Host, cached.observedAt = "gitlab", host, tc.seen
+			cached.Stage = string(contract.DeliveryStageMqWait)
+			pubRecords["fixture"] = cached
+			pubMu.Unlock()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				stages, err := taskDeliveryActivity(q, []string{task})
+				if err == nil && stages[task] != tc.want {
+					t.Fatalf("omitted MR shows %q, want %q", stages[task], tc.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
 			}
-			return err
-		}); err != nil {
-			t.Fatal(err)
 		}
 	})
 }

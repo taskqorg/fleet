@@ -428,6 +428,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 			} {
 				var body []byte
 				if body, err = gitlabRead(pollCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
+					if r.tool == "mrs_open" {
+						gl.openReadAt = time.Now().UTC()
+					}
 					err = json.Unmarshal(body, r.into)
 				}
 				if err != nil {
@@ -982,6 +985,7 @@ type glRelease struct {
 }
 type glRepo struct {
 	open, merged             []glMR
+	openReadAt               time.Time
 	running, pending, failed []glPipeline
 	releases                 []glRelease
 }

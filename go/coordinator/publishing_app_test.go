@@ -644,3 +644,26 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 	t.Run("accepted-job-missing", func(t *testing.T) { retryRetirement(t, false) })
 	t.Run("poll-reply-lost-and-host-offline", func(t *testing.T) { retryRetirement(t, true) })
 }
+
+func TestRetirementPublishingWakesEveryCaller(t *testing.T) {
+	cmd := newID()
+	t.Cleanup(func() {
+		pubMu.Lock()
+		delete(pubCmdOutcomes, cmd)
+		pubMu.Unlock()
+	})
+	first, cancelFirst := publishingRegisterWaiter(cmd)
+	defer cancelFirst()
+	second, cancelSecond := publishingRegisterWaiter(cmd)
+	defer cancelSecond()
+	_, cancelThird := publishingRegisterWaiter(cmd)
+	cancelThird()
+	publishingNotifyCommand(cmd, "completed", "")
+	for _, signal := range []chan struct{}{first, second} {
+		select {
+		case <-signal:
+		default:
+			t.Fatal("a caller waiting on the shared retirement missed completion")
+		}
+	}
+}

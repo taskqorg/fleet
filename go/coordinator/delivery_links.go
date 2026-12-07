@@ -144,15 +144,19 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		} else if preferActive {
 			if r := providerRepos[repoKey]; r != nil {
 				revision, listed := r.ci.Changes[rec.Number]
-				if !cached.observedAt.After(r.ci.ReadAt) && (revision.Closed || !listed && r.ci.OpenListComplete) {
+				closed := revision.Closed && !cached.observedAt.After(r.ci.ReadAt)
+				omitted := !listed && r.ci.OpenListComplete && !cached.observedAt.After(r.ci.OpenListReadAt)
+				if closed || omitted {
 					continue
 				}
 				if r.problem != "" && !cached.observedAt.After(r.checkedAt) {
 					stage = ""
 				}
 			}
-			// A publishing receipt that merely reports an open PR has no CI observation.
-			openWithoutChecks := stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil && deliveryInFlight(existing.stage)
+			// A receipt without checks cannot settle an observed CI run on the same ref and head.
+			head := deref(rec.HeadSha)
+			openWithoutChecks := stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil && existing.stage == contract.DeliveryStagePrCi &&
+				existing.branch == b && validCommitSHA(head) && deref(existing.delivery.HeadSha) == head
 			if existing.branch != "" && (!cached.observedAt.After(existing.observedAt) || openWithoutChecks) {
 				stage, b = existing.stage, existing.branch
 			} else if cached.observedAt.IsZero() && deliveryInFlight(stage) {

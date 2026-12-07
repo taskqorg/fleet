@@ -49,7 +49,7 @@ var (
 	pubMu          sync.Mutex
 	pubRecords     = map[string]cachedPublishingRecord{}
 	pubCmdOutcomes = map[string]publishingCmdOutcome{}
-	pubCmdWaiters  = map[string]chan struct{}{}
+	pubCmdWaiters  = map[string][]chan struct{}{}
 	pubIdempotent  = map[string]json.RawMessage{}
 )
 
@@ -67,24 +67,32 @@ func publishingIdempotencyKey(projectID, action, requestID string) string {
 }
 
 func publishingRegisterWaiter(cmdID string) (chan struct{}, func()) {
-	ch := make(chan struct{}, 1)
+	ch := make(chan struct{})
 	pubMu.Lock()
 	if _, done := pubCmdOutcomes[cmdID]; done {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
+		close(ch)
 	} else {
-		pubCmdWaiters[cmdID] = ch
+		pubCmdWaiters[cmdID] = append(pubCmdWaiters[cmdID], ch)
 	}
 	pubMu.Unlock()
 	return ch, func() {
 		pubMu.Lock()
-		if cur, ok := pubCmdWaiters[cmdID]; ok && cur == ch {
+		remaining := slices.DeleteFunc(pubCmdWaiters[cmdID], func(waiter chan struct{}) bool { return waiter == ch })
+		if len(remaining) == 0 {
 			delete(pubCmdWaiters, cmdID)
+		} else {
+			pubCmdWaiters[cmdID] = remaining
 		}
 		pubMu.Unlock()
 	}
+}
+
+// The caller holds pubMu.
+func publishingWakeWaitersLocked(cmdID string) {
+	for _, waiter := range pubCmdWaiters[cmdID] {
+		close(waiter)
+	}
+	delete(pubCmdWaiters, cmdID)
 }
 
 func publishingWakeCommand(cmdID string) {
@@ -92,15 +100,8 @@ func publishingWakeCommand(cmdID string) {
 		return
 	}
 	pubMu.Lock()
-	ch := pubCmdWaiters[cmdID]
-	delete(pubCmdWaiters, cmdID)
+	publishingWakeWaitersLocked(cmdID)
 	pubMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func publishingNotifyCommand(cmdID, status, errMsg string) {
@@ -115,15 +116,8 @@ func publishingNotifyCommand(cmdID, status, errMsg string) {
 		}
 		pubCmdOutcomes[cmdID] = publishingCmdOutcome{outcome: status, errMsg: msg}
 	}
-	ch := pubCmdWaiters[cmdID]
-	delete(pubCmdWaiters, cmdID)
+	publishingWakeWaitersLocked(cmdID)
 	pubMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func publishingAwaitCommand(ctx context.Context, cmdID string, timeout time.Duration) (publishingCmdOutcome, error) {

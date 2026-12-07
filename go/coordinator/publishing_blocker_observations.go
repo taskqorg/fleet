@@ -18,6 +18,7 @@ import (
 type deliveryEvidence struct {
 	Changes          map[int64]deliveryRevision `json:"changes,omitempty"`
 	ReadAt           time.Time                  `json:"readAt,omitzero"`
+	OpenListReadAt   time.Time                  `json:"openListReadAt,omitzero"`
 	OpenListComplete bool                       `json:"openListComplete,omitempty"`
 	Runs             []ghRun                    `json:"runs,omitempty"`
 }
@@ -49,7 +50,7 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 
 func gitLabDeliveryFacts(g glRepo, readAt time.Time) deliveryEvidence {
 	// The configured mrs_open read returns up to 30 entries; a full page is incomplete.
-	e := deliveryEvidence{ReadAt: readAt, OpenListComplete: g.open != nil && len(g.open) < 30,
+	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
 		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.merged))}
 	for _, m := range g.merged {
 		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true}
