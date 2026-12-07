@@ -56,16 +56,16 @@ func TestRetentionTeardown(t *testing.T) {
 			"retentionTeardown": true, "workingDirectory": top, "workspaceKey": key, "deleteBranch": true,
 			"project": M{"worktree": M{"branchPrefix": "custom"}},
 		}})
-		keep := func(reason string) {
+		keep := func(t *testing.T, reason string) {
 			t.Helper()
 			got := e.teardownSession(cmd, "c", sid)
 			if got.Removed || str0(got.Reason) != reason || !exists(w) {
 				t.Fatalf("teardown = %+v, reason %q, want kept for %q", got, str0(got.Reason), reason)
 			}
 		}
-		keep("worktree-branch-mismatch")
+		keep(t, "worktree-branch-mismatch")
 		git(w, "switch", "--detach")
-		keep("worktree-branch-mismatch")
+		keep(t, "worktree-branch-mismatch")
 		git(w, "switch", expected)
 		t.Run("transient-probe", func(t *testing.T) {
 			realGit, err := exec.LookPath("git")
@@ -78,17 +78,20 @@ func TestRetentionTeardown(t *testing.T) {
 for arg do
   if [ "$arg" = symbolic-ref ]; then exit 128; fi
 done
-exec fixture-real-git "$@"
+exec "${0%/*}/real/git" "$@"
 `), 0700); err != nil {
 				t.Fatal(err)
 			}
-			// hardenedGit clears the environment. Resolve the real Git through
-			// a fixture-only executable in the same directory.
-			if err := os.Symlink(realGit, filepath.Join(bin, "fixture-real-git")); err != nil {
+			realBin := filepath.Join(bin, "real")
+			if err := os.Mkdir(realBin, 0700); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the executable name for Git launchers such as macOS's xcrun.
+			if err := os.Symlink(realGit, filepath.Join(realBin, "git")); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			keep("worktree-branch-probe-failed")
+			keep(t, "worktree-branch-probe-failed")
 		})
 
 		requests := make(chan contract.HostInventoryRequest, 1)
