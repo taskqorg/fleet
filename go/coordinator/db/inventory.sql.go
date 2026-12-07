@@ -178,14 +178,14 @@ func (q *Queries) InventorySessions(ctx context.Context, ids []string) ([]Invent
 
 const keptTeardownWorkspaces = `-- name: KeptTeardownWorkspaces :many
 WITH latest AS (
-  SELECT DISTINCT ON (execution_id) execution_id, id, event_seq,
+  SELECT DISTINCT ON (execution_id) execution_id, id, event_seq, at,
     coalesce(payload->'data'->>'reason', '')::text AS reason,
     coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
   FROM event
   WHERE execution_id = ANY($1::text[]) AND type = 'teardown'
   ORDER BY execution_id, at DESC NULLS LAST, seq DESC
 )
-SELECT l.execution_id::text AS run_id, l.reason, l.merged_head,
+SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at,
   (CASE WHEN c.id IS NOT NULL THEN
     CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
       THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
@@ -202,6 +202,7 @@ type KeptTeardownWorkspacesRow struct {
 	RunID            string
 	Reason           string
 	MergedHead       string
+	At               *time.Time
 	PriorOutputProof []byte
 }
 
@@ -220,6 +221,7 @@ func (q *Queries) KeptTeardownWorkspaces(ctx context.Context, ids []string) ([]K
 			&i.RunID,
 			&i.Reason,
 			&i.MergedHead,
+			&i.At,
 			&i.PriorOutputProof,
 		); err != nil {
 			return nil, err

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +45,81 @@ func TestRetentionTeardown(t *testing.T) {
 	git(top, "commit", "-qm", "base")
 	git(top, "update-ref", "refs/remotes/origin/main", "HEAD")
 	const run = "01234567-1234-4234-a234-0123456789ab"
+	t.Run("branch-retry", func(t *testing.T) {
+		const sid, key = "branch-retry-fixture", "keyed-workspace"
+		dir := e.commandDir(sid, key)
+		w := filepath.Join(dir, "worktree")
+		expected := "custom/" + contract.WorkspaceSession(sid, key)
+		git(top, "branch", expected)
+		git(top, "worktree", "add", "-q", "-b", "follow-up", w)
+		cmd := typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": sid, "hostId": "local", "payload": M{
+			"retentionTeardown": true, "workingDirectory": top, "workspaceKey": key, "deleteBranch": true,
+			"project": M{"worktree": M{"branchPrefix": "custom"}},
+		}})
+		keep := func(reason string) {
+			t.Helper()
+			got := e.teardownSession(cmd, "c", sid)
+			if got.Removed || str0(got.Reason) != reason || !exists(w) {
+				t.Fatalf("teardown = %+v, reason %q, want kept for %q", got, str0(got.Reason), reason)
+			}
+		}
+		keep("worktree-branch-mismatch")
+		git(w, "switch", "--detach")
+		keep("worktree-branch-mismatch")
+		git(w, "switch", expected)
+		t.Run("transient-probe", func(t *testing.T) {
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			wrapper := filepath.Join(bin, "git")
+			if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+for arg do
+  if [ "$arg" = symbolic-ref ]; then exit 128; fi
+done
+exec fixture-real-git "$@"
+`), 0700); err != nil {
+				t.Fatal(err)
+			}
+			// hardenedGit clears the environment. Resolve the real Git through
+			// a fixture-only executable in the same directory.
+			if err := os.Symlink(realGit, filepath.Join(bin, "fixture-real-git")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			keep("worktree-branch-probe-failed")
+		})
+
+		requests := make(chan contract.HostInventoryRequest, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req contract.HostInventoryRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad fixture request", http.StatusBadRequest)
+				return
+			}
+			requests <- req
+			w.Write([]byte(`{"keep":1,"teardown":[],"unknown":[]}`))
+		}))
+		defer server.Close()
+		e.url = server.URL
+		defer func() { e.url = "" }()
+		e.inventoryPass([]string{e.sessions}, false, nil)
+		select {
+		case req := <-requests:
+			want := contract.InventoryBranchRef{Workspace: contract.WorkspaceDirectory(key), Sha256: sha([]byte("refs/heads/" + expected))}
+			if len(req.Sessions) != 1 || req.Sessions[0].Id != sid || req.Sessions[0].Branches == nil ||
+				req.Sessions[0].Branches.StartedAt <= 0 || !slices.Equal(req.Sessions[0].Branches.Refs, []contract.InventoryBranchRef{want}) {
+				t.Fatalf("inventory = %+v, want branch evidence %+v", req.Sessions, want)
+			}
+		default:
+			t.Fatal("inventory request was not observed")
+		}
+		if got := e.teardownSession(cmd, "c", sid); !got.Removed || exists(w) || got.BranchDeleted == nil || !*got.BranchDeleted {
+			t.Fatalf("corrected teardown = %+v", got)
+		}
+		git(top, "show-ref", "--verify", "refs/heads/follow-up")
+	})
 	for _, tc := range []struct {
 		session       string
 		output        string

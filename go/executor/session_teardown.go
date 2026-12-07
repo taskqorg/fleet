@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -73,9 +74,12 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 		}
 	}
 	if p.Branch == nil || *p.Branch {
-		branch, err := teardownGit(w, "symbolic-ref", "--quiet", "HEAD")
-		if err != nil || branch != "refs/heads/"+sessionBranch(project, workspaceSession(session, key)) {
-			return refusedTeardown("worktree-branch-unknown")
+		ref, err := worktreeHeadRef(w)
+		if err != nil {
+			return refusedTeardown("worktree-branch-probe-failed")
+		}
+		if ref != "refs/heads/"+contract.SessionBranch(project, workspaceSession(session, key)) {
+			return refusedTeardown("worktree-branch-mismatch")
 		}
 	}
 
@@ -96,6 +100,16 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 		data.Reason = new("teardown-failed")
 	}
 	return data
+}
+
+// Git exits 1 for a detached HEAD and reports probe errors separately.
+func worktreeHeadRef(worktree string) (string, error) {
+	ref, err := teardownGit(worktree, "symbolic-ref", "--quiet", "HEAD")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	return ref, err
 }
 
 func withinProjectRoots(path string, roots []string) bool {

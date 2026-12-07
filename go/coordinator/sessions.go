@@ -915,6 +915,7 @@ type teardownFlags struct {
 	mergeRequired                                     bool
 	priorKeep                                         db.KeptTeardownWorkspacesRow
 	outputAbsent                                      bool
+	branchScan                                        *contract.InventoryBranchScan
 }
 
 // legacyTeardownWorkspace recovers the launch settings for a project run that predates dispatch snapshots.
@@ -994,6 +995,21 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if payload.Branch == nil && s.Branch != nil && !*s.Branch { // a session started without a branch (presets.go): its worktree was detached
 		payload.Branch = s.Branch
 	}
+	if f.priorKeep.Reason == "worktree-branch-mismatch" {
+		kept := teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: f.priorKeep.Reason}
+		if f.branchScan == nil || f.priorKeep.At == nil || f.branchScan.StartedAt <= f.priorKeep.At.UnixMilli() {
+			return kept, nil
+		}
+		var project contract.ProjectContext
+		var workspace string
+		_ = json.Unmarshal(payload.WorkspaceKey, &workspace)
+		_ = json.Unmarshal(payload.Project, &project)
+		ref := "refs/heads/" + contract.SessionBranch(project, contract.WorkspaceSession(sid, workspace))
+		expected := contract.InventoryBranchRef{Workspace: contract.WorkspaceDirectory(workspace), Sha256: sha256hex([]byte(ref))}
+		if !slices.Contains(f.branchScan.Refs, expected) {
+			return kept, nil
+		}
+	}
 	rows, err := q.db().SessionTeardownOutputs(q.ctx(), &sid)
 	if err != nil {
 		return nil, err
@@ -1014,13 +1030,9 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if len(f.merges) > 0 && (payload.Branch == nil || *payload.Branch) {
 		var project contract.ProjectContext
 		if json.Unmarshal(payload.Project, &project) == nil {
-			prefix := "fleet"
-			if project.Worktree != nil && project.Worktree.BranchPrefix != nil {
-				prefix = *project.Worktree.BranchPrefix
-			}
 			var workspace string
 			_ = json.Unmarshal(payload.WorkspaceKey, &workspace)
-			payload.MergedHead = f.merges[prefix+"/"+contract.WorkspaceSession(sid, workspace)].Head
+			payload.MergedHead = f.merges[contract.SessionBranch(project, contract.WorkspaceSession(sid, workspace))].Head
 		}
 	}
 	if f.mergeRequired && payload.MergedHead == "" {
@@ -1048,7 +1060,7 @@ func deliveredTeardown(q *Request, taskID string) error {
 		return err
 	}
 	for _, r := range rows {
-		if _, err := inventoryTeardownOf(q, "", r, nil, false); err != nil {
+		if _, err := inventoryTeardownOf(q, "", r, nil, false, nil); err != nil {
 			return err
 		}
 	}

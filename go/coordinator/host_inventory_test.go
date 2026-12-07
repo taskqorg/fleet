@@ -352,6 +352,60 @@ func TestInventoryRetriesOutputTeardownWithNewEvidence(t *testing.T) {
 	inventory(ptr(false), ptr(false), true)
 }
 
+// A keep for a confirmed mismatch survives repeated inventory and delivery.
+// Ambiguous legacy receipts and unavailable probes can be classified again.
+func TestInventoryRetriesBranchTeardownWithFreshEvidence(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "branch-retry-fixture"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "darwin"}, headers); code != 200 {
+		t.Fatalf("fixture poll returned %d", code)
+	}
+	for _, reason := range []string{"worktree-branch-mismatch", "worktree-branch-probe-failed", "worktree-branch-unknown"} {
+		t.Run(reason, func(t *testing.T) {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "failed")
+			lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", task)
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+			lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,session_id,type,event_seq,at,payload)
+				VALUES($1,$2,$3,'teardown',101,to_timestamp(1),jsonb_build_object('data',jsonb_build_object('reason',$4::text,'removed',false)))`,
+				newID(), run, sid, reason)
+
+			inventory := func(branches *contract.InventoryBranchScan, want bool) {
+				t.Helper()
+				code, reply := e.callJSON(t, "POST", "/api/hosts/inventory", doc{"retentionTeardown": true, "sessions": []doc{{
+					"id": sid, "bytes": 0, "changedAt": 1, "workspaces": []string{""}, "branches": branches,
+				}}}, headers)
+				queued, ok := reply["teardown"].([]any)
+				if code != 200 || !ok || (len(queued) == 1) != want {
+					t.Fatalf("inventory = %d %v, want teardown queued = %t", code, reply, want)
+				}
+			}
+			if reason != "worktree-branch-mismatch" {
+				inventory(nil, true)
+				return
+			}
+			inventory(nil, false)
+			wrong := &contract.InventoryBranchScan{StartedAt: 2000, Refs: []contract.InventoryBranchRef{{Sha256: sha256hex([]byte("refs/heads/follow-up"))}}}
+			inventory(wrong, false)
+			inventory(wrong, false)
+			var kept int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT (payload #>> '{inventory,kept}')::int FROM host_observation WHERE id=$1", host).Scan(&kept); err != nil || kept != 1 {
+				t.Fatalf("retained worktree count = %d, err = %v", kept, err)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return deliveredTeardown(q, task) }); err != nil {
+				t.Fatal(err)
+			}
+			correct := sha256hex([]byte("refs/heads/fleet/" + sid))
+			inventory(&contract.InventoryBranchScan{StartedAt: 2000, Refs: []contract.InventoryBranchRef{{Workspace: contract.WorkspaceDirectory("other"), Sha256: correct}}}, false)
+			scan := &contract.InventoryBranchScan{StartedAt: 999, Refs: []contract.InventoryBranchRef{{Sha256: correct}}}
+			inventory(scan, false)
+			scan.StartedAt = 2000
+			inventory(scan, true)
+		})
+	}
+}
+
 // A later snapshot, session update, or a pull request of a fork must not make
 // a previously observed same-repository merge disappear or switch projects.
 func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {

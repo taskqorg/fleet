@@ -32,14 +32,14 @@ LEFT JOIN task t ON t.id = coalesce(s.task_id, (
 -- A keep is scoped to the last execution of each workspace. Recover the
 -- effective proof from the command that produced the latest refusal.
 WITH latest AS (
-  SELECT DISTINCT ON (execution_id) execution_id, id, event_seq,
+  SELECT DISTINCT ON (execution_id) execution_id, id, event_seq, at,
     coalesce(payload->'data'->>'reason', '')::text AS reason,
     coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
   FROM event
   WHERE execution_id = ANY(@ids::text[]) AND type = 'teardown'
   ORDER BY execution_id, at DESC NULLS LAST, seq DESC
 )
-SELECT l.execution_id::text AS run_id, l.reason, l.merged_head,
+SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at,
   (CASE WHEN c.id IS NOT NULL THEN
     CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
       THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)

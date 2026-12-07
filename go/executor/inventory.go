@@ -255,10 +255,19 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	secret, _ := inventorySecret(e.root)
 	keys := make(map[string]map[string]string)
 	for _, en := range entries {
-		direct := filepath.Join(en.root, en.id, "worktree")
+		sessionDir := filepath.Join(en.root, en.id)
+		direct := filepath.Join(sessionDir, "worktree")
+		selected := sessionDir == e.sessionDir(en.id)
 		workspaces := make([]string, 0, len(en.worktrees))
+		var branchRefs []contract.InventoryBranchRef
 		for _, worktree := range en.worktrees {
-			workspaces = append(workspaces, inventoryWorkspaceDirectory(worktree, direct))
+			dir := inventoryWorkspaceDirectory(worktree, direct)
+			workspaces = append(workspaces, dir)
+			if selected {
+				if ref, err := worktreeHeadRef(worktree); err == nil && ref != "" {
+					branchRefs = append(branchRefs, contract.InventoryBranchRef{Workspace: dir, Sha256: sha([]byte(ref))})
+				}
+			}
 		}
 		// Match the existing last-root-wins handling for duplicate session IDs.
 		delete(keys, en.id)
@@ -268,12 +277,21 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 				keys[en.id][inventoryWorkspaceDirectory(w, direct)] = personalOutputKey(secret, e.host, w)
 			}
 		}
-		req.Sessions = append(req.Sessions, contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), ChangedAt: float64(en.changed.UnixMilli()), Output: &en.output, OutputOnly: en.outputOnly, Workspaces: workspaces})
+		s := contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), ChangedAt: float64(en.changed.UnixMilli()), Output: &en.output, OutputOnly: en.outputOnly, Workspaces: workspaces}
+		if len(branchRefs) > 0 {
+			s.Branches = &contract.InventoryBranchScan{StartedAt: startedAt, Refs: branchRefs}
+		}
+		req.Sessions = append(req.Sessions, s)
 	}
 	if secret != nil {
 		req.PersonalOutputKeys = json.RawMessage(enc(keys))
 		if len(enc(req)) > maxRequestBytes {
 			req.PersonalOutputKeys = nil
+		}
+	}
+	if len(enc(req)) > maxRequestBytes {
+		for i := range req.Sessions {
+			req.Sessions[i].Branches = nil
 		}
 	}
 	ctx, cancel := context.WithTimeout(e.baseCtx(), time.Minute)

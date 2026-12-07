@@ -656,7 +656,24 @@
         "changedAt": { "$comment": "ms since epoch of the newest change within two levels", "type": "number" },
         "output": { "$comment": "a worktree of it holds output/", "type": "boolean" },
         "outputOnly": { "$comment": "a worktree's only Git status entry is untracked output/", "type": "boolean" },
-        "workspaces": { "$comment": "owned workspace directory digests, empty string means direct worktree", "type": "array", "items": { "type": "string" } }
+        "workspaces": { "$comment": "owned workspace directory digests, empty string means direct worktree", "type": "array", "items": { "type": "string" } },
+        "branches": { "$ref": "#/$defs/InventoryBranchScan" }
+      }
+    },
+    "InventoryBranchScan": {
+      "type": "object",
+      "required": ["startedAt", "refs"],
+      "properties": {
+        "startedAt": { "$comment": "Host timestamp in epoch milliseconds before scanning symbolic HEADs", "type": "integer" },
+        "refs": { "type": "array", "items": { "$ref": "#/$defs/InventoryBranchRef" } }
+      }
+    },
+    "InventoryBranchRef": {
+      "type": "object",
+      "required": ["workspace", "sha256"],
+      "properties": {
+        "workspace": { "$comment": "workspace directory digest, empty string means direct worktree", "type": "string" },
+        "sha256": { "$comment": "SHA-256 of the full symbolic HEAD ref", "type": "string" }
       }
     },
     "HostInventoryReply": {
