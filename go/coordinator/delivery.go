@@ -1061,6 +1061,8 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 		if at, err := time.Parse(time.RFC3339, mergedAt); err == nil && !at.Before(now.Add(-24*time.Hour)) {
 			items = append(items, mkItem(m, contract.DeliveryStageMerged, mergedAt))
 		}
+		explicitMergeSHA := firstString(m.MergeCommitSHA, m.SquashCommitSHA)
+		mergeSHA := firstString(explicitMergeSHA, m.SHA)
 		delivered = append(delivered, deliveryMergedPR{
 			Repo:             repo,
 			Number:           m.IID,
@@ -1069,13 +1071,13 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			URL:              m.WebURL,
 			Branch:           m.SourceBranch,
 			HeadSHA:          m.SHA,
-			MergeSHA:         firstString(m.MergeCommitSHA, m.SquashCommitSHA, m.SHA),
+			MergeSHA:         mergeSHA,
 			OpenedAt:         deliveryTimestamp(m.CreatedAt),
 			MergedAt:         mergedAt,
 			Stage:            string(contract.DeliveryStageMerged),
 			DeliveredAt:      mergedAt,
 			Delivered:        mergedAt != "",
-			gitLabExactMerge: validCommitSHA(firstString(m.MergeCommitSHA, m.SquashCommitSHA)),
+			gitLabExactMerge: (explicitMergeSHA != "" || m.State == "merged") && validCommitSHA(mergeSHA),
 			gitLabTarget:     m.TargetBranch,
 			gitLabSource:     m.SourceProjectID,
 			ownedHead:        m.SourceProjectID > 0 && m.SourceProjectID == m.TargetProjectID,

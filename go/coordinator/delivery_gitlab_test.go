@@ -19,7 +19,10 @@ import (
 func TestGitLabInstallationEvidence(t *testing.T) {
 	head, merge, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	deploy := gitLabDeployment{DeployJobs: []string{"deploy-dev-next", "deploy-next"}, HealthURL: "https://example.test/api/health"}
-	mr := deliveryMergedPR{MergeSHA: merge, gitLabExactMerge: true, Delivered: true, MergedAt: "2026-12-04T12:00:00.125Z"}
+	// GitLab omits both explicit commit fields for a fast-forward merge.
+	_, merges := gitlabDeliveryStages("example", "gitlab.example.com", "example/project", glRepo{merged: []glMR{{
+		State: "merged", SHA: merge, MergedAt: ptr("2026-12-04T12:00:00.125Z"),
+	}}}, time.Now())
 	for _, tc := range []struct {
 		name, status, pipelineSHA, pipelineRef, at, jobStatus, ancestor, health string
 		want                                                                    bool
@@ -59,7 +62,7 @@ func TestGitLabInstallationEvidence(t *testing.T) {
 					return nil, fmt.Errorf("unexpected read %s", tool)
 				}
 			}
-			proofs, err := observeGitLabInstallation(t.Context(), read, deploy, "main", []deliveryMergedPR{mr},
+			proofs, err := observeGitLabInstallation(t.Context(), read, deploy, "main", merges,
 				func(_ context.Context, _ string) (string, error) { return tc.health, nil })
 			if err != nil || (proofs[merge] != nil) != tc.want {
 				t.Fatalf("installation = %+v, %v", proofs, err)
