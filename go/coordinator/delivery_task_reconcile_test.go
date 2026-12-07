@@ -540,7 +540,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				if tc.displacedCheck {
 					latest = "newer-" + id
 					report(latest, landedAt.Add(2*time.Second), "failed", "")
-					reconcileAt = landedAt.Add(3 * time.Second)
+					reconcileAt = time.Now().Add(time.Second)
 				}
 				const reason = "Invented prior recovery refusal"
 				if !tc.missingReport {
