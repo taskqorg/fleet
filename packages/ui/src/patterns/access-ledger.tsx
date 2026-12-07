@@ -36,8 +36,8 @@ export function AccessLedger(props: {
   refresh?: { count: number; newest?: number; busy: boolean; run: (event: MouseEvent) => void };
   refreshPanel?: JSX.Element;
   needsLoginPanel?: JSX.Element;
-  loginPanel?: JSX.Element;
-  inlinePanel?: (item: Item) => JSX.Element;
+  loginPanel?: (itemId: string, hostId: string) => JSX.Element;
+  inlinePanel?: (itemId: string) => JSX.Element;
 }) {
   const items = () => props.items;
   const selected = () => props.selection;
@@ -110,7 +110,8 @@ export function AccessLedger(props: {
               <For each={rows()} keyed={row => row.id}>{item => {
                 const id = item().id;
                 const isSelected = () => selected()?.id === id;
-                const host = () => item().hosts?.find(h => h.hostId === selected()?.hostId);
+                const selectedHostId = () => selected()?.hostId;
+                const host = () => item().hosts?.find(h => h.hostId === selectedHostId());
                 const usage = () => [item().limit?.text, !item().hosts?.length && item().where,
                   item().usedBy?.length ? `${item().usedBy!.length} ${item().usedBy!.length === 1 ? 'profile' : 'profiles'}` : ''].filter(Boolean).join(' · ');
                 const panelId = `access-details-${encodeURIComponent(id)}`;
@@ -196,10 +197,10 @@ export function AccessLedger(props: {
                           <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly kind="quiet"
                             disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item(), h())} />
                         </div>
-                        <Show when={login() && props.activeLogin?.source !== 'needs'}>{props.loginPanel}</Show>
+                        {props.loginPanel?.(id, selectedHostId()!)}
                         <Show when={props.hostError?.key === `${id}:host:${h().hostId}`}><ErrorBanner text={props.hostError!.text} /></Show>
                       </>}</Show>
-                      {props.inlinePanel?.(item())}
+                      {props.inlinePanel?.(id)}
                     </td></TableRow>
                   </Show>
                 </>;

@@ -6,7 +6,7 @@ import { accessFixture } from './fixture.ts';
 export default function Scene() {
   const snapshot = accessFixture(NOW);
   const [selection, setSelection] = createSignal<AccessSelection>();
-  const [login, setLogin] = createSignal<AccessSelection>();
+  const [login, setLogin] = createSignal<AccessSelection & { source: 'needs' | 'row' }>();
   const [panel, setPanel] = createSignal('');
   const [notice, setNotice] = createSignal('');
   let opener: HTMLElement | undefined;
@@ -31,6 +31,13 @@ export default function Scene() {
     setPanel(label);
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close]')?.focus());
   };
+  const loginForm = (hostId: string | undefined) => <DetailSection title={`Sign in on ${hostId}`}>
+    <div class="stack">
+      <span class="muted">Provider sign-in · simulation</span>
+      <TextField label="Authorization code" type="password" value="" onChange={() => {}} />
+      <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close-login" onClick={close} /></div>
+    </div>
+  </DetailSection>;
   return <article class="detail access-ledger-page" data-ui="detail" aria-label="Access">
     <DetailHead title="Access" state={<span class="muted">{snapshot.counts.works} work · {snapshot.counts.notAdded} not added</span>}
       actions={<>
@@ -50,22 +57,19 @@ export default function Scene() {
         openPanel(item.next?.label ?? 'Details', event);
       }}
       check={(item, host) => setNotice(`${host?.hostId ?? item.name} checked in the preview.`)}
-      signIn={(item, host, event) => {
+      signIn={(item, host, event, source) => {
         remember(event);
         const target = { id: item.id, hostId: host.hostId };
-        setSelection(target);
-        setLogin(target);
+        if (source === 'row') setSelection(target);
+        setLogin({ ...target, source });
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close-login]')?.focus());
       }}
       action={(item, action, event) => openPanel(action === 'open' ? `${item.name} settings` : action === 'limit' ? 'Limit' : item.next?.label ?? 'Details', event)}
-      loginPanel={<DetailSection title={`Sign in on ${login()?.hostId}`}>
-          <div class="stack">
-            <span class="muted">Provider sign-in · simulation</span>
-            <TextField label="Authorization code" type="password" value="" onChange={() => {}} />
-            <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close-login" onClick={close} /></div>
-          </div>
-      </DetailSection>}
-      inlinePanel={item => <Show when={selection()?.id === item.id && panel() && panel() !== 'Add access'}>
+      needsLoginPanel={<Show when={login()?.source === 'needs'}>{loginForm(login()?.hostId)}</Show>}
+      loginPanel={(itemId, hostId) => <Show when={login()?.source === 'row' && login()?.id === itemId && login()?.hostId === hostId}>
+        {loginForm(hostId)}
+      </Show>}
+      inlinePanel={itemId => <Show when={selection()?.id === itemId && panel() && panel() !== 'Add access'}>
         <DetailSection title={panel()}>
           <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close" onClick={close} /></div>
         </DetailSection>
