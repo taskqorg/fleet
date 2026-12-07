@@ -162,6 +162,28 @@ WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
 -- name: ProblemQuestionOpen :one
 SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open');
 
+-- name: TaskRecoveryAuthorityDecision :one
+-- The caller attests that this decision blocks retry. Verify its identity and its relationship to the current work.
+-- Keep both rows stable through failure settlement. An in-flight answer or Problem update asks the caller to recheck.
+SELECT coalesce(q.code, q.id)::text AS decision
+FROM question q JOIN problem p ON p.id = q.data->>'problemId' AND p.question_id = q.id
+WHERE q.id = sqlc.arg(question_id)::text
+ AND q.state = 'open' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
+ AND p.state = 'open' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
+ AND (p.project_id IS NULL OR p.project_id = sqlc.narg(project_id)::text)
+ AND (q.project_id IS NULL OR q.project_id = sqlc.narg(project_id)::text)
+ AND (q.task_id IS NULL OR q.task_id = sqlc.arg(task_id)::text)
+ AND q.data->>'escalation' IN ('authority', 'only-you')
+ AND (
+  q.task_id = sqlc.arg(task_id)::text
+  OR p.work IN (SELECT c.code FROM entity_code c WHERE c.type = 'T' AND c.entity_id = sqlc.arg(task_id)::text)
+  OR EXISTS (
+   SELECT 1 FROM execution e WHERE e.id = sqlc.arg(execution_id)::text AND e.task_id = sqlc.arg(task_id)::text
+   AND e.data->'report'->>'summary' ~ ('\mP-' || p.seq || '\M')
+  )
+)
+FOR SHARE OF p, q NOWAIT;
+
 -- name: ProblemOwnerName :one
 -- A problem owner's display name (problemOut): one light read, not the bot page's.
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;

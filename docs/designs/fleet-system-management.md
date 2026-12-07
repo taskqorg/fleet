@@ -148,6 +148,8 @@ The assigned duty bot uses `problem_recover {id, action, reason}` against a curr
 
 A project task operator acting directly may use `retry`, `offer` and `fail` on the project's task recovery Problems. A scoped operator needs current access to the project and must direct the task. A full-access operator can act across projects. The coordinator applies the same eligibility checks as for duty and audits the actual caller. Project duty retains `supersede` and ownership of the Problem until it is resolved. Pending installation and verified delivery follow the ordinary task reducer.
 
+When failing a task whose retry depends on a Problem's open `authority` or `only-you` escalation, include `authorityQuestionId` and describe the prerequisite in `reason`. Follow [failed-task triage](../contracts/task-lifecycle.md#failed-task-triage).
+
 Before calling `problem_recover`, the assigned duty bot or authorized task operator reads `problem_get`. Its read-only `recovery` guidance distinguishes a closed or stale Problem from a current one and shows each action's eligibility or specific blocker from retained evidence. The duty bot can check supersession by passing the candidate `sourceTaskId` and `prUrl`. Eligibility applies to the observed snapshot, and the mutation rechecks current state under its locks.
 
 The preview checks active work linked to the task directly or through a task session. It also checks delegated executions and pipeline jobs linked through that work.

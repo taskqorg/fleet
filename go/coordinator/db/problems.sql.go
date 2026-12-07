@@ -1311,6 +1311,48 @@ func (q *Queries) TaskHasOwnedOpenProblem(ctx context.Context, arg TaskHasOwnedO
 	return exists, err
 }
 
+const taskRecoveryAuthorityDecision = `-- name: TaskRecoveryAuthorityDecision :one
+SELECT coalesce(q.code, q.id)::text AS decision
+FROM question q JOIN problem p ON p.id = q.data->>'problemId' AND p.question_id = q.id
+WHERE q.id = $1::text
+ AND q.state = 'open' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
+ AND p.state = 'open' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
+ AND (p.project_id IS NULL OR p.project_id = $2::text)
+ AND (q.project_id IS NULL OR q.project_id = $2::text)
+ AND (q.task_id IS NULL OR q.task_id = $3::text)
+ AND q.data->>'escalation' IN ('authority', 'only-you')
+ AND (
+  q.task_id = $3::text
+  OR p.work IN (SELECT c.code FROM entity_code c WHERE c.type = 'T' AND c.entity_id = $3::text)
+  OR EXISTS (
+   SELECT 1 FROM execution e WHERE e.id = $4::text AND e.task_id = $3::text
+   AND e.data->'report'->>'summary' ~ ('\mP-' || p.seq || '\M')
+  )
+)
+FOR SHARE OF p, q NOWAIT
+`
+
+type TaskRecoveryAuthorityDecisionParams struct {
+	QuestionID  string
+	ProjectID   *string
+	TaskID      string
+	ExecutionID string
+}
+
+// The caller attests that this decision blocks retry. Verify its identity and its relationship to the current work.
+// Keep both rows stable through failure settlement. An in-flight answer or Problem update asks the caller to recheck.
+func (q *Queries) TaskRecoveryAuthorityDecision(ctx context.Context, arg TaskRecoveryAuthorityDecisionParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryAuthorityDecision,
+		arg.QuestionID,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.ExecutionID,
+	)
+	var decision string
+	err := row.Scan(&decision)
+	return decision, err
+}
+
 const taskRecoveryProblems = `-- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=$1::text
