@@ -225,12 +225,16 @@ test('remote verification recovers missing staging from the uploader spool', asy
   await until(() => failedVerifications() >= 2 || undefined, 'the old key recheck finished after the denied probe', deadline.signal);
   missing.holdNextProbe = true;
   missing.denyProbe = false;
-  const staleRenew = uploader.post('artifacts/renew', request);
-  await until(() => missing.staleProbeStarted || undefined, 'second renewal is probing the old key', deadline.signal);
-  await until(() => missing.newStage || undefined, 'owner re-uploaded retained bytes', deadline.signal);
-  assert.notEqual(missing.newStage, missing.stage);
-  missing.staleProbe.release();
-  assert.deepEqual(await staleRenew, {status: 200, body: {state: 'pending'}}, 'a late missing-key probe cannot recover the replacement');
+  const [staleRenew] = await Promise.all([
+    uploader.post('artifacts/renew', request),
+    (async () => {
+      await until(() => missing.staleProbeStarted || undefined, 'second renewal is probing the old key', deadline.signal);
+      await until(() => missing.newStage || undefined, 'owner re-uploaded retained bytes', deadline.signal);
+      assert.notEqual(missing.newStage, missing.stage);
+      missing.staleProbe.release();
+    })(),
+  ]);
+  assert.deepEqual(staleRenew, {status: 200, body: {state: 'pending'}}, 'a late missing-key probe cannot recover the replacement');
   assert.deepEqual(ok(await verifier.post('artifacts/verified', {
     ...request, stagingKey: missing.stage.slice('/fleet/'.length), sha256: '0'.repeat(64),
   })), {state: 'unknown'}, 'the old digest cannot fail the replacement reservation');

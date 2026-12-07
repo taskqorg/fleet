@@ -173,7 +173,14 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
       signalGroup('SIGKILL');
       if (!await waitForGroup()) throw Error('Coordinator process group did not stop');
     }
-    await gone;
+    server?.stderr?.destroy();
+    const timer = new AbortController();
+    try {
+      const closed = await Promise.race([gone.then(() => true), delay(cleanupTimeoutMs, false, {signal: timer.signal})]);
+      if (!closed) throw Error('Coordinator launcher did not close');
+    } finally {
+      timer.abort();
+    }
     server = undefined;
   };
   const stop = async () => {
