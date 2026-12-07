@@ -520,6 +520,112 @@ func (e *executor) release(execution string) error {
 	return err
 }
 
+// Reap on the command loop, which owns e.live and serializes launch, stop and
+// release. The drain listener can keep reading the journal without racing them.
+func (e *executor) reapOrphanedLaunches() error {
+	type launch struct {
+		execution string
+		group     int
+	}
+	rows, err := e.db.Query(`SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
+		WHERE c.id IS NULL OR c.terminal=1`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var orphans []launch
+	for rows.Next() {
+		var l launch
+		if err := rows.Scan(&l.execution, &l.group); err != nil {
+			return err
+		}
+		if e.live[l.execution] == nil {
+			orphans = append(orphans, l)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range orphans {
+		ready, err := e.orphanedLaunchGone(l.execution, l.group)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			continue
+		}
+		if err := e.release(l.execution); err != nil {
+			return err
+		}
+		removeRunFiles(e.root, l.execution)
+		removeWorkerDir(e.root, l.execution)
+	}
+	return nil
+}
+
+func (e *executor) orphanedLaunchGone(execution string, group int) (bool, error) {
+	wdir := workerDirFor(e.root, execution)
+	if alive, err := workerLockAlive(wdir); alive || err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if group < 0 || group > 0 && !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+		return false, nil
+	}
+	// The worker can record descendants and guardians before the poller
+	// imports them into SQLite. A missing log is normal for older launches.
+	owned, err := workerPIDLines(filepath.Join(wdir, "owned.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	for pid, id := range owned {
+		if !gone(pid, id) {
+			return false, nil
+		}
+	}
+	mcp, err := workerPIDLines(filepath.Join(wdir, "mcp_groups.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	for pid, id := range mcp {
+		if !gone(pid, id) || !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+			return false, nil
+		}
+	}
+	rows, err := e.db.Query(`SELECT pid, identity, 0 FROM owned WHERE execution=?
+		UNION ALL SELECT pid, identity, 1 FROM mcp_groups WHERE execution=?`, execution, execution)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	hasOwned := len(owned) != 0
+	for rows.Next() {
+		var pid int
+		var id string
+		var guardian bool
+		if err := rows.Scan(&pid, &id, &guardian); err != nil {
+			return false, err
+		}
+		if pid <= 0 || id == "" || !gone(pid, id) || guardian && !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+			return false, nil
+		}
+		hasOwned = hasOwned || !guardian
+	}
+	// A launch without process identities can still be in the spawn window.
+	if err := rows.Err(); err != nil || !hasOwned {
+		return false, err
+	}
+	marked, err := markedProcesses(e.root)
+	if err != nil {
+		return false, nil
+	}
+	for _, p := range marked {
+		if p.execution == execution {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (e *executor) commandBody(id string, onlyOpen bool) (string, bool) {
 	q := "SELECT body FROM commands WHERE id=?"
 	if onlyOpen {

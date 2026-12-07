@@ -657,7 +657,13 @@ func (e *executor) heldPoll() (*pollReply, error) {
 }
 
 func (e *executor) tick() error {
-	return e.tickProcesses()
+	if err := e.tickProcesses(); err != nil {
+		return err
+	}
+	if e.updateDrain.Draining() {
+		return e.reapOrphanedLaunches()
+	}
+	return nil
 }
 
 func (e *executor) tickProcesses() error {
@@ -671,7 +677,7 @@ func (e *executor) tickProcesses() error {
 		}
 		if done {
 			// A terminal command can still need process reconciliation. Keep its
-			// launch fence and process identities for startup cleanup.
+			// launch fence and identities for startup cleanup or drain-time reaping.
 			retainScript := personalScriptJob(l.command) && (l.cleanupUnknown ||
 				(l.workerExit != nil && scriptExitUnconfirmed(l.workerExit)))
 			if !retainScript && (l.workerExit == nil || !l.workerExit.ProcessesUnresolved) {
