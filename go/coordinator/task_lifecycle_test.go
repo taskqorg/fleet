@@ -1033,6 +1033,46 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if err := json.Unmarshal(takenCommand.Payload, &takenStart); err != nil || takenStart.HideQueueList != nil {
 		t.Fatalf("a machine-held subscription must keep the person's queue discovery: %v", err)
 	}
+	t.Run("task reassignment preserves the conversation director during dispatch", func(t *testing.T) {
+		task := newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
+			VALUES($1,'Reassigned before dispatch',$2,'queued',$3,$3)`, task, project, original)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := taskAutoStart(q); err != nil {
+				return err
+			}
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
+			if err != nil {
+				return err
+			}
+			// A task's take history can differ from the queued run's and the session's.
+			if err := q.db().TaskSetDirector(q.ctx(), db.TaskSetDirectorParams{
+				ID: task, DirectedBy: ptr(testOwnerEmail), TakenFrom: ptr(original),
+			}); err != nil {
+				return err
+			}
+			run, err := executionGetAs[dispatchExecution](q, latest.ID)
+			if err != nil {
+				return err
+			}
+			command, err := e.app.startCommand(q, &run, host, &resolvedAccount{
+				AccountID: "invented-machine-account", Holder: machine, Taken: true, Binding: ptr("invented-machine-binding"),
+			})
+			if err != nil {
+				return err
+			}
+			session, err := dispatchSessionByID(q, command.SessionID)
+			if err != nil {
+				return err
+			}
+			if command.ID == "" || deref(session.row.DirectedBy) != original || len(session.WorkspaceSnapshots) == 0 {
+				t.Fatalf("start %q, director %q, workspace snapshots %d", command.ID, deref(session.row.DirectedBy), len(session.WorkspaceSnapshots))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	otherSession := newID()
 	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by) VALUES ($1,$2,$3)`, otherSession, project, original)
 	for _, session := range []string{sid, otherSession} {

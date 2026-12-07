@@ -995,6 +995,25 @@ func (q *Queries) DispPurgesPending(ctx context.Context) ([]DispPurgesPendingRow
 	return items, nil
 }
 
+const dispQueuedForFailure = `-- name: DispQueuedForFailure :one
+SELECT project_id, task_id FROM execution
+WHERE id=$1 AND host_id IS NULL AND state='preparing' AND kind='agent_run'
+ AND tombstoned_at IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'
+FOR UPDATE
+`
+
+type DispQueuedForFailureRow struct {
+	ProjectID *string
+	TaskID    *string
+}
+
+func (q *Queries) DispQueuedForFailure(ctx context.Context, id string) (DispQueuedForFailureRow, error) {
+	row := q.db.QueryRow(ctx, dispQueuedForFailure, id)
+	var i DispQueuedForFailureRow
+	err := row.Scan(&i.ProjectID, &i.TaskID)
+	return i, err
+}
+
 const dispQueuedHostJobsByHost = `-- name: DispQueuedHostJobsByHost :many
 SELECT host_id::text AS host_id, count(*)::int AS n FROM execution
 WHERE host_id IS NOT NULL AND kind = 'host_job' AND state = 'preparing'

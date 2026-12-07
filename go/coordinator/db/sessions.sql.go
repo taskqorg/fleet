@@ -426,7 +426,7 @@ ON CONFLICT(id) DO UPDATE SET
  task_id=excluded.task_id,
  host_id=excluded.host_id,
  actor=excluded.actor,
- directed_by=excluded.directed_by,
+ directed_by=coalesce(session.directed_by, excluded.directed_by),
  director_access_revoked_at=excluded.director_access_revoked_at,
  parent_execution_id=excluded.parent_execution_id,
  created_by_execution_id=excluded.created_by_execution_id,
