@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 
 	"fleet/contract"
 	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 // A completed turn must release the worker and deliver a terminal receipt even
@@ -23,6 +25,26 @@ func TestWorkerFinalizesCompletedTurnWithLiveDescendant(t *testing.T) {
 	t.Run("server ignores stdin EOF", func(t *testing.T) {
 		testCompletedTurnShutdown(t, "wait", "unknown")
 	})
+}
+
+// A pending settlement check can recover before grace expires. Its cause is
+// diagnostic only if the worker eventually has to report cleanup unknown.
+func TestWorkerSettlementCause(t *testing.T) {
+	scanErr := errors.New("invented process scan error")
+	for _, tc := range []struct {
+		alive bool
+		err   error
+		want  workerCleanupCause
+	}{
+		{want: ""},
+		{alive: true, want: cleanupProcessesRemaining},
+		{err: scanErr, want: cleanupSettlementScan},
+		{err: identityUnknown{pid: 123, err: scanErr}, want: cleanupIdentityUnreadable},
+	} {
+		if got := workerSettlementCause(tc.alive, tc.err); got != tc.want {
+			t.Errorf("settlement cause = %q, want %q", got, tc.want)
+		}
+	}
 }
 
 // A proven pre-turn refusal fails after cleanup. An unclassified protocol
@@ -100,6 +122,13 @@ func testCompletedTurnShutdown(t *testing.T, afterEOF, wantReceipt string) {
 	e, root := scriptExecutor(t)
 	defer e.db.Close()
 	const execution, cid, sid = "completed-turn", "start-command", "session"
+	var ended *obs.Span
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "execution" && s.ExecutionID != nil && *s.ExecutionID == execution {
+			ended = s
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
 	dir := e.commandDir(sid, "")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -200,6 +229,17 @@ read -r line
 		t.Fatal(err)
 	}
 	settle(t, e, execution)
+	if ended == nil {
+		t.Fatal("execution span missing")
+	}
+	if wantReceipt == "unknown" {
+		if ended.Attrs["fleet.worker.cleanup.stage"] != "shutdown_grace" ||
+			ended.Attrs["fleet.worker.cleanup.reason"] != "harness_exit_unconfirmed" || ended.Attrs["fleet.command_id"] != cid {
+			t.Fatalf("shutdown cause must join the original start receipt: %v", ended.Attrs)
+		}
+	} else if ended.Attrs["fleet.worker.cleanup.stage"] != "" || ended.Attrs["fleet.worker.cleanup.reason"] != "" {
+		t.Fatalf("settled worker published a cleanup cause: %v", ended.Attrs)
+	}
 	if got := lastReceipt(e, cid); got != wantReceipt {
 		t.Fatalf("receipt = %q, want %q", got, wantReceipt)
 	}

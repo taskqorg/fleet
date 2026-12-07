@@ -101,6 +101,7 @@ type workerExit struct {
 	ExitCode            *int64                             `json:"exitCode,omitempty"`
 	StdoutClosed        bool                               `json:"stdoutClosed"`
 	CleanupUnknown      bool                               `json:"cleanupUnknown"`
+	CleanupCause        workerCleanupCause                 `json:"cleanupCause,omitempty"`
 	ProcessesUnresolved bool                               `json:"processesUnresolved,omitempty"`
 	TimedOut            bool                               `json:"timedOut"`
 	Stopped             bool                               `json:"stopped"`
@@ -116,6 +117,60 @@ type workerExit struct {
 	PeakRSS             uint64                             `json:"peakRss"`
 	Resources           *contract.ExecutionResourceSummary `json:"resources,omitempty"`
 	StderrTail          *string                            `json:"stderrTail,omitempty"`
+}
+
+// The exit record carries only a fixed reason code. stage also validates codes read from disk.
+type workerCleanupCause string
+
+const (
+	cleanupScanFailed         workerCleanupCause = "process_scan_failed"
+	cleanupSettlementScan     workerCleanupCause = "settlement_scan_failed"
+	cleanupIdentityUnreadable workerCleanupCause = "owned_identity_unreadable"
+	cleanupProcessesRemaining workerCleanupCause = "owned_processes_remaining"
+	cleanupHarnessExit        workerCleanupCause = "harness_exit_unconfirmed"
+	cleanupMCPOwnerClose      workerCleanupCause = "owner_close_failed"
+	cleanupGroupUnconfirmed   workerCleanupCause = "group_cleanup_unconfirmed"
+	cleanupOwnedFailed        workerCleanupCause = "owned_cleanup_failed"
+	cleanupProtocolFailed     workerCleanupCause = "protocol_outcome_unconfirmed"
+)
+
+func (c workerCleanupCause) stage() string {
+	switch c {
+	case cleanupScanFailed:
+		return "observe_owned"
+	case cleanupSettlementScan, cleanupIdentityUnreadable, cleanupProcessesRemaining:
+		return "settle_owned"
+	case cleanupHarnessExit:
+		return "shutdown_grace"
+	case cleanupMCPOwnerClose:
+		return "mcp_owner"
+	case cleanupGroupUnconfirmed:
+		return "mcp_groups"
+	case cleanupOwnedFailed:
+		return "cleanup_owned"
+	case cleanupProtocolFailed:
+		return "protocol"
+	}
+	return ""
+}
+
+func (c *workerCleanupCause) remember(first workerCleanupCause) {
+	if *c == "" {
+		*c = first
+	}
+}
+
+func workerSettlementCause(alive bool, err error) workerCleanupCause {
+	var unknown identityUnknown
+	switch {
+	case errors.As(err, &unknown):
+		return cleanupIdentityUnreadable
+	case err != nil:
+		return cleanupSettlementScan
+	case alive:
+		return cleanupProcessesRemaining
+	}
+	return ""
 }
 
 type workerMCPStore struct {
@@ -635,6 +690,7 @@ func runWorker(args []string) error {
 	}
 
 	lines := make(chan string, 1024)
+	var stdoutEOF bool
 	l.lines = lines
 	if protocol {
 		l.wire = &wire{session: sess, stdin: stdin, log: outLog}
@@ -649,7 +705,7 @@ func runWorker(args []string) error {
 	if spec.Kind == "harness" {
 		w := l.wire
 		acpProto := spec.ACP
-		errtrack.Go("worker.stdout", func() { readStdout(pr, rawLog, w, acpProto, lines) })
+		errtrack.Go("worker.stdout", func() { readStdout(pr, rawLog, w, acpProto, lines, &stdoutEOF) })
 	} else {
 		close(lines)
 	}
@@ -666,11 +722,16 @@ func runWorker(args []string) error {
 
 	var mu sync.Mutex
 	var closedSock atomic.Bool
+	var cleanupCause workerCleanupCause // protected by mu
+	markCleanupUnknown := func(cause workerCleanupCause) {
+		l.cleanupUnknown = true
+		cleanupCause.remember(cause)
+	}
 	mcpCleanupAttempted := false // protected by mu
 	killOwned := func() error {
 		if protocol {
 			if l.observe() != nil {
-				l.cleanupUnknown = true
+				markCleanupUnknown(cleanupScanFailed)
 			}
 			proc.Kill()
 			if !mcpCleanupAttempted {
@@ -709,7 +770,7 @@ func runWorker(args []string) error {
 					if killOwned() == nil {
 						resp.Ok, resp.Accepted = true, true
 					} else {
-						l.cleanupUnknown = true
+						markCleanupUnknown(cleanupOwnedFailed)
 					}
 					mu.Unlock()
 					if resp.Accepted {
@@ -738,7 +799,7 @@ func runWorker(args []string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if l.observe() != nil {
-			l.cleanupUnknown = true
+			markCleanupUnknown(cleanupScanFailed)
 		}
 		added := map[int]string{}
 		for pid, id := range l.owned {
@@ -787,7 +848,8 @@ func runWorker(args []string) error {
 		}
 		mu.Lock()
 		if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && (!protocol || !preTurnRejected(event)) {
-			l.cleanupUnknown, l.stopped = true, true
+			markCleanupUnknown(cleanupProtocolFailed)
+			l.stopped = true
 		}
 		if projection["completed"] == true {
 			l.completed = true
@@ -813,7 +875,15 @@ func runWorker(args []string) error {
 		mu.Lock()
 		mcpCleanupAttempted = true
 		ownedErr := l.cleanup()
-		l.cleanupUnknown = l.cleanupUnknown || closeErr != nil || groupErr != nil || ownedErr != nil
+		if closeErr != nil {
+			markCleanupUnknown(cleanupMCPOwnerClose)
+		}
+		if groupErr != nil {
+			markCleanupUnknown(cleanupGroupUnconfirmed)
+		}
+		if ownedErr != nil {
+			markCleanupUnknown(cleanupOwnedFailed)
+		}
 		mu.Unlock()
 		if ownedErr != nil {
 			l.seq++
@@ -843,15 +913,17 @@ func runWorker(args []string) error {
 	var shutdownC <-chan time.Time
 	stdoutInterrupted := false
 	processesSettled, processesUnresolved := false, false
+	var settlementCause workerCleanupCause
 	checkProcesses := func() {
 		mu.Lock()
 		defer mu.Unlock()
 		alive, err := l.aliveOwned()
-		var unknown identityUnknown
+		settlementCause = workerSettlementCause(alive, err)
 		if err == nil {
 			processesSettled = !alive
-		} else if !protocol && !errors.As(err, &unknown) {
-			processesSettled, l.cleanupUnknown = true, true
+		} else if !protocol && settlementCause == cleanupSettlementScan {
+			processesSettled = true
+			markCleanupUnknown(settlementCause)
 		}
 	}
 	for {
@@ -892,11 +964,14 @@ func runWorker(args []string) error {
 					stdoutInterrupted = true
 					_ = pr.Close()
 				}
+				if !processesSettled {
+					cleanupCause.remember(settlementCause)
+				}
 				processesUnresolved = processesUnresolved || !processesSettled
 				processesSettled = true
 				l.cleanupUnknown = l.cleanupUnknown || processesUnresolved || stdoutInterrupted
 			} else if !l.exitedNow() {
-				l.cleanupUnknown = true
+				markCleanupUnknown(cleanupHarnessExit)
 				_ = killOwned()
 			}
 			mu.Unlock()
@@ -908,7 +983,7 @@ func runWorker(args []string) error {
 				l.seq++
 				_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: string(contract.FleetEventTypeScriptTimeout), Data: json.RawMessage(enc(contract.ScriptTimeout{TimeoutMs: l.timeoutMs}))})
 				if killOwned() != nil {
-					l.cleanupUnknown = true
+					markCleanupUnknown(cleanupOwnedFailed)
 				}
 			}
 			mu.Unlock()
@@ -949,6 +1024,10 @@ func runWorker(args []string) error {
 		cpu += c
 	}
 	cleanupUnknown := l.cleanupUnknown
+	var exitCleanupCause workerCleanupCause
+	if stdoutEOF && !stdoutInterrupted {
+		exitCleanupCause = cleanupCause
+	}
 	timedOut := l.timedOut
 	stopped := l.stopped
 	completed := l.completed
@@ -969,6 +1048,7 @@ func runWorker(args []string) error {
 		ExitCode:            code,
 		StdoutClosed:        l.eof && !stdoutInterrupted,
 		CleanupUnknown:      cleanupUnknown,
+		CleanupCause:        exitCleanupCause,
 		ProcessesUnresolved: processesUnresolved,
 		TimedOut:            timedOut,
 		Stopped:             stopped,

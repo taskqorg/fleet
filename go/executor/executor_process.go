@@ -88,7 +88,7 @@ func preTurnRejected(event M) bool {
 }
 
 // readStdout journals every stdout line (raw log, fsync per line), then either passes it on or feeds the protocol.
-func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan<- string) {
+func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan<- string, eof *bool) {
 	defer close(out)
 	defer r.Close()
 	defer rawLog.Close()
@@ -105,6 +105,9 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 	sc := bufio.NewReader(r)
 	for {
 		line, err := sc.ReadString('\n')
+		if err == io.EOF {
+			*eof = true // The caller reads this only after the output channel closes.
+		}
 		if line == "" && err != nil {
 			break
 		}

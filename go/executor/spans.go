@@ -521,6 +521,13 @@ func executionSpan(execution string, l *live) {
 		case !l.workerExit.Succeeded || l.workerExit.CleanupUnknown:
 			s.Fail("internal")
 		}
+		if ex := l.workerExit; ex.StdoutClosed && ex.CleanupUnknown {
+			if stage := ex.CleanupCause.stage(); stage != "" {
+				s.Set("fleet.worker.cleanup.stage", stage)
+				s.Set("fleet.worker.cleanup.reason", string(ex.CleanupCause))
+				s.Set("fleet.command_id", c.Id())
+			}
+		}
 		s.Set("fleet.orphans", strconv.Itoa(l.workerExit.Orphans))
 		s.End(nil)
 		return
