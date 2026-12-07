@@ -357,6 +357,41 @@ func (q *Queries) TaskWorkStallProblem(ctx context.Context, dollar_1 string) (Pr
 	return i, err
 }
 
+const workStallAnsweredRoute = `-- name: WorkStallAnsweredRoute :one
+SELECT coalesce((
+  SELECT coalesce(q.code, q.id) FROM question q
+  WHERE q.task_id = $1::text AND q.project_id IS NOT DISTINCT FROM $2::text
+    AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
+    AND q.addressed_to = $3::text AND q.answered_by = $3::text
+    AND q.options ? q.answer
+    AND q.data @> '{"humanOnly":true,"stallEscalation":true}'::jsonb
+    AND q.data->>'escalation' IN ('authority', 'only-you')
+    AND q.data->'stallKey'->>'TaskID' = $1::text
+    AND q.data->'stallKey'->>'ExecutionID' = $4::text
+  ORDER BY q.answered_at DESC, q.seq DESC LIMIT 1
+), '')::text AS decision
+`
+
+type WorkStallAnsweredRouteParams struct {
+	TaskID      string
+	ProjectID   *string
+	OwnerEmail  string
+	ExecutionID string
+}
+
+// Lease expiry changes the stall kind, while the owner choice still applies to the retained worker execution.
+func (q *Queries) WorkStallAnsweredRoute(ctx context.Context, arg WorkStallAnsweredRouteParams) (string, error) {
+	row := q.db.QueryRow(ctx, workStallAnsweredRoute,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.OwnerEmail,
+		arg.ExecutionID,
+	)
+	var decision string
+	err := row.Scan(&decision)
+	return decision, err
+}
+
 const workStallDecisionSeen = `-- name: WorkStallDecisionSeen :one
 SELECT EXISTS (
   SELECT 1 FROM question q

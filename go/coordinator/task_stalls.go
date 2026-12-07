@@ -531,7 +531,10 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if !current {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
-		if p.QuestionID == nil && p.Phase != "working" {
+		if p.QuestionID != nil {
+			return withdrawDecidedRecoveryLeaseCard(q, p)
+		}
+		if p.Phase != "working" {
 			_, err := askWorkStallDecision(q, p, "")
 			return err
 		}
