@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +17,118 @@ import (
 	"fleet/harnessrelease"
 	"fleet/obs"
 )
+
+// Requirement: Working areas in docs/execution-continuity.md. A missing Git worktree
+// can still reserve the session branch and hold its only staged copy.
+func TestNativeStartProtectsWorktreeRegistration(t *testing.T) {
+	e, root := scriptExecutor(t)
+	defer e.db.Close()
+	repo := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := hardenedGit(append([]string{"-C", dir, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("fixture git %v failed: %v", args[0], err)
+		}
+		return string(out)
+	}
+	git(repo, "init", "-q", "-b", "main")
+	git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+	home := t.TempDir()
+	harness := filepath.Join(root, "codex-fixture")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registry := mustWriteCleanup(t, filepath.Join(root, "accounts.json"), enc(M{"fixture": M{
+		"harness": "codex", "home": home, "nativeHome": home, "executable": harness,
+	}}))
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+	t.Setenv("FLEET_PROJECT_ROOTS", repo)
+
+	start := func(t *testing.T, id, session, want string) {
+		t.Helper()
+		payload := M{"workingDirectory": repo, "model": "gpt-6.1-sol", "effort": "low",
+			"account": "fixture", "text": "fixture", "project": M{"scripts": M{"setup": "exit 42"}}}
+		if err := e.run(M{"id": id, "executionId": id, "sessionId": session, "kind": "start", "payload": payload}); err != nil {
+			t.Fatal(err)
+		}
+		got := failureReasons(t, e, id)
+		if !slices.Equal(got, []string{want}) || lastReceipt(e, id) != "failed" || len(e.live) != 0 {
+			t.Fatalf("want preparation failure %q before launch, got %q", want, got)
+		}
+	}
+	read := func(t *testing.T, path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, tc := range []struct {
+		name, want                string
+		missing, locked, intended bool
+	}{
+		{name: "missing-legacy", missing: true, want: "worktree-registration-prunable: Git still reserves the session branch. Restore the registered worktree or verify recovery of its files and Git state before releasing the registration"},
+		{name: "locked-missing", missing: true, locked: true, want: "worktree-registration-locked: Git protects the session branch with a worktree lock"},
+		{name: "live", want: "worktree-registration-in-use: Git already registers the session branch"},
+		{name: "registered-target", intended: true, want: "worktree-registration-prunable: Git still reserves the intended workspace. Restore the registered worktree or verify recovery of its files and Git state before releasing the registration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := filepath.Join(e.commandDir(tc.name, ""), "worktree")
+			legacy := filepath.Join(t.TempDir(), "legacy\nworktree")
+			branch := "fleet/" + tc.name
+			if tc.intended {
+				legacy = target
+				branch = "fixture/registered-at-target"
+			}
+			git(repo, "worktree", "add", "-qb", branch, legacy)
+			git(legacy, "commit", "-q", "--allow-empty", "-m", "session commit")
+			source := "staged-content"
+			mustWriteCleanup(t, filepath.Join(legacy, source), "invented staged bytes")
+			git(legacy, "add", source)
+			mustWriteCleanup(t, filepath.Join(legacy, source), "invented working bytes")
+			index := strings.TrimSuffix(git(legacy, "rev-parse", "--path-format=absolute", "--git-path", "index"), "\n")
+			if tc.locked {
+				git(repo, "worktree", "lock", "--reason", "invented lock\nreason", legacy)
+			}
+			kept := legacy
+			if tc.missing {
+				kept = legacy + ".retained"
+				if err := os.Rename(legacy, kept); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.intended {
+				if err := os.Remove(filepath.Join(legacy, ".git")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list := git(repo, "worktree", "list", "--porcelain", "-z")
+			if (tc.missing && !tc.locked || tc.intended) && !strings.Contains(list, "\x00prunable gitdir file points to non-existent location\x00") {
+				t.Fatal("fixture registration was not marked prunable")
+			}
+			refs := git(repo, "show-ref")
+			staged := read(t, index)
+			start(t, tc.name, tc.name, tc.want)
+			if git(repo, "show-ref") != refs || git(repo, "worktree", "list", "--porcelain", "-z") != list ||
+				!bytes.Equal(read(t, index), staged) || string(read(t, filepath.Join(kept, source))) != "invented working bytes" {
+				t.Fatal("preparation changed the preserved Git or working state")
+			}
+			if exists(target) != tc.intended {
+				t.Fatal("preparation changed the intended worktree path")
+			}
+		})
+	}
+
+	// A separate session can check out its branch while unrelated stale and locked registrations remain.
+	git(repo, "branch", "fleet/control")
+	start(t, "control", "control", "setup-failed")
+	if got := git(filepath.Join(e.commandDir("control", ""), "worktree"), "symbolic-ref", "HEAD"); got != "refs/heads/fleet/control\n" {
+		t.Fatal("normal branched preparation did not reach setup")
+	}
+}
 
 // A real kernel rejection crosses the detached worker reply and is retained on the terminal outbox receipt.
 func TestNativeSpawnE2BIGReceipt(t *testing.T) {
