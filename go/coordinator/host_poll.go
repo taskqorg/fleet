@@ -766,7 +766,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		automaticDeadline = deadline
 	}
-	if inList(stopWithheldKinds, cv.Kind) {
+	if inList(stopWithheldKinds, cv.Kind) || cv.Kind == string(contract.CommandKindPublishing) {
 		// This row lock is shared with stop. A committed poll may have
 		// reached the executor even when its HTTP response is lost.
 		locked, err := wq.db().HostPollLockExecution(wq.ctx(), cv.ExecutionID)

@@ -198,6 +198,12 @@ WITH flagged AS (
      AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_missing_active,
+  (kind='host_job' AND state='preparing' AND host_id IS NOT NULL
+   AND execution.updated_at < now() - make_interval(secs => @closed_grace_secs::float8)
+   AND EXISTS (SELECT 1 FROM command c JOIN forge_retirement r ON r.command_id=c.id
+    WHERE c.execution_id=execution.id AND c.status='pending' AND c.handed_out=false AND r.state='closed')
+   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
+    AND h.last_seen_at > now() - interval '300 seconds')) AS is_unclaimed_retirement,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(last_seen_at, started_at, updated_at) < now() - make_interval(secs => @secs::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
   (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR (coalesce((data->>'stopRequested')::boolean,false) AND EXISTS (SELECT 1 FROM command c
@@ -221,11 +227,12 @@ SELECT id, kind, state,
   WHEN is_host_removed THEN 'host_removed'
   WHEN is_missing_active THEN 'missing_from_host_active_executions'
   WHEN is_silent_host_job THEN 'silent_host_job'
+  WHEN is_unclaimed_retirement THEN 'unclaimed_retirement_host_offline'
   WHEN is_unconfirmed THEN 'unconfirmed_expired'
   WHEN is_orphan_step THEN 'orphan_pipeline_step'
  END::text AS cause
 FROM flagged
-WHERE is_outbox_failed OR is_process_closed OR is_terminal_cmd OR is_teardown OR is_host_removed OR is_missing_active OR is_silent_host_job OR is_unconfirmed OR is_orphan_step
+WHERE is_outbox_failed OR is_process_closed OR is_terminal_cmd OR is_teardown OR is_host_removed OR is_missing_active OR is_silent_host_job OR is_unclaimed_retirement OR is_unconfirmed OR is_orphan_step
 ORDER BY seq;
 
 -- name: DispLostStill :one
@@ -264,6 +271,12 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = @id AND state IN ('pr
     AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
     AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
     AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)))
+ OR (kind='host_job' AND state='preparing' AND host_id IS NOT NULL
+   AND execution.updated_at < now() - make_interval(secs => @closed_grace_secs::float8)
+   AND EXISTS (SELECT 1 FROM command c JOIN forge_retirement r ON r.command_id=c.id
+    WHERE c.execution_id=execution.id AND c.status='pending' AND c.handed_out=false AND r.state='closed')
+   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
+    AND h.last_seen_at > now() - interval '300 seconds'))
  OR (kind='pipeline_step' AND coalesce(started_at, updated_at) < now() - make_interval(secs => @secs::float8)
   AND (
    (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))

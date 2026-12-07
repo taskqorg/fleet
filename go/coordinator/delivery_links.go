@@ -14,7 +14,7 @@ import (
 // project-forge, so the link needs no step from the worker and no stored row: it is read from the session each time.
 // Branches of other tools (claude/<name>) name no session and link to nothing.
 
-var sessionBranchID = regexp.MustCompile(`/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+var sessionBranchID = regexp.MustCompile(`/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-[0-9a-f]{64})?$`)
 
 // branchSession: the session id a session branch names, or "".
 func branchSession(branch string) string {
@@ -102,16 +102,18 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		source   string
 		stage    contract.DeliveryStage
 		delivery contract.DeliveryItem
+		observed bool
 	}
 	byKey := map[string]pr{}
 	deliveryMu.Lock()
 	for _, r := range deliveryLast.repos {
 		for _, it := range r.items {
 			if b := deref(it.Branch); b != "" && (preferActive || branchSession(b) != "") {
-				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{it.Repo, it.Number, b, "", it.Stage, it}
+				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{repo: it.Repo, number: it.Number, branch: b, stage: it.Stage, delivery: it, observed: r.problem == ""}
 			}
 		}
 	}
+	refreshed := deref(deliveryLast.refreshedAt)
 	deliveryMu.Unlock()
 	pubMu.Lock()
 	for _, rec := range pubRecords {
@@ -126,11 +128,11 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 			stage = contract.DeliveryStagePrOpen
 		}
 		if keepsInstalledDelivery(existing.delivery, rec) ||
-			(preferActive && existing.branch != "" && existing.branch == b) {
+			(preferActive && existing.observed && existing.branch == b && (rec.Since == "" || refreshed >= rec.Since)) {
 			stage = existing.delivery.Stage
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
-			byKey[key] = pr{rec.Repo, rec.Number, b, src, stage, existing.delivery}
+			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, source: src, stage: stage, delivery: existing.delivery}
 		}
 	}
 	pubMu.Unlock()

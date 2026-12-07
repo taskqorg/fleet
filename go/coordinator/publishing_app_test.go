@@ -571,7 +571,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
 				})})
 		})
-		lifecycleSQL(t, env, `UPDATE execution SET updated_at = now()-interval '20 minutes', started_at = NULL, last_seen_at = NULL WHERE id=$1`, job)
+		lifecycleSQL(t, env, `UPDATE execution SET started_at = now()-interval '20 minutes', last_seen_at = NULL WHERE id=$1`, job)
 		if err := reconcileLostExecutions(env.ctx, env.app); err != nil {
 			t.Fatal(err)
 		}

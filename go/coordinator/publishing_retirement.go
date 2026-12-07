@@ -205,6 +205,18 @@ func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, 
 	if err != nil {
 		return none, err
 	}
+	if next == "done" && current.State == "closed" {
+		key := publishingRecordKey(row.ProjectID, contract.PublishingRecord{
+			Provider: contract.PublishingProvider(row.Provider), Host: row.ForgeHost, Repo: row.Repo, Number: row.RequestNumber,
+		})
+		afterCommit(q, func() {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			if saved := pubRecords[key]; deref(saved.HeadSha) == row.ExpectedHeadSha {
+				delete(pubRecords, key)
+			}
+		})
+	}
 	if next == "blocked" {
 		err = audit(q, "publishing:"+row.Repo, "retirement_blocked", current.State, row.State,
 			auditExtra{ProjectID: &row.ProjectID, Reason: deref(reason)})
