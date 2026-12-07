@@ -23,7 +23,7 @@ const PROVIDERS = [
 type ReturnTarget = { opener: HTMLElement; snapshot?: PaneSnapshot; fallback?: string };
 type Flow =
   | { kind: 'key'; provider?: string; row?: string; target?: Item; returnTo?: ReturnTarget }
-  | { kind: 'login'; item: Item; host: AccessHost; returnTo: ReturnTarget }
+  | { kind: 'login'; item: Item; host: AccessHost; source: 'needs' | 'row'; returnTo: ReturnTarget }
   | { kind: 'limit'; item: Item; returnTo: ReturnTarget };
 
 export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => void }) {
@@ -116,12 +116,16 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
       default: return check(it);
     }
   };
-  const signIn = (it: Item, host: AccessHost, event: MouseEvent) => {
+  const signIn = (it: Item, host: AccessHost, event: MouseEvent, source: 'needs' | 'row') => {
     if (!canSignIn(it)) return;
     stopRestore?.();
     const returnTo = remember(event, `host:${it.id}:${host.hostId}`);
-    setSelected({ id: it.id, hostId: host.hostId });
-    setFlow({ kind: 'login', item: it, host, returnTo });
+    if (source === 'row') setSelected({ id: it.id, hostId: host.hostId });
+    setFlow({ kind: 'login', item: it, host, source, returnTo });
+  };
+  const loginInNeeds = () => {
+    const f = activeLogin();
+    return f?.source === 'needs' ? f : undefined;
   };
   const open = (it: Item, opener?: HTMLElement) => {
     const [kind, id] = [it.id.slice(0, it.id.indexOf(':')), it.id.slice(it.id.indexOf(':') + 1)];
@@ -165,7 +169,11 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
     {inlineFlow()}
     <Show when={status.data} fallback={<Skeleton rows={8} />}>
       <AccessLedger items={items()} selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
-        canSignIn={canSignIn} checking={checking()} activeLogin={activeLogin() ? selected() : undefined} hostError={hostErr()}
+        canSignIn={canSignIn} checking={checking()}
+        activeLogin={(() => {
+          const f = activeLogin();
+          return f && { id: f.item.id, hostId: f.host.hostId, source: f.source };
+        })()} hostError={hostErr()}
         check={(item, host) => check(item, host?.hostId)} signIn={signIn} intervene={startIntervention}
         refresh={{
           count: local.drift().length, newest: local.newestDrift(), busy: !!local.busy(),
@@ -179,9 +187,10 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
             case 'limit': return setFlow({ kind: 'limit', item, returnTo: remember(event, `access:${item.id}`) });
           }
         }}
+        needsLoginPanel={<Show when={loginInNeeds()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
         loginPanel={(item, host) => <Show when={(() => {
           const f = activeLogin();
-          return f?.item.id === item.id && f.host.hostId === host.hostId && f;
+          return f?.source === 'row' && f.item.id === item.id && f.host.hostId === host.hostId && f;
         })()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
         inlinePanel={item => inlineFlow(item.id)} />
       <Show when={status.data?.managesMachines}>
@@ -333,51 +342,63 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
     }
   };
   onSettled(() => {
-    panel.scrollIntoView({ block: 'nearest' });
-    focusOnMount(panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`));
+    panel.scrollIntoView({ block: props.flow.source === 'row' ? 'center' : 'nearest', behavior: 'instant' });
+    panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`)?.focus({ preventScroll: true });
     void start();
   });
   createEffect(prompt, current => {
     if (current?.state === 'waiting' && panel.contains(document.activeElement)) {
       const close = panel.querySelector(`[data-return-key="${closeKey}"]`);
-      if (document.activeElement === close) focusOnMount(panel.querySelector('a') ?? panel.querySelector('input'));
+      if (document.activeElement === close) {
+        const target = panel.querySelector('a') ?? panel.querySelector('input');
+        if (props.flow.source === 'row') {
+          panel.scrollIntoView({ block: 'center', behavior: 'instant' });
+          target?.focus({ preventScroll: true });
+        } else {
+          focusOnMount(target);
+        }
+      }
     }
   });
-  return <div class="stack sys-form access-host-login" ref={panel}>
-    <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
-    <Show when={starting() || started() !== null}>
-      <Show when={prompt()} fallback={<span class="t-running" role="status">Waiting for {host.hostId}…</span>}>{p => <Switch>
-        <Match when={p().state === 'waiting'}>
-          <Show when={p().url}>{u => <KvRow icon="external-link" label="Open" value={<a href={u()} target="_blank" rel="noopener noreferrer">Provider sign-in</a>} />}</Show>
-          <Show when={needsCode()} fallback={
-            <Show when={p().code}>{c => <KvRow icon="shield" label="Device code" value={<code>{c()}</code>} meta={<Button label="Copy" icon="copy" iconOnly kind="quiet" onClick={() => copyText(c())} />} />}</Show>
-          }>
-            <Show when={!restart() && !submitted()} fallback={<Show when={submitted()}><span class="t-running" role="status">Waiting for the host to finish sign-in…</span></Show>}>
-              <InlineForm cls="stack" postAction="/api/ops/access_onboard" label="Submit authorization code"
-                onSubmit={event => { event.preventDefault(); void submit(); }}>
-                <TextField name="code" label="Authorization code" type="password" value={code()} onChange={setCode} disabledReason={sending() ? 'Sending code' : undefined} />
-                <div class="res-bar">
-                  <Button type="submit" label="Submit code" kind="primary" busy={sending()} disabledReason={code().trim() || sending() ? undefined : 'Paste the authorization code'} />
-                </div>
-              </InlineForm>
-            </Show>
+  return <div class="access-host-login" ref={panel}>
+    <DetailSection title={`Sign in · ${item.name} · ${host.hostId}`}>
+      <div class="stack sys-form">
+        <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
+        <Show when={starting() || started() !== null}>
+          <Show when={prompt()} fallback={<span class="t-running" role="status">Waiting for {host.hostId}…</span>}>{p => <Switch>
+            <Match when={p().state === 'waiting'}>
+              <Show when={p().url}>{u => <KvRow icon="external-link" label="Open" value={<a href={u()} target="_blank" rel="noopener noreferrer">Provider sign-in</a>} />}</Show>
+              <Show when={needsCode()} fallback={
+                <Show when={p().code}>{c => <KvRow icon="shield" label="Device code" value={<code>{c()}</code>} meta={<Button label="Copy" icon="copy" iconOnly kind="quiet" onClick={() => copyText(c())} />} />}</Show>
+              }>
+                <Show when={!restart() && !submitted()} fallback={<Show when={submitted()}><span class="t-running" role="status">Waiting for the host to finish sign-in…</span></Show>}>
+                  <InlineForm cls="stack" postAction="/api/ops/access_onboard" label="Submit authorization code"
+                    onSubmit={event => { event.preventDefault(); void submit(); }}>
+                    <TextField name="code" label="Authorization code" type="password" value={code()} onChange={setCode} disabledReason={sending() ? 'Sending code' : undefined} />
+                    <div class="res-bar">
+                      <Button type="submit" label="Submit code" kind="primary" busy={sending()} disabledReason={code().trim() || sending() ? undefined : 'Paste the authorization code'} />
+                    </div>
+                  </InlineForm>
+                </Show>
+              </Show>
+              <span class="muted">The host waits up to 15 minutes for you to finish.</span>
+            </Match>
+            <Match when={p().state === 'signed-in'}>
+              <span role="status" class={observedHost()?.readiness === 'ready' ? 't-success' : 'muted'}>
+                {observedHost()?.readiness === 'ready' ? 'Signed in and verified.' : observedHost()?.stateText ?? 'Sign-in finished. Check the account to verify it.'}
+              </span>
+            </Match>
+            <Match when={p().state === 'failed'}><ErrorBanner text={p().text ?? 'The host could not complete sign-in.'} /></Match>
+          </Switch>}</Show>
+        </Show>
+        <div class="res-bar">
+          <Show when={!starting() && (started() === null || restart() || prompt()?.state === 'failed')}>
+            <Button label="Start sign-in again" onClick={() => void start()} />
           </Show>
-          <span class="muted">The host waits up to 15 minutes for you to finish.</span>
-        </Match>
-        <Match when={p().state === 'signed-in'}>
-          <span role="status" class={observedHost()?.readiness === 'ready' ? 't-success' : 'muted'}>
-            {observedHost()?.readiness === 'ready' ? 'Signed in and verified.' : observedHost()?.stateText ?? 'Sign-in finished. Check the account to verify it.'}
-          </span>
-        </Match>
-        <Match when={p().state === 'failed'}><ErrorBanner text={p().text ?? 'The host could not complete sign-in.'} /></Match>
-      </Switch>}</Show>
-    </Show>
-    <div class="res-bar">
-      <Show when={!starting() && (started() === null || restart() || prompt()?.state === 'failed')}>
-        <Button label="Start sign-in again" onClick={() => void start()} />
-      </Show>
-      <Button label="Close" returnKey={closeKey} kind="quiet" onClick={props.onDone} />
-    </div>
+          <Button label="Close" returnKey={closeKey} kind="quiet" onClick={props.onDone} />
+        </div>
+      </div>
+    </DetailSection>
   </div>;
 }
 

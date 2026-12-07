@@ -4,6 +4,7 @@ import type { Ops } from '../../contracts/generated/ops.ts';
 
 const name = 'fixture-gitlab';
 const checkedAt = Date.parse('2026-12-03T00:00:00Z');
+const oauthURL = 'https://accounts.example.invalid/login?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback';
 const replacement = {
   id: `connection:${name}`, name, provider: 'gitlab', group: 'service', kind: 'key', keys: 1,
   state: 'failing', stateText: 'Key fixture-old disabled: provider answered HTTP 401',
@@ -92,8 +93,8 @@ export async function checkAccessReplacement(page: Page, origin: string) {
 export function accessSubscriptionFixture(at: number, state: 'idle' | 'waiting' | 'signed-in') {
   const verified = state === 'signed-in';
   const item = {
-    id: 'account:fixture-login', group: 'subscription', name: 'Fixture subscription', provider: 'claude',
-    kind: 'Claude login', holder: 'owner@trial.test', state: verified ? 'works' : 'failing',
+    id: 'account:fixture-login', group: 'subscription', name: 'Fixture subscription', provider: 'antigravity',
+    kind: 'Google login', holder: 'owner@trial.test', state: verified ? 'works' : 'failing',
     stateText: verified ? 'Works on owner-mac, windows' : 'Needs attention on windows',
     limit: { text: 'week 42% left' }, usedBy: ['fixture-worker'],
     hosts: [
@@ -102,7 +103,7 @@ export function accessSubscriptionFixture(at: number, state: 'idle' | 'waiting' 
         observedAt: at, reason: verified ? undefined : 'auth-expired',
         stateText: verified ? 'Verified' : 'The provider’s OAuth session expired',
         login: state === 'idle' ? undefined : { state, startedAt: at + 1,
-          ...(state === 'waiting' ? { url: 'https://provider.example.invalid/login', needsCode: true } : {}) },
+          ...(state === 'waiting' ? { url: oauthURL, needsCode: true } : {}) },
       },
     ],
   } satisfies Ops['access_status']['reply']['items'][number];
@@ -113,22 +114,24 @@ export function accessSubscriptionFixture(at: number, state: 'idle' | 'waiting' 
   } satisfies Ops['access_status']['reply'];
 }
 
-// Requirement: the selected host owns the inline flow and the write-only authorization code.
-// Risk: an Access refresh remounts the form, reruns login or redirects its code to another host.
+// Requirement: Antigravity sign-in opens at either trigger and sends its write-only code to the selected host.
+// Risk: the strip jumps to the ledger, close loses focus, or a refresh reruns login or redirects its code.
 export async function checkAccessSubscription(page: Page, origin: string) {
   const status = '**/api/ops/access_status';
   const onboard = '**/api/ops/access_onboard';
   const check = '**/api/ops/access_check';
   const at = Date.now();
   const viewport = page.viewportSize();
+  const title = 'Sign in · Fixture subscription · windows';
   let state: Parameters<typeof accessSubscriptionFixture>[1] = 'idle';
+  let startedAt = at;
   const starts: Ops['access_onboard']['request'][] = [];
   const submissions: Ops['access_onboard']['request'][] = [];
   const checks: Ops['access_check']['request'][] = [];
-  await page.route(status, route => route.fulfill({ json: accessSubscriptionFixture(at, state) }));
+  await page.route(status, route => route.fulfill({ json: accessSubscriptionFixture(startedAt, state) }));
   await page.route(onboard, route => {
     const req: Ops['access_onboard']['request'] = route.request().postDataJSON();
-    if (req.start) { starts.push(req); state = 'waiting'; }
+    if (req.start) { starts.push(req); startedAt++; state = 'waiting'; }
     if (req.code) { submissions.push(req); state = 'signed-in'; }
     return route.fulfill({ json: { kind: 'login', steps: [], started: !!req.start } });
   });
@@ -155,35 +158,51 @@ export async function checkAccessSubscription(page: Page, origin: string) {
     assert.deepEqual(checks, [{ id: 'account:fixture-login', hostId: 'windows' }]);
     assert.equal(starts.length, 0);
 
+    const rowTrigger = ledger.getByRole('button', { name: 'Sign in on windows', exact: true });
+    await rowTrigger.press('Enter');
+    const rowLink = ledger.getByRole('link', { name: 'Provider sign-in', exact: true });
+    await rowLink.waitFor();
+    assert.ok(await rowLink.evaluate(el => el.closest('tr')?.previousElementSibling?.querySelector('th')?.textContent?.includes('Fixture subscription')));
+    await ledger.getByRole('heading', { name: title }).waitFor();
+    await ledger.getByRole('button', { name: 'Close', exact: true }).click();
+    await rowLink.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Sign in on windows');
+
     const needs = page.getByRole('region', { name: 'Needs you' });
-    const trigger = needs.getByRole('button', { name: 'Sign in · Fixture subscription · windows', exact: true });
+    const trigger = needs.getByRole('button', { name: title, exact: true });
     await needs.getByText('The provider’s OAuth session expired', { exact: true }).waitFor();
     await trigger.press('Enter');
-    const link = page.getByRole('link', { name: 'Provider sign-in', exact: true });
+    const link = needs.getByRole('link', { name: 'Provider sign-in', exact: true });
     await link.waitFor();
-    assert.ok(await link.evaluate(el => el.closest('tr')?.previousElementSibling?.querySelector('th')?.textContent?.includes('Fixture subscription')));
+    await needs.getByRole('heading', { name: title }).waitFor();
+    assert.equal(await link.getAttribute('href'), oauthURL);
     await page.waitForFunction(() => {
       const link = document.activeElement;
       const bounds = link?.getBoundingClientRect();
       return link?.textContent === 'Provider sign-in' && bounds && bounds.top >= 0 && bounds.bottom <= innerHeight;
     });
-    assert.deepEqual(starts, [{ kind: 'login', accountId: 'fixture-login', hostId: 'windows', binding: 'windows-binding', start: true }]);
+    const start = { kind: 'login', accountId: 'fixture-login', hostId: 'windows', binding: 'windows-binding', start: true };
+    assert.deepEqual(starts, [start, start]);
 
-    const code = page.getByLabel('Authorization code', { exact: true });
+    await needs.getByRole('button', { name: 'Close', exact: true }).click();
+    await link.waitFor({ state: 'detached' });
+    await page.waitForFunction(label => document.activeElement?.textContent === label, title);
+    await trigger.press('Enter');
+    const code = needs.getByLabel('Authorization code', { exact: true });
+    await code.waitFor();
     assert.equal(await code.getAttribute('type'), 'password');
     await code.fill('invented-synthetic-code');
-    await page.getByRole('button', { name: 'Submit code', exact: true }).click();
-    await page.getByText('Signed in and verified.').waitFor();
+    await needs.getByRole('button', { name: 'Submit code', exact: true }).click();
+    await needs.getByText('Signed in and verified.').waitFor();
     assert.deepEqual(submissions, [{ kind: 'login', accountId: 'fixture-login', hostId: 'windows',
-      binding: 'windows-binding', startedAt: at + 1, code: 'invented-synthetic-code' }]);
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await link.waitFor({ state: 'detached' });
+      binding: 'windows-binding', startedAt: startedAt + 1, code: 'invented-synthetic-code' }]);
+    await needs.getByRole('button', { name: 'Close', exact: true }).click();
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'windows · Works · Fixture subscription');
     await needs.waitFor({ state: 'detached' });
     assert.equal(new URL(page.url()).pathname, '/system/access');
     await subscription.getByText('Works', { exact: true }).waitFor();
     assert.equal(await subscription.getByRole('button', { name: 'Check Fixture subscription', exact: true }).textContent(), '');
-    assert.equal(starts.length, 1);
+    assert.deepEqual(starts, [start, start, start]);
     assert.equal(checks.length, 1);
   } finally {
     if (viewport) await page.setViewportSize(viewport);

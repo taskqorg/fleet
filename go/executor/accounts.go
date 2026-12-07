@@ -6,12 +6,12 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -786,9 +786,10 @@ func modelNames(list any) []string {
 const loginPrompt = 60 * time.Second
 
 var (
-	loginURL  = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
-	loginCode = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b`)
-	ansiEsc   = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	loginURL    = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
+	loginCode   = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b`)
+	ansiEsc     = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	loginSecret = regexp.MustCompile(`(?i)https?://[^\s"'<>]+|\b(?:code|state|client_secret)["']?\s*[:=]\s*["']?[^\s"',;]+|\b(?:ya29\.|1//|4/)[A-Za-z0-9._/-]+`)
 )
 
 func loginArgvOf(harness string) []string {
@@ -803,6 +804,7 @@ func loginArgvOf(harness string) []string {
 type runningAccountLogin struct {
 	proc      *supervise.Proc
 	stdin     io.WriteCloser
+	output    *loginOutput
 	needsCode atomic.Bool
 	finished  chan contract.AccountObservation
 	command   contract.Command
@@ -841,7 +843,7 @@ func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPay
 			active.finished = make(chan contract.AccountObservation, 1)
 			e.accountLogins.Store(attempt, active)
 			errtrack.Go("account.login", func() {
-				final := loginOutcome(prompt.StartedAt, active.proc)
+				final := loginOutcome(prompt.StartedAt, active.proc, active.output)
 				active.needsCode.Store(false)
 				active.finished <- loginObservation(o, x, final)
 			})
@@ -920,6 +922,7 @@ func (e *executor) deliverLoginCodes(deliveries []contract.AccountLoginDelivery)
 		}
 		login := v.(*runningAccountLogin)
 		if login.needsCode.CompareAndSwap(true, false) {
+			login.output.protectCode(delivery.Code)
 			_, err := io.WriteString(login.stdin, delivery.Code+"\n")
 			login.stdin.Close()
 			if err != nil {
@@ -948,26 +951,28 @@ func (e *executor) finishAccountLogins() error {
 	return err
 }
 
-// loginOutput captures the initial prompt in memory and discards all subsequent CLI output.
+// loginOutput keeps a bounded, in-memory tail for the prompt and terminal diagnostic.
 type loginOutput struct {
 	mu      sync.Mutex
-	initial bytes.Buffer
-	sealed  bool
+	tail    []byte
+	clipped bool
+	code    string
 	changed chan struct{}
 }
 
 func (o *loginOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !o.sealed {
-		const promptBytes = 32 * 1024
-		if left := promptBytes - o.initial.Len(); left > 0 {
-			o.initial.Write(p[:min(left, len(p))])
-		}
-		select {
-		case o.changed <- struct{}{}:
-		default:
-		}
+	const tailBytes = 32 * 1024
+	o.tail = append(o.tail, p...)
+	if extra := len(o.tail) - tailBytes; extra > 0 {
+		copy(o.tail, o.tail[extra:])
+		o.tail = o.tail[:tailBytes]
+		o.clipped = true
+	}
+	select {
+	case o.changed <- struct{}{}:
+	default:
 	}
 	return len(p), nil
 }
@@ -975,14 +980,27 @@ func (o *loginOutput) Write(p []byte) (int, error) {
 func (o *loginOutput) text() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return ansiEsc.ReplaceAllString(o.initial.String(), "")
+	return ansiEsc.ReplaceAllString(string(o.tail), "")
 }
 
-func (o *loginOutput) seal() {
+func (o *loginOutput) protectCode(code string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.sealed = true
-	o.initial = bytes.Buffer{}
+	o.code = code
+}
+
+func (o *loginOutput) diagnostic() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	text := string(o.tail)
+	if o.clipped {
+		// An incomplete line can start inside a URL or credential.
+		_, rest, _ := strings.Cut(text, "\n")
+		text = rest
+	}
+	text = redactLine(sanitizeCIText(text, o.code, false))
+	text = loginSecret.ReplaceAllString(text, "[REDACTED]")
+	return loginCode.ReplaceAllString(text, "[REDACTED]")
 }
 
 func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int64) (contract.AccountLoginPrompt, *runningAccountLogin) {
@@ -1004,7 +1022,6 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		return withText(out, "Could not open input for the host login."), nil
 	}
 	output := loginOutput{changed: make(chan struct{}, 1)}
-	defer output.seal()
 	cmd.Stdout, cmd.Stderr = &output, &output
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: contract.AccountLoginWindow, KillLeftovers: true})
 	if err != nil {
@@ -1034,16 +1051,19 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 				linkGrace = time.NewTimer(3 * time.Second)
 				linkReady = linkGrace.C
 			}
-			asksCode := strings.Contains(strings.ToLower(text), "paste code here")
+			lower := strings.ToLower(text)
+			asksCode := strings.Contains(lower, "paste code here") || strings.Contains(lower, "authorization code")
+			decodedURL, _ := url.QueryUnescape(u)
+			needsCode := x.Harness == "claude" || x.Harness == "antigravity" || asksCode ||
+				strings.Contains(u, "/oauth-callback") || strings.Contains(decodedURL, "/oauth-callback")
 			if asksCode || (x.Harness != "claude" && deviceCode != "") || delayPassed {
 				select {
 				case <-proc.Done():
-					return loginOutcome(out.StartedAt, proc), nil
+					return loginOutcome(out.StartedAt, proc, &output), nil
 				default:
 				}
 				out.State, out.Url = "waiting", &u
-				active := &runningAccountLogin{proc: proc, stdin: stdin}
-				needsCode := x.Harness == "claude" || asksCode
+				active := &runningAccountLogin{proc: proc, stdin: stdin, output: &output}
 				if needsCode {
 					out.NeedsCode = &needsCode
 					active.needsCode.Store(true)
@@ -1055,7 +1075,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		}
 		select {
 		case <-proc.Done():
-			return loginOutcome(out.StartedAt, proc), nil
+			return loginOutcome(out.StartedAt, proc, &output), nil
 		case <-deadline.C:
 			proc.Kill()
 			return withText(out, "The host login printed no sign-in link within a minute."), nil
@@ -1066,7 +1086,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 	}
 }
 
-func loginOutcome(startedAt int64, proc *supervise.Proc) contract.AccountLoginPrompt {
+func loginOutcome(startedAt int64, proc *supervise.Proc, output *loginOutput) contract.AccountLoginPrompt {
 	out := contract.AccountLoginPrompt{State: "failed", StartedAt: startedAt}
 	switch {
 	case proc.Wait() == nil:
@@ -1074,7 +1094,7 @@ func loginOutcome(startedAt int64, proc *supervise.Proc) contract.AccountLoginPr
 	case proc.TimedOut():
 		out = withText(out, "The host login expired. Start sign-in again.")
 	default:
-		out = withText(out, "The host could not complete sign-in.")
+		out = withText(out, nonEmpty(strings.TrimSpace(output.diagnostic()), "The host could not complete sign-in."))
 	}
 	return out
 }
