@@ -39,6 +39,7 @@ type Flow =
 
 export function Access(props: { onOpen: (path: string) => void }) {
   const status = useOp('access_status', {});
+  const me = useOp('me', {});
   // The Servers group's read starts with access_status, not after it: the group renders below the others, but its read
   // is the same doc and is already on its way (or answered) when the group mounts.
   useAccessGrants(() => undefined);
@@ -66,10 +67,7 @@ export function Access(props: { onOpen: (path: string) => void }) {
     const n = it.next;
     if (!n) return;
     switch (n.action) {
-      case 'login': return setFlow({
-        kind: 'login', item: it, hostId: n.hostId,
-        returnTo: capturePane(event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined),
-      });
+      case 'login': return signIn(it, event, n.hostId);
       case 'add-key': case 'add-connection': return setFlow({
         kind: 'key', provider: it.provider, target: it.id.startsWith('connection:') ? it : undefined,
         trigger: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined,
@@ -79,6 +77,10 @@ export function Access(props: { onOpen: (path: string) => void }) {
       default: return check(it);
     }
   };
+  const signIn = (it: Item, event: MouseEvent, hostId?: string) => setFlow({
+    kind: 'login', item: it, hostId,
+    returnTo: capturePane(event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined),
+  });
   const open = (it: Item) => {
     const [kind, id] = [it.id.slice(0, it.id.indexOf(':')), it.id.slice(it.id.indexOf(':') + 1)];
     if (kind === 'account') props.onOpen(`/hosts/limits/${encodeURIComponent(id)}`);
@@ -143,6 +145,10 @@ export function Access(props: { onOpen: (path: string) => void }) {
                     <Button label={checking() === it.id ? 'Checking' : 'Check'} returnKey={it.id} kind="quiet" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(it)} />
                   </Show>}>{n =>
                     <Button label={n().label} returnKey={it.id} kind={needsYou(it.state) ? 'primary' : 'quiet'} disabledReason={checking() === it.id ? 'Checking' : undefined} onClick={e => next(it, e)} />}
+                  </Show>
+                  <Show when={it.group === 'subscription' && it.hosts?.length && it.next?.action !== 'login' &&
+                    (me.data?.owner || !!me.data?.email && me.data.email === it.holder)}>
+                    <Button label="Sign in on a host" returnKey={`sign-in:${it.id}`} kind="quiet" onClick={e => signIn(it, e)} />
                   </Show>
                   <Show when={it.id.startsWith('connection:')}>
                     <Button label="Limit" icon="gauge" iconOnly kind="quiet" onClick={() => setFlow({ kind: 'limit', item: it })} />
