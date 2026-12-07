@@ -50,12 +50,12 @@ export function PulseLine(p: {
           <a class="pulse-count t-neutral" href={pr().href} aria-label={`${pr().n} problems${pr().owner ? `, ${pr().owner} on them` : ''}`}>
             <i aria-hidden="true" /><b class="num">{pr().n}</b><span>{pr().n === 1 ? 'problem' : 'problems'}{pr().owner ? ` · ${pr().owner} on them` : ''}</span>
           </a>
-          <For each={pr().pills}>{x => (
-            <a class={['blocker', `t-${x.tone}`]} data-ui="problem-pill" href={x.href} data-tip={x.text}><i aria-hidden="true" /><span class="blocker-cause">{x.text}</span></a>
+          <For each={pr().pills} keyed={x => x.tone}>{x => (
+            <a class={['blocker', `t-${x().tone}`]} data-ui="problem-pill" href={x().href} data-tip={x().text}><i aria-hidden="true" /><span class="blocker-cause">{x().text}</span></a>
           )}</For>
         </>
       )}</Show>
-      <For each={shown()}>{b => <BlockerChip {...b} />}</For>
+      <For each={shown()} keyed={b => b.cause}>{b => <BlockerChip cause={b().cause} n={b().n} href={b().href} />}</For>
       <Show when={more() > 0}><a class="pulse-more" href={p.moreHref ?? p.liveHref} aria-label={`${more()} more blockers`}>+{more()}</a></Show>
       <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
       <Show when={p.problems && p.problems.n > 0} fallback={<a class="pulse-live" href={p.liveHref}>Live ›</a>}>

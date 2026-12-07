@@ -175,7 +175,7 @@ export async function checkAppStability(page: Page, origin: string, seed: Return
   await page.setViewportSize({ width: 320, height: 844 });
   const tabs = page.getByRole('tablist', { name: 'Task views' });
   await tabs.waitFor();
-  const more = page.locator('[data-ui=tab-bar] .tab-more').filter({ hasText: 'More' });
+  const more = page.locator('[data-ui=tab-bar]').filter({ has: tabs }).locator('button.tab-more');
   await more.waitFor();
   await page.mouse.move(0, 0);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());

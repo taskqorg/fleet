@@ -1,16 +1,22 @@
 // Virtual list with anchor keeping (principles §3, OR-6, OR-9, OR-11).
 // Rendering window from TanStack Virtual core; anchor keeping and the new-rows pill are ours.
-import { createEffect, createMemo, createRenderEffect, createSignal, For, onSettled, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createRenderEffect, createSignal, For, onSettled, Show, untrack, type Accessor } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import tokens from '../tokens.json';
 import { Virtualizer, defaultRangeExtractor, elementScroll, observeElementOffset, observeElementRect } from '@tanstack/virtual-core';
 
-export type VirtualListProps<T> = {
+export type VirtualListProps<T> = ({
+  render: (item: T, index: number) => JSX.Element;
+  renderReactive?: never;
+} | {
+  render?: never;
+  /** Keep row content mounted while its ID remains visible and its values change. */
+  renderReactive: (item: Accessor<T>, index: Accessor<number>) => JSX.Element;
+}) & {
   items: T[];
   /** Fill the owning column; the list is its only scroller. */
   fill?: boolean;
   getKey: (item: T) => string;
-  render: (item: T, index: number) => JSX.Element;
   /** Fixed row height in px; with `dynamic`, the first estimate before measuring. */
   rowHeight: number;
   /** Variable-height rows (transcripts): measured once, cached by key. */
@@ -362,7 +368,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                     props.onRowMenu(it, { x: e.clientX, y: e.clientY });
                   }}
                 >
-                  {item() !== undefined ? props.render(item()!, vi().index) : null}
+                  {props.renderReactive
+                    ? <Show when={item() !== undefined}>{props.renderReactive(() => item()!, () => vi().index)}</Show>
+                    : item() !== undefined ? props.render(item()!, vi().index) : null}
                 </div>
               );
             }}
