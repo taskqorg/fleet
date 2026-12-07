@@ -422,7 +422,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
             <Match when={section() === 'triggers'}><Triggers onClose={closeTriggers} /></Match>
             <Match when={section() === 'runners'}><Runners onClose={() => go('/hosts')} /></Match>
             <Match when={section() === 'spend'}><Spend /></Match>
-            <Match when={section() === 'access'}><Access onOpen={go} /></Match>
+            <Match when={section() === 'access'}><Access onOpen={(path, opener) => go(path, { retainSource: true, opener })} /></Match>
             <Match when={section() === 'people'}><Humans id={props.id} /></Match>
             <Match when={section() === 'limits' && !props.id}><Limits onClose={() => go('/hosts')} /></Match>
             <Match when={section() === 'limits' && props.id}>

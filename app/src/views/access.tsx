@@ -1,49 +1,40 @@
-// System › Access (docs/design-system/pages/system.md "Access"; canvas board/screens/system.bl, frame "System › Access:
-// status and onboarding (approved)"): every subscription login, model API key and service key in three groups, each with
-// its kind, state in plain words, limit or credits and actions. Subscription hosts show their own state and sign-in
-// underneath the subscription. Every fact and write is an operation agents
-// call too (access_status, access_check, access_onboard, connections_key_add, account_login_handoff). A check is
-// read-only and never starts a login.
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from 'solid-js';
 import {
-  AgeChip, Button, Choice, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TableRow, TextField,
+  AccessLedger, Button, Choice, DetailHead, DetailSection, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TextField,
   copyText, focusOnMount,
+  type AccessSelection,
 } from '../../../packages/ui/src/index.ts';
 import { op, OpError, type Ops } from '../api.ts';
 import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
 import { useOp } from '../store.ts';
 import { AccessServers, useAccessGrants } from './access-grants.tsx';
 import { MachineAccess } from './machine-access.tsx';
-import { LocalAgents } from './local-agents.tsx';
+import { LocalAgentRefresh, LocalAgents, useLocalAgents } from './local-agents.tsx';
 
 type Status = Ops['access_status']['reply'];
 type Item = Status['items'][number];
-type Group = Item['group'];
 type AccessHost = NonNullable<Item['hosts']>[number];
 
-const GROUPS: { id: Group; label: string }[] = [
-  { id: 'subscription', label: 'Subscriptions · login on a host' },
-  { id: 'model-key', label: 'Model API keys · credits' },
-  { id: 'service', label: 'Services' },
-];
 const PROVIDERS = [
   { id: 'anthropic', label: 'Anthropic' }, { id: 'openai', label: 'OpenAI' }, { id: 'google-ai', label: 'Google AI' },
   { id: 'tavily', label: 'Tavily' }, { id: 'meshy', label: 'Meshy' }, { id: 'tripo', label: 'Tripo' },
 ];
 
-const needsYou = (s: Item['state']) => s === 'failing' || s === 'needs-login' || s === 'needs-key' || s === 'not-added';
-
+type ReturnTarget = { opener: HTMLElement; snapshot?: PaneSnapshot; fallback?: string };
 type Flow =
-  | { kind: 'key'; provider?: string; target?: Item; trigger?: HTMLElement }
-  | { kind: 'login'; item: Item; host: AccessHost; returnTo?: PaneSnapshot }
-  | { kind: 'limit'; item: Item };
+  | { kind: 'key'; provider?: string; row?: string; target?: Item; returnTo?: ReturnTarget }
+  | { kind: 'login'; item: Item; host: AccessHost; returnTo: ReturnTarget }
+  | { kind: 'limit'; item: Item; returnTo: ReturnTarget };
 
-export function Access(props: { onOpen: (path: string) => void }) {
+export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => void }) {
   const status = useOp('access_status', {});
   const me = useOp('me', {});
+  const local = useLocalAgents();
+  const [refreshReturn, setRefreshReturn] = createSignal<ReturnTarget>();
   // The Servers group's read starts with access_status, not after it: the group renders below the others, but its read
   // is the same doc and is already on its way (or answered) when the group mounts.
   useAccessGrants(() => undefined);
+  const [selected, setSelected] = createSignal<AccessSelection>();
   const [flow, setFlow] = createSignal<Flow | null>(null);
   const [checking, setChecking] = createSignal<string | null>(null);
   const [err, setErr] = createSignal('');
@@ -52,8 +43,42 @@ export function Access(props: { onOpen: (path: string) => void }) {
   let stopRestore: (() => void) | undefined;
   onCleanup(() => stopRestore?.());
   const items = createMemo(() => status.data?.items ?? []);
+  const canSignIn = (item: Item) => !!(me.data?.owner || me.data?.email && me.data.email === item.holder);
+  const activeLogin = createMemo(() => {
+    const current = flow();
+    if (current?.kind !== 'login') return;
+    const item = items().find(item => item.id === current.item.id);
+    if (item && canSignIn(item) && item.hosts?.some(host => host.hostId === current.host.hostId && host.binding === current.host.binding))
+      return current;
+  });
   const bindingKey = (it: Item, hostId: string) => `${it.id}:host:${hostId}`;
+  const byKey = (key: string) => page?.querySelector<HTMLElement>(`[data-return-key="${CSS.escape(key)}"]`);
+  const remember = (event: MouseEvent, fallback?: string): ReturnTarget => {
+    const opener = event.currentTarget as HTMLElement;
+    return { opener, snapshot: capturePane(opener), fallback };
+  };
+  const restore = (target?: ReturnTarget) => {
+    stopRestore?.();
+    if (!target) return;
+    requestAnimationFrame(() => {
+      const pane = page?.closest<HTMLElement>('.work-route');
+      if (!pane?.isConnected || pane.inert) return;
+      if (target.opener.isConnected && target.snapshot) {
+        stopRestore = restorePane(pane, target.snapshot, target.opener);
+      } else {
+        const fallback = (target.fallback && byKey(target.fallback)) || byKey('add-access');
+        fallback?.focus();
+        fallback?.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
+  const closeFlow = (current: Flow) => {
+    setFlow(null);
+    restore(current.returnTo);
+    status.reload();
+  };
   const check = (it: Item, hostId?: string) => {
+    if (checking()) return;
     const key = hostId ? bindingKey(it, hostId) : it.id;
     setChecking(key);
     setErr('');
@@ -69,6 +94,7 @@ export function Access(props: { onOpen: (path: string) => void }) {
     });
   };
   const checkAll = async () => {
+    if (checking()) return;
     setErr('');
     for (const it of items()) {
       if (it.state === 'not-added' || it.state === 'needs-key') continue;
@@ -80,162 +106,89 @@ export function Access(props: { onOpen: (path: string) => void }) {
   const next = (it: Item, event: MouseEvent) => {
     const n = it.next;
     if (!n) return;
+    const returnTo = remember(event, `access:${it.id}`);
     switch (n.action) {
       case 'add-key': case 'add-connection': return setFlow({
-        kind: 'key', provider: it.provider, target: it.id.startsWith('connection:') ? it : undefined,
-        trigger: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined,
+        kind: 'key', row: it.id, provider: it.provider, target: it.id.startsWith('connection:') ? it : undefined, returnTo,
       });
       case 'billing': return n.url ? void window.open(n.url, '_blank', 'noopener') : undefined;
-      case 'limit': return setFlow({ kind: 'limit', item: it });
+      case 'limit': return setFlow({ kind: 'limit', item: it, returnTo });
       default: return check(it);
     }
   };
   const signIn = (it: Item, host: AccessHost, event: MouseEvent) => {
+    if (!canSignIn(it)) return;
     stopRestore?.();
-    setFlow({
-      kind: 'login', item: it, host,
-      returnTo: capturePane(event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined),
-    });
+    const returnTo = remember(event, `host:${it.id}:${host.hostId}`);
+    setSelected({ id: it.id, hostId: host.hostId });
+    setFlow({ kind: 'login', item: it, host, returnTo });
   };
-  const closeLogin = (login: Flow & { kind: 'login' }) => {
-    setFlow(null);
-    stopRestore?.();
-    const pane = page?.closest<HTMLElement>('.work-route');
-    if (pane?.isConnected && login.returnTo) {
-      stopRestore = restorePane(pane, login.returnTo);
-    }
-    status.reload();
-  };
-  const open = (it: Item) => {
+  const open = (it: Item, opener?: HTMLElement) => {
     const [kind, id] = [it.id.slice(0, it.id.indexOf(':')), it.id.slice(it.id.indexOf(':') + 1)];
-    if (kind === 'account') props.onOpen(`/hosts/limits/${encodeURIComponent(id)}`);
-    else if (kind === 'connection') props.onOpen(`/keys/${encodeURIComponent(id)}`);
-    else if (kind === 'forge') check(it); // a host's forge login: its guide is the row's tip; the host re-checks it
-    else setFlow({ kind: 'key', provider: it.provider });
+    if (kind === 'account') props.onOpen(`/hosts/limits/${encodeURIComponent(id)}`, opener);
+    else if (kind === 'connection') props.onOpen(`/keys/${encodeURIComponent(id)}`, opener);
   };
 
-  return <article ref={el => { page = el; }} class="detail" data-ui="detail" tabindex={-1} aria-label="Access">
-    <DetailHead crumb="system · access" title="Accounts & keys"
-      state={<Show when={status.data} fallback={<span class="muted">Reading…</span>}>{s =>
-        <span class="muted">{s().counts.works} work · <span class={s().counts.needYou ? 't-attention' : undefined}>{s().counts.needYou} need you</span> · {s().counts.notAdded} not added</span>}</Show>}
+  const inlineFlow = (row?: string) => <Switch>
+    <Match when={(() => { const f = flow(); return f?.kind === 'key' && f.row === row && f; })()} keyed>{keyFlow =>
+      <KeyFlow flow={keyFlow} onChanged={status.reload} onDone={() => closeFlow(keyFlow)} />}
+    </Match>
+    <Match when={(() => { const f = flow(); return f?.kind === 'limit' && f.item.id === row && f; })()} keyed>{limit =>
+      <LimitFlow flow={limit} onDone={() => closeFlow(limit)} />}
+    </Match>
+  </Switch>;
+  const startIntervention = (it: Item, event: MouseEvent) => {
+    setSelected({ id: it.id });
+    if (it.next?.action === 'add-key') {
+      next(it, event);
+    } else {
+      setFlow(null);
+      requestAnimationFrame(() => (byKey(`action:${it.id}`) ?? byKey(`access:${it.id}`))?.focus());
+    }
+  };
+  const countText = createMemo(() => {
+    const counts = status.data?.counts;
+    return counts && [counts.works && `${counts.works} work`, counts.notAdded && `${counts.notAdded} not added`].filter(Boolean).join(' · ');
+  });
+
+  return <article ref={el => { page = el; }} class="detail access-ledger-page" data-ui="detail" tabindex={-1} aria-label="Access">
+    <DetailHead title="Access"
+      state={<Show when={status.data} fallback={<span class="muted">Reading…</span>}>
+        <Show when={countText()}>{counts => <span class="muted">{counts()}</span>}</Show>
+      </Show>}
       actions={<>
-        <Button label="Add access" icon="plus" kind="primary" onClick={() => setFlow({ kind: 'key' })} />
-        <Button label="Check all" icon="rotate-cw" disabledReason={checking() ? 'Checking' : undefined} onClick={() => void checkAll()} />
+        <Button label="Add access" icon="plus" returnKey="add-access" onClick={event => setFlow({ kind: 'key', returnTo: remember(event) })} />
+        <Button label="Check all" icon="rotate-cw" iconOnly disabledReason={checking() ? 'Checking' : undefined} onClick={() => void checkAll()} />
       </>} />
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={status.error && !status.data}><ErrorBanner text={status.error ?? ''} onRetry={status.reload} /></Show>
-    <Show when={status.data?.managesMachines}>
-      <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
-    </Show>
-    <Show when={flow()}>{f => <Switch>
-      <Match when={f().kind === 'key' && f() as Flow & { kind: 'key' }} keyed>{keyFlow =>
-        <KeyFlow flow={keyFlow} onChanged={status.reload} onDone={() => {
-          setFlow(null);
-          status.reload();
-          focusOnMount(keyFlow.trigger ?? null);
-        }} />}
-      </Match>
-      <Match when={f().kind === 'limit'}><LimitFlow flow={f() as Flow & { kind: 'limit' }} onDone={() => { setFlow(null); status.reload(); }} /></Match>
-    </Switch>}</Show>
+    {inlineFlow()}
     <Show when={status.data} fallback={<Skeleton rows={8} />}>
-      <For each={GROUPS}>{g => {
-        const rows = createMemo(() => items().filter(i => i.group === g.id));
-        return <Show when={rows().length}>
-          <DetailSection title={g.label}>
-            <Show when={g.id === 'subscription'} fallback={
-              <DataTable label={g.label} cls="access-table" head={<tr>
-                <th>Account · kind</th><th>State</th><th>Limit · credits</th><th>Where · used by</th><th>Last check</th><th>Next step</th>
-              </tr>}>
-                <For each={rows()}>{it => <TableRow onOpen={() => open(it)}>
-                  <td><div data-tip={it.note}>{it.name}</div>
-                    <div class="muted">{it.kind}{it.keys != null && it.keys > 0 ? ` · ${it.keys} key${it.keys > 1 ? 's' : ''}` : ''}</div></td>
-                  <td><StateBadge family="access" state={it.state} /><Show when={it.state !== 'not-added' && it.state !== 'works'}><div class="muted">{it.stateText}</div></Show></td>
-                  <td class="muted">{it.limit?.text ?? '—'}</td>
-                  <td class="muted" data-tip={it.usedBy?.join(', ')}>{[it.where, it.usedBy?.length ? `${it.usedBy.length} profile${it.usedBy.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') || '—'}</td>
-                  <td><Show when={it.lastCheck} fallback={<span class="muted">—</span>}>{c =>
-                    <span class={c().ok ? 'muted' : 't-danger'} data-tip={c().text}><AgeChip t={c().at} /></span>}</Show></td>
-                  <td onClick={e => e.stopPropagation()}>
-                    <Show when={it.next} fallback={<Show when={it.state !== 'not-added'}>
-                      <Button label={checking() === it.id ? 'Checking' : 'Check'} returnKey={it.id} kind="quiet" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(it)} />
-                    </Show>}>{n =>
-                      <Button label={n().label} returnKey={it.id} kind={needsYou(it.state) ? 'primary' : 'quiet'} disabledReason={checking() === it.id ? 'Checking' : undefined} onClick={e => next(it, e)} />}
-                    </Show>
-                    <Show when={it.id.startsWith('connection:')}>
-                      <Button label="Limit" icon="gauge" iconOnly kind="quiet" onClick={() => setFlow({ kind: 'limit', item: it })} />
-                    </Show>
-                  </td>
-                </TableRow>}</For>
-              </DataTable>
-            }>
-              <DataTable label={g.label} cls="access-table" head={<tr>
-                <th>Subscription or host</th><th>State</th><th>Shared quota</th><th>Profiles</th><th>Verified</th><th>Actions</th>
-              </tr>}>
-                <For each={rows().map(row => row.id)}>{id => {
-                  const item = () => rows().find(row => row.id === id)!;
-                  return <>
-                    <TableRow onOpen={() => open(item())}>
-                      <th scope="row">
-                        <Button label={item().name} kind="quiet" onClick={e => { e.stopPropagation(); open(item()); }} />
-                        <div class="muted" data-tip={item().note}>{item().kind}</div>
-                      </th>
-                      <td><StateBadge family="access" state={item().state} />
-                        <Show when={item().state !== 'works'}><div class="muted">{item().stateText}</div></Show>
-                      </td>
-                      <td class="muted">{item().limit?.text ?? '—'}</td>
-                      <td class="muted" data-tip={item().usedBy?.join(', ')}>{item().usedBy?.length ?? '—'}</td>
-                      <td />
-                      <td />
-                    </TableRow>
-                    <For each={item().hosts?.map(host => host.hostId)}>{hostId => {
-                      const host = () => item().hosts!.find(h => h.hostId === hostId)!;
-                      const key = bindingKey(item(), hostId);
-                      const active = () => {
-                        const f = flow();
-                        return f?.kind === 'login' && f.item.id === id && f.host.hostId === hostId && f.host.binding === host().binding && f;
-                      };
-                      const state = () => host().reason === 'auth-expired' ? 'expired'
-                        : host().readiness === 'ready' ? 'works'
-                        : host().readiness === 'unavailable' ? 'needs-login' : 'unverified';
-                      return <>
-                        <TableRow>
-                          <th scope="row" class="access-host-name">{hostId}</th>
-                          <td>
-                            <StateBadge family="accessHost" state={state()} />
-                            <Show when={host().stateText}>{reason => <div class="muted">{reason()}</div>}</Show>
-                          </td>
-                          <td />
-                          <td />
-                          <td><Show when={host().observedAt} fallback={<span class="muted">—</span>}>{at => <AgeChip t={at()} />}</Show></td>
-                          <td><div class="res-bar">
-                            <Show when={me.data?.owner || !!me.data?.email && me.data.email === item().holder}>
-                              <Button label={`Sign in on ${hostId}`} returnKey={`sign-in:${key}`} kind="quiet" disabledReason={active() ? 'Sign-in is open' : undefined}
-                                onClick={e => signIn(item(), host(), e)} />
-                            </Show>
-                            <Button label={checking() === key ? 'Checking' : 'Check'} name={`Check ${hostId}`}
-                              kind="quiet" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(item(), hostId)} />
-                          </div></td>
-                        </TableRow>
-                        <Show when={active()} keyed>{login =>
-                          <TableRow><td colspan={6}><LoginFlow flow={login} onDone={() => closeLogin(login)} /></td></TableRow>}
-                        </Show>
-                        <Show when={hostErr()?.key === key}><TableRow><td colspan={6}><ErrorBanner text={hostErr()!.text} /></td></TableRow></Show>
-                      </>;
-                    }}</For>
-                  </>;
-                }}</For>
-              </DataTable>
-            </Show>
-          </DetailSection>
-        </Show>;
-      }}</For>
-      {/* Servers (approved 2026-11-26): the project servers Fleet's provisioner reaches (access-grants.tsx). */}
+      <AccessLedger items={items()} selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
+        canSignIn={canSignIn} checking={checking()} activeLogin={activeLogin() ? selected() : undefined} hostError={hostErr()}
+        check={(item, host) => check(item, host?.hostId)} signIn={signIn} intervene={startIntervention}
+        refresh={{
+          count: local.drift().length, newest: local.newestDrift(), busy: !!local.busy(),
+          run: event => { setRefreshReturn(remember(event)); void local.refreshDrift(); },
+        }}
+        refreshPanel={<LocalAgentRefresh model={local} onClose={() => { local.closeRefresh(); restore(refreshReturn()); }} />}
+        action={(item, action, event) => {
+          switch (action) {
+            case 'next': return next(item, event);
+            case 'open': return open(item, event.currentTarget as HTMLElement);
+            case 'limit': return setFlow({ kind: 'limit', item, returnTo: remember(event, `access:${item.id}`) });
+          }
+        }}
+        loginPanel={(item, host) => <Show when={(() => {
+          const f = activeLogin();
+          return f?.item.id === item.id && f.host.hostId === host.hostId && f;
+        })()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
+        inlinePanel={item => inlineFlow(item.id)} />
+      <Show when={status.data?.managesMachines}>
+        <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
+      </Show>
       <AccessServers />
-      {/* Local agents (board drafts/local-agents): a person's own harnesses connected to Fleet's connections. */}
-      <LocalAgents />
-      <DetailSection title="Browser only (links)">
-        <span class="muted">Flow · Gemini Notebook · Genie · Gemini in Chrome · Veo 3.1 (blocked: needs a Google Cloud sign-in, not a key).</span>
-      </DetailSection>
-      <Show when={!items().length}><Empty text="Fleet has no accounts or keys yet." /></Show>
+      <LocalAgents model={local} />
     </Show>
   </article>;
 }
