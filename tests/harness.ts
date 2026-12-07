@@ -62,9 +62,14 @@ export const freePort = () => new Promise<number>(r => { const s = createServer(
 // tests/fixtures/projects, in a fresh directory per coordinator: definition writes never touch the checkout.
 export function testConfig(): string {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-config-'));
-  cpSync(join(root, 'config'), dir, {recursive: true, filter: src => src !== join(root, 'config/lab')});
-  cpSync(join(root, 'tests/fixtures/projects'), join(dir, 'projects'), {recursive: true});
-  return dir;
+  try {
+    cpSync(join(root, 'config'), dir, {recursive: true, filter: src => src !== join(root, 'config/lab')});
+    cpSync(join(root, 'tests/fixtures/projects'), join(dir, 'projects'), {recursive: true});
+    return dir;
+  } catch (err) {
+    rmSync(dir, {recursive: true, force: true});
+    throw err;
+  }
 }
 
 // SQL literal for seed statements (psql has no parameters on stdin).
@@ -105,15 +110,13 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
     throw err;
   }
   const url = (user: string) => `postgresql://${user}@/${db}?host=${encodeURIComponent(pgdata)}&port=${pgport}`;
-  // A copy: people_set rewrites the file it was started with.
-  const people = join(mkdtempSync(join(tmpdir(), 'fleet-people-')), 'people.json');
-  copyFileSync(o.people ?? join(root, 'tests/trial/people.json'), people);
   // The coordinator binds the port itself (PORT=0 the first time) and names it on stderr: a port picked here and bound
   // later can be taken in between (tests and their clients share the ephemeral range), and the coordinator then exits
   // with "bind: address already in use". A restart binds the same port again.
   let port = 0, base = '';
-  const secret = randomBytes(24).toString('hex'), config = testConfig();
-  let server: ReturnType<typeof spawn>, exited = true, gone: Promise<void> = Promise.resolve();
+  const secret = randomBytes(24).toString('hex');
+  let people: string | undefined, config: string | undefined;
+  let server: ReturnType<typeof spawn> | undefined, exited = true, gone: Promise<void> = Promise.resolve();
   const launch = async (deadline?: TrialDeadline) => {
     remainingMs(deadline);
     const child = server = spawn(process.env.FLEET_TRIAL_SERVER || 'go/bin/fleet-coordinator', {cwd: root, shell: true, detached: true, stdio: ['ignore', 'inherit', 'pipe'], env: {...process.env,
@@ -127,7 +130,10 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
     FLEET_LOST_AFTER_MS: process.env.FLEET_LOST_AFTER_MS ?? '6000', ...o.env}});
     exited = false;
     // Each process reports only its own exit: a late exit of the previous one never marks this one exited.
-    gone = new Promise(r => child.on('exit', () => { if (server === child) exited = true; r(); }));
+    let startError: Error | undefined;
+    child.once('error', err => { startError = err; if (server === child) exited = true; });
+    child.once('exit', () => { if (server === child) exited = true; });
+    gone = new Promise(r => child.once('close', () => r()));
     let log = '';
     child.stderr!.on('data', (b: Buffer) => {
       process.stderr.write(b);
@@ -138,7 +144,7 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
     });
     for (let i = 0; ; i++) {
       remainingMs(deadline);
-      if (exited) throw Error('coordinator exited before it served requests');
+      if (exited) throw startError ?? Error('coordinator exited before it served requests');
       if (port) {
         try { await fetch(base + '/api/ops/me', {method: 'POST', signal: deadline?.signal}); break; }
         catch { deadline?.signal.throwIfAborted(); }
@@ -147,16 +153,36 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
       await delay(100, undefined, {signal: deadline?.signal});
     }
   };
-  // A crashed caller must not leave the coordinator running (it holds the caller's stdout open).
-  process.on('exit', () => { if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} });
-  const kill = async () => { if (!exited) { try { process.kill(-server.pid!, 'SIGTERM'); } catch {} for (const end = performance.now() + cleanupTimeoutMs; !exited && performance.now() < end;) await delay(100); if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} await gone; } };
+  const signalGroup = (signal: NodeJS.Signals | 0) => {
+    if (!server?.pid) return false;
+    try { process.kill(-server.pid, signal); return true; }
+    catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false; throw err; }
+  };
+  // The shell can exit while the coordinator is still draining. Settle the whole group before cleanup or restart.
+  const waitForGroup = async () => {
+    const end = performance.now() + cleanupTimeoutMs;
+    while (signalGroup(0)) {
+      if (performance.now() >= end) return false;
+      await delay(100);
+    }
+    return true;
+  };
+  process.on('exit', () => { try { signalGroup('SIGKILL'); } catch {} });
+  const kill = async () => {
+    if (signalGroup('SIGTERM') && !await waitForGroup()) {
+      signalGroup('SIGKILL');
+      if (!await waitForGroup()) throw Error('Coordinator process group did not stop');
+    }
+    await gone;
+    server = undefined;
+  };
   const stop = async () => {
+    await kill();
     try {
-      await kill();
       cleanupDb();
     } finally {
-      try { rmSync(config, {recursive: true, force: true}); }
-      finally { rmSync(dirname(people), {recursive: true, force: true}); }
+      try { if (config) rmSync(config, {recursive: true, force: true}); }
+      finally { if (people) rmSync(dirname(people), {recursive: true, force: true}); }
     }
   };
   // restart: a new coordinator process on the same database (what a deploy does).
@@ -164,12 +190,18 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
     await kill();
     try { await launch(deadline); } catch (err) { await kill(); throw err; }
   };
-  try { await launch(o.deadline); } catch (err) {
+  try {
+    // A copy: people_set rewrites the file it was started with.
+    people = join(mkdtempSync(join(tmpdir(), 'fleet-people-')), 'people.json');
+    copyFileSync(o.people ?? join(root, 'tests/trial/people.json'), people);
+    config = testConfig();
+    await launch(o.deadline);
+  } catch (err) {
     try { await stop(); } catch (cleanupErr) { throw new AggregateError([err, cleanupErr], 'Coordinator startup and cleanup failed'); }
     throw err;
   }
   // Seeds run as the owner role, after the coordinator applied the schema.
-  return {base, secret, get pid() { return server.pid!; }, sql: (text, deadline) => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text, deadline), exited: () => exited, stop, restart};
+  return {base, secret, get pid() { return server?.pid ?? 0; }, sql: (text, deadline) => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text, deadline), exited: () => exited, stop, restart};
 }
 
 // hostCommand: the first polled command pick accepts, polled as an executor does: one plain poll, then short held polls
