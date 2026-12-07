@@ -1,6 +1,6 @@
 // Operator app check (docs/designs/fleet-operator-app.md §9): starts the Go coordinator (tests/harness.ts) with fixtures behind a local proxy
 // that injects the Bearer the way the access guard does, then opens the built app (pnpm run build) in Chromium. Prints a report:
-// routes render their book parts, no console errors, click-to-detail latency, change-to-screen latency. Never fails the build.
+// routes render their book parts, console errors and latency. CI runs the focused stability gate with --stability-only.
 // Run: node tests/ui/app.check.ts [--shots dir]
 import { mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -12,13 +12,33 @@ import { layoutFindings } from './layout.check.ts';
 import { openWaiting } from './home-card.ts';
 import { hscrollScan } from './hscroll.ts';
 import { checkLiveIndices } from './live-indices.check.ts';
+import { checkAppStability, seedStability } from './stability.check.ts';
 import { checkAccessReplacement, checkAccessSubscription } from './access.check.ts';
 
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : 'design-report/app';
 mkdirSync(shots, { recursive: true });
 const out = { push: (l: string) => console.log('    ' + l) };
-const { c, origin, seed, close } = await checkServer({ store: true });
+async function runStability() {
+  const { origin, seed, close } = await checkServer();
+  try {
+    const at = Date.now();
+    const taskId = seedStability(seed, at);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      await checkAppStability(page, origin, seed, taskId, at);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await close();
+  }
+}
 
+await runStability();
+if (process.argv.includes('--stability-only')) process.exit(0);
+
+const { c, origin, seed, close } = await checkServer({ store: true });
 // Fixtures: a few hundred tasks across projects, states and priorities; sessions with a transcript; hosts; open questions.
 let waiting = '', running = '', delivered = '';
 seed.bulk(() => {

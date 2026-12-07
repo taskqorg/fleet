@@ -77,14 +77,14 @@ export function StateCounters<F extends Family>(p: {
   });
   return (
     <div class={['counters', { pending: !!p.pending }]} data-ui="state-counters" role="group" aria-label={p.label} aria-busy={p.pending ? 'true' : undefined}>
-      <Show when={p.onAll} keyed>
+      <Show when={p.onAll}>
         {onAll => (
           <button
             type="button"
             class={['counter t-neutral sigma', { on: p.active.length === 0 }]}
             aria-pressed={p.active.length === 0 ? 'true' : 'false'}
             aria-label={`All: ${total() === null ? 'unknown' : total()}`}
-            onClick={onAll}
+            onClick={() => onAll()()}
           >
             <span class="sig" aria-hidden="true">Σ</span>
             <span class="num">{total() === null ? '?' : total()!.toLocaleString('en')}</span>
@@ -108,9 +108,7 @@ export function StateCounters<F extends Family>(p: {
                 onClick={() => p.onToggle(s)}
               >
                 <Icon name={d().icon} />
-                <Show when={n() !== 0}>
-                  <span class="num">{n() === null ? '?' : n()!.toLocaleString('en')}</span>
-                </Show>
+                <span class="num">{n() === 0 ? '' : n() === null ? '?' : n()!.toLocaleString('en')}</span>
               </button>
             </Show>
           );

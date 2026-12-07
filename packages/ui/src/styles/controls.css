@@ -28,6 +28,9 @@
   .btn.primary:where(.icon-only) { color: var(--on-accent); }
   .btn[aria-pressed=true] { background: var(--selected); color: var(--fg); }
   .btn[aria-disabled=true] { color: var(--fg-faint); cursor: not-allowed; background: var(--surface); }
+  .btn-label { display: inline-grid; }
+  .btn-label > span { grid-area: 1 / 1; }
+  .btn-label > [aria-hidden=true] { visibility: hidden; }
   .btn.busy .icon { animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -83,8 +86,9 @@
   .totals.compact dt, .totals.compact dd { font-size: var(--font-size-sm); }
   .totals.compact dt { text-transform: none; letter-spacing: 0; }
 
-  .chip-age { display: inline-block; padding: 0 var(--space-2); border-radius: var(--radius-sm); font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--fg-muted); }
-  .chip-age.alert { display: inline-flex; align-items: center; background: var(--tone-bg); color: var(--tone-fg); font-weight: var(--font-weight-bold); }
+  .chip-age { display: inline-block; min-inline-size: 6ch; text-align: end; padding: 0 var(--space-2); border-radius: var(--radius-sm); font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+  .chip-age.alert { background: var(--tone-bg); color: var(--tone-fg); font-weight: var(--font-weight-bold); }
+  .age-alert-reserve { visibility: hidden; }
   .chip-age .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); margin-right: var(--space-1); vertical-align: -2px; }
 
   /* Fill bar */
@@ -172,7 +176,7 @@
   .row-facts { display: inline-flex; align-items: center; gap: var(--space-2); font-family: var(--font-mono); font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; color: var(--fg-muted); white-space: nowrap; }
   .row-facts .fact { display: inline-flex; align-items: center; gap: 2px; }
   .row-facts .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
-  .row-facts .chip-age { padding: 0; }
+  .row-facts .chip-age { padding: 0; min-inline-size: 5ch; }
   .row-facts .attempts.alert { padding: 0 var(--space-1); border-radius: var(--radius-sm); background: var(--tone-bg); color: var(--tone-fg); font-weight: var(--font-weight-bold); }
   /* The now line of a session row (pages/conversations.md): a sentence, so sans (OR-28). One line cut by CSS only (full
      text in the DOM and its tooltip), at most a quarter of the row so the title keeps the most space (OR-21); hidden on a
@@ -241,6 +245,7 @@
   /* State counters, groups, presets, selection bar */
   .counters { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .counter { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--size-chip); padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); background: none; color: var(--tone-fg); cursor: pointer; font-family: var(--font-mono); font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
+  .counter .num { min-inline-size: 5ch; text-align: end; }
   .counter .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
   .counter.zero { background: none; border-color: var(--line-soft); color: var(--fg-muted); }
   .counter.on { background: var(--tone-bg); border-color: var(--tone-fg); }
@@ -278,11 +283,12 @@
   .stat .sv { font-size: var(--font-size-lg); font-family: var(--font-mono); }
   .stat .of, .stat .sl { color: var(--fg-muted); font-size: var(--font-size-sm); }
   .tabs { display: flex; flex: none; gap: var(--space-4); overflow: clip; overflow-clip-margin: var(--space-2); }
-  .tabs button { position: relative; flex: none; display: inline-flex; align-items: center; gap: var(--space-1); height: var(--size-control); padding: 0; border: 0; border-radius: 0; background: none; color: var(--fg-muted); font-weight: var(--font-weight-medium); white-space: nowrap; cursor: pointer; }
+  .tabs :is(button, .tab-measure) { position: relative; flex: none; display: inline-flex; align-items: center; gap: var(--space-1); height: var(--size-control); padding: 0; border: 0; border-radius: 0; background: none; color: var(--fg-muted); font: inherit; font-weight: var(--font-weight-medium); white-space: nowrap; cursor: pointer; }
   .tabs button[aria-selected=true] { background: none; color: var(--accent); }
   .tabs button[aria-selected=true]::after { content: ""; position: absolute; inset: auto 0 0; border-block-end: 2px solid var(--accent); }
-  .tabs .tab-n { font-size: var(--font-size-xs); color: var(--fg-muted); }
-  .tabs-fit { display: flex; align-items: center; gap: var(--space-4); min-width: 0; overflow: clip; overflow-clip-margin: var(--space-2); }
+  .tabs .tab-n { inline-size: 5ch; overflow: hidden; text-overflow: ellipsis; text-align: end; font-variant-numeric: tabular-nums; font-size: var(--font-size-xs); color: var(--fg-muted); }
+  .tabs-sizing { display: flex; gap: inherit; position: absolute; inline-size: max-content; visibility: hidden; }
+  .tabs-fit { position: relative; display: flex; align-items: center; gap: var(--space-4); min-width: 0; overflow: clip; overflow-clip-margin: var(--space-2); }
   .tabs-fit > .tabs { min-width: 0; }
   .tab-more { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--size-control); padding: 0; border: 0; background: none; color: var(--fg-muted); font: inherit; font-weight: var(--font-weight-medium); cursor: pointer; }
   .tab-more:hover { color: var(--fg); }
@@ -612,7 +618,7 @@
   @media (pointer: coarse) {
     .btn, .chip button, .seg, .pick-b, .pick-x, .tw, .cat-tw, .pill { min-height: var(--size-hit-phone); min-width: var(--size-hit-phone); }
     .ep-trigger, .ep-btn, .ep-arch { min-height: var(--size-hit-phone); }
-    .vl-row .btn.icon-only, .row-pin, .nav-i a, .rail-user-b, .nav-pin, .nav-pin-slot, .counter, .seg, .preset button, .tabs button, .tab-more, .menu button, .spot-list [role=option] .btn.icon-only, .spot-terms button { min-height: var(--size-hit-phone); min-width: var(--size-hit-phone); }
+    .vl-row .btn.icon-only, .row-pin, .nav-i a, .rail-user-b, .nav-pin, .nav-pin-slot, .counter, .seg, .preset button, .tabs :is(button, .tab-measure), .tab-more, .menu button, .spot-list [role=option] .btn.icon-only, .spot-terms button { min-height: var(--size-hit-phone); min-width: var(--size-hit-phone); }
     .spot-list [role=option] { height: auto; min-height: var(--size-hit-phone); }
     .row-link { display: inline-flex; align-items: center; min-height: var(--size-hit-phone); }
     /* In a list row the whole row is the target (OR-26, AppShell openRow), so its title link needs no height of its own:

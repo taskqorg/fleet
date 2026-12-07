@@ -107,8 +107,8 @@ export function AccessLedger(props: {
               .sort((a, b) => Number(a.state === 'not-added') - Number(b.state === 'not-added')));
             return <Show when={rows().length}>
               <TableRow><td class="access-group" colspan={4}>{group.label}</td></TableRow>
-              <For each={rows().map(row => row.id)}>{id => {
-                const item = () => rows().find(row => row.id === id)!;
+              <For each={rows()} keyed={row => row.id}>{item => {
+                const id = item().id;
                 const isSelected = () => selected()?.id === id;
                 const host = () => item().hosts?.find(h => h.hostId === selected()?.hostId);
                 const usage = () => [item().limit?.text, !item().hosts?.length && item().where,
@@ -129,8 +129,8 @@ export function AccessLedger(props: {
                     <td class="access-use"><div class="access-uses">
                       <Show when={item().hosts?.length}>
                         <div class="access-hosts" role="group" aria-label={`${item().name} hosts`}>
-                          <For each={item().hosts?.map(h => h.hostId)}>{hostId => {
-                            const binding = () => item().hosts!.find(h => h.hostId === hostId)!;
+                          <For each={item().hosts} keyed={h => h.hostId}>{binding => {
+                            const hostId = binding().hostId;
                             const state = () => hostState(binding());
                             return <Button label={hostId} cls={`access-host ${state()}`} kind="quiet"
                               icon={states.accessHost[state()].icon}
@@ -193,7 +193,7 @@ export function AccessLedger(props: {
                               returnKey={`sign-in:${id + ':host:' + h().hostId}`} disabledReason={login() ? 'Sign-in is open' : undefined}
                               onClick={event => props.signIn(item(), h(), event, 'row')} />
                           </Show>
-                          <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly={hostState(h()) === 'works'} kind="quiet"
+                          <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly kind="quiet"
                             disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item(), h())} />
                         </div>
                         <Show when={login() && props.activeLogin?.source !== 'needs'}>{props.loginPanel}</Show>

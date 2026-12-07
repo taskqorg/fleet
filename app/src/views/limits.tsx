@@ -138,8 +138,8 @@ export function Limits(props: { onClose?: () => void } = {}) {
                 <For each={periods()}>{name => {
                   const periodCell = createMemo(() => s.periods.find(x => x.period === name));
                   return (
-                    <Show when={periodCell()} fallback={<td class="muted">—</td>}>{p => (
-                      <td><span class="limit-cell">
+                    <Show when={periodCell()} fallback={<td data-label={name} class="muted">—</td>}>{p => (
+                      <td data-label={name}><span class="limit-cell">
                         {p().left !== null
                           ? <FillBar total={100} segments={[{ label: 'used', bytes: 100 - p().left! }]} warnAt={s.lowPct ?? undefined} unit="percent" />
                           : <span class="muted" data-tip={p().status ?? 'No reading'}>{p().status && p().status !== 'unknown' ? p().status : '—'}</span>}
@@ -152,7 +152,7 @@ export function Limits(props: { onClose?: () => void } = {}) {
                     )}</Show>
                   );
                 }}</For>
-                <td><Button label={`Refresh ${nameOf(s)}`} icon="rotate-cw" iconOnly busy={busy() === s.id} onClick={() => refresh(s.id)} /></td>
+                <td data-label="Refresh"><Button label={`Refresh ${nameOf(s)}`} icon="rotate-cw" iconOnly busy={busy() === s.id} onClick={() => refresh(s.id)} /></td>
               </tr>
             )}</For>
           </DataTable>

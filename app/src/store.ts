@@ -116,7 +116,7 @@ function restoreList(key: string, made: Entry) {
 const rowsOf = (r: Ops['task_page']['reply'] | Ops['sessions_list']['reply']): Row[] => 'tasks' in r ? r.tasks : r.sessions;
 const opName = (k: Kind) => k === 'tasks' ? 'task_page' : 'sessions_list';
 
-type ListRead = { signal?: AbortSignal; quiet?: boolean; cursorReset?: boolean; preserveExtent?: boolean };
+type ListRead = { signal?: AbortSignal; quiet?: boolean; cursorReset?: boolean; preserveExtent?: boolean; live?: boolean };
 const PAGE_SIZE = 100;
 
 /** Replace the authorized snapshot. Quiet recovery keeps the loaded extent in one state update. */
@@ -149,6 +149,7 @@ export async function loadList(kind: Kind, key: string, view: View, opts: ListRe
         nextAfter = page.nextAfter;
       }
     }
+    if (opts.live && interactionLock) await interactionLock;
     if (!current()) return;
     const now = Date.now();
     // A reread keeps the row objects that did not change (share.ts), so rows on screen are not rebuilt.
@@ -159,6 +160,7 @@ export async function loadList(kind: Kind, key: string, view: View, opts: ListRe
     e.pageError = false;
     touchList(key, e);
   } catch (err) {
+    if (opts.live && interactionLock) await interactionLock;
     if (!current()) return;
     if (err instanceof AccessChanged || err instanceof OpError && err.message === 'aborted') {
       if (interrupted) e.dirty = true;
@@ -277,6 +279,7 @@ async function reconcileList(key: string, e: Entry, s: ListState, ids: Set<strin
     // Cursors are opaque, in delivery order rather than numeric order. Only one membership read
     // may land per list at a time. Changes delivered during this read go into the next batch.
     const { lists: [answer] } = await op('list_membership', { ids: [...ids], lists: [{ name: e.kind, ...e.params }] });
+    if (interactionLock) await interactionLock;
     if (!current()) return;
     const next = answer && reconcileRows(s, ids, answer, e.kind);
     if (next) {
@@ -288,15 +291,15 @@ async function reconcileList(key: string, e: Entry, s: ListState, ids: Set<strin
     if (!current()) return;
   }
   // A failed or unproven membership answer cannot update the loaded window.
-  if (current()) await loadList(e.kind, key, e.view, { quiet: true });
+  if (current()) await loadList(e.kind, key, e.view, { quiet: true, live: true });
 }
 
 async function settleChanges(key: string, e: Entry) {
   if (!e.mounted || e.loading || e.paging || e.reconciling || !isAccessCurrent(accessGeneration())) return;
-  if (!e.dirty && !e.affected.size) return;
+  if ((!e.dirty && !e.affected.size) || hiddenTab() || interactionLock) return;
   const s = e.state.peek();
   if (e.dirty || !s || !s.at || (s.error && !e.pageError)) {
-    await loadList(e.kind, key, e.view, { quiet: true });
+    await loadList(e.kind, key, e.view, { quiet: true, live: true });
     return;
   }
   const wait = e.lastMembershipAt + APPLY_THROTTLE_MS - Date.now();
@@ -346,18 +349,15 @@ export function startStore() {
     for (const [key, e] of lists) {
       const s = e.state.peek();
       // A hidden tab settles its lists when it shows again (the visibility handler below).
-      if (e.mounted && !retryOnly && hiddenTab()) e.dirty = true;
+      if (e.mounted && !retryOnly && (hiddenTab() || interactionLock)) e.dirty = true;
       else if (e.mounted && !e.loading && (!retryOnly || !s || s.error)) {
-        void loadList(e.kind, key, e.view, { quiet: !!s?.at });
+        void loadList(e.kind, key, e.view, { quiet: !!s?.at, live: !retryOnly });
       } else if (!e.mounted && !retryOnly) e.dirty = true;
     }
     if (!retryOnly) for (const [k, d] of docs) if (!flights.get(k)?.readers.size) { d.dirty = true; d.dirtySeq++; }
   };
   subscribe({ resync: () => reloadMounted(), changes: applyChanges });
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
-    if (hiddenTab()) return;
-    for (const [key, e] of lists) if (e.mounted && (e.dirty || e.affected.size)) void settleChanges(key, e);
-  });
+  installInteractionHooks();
   runWithOwner(null, () => createEffect(() => feedState.value, state => { if (state === 'live') reloadMounted(true); }));
 }
 
@@ -425,7 +425,7 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
  * a running one, and an answer is shown only when it started after the one on screen.
  */
 type DocReader = { fetch: () => Promise<unknown> };
-type DocFlight = { readers: Set<DocReader>; started: number; shown: number; failed: number; scheduled: boolean; cleared: number };
+type DocFlight = { readers: Set<DocReader>; started: number; shown: number; failed: number; scheduled: boolean; live?: boolean; cleared: number };
 const flights = new Map<string, DocFlight>();
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
@@ -453,13 +453,14 @@ function invalidateDoc(entry: DocEntry) {
   const cached = entry.signal.peek();
   if (cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
 }
-async function startDoc(name: string, f: DocFlight, awaitResult = false) {
+async function startDoc(name: string, f: DocFlight, awaitResult = false, live = false) {
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
   const newest = () => flights.get(name) === f && read > f.shown && isAccessCurrent(generation);
   try {
     await ensureAccessGeneration(); assertAccessGeneration(generation);
     const d = await reader.fetch();
+    if (live && interactionLock) await interactionLock;
     if (newest()) {
       f.shown = read;
       // Patch, not replace: parts equal to what is on screen keep their objects (share.ts), so a live reread never
@@ -480,6 +481,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false) {
     }
     return d;
   } catch (e) {
+    if (live && interactionLock) await interactionLock;
     if (newest() && read >= f.failed) {
       f.failed = read;
       entry.fetchedAt = 0;
@@ -489,10 +491,16 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false) {
   }
 }
 /** Ask for a fresh read of a mounted doc; every ask in the same task sends one request. */
-export function readDoc(name: string) {
-  const f = flights.get(name); if (!f || f.scheduled) return;
+export function readDoc(name: string, live = false) {
+  const f = flights.get(name);
+  if (!f) return;
+  if (f.scheduled) {
+    if (!live) f.live = false;
+    return;
+  }
   f.scheduled = true;
-  queueMicrotask(() => { f.scheduled = false; void startDoc(name, f); });
+  f.live = live;
+  queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, false, f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
 export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number }) {
@@ -600,18 +608,97 @@ let opFeed: (() => void) | null = null;
 // such read once when it shows again (only what changed meanwhile). The stream itself keeps flowing, so nothing is missed.
 const hiddenTab = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 const deferred = new Set<Mounted>();
-let shownHook = false;
-function readOrDefer(x: Mounted) { if (hiddenTab()) deferred.add(x); else x.read(); }
+let interactionLock: Promise<void> | undefined;
+let interactionHooksInstalled = false;
+
+function flushLiveReads() {
+  if (hiddenTab() || interactionLock) return;
+  const due = [...deferred]; deferred.clear();
+  for (const x of due) if (mounted.has(x)) x.read();
+  for (const [key, e] of lists) void settleChanges(key, e);
+}
+
+function installInteractionHooks() {
+  if (interactionHooksInstalled || typeof document === 'undefined') return;
+  interactionHooksInstalled = true;
+  const scope = 'header, table, [data-ui=list-view], [data-ui=reflow-table], [data-ui=tab-bar], .home';
+  const control = (target: EventTarget | null) => {
+    const element = target instanceof Element && target.closest('button, a[href], input, textarea, select, summary, [role=tab], .t-row.opens, .reflow-row.opens');
+    return element && element.closest(scope) ? element : null;
+  };
+  let hovered: Element | null = null, focused: Element | null = null, pressed: number | null = null;
+  let ceiling: ReturnType<typeof setTimeout> | undefined, releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let release: (() => void) | undefined;
+  const unlock = () => {
+    clearTimeout(ceiling);
+    clearTimeout(releaseTimer);
+    interactionLock = undefined;
+    release?.();
+    release = undefined;
+    flushLiveReads();
+  };
+  const update = (engaged: boolean) => {
+    const active = !!(hovered || focused || pressed !== null);
+    clearTimeout(releaseTimer);
+    if (active && engaged && !interactionLock) {
+      const lock = Promise.withResolvers<void>();
+      interactionLock = lock.promise;
+      release = lock.resolve;
+      ceiling = setTimeout(unlock, 8000);
+    } else if (!active && interactionLock) {
+      // Let pointerup's click and focus handlers run before applying queued updates.
+      releaseTimer = setTimeout(unlock, 0);
+    }
+  };
+  document.addEventListener('pointerover', event => {
+    if (event.pointerType === 'touch') return;
+    const next = control(event.target);
+    if (hovered === next) return;
+    hovered = next;
+    update(!!next);
+  }, true);
+  document.addEventListener('pointerout', event => {
+    if (event.pointerType === 'touch' || control(event.relatedTarget)) return;
+    hovered = null;
+    update(false);
+  }, true);
+  document.addEventListener('pointerdown', event => {
+    if (!control(event.target) || !event.isPrimary) return;
+    pressed = event.pointerId;
+    update(true);
+  }, true);
+  const endPress = (event: PointerEvent) => {
+    if (pressed !== event.pointerId) return;
+    pressed = null;
+    if (event.type === 'pointercancel') hovered = null;
+    update(false);
+  };
+  document.addEventListener('pointerup', endPress, true);
+  document.addEventListener('pointercancel', endPress, true);
+  document.addEventListener('focusin', event => {
+    const next = control(event.target);
+    if (focused === next) return;
+    focused = next;
+    update(!!next);
+  }, true);
+  document.addEventListener('focusout', event => {
+    if (control(event.relatedTarget)) return;
+    focused = null;
+    update(false);
+  }, true);
+  const reset = () => { hovered = focused = null; pressed = null; unlock(); };
+  document.defaultView?.addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', reset);
+}
+
+function readOrDefer(x: Mounted, queueWhileHidden = true) {
+  if (hiddenTab()) { if (queueWhileHidden) deferred.add(x); }
+  else if (interactionLock) deferred.add(x);
+  else { deferred.delete(x); x.read(); }
+}
 function watch(m: Mounted) {
   mounted.add(m);
-  if (!shownHook && typeof document !== 'undefined') {
-    shownHook = true;
-    document.addEventListener('visibilitychange', () => {
-      if (hiddenTab()) return;
-      const due = [...deferred]; deferred.clear();
-      for (const x of due) if (mounted.has(x)) x.read();
-    });
-  }
+  installInteractionHooks();
   opFeed ??= subscribe({
     resync: () => {
       readResyncEpoch.value = readResyncEpoch.peek() + 1;
@@ -707,10 +794,11 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const maxAge = every ? Math.min(FRESH_MS, every) : FRESH_MS;
       const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
-      const t = sharedThrottle(k, () => readDoc(k), quiet);
-      const off = watch({ name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k });
-      // A hidden tab polls nothing; the next tick after it shows again reads (no burst on return).
-      const timer = every ? setInterval(() => { if (typeof document === 'undefined' || document.visibilityState === 'visible') readDoc(k); }, every) : 0;
+      const t = sharedThrottle(k, () => readDoc(k, true), quiet);
+      const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
+      const off = watch(reader);
+      // A hidden tab polls nothing; one interaction queues at most one polling read.
+      const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
     },
   );
@@ -786,8 +874,9 @@ export function acquirePrepared<T extends PreparedReply>(key: string, fetcher: P
   if (!entry) {
     const generation = accessGeneration();
     const e: PreparedEntry<T> = { value: cell<PreparedState<T>>({ data: null, progress: null, error: null, restored: false, state: 'idle' }), fetcher, subscribers: 0, visible: 0, controller: null, request: 0, pending: false, disposed: false,
-      refresh: () => {
+      refresh: reason => {
         if (e.disposed || !e.subscribers) return;
+        const live = reason === 'interval' || reason === 'notification' || reason === 'pending';
         if (e.controller) { e.pending = true; return; }
         const c = e.controller = new AbortController(), request = ++e.request;
         e.value.value = { ...e.value.peek(), state: e.value.peek().data ? e.value.peek().state : 'loading' };
@@ -795,6 +884,7 @@ export function acquirePrepared<T extends PreparedReply>(key: string, fetcher: P
           try {
             await ensureAccessGeneration(); assertAccessGeneration(generation);
             const result = await e.fetcher({ signal: c.signal, knownVersion: e.version });
+            if (live && interactionLock) await interactionLock;
             assertAccessGeneration(generation);
             if (e.disposed || c.signal.aborted || request !== e.request) return;
             if (result.version && olderPreparedVersion(result.version, e.version)) return;

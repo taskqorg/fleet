@@ -215,7 +215,7 @@ function TableDemo() {
     <For each={rows}>{r => (
       <TableRow selected={sel() === r.id} onOpen={() => setSel(r.id)}>
         <TableName lead={<StateBadge family="execution" state={r.state} compact />} label={r.name} current={sel() === r.id} onOpen={() => setSel(r.id)} />
-        <td class="num">{r.score}</td><td class="num">{r.time}</td><td class="num">{r.cost}</td>
+        <td data-label="Score" class="num">{r.score}</td><td data-label="Time" class="num">{r.time}</td><td data-label="Cost" class="num">{r.cost}</td>
       </TableRow>
     )}</For>
   </DataTable>;

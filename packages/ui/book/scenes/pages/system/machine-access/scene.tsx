@@ -120,11 +120,11 @@ export default function Scene(props: { path: string }) {
           <For each={machines}>{machine => (
             <TableRow>
               <TableName label={machine.name} lead={<Icon name="terminal" />} />
-              <td>{machine.role}</td>
-              <td>{machine.scope}</td>
-              <td>{rowActions(machine)}</td>
-              <td class="num">{renewed()[machine.name] ?? machine.expiry}</td>
-              <td class="num">{machine.lastUse}</td>
+              <td data-label="Role">{machine.role}</td>
+              <td data-label="Project scope">{machine.scope}</td>
+              <td data-label="Actions">{rowActions(machine)}</td>
+              <td data-label="Expires" class="num">{renewed()[machine.name] ?? machine.expiry}</td>
+              <td data-label="Last use" class="num">{machine.lastUse}</td>
             </TableRow>
           )}</For>
         </DataTable>

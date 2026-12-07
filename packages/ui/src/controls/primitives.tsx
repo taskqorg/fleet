@@ -26,6 +26,8 @@ type ButtonProps = {
   type?: 'button' | 'submit'; kbd?: string; cls?: string; rowLink?: boolean; busy?: boolean; disabledReason?: string; tip?: string; pressed?: boolean;
   /** A fuller accessible name than the visible label ("Wake Release manager"). */
   name?: string;
+  /** Optional busy text. Both labels contribute to the button's size. */
+  busyLabel?: string;
   returnKey?: string;
   expanded?: boolean;
   controls?: string;
@@ -41,6 +43,7 @@ export function Button(p: ButtonProps) {
       disabled={disabled()}
       focusableWhenDisabled={true}
       aria-label={p.iconOnly ? p.label : p.name}
+      aria-busy={p.busy ? 'true' : undefined}
       data-tip={p.disabledReason ?? p.tip ?? (p.iconOnly ? p.label : undefined)}
       data-return-key={p.returnKey}
       aria-pressed={p.pressed === undefined ? undefined : p.pressed ? 'true' : 'false'}
@@ -51,7 +54,14 @@ export function Button(p: ButtonProps) {
       }}
     >
       <Show when={p.icon} keyed>{icon => <Icon name={icon} />}</Show>
-      <Show when={!p.iconOnly}><span>{p.label}</span></Show>
+      <Show when={!p.iconOnly}>
+        <Show when={p.busyLabel} fallback={<span>{p.label}</span>}>
+          <span class="btn-label">
+            <span aria-hidden={p.busy ? 'true' : undefined}>{p.label}</span>
+            <span aria-hidden={p.busy ? undefined : 'true'}>{p.busyLabel}</span>
+          </span>
+        </Show>
+      </Show>
       <Show when={p.kbd} keyed>{kbd => <kbd>{kbd}</kbd>}</Show>
     </SdkButton>
   );
@@ -191,7 +201,9 @@ function useAgeClock(t: Accessor<number>, alertAfter: Accessor<number | undefine
   createEffect(() => [t(), alertAfter(), offset()] as const, ([ts, after, off]) => {
     if (!Number.isFinite(ts)) return;
     const updateKey = (cur: number) => `${age(ts, cur).text}:${after !== undefined && cur - ts >= after * 1000}`;
-    let previous = updateKey(Date.now() + off);
+    const current = Date.now() + off;
+    let previous = updateKey(current);
+    setNow(current);
     const update = (clock: number) => {
       const nextNow = clock + off;
       const next = updateKey(nextNow);
@@ -199,7 +211,6 @@ function useAgeClock(t: Accessor<number>, alertAfter: Accessor<number | undefine
       previous = next;
       setNow(nextNow);
     };
-    update(Date.now());
     ageListeners.add(update);
     ageTimer ??= setInterval(() => {
       const clock = Date.now();
@@ -241,7 +252,9 @@ export function Ago(p: AgeProps & { chip?: boolean }) {
             data-tip={(alert() ? `${alertLabel()} · ${exact(p.t)}` : exact(p.t)) + (p.note ? ` · ${p.note}` : '')}
             aria-label={alert() ? `${a().long}, ${alertLabel()}` : a().long}
           >
-            <Show when={alert()}><Icon name="triangle-alert" /></Show>
+            <Show when={p.alertAfter !== undefined}>
+              <span class={alert() ? undefined : 'age-alert-reserve'} aria-hidden="true"><Icon name="triangle-alert" /></span>
+            </Show>
             {a().text}
           </time>
         );

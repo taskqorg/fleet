@@ -6,17 +6,16 @@
   .lab-cmp > .panel-h h2 { font-size: var(--font-size-md); }
   .lab-scope { font-size: var(--font-size-sm); white-space: nowrap; }
   .lab-note { margin: 0; padding: var(--space-2) var(--space-4); font-size: var(--font-size-xs); }
-  .lab-mx .limit-table { border-collapse: separate; border-spacing: var(--space-2); }
+  .lab-mx .limit-table { inline-size: min-content; min-inline-size: 100%; border-collapse: separate; border-spacing: var(--space-2); }
   .lab-mx :is(th, td) { vertical-align: middle; border: 0; padding: 0; }
   .lab-mx thead th { font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); color: var(--fg-muted); text-align: start; white-space: nowrap; }
   .lab-mx tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--surface); padding-inline-end: var(--space-3); font-weight: var(--font-weight-regular); white-space: nowrap; }
   .lab-mx td { min-width: var(--size-label); }
   .lab-mx-corner { color: var(--fg-faint); }
   .lab-mx-none { display: block; padding: var(--space-2) var(--space-3); color: var(--fg-faint); }
-  /* OR-66: the matrix shows while its columns fit (DataTable measures it); when it would stack, the ranked table takes
-     its place. The matrix keeps its width so DataTable can tell when it fits again. */
+  /* Keep the matrix's intrinsic width measurable while the ranked table is visible. */
   .lab-rank { display: none; }
-  .lab-cmp-body:has(.lab-mx .table-frame.stacked) {
+  .lab-cmp-body.show-rank {
     .lab-mx { block-size: 0; overflow: clip; visibility: hidden; }
     .lab-rank { display: block; }
   }

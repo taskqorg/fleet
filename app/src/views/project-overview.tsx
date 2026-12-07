@@ -459,14 +459,14 @@ function Ranking(props: { entries: Entry[]; pipelineId: string }) {
     <DataTable label="Ranking" head={<tr><th scope="col" class="num">#</th><th scope="col">Variant</th><th scope="col" class="num">Score</th><th scope="col" class="num">OK</th><th scope="col" class="num">Median</th><th scope="col" class="num">Cost</th></tr>}>
       <For each={props.entries}>{(e, i) => (
         <TableRow selected={e.pipelineId === props.pipelineId} onOpen={() => go(labPath(e.latestExperimentId), { retainSource: true })}>
-          <td class="num mono">{i() + 1}</td>
+          <td data-label="#" class="num mono">{i() + 1}</td>
           <th scope="row" class="t-name"><span class="mono">{e.variantLabel}</span> <span class="muted mono">· {e.pipelineId}</span></th>
-          <td class="num mono">{e.scoreMean == null ? '—' : score(e.scoreMean).text}</td>
-          <td class={['num', 'mono', { 't-danger pw-tone': e.failedTrials > 0 }]}>
+          <td data-label="Score" class="num mono">{e.scoreMean == null ? '—' : score(e.scoreMean).text}</td>
+          <td data-label="OK" class={['num', 'mono', { 't-danger pw-tone': e.failedTrials > 0 }]}>
             {e.succeededTrials}/{e.trials}<Show when={e.failedTrials > 0}> · {e.failedTrials} failed</Show>
           </td>
-          <td class="num mono">{median(e.wallMsMedian) || '—'}</td>
-          <td class="num mono">{perRun(e) == null ? '—' : '$' + perRun(e)!.toFixed(2)}</td>
+          <td data-label="Median" class="num mono">{median(e.wallMsMedian) || '—'}</td>
+          <td data-label="Cost" class="num mono">{perRun(e) == null ? '—' : '$' + perRun(e)!.toFixed(2)}</td>
         </TableRow>
       )}</For>
     </DataTable>

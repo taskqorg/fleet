@@ -289,9 +289,9 @@ function ComponentGroup(p: { group: SystemChangeKind; onHost: (path: string) => 
       <For each={p.group.components}>{c => (
         <tr>
           <th scope="row">{c.name}</th>
-          <td class="mono">{c.pinned ?? '—'}</td>
-          <td><ProposalCell c={c} proposal={p.group.proposal} /></td>
-          <For each={c.hosts}>{cell => <td><HostCell cell={cell} href={hostPath(cell.hostId)} onOpen={() => p.onHost(hostPath(cell.hostId))} /></td>}</For>
+          <td data-label="Pinned" class="mono">{c.pinned ?? '—'}</td>
+          <td data-label="Proposal"><ProposalCell c={c} proposal={p.group.proposal} /></td>
+          <For each={c.hosts}>{cell => <td data-label={cell.hostId}><HostCell cell={cell} href={hostPath(cell.hostId)} onOpen={() => p.onHost(hostPath(cell.hostId))} /></td>}</For>
         </tr>
       )}</For>
     </DataTable>

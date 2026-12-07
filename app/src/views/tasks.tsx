@@ -377,7 +377,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const fault = () => workFault('Task', tDoc.status);
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
   const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());
-  const swarmCount = createMemo(() => (board.data ? (board.data.summary.messagesTotal || board.data.roster.length || undefined) : undefined));
+  const swarmCount = createMemo(() => board.data ? board.data.summary.messagesTotal || board.data.roster.length : 0);
   const result = createMemo(() => latestResult(t()?.latestResult));
   const req = createMemo(() => {
     const cr = t()?.completionRequirements;

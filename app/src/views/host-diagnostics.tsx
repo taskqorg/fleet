@@ -86,10 +86,10 @@ function Consumers(p: { label: string; metric: 'CPU' | 'RAM'; rows?: Consumer[];
         <th scope="col">{p.metric}</th></tr>}>
         <For each={p.rows}>{row => <tr>
           <th scope="row" style={{ 'white-space': 'normal', 'overflow-wrap': 'anywhere' }}>{row.command}</th>
-          <td><span class="chip" style={{ 'padding-inline': 'var(--space-2)' }}>
+          <td data-label="Source"><span class="chip" style={{ 'padding-inline': 'var(--space-2)' }}>
             {row.fleet == null ? 'Unknown' : row.fleet ? 'Fleet' : 'External'}
           </span></td>
-          <td class="num">{p.metric === 'CPU' ? formatReading(row.cpuPct, pct) : bytes(row.memBytes).text}</td>
+          <td data-label={p.metric} class="num">{p.metric === 'CPU' ? formatReading(row.cpuPct, pct) : bytes(row.memBytes).text}</td>
         </tr>}</For>
       </DataTable>
     </Show>

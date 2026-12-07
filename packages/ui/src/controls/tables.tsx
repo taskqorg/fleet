@@ -4,61 +4,21 @@ import type { JSX } from '@solidjs/web';
 import { Menu, MenuContent, MenuItem, MenuTrigger, Tabs, TabsList, TabsTab } from '@ui-sdk/solid';
 import { Icon } from './primitives.tsx';
 
-/**
- * Semantic table region that never scrolls sideways (OR-66, modern-web-guidance responsive-table): while its columns fit
- * the frame it is a table; when they do not, each row becomes a stacked block (`.stacked`): the row header on top, every
- * other cell as `label value`, the label taken from its column header. The table measures itself on resize and on new
- * rows, so a fixed breakpoint neither leaves a wide table overflowing nor stacks a narrow one that fits.
- */
+/** Semantic table whose frame stacks rows at narrow widths (OR-66). Body cells supply their stacked data-label. */
 export function DataTable(p: {
   label: string;
   head: JSX.Element;
   children: JSX.Element;
   cls?: string;
 }) {
-  let frame: HTMLDivElement | undefined;
-  onSettled(() => {
-    if (!frame || typeof ResizeObserver !== 'function') return;
-    const f = frame;
-    let queued = 0;
-    // One measure per frame, however many rows or texts changed.
-    const later = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; fit(); }); };
-    const fit = () => {
-      const table = f.querySelector(':scope > table') as HTMLTableElement | null;
-      if (!table) return;
-      labelCells(table);
-      f.classList.remove('stacked');
-      if (table.getBoundingClientRect().width > f.clientWidth + 1) f.classList.add('stacked');
-    };
-    const ro = new ResizeObserver(fit);
-    const mo = new MutationObserver(later);
-    ro.observe(f);
-    mo.observe(f, { childList: true, subtree: true, characterData: true });
-    fit();
-    return () => { ro.disconnect(); mo.disconnect(); cancelAnimationFrame(queued); };
-  });
   return (
-    <div ref={el => { frame = el; }} class="table-frame" data-ui="data-table" tabindex={0} role="region" aria-label={p.label}>
-      <table class={['limit-table', p.cls]}>
-        <thead>{p.head}</thead>
-        <tbody>{p.children}</tbody>
+    <div class="table-frame" data-ui="data-table" tabindex={0} role="region" aria-label={p.label}>
+      <table class={['limit-table', p.cls]} role="table">
+        <thead role="rowgroup">{p.head}</thead>
+        <tbody role="rowgroup">{p.children}</tbody>
       </table>
     </div>
   );
-}
-
-/** Gives each body cell its column header as `data-label` (colspans counted), for the stacked layout. */
-function labelCells(table: HTMLTableElement) {
-  const heads: string[] = [];
-  for (const th of table.tHead?.rows[0]?.cells ?? []) for (let i = 0; i < th.colSpan; i++) heads.push(th.textContent?.trim() ?? '');
-  for (const body of table.tBodies) for (const row of body.rows) {
-    let col = 0;
-    for (const cell of row.cells) {
-      const label = cell.colSpan === 1 && cell.tagName === 'TD' ? heads[col] ?? '' : '';
-      if ((cell.dataset.label ?? '') !== label) { if (label) cell.dataset.label = label; else delete cell.dataset.label; }
-      col += cell.colSpan;
-    }
-  }
 }
 
 /**
@@ -80,8 +40,8 @@ export function TableName(p: { lead?: JSX.Element; label: string; onOpen?: () =>
     <th scope="row" class="t-name">
       <span class="t-name-in">
         {p.lead}
-        <Show when={p.onOpen} keyed fallback={<span class="t-label">{p.label}</span>}>
-          {open => <button type="button" class="t-label" aria-current={p.current ? 'true' : undefined} onClick={e => { e.stopPropagation(); open(); }}>{p.label}</button>}
+        <Show when={p.onOpen} fallback={<span class="t-label">{p.label}</span>}>
+          {open => <button type="button" class="t-label" aria-current={p.current ? 'true' : undefined} onClick={e => { e.stopPropagation(); open()(); }}>{p.label}</button>}
         </Show>
       </span>
     </th>
@@ -120,50 +80,64 @@ export function TabBar<T extends string>(p: {
   onChange: (id: T) => void;
   cls?: string;
 }) {
-  let wrap: HTMLDivElement | undefined;
-  const [fit, setFit] = createSignal(Infinity);
-  let widths: number[] = [];
+  type Tab = (typeof p.tabs)[number];
+  let wrap!: HTMLDivElement;
+  let sizing!: HTMLDivElement;
+  const [dimensions, setDimensions] = createSignal<{
+    room: number; gap: number; more: number; widths: Map<string, number>;
+  }>();
   const shown = createMemo(() => {
-    const n = fit();
     const tabs = p.tabs;
-    if (n >= tabs.length) return tabs;
-    const head = tabs.slice(0, n);
-    const cur = tabs.find(t => t.id === p.value);
-    if (cur && !head.includes(cur)) head[n - 1] = cur;
-    return head;
+    const size = dimensions();
+    if (!size || tabs.some(t => !size.widths.has(t.id))) return tabs.filter(t => t.id === p.value);
+    const width = (tab: Tab) => size.widths.get(tab.id)!;
+    const total = tabs.reduce((sum, tab) => sum + width(tab), 0) + size.gap * (tabs.length - 1);
+    if (total <= size.room) return tabs;
+    const current = tabs.find(t => t.id === p.value);
+    const head = current ? [current] : [];
+    let used = size.more + (current ? width(current) + size.gap : 0);
+    for (const tab of tabs) {
+      if (tab === current) continue;
+      used += width(tab) + size.gap;
+      if (used > size.room) break;
+      head.push(tab);
+    }
+    return head.sort((a, b) => tabs.indexOf(a) - tabs.indexOf(b));
   });
-  const rest = createMemo(() => p.tabs.filter(t => !shown().some(visible => visible.id === t.id)));
+  const rest = createMemo(() => p.tabs.filter(tab => !shown().some(visible => visible.id === tab.id)));
   const layout = () => {
-    if (!wrap) return;
-    const list = wrap.querySelector<HTMLElement>('[role=tablist]');
-    if (!list) return;
-    const tabs = [...list.querySelectorAll<HTMLElement>('[role=tab]')];
-    if (tabs.length === p.tabs.length) widths = tabs.map(t => t.offsetWidth);
-    if (widths.length !== p.tabs.length) return;
+    const list = sizing.firstElementChild!;
     const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
-    const room = wrap.clientWidth;
-    const all = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
-    if (all <= room) { setFit(Infinity); return; }
-    const more = (parseFloat(getComputedStyle(wrap).getPropertyValue('--size-clock')) || 64) + gap;
-    let n = 0, used = 0;
-    while (n < widths.length && used + widths[n] + (n ? gap : 0) + more <= room) used += widths[n] + (n++ ? gap : 0);
-    setFit(Math.max(1, n));
+    const widths = new Map([...list.querySelectorAll<HTMLElement>('[data-tab-size]')]
+      .map(tab => [tab.dataset.tabSize!, tab.getBoundingClientRect().width]));
+    setDimensions({ room: wrap.clientWidth, gap, more: sizing.lastElementChild!.getBoundingClientRect().width, widths });
   };
-  // New tabs, labels or counts change the widths: show every tab again, measure on the next frame, fold again.
-  createEffect(() => p.tabs.map(t => `${t.id}:${t.label}:${t.count ?? ''}`).join('|'), () => {
-    widths = [];
-    setFit(Infinity);
-    const raf = requestAnimationFrame(() => layout());
-    return () => cancelAnimationFrame(raf);
-  });
+  // Measure inert copies. Updating a count never inserts overflow tabs into the interactive list.
   onSettled(() => {
-    if (typeof ResizeObserver !== 'function' || !wrap) return;
-    const ro = new ResizeObserver(() => layout());
-    ro.observe(wrap);
-    return () => ro.disconnect();
+    const observer = new ResizeObserver(layout);
+    observer.observe(wrap);
+    observer.observe(sizing);
+    layout();
+    return () => observer.disconnect();
   });
+  createEffect(() => JSON.stringify(p.tabs.map(tab => [tab.id, tab.label, tab.count !== undefined])), () => {
+    const frame = requestAnimationFrame(layout);
+    return () => cancelAnimationFrame(frame);
+  });
+  const count = (tab: Tab) => tab.count || undefined;
   return (
-    <div ref={el => { wrap = el; }} class={['tabs-fit', p.cls]} data-ui="tab-bar">
+    <div ref={wrap} class={['tabs-fit', p.cls]} data-ui="tab-bar">
+      <div ref={sizing} inert aria-hidden="true" class="tabs-sizing">
+        <div class="tabs">
+          <For each={p.tabs} keyed={t => t.id}>{tab => (
+            <span class="tab-measure" data-tab-size={tab().id}>
+              <span>{tab().label}</span>
+              <Show when={tab().count !== undefined}><span class="tab-n mono" /></Show>
+            </span>
+          )}</For>
+        </div>
+        <span class="tab-more">More<Icon name="chevron-down" /></span>
+      </div>
       <Tabs
         style={{ display: 'contents' }}
         value={p.value}
@@ -173,11 +147,11 @@ export function TabBar<T extends string>(p: {
         }}
       >
         <TabsList class="tabs" data-ui="tabs" aria-label={p.label}>
-          <For each={shown()}>
+          <For each={shown()} keyed={t => t.id}>
             {t => (
-              <TabsTab value={t.id}>
-                <span>{t.label}</span>
-                <Show when={t.count}><span class="tab-n mono">{t.count}</span></Show>
+              <TabsTab value={t().id}>
+                <span>{t().label}</span>
+                <Show when={t().count !== undefined}><span class="tab-n mono" title={count(t())?.toString()}>{count(t())}</span></Show>
               </TabsTab>
             )}
           </For>
@@ -187,10 +161,10 @@ export function TabBar<T extends string>(p: {
         <Menu container={wrap?.closest<HTMLElement>('.th-dark, .th-light') ?? undefined}>
           <MenuTrigger class="tab-more">More<Icon name="chevron-down" /></MenuTrigger>
           <MenuContent class="menu" side="bottom" align="end">
-            <For each={rest()}>
+            <For each={rest()} keyed={t => t.id}>
               {t => (
-                <MenuItem render={itemProps => <button {...itemProps} type="button" />} onSelect={() => p.onChange(t.id)}>
-                  {t.label}<Show when={t.count}> <span class="tab-n mono">{t.count}</span></Show>
+                <MenuItem render={itemProps => <button {...itemProps} type="button" />} onSelect={() => p.onChange(t().id)}>
+                  {t().label}<Show when={t().count}> <span class="tab-n mono">{t().count}</span></Show>
                 </MenuItem>
               )}
             </For>
@@ -263,8 +237,8 @@ export function ReflowRow(p: {
       <div ref={el => { row = el; }} class={['reflow-row', { sel: !!p.selected, opens: !!p.onOpen }]} role="row" onClick={() => p.onOpen?.()}>
         <span class="reflow-name" role="rowheader">
           {p.lead}
-          <Show when={p.onOpen} keyed fallback={<span class="t-label">{p.name}</span>}>
-            {open => <button type="button" class="t-label" aria-expanded={p.selected ? 'true' : 'false'} onClick={e => { e.stopPropagation(); open(); }}>{p.name}</button>}
+          <Show when={p.onOpen} fallback={<span class="t-label">{p.name}</span>}>
+            {open => <button type="button" class="t-label" aria-expanded={p.selected ? 'true' : 'false'} onClick={e => { e.stopPropagation(); open()(); }}>{p.name}</button>}
           </Show>
         </span>
         <For each={p.cells}>{c => <span class={[`reflow-${c.part}`, { 'reflow-empty': c.el == null || c.el === '' }]} role="cell">{c.el}</span>}</For>

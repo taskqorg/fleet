@@ -177,8 +177,8 @@ export function BotDetail(props: {
 
   const tabsWithCounts = createMemo(() => BOT_TABS.map(t => {
     // Counts only for a complete list: a list that loads on scroll knows no total (OR-65).
-    if (t.id === 'tasks' && tasks().length > 0 && tasksPaged.pages.done) return { ...t, count: tasks().length };
-    if (t.id === 'runs' && runs().length > 0 && runsPaged.pages.done) return { ...t, count: runs().length };
+    if (t.id === 'tasks') return { ...t, count: tasksPaged.pages.done ? tasks().length : 0 };
+    if (t.id === 'runs') return { ...t, count: runsPaged.pages.done ? runs().length : 0 };
     return t;
   }));
 
@@ -566,29 +566,29 @@ function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string>
       <For each={props.runs}>
         {r => (
           <tr>
-            <td>
+            <td data-label="State">
               <div class="row" style={{ gap: 'var(--space-1)', 'flex-wrap': 'wrap' }}>
                 <RunState run={r} lastObserved={props.lastObserved} />
               </div>
             </td>
-            <td>
+            <td data-label="Cause &amp; Triggers">
               <div><strong>{wakeLabel(r.cause)}</strong></div>
               <Show when={r.automation}>{a => <div>{a().name || 'Automation'} · revision {a().revision ?? 'unavailable'}</div>}</Show>
             </td>
-            <td>
+            <td data-label="Details / Reason">
               <Show when={runCause(r)} keyed>{c => <div><span class="badge t-danger" data-tip={c.long}>{c.text}</span></div>}</Show>
               <Show when={!runCause(r) && r.reason}><span class="muted">{reasonLabel(r.reason)}</span></Show>
               <Show when={!runCause(r) && !r.reason}><span class="muted">{props.projectNames.get(r.projectId) ?? 'Project not in view'}</span></Show>
             </td>
-            <td>
+            <td data-label="Refs">
               <div class="row" style={{ gap: 'var(--space-1)', 'flex-wrap': 'wrap' }}>
                 <Show when={r.executionId} keyed>{eid => <EntityCode kind="execution" id={eid} />}</Show>
                 <Show when={r.sessionId} keyed>{sid => <EntityCode kind="conversation" id={sid} />}</Show>
                 <For each={r.linkedTaskIds}>{tid => <EntityCode kind="task" id={tid} />}</For>
               </div>
             </td>
-            <td class="muted">{[r.hostId, r.sentBy, sourceLabel(r.source)].filter(Boolean).join(' · ') || '—'}</td>
-            <td><Ago t={ms(r.startedAt ?? r.createdAt)!} /></td>
+            <td data-label="Host / Source" class="muted">{[r.hostId, r.sentBy, sourceLabel(r.source)].filter(Boolean).join(' · ') || '—'}</td>
+            <td data-label="Created"><Ago t={ms(r.startedAt ?? r.createdAt)!} /></td>
           </tr>
         )}
       </For>
