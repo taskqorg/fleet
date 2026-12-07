@@ -27,9 +27,10 @@ func TestReleaseWorkflow(t *testing.T) {
 		} `yaml:"concurrency"`
 		Jobs map[string]struct {
 			Steps []struct {
-				ID  string `yaml:"id"`
-				If  string `yaml:"if"`
-				Run string `yaml:"run"`
+				ID   string `yaml:"id"`
+				Name string `yaml:"name"`
+				If   string `yaml:"if"`
+				Run  string `yaml:"run"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -44,7 +45,7 @@ func TestReleaseWorkflow(t *testing.T) {
 		t.Fatal("release must run on pushes to main and support manual dispatch")
 	}
 	if len(workflow.On.Schedule) != 1 || workflow.On.Schedule[0].Cron != "6,26,46 * * * *" {
-		t.Fatal("recovery schedule must start one minute before the release train slots")
+		t.Fatal("release must retain the recovery schedule")
 	}
 	if workflow.Concurrency.Group != "release" || workflow.Concurrency.CancelInProgress {
 		t.Fatal("release runs must share the release lock and let the active run finish")
@@ -59,6 +60,9 @@ func TestReleaseWorkflow(t *testing.T) {
 			if step.If != "github.event_name != 'workflow_dispatch' && env.PAUSE == ''" {
 				t.Fatal("push and recovery runs must both pace, with bypasses for pause and manual dispatch")
 			}
+			if step.Name != releaseSlotStep {
+				t.Fatal("delivery history must recognize the pacing step")
+			}
 			pace = step.Run
 		}
 	}
@@ -66,39 +70,53 @@ func TestReleaseWorkflow(t *testing.T) {
 		t.Fatal("pacing must run before candidate selection")
 	}
 
-	// 1800000000 is 08:00:00 UTC. Stub the runner's clock, run API and sleep.
+	// Stub the queue read and advance the pacing clock without waiting.
 	const stub = `
+unset SECONDS
+SECONDS=0
+timeout() { shift; "$@"; }
 gh() {
-  [ "$1 $2" = "api repos/test/fleet/actions/runs/1" ] || return 1
-  [ -n "$CREATED" ] || return 1
-  echo "$CREATED"
+  [[ "$1 $2 $3 $4 $5 $6" == "api graphql -f owner=test -f name=fleet" ]] || return 2
+  [[ "$8" == *'mergeQueue(branch:"main"){entries(first:1){totalCount}}'* ]] || return 2
+  [[ "${10}" == .data.repository.mergeQueue.entries.totalCount ]] || return 2
+  case "$QUEUE" in
+    idle) echo 0 ;;
+    draining) if (( SECONDS < 60 )); then echo 2; else echo 0; fi ;;
+    busy) echo 1 ;;
+    missing) echo null ;;
+    failed) return 1 ;;
+  esac
 }
-date() { echo "$NOW"; }
-sleep() { echo "sleep $1"; }
+sleep() { echo "sleep $1"; SECONDS=$((SECONDS + $1)); }
 `
-	for _, tc := range []struct{ name, created, now, want string }{
-		{"first push", "1800000300", "1800000305", "sleep 115"},
-		{"concurrent push uses same slot", "1800000330", "1800000335", "sleep 85"},
-		{"queued past slot", "1800000330", "1800000480", ""},
-		{"push at slot starts next batch", "1800000420", "1800000425", "sleep 1195"},
-		{"delayed recovery takes the next slot", "1800000660", "1800000780", "sleep 840"},
-		{"unavailable run API", "", "1800000305", "sleep 115"},
+	for _, tc := range []struct {
+		queue, result string
+		sleeps        int
+	}{
+		{"idle", "Main merge queue is empty", 0},
+		{"draining", "Main merge queue is empty", 2},
+		{"busy", "Merge queue wait reached five minutes", 10},
+		{"missing", "::warning::Main merge queue state unknown", 0},
+		{"failed", "::warning::Main merge queue state unknown", 0},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.queue, func(t *testing.T) {
 			cmd := osexec.Command("bash", "-e", "-c", stub+pace)
-			cmd.Env = append(os.Environ(), "GH_REPO=test/fleet", "GITHUB_RUN_ID=1", "CREATED="+tc.created, "NOW="+tc.now)
+			cmd.Env = append(os.Environ(), "GH_REPO=test/fleet", "QUEUE="+tc.queue)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("pacing failed: %v\n%s", err, out)
 			}
-			var slept []string
+			var sleeps int
 			for _, line := range strings.Split(string(out), "\n") {
 				if strings.HasPrefix(line, "sleep ") {
-					slept = append(slept, line)
+					if line != "sleep 30" {
+						t.Fatalf("unexpected pacing interval %q", line)
+					}
+					sleeps++
 				}
 			}
-			if got := strings.Join(slept, "\n"); got != tc.want {
-				t.Fatalf("sleep = %q, want %q\n%s", got, tc.want, out)
+			if sleeps != tc.sleeps || !strings.Contains(string(out), tc.result) {
+				t.Fatalf("got %d waits, want %d and %q\n%s", sleeps, tc.sleeps, tc.result, out)
 			}
 		})
 	}

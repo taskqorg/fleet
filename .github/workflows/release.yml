@@ -8,7 +8,7 @@ name: release
 on:
   push:
     branches: [main]
-  # Recovery for missed or failed runs. Start one minute before each train slot.
+  # Recovery for missed or failed runs.
   schedule:
     - cron: '6,26,46 * * * *'
   # Urgent release, including while paused. Empty means the head of main.
@@ -26,7 +26,7 @@ jobs:
   gate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # Allow a 20-minute slot wait and the full 30-minute CI qualification, plus setup.
+    # Allow merge queue pacing and the full 30-minute CI qualification, plus setup.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -49,24 +49,32 @@ jobs:
       PAUSE: ${{ github.event_name != 'workflow_dispatch' && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
     steps:
+      # Keep the step name for delivery_history, which reads its interval from GitHub.
       - id: pace
         name: Wait for the release train slot
         if: github.event_name != 'workflow_dispatch' && env.PAUSE == ''
         run: |
-          # Anchor to creation, so time spent queued counts toward the wait.
-          created=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601') || created=
-          now=$(date -u +%s)
-          if ! [[ "$created" =~ ^[0-9]+$ ]]; then
-            echo "::warning::Release run creation time unavailable; pacing from the current time"
-            created=$now
-          fi
-          interval=$((20 * 60))
-          offset=$((7 * 60))
-          wait=$((created - (created - offset) % interval + interval - now))
-          if (( wait > 0 )); then
-            echo "Waiting ${wait}s for the release train slot"
-            sleep "$wait"
-          fi
+          # shellcheck disable=SC2016 # GraphQL variables are supplied through the CLI.
+          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:1){totalCount}}}}'
+          deadline=$((SECONDS + 300))
+          while (( (remaining = deadline - SECONDS) > 0 )); do
+            if ! count=$(timeout "$((remaining < 10 ? remaining : 10))s" gh api graphql \
+              -f owner="${GH_REPO%/*}" -f name="${GH_REPO#*/}" -f query="$query" \
+              --jq '.data.repository.mergeQueue.entries.totalCount') || ! [[ "$count" =~ ^[0-9]+$ ]]; then
+              echo "::warning::Main merge queue state unknown; proceeding to candidate selection"
+              exit 0
+            fi
+            if [[ "$count" == 0 ]]; then
+              echo "Main merge queue is empty"
+              exit 0
+            fi
+            echo "Main merge queue has $count entries"
+            remaining=$((deadline - SECONDS))
+            if (( remaining > 0 )); then
+              sleep "$((remaining < 30 ? remaining : 30))"
+            fi
+          done
+          echo "Merge queue wait reached five minutes; proceeding to candidate selection"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
