@@ -431,14 +431,19 @@ test('cancellation withdraws both launch question kinds and preserves other deci
     assert.ok(!reply.result.isError, JSON.stringify(reply.result));
     return JSON.parse(reply.result.content[0].text);
   };
+  const earlier = await tool(pm, 'ask', {taskId, requestId: randomUUID(),
+    question: 'Which setup should both tasks use?'});
   const decision = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(),
     blocker: 'technical', taskLaunch: true, text: 'Route this task to the available Designer.'});
+  assert.notEqual(decision.id, earlier.id, 'a launch does not reuse a shared ask');
   assert.equal(decision.addressedTo, 'bot:' + botId);
+  await op('questions_withdraw', {ids: [earlier.id], reason: 'Exercise reverse reuse ordering'});
+  const shared = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(),
+    text: 'Can a person coordinate a Designer launch shared by this task and the sibling task?'});
+  assert.notEqual(shared.id, decision.id, 'a shared ask does not reuse a launch');
   const agentArgs = {taskId, requestId: randomUUID(),
     taskLaunch: true, question: 'Can a person launch the Designer for this task?'};
   const agent = await tool(pm, 'ask', agentArgs);
-  const shared = await tool(pm, 'ask', {taskId, requestId: randomUUID(),
-    question: 'Can a person coordinate a Designer launch shared by this task and the sibling task?'});
   const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
     text: 'Which design scope should the live task use?', choice: {options: ['local', 'full']}});
 

@@ -837,7 +837,7 @@ func init() {
 		if err != nil {
 			return v, err
 		}
-		existing, err := openTaskDecision(q, ask.TaskID)
+		existing, err := openTaskDecision(q, ask.TaskID, taskLaunch)
 		if err != nil {
 			return v, err
 		}

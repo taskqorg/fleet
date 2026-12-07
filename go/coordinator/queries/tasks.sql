@@ -536,9 +536,11 @@ SELECT bot_id FROM bot_task WHERE task_id = $1 AND link_kind IN ('created', 'man
 ORDER BY created_at LIMIT 1;
 
 -- name: TaskOpenDecision :one
+-- Reuse within the same cancellation scope so a launch cannot inherit another decision's lifecycle.
 SELECT * FROM question
 WHERE task_id = sqlc.arg(task_id)::text AND state = 'open' AND tombstoned_at IS NULL
  AND kind IN ('agent_question', 'operator_decision')
+ AND (data @> '{"taskLaunch":true}'::jsonb) = sqlc.arg(task_launch)::boolean
 ORDER BY seq LIMIT 1;
 
 -- name: TaskFailureRoomSession :one

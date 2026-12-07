@@ -59,7 +59,7 @@ Operators may reject an open offer after its result loses eligibility. Reject on
 
 A task's terminal transition withdraws open Fleet-generated recovery decisions for that task. Closing a Problem withdraws its generated work-stall decision. Both record the withdrawal reason in question history and audit. The lifecycle audit reconciles older open cards against the same terminal state. Terminal failure triage and genuine product, authority and acceptance decisions retain their existing authority.
 
-A question whose sole pending action is launching work on one task uses `taskLaunch: true` in `question_ask` or `ask`. Fleet requires the target task to be open for a fresh launch question. Cancelling the task withdraws its open launch questions and records the reason in question history and audit. The lifecycle audit applies the same rule after cancellation. Shared questions and questions without an explicit launch purpose keep their existing lifecycle.
+A question whose sole pending action is launching work on one task uses `taskLaunch: true` in `question_ask` or `ask`. Fleet requires the target task to be open for a fresh launch question. Decision reuse stays within the same launch scope. Cancelling the task withdraws its open launch questions and records the reason in question history and audit. The lifecycle audit applies the same rule after cancellation. Shared questions and questions without an explicit launch purpose keep their existing lifecycle.
 
 Before continuing a task session, [reconcile](../designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 

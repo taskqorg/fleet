@@ -646,7 +646,7 @@ func checkTaskLaunchQuestion(q *Request, taskID, projectID string) error {
 	return nil
 }
 
-func openTaskDecision(q *Request, taskID string) (db.Question, error) {
+func openTaskDecision(q *Request, taskID string, taskLaunch bool) (db.Question, error) {
 	if taskID == "" {
 		return db.Question{}, nil
 	}
@@ -654,7 +654,7 @@ func openTaskDecision(q *Request, taskID string) (db.Question, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
 		return db.Question{}, err
 	}
-	row, err := q.db().TaskOpenDecision(q.ctx(), taskID)
+	row, err := q.db().TaskOpenDecision(q.ctx(), db.TaskOpenDecisionParams{TaskID: taskID, TaskLaunch: taskLaunch})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
