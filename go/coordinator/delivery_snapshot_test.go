@@ -137,7 +137,7 @@ func TestDeliveryStateSurvivesRestart(t *testing.T) {
 	}
 }
 
-// A retained plain-open receipt cannot hide the provider's active CI or queue observation.
+// A stale receipt or an older linked PR cannot hide active delivery from liveness.
 func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	task, session := newID(), newID()
@@ -150,7 +150,7 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 	pubMu.Lock()
 	records := pubRecords
 	pubRecords = map[string]contract.PublishingRecord{
-		"fixture": {Repo: repo, Number: 42, Branch: &branch, Stage: string(contract.DeliveryStagePrOpen)},
+		"fixture": {Repo: repo, Number: 42, Branch: &branch, Stage: string(contract.DeliveryStagePrFailed)},
 	}
 	pubMu.Unlock()
 	t.Cleanup(func() {
@@ -162,15 +162,18 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		pubMu.Unlock()
 	})
 	for _, stage := range []contract.DeliveryStage{
-		contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
+		contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
 	} {
 		deliveryMu.Lock()
 		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
-			repo: {items: []contract.DeliveryItem{{Repo: repo, Number: 42, Branch: &branch, Stage: stage}}},
+			repo: {items: []contract.DeliveryItem{
+				{Repo: repo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrOpen},
+				{Repo: repo, Number: 42, Branch: &branch, Stage: stage},
+			}},
 		}}
 		deliveryMu.Unlock()
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-			stages, err := taskDeliveryStages(q, []string{task})
+			stages, err := taskDeliveryActivity(q, []string{task})
 			if err == nil && stages[task] != stage {
 				t.Fatalf("observed %q, task shows %q", stage, stages[task])
 			}

@@ -206,6 +206,17 @@ func (t retirementTarget) branchAbsent(eligible bool) (bool, error) {
 	return false, nil
 }
 
+func (t retirementTarget) requireEligibleSource() error {
+	absent, err := t.branchAbsent(true)
+	if err != nil {
+		return err
+	}
+	if absent {
+		return refusedRetirement("open request source branch is absent")
+	}
+	return nil
+}
+
 func (t retirementTarget) publishingActor(appActor string) (string, error) {
 	if appActor != "" {
 		return appActor, nil
@@ -266,7 +277,7 @@ func (t retirementTarget) close(appActor string) (RetirementObservation, error) 
 	if err != nil {
 		return out, err
 	}
-	if _, err := t.branchAbsent(true); err != nil {
+	if err := t.requireEligibleSource(); err != nil {
 		return out, err
 	}
 	before, err := t.request(false)
@@ -359,8 +370,12 @@ func ManagedRetirementStep(ref contract.RepoRef, op Operation, api ForgeAPI, app
 		if request.state != "open" && request.state != "closed" {
 			return out, refusedRetirement("request must be open or already closed and unmerged")
 		}
-		absent, err := t.branchAbsent(request.state == "open")
-		return RetirementObservation{State: request.state, URL: request.url, ProviderRepositoryID: t.repo.ID, BranchAbsent: absent}, err
+		observation := RetirementObservation{State: request.state, URL: request.url, ProviderRepositoryID: t.repo.ID}
+		if request.state == "open" {
+			return observation, t.requireEligibleSource()
+		}
+		observation.BranchAbsent, err = t.branchAbsent(false)
+		return observation, err
 	case RetireClose:
 		if op.ProviderRepositoryID <= 0 {
 			return out, refusedRetirement("missing verified repository identity for close")

@@ -146,13 +146,29 @@ func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementB
 	return i, err
 }
 
+const forgeRetirementCommandActive = `-- name: ForgeRetirementCommandActive :one
+SELECT EXISTS (
+  SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
+  WHERE c.id = $1 AND c.status IN ('pending', 'accepted', 'started')
+    AND e.state IN ('preparing', 'running', 'waiting')
+)
+`
+
+func (q *Queries) ForgeRetirementCommandActive(ctx context.Context, commandID string) (bool, error) {
+	row := q.db.QueryRow(ctx, forgeRetirementCommandActive, commandID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const forgeRetirementDue = `-- name: ForgeRetirementDue :many
 SELECT r.id, r.command_id, r.attempts
 FROM forge_retirement r
 WHERE r.state IN ('closing', 'closed') AND r.next_attempt_at <= $1
   AND NOT EXISTS (
-    SELECT 1 FROM command c
+    SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
     WHERE c.id = r.command_id AND c.status IN ('pending', 'accepted', 'started')
+      AND e.state IN ('preparing', 'running', 'waiting')
   )
 ORDER BY r.next_attempt_at, r.id
 LIMIT $2

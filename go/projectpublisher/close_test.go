@@ -16,17 +16,19 @@ func TestCloseManagedPR(t *testing.T) {
 	for _, provider := range []string{"github", "gitlab"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, tc := range []struct {
-				name, state, branch, defaultBranch string
-				protected, absent, fork, moved     bool
-				deleteFails, ambiguous, wrongActor bool
-				resume, moveOnResume, protectAfter bool
-				wantErr                            string
-				writes                             []string
+				name, state, branch, defaultBranch                                      string
+				protected, absent, fork, moved                                          bool
+				deleteFails, ambiguous, wrongActor                                      bool
+				resume, moveOnResume, protectAfter, vanishBeforeClose, vanishAfterClose bool
+				wantErr                                                                 string
+				writes                                                                  []string
 			}{
 				{name: "open", writes: []string{"close", "delete", "comment"}},
 				{name: "already closed", state: "closed"},
 				{name: "already closed and deleted", state: "closed", absent: true},
-				{name: "branch already deleted", absent: true, writes: []string{"close", "comment"}},
+				{name: "open request missing its source branch", absent: true, wantErr: "source branch is absent"},
+				{name: "source disappears before closure", vanishBeforeClose: true, wantErr: "source branch is absent"},
+				{name: "source already absent after confirmed closure", vanishAfterClose: true, writes: []string{"close", "comment"}},
 				{name: "protected", protected: true, wantErr: "protection"},
 				{name: "non-managed", branch: "fleet-other/work", wantErr: "managed branch"},
 				{name: "default", defaultBranch: "fleet/work", wantErr: "non-default"},
@@ -79,6 +81,9 @@ func TestCloseManagedPR(t *testing.T) {
 								t.Fatalf("invalid retirement intent: %+v", req)
 							}
 							retirement.State, retirement.ProviderRepositoryId = "closing", req.ProviderRepositoryId
+							if tc.vanishBeforeClose {
+								absent = true
+							}
 						case "confirm":
 							if retirement.State != "closing" || req.ClosedAt == nil || *req.ClosedAt != closedAt || req.ClosedBy == nil || *req.ClosedBy != actor {
 								t.Fatalf("invalid closure confirmation: %+v", req)
@@ -123,6 +128,9 @@ func TestCloseManagedPR(t *testing.T) {
 									t.Fatalf("invalid close in state %q: %+v", state, payload)
 								}
 								state = "closed"
+								if tc.vanishAfterClose {
+									absent = true
+								}
 								writes = append(writes, "close")
 								if tc.ambiguous {
 									return errors.New("invented lost close response")

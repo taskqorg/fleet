@@ -164,7 +164,7 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		stages, err = taskDeliveryStages(q, ids)
+		stages, err = taskDeliveryActivity(q, ids)
 		return err
 	}); err != nil {
 		return err
@@ -187,7 +187,7 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			if err != nil || len(current) == 0 {
 				return err
 			}
-			stages, err := taskDeliveryStages(q, []string{id})
+			stages, err := taskDeliveryActivity(q, []string{id})
 			if err != nil || deliveryInFlight(stages[id]) {
 				return err
 			}

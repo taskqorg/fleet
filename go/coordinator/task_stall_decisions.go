@@ -436,7 +436,7 @@ func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
 		if len(ids) == 0 || latest.ID != key.ExecutionID || idleStallSince(t, latest, taskIdleInterval()).UnixMicro() != key.IdleSince {
 			return t, stale
 		}
-		stages, err := taskDeliveryStages(q, []string{t.ID})
+		stages, err := taskDeliveryActivity(q, []string{t.ID})
 		if err != nil {
 			return t, err
 		}

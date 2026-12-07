@@ -92,6 +92,9 @@ func publishingRetirementCheckpoint(q *Request, b *contract.PublishingRetirement
 		if err != nil {
 			return err
 		}
+		if execution.terminal() {
+			return fail(409, "Publishing retirement execution is terminal")
+		}
 		operator := wq.peopleSnapshot().person(execution.DirectedBy)
 		if operator == nil || !fullAccess(operator) || !mayAccessProjectID(operator, p.ProjectId) ||
 			!hostHolderAllowsProject(wq, wq.host.Holder, p.ProjectId) {
@@ -215,11 +218,11 @@ func queueRetirementCommand(q *Request, host string, payload contract.Publishing
 	if row.State != "closed" {
 		return queuePublishingCommand(q, host, payload) // lookup returns a terminal or unconfirmed result without a write
 	}
-	status, err := commandStatus(q, deref(row.CommandID))
+	active, err := q.db().ForgeRetirementCommandActive(q.ctx(), deref(row.CommandID))
 	if err != nil {
 		return "", err
 	}
-	if retirementCommandActive(status) {
+	if active {
 		return "", fail(409, "Publishing retirement already has an active command")
 	}
 	cmd, err := queuePublishingCommand(q, host, payload)
@@ -258,8 +261,8 @@ func reconcilePublishingRetirement(q *Request, _ time.Time, claim *kitClaim) err
 	if row.State != "closing" && row.State != "closed" {
 		return nil
 	}
-	status, err := commandStatus(q, deref(row.CommandID))
-	if err != nil || retirementCommandActive(status) {
+	active, err := q.db().ForgeRetirementCommandActive(q.ctx(), deref(row.CommandID))
+	if err != nil || active {
 		return err
 	}
 	if row.State == "closing" {

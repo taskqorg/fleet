@@ -455,6 +455,32 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		})
 	}
 
+	t.Run("operator cannot retire a branchless or read-only workspace", func(t *testing.T) {
+		for _, tc := range []struct {
+			access string
+			branch bool
+		}{{"read", true}, {"write", false}} {
+			owner := newID()
+			if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := sessionPut(q, &agentSession{ID: owner, ProjectID: "fleet", Access: tc.access, Branch: &tc.branch,
+					HostID: host, DirectedBy: testOwnerEmail}); err != nil {
+					return err
+				}
+				return executionWrite(q, &agentExecution{ID: newID(), SessionID: owner, ProjectID: "fleet",
+					HostID: ptr(host), State: "succeeded", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			code, got := env.callJSON(t, "POST", "/api/ops/publishing_close_pr", contract.PublishingClosePrRequest{
+				RequestId: "invented-unwritable-" + tc.access, ProjectId: "fleet",
+				Branch: "fleet/" + owner, ExpectedHeadSha: head, Number: 42,
+			}, env.ownerHeaders())
+			if code != 403 || !strings.Contains(fmt.Sprint(got), "writable managed workspace") {
+				t.Fatalf("operator close for %s branch=%t returned %d: %v", tc.access, tc.branch, code, got)
+			}
+		}
+	})
+
 	t.Run("confirmed closure survives a failed deletion and is handed to a new host command", func(t *testing.T) {
 		const requestID = "invented-retirement-retry"
 		var cmd, job string
@@ -535,7 +561,14 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		if row := readRetirement(); row.State != "closed" || deref(row.CommandID) != cmd {
 			t.Fatalf("failed deletion lost the closure: %+v", row)
 		}
-		write(func(q *Request) error { return commandTransition(q, cmd, "failed", nil) })
+		write(func(q *Request) error {
+			if err := commandTransition(q, cmd, "accepted", nil); err != nil {
+				return err
+			}
+			// A lost host job can end while its command still has an accepted receipt.
+			_, err := executionTransition(q, job, executionEvent{To: "failed", Observation: "unconfirmed"})
+			return err
+		})
 		if err := kitOf(env.app).runOne(env.ctx, retirementQueue, &kitClaim{Key: retirementID("fleet", requestID)}); err != nil {
 			t.Fatal(err)
 		}

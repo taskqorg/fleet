@@ -1554,6 +1554,15 @@ func checkPublishingCloseOwner(q *Request, project, prefix, branch string, ref c
 	if owner.ID == "" || firstString(owner.dispatchProject(), owner.ProjectID) != project {
 		return fail(403, "Publishing close requires a branch owned by this Fleet project")
 	}
+	session, err := sessionByID(q, owner.SessionID)
+	if err != nil {
+		return err
+	}
+	if session.ProjectID != project || session.Access != "write" || !isTrue(session.Branch) ||
+		(owner.Dispatch != nil && (deref(owner.Dispatch.Access) == "read" || owner.Dispatch.Branch != nil && !*owner.Dispatch.Branch)) {
+		return fail(403, "Publishing close requires a writable managed workspace")
+	}
+
 	settings, pinnedPrefix, err := forgeProjectSettings(q, owner, project)
 	if err != nil {
 		return err

@@ -86,6 +86,15 @@ func linkDeliveryItems(q *Request, items []contract.DeliveryItem) error {
 // stage follows publishing_status: a host receipt preserves installed evidence for the exact merged head. A record's
 // source execution links it when its branch names no session.
 func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.DeliveryStage, error) {
+	return selectTaskDeliveryStages(q, taskIDs, false)
+}
+
+// Liveness and recovery use any in-flight delivery before considering idle or failed work.
+func taskDeliveryActivity(q *Request, taskIDs []string) (map[string]contract.DeliveryStage, error) {
+	return selectTaskDeliveryStages(q, taskIDs, true)
+}
+
+func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (map[string]contract.DeliveryStage, error) {
 	type pr struct {
 		repo     string
 		number   int64
@@ -117,7 +126,7 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 			stage = contract.DeliveryStagePrOpen
 		}
 		if keepsInstalledDelivery(existing.delivery, rec) ||
-			(stage == contract.DeliveryStagePrOpen && existing.branch == b && deliveryInFlight(existing.delivery.Stage)) {
+			(preferActive && !deliveryInFlight(stage) && existing.branch == b && deliveryInFlight(existing.delivery.Stage)) {
 			stage = existing.delivery.Stage
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
@@ -158,7 +167,9 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 			st, found := bySource[p.source]
 			t, ok = st[1], found
 		}
-		if _, seen := out[t]; ok && !seen && slices.Contains(taskIDs, t) {
+		stage, seen := out[t]
+		needsActive := preferActive && !deliveryInFlight(stage) && deliveryInFlight(p.stage)
+		if ok && (!seen || needsActive) && slices.Contains(taskIDs, t) {
 			out[t] = p.stage
 		}
 	}

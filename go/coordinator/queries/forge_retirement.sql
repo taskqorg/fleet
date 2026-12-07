@@ -26,8 +26,16 @@ SELECT r.id, r.command_id, r.attempts
 FROM forge_retirement r
 WHERE r.state IN ('closing', 'closed') AND r.next_attempt_at <= sqlc.arg(now)
   AND NOT EXISTS (
-    SELECT 1 FROM command c
+    SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
     WHERE c.id = r.command_id AND c.status IN ('pending', 'accepted', 'started')
+      AND e.state IN ('preparing', 'running', 'waiting')
   )
 ORDER BY r.next_attempt_at, r.id
 LIMIT sqlc.arg(lim);
+
+-- name: ForgeRetirementCommandActive :one
+SELECT EXISTS (
+  SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
+  WHERE c.id = sqlc.arg(command_id) AND c.status IN ('pending', 'accepted', 'started')
+    AND e.state IN ('preparing', 'running', 'waiting')
+);
