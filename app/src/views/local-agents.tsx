@@ -162,7 +162,7 @@ function ConnectFlow(props: { busy: string; commands: Connected[]; onConnect: (m
     <span class="muted">2. Harnesses</span>
     <Choice label="Harnesses" options={HARNESSES.map(id => ({ id, label: HARNESS(id) }))} value={harnesses()} onChange={toggle} />
     <div class="res-bar">
-      <Button label="Get commands" busyLabel="Getting commands" busy={props.busy} icon="terminal" kind="primary"
+      <Button label="Get commands" busyLabel="Getting commands" busy={!!props.busy} icon="terminal" kind="primary"
         disabledReason={!pick() ? 'No host' : !harnesses().length ? 'Pick a harness' : props.busy ? 'Working' : undefined} onClick={() => void go()} />
     </div>
     <span class="muted">3. Run each command on {pick() || 'the machine'}. It saves the key, adds Fleet tools to that harness and calls each connection once. Settings that are not Fleet tools stay as they are.</span>
