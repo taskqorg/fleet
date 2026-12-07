@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,84 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
+
+// The bound receipt must retain the issued key and gap only on its admitted execution.
+func TestBoundWorkerDoneLiveCheckGap(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, task, session, run, command = "gap-host", "gap-task", "gap-session", "gap-run", "gap-command"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,'specq','Invented live check','in_progress')`, task)
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES ($1,'specq',$2,$3)`, session, task, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,task_id,host_id,started_at,data)
+	 VALUES ($1,'agent_run','running','confirmed',$2,'specq',$3,$4,now(),'{}')`, run, session, task, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,project_id,kind,status,payload)
+	 VALUES ($1,$2,$3,$4,'specq','start','started','{}')`, command, run, session, host)
+	key := strings.Repeat("a", 64)
+	call := func(request, commandID string, args doc) (int, contract.WorkerDoneReply) {
+		t.Helper()
+		status, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: host, CommandId: commandID, ExecutionId: ptr(run), AgentToolKey: ptr(request),
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "worker_done", "arguments": args}}),
+		}, headers)
+		var reply contract.WorkerDoneReply
+		if status == 200 {
+			var result struct{ Content []struct{ Text string } }
+			if err := json.Unmarshal(jsonBytes(rpc["result"]), &result); err != nil || len(result.Content) != 1 {
+				t.Fatalf("bad tool result %v (%v)", rpc, err)
+			}
+			if err := json.Unmarshal([]byte(result.Content[0].Text), &reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return status, reply
+	}
+	args := doc{"executionId": "invented-other-run", "outcome": "failed", "liveCheck": key,
+		"liveCheckGap": "missing_fixture", "summary": "Invented fixture unavailable"}
+	if status, reply := call("unadmitted", command, args); status != 200 || deref(reply.Code) != "invalid_live_check" {
+		t.Fatalf("ordinary continuation recorded a gap: %d %+v", status, reply)
+	}
+	lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+	 VALUES ($1,$2,'specq',$3,now()+interval '1 hour',1),
+	        ($4,$2,'specq','invented-other-run',now()+interval '1 hour',1)`, key, task, run, strings.Repeat("b", 64))
+	for _, tc := range []struct {
+		name   string
+		field  string
+		value  any
+		status int
+		code   string
+	}{
+		{"wrong-key", "liveCheck", strings.Repeat("b", 64), 200, "invalid_live_check"},
+		{"missing-key", "liveCheck", nil, 200, "invalid_live_check"},
+		{"invalid-gap", "liveCheckGap", "invented", 400, ""},
+		{"success-with-gap", "outcome", "succeeded", 200, "invalid_live_check"},
+		{"empty-evidence", "summary", " ", 200, "invalid_live_check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := maps.Clone(args)
+			if tc.value == nil {
+				delete(bad, tc.field)
+			} else {
+				bad[tc.field] = tc.value
+			}
+			if status, reply := call(tc.name, command, bad); status != tc.status || deref(reply.Code) != tc.code {
+				t.Fatalf("got HTTP %d, report action %s and code %q", status, reply.Action, deref(reply.Code))
+			}
+		})
+	}
+	status, reply := call("issued-gap", command, args)
+	if status != 200 || reply.Action != "accepted" || reply.ExecutionId != run || reply.Report == nil ||
+		deref(reply.Report.LiveCheck) != key || valueOr(reply.Report.LiveCheckGap) != contract.LiveCheckGapMissingFixture {
+		t.Fatalf("bound receipt lost the issued pair: %d %+v", status, reply)
+	}
+	if status, retry := call("issued-gap", command, args); status != 200 || deref(retry.Id) != deref(reply.Id) {
+		t.Fatalf("receipt replay changed the report: %d %+v", status, retry)
+	}
+	var retained contract.WorkerReport
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->'report' FROM execution WHERE id=$1`, run).Scan(&retained); err != nil ||
+		deref(retained.LiveCheck) != key || valueOr(retained.LiveCheckGap) != contract.LiveCheckGapMissingFixture {
+		t.Fatalf("retained report lost the issued pair: %+v (%v)", retained, err)
+	}
+}
 
 // Closed PR and release history outlive both the worker and the recent PR poll.
 // A replay must settle the exact result or leave project duty a next action.

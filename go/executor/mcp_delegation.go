@@ -485,6 +485,15 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 	if !truth(q) {
 		q = M{}
 	}
+	if name == "worker_done" {
+		args, _ := q.(M)
+		if value, present := args["liveCheckGap"]; present {
+			gap, _ := value.(string)
+			if !contract.LiveCheckGap(gap).Valid() {
+				return nil, errors.New("Invalid worker_done liveCheckGap")
+			}
+		}
+	}
 	c := contextOf(ctx)
 	if name == "agent_tool_result" {
 		key := typed[struct {

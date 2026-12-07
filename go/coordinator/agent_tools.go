@@ -246,8 +246,16 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		}
 	}
 	if b.LiveCheckGap != nil {
-		if outcome != "failed" || strings.TrimSpace(deref(summary)) == "" || !validDigest(deref(b.LiveCheck)) {
+		key := deref(b.LiveCheck)
+		if outcome != "failed" || strings.TrimSpace(deref(summary)) == "" || !validDigest(key) {
 			return reject("invalid_live_check", "A live-check gap needs a failed outcome, an evidence summary and the exact check key.")
+		}
+		attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
+		if err != nil {
+			return none, err
+		}
+		if !slices.ContainsFunc(attempts, func(attempt db.TaskDeliveryVerification) bool { return attempt.ExecutionID == eid }) {
+			return reject("invalid_live_check", "The live-check key was not issued to this execution.")
 		}
 	} else if b.LiveCheck != nil && (outcome != "succeeded" || deref(summary) == "" || !validDigest(*b.LiveCheck)) {
 		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")

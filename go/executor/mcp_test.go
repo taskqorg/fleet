@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,80 @@ import (
 	"fleet/contract"
 	"fleet/obs"
 )
+
+// The hosted schema must advertise the same gap values the worker report accepts.
+func TestHostedWorkerDoneLiveCheckGapSchema(t *testing.T) {
+	for _, tool := range jArr(mcpTools(M{}), "tools") {
+		if jStr(tool, "name") != "worker_done" {
+			continue
+		}
+		schema := jAt(tool, "inputSchema", "properties", "liveCheckGap")
+		if jStr(schema, "type") != "string" || enc(jAt(schema, "enum")) != enc(contract.LiveCheckGapValues) {
+			t.Fatalf("hosted gap schema diverges from the worker report: %v", schema)
+		}
+		return
+	}
+	t.Fatal("hosted worker_done is missing")
+}
+
+// Delegation must preserve the issued pair and let the coordinator bind the report to its execution.
+func TestHostedWorkerDoneLiveCheckGapForwarding(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	ctx := M{"hostId": "invented-host", "commandId": "invented-command", "executionId": "invented-run"}
+	for _, gap := range []any{"", "invented-gap", nil, 1} {
+		if _, err := delegationCall("worker_done", M{"liveCheckGap": gap}, ctx, db); err == nil {
+			t.Fatalf("host allowed an invalid gap %v", gap)
+		}
+	}
+	if count(db, "outbox") != 0 {
+		t.Fatal("invalid gaps reached the outbox")
+	}
+	args := M{"outcome": "failed", "summary": "Invented observation gap", "liveCheck": strings.Repeat("a", 64),
+		"liveCheckGap": "missing_fixture"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var envelope contract.AgentToolsRequest
+		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil ||
+			r.URL.Path != contract.RouteAgentTools.Path || envelope.HostId != ctx["hostId"] ||
+			envelope.CommandId != ctx["commandId"] || str0(envelope.ExecutionId) != ctx["executionId"] ||
+			jStr(decRaw(envelope.Request), "params", "name") != "worker_done" ||
+			enc(jAt(decRaw(envelope.Request), "params", "arguments")) != enc(args) {
+			t.Errorf("bound worker report changed in transport: %+v (%v)", envelope, err)
+		}
+		io.WriteString(w, `{"result":{"content":[{"type":"text","text":"invented receipt"}]}}`)
+	}))
+	defer server.Close()
+	done := make(chan error, 1)
+	go func() {
+		reply, err := delegationCall("worker_done", args, ctx, db)
+		if err == nil {
+			content := jArr(reply, "content")
+			if len(content) != 1 || jStr(content[0], "text") != "invented receipt" {
+				t.Errorf("host lost the worker_done receipt: %v", reply)
+			}
+		}
+		done <- err
+	}()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			t.Fatal("worker_done receipt did not arrive")
+		case <-tick.C:
+			if err := flush(db, server.URL, "invented-token", "invented-host"); err != nil {
+				t.Fatal(err)
+			}
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+}
 
 func TestReviewerDelegationProfiles(t *testing.T) {
 	for _, project := range []string{"fleet", "cs", ""} {
