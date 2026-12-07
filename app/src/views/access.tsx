@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from 'solid-js';
 import {
   AccessLedger, Button, Choice, DetailHead, DetailSection, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TextField,
   copyText, focusOnMount,
@@ -344,7 +344,7 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
   onSettled(() => {
     panel.scrollIntoView({ block: props.flow.source === 'row' ? 'center' : 'nearest', behavior: 'instant' });
     panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`)?.focus({ preventScroll: true });
-    void start();
+    void untrack(start);
   });
   createEffect(prompt, current => {
     if (current?.state === 'waiting' && panel.contains(document.activeElement)) {
