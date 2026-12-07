@@ -498,9 +498,9 @@ export function CatalogueTree(props: CatalogueTreeProps) {
               ) : st() ? (
                 <StateBadge family={st()!.family} state={st()!.state as never} reason={st()!.reason} compact />
               ) : node().icon ? (
-                <span class="cat-ic"><Icon name={node().icon} /></span>
+                <span class="cat-ic"><Icon name={node().icon!} /></span>
               ) : null}
-              {!node().root && st() && node().icon ? <span class="cat-ic"><Icon name={node().icon} /></span> : null}
+              {!node().root && st() && node().icon ? <span class="cat-ic"><Icon name={node().icon!} /></span> : null}
               <Show
                 when={node().href}
                 keyed
