@@ -271,7 +271,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if projectID != "fleet" || settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Required(ref) {
 		return g, fail(403, "Project does not grant the repository publisher")
 	}
-	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}, op.Action) ||
+	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", "request_merge", "cancel_merge_request", projectpublisher.ClosePR}, op.Action) ||
 		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 ||
 		(op.Lease != "" && !forgeSHAPattern.MatchString(op.Lease)) ||
 		((remotePush || relay) && (op.Head == "" || strings.TrimSpace(op.Title) == "")) {
@@ -314,6 +314,16 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return h.id == projectpublisher.Executor && contract.HasCapability(h.caps, packCapability)
 		})
 	}
+	if op.Action == projectpublisher.ClosePR {
+		if !hostJob || person == nil || !fullAccess(person) || deref(payload.Prefix) != prefix || op.Number <= 0 ||
+			!contract.ValidPublishingSHA(op.Head) || !validForgeBranch(op.Branch) ||
+			!projectpublisher.ManagedCloseBranch(op.Branch, prefix, op.Base) {
+			return g, fail(403, "Publishing close is outside the authorized managed branch")
+		}
+		op.Prefix = prefix
+		return g, nil
+	}
+
 	// The coordinator already authorized this operator's veto. An open PR can outlive its session or task.
 	if hostJob && op.Action == "cancel_merge_request" {
 		if op.Branch != "" && !validForgeBranch(op.Branch) {

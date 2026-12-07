@@ -79,6 +79,7 @@ func Identity() Readiness {
 }
 
 type Operation struct {
+	Prefix      string `json:",omitempty"`
 	Action      string
 	Branch      string
 	Number      int64

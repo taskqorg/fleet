@@ -826,7 +826,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if !automaticDeadline.IsZero() && !time.Now().Before(automaticDeadline) {
 		return nil, nil
 	}
-	if cv.Kind == string(contract.CommandKindPublishing) && !contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) {
+	if cv.Kind == string(contract.CommandKindPublishing) &&
+		(!contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) ||
+			!contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV1))) {
 		c, err := commandGet(wq, cv.ID)
 		if err != nil {
 			return nil, err
@@ -835,7 +837,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		if !ok {
 			return nil, fail(410, "stored publishing command has an invalid payload")
 		}
-		if p.Action == "request_merge" && !projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo}) {
+		if (p.Action == "request_merge" && !contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) &&
+			!projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo})) ||
+			(p.Action == projectpublisher.ClosePR && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV1))) {
 			return nil, nil
 		}
 	}

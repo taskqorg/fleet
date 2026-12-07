@@ -383,3 +383,62 @@ func TestPassingRepublishReview(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetAppPublishingCloseFence(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	const host = projectpublisher.Executor
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "app-close-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}, "execution": doc{"forge": true},
+			"repos": []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented publishing fixture."}},
+	}}, env.ownerHeaders(), &project)
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		branch, prefix string
+		allowed        bool
+	}{
+		{"fleet/invented", "fleet", true},
+		{"fleet-other/invented", "fleet", false},
+		{"fleet/invented", "changed", false},
+	} {
+		t.Run(tc.branch+"/"+tc.prefix, func(t *testing.T) {
+			var cmd, job string
+			if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				now := time.Now()
+				if err := q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
+					LastSeenAt: &now, Payload: jsonBytes(hostPollObservationPayload{Capabilities: &[]string{
+						projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV1),
+					}})}); err != nil {
+					return err
+				}
+				job, cmd = newID(), newID()
+				if err := executionWrite(q, &agentExecution{ID: job, ProjectID: "fleet", HostID: ptr(host),
+					DirectedBy: testOwnerEmail, State: "running", CreatedAt: now.UnixMilli()}); err != nil {
+					return err
+				}
+				return commandPut(q, &agentCommand{ID: cmd, ExecutionID: job, ProjectID: "fleet", HostID: host, Kind: "publishing", Status: "accepted",
+					Payload: jsonBytes(contract.PublishingCommandPayload{Action: projectpublisher.ClosePR, ProjectId: "fleet",
+						Repo: projectpublisher.Repo, Provider: "github", Host: projectpublisher.Host, BaseBranch: "main",
+						Branch: &tc.branch, Prefix: &tc.prefix, Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
+						Body: ptr("Invented authorized comment")})})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+			b := contract.PublishingAppRequest{HostId: host, ExecutionId: job, CommandId: cmd, AgentToolKey: "invented-close",
+				Action: projectpublisher.ClosePR, ExpectedHeadSha: &head, Body: ptr("Invented host override")}
+			called := false
+			_, err := publishApp(q, &b, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+				called = true
+				if op.Number != 42 || op.Branch != tc.branch || op.Prefix != tc.prefix || op.Head != head || op.Body != "Invented authorized comment" {
+					t.Fatalf("close escaped command scope: %+v", op)
+				}
+				return projectpublisher.Reply{Result: json.RawMessage(`{"state":"CLOSED"}`)}, nil
+			})
+			if called != tc.allowed || (err == nil) != tc.allowed {
+				t.Fatalf("allowed %v, called %v, error %v", tc.allowed, called, err)
+			}
+		})
+	}
+}

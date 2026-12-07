@@ -246,7 +246,7 @@ func idleStallSince(t db.Task, latest db.TaskAcceptanceExecutionRow, idle time.D
 
 func deliveryInFlight(stage contract.DeliveryStage) bool {
 	switch stage {
-	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait,
+	case contract.DeliveryStagePrCi, contract.DeliveryStageMqWait,
 		contract.DeliveryStageMqCi, contract.DeliveryStageReleasing, contract.DeliveryStageInstalling:
 		return true
 	}

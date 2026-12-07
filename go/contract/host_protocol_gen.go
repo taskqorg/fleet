@@ -737,12 +737,13 @@ const (
 	CapabilityAttachments                Capability = "attachments"
 	CapabilityPublishingCiRerunV1        Capability = "publishing-ci-rerun-v1"
 	CapabilityPublishingMergeAdmissionV1 Capability = "publishing-merge-admission-v1"
+	CapabilityPublishingClosePrV1        Capability = "publishing-close-pr-v1"
 	CapabilityAgentSiteAccessV1          Capability = "agent-site-access-v1"
 	CapabilityRetentionTeardownV1        Capability = "retention-teardown-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {

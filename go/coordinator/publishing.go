@@ -25,6 +25,7 @@ func init() {
 	op("publishing_mark_ready", publishingMarkReady)
 	op("publishing_request_merge", publishingRequestMerge)
 	op("publishing_cancel_merge_request", publishingCancelMergeRequest)
+	op("publishing_close_pr", publishingClosePR)
 	hostRoute(contract.RoutePublishingRecord, publishingRecordRoute)
 }
 
@@ -874,6 +875,12 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 					return err
 				}
+				if payload.Action == projectpublisher.ClosePR && (action != payload.Action || b.Number != valueOr(payload.Number) ||
+					b.Branch != deref(payload.Branch) || deref(b.RequestId) != payload.RequestId ||
+					b.Repo != payload.Repo || b.Provider != payload.Provider || b.Host != payload.Host || rec.ProjectId != payload.ProjectId ||
+					(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha)))) {
+					return fail(403, "Publishing close receipt does not match its command")
+				}
 				sourceID = deref(payload.SourceExecutionId)
 			}
 		} else if execID != "" {
@@ -939,7 +946,13 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		afterCommit(wq, func() {
 			pubMu.Lock()
 			if outcome == "completed" && rec.Number > 0 {
-				pubRecords[publishingRecordKey(rec.ProjectId, rec)] = rec
+				key := publishingRecordKey(rec.ProjectId, rec)
+				if action != projectpublisher.ClosePR {
+					pubRecords[key] = rec
+				} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
+					// The audit retains the close receipt. Delivery's open list comes from the forge.
+					delete(pubRecords, key)
+				}
 			}
 			if cmdID != "" {
 				pubCmdOutcomes[cmdID] = publishingCmdOutcome{
@@ -1152,6 +1165,11 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return "", "", "", fail(403, "Branch is outside project branchPrefix")
 	}
 
+	if p.action == projectpublisher.ClosePR &&
+		(!validForgeBranch(branch) || !projectpublisher.ManagedCloseBranch(branch, prefix, firstString(chosen.DefaultBranch, "main"))) {
+		return "", "", "", fail(403, "Close requires a non-default branch inside the project branchPrefix")
+	}
+
 	online, err := publishingOnlineHosts(q)
 	if err != nil {
 		return "", "", "", err
@@ -1176,6 +1194,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			(requireHost == "" || h.id == requireHost) &&
 			(len(envHosts) == 0 || envHosts[h.id]) &&
 			(p.action != "request_merge" || app || contract.HasCapability(h.caps, string(contract.CapabilityPublishingMergeAdmissionV1))) &&
+			(p.action != projectpublisher.ClosePR || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrV1))) &&
 			hostHolderAllowsProject(q, h.holder, projectID)
 	})
 	if targetHost == "" {
@@ -1395,10 +1414,10 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		if err != nil {
 			return none, err
 		}
+		if (p.action == "request_merge" || p.action == projectpublisher.ClosePR) && !out.reported {
+			return none, fail(502, "project-delivery-unconfirmed: publishing receipt missing; inspect exact-head status before retry")
+		}
 		if p.action == "request_merge" {
-			if !out.reported {
-				return none, fail(502, "project-delivery-unconfirmed: publishing receipt missing; inspect exact-head status before retry")
-			}
 			if strings.HasPrefix(out.errMsg, contract.PublishingMergeRefused) ||
 				strings.HasPrefix(out.errMsg, "project-delivery-unconfirmed") {
 				return none, fail(502, out.errMsg)
@@ -1415,7 +1434,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 			if strings.Contains(msg, "head changed") || strings.Contains(msg, "draft") || strings.Contains(msg, "not open") {
 				return none, fail(409, msg)
 			}
-			if !p.requireLocalHost && deref(p.hostID) == "" && targetHost != "" && !tried[targetHost] {
+			if p.action != projectpublisher.ClosePR && !p.requireLocalHost && deref(p.hostID) == "" && targetHost != "" && !tried[targetHost] {
 				tried[targetHost] = true
 				lastMsg = msg
 				continue
@@ -1515,6 +1534,29 @@ func publishingCancelMergeRequest(q *Request, r *contract.PublishingCancelMergeR
 		expectedHeadSha:   r.ExpectedHeadSha,
 		sourceExecutionID: r.SourceExecutionId,
 	})
+}
+
+func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
+	if q.person == nil || !fullAccess(q.person) || q.agent != "" {
+		return contract.PublishingClosePrReply{}, fail(403, "Closing a request requires a Fleet operator with full access")
+	}
+	if strings.TrimSpace(r.ProjectId) == "" || r.Number <= 0 || !validForgeBranch(r.Branch) || !contract.ValidPublishingSHA(r.ExpectedHeadSha) {
+		return contract.PublishingClosePrReply{}, fail(400, "Close requires a project, request number, branch and exact expectedHeadSha")
+	}
+	requestID := strings.TrimSpace(r.RequestId)
+	result, err := runPublishingMutation[contract.PublishingClosePrReply](q, publishingMutationParams{
+		action: projectpublisher.ClosePR, requestID: requestID, projectID: &r.ProjectId,
+		repoID: r.RepoId, repo: r.Repo, hostID: r.HostId, branch: &r.Branch, number: &r.Number,
+		expectedHeadSha: &r.ExpectedHeadSha, body: r.Comment,
+	})
+	if err != nil {
+		return result, err
+	}
+	if result.State != "CLOSED" || result.Number != r.Number || result.Branch != r.Branch ||
+		result.HeadSha != r.ExpectedHeadSha || result.RequestId != requestID {
+		return contract.PublishingClosePrReply{}, fail(409, "Publishing close receipt differs from the requested target")
+	}
+	return result, nil
 }
 
 // Keep unused pgx reference satisfied cleanly across build tags if needed.

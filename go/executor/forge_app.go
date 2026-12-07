@@ -202,6 +202,10 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if source != "" && out["sourceExecutionId"] == nil {
 		out["sourceExecutionId"] = source
 	}
+	if action == projectpublisher.ClosePR {
+		return out, nil // The publishing host job retains the terminal provider receipt.
+	}
+
 	pr := typed[forgePRView](out)
 	adapter := githubAdapter{host: ref.Host}
 	view := pubView{Number: pr.Number, URL: pr.URL, Title: pr.Title, IsDraft: pr.IsDraft, HeadRefOid: pr.HeadRefOid,

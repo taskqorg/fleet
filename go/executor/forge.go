@@ -1958,6 +1958,12 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		recordPublishingToJournal(ctx, ref, adapter, action, pr, reqID, out)
 		return out, nil
 
+	case projectpublisher.ClosePR:
+		if !ctx.SkipWorktreeHead || ctx.requestAppPublishing == nil {
+			return nil, errors.New("close_pr requires a coordinator publishing command")
+		}
+		return closeForgeRequest(ctx, ref, expectedSha, reqID, str0(args.Body))
+
 	case "cancel_merge_request":
 		pr, err := publishingLiveOpen(ctx, adapter, expectedSha)
 		if err != nil {
