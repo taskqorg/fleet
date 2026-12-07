@@ -245,10 +245,20 @@ function initialRequestId(capture, networkId) {
 const diagnosticReads = new Map([['/home','GET /{screen...}'], ['/ui-release.json','GET /ui-release.json']]);
 function diagnosticOperation({url, method}) {
   const {pathname} = new URL(url);
-  if (method === 'GET') return diagnosticReads.get(pathname);
+  if (method === 'GET') {
+    if (/^\/api\/results\/[^/]+$/.test(pathname)) return 'GET /api/results/{id}';
+    return diagnosticReads.get(pathname);
+  }
+  if (method === 'POST' && pathname === '/api/tools') return 'POST /api/tools';
   if (method !== 'POST' || !pathname.startsWith('/api/ops/')) return;
   const name = pathname.slice('/api/ops/'.length);
   if (Object.hasOwn(cfg.requestOutcomeOps,name)) return name;
+}
+function observedTraceId(headers) {
+  const header = Object.entries(headers).find(([name]) => name.toLowerCase() === 'traceparent');
+  if (typeof header?.[1] !== 'string') return;
+  const fields = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/.exec(header[1].trim());
+  if (fields && !/^0+$/.test(fields[1]) && !/^0+$/.test(fields[2])) return fields[1];
 }
 function finishRequest(capture, requestId, timestamp, outcome, status) {
   const request = capture.pending.get(requestId);
@@ -258,6 +268,7 @@ function finishRequest(capture, requestId, timestamp, outcome, status) {
     operation:request.operation, requestId:request.id, startedAtMs:request.startedAtMs,
     durationMs:Math.max(0, Math.round((timestamp - request.timestamp) * 1000)),
     navigationStartedAtMs:capture.navigationStartedAtMs, outcome,
+    ...(request.traceId ? {traceId:request.traceId} : {}),
     ...(Number.isInteger(status) ? {status} : {}),
   });
 }
@@ -277,10 +288,11 @@ function observeNetwork({method, params:event, sessionId}) {
       capture.omitted++;
       return;
     }
-    const operation = navigation ? 'document_navigation' : diagnosticOperation(event.request) ?? 'same_origin_fetch';
+    const operation = navigation ? 'document_navigation' : diagnosticOperation(event.request);
+    const traceId = !navigation && operation && !event.redirectResponse ? observedTraceId(event.request.headers) : undefined;
     capture.pending.set(requestId,{
       id:event.redirectResponse ? randomBytes(16).toString('hex') : initialRequestId(capture, requestId),
-      operation, startedAtMs, timestamp:event.timestamp,
+      operation:operation ?? 'same_origin_fetch', traceId, startedAtMs, timestamp:event.timestamp,
     });
     return;
   }
@@ -328,7 +340,7 @@ function requestTraceId(sessionId, event, origin) {
       !['Fetch','XHR'].includes(event.resourceType) || authority.has('traceparent') ||
       Object.keys(event.request.headers).some(name => name.toLowerCase() === 'traceparent')) return;
   const name = diagnosticOperation(event.request);
-  if (!name || !(event.request.method === 'GET' || cfg.requestOutcomeOps[name] === true)) return;
+  if (!name || !(diagnosticReads.has(new URL(event.request.url).pathname) || cfg.requestOutcomeOps[name] === true)) return;
   const tracked = capture.pending.get(event.networkId);
   if (tracked?.operation === name) return initialRequestId(capture,event.networkId);
   // Fetch can pause before Network reports the requesting document. Require Chromium's

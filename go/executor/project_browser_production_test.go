@@ -523,12 +523,12 @@ func TestProjectBrowserRequestOutcomes(t *testing.T) {
 	}
 	diagnostic := read(lines[3])
 	requests := jArr(diagnostic, "requests")
-	if len(requests) != 5 || len(jArr(read(lines[4]), "requests")) != 0 ||
+	if len(requests) != 7 || len(jArr(read(lines[4]), "requests")) != 0 ||
 		strings.Contains(lines[3], "invented-") || strings.Contains(lines[3], "https://") {
 		t.Fatalf("invalid capture or drain: %s", lines[3])
 	}
-	want := []string{"response", "cancelled", "error", "response", "response"}
-	names := []string{"document_navigation", "questions_list", "sessions_list", "person_settings_set", "system_versions"}
+	want := []string{"response", "cancelled", "error", "response", "response", "response", "response"}
+	names := []string{"document_navigation", "questions_list", "sessions_list", "person_settings_set", "system_versions", "system_versions", "system_versions"}
 	idFormat := regexp.MustCompile(`^[0-9a-f]{32}$`)
 	for i, request := range requests {
 		if jStr(request, "operation") != names[i] || jStr(request, "outcome") != want[i] ||
@@ -541,24 +541,32 @@ func TestProjectBrowserRequestOutcomes(t *testing.T) {
 		!strings.Contains(lines[2], "00-"+jStr(requests[4], "requestId")+"-") {
 		t.Fatal("coordinator trace ID did not match the recorded read")
 	}
+	if jStr(requests[1], "traceId") != "11111111111111111111111111111111" ||
+		jStr(requests[3], "traceId") != "33333333333333333333333333333333" ||
+		jStr(requests[0], "traceId") != "" || jStr(requests[2], "traceId") != "" ||
+		jStr(requests[5], "traceId") != "44444444444444444444444444444444" ||
+		jStr(requests[6], "traceId") != "" || jStr(requests[5], "requestId") == jStr(requests[6], "requestId") ||
+		strings.Contains(lines[3], "aaaaaaaaaaaaaaaa") {
+		t.Fatalf("request outcome lost a valid trace ID or retained other header fields: %s", lines[3])
+	}
 }
 
 const browserRequestOutcomeFixture = `
 const event = (method, params, sessionId='fixture') => socket.deliver({method:'Network.'+method,sessionId,params});
 page.goto = async url => {
-  const start = (requestId,path,type,method,frameId='fixture-frame') => event('requestWillBeSent',{
-    requestId, frameId, type, wallTime:1000, timestamp:500, documentURL:url,
-    request:{url:origin+path,method,headers:{Cookie:cookie},postData:token}
+  const start = (requestId,path,type,method,frameId='fixture-frame',traceparent,redirectResponse) => event('requestWillBeSent',{
+    requestId, frameId, type, wallTime:1000, timestamp:redirectResponse ? 500.005 : 500, documentURL:url, redirectResponse,
+    request:{url:origin+path,method,headers:{Cookie:cookie,...(traceparent ? {Traceparent:traceparent} : {})},postData:token}
   });
-  const ok = requestId => {
+  const ok = (requestId, timestamp=500.005) => {
     event('responseReceived',{requestId,response:{status:200,headers:{Cookie:cookie}}});
-    event('loadingFinished',{requestId,timestamp:500.005});
+    event('loadingFinished',{requestId,timestamp});
   };
   start('navigation','/invented-path','Document','GET');
   ok('navigation');
-  start('cancel','/api/ops/questions_list?secret='+token,'Fetch','POST');
+  start('cancel','/api/ops/questions_list?secret='+token,'Fetch','POST','fixture-frame','00-'+ '1'.repeat(32)+'-'+ 'a'.repeat(16)+'-01');
   event('loadingFailed',{requestId:'cancel',timestamp:500.005,canceled:true,errorText:token});
-  start('error','/api/ops/sessions_list','XHR','POST');
+  start('error','/api/ops/sessions_list','XHR','POST','fixture-frame','00-'+ '2'.repeat(32)+'-'+ '0'.repeat(16)+'-01');
   event('loadingFailed',{requestId:'error',timestamp:500.005,errorText:token});
   start('frame','/api/ops/system_versions','Fetch','POST','other-frame');
   ok('frame');
@@ -571,7 +579,7 @@ page.goto = async url => {
     }});
     return (await answered).params.headers.find(h=>h.name==='traceparent')?.value;
   };
-  start('write','/api/ops/person_settings_set','Fetch','POST');
+  start('write','/api/ops/person_settings_set','Fetch','POST','fixture-frame','00-'+ '3'.repeat(32)+'-'+ 'a'.repeat(16)+'-01');
   assert.equal(await pause('person_settings_set','write'),undefined);
   ok('write');
   assert.equal(await pause('system_versions','cross-site','cross-site'),undefined);
@@ -579,6 +587,10 @@ page.goto = async url => {
   const trace = await pause('system_versions','read'); // Fetch arrives before Network.
   start('read','/api/ops/system_versions','Fetch','POST');
   ok('read');
+  const appTrace = '00-' + '4'.repeat(32) + '-' + 'a'.repeat(16) + '-01';
+  start('redirected','/api/ops/system_versions','Fetch','POST','fixture-frame',appTrace);
+  start('redirected','/api/ops/system_versions','Fetch','POST','fixture-frame',appTrace,{status:307});
+  ok('redirected',500.010);
   assert.match(trace,/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
   page.title = async () => trace;
 };

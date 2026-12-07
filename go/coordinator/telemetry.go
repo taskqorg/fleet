@@ -136,6 +136,35 @@ func nameHTTPSpan(ctx context.Context, name string) {
 	}
 }
 
+// observeBrowserRequestArrival records entry independently of the server span's completion.
+func observeBrowserRequestArrival(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if s := obs.From(ctx); s != nil && s.ParentSpanID != "" &&
+			r.Header.Get("Sec-Fetch-Site") == "same-origin" && browserArrivalRoute(r) {
+			_, arrival := obs.Start(ctx, "browser.request.arrival", obs.KindCheck)
+			arrival.End(nil)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func browserArrivalRoute(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost:
+		if name, ok := strings.CutPrefix(r.URL.Path, "/api/ops/"); ok {
+			_, known := operations[name]
+			return known
+		}
+		return r.URL.Path == "/api/tools"
+	case http.MethodGet:
+		id, result := strings.CutPrefix(r.URL.Path, "/api/results/")
+		return r.URL.Path == "/home" || r.URL.Path == "/ui-release.json" ||
+			(result && id != "" && !strings.Contains(id, "/"))
+	}
+	return false
+}
+
 // spanName returns the known operation or the normalized route, after the mux served the request.
 func spanName(r *http.Request) string {
 	if r.URL.Path == "/api/stream" {
