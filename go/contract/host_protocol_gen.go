@@ -3968,6 +3968,7 @@ type StartPayload struct {
 	GitNetwork          *bool                      `json:"gitNetwork,omitempty"`
 	Harness             *string                    `json:"harness,omitempty"`
 	HideQueueList       *bool                      `json:"hideQueueList,omitempty"`
+	HideSessionHandoffs *bool                      `json:"hideSessionHandoffs,omitempty"`
 	Inputs              []InputArtifact            `json:"inputs,omitempty"`
 	Instructions        *string                    `json:"instructions,omitempty"`
 	Model               *string                    `json:"model,omitempty"`

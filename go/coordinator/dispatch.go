@@ -2375,8 +2375,12 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// Match hostAgentPerson: a subscription take keeps the original requester's grants.
 	toolPerson := q.peopleSnapshot().person(firstString(rawText(e.TakenFrom), deref(e.DirectedBy), deref(liveSession.row.DirectedBy)))
 	hideQueueList := toolPerson != nil && toolPerson.MachineProjects != nil && !machineGrantPermits(toolPerson, "queue_list")
+	hideSessionHandoffs := toolPerson != nil && toolPerson.MachineProjects != nil && !machineGrantPermits(toolPerson, "session_handoffs")
 	if hideQueueList {
 		p.HideQueueList = ptr(true)
+	}
+	if hideSessionHandoffs {
+		p.HideSessionHandoffs = ptr(true)
 	}
 	if cfg != nil {
 		p.AgentConfig, p.Instructions = cfg, ptr("")
@@ -2387,9 +2391,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if prof.FleetOperations { // the profile opts in to every operation its director may call (fleet-pm-agent.md §1)
 			if dir := q.peopleSnapshot().person(firstString(deref(e.DirectedBy), ownerEmail(q))); dir != nil {
 				opsDirector, opsList = dir, fleetOperations(dir)
-				if hideQueueList {
-					opsList = slices.DeleteFunc(opsList, func(op agentOperation) bool { return op.Name == "queue_list" })
-				}
+				opsList = slices.DeleteFunc(opsList, func(op agentOperation) bool {
+					return (hideQueueList && op.Name == "queue_list") || (hideSessionHandoffs && op.Name == "session_handoffs")
+				})
 				p.FleetOperations = rawList(opsList)
 			}
 		} else if toolPerson != nil && balancingAgent(q, profile.ID, deref(liveSession.Role), e.BotContext) {
@@ -2606,6 +2610,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + capabilityInstruction(opsDirector, opsList, runConns, gitConns)))
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + sandboxInstruction + "\n\n" + readerInstruction))
+	}
+	if hideSessionHandoffs && !design && e.PipelineRunID == nil && e.ExperimentID == nil {
+		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + machineHandoffInstruction))
 	}
 	command := dispatchStartCommand{
 		ID:          commandID,
