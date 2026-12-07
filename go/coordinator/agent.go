@@ -534,6 +534,7 @@ type agentQuestion struct {
 	AnsweredBy  string                 `json:"answeredBy,omitempty"`
 	AnsweredAt  int64                  `json:"answeredAt,omitempty"`
 	Delivery    *agentQuestionDelivery `json:"delivery,omitempty"`
+	TaskLaunch  bool                   `json:"taskLaunch,omitempty"`
 	rest        recordRest
 }
 
@@ -923,7 +924,8 @@ func sessionTransitionPut(q *Request, t *agentTransitionRecord) error {
 }
 
 type agentQuestionData struct {
-	Delivery *agentQuestionDelivery `json:"delivery,omitempty"`
+	Delivery   *agentQuestionDelivery `json:"delivery,omitempty"`
+	TaskLaunch bool                   `json:"taskLaunch,omitempty"`
 }
 
 // agentQuestionFields: the record fields built from question columns (stripped from question.data).
@@ -1039,7 +1041,7 @@ func agentQuestionPut(q *Request, qu *agentQuestion) error {
 	if err != nil {
 		return err
 	}
-	dataBytes, err := restEncode(agentQuestionData{Delivery: qu.Delivery}, qu.rest)
+	dataBytes, err := restEncode(agentQuestionData{Delivery: qu.Delivery, TaskLaunch: qu.TaskLaunch}, qu.rest)
 	if err != nil {
 		return err
 	}

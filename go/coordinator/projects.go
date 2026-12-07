@@ -754,6 +754,10 @@ func init() {
 		if r.Choice != nil && r.Options != nil {
 			return contract.QuestionAskReply{}, fail(400, "Use options or choice.options")
 		}
+		taskLaunch := isTrue(r.TaskLaunch)
+		if taskLaunch && (r.Choice != nil || deref(r.Blocker) == "product") {
+			return contract.QuestionAskReply{}, fail(400, "A task launch question cannot also be a product decision")
+		}
 		eid, fromExecution := strings.CutPrefix(q.agent, "execution:")
 		taskID := r.TaskId
 		var link db.TaskExecutionLinkRow
@@ -781,11 +785,12 @@ func init() {
 			d := projectQuestionOf(row)
 			var data struct {
 				productChoiceData
-				Blocker string `json:"blocker"`
+				Blocker    string `json:"blocker"`
+				TaskLaunch bool   `json:"taskLaunch"`
 			}
 			_ = json.Unmarshal(row.Data, &data)
 			if d.Text != r.Text || !reflect.DeepEqual(data.Choice, r.Choice) ||
-				data.Blocker != deref(r.Blocker) ||
+				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch ||
 				r.Choice == nil && !slices.Equal(d.Options, r.Options) ||
 				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
 				taskID != nil && *taskID != deref(row.TaskID) {
@@ -803,7 +808,7 @@ func init() {
 		}
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
 		at := time.UnixMilli(v.CreatedAt).UTC()
-		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options}
+		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
 		var parentBotID string
 		if r.Blocker != nil {
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = *taskID, link.SessionID, &eid, &q.agent
@@ -835,6 +840,11 @@ func init() {
 		existing, err := openTaskDecision(q, ask.TaskID)
 		if err != nil {
 			return v, err
+		}
+		if taskLaunch {
+			if err := checkTaskLaunchQuestion(q, ask.TaskID, ask.ProjectID); err != nil {
+				return v, err
+			}
 		}
 		if existing.ID != "" {
 			if existing.Kind == db.QuestionKindOperatorDecision && deref(existing.RequestID) == r.RequestId && deref(existing.ProjectID) == r.ProjectId {

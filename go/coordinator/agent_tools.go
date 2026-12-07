@@ -28,7 +28,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, err
 	}
 	if rid := deref(r.Resume); rid != "" {
-		if r.Question != nil || r.RequestId != nil || r.TaskId != nil || r.Options != nil {
+		if r.Question != nil || r.RequestId != nil || r.TaskId != nil || r.Options != nil || r.TaskLaunch != nil {
 			return nil, fail(400, "Use question + requestId for a fresh ask, or resume=<questionId> alone to read an existing answer; resume is not continuation prose")
 		}
 		row, err := q.db().TaskAskerQuestion(q.ctx(), rid)
@@ -63,6 +63,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	if question == "" {
 		return nil, fail(400, "Expected question")
 	}
+	taskLaunch := isTrue(r.TaskLaunch)
 	link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -97,7 +98,8 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
 		return nil, err
 	} else if len(old) > 0 {
-		if old[0].Question != question || deref(old[0].TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) {
+		if old[0].Question != question || deref(old[0].TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) ||
+			old[0].TaskLaunch != taskLaunch {
 			return nil, fail(409, "Question identity conflict")
 		}
 		return recOf(old[0]), nil
@@ -109,12 +111,17 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	if projectID == "" {
 		projectID = s.ProjectID
 	}
+	if taskLaunch {
+		if err := checkTaskLaunchQuestion(q, taskID, projectID); err != nil {
+			return nil, err
+		}
+	}
 	if explicit {
 		if err := withdrawIdleDecision(q, taskID); err != nil {
 			return nil, err
 		}
 	}
-	qu := agentQuestion{ID: newID(), ExecutionID: eid, SessionID: e.SessionID, ProjectID: agentOpt(projectID), TaskID: agentOpt(taskID), RequestID: rid, Question: question, Options: r.Options, State: "open", CreatedAt: nowMs()}
+	qu := agentQuestion{ID: newID(), ExecutionID: eid, SessionID: e.SessionID, ProjectID: agentOpt(projectID), TaskID: agentOpt(taskID), RequestID: rid, Question: question, Options: r.Options, State: "open", CreatedAt: nowMs(), TaskLaunch: taskLaunch}
 	if err := agentQuestionPut(q, &qu); err != nil {
 		return nil, err
 	}

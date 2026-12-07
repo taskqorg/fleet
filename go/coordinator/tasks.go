@@ -361,7 +361,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	case "accepted", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
-		if err := withdrawStaleRecoveryDecisions(q, db.StaleRecoveryDecisionsParams{TaskID: &id}); err != nil {
+		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 			return "", err
 		}
 		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
@@ -628,6 +628,22 @@ type questionAsk struct {
 	Options, Data                              []byte
 	AskedAt                                    *time.Time
 	DirectToOwner                              bool
+	TaskLaunch                                 bool
+}
+
+// Fresh asks check launch eligibility under their existing task lock.
+func checkTaskLaunchQuestion(q *Request, taskID, projectID string) error {
+	if taskID == "" {
+		return fail(400, "A task launch question requires a task")
+	}
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return err
+	}
+	if deref(t.ProjectID) != projectID || !openTask[string(t.State)] {
+		return fail(409, "A task launch question requires an open task in this project")
+	}
+	return nil
 }
 
 func openTaskDecision(q *Request, taskID string) (db.Question, error) {
@@ -787,6 +803,14 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	}
 	if a.Data == nil {
 		a.Data = []byte("{}")
+	}
+	if a.TaskLaunch {
+		data, err := recordMap(a.Data)
+		if err != nil {
+			return "", err
+		}
+		data["taskLaunch"] = jsonBytes(true)
+		a.Data = jsonBytes(data)
 	}
 	var at pgtype.Timestamptz
 	if a.AskedAt != nil {

@@ -12,8 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const staleRecoveryDecisions = `-- name: StaleRecoveryDecisions :many
-SELECT q.id, q.project_id, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
+const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
+SELECT decision.id,decision.project_id,decision.reason FROM (
+SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason
 FROM question q
 LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
@@ -29,16 +30,28 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  )
  AND ($1::text IS NULL OR t.id=$1::text)
  AND ($2::text[] IS NULL OR p.id=ANY($2::text[]))
-ORDER BY q.seq LIMIT $3::int
+UNION ALL
+SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason
+FROM question q JOIN task t ON t.id=q.task_id
+LEFT JOIN execution e ON e.id=q.execution_id
+LEFT JOIN session s ON s.id=q.session_id
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
+ AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
+ AND q.project_id IS NOT DISTINCT FROM t.project_id
+ AND (q.execution_id IS NULL OR (e.id IS NOT NULL AND (e.task_id IS NULL OR e.task_id=t.id)))
+ AND (q.session_id IS NULL OR (s.id IS NOT NULL AND (s.task_id IS NULL OR s.task_id=t.id)))
+ AND ($1::text IS NULL OR t.id=$1::text)
+ AND $2::text[] IS NULL
+) decision ORDER BY decision.seq LIMIT $3::int
 `
 
-type StaleRecoveryDecisionsParams struct {
+type StaleLifecycleDecisionsParams struct {
 	TaskID     *string
 	ProblemIds []string
 	Lim        *int32
 }
 
-type StaleRecoveryDecisionsRow struct {
+type StaleLifecycleDecisionsRow struct {
 	ID        string
 	ProjectID *string
 	Reason    string
@@ -46,15 +59,15 @@ type StaleRecoveryDecisionsRow struct {
 
 // A generated stall card can have only a problemId and stall key, without question.task_id.
 // The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
-func (q *Queries) StaleRecoveryDecisions(ctx context.Context, arg StaleRecoveryDecisionsParams) ([]StaleRecoveryDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, staleRecoveryDecisions, arg.TaskID, arg.ProblemIds, arg.Lim)
+func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycleDecisionsParams) ([]StaleLifecycleDecisionsRow, error) {
+	rows, err := q.db.Query(ctx, staleLifecycleDecisions, arg.TaskID, arg.ProblemIds, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []StaleRecoveryDecisionsRow
+	var items []StaleLifecycleDecisionsRow
 	for rows.Next() {
-		var i StaleRecoveryDecisionsRow
+		var i StaleLifecycleDecisionsRow
 		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Reason); err != nil {
 			return nil, err
 		}

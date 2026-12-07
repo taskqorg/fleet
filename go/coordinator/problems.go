@@ -233,7 +233,7 @@ func problemsCloseIDs(q *Request, ids []string, reason string) error {
 	if err := wakeFixedProblems(q, closed); err != nil {
 		return err
 	}
-	if err := withdrawStaleRecoveryDecisions(q, db.StaleRecoveryDecisionsParams{ProblemIds: ids}); err != nil {
+	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{ProblemIds: ids}); err != nil {
 		return err
 	}
 	return questionsWithdraw(q, asked)
