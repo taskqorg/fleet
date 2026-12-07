@@ -171,6 +171,54 @@ func gitFetch(top string, project contract.ProjectContext) bool {
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+// worktreeRegistrationBlock checks only the destination and the requested branch.
+// Even a prunable entry can be the only place Git records staged or local state.
+func worktreeRegistrationBlock(top, target, branchRef, ceiling string) error {
+	c := hardenedGit("-C", top, "worktree", "list", "--porcelain", "-z")
+	c.Env = append(c.Env, ceiling)
+	out, err := c.Output()
+	if err != nil {
+		return errors.New("worktree-registration-unverified: Git worktree registrations could not be inspected")
+	}
+	targetInfo, _ := os.Stat(target)
+	for record := range strings.SplitSeq(string(out), "\x00\x00") {
+		var pathMatch, branchMatch, locked, prunable bool
+		for field := range strings.SplitSeq(record, "\x00") {
+			key, value, _ := strings.Cut(field, " ")
+			switch key {
+			case "worktree":
+				pathMatch = value == target
+				if !pathMatch && targetInfo != nil {
+					info, err := os.Stat(value)
+					pathMatch = err == nil && os.SameFile(targetInfo, info)
+				}
+			case "branch":
+				branchMatch = branchRef != "" && value == branchRef
+			case "locked":
+				locked = true
+			case "prunable":
+				prunable = true
+			}
+		}
+		if !pathMatch && !branchMatch {
+			continue
+		}
+		scope := "the session branch"
+		if pathMatch {
+			scope = "the intended workspace"
+		}
+		switch {
+		case locked:
+			return errors.New("worktree-registration-locked: Git protects " + scope + " with a worktree lock")
+		case prunable:
+			return errors.New("worktree-registration-prunable: Git still reserves " + scope + ". Restore the registered worktree or verify recovery of its files and Git state before releasing the registration")
+		default:
+			return errors.New("worktree-registration-in-use: Git already registers " + scope)
+		}
+	}
+	return nil
+}
+
 // worktree: a project session whose working directory is a git repository runs in its own worktree (branch
 // <prefix>/<session>, or detached at the same base when the start says branch false: a session with no branch). The
 // payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
@@ -226,15 +274,26 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 	if exists(filepath.Join(w, ".git")) {
 		return w, top, false, true, nil
 	}
-	if err = setAsideStale(w); err != nil {
-		return
-	}
 	wt := contract.ProjectWorktree{}
 	if project.Worktree != nil {
 		wt = *project.Worktree
 	}
 	branch := contract.SessionBranch(project, session)
+	branchRef := ""
+	if !detached {
+		branchRef = "refs/heads/" + branch
+	}
 	ceil := "GIT_CEILING_DIRECTORIES=" + root
+	if _, err = os.Lstat(w); err == nil {
+		if err = worktreeRegistrationBlock(top, w, branchRef, ceil); err != nil {
+			return
+		}
+		if err = setAsideStale(w); err != nil {
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	v := hardenedGit("-C", top, "rev-parse", "--verify", "--quiet", branch)
 	v.Env = append(v.Env, ceil)
 	args := []string{"-C", top, "worktree", "add"}
@@ -260,7 +319,10 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 	c := hardenedGit(args...)
 	c.Env = append(c.Env, ceil)
 	if c.Run() != nil {
-		err = errors.New("git worktree add failed")
+		err = worktreeRegistrationBlock(top, w, branchRef, ceil)
+		if err == nil {
+			err = errors.New("git worktree add failed")
+		}
 		return
 	}
 	// linkPaths and sharedDirectories: symlinks into the main checkout; only existing, relative, non-escaping paths.
