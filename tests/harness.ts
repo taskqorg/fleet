@@ -156,7 +156,12 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   const signalGroup = (signal: NodeJS.Signals | 0) => {
     if (!server?.pid) return false;
     try { process.kill(-server.pid, signal); return true; }
-    catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false; throw err; }
+    catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') return false;
+      if (signal === 0 && code === 'EPERM') return true;
+      throw err;
+    }
   };
   // The shell can exit while the coordinator is still draining. Settle the whole group before cleanup or restart.
   const waitForGroup = async () => {
