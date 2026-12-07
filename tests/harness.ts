@@ -14,6 +14,7 @@ import {copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, 
 import {createServer} from 'node:net';
 import {homedir, tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 
 export const root = new URL('../', import.meta.url).pathname;
 export const pgdata = process.env.FLEET_TRIAL_PGDATA || process.env.FLEET_TEST_PGDATA || join(homedir(), '.cache/fleet-test/pg');
@@ -21,7 +22,7 @@ export const pgport = process.env.FLEET_TRIAL_PGPORT || process.env.FLEET_TEST_P
 Object.assign(process.env, {FLEET_TEST_PGDATA: pgdata, FLEET_TEST_PGPORT: pgport, FLEET_TRIAL_PGDATA: pgdata, FLEET_TRIAL_PGPORT: pgport});
 const pgArgs = ['-h', pgdata, '-p', pgport, '-U', 'postgres'];
 // The PostgreSQL programs get a UTF-8 locale: initdb refuses a missing one ("invalid locale settings"), the macOS default without LANG.
-const sh = (cmd: string, args: string[], input?: string) => execFileSync(cmd, args, {input, encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: {...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8'}});
+const sh = (cmd: string, args: string[], input?: string, timeout?: number) => execFileSync(cmd, args, {input, timeout, encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: {...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8'}});
 const ready = () => { try { sh('pg_isready', pgArgs); return true; } catch { return false; } };
 // startPostgres: the server ready, as the Go tests' startTestCluster (go/coordinator/pg_fixture_test.go) does it, with the
 // same options, durable (fsync and synchronous_commit on; Go test databases
@@ -63,22 +64,34 @@ export function testConfig(): string {
 export const lit = (v: unknown): string => v === null || v === undefined ? 'NULL' : typeof v === 'number' || typeof v === 'boolean' ? String(v)
   : "'" + (typeof v === 'string' ? v : JSON.stringify(v)).replace(/'/g, "''") + "'";
 
-export type Coordinator = {base: string, secret: string, pid: number, sql: (text: string) => string, exited: () => boolean, stop: () => Promise<void>, restart: () => Promise<void>};
+export type TrialDeadline = {end: number, signal: AbortSignal};
+function remainingMs(deadline?: TrialDeadline): number | undefined {
+  if (!deadline) return;
+  deadline.signal.throwIfAborted();
+  const remaining = Math.ceil(deadline.end - performance.now());
+  if (remaining <= 0) throw Error('Trial fixture deadline elapsed');
+  return remaining;
+}
+
+export type Coordinator = {base: string, secret: string, pid: number, sql: (text: string, deadline?: TrialDeadline) => string, exited: () => boolean, stop: () => Promise<void>, restart: (deadline?: TrialDeadline) => Promise<void>};
 
 // name: a database name suffix, so parallel users in one worktree do not share a database.
-export async function startCoordinator(o: {name?: string, env?: Record<string, string>, people?: string} = {}): Promise<Coordinator> {
+export async function startCoordinator(o: {name?: string, env?: Record<string, string>, people?: string, deadline?: TrialDeadline} = {}): Promise<Coordinator> {
   startPostgres();
   // deploy/infrastructure/fleet-postgres.sql itself, with only the database name changed (roles are per server).
   // scope: the run (FLEET_TRIAL_NAME), so runs at once on the one server never share a
   // database, also for their unnamed or same-named coordinators.
   const scope = process.env.FLEET_TRIAL_NAME ? process.env.FLEET_TRIAL_NAME + '/' : '';
   const db = 'fleet_trial_' + basename(root.replace(/\/$/, '')).replace(/\W/g, '_').toLowerCase().slice(0, 24) + '_' + createHash('sha256').update(root + scope + (o.name ?? '')).digest('hex').slice(0, 6) + (o.name ? '_' + o.name.replace(/\W/g, '_').slice(0, 10) : '');
-  const psql = (args: string[], input?: string) => sh('psql', [...pgArgs, '-v', 'ON_ERROR_STOP=1', '-q', ...args], input);
-  const dropDb = () => psql(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${db} WITH (FORCE)`]);
-  dropDb();
+  const psql = (args: string[], input?: string, deadline?: TrialDeadline) => sh('psql', [...pgArgs, '-v', 'ON_ERROR_STOP=1', '-q', ...args], input, remainingMs(deadline));
+  const dropDb = (deadline?: TrialDeadline) => psql(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${db} WITH (FORCE)`], undefined, deadline);
+  dropDb(o.deadline);
   const roles = readFileSync(join(root, 'deploy/infrastructure/fleet-postgres.sql'), 'utf8')
     .replace(/DATABASE fleet\b/g, `DATABASE ${db}`).replace(/datname = 'fleet'/, `datname = '${db}'`).replace(/^\\connect fleet$/m, `\\connect ${db}`);
-  try { psql(['-d', 'postgres'], roles); } catch { psql(['-d', 'postgres'], roles); } // two worktrees at once: the loser retries
+  try {
+    try { psql(['-d', 'postgres'], roles, o.deadline); }
+    catch { psql(['-d', 'postgres'], roles, o.deadline); } // two worktrees at once: the loser retries
+  } catch (err) { dropDb(); throw err; }
   const url = (user: string) => `postgresql://${user}@/${db}?host=${encodeURIComponent(pgdata)}&port=${pgport}`;
   // A copy: people_set rewrites the file it was started with.
   const people = join(mkdtempSync(join(tmpdir(), 'fleet-people-')), 'people.json');
@@ -88,9 +101,9 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   // with "bind: address already in use". A restart binds the same port again.
   let port = 0, base = '';
   const secret = randomBytes(24).toString('hex'), config = testConfig();
-  let server: ReturnType<typeof spawn>, exited = false, gone: Promise<void> = Promise.resolve();
-  const launch = async () => {
-    exited = false;
+  let server: ReturnType<typeof spawn>, exited = true, gone: Promise<void> = Promise.resolve();
+  const launch = async (deadline?: TrialDeadline) => {
+    remainingMs(deadline);
     const child = server = spawn(process.env.FLEET_TRIAL_SERVER || 'go/bin/fleet-coordinator', {cwd: root, shell: true, detached: true, stdio: ['ignore', 'inherit', 'pipe'], env: {...process.env,
       PORT: String(port), FLEET_DATABASE_URL: url('fleet_app'), FLEET_MIGRATION_DATABASE_URL: url('fleet'),
       FLEET_PEOPLE_FILE: people, FLEET_BROWSER_SECRET: secret, FLEET_HOST_ID: 'trial-host', FLEET_PROJECT_CONFIG_DIRECTORY: config,
@@ -100,6 +113,7 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
       FLEET_RUNNERS_CI_TICK_MS: '0',
     // The lost sweep at test speed.
     FLEET_LOST_AFTER_MS: process.env.FLEET_LOST_AFTER_MS ?? '6000', ...o.env}});
+    exited = false;
     // Each process reports only its own exit: a late exit of the previous one never marks this one exited.
     gone = new Promise(r => child.on('exit', () => { if (server === child) exited = true; r(); }));
     let log = '';
@@ -111,9 +125,14 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
       if (m) { port = Number(m[1]); base = `http://127.0.0.1:${port}`; }
     });
     for (let i = 0; ; i++) {
-      if (exited) { dropDb(); throw Error('coordinator exited before it served requests'); }
-      if (!port) { if (i > 600) { await stop(); throw Error('coordinator did not bind in 60 s'); } await new Promise(r => setTimeout(r, 100)); continue; }
-      try { await fetch(base + '/api/ops/me', {method: 'POST'}); break; } catch { if (i > 600) { await stop(); throw Error('coordinator did not start in 60 s'); } await new Promise(r => setTimeout(r, 100)); }
+      remainingMs(deadline);
+      if (exited) throw Error('coordinator exited before it served requests');
+      if (port) {
+        try { await fetch(base + '/api/ops/me', {method: 'POST', signal: deadline?.signal}); break; }
+        catch { deadline?.signal.throwIfAborted(); }
+      }
+      if (i > 600) throw Error(port ? 'coordinator did not start in 60 s' : 'coordinator did not bind in 60 s');
+      await delay(100, undefined, {signal: deadline?.signal});
     }
   };
   // A crashed caller must not leave the coordinator running (it holds the caller's stdout open).
@@ -121,10 +140,13 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   const kill = async () => { if (!exited) { try { process.kill(-server.pid!, 'SIGTERM'); } catch {} for (let i = 0; i < 50 && !exited; i++) await new Promise(r => setTimeout(r, 100)); if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} await gone; } };
   const stop = async () => { await kill(); dropDb(); rmSync(config, {recursive: true, force: true}); };
   // restart: a new coordinator process on the same database (what a deploy does).
-  const restart = async () => { await kill(); await launch(); };
-  await launch();
+  const restart = async (deadline?: TrialDeadline) => {
+    await kill();
+    try { await launch(deadline); } catch (err) { await kill(); throw err; }
+  };
+  try { await launch(o.deadline); } catch (err) { await stop(); throw err; }
   // Seeds run as the owner role, after the coordinator applied the schema.
-  return {base, secret, get pid() { return server.pid!; }, sql: text => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text), exited: () => exited, stop, restart};
+  return {base, secret, get pid() { return server.pid!; }, sql: (text, deadline) => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text, deadline), exited: () => exited, stop, restart};
 }
 
 // hostCommand: the first polled command pick accepts, polled as an executor does: one plain poll, then short held polls

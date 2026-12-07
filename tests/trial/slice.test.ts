@@ -16,14 +16,14 @@ const openStreams = new Set<AbortController>();
 after(() => { for (const ac of openStreams) ac.abort(); });
 const test = (name: string, fn: () => Promise<void>) => nodeTest(name, {timeout: 30_000}, fn);
 
-async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
-  const r = await fetch(BASE + path, {method, redirect: 'manual', headers: {...(body === undefined ? {} : {'content-type': 'application/json'}), ...headers}, body: body === undefined ? undefined : JSON.stringify(body)});
+async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<Reply> {
+  const r = await fetch(BASE + path, {method, signal, redirect: 'manual', headers: {...(body === undefined ? {} : {'content-type': 'application/json'}), ...headers}, body: body === undefined ? undefined : JSON.stringify(body)});
   const text = await r.text();
   let parsed: any = text; try { parsed = JSON.parse(text); } catch {}
   return {status: r.status, body: parsed};
 }
 const as = (person: string) => ({authorization: 'Bearer ' + SECRET, 'x-fleet-person': person});
-const browser = (method: string, path: string, body?: unknown, person = OWNER) => call(method, path, body, as(person));
+const browser = (method: string, path: string, body?: unknown, person = OWNER, signal?: AbortSignal) => call(method, path, body, as(person), signal);
 const ok = (r: Reply) => { assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
 
 // One registered host per test file run, plus a second host for cross-host checks.
@@ -56,8 +56,18 @@ async function stream(person: string, cursor?: number) {
     for (let i; (i = buf.indexOf('\n\n')) >= 0;) { const block = buf.slice(0, i); buf = buf.slice(i + 2); const e: any = {};
       for (const line of block.split('\n')) { const m = line.match(/^(id|event|data): ?(.*)$/); if (m) e[m[1]] = m[1] === 'data' ? JSON.parse(m[2]) : m[2]; }
       if ('data' in e) { events.push(e); for (const w of waiters.splice(0)) w(); } } } } catch {} })();
-  const until = async (pred: (e: typeof events) => boolean | Promise<boolean>, ms = 5000) => { const end = Date.now() + ms;
-    while (!await pred(events)) { if (Date.now() > end) return false; await new Promise<void>(res => { waiters.push(res); setTimeout(res, 100); }); } return true; };
+  const until = async (pred: (e: typeof events, signal: AbortSignal) => boolean | Promise<boolean>, ms = 5000) => {
+    const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(ms)]);
+    try {
+      while (!signal.aborted) {
+        if (await pred(events, signal)) return true;
+        await new Promise<void>(res => { waiters.push(res); setTimeout(res, 100); });
+      }
+    } catch (err) {
+      if (!signal.aborted) throw err;
+    }
+    return false;
+  };
   return {response: r, events, until, close: () => ac.abort()};
 }
 
@@ -241,10 +251,10 @@ nodeTest('an exhausted recovery episode routes one Problem and leaves the origin
     assert.ok(first, 'automatic recovery starts in the original session');
     await complete(first);
     const cause = `problem:task-recovery:${taskId}:missing_result`;
-    assert.ok(await events.until(async changes => {
+    assert.ok(await events.until(async (changes, signal) => {
       const insertions = changes.filter(({data}) => data?.kind === 'problem' && data.op === 'I');
       if (!insertions.length) return false;
-      const result = await browser('POST', '/api/ops/problem_get', {cause});
+      const result = await browser('POST', '/api/ops/problem_get', {cause}, OWNER, signal);
       if (result.status === 404) return false;
       const {problem} = ok(result);
       return insertions.some(({data}) => data.id === problem.id);
