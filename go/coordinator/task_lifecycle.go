@@ -24,7 +24,7 @@ const (
 
 	recoveryContinuationBlocked = "continuation_blocked"
 	recoveryRetryRefused        = "retry_refused"
-	recoveryLeaseStall          = "recovery_deadline"
+	legacyRecoveryDeadline      = "recovery_deadline"
 )
 
 func init() {
@@ -527,14 +527,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	lease := expiredRecoveryLease(now, t, recovery, latest)
-	if bindingFailure {
-		err := reportDeliveredBindingFailure(q, t, latest, proof)
-		if err != nil || lease.IsZero() {
-			return "native binding recovery", time.Time{}, err
-		}
-		return settleExpiredRecovery(q, now, lease, t, latest, "Review the installed delivery and the later native account binding failure.")
-	}
 	e, err := executionMaybe(q, latest.ID)
 	if err != nil {
 		return "", time.Time{}, err
@@ -543,19 +535,26 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		e.DirectedBy = deref(latest.DirectedBy)
 		e.Problem = deref(latest.Problem)
 	}
+	var pr deliveryMergedPR
+	if proof.TaskID != "" {
+		pr, err = scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if taskDeliveryInstalled(pr) {
+			return decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
+		}
+	}
+	lease := expiredRecoveryLease(now, t, recovery, latest)
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID})
 	if err != nil || reply && lease.IsZero() {
 		return "", now.Add(5 * time.Second), err
 	}
 	if proof.TaskID != "" {
-		pr, err := scopedRetainedDelivery(q, proof)
-		if err != nil {
-			return "", time.Time{}, err
-		}
 		if reply && !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
 			return settleExpiredRecovery(q, now, lease, t, latest, "A retained answer still needs reconciliation.")
 		}
-		disposition, due, err := decideDeliveredTask(q, now, t, e, proof)
+		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
 		if err != nil || !due.IsZero() || lease.IsZero() || deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err
 		}
@@ -739,6 +738,15 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	if err != nil || len(offers) != 0 {
 		return "acceptance pending", time.Time{}, err
 	}
+	stall, err := q.db().TaskWorkStallProblem(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, err
+	}
+	if stall.QuestionID != nil {
+		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *stall.QuestionID); err != nil || open {
+			return "existing recovery decision", time.Time{}, err
+		}
+	}
 	// Persist the inferred legacy deadline before a wait-reason transition can
 	// make a later audit treat the same expired episode as new.
 	if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{
@@ -749,7 +757,7 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	return settled, time.Time{}, recordWorkStall(q, now, deadline, deref(t.ProjectID),
 		firstString(deref(t.Code), t.Title), workStallEvidence{
 			TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID,
-			RecoveryKind: recoveryLeaseStall, Kind: recoveryLeaseStall, OwnerOnly: true,
+			RecoveryKind: recoveryExhaustedStall, Kind: recoveryExhaustedStall,
 			Reason: "The 90-minute recovery lease expired without an eligible result. " + reason,
 		})
 }
@@ -1077,7 +1085,7 @@ func clearSupersededTaskRecovery(q *Request, taskID string) error {
 			continue
 		}
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(taskID, "")) {
-		case "stalled", recoveryRetryRefused, "missing_result", "result":
+		case "stalled", recoveryExhaustedStall, recoveryRetryRefused, "missing_result", "result":
 			stale = append(stale, row.ID)
 		case recoveryContinuationBlocked, "run_failed", "worker_incomplete", "problem_unblocked":
 			if row.ExecutionID != "" {
@@ -1103,6 +1111,8 @@ func clearPreDeliveryRecovery(q *Request, t db.Task, proof db.TaskDeliveryResult
 	var cleared []string
 	for _, row := range rows {
 		switch strings.TrimPrefix(row.Cause, taskRecoveryCause(t.ID, "")) {
+		case legacyRecoveryDeadline, recoveryExhaustedStall:
+			cleared = append(cleared, row.ID)
 		case "stalled", "abandoned", "missing_result", "worker_incomplete", "run_failed", recoveryContinuationBlocked, recoveryRetryRefused:
 			if row.StallKind == "question" {
 				continue
@@ -1471,9 +1481,6 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return nil, err
 	}
 	if problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID); err == nil {
-		if problem.RecoveryLease && problem.QuestionID != nil && problem.OwnerBotID == nil {
-			return makeAction(contract.TaskNextActionKindQuestion, ownerEmail(q), *problem.QuestionID, problem.Text), nil
-		}
 		owner := "coordinator"
 		if problem.OwnerBotID != nil {
 			owner = "bot:" + *problem.OwnerBotID

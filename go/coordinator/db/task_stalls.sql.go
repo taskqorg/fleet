@@ -17,7 +17,8 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
   coalesce(p.data->>'stallKind','')::text AS stall_kind,
   coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation
 FROM problem p LEFT JOIN execution e ON e.id=p.stall_pass_id
-WHERE p.state='open' AND p.stall_since IS NOT NULL
+WHERE p.state='open' AND (p.stall_since IS NOT NULL
+  OR p.cause='problem:task-recovery:'||(p.data->>'taskId')||':recovery_deadline')
 ORDER BY p.seq
 `
 
@@ -208,17 +209,19 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
-    coalesce(e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
-    coalesce(q.holder,'')::text AS question_holder,
-    coalesce(e.recovery_kind,'')::text AS recovery_kind,
+    coalesce(lease.execution_id,e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
+    coalesce(q.kind::text,'')::text AS question_kind,
+    coalesce(lease.kind,e.recovery_kind,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
+         WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
          ELSE '' END::text AS stall_kind,
     CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
+         WHEN lease.kind IS NOT NULL THEN lease.reason
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          ELSE '' END::text AS reason,
-    coalesce(q.asked_at + interval '30 minutes', e.reported_at)::timestamptz AS since
+    coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
     SELECT ex.id, coalesce(nullif(ex.data->'report'->>'summary',''),
@@ -245,7 +248,7 @@ WITH signals AS (
     ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked
   LEFT JOIN LATERAL (
-    SELECT qq.id, qq.asked_at, coalesce(nullif(qq.addressed_to,''),nullif(t.directed_by,'')) AS holder FROM question qq
+    SELECT qq.id, qq.asked_at, qq.kind FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
@@ -254,11 +257,28 @@ WITH signals AS (
       AND qq.asked_at <= $1::timestamptz - interval '30 minutes'
     ORDER BY qq.asked_at, qq.seq LIMIT 1
   ) q ON true
+  LEFT JOIN LATERAL (
+    -- Only the lifecycle reducer opens the episode, after attempting settlement.
+    SELECT 'recovery_exhausted'::text AS kind, p.data->>'executionId' AS execution_id,
+      p.data->>'reason' AS reason, p.stall_since AS since
+    FROM task_recovery r JOIN problem p ON p.cause='problem:task-recovery:'||r.task_id||':recovery_exhausted'
+    WHERE r.task_id=t.id AND r.deadline=p.stall_since AND r.deadline<=$1::timestamptz
+      AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')
+      AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
+        AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating')
+      AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
+        WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+      AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+        AND x.state IN ('preparing','running','waiting') AND (x.task_id=t.id OR (x.task_id IS NULL AND EXISTS (
+          SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id=t.id))))
+      AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+        WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
+  ) lease ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
     AND ($2::text IS NULL OR t.id=$2::text)
 )
-SELECT task_id, project_id, code, title, execution_id, question_id, question_holder, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
+SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
@@ -267,18 +287,18 @@ type TaskStallSignalsParams struct {
 }
 
 type TaskStallSignalsRow struct {
-	TaskID         string
-	ProjectID      *string
-	Code           *string
-	Title          string
-	ExecutionID    string
-	QuestionID     string
-	QuestionHolder string
-	RecoveryKind   string
-	Blocker        string
-	StallKind      string
-	Reason         string
-	Since          pgtype.Timestamptz
+	TaskID       string
+	ProjectID    *string
+	Code         *string
+	Title        string
+	ExecutionID  string
+	QuestionID   string
+	QuestionKind string
+	RecoveryKind string
+	Blocker      string
+	StallKind    string
+	Reason       string
+	Since        pgtype.Timestamptz
 }
 
 func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsParams) ([]TaskStallSignalsRow, error) {
@@ -297,7 +317,7 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 			&i.Title,
 			&i.ExecutionID,
 			&i.QuestionID,
-			&i.QuestionHolder,
+			&i.QuestionKind,
 			&i.RecoveryKind,
 			&i.Blocker,
 			&i.StallKind,
@@ -357,46 +377,10 @@ func (q *Queries) TaskWorkStallProblem(ctx context.Context, dollar_1 string) (Pr
 	return i, err
 }
 
-const workStallAnsweredRoute = `-- name: WorkStallAnsweredRoute :one
-SELECT coalesce((
-  SELECT coalesce(q.code, q.id) FROM question q
-  WHERE q.task_id = $1::text AND q.project_id IS NOT DISTINCT FROM $2::text
-    AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
-    AND q.addressed_to = $3::text AND q.answered_by = $3::text
-    AND q.options ? q.answer
-    AND q.data @> '{"humanOnly":true,"stallEscalation":true}'::jsonb
-    AND q.data->>'escalation' IN ('authority', 'only-you')
-    AND q.data->'stallKey'->>'TaskID' = $1::text
-    AND q.data->'stallKey'->>'ExecutionID' = $4::text
-  ORDER BY q.answered_at DESC, q.seq DESC LIMIT 1
-), '')::text AS decision
-`
-
-type WorkStallAnsweredRouteParams struct {
-	TaskID      string
-	ProjectID   *string
-	OwnerEmail  string
-	ExecutionID string
-}
-
-// Lease expiry changes the stall kind, while the owner choice still applies to the retained worker execution.
-func (q *Queries) WorkStallAnsweredRoute(ctx context.Context, arg WorkStallAnsweredRouteParams) (string, error) {
-	row := q.db.QueryRow(ctx, workStallAnsweredRoute,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.OwnerEmail,
-		arg.ExecutionID,
-	)
-	var decision string
-	err := row.Scan(&decision)
-	return decision, err
-}
-
 const workStallDecisionSeen = `-- name: WorkStallDecisionSeen :one
 SELECT EXISTS (
   SELECT 1 FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> $1::text
-  AND NOT (q.state='withdrawn' AND ($2::jsonb->>'Kind') IS NOT DISTINCT FROM 'recovery_deadline')
   AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
     AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
   AND (q.data->'stallKey' = $2::jsonb OR q.data->'stallKey' @> $3::jsonb OR (
@@ -585,25 +569,6 @@ type WorkStallRetrySeenParams struct {
 
 func (q *Queries) WorkStallRetrySeen(ctx context.Context, arg WorkStallRetrySeenParams) (bool, error) {
 	row := q.db.QueryRow(ctx, workStallRetrySeen, arg.Target, arg.Field, arg.Signature)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const workStallSourceQuestionOpen = `-- name: WorkStallSourceQuestionOpen :one
-SELECT EXISTS (
-  SELECT 1 FROM question source
-  WHERE source.id = $1::text
-    AND source.state = 'open' AND source.tombstoned_at IS NULL
-    AND coalesce(source.addressed_to, '') NOT LIKE 'bot:%'
-    AND NOT (source.data ? 'stallEscalation')
-    AND task_recovery_question_cause(source.kind::text, source.asked_by, source.data) IS NULL
-)::boolean
-`
-
-// An overdue inbox question already carries the human decision for its stall.
-func (q *Queries) WorkStallSourceQuestionOpen(ctx context.Context, questionID string) (bool, error) {
-	row := q.db.QueryRow(ctx, workStallSourceQuestionOpen, questionID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

@@ -690,7 +690,7 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 					now := time.Now()
 					id, err := problemRaiseID(q, "task-recovery", Problem{
 						Cause: taskRecoveryCause(taskID, "run_failed"), Text: "Fixture stall", Unowned: true,
-						Data: workStallEvidence{TaskID: taskID, ExecutionID: run, Kind: "blocked", Blocker: "failed", OwnerOnly: true},
+						Data: workStallEvidence{TaskID: taskID, ExecutionID: run, Kind: "blocked", Blocker: "failed", OwnerOnlyReason: ownerOnlyDutyEscalation},
 					})
 					if err != nil {
 						return err
@@ -1917,7 +1917,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, policy                                      string
 		abandoned, postMerge, tail                        bool
-		reportless                                        bool
+		reportless, pendingReply, bindingFailure          bool
 		refusedArtifact, changedDirector, optionalRefusal bool
 		want                                              string
 	}{
@@ -1925,6 +1925,8 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 		{name: "pre-merge abandoned", policy: "{}", abandoned: true, want: "complete"},
 		{name: "human acceptance", policy: `{"acceptance":"human"}`, abandoned: true, want: "offer"},
 		{name: "requires artifacts", policy: `{"artifacts":["report.txt"]}`, want: "recovery"},
+		{name: "installed result precedes expired reply", policy: "{}", pendingReply: true, want: "complete"},
+		{name: "later binding failure with expired lease", policy: `{"liveCheck":"Read installed status"}`, bindingFailure: true, want: "recovery"},
 		{name: "refused mandatory artifact", policy: `{"artifacts":["report.txt"]}`, refusedArtifact: true, want: "recovery"},
 		{name: "refused mandatory artifact before abandoned tail", policy: "{}", refusedArtifact: true, tail: true, abandoned: true, want: "recovery"},
 		{name: "optional upload refusal", policy: "{}", optionalRefusal: true, want: "complete"},
@@ -1939,7 +1941,9 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			merged := now.Add(-20 * time.Minute)
 			ended := merged.Add(-time.Minute)
-			if tc.postMerge {
+			if tc.bindingFailure {
+				ended = merged.Add(2 * time.Minute)
+			} else if tc.postMerge {
 				ended = merged.Add(time.Minute)
 			} else if tc.tail && !tc.refusedArtifact {
 				ended = merged.Add(10 * time.Second)
@@ -1975,6 +1979,20 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 				lifecycleSQL(t, e, `UPDATE execution SET state='failed',observation='unconfirmed',problem='unknown:abandoned',data=data-'report'
 					WHERE id=$1`, run)
 			}
+			if tc.bindingFailure {
+				lifecycleSQL(t, e, `UPDATE execution SET state='failed',started_at=NULL,problem=$2,data='{}' WHERE id=$1`, run, nativeBindingPreparationFailure)
+			}
+			if tc.pendingReply {
+				reply := newID()
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,text,state,answer,answered_at)
+					VALUES($1,'agent_question',$2,$3,$4,'Invented retained answer','answered','Proceed',now())`, reply, project, id, sid)
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id) VALUES('reply:'||$1,'reply',$1,$2,$3)`,
+					reply, id, project)
+			}
+			deadline := now.Add(-time.Minute)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+				VALUES ($1,$2,$3,1,$4)`, id, project, deadline, run)
+			legacyCard := seedLegacyRecoveryDeadline(t, e, id, project, run, deadline)
 			pr := installedRecoveryTestPR(sid, merged)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				task, err := taskLoad(q, id)
@@ -1991,6 +2009,8 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
+			assertLegacyRecoveryDeadlineClosed(t, e, legacyCard)
+			assertRecoveryLeaseStall(t, e, id, "", "")
 			var state string
 			var oldProblems, offers, attempts int
 			var checkSession string
@@ -2006,7 +2026,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (oldProblems != 0) != tc.postMerge {
+			if (oldProblems != 0) != (tc.postMerge || tc.bindingFailure) {
 				t.Fatalf("retained recovery Problems = %d, post-merge = %t", oldProblems, tc.postMerge)
 			}
 			switch tc.want {
@@ -2171,46 +2191,51 @@ func TestInstalledLiveCheckAfterCompletedReplyFollowup(t *testing.T) {
 	}
 }
 
-func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
+func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
+	const manager = "d1111111-2222-4333-8444-555555555555"
+	const hal0 = "d2222222-2222-4333-8444-555555555555"
+	for _, id := range []string{manager, hal0} {
+		settings := doc{"name": id, "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}
+		if id == hal0 {
+			settings["duty"] = doc{"problems": doc{"system": true}}
+		}
+		e.opInto(t, "bot_settings_save", doc{"botId": id, "projectId": project, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
+	}
 	for _, tc := range []struct {
-		name                                                 string
-		legacy, report, ci, active, lands, lateReport, pause bool
-		route                                                string
-		wantOffers, wantTriage                               int
+		name                                     string
+		legacyCard, inferred, report, ci, active bool
+		wantStall                                bool
+		wantOffers                               int
 	}{
-		{name: "expired lease without result", wantTriage: 1},
-		{name: "owner already chose the route for this result", route: "same"},
-		{name: "owner chose a route for a different result", route: "different", wantTriage: 1},
-		{name: "recorded route supersedes an open deadline card", route: "late", wantTriage: 1},
-		{name: "legacy orphan with settled wake and no primary", legacy: true, wantTriage: 1},
+		{name: "expired lease without result", wantStall: true},
+		{name: "legacy owner card withdrawn before bot intake", legacyCard: true, wantStall: true},
+		{name: "legacy orphan with settled wake and no primary", inferred: true, wantStall: true},
 		{name: "expired lease with eligible result", report: true, wantOffers: 1},
 		{name: "active CI keeps custody", ci: true},
 		{name: "active execution keeps custody", active: true},
-		{name: "late delivery supersedes owner decision", lands: true, wantTriage: 1},
-		{name: "late report supersedes owner decision", lateReport: true, wantTriage: 1},
-		{name: "pause and resume can renew current owner decision", pause: true, legacy: true, wantTriage: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
 			lifecycleTask(t, e, id, sid, run, "succeeded")
 			now := time.Now().UTC().Truncate(time.Microsecond)
-			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting result'
-				WHERE id=$1`, id, project)
-			// State changes set state_at through the database trigger.
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting result' WHERE id=$1`, id, project)
 			lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, id, now.Add(-3*time.Hour))
 			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
 			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=$3 WHERE id=$1`, run, project, now.Add(-3*time.Hour))
+			lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by)
+				VALUES ($1,$2,$3,'managed',$4)`, manager, id, project, testOwnerEmail)
 			if tc.report {
 				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
 			}
-			if !tc.legacy {
-				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
-					VALUES ($1,$2,$3,1,$4)`, id, project, now.Add(-time.Minute), run)
-			} else {
+			deadline := now.Add(-time.Minute)
+			if tc.inferred {
 				lifecycleSQL(t, e, `DELETE FROM execution WHERE id=$1`, run)
 				run = ""
+			} else {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+					VALUES ($1,$2,$3,1,$4)`, id, project, deadline, run)
 			}
 			if tc.active {
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id)
@@ -2238,20 +2263,16 @@ func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 					VALUES('task:'||$1,'task',$1,$1,$2,'technical recovery blocked')
 					ON CONFLICT (id) DO UPDATE SET disposition=excluded.disposition`, id, project)
 			}
-			recordRoute := func(execution string) {
-				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,options,state,
-					addressed_to,answered_by,answered_at,answer,data)
-					VALUES($1,'operator_decision',$2,$3,'How should review evidence be recovered?',
-					  '["Resume original reviewer","Keep delivery pending"]','answered',$4,$4,now(),
-					  'Resume original reviewer', jsonb_build_object('stallEscalation',true,'humanOnly',true,
-					  'escalation','authority','stallKey',jsonb_build_object('TaskID',$3::text,
-					  'ExecutionID',$5::text,'Kind','blocked')))`, newID(), project, id, testOwnerEmail, execution)
+			pass := func(at time.Time) {
+				t.Helper()
+				if err := auditWorkStalls(e.ctx, e.app, at); err != nil {
+					t.Fatal(err)
+				}
 			}
-			switch tc.route {
-			case "same":
-				recordRoute(run)
-			case "different":
-				recordRoute(newID())
+			if tc.legacyCard {
+				card := seedLegacyRecoveryDeadline(t, e, id, project, run, deadline)
+				pass(now)
+				assertLegacyRecoveryDeadlineClosed(t, e, card)
 			}
 			if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 				t.Fatal(err)
@@ -2259,106 +2280,69 @@ func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 			if !tc.active {
 				runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
 			}
-			if tc.wantTriage > 0 || tc.route == "same" {
-				// A repeated wake and work-stall audit must leave one owner decision.
-				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
-					t.Fatal(err)
-				}
-				runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
-				if err := auditWorkStalls(e.ctx, e.app, now.Add(3*time.Second)); err != nil {
-					t.Fatal(err)
-				}
+			var offers int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1
+				AND state='open' AND kind='acceptance'`, id).Scan(&offers); err != nil || offers != tc.wantOffers {
+				t.Fatalf("offers = %d, want %d (%v)", offers, tc.wantOffers, err)
 			}
-			var offers, triage int
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-				(SELECT count(*) FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'),
-				(SELECT count(*) FROM question q JOIN problem p ON p.id=q.data->>'problemId'
-					WHERE p.data->>'taskId'=$1 AND q.state='open' AND q.addressed_to=$2
-					AND q.data->>'humanOnly'='true' AND q.options ? 'Cancel task' AND q.text LIKE '%90-minute%')`, id, testOwnerEmail).Scan(&offers, &triage)
-			if err != nil || offers != tc.wantOffers || triage != tc.wantTriage {
-				t.Fatalf("offers=%d triage=%d, want %d/%d (%v)", offers, triage, tc.wantOffers, tc.wantTriage, err)
+			if !tc.wantStall {
+				assertRecoveryLeaseStall(t, e, id, "", "")
+				return
 			}
-			if tc.route == "late" {
-				recordRoute(run)
-				if err := auditWorkStalls(e.ctx, e.app, now.Add(4*time.Second)); err != nil {
-					t.Fatal(err)
-				}
-				if err := auditWorkStalls(e.ctx, e.app, now.Add(5*time.Second)); err != nil {
-					t.Fatal(err)
-				}
-				var withdrawn, open int
-				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE q.state='withdrawn'
-				  AND p.state='open' AND p.question_id IS NULL AND p.data->>'executionId'=$2
-				  AND q.data->'withdrawal'->>'reason' LIKE 'The owner already chose the recovery route in %'
-				  AND EXISTS (
-				    SELECT 1 FROM audit_log a WHERE a.target='question:'||q.id AND a.field='state'
-				    AND a.value='"withdrawn"'::jsonb)),
-				  count(*) FILTER (WHERE q.state='open')
-				  FROM question q JOIN problem p ON p.id=q.data->>'problemId'
-				  WHERE p.data->>'taskId'=$1 AND q.data->>'escalation'='work-stall'`, id, run).Scan(&withdrawn, &open)
-				if err != nil || withdrawn != 1 || open != 0 {
-					t.Fatalf("deadline decisions: %d audited withdrawals, %d open (%v)", withdrawn, open, err)
-				}
-			}
-			if tc.pause {
-				var detail contract.TaskDetail
-				e.opInto(t, "task_update", doc{"taskId": id, "action": "pause"}, e.ownerHeaders(), &detail)
-				if err := auditWorkStalls(e.ctx, e.app, now.Add(4*time.Second)); err != nil {
-					t.Fatal(err)
-				}
-				e.opInto(t, "task_update", doc{"taskId": id, "action": "resume"}, e.ownerHeaders(), &detail)
-				runLifecycleWake(t, e, "task:"+id, now.Add(5*time.Second))
-			}
-			if tc.route == "same" || tc.route == "late" {
-				var state, answer string
-				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state, q.answer FROM task t
-				  JOIN question q ON q.task_id=t.id AND q.state='answered' AND q.data->>'escalation'='authority'
-				  WHERE t.id=$1`, id).Scan(&state, &answer)
-				if err != nil || state != "waiting" || answer != "Resume original reviewer" {
-					t.Fatalf("original task and route: state=%q answer=%q (%v)", state, answer, err)
-				}
-			}
-			if tc.legacy || tc.lands || tc.lateReport || tc.pause || tc.route == "different" {
-				var detail contract.TaskDetail
-				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
-				if detail.NextAction == nil || detail.NextAction.Kind != "question" || detail.NextAction.Owner != testOwnerEmail {
-					t.Fatalf("legacy ghost next action = %+v", detail.NextAction)
-				}
-				if tc.lands {
-					if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-						task, err := taskLoad(q, id)
-						if err != nil {
-							return err
-						}
-						return retainTaskDelivery(q, task, installedRecoveryTestPR(sid, now.Add(-time.Minute)))
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if tc.lateReport {
-					lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
-				}
-				if tc.lands || tc.lateReport {
-					if status, body := e.callJSON(t, "POST", "/api/ops/question_answer",
-						doc{"questionId": detail.NextAction.Reference, "answer": "Cancel task"}, e.ownerHeaders()); status != 409 {
-						t.Fatalf("stale decision returned %d, body %v", status, body)
-					}
-					if tc.lateReport {
-						return
-					}
-					runLifecycleWake(t, e, "task:"+id, now.Add(4*time.Second))
-					e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
-					if detail.State != "completed" {
-						t.Fatalf("late delivery state = %s", detail.State)
-					}
-					return
-				}
-				var answer contract.QuestionRow
-				e.opInto(t, "question_answer", doc{"questionId": detail.NextAction.Reference, "answer": "Cancel task"}, e.ownerHeaders(), &answer)
-				if answer.State != "answered" {
-					t.Fatalf("lease decision answer = %+v", answer)
-				}
+			assertRecoveryLeaseStall(t, e, id, "manager", manager)
+			next := now.Add(workStallPassWindow + time.Minute)
+			pass(next)
+			assertRecoveryLeaseStall(t, e, id, "system", hal0)
+			pass(next.Add(workStallPassWindow))
+			assertRecoveryLeaseStall(t, e, id, "diagnosis", hal0)
+			pass(next.Add(2 * workStallPassWindow))
+			assertRecoveryLeaseStall(t, e, id, "diagnosis", hal0)
+			var phase string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase FROM problem WHERE cause=$1 AND state='open'`,
+				taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&phase); err != nil || phase != "stuck" {
+				t.Fatalf("phase = %q, want stuck (%v)", phase, err)
 			}
 		})
+	}
+}
+
+func seedLegacyRecoveryDeadline(t *testing.T, e *testCoordEnv, task, project, execution string, deadline time.Time) string {
+	t.Helper()
+	problem, card := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+		VALUES($1,'operator_decision',$2,'Invented expired lease','["Cancel task"]','fleet',$3,
+			jsonb_build_object('problemId',$4::text,'humanOnly',true,'stallEscalation',true,'escalation','work-stall',
+				'stallKey',jsonb_build_object('TaskID',$5::text,'Kind','recovery_deadline')))`,
+		card, project, testOwnerEmail, problem, task)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,cause,source,text,data,question_id,stall_since,stall_stage)
+		VALUES($1,$2,$3,'task-recovery','Invented expired lease',jsonb_build_object('taskId',$4::text,
+			'executionId',$5::text,'stallKind','recovery_deadline','ownerOnly',true),$6,$7,'owner')`,
+		problem, project, taskRecoveryCause(task, legacyRecoveryDeadline), task, execution, card, deadline)
+	return card
+}
+
+func assertLegacyRecoveryDeadlineClosed(t *testing.T, e *testCoordEnv, card string) {
+	t.Helper()
+	var question, problem string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,p.state FROM question q
+		JOIN problem p ON p.id=q.data->>'problemId' WHERE q.id=$1`, card).Scan(&question, &problem); err != nil ||
+		question != "withdrawn" || problem != "closed" {
+		t.Fatalf("legacy question = %q, Problem = %q (%v)", question, problem, err)
+	}
+}
+
+func assertRecoveryLeaseStall(t *testing.T, e *testCoordEnv, task, wantStage, wantOwner string) {
+	t.Helper()
+	var stage, owner string
+	var cards int
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		coalesce((SELECT stall_stage FROM problem WHERE cause=$2 AND state='open'),''),
+		coalesce((SELECT owner_bot_id FROM problem WHERE cause=$2 AND state='open'),''),
+		(SELECT count(*) FROM question q JOIN problem p ON p.id=q.data->>'problemId'
+		 WHERE q.state='open' AND q.data->>'humanOnly'='true' AND p.data->>'taskId'=$1
+		 AND p.data->>'stallKind' IN ('recovery_deadline','recovery_exhausted'))`,
+		task, taskRecoveryCause(task, recoveryExhaustedStall)).Scan(&stage, &owner, &cards)
+	if err != nil || stage != wantStage || owner != wantOwner || cards != 0 {
+		t.Fatalf("expiry stall stage %q owner %q cards %d, want %q/%q/0 (%v)", stage, owner, cards, wantStage, wantOwner, err)
 	}
 }

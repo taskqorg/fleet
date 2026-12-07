@@ -991,31 +991,21 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 }
 
 const taskRecoveryProblemFind = `-- name: TaskRecoveryProblemFind :one
-SELECT seq,owner_bot_id,text,question_id,
- (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_deadline')::boolean AS recovery_lease
-FROM problem WHERE state='open' AND source='task-recovery'
+SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
  AND data->>'taskId'=$1::text
- ORDER BY recovery_lease DESC,seq DESC LIMIT 1
+ ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1
 `
 
 type TaskRecoveryProblemFindRow struct {
-	Seq           int64
-	OwnerBotID    *string
-	Text          string
-	QuestionID    *string
-	RecoveryLease bool
+	Seq        int64
+	OwnerBotID *string
+	Text       string
 }
 
 func (q *Queries) TaskRecoveryProblemFind(ctx context.Context, taskID string) (TaskRecoveryProblemFindRow, error) {
 	row := q.db.QueryRow(ctx, taskRecoveryProblemFind, taskID)
 	var i TaskRecoveryProblemFindRow
-	err := row.Scan(
-		&i.Seq,
-		&i.OwnerBotID,
-		&i.Text,
-		&i.QuestionID,
-		&i.RecoveryLease,
-	)
+	err := row.Scan(&i.Seq, &i.OwnerBotID, &i.Text)
 	return i, err
 }
 
@@ -1458,7 +1448,15 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
     AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open'
-      AND p.cause='problem:task-recovery:'||t.id||':recovery_deadline')
+      AND (p.cause IN ('problem:task-recovery:'||t.id||':recovery_deadline',
+                       'problem:task-recovery:'||t.id||':recovery_exhausted')
+        OR (p.source='task-recovery' AND p.data->>'taskId'=t.id AND p.stall_since IS NOT NULL AND EXISTS (
+          SELECT 1 FROM question qq WHERE qq.id=p.question_id AND qq.state='open' AND qq.tombstoned_at IS NULL
+        ))
+        OR (p.cause='problem:task-recovery:'||t.id||':delivery' AND EXISTS (
+          SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
+            AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
+        ))))
    ) OR (
     latest.state IN ('succeeded','failed','cancelled')
     AND EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':missing_result'

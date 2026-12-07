@@ -16,24 +16,39 @@ import (
 )
 
 const (
-	workStallPassWindow  = 25 * time.Minute
-	systemWorkStallCause = "problem:work-stall:system"
-	automaticStallRetry  = "stall-retry-automatic"
-	ownerStallRetry      = "stall-retry-owner"
+	recoveryExhaustedStall = "recovery_exhausted"
+	workStallPassWindow    = 25 * time.Minute
+	systemWorkStallCause   = "problem:work-stall:system"
+	automaticStallRetry    = "stall-retry-automatic"
+	ownerStallRetry        = "stall-retry-owner"
+)
+
+// OwnerOnlyReason records why an action needs the owner's authority.
+type OwnerOnlyReason string
+
+const (
+	ownerOnlyNone            OwnerOnlyReason = ""
+	ownerOnlyProduct         OwnerOnlyReason = "product"
+	ownerOnlyBilling         OwnerOnlyReason = "billing"
+	ownerOnlyAccess          OwnerOnlyReason = "access"
+	ownerOnlyConnectionGrant OwnerOnlyReason = "connection_grant"
+	ownerOnlySecurity        OwnerOnlyReason = "security"
+	ownerOnlyHumanAcceptance OwnerOnlyReason = "human_acceptance"
+	ownerOnlyDutyEscalation  OwnerOnlyReason = "duty_escalation"
 )
 
 type workStallEvidence struct {
-	TaskID           string        `json:"taskId,omitempty"`
-	TaskCode         string        `json:"taskCode,omitempty"`
-	ExecutionID      string        `json:"executionId,omitempty"`
-	QuestionID       string        `json:"sourceQuestionId,omitempty"`
-	RecoveryKind     string        `json:"-"`
-	OwnerOnly        bool          `json:"ownerOnly,omitempty"`
-	Kind             string        `json:"stallKind"`
-	Reason           string        `json:"reason"`
-	Blocker          string        `json:"blocker,omitempty"`
-	Key              *workStallKey `json:"stallKey,omitempty"`
-	BlockedTaskCodes []string      `json:"blockedTaskCodes,omitempty"`
+	TaskID           string          `json:"taskId,omitempty"`
+	TaskCode         string          `json:"taskCode,omitempty"`
+	ExecutionID      string          `json:"executionId,omitempty"`
+	QuestionID       string          `json:"sourceQuestionId,omitempty"`
+	RecoveryKind     string          `json:"-"`
+	OwnerOnlyReason  OwnerOnlyReason `json:"ownerOnlyReason,omitempty"`
+	Kind             string          `json:"stallKind"`
+	Reason           string          `json:"reason"`
+	Blocker          string          `json:"blocker,omitempty"`
+	Key              *workStallKey   `json:"stallKey,omitempty"`
+	BlockedTaskCodes []string        `json:"blockedTaskCodes,omitempty"`
 }
 
 // The key records the source of the stall, independent of the Problem row,
@@ -63,11 +78,8 @@ func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {
 	if e.Kind == "question" {
 		k.ExecutionID, k.Blocker = "", ""
 	}
-	if e.Kind == "idle" || e.Kind == recoveryLeaseStall {
+	if e.Kind == "idle" || e.Kind == recoveryExhaustedStall {
 		k.IdleSince = since.UnixMicro()
-	}
-	if e.Kind == recoveryLeaseStall {
-		k.ExecutionID, k.State, k.WaitReason = "", "", ""
 	}
 	return k
 }
@@ -133,7 +145,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			stage, bot = "manager", &manager
 		}
 	}
-	if evidence.OwnerOnly {
+	if evidence.OwnerOnlyReason != ownerOnlyNone {
 		stage, bot = "owner", nil
 	}
 	if evidence.TaskID != "" {
@@ -169,9 +181,6 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
-		if old.Kind == recoveryLeaseStall && evidence.Kind != recoveryLeaseStall {
-			return nil
-		}
 		if old.Key != nil && evidence.Key != nil && !sameStallKey(old.Key, evidence.Key) ||
 			old.Key == nil && (old.Kind != evidence.Kind || old.QuestionID != evidence.QuestionID || old.ExecutionID != evidence.ExecutionID) {
 			if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
@@ -183,6 +192,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
+				old.OwnerOnlyReason != evidence.OwnerOnlyReason ||
 				!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
 				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 					return err
@@ -333,13 +343,13 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	}
 
 	lock := []string{GLOBAL, DISPATCH}
-	active := make(map[string]bool, len(signals))
+	active := make(map[string]string, len(signals))
 	var failed error
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue
 		}
-		active[s.TaskID] = true
+		active[s.TaskID] = s.StallKind
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
 			return recordTaskStallSignal(q, s.TaskID, now, true)
 		}))
@@ -351,7 +361,8 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	}
 	for _, p := range open {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
-			return advanceWorkStall(q, now, p, active[p.TaskID], system)
+			kind := active[p.TaskID]
+			return advanceWorkStall(q, now, p, kind != "" && kind == p.StallKind, system)
 		}))
 	}
 	return failed
@@ -363,12 +374,19 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		return err
 	}
 	s := current[0]
+	if s.StallKind == recoveryExhaustedStall {
+		// The lifecycle reducer records the episode after attempting settlement.
+		return nil
+	}
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
 	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
 	evidence := workStallEvidence{
 		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
-		QuestionID: s.QuestionID, OwnerOnly: s.QuestionID != "" && firstString(s.QuestionHolder, ownerEmail(q)) == ownerEmail(q),
+		QuestionID:   s.QuestionID,
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
+	}
+	if s.QuestionKind == "acceptance" {
+		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
 	}
 	if s.StallKind == "blocked" {
 		if pending, err := taskGitLabInstallationPending(q, taskID); err != nil || pending {
@@ -387,7 +405,7 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		if reason, err := taskRecoveryConnectionBlock(q, s.TaskID, run, nil); err != nil {
 			return err
 		} else if reason != "" {
-			evidence.OwnerOnly, evidence.Reason = true, reason
+			evidence.OwnerOnlyReason, evidence.Reason = ownerOnlyConnectionGrant, reason
 			return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
 		}
 	}
@@ -520,33 +538,37 @@ func recordSystemWorkStall(q *Request, now time.Time, open []db.OpenWorkStallsRo
 
 func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, signal, system bool) error {
 	p, err := q.db().ProblemGet(q.ctx(), previous.ID)
-	if err != nil || p.State != "open" || p.StallStage == nil || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
+	if err != nil || p.State != "open" || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
 		return err
 	}
-	if previous.StallKind == recoveryLeaseStall {
-		current, err := currentRecoveryLeaseStall(q, now, previous.TaskID, *p.StallSince)
-		if err != nil {
+	if p.Cause == taskRecoveryCause(previous.TaskID, legacyRecoveryDeadline) {
+		if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
 			return err
 		}
-		if !current {
-			return problemsCloseIDs(q, []string{p.ID}, "cleared")
-		}
-		if p.QuestionID != nil {
-			return withdrawDecidedRecoveryLeaseCard(q, p)
-		}
-		if p.Phase != "working" {
-			_, err := askWorkStallDecision(q, p, "")
-			return err
-		}
+		return wakeTask(q, previous.TaskID)
+	}
+	if p.StallStage == nil {
 		return nil
 	}
-	if previous.StallKind == "idle" || previous.StallKind == "blocked" {
+	if previous.StallKind == "idle" || previous.StallKind == "blocked" || previous.StallKind == recoveryExhaustedStall {
 		if pending, err := taskGitLabInstallationPending(q, previous.TaskID); err != nil {
 			return err
 		} else if pending {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
-		if installed, err := installedDeliverySupersedesStall(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil {
+		executionID := jsonPathString(p.Data, "executionId")
+		if previous.StallKind == recoveryExhaustedStall {
+			// Any exact installation supersedes expiry of a recovery lease.
+			executionID = ""
+			stages, err := taskDeliveryStages(q, []string{previous.TaskID})
+			if err != nil {
+				return err
+			}
+			if deliveryInFlight(stages[previous.TaskID]) {
+				return problemsCloseIDs(q, []string{p.ID}, "cleared")
+			}
+		}
+		if installed, err := installedDeliverySupersedesStall(q, previous.TaskID, executionID); err != nil {
 			return err
 		} else if installed {
 			if replaceable, err := recoveryQuestionReplaceable(q, p.QuestionID); err != nil || !replaceable {
@@ -645,7 +667,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return admitWorkStallPass(q, bot, p.ID, p.Reopened, "system")
 		}
 		if previous.StallKind == "question" {
-			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
+			return nil
 		}
 		if p.OwnerBotID == nil {
 			p.OwnerBotID, err = problemOwner(q, deref(p.ProjectID))
@@ -663,93 +685,6 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		return nil
 	}
 	return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, *p.StallStage)
-}
-
-func currentRecoveryLeaseStall(q *Request, now time.Time, taskID string, deadline time.Time) (bool, error) {
-	t, err := taskLoad(q, taskID)
-	if errors.Is(err, errNotFound) {
-		return false, nil
-	}
-	if err != nil || t.State != db.TaskStateWaiting || t.HeldBy != nil {
-		return false, err
-	}
-	recovery, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	if !deadline.Equal(expiredRecoveryLease(now, t, recovery, latest)) {
-		return false, nil
-	}
-	if blocked, err := waitReason(q, taskID); err != nil || blocked != "" {
-		return false, err
-	}
-	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID); err != nil || pending {
-		return false, err
-	}
-	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID); err != nil || len(offers) != 0 {
-		return false, err
-	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		stages, err := taskDeliveryStages(q, []string{taskID})
-		if err != nil || stages[taskID] != "" {
-			return !deliveryInFlight(stages[taskID]), err
-		}
-		if awaits, err := taskAwaitsDelivery(q, t); err != nil || awaits {
-			return err == nil, err
-		}
-		if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || designStageExecution(latest) {
-			return true, nil
-		}
-		if latest.Outcome == "" {
-			offer, err := planExpiredRecoveryOffer(q, t, latest)
-			return offer.task.ID == "", err
-		}
-		selected, err := eligibleTaskResult(q, taskID, false, false, true, nil)
-		return recoveryLeaseResultNeedsDecision(q, t, selected, err, nil)
-	}
-	if err != nil {
-		return false, err
-	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil || deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
-		return false, err
-	}
-	if !pr.Delivered || deref(proof.ProjectID) != deref(t.ProjectID) {
-		return true, nil
-	}
-	requirement, err := taskLiveCheck(t)
-	if err != nil {
-		return true, nil // Invalid completion policy requires triage.
-	}
-	verified, err := taskDeliveryVerified(q, t, requirement, pr)
-	if err != nil || !verified {
-		return err == nil, err
-	}
-	req, err := taskAcceptancePolicy(t)
-	if err != nil || !taskSelectsRetainedDelivery(t, req, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
-		return true, nil
-	}
-	selected, _, err := selectDeliveredResult(q, t, pr, false)
-	return recoveryLeaseResultNeedsDecision(q, t, selected, err, &pr)
-}
-
-func recoveryLeaseResultNeedsDecision(q *Request, t db.Task, selected taskAcceptanceResult, err error, delivery *deliveryMergedPR) (bool, error) {
-	var conflict *HTTPError
-	if errors.As(err, &conflict) && conflict.Code == 409 {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if delivery == nil {
-		return taskResultRejected(q, t.ID, selected.id)
-	}
-	return deliveryRejectedEarlier(q, t.ID, selected.id, *delivery)
 }
 
 func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, stage string) error {
