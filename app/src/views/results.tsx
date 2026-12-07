@@ -393,8 +393,8 @@ export function Results(props: { id?: string; project?: string; frame?: Frame })
       listLabel="Results"
       title={resultLabel}
       groupIcon={groupIcon}
-      before={r => <span class="lead"><Icon name={mediaIcon(r.mediaType)} label={r.mediaType} /></span>}
-      state={r => <StateBadge family="artifact" state={(r.state in states.artifact ? r.state : 'stored') as StateOf<'artifact'>} compact />}
+      before={r => <span class="lead"><Icon name={mediaIcon(r().mediaType)} label={r().mediaType} /></span>}
+      state={r => <StateBadge family="artifact" state={(r().state in states.artifact ? r().state : 'stored') as StateOf<'artifact'>} compact />}
       actions={() => []}
       menu={r => [
         ...(r.state === 'stored' ? [{ label: 'Download', icon: actions.download, onClick: () => { window.open(`/api/results/${encodeURIComponent(r.id)}`, '_blank', 'noopener'); } }] : []),
@@ -405,17 +405,17 @@ export function Results(props: { id?: string; project?: string; frame?: Frame })
         action={(page.filtered || chips().length) ? <Button label="Clear filters" onClick={() => { basePage.setQuery(''); set({ state: [], q: undefined, project: props.project ? [props.project] : [], extra: { group: group() !== DEFAULT_GROUP ? group() : undefined, sort: sort() !== DEFAULT_SORT ? sort() : undefined } }); }} /> : undefined} />}
       facts={r => <WorkFacts
         before={<>
-          {r.taskId && <EntityCode code={r.taskCode} id={r.taskId} kind="task" />}
-          {r.executionId && <EntityCode id={r.executionId} kind="execution" />}
-          {r.projectId && <EntityCode code={r.projectId} id={r.projectId} kind="project" />}
-          {r.scope === 'lab' && !r.taskId && <Fact text="Lab" tip="Lab experiment result" />}
-          <Fact text={bytes(r.size).text} tip={`${bytes(r.size).long} · ${r.mediaType}`} />
+          {r().taskId && <EntityCode code={r().taskCode} id={r().taskId} kind="task" />}
+          {r().executionId && <EntityCode id={r().executionId} kind="execution" />}
+          {r().projectId && <EntityCode code={r().projectId} id={r().projectId} kind="project" />}
+          {r().scope === 'lab' && !r().taskId && <Fact text="Lab" tip="Lab experiment result" />}
+          <Fact text={bytes(r().size).text} tip={`${bytes(r().size).long} · ${r().mediaType}`} />
         </>}
-        attempts={r.taskAttempts ?? undefined}
+        attempts={r().taskAttempts ?? undefined}
         attemptsFence={attemptsFence()}
-        attemptsTip={`Its task took ${(r.taskAttempts ?? 0).toLocaleString('en')} attempts`}
-        agent={r.harness && r.harness in harnesses ? (r.harness as Harness) : null}
-        time={<Fact tip="Created"><AgeChip t={r.createdAt} /></Fact>}
+        attemptsTip={`Its task took ${(r().taskAttempts ?? 0).toLocaleString('en')} attempts`}
+        agent={(() => { const harness = r().harness; return harness && harness in harnesses ? harness as Harness : null; })()}
+        time={<Fact tip="Created"><AgeChip t={r().createdAt} /></Fact>}
       />}
     />
   </>;

@@ -136,8 +136,8 @@ export function Conversations() {
         title={titleOf}
         groupIcon={(g, key) => groupIcon(g, key)}
         groupTone={(g, key): Tone => (isWaitingGroup(g, key) ? 'attention' : 'neutral')}
-        state={s => <StateBadge family="session" state={s.state} compact />}
-        facts={s => <SessionFacts s={s} fences={fences()} />}
+        state={s => <StateBadge family="session" state={s().state} compact />}
+        facts={s => <SessionFacts s={s()} fences={fences()} />}
       />
     </>
   );
