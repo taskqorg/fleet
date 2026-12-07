@@ -30,7 +30,7 @@ echo 'Authentication required: invented sensitive diagnostic' >&2`,
 			"unavailable", "auth-expired", contract.AccountAuthRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := privateCaptureTestRoot(t)
 			path := filepath.Join(dir, "fixture-cli")
 			script := "#!/bin/sh\n"
 			if tc.harness == "codex" {
@@ -44,6 +44,9 @@ echo 'Authentication required: invented sensitive diagnostic' >&2`,
 				t.Fatal(err)
 			}
 			x := registryEntry{Harness: tc.harness, Home: dir, NativeHome: dir, Executable: path, Readiness: "ready"}
+			if err := runnable(x); err != nil {
+				t.Fatalf("fixture binding is not runnable: %v", err)
+			}
 			obs := inspectAccountStatus(contract.AccountObservation{}, x)
 			if obs.Readiness != tc.readiness || obs.Reason != tc.reason || str0(obs.AuthCause) != tc.cause {
 				t.Fatalf("readiness=%q reason=%q cause=%q", obs.Readiness, obs.Reason, str0(obs.AuthCause))
