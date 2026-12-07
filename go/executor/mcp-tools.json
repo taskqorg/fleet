@@ -812,7 +812,12 @@
         },
         "liveCheck": {
           "type": "string",
-          "description": "Exact Fleet delivery verification key for a successful live check. Include observed evidence in summary."
+          "description": "Exact delivery verification key issued by Fleet to this execution. For a successful check, include observed evidence in summary."
+        },
+        "liveCheckGap": {
+          "type": "string",
+          "enum": ["missing_fixture", "expired_observation_window", "unavailable_evidence"],
+          "description": "Use with outcome failed and the issued liveCheck key when missing evidence prevented verification. Explain the gap in summary."
         },
         "blockedConnection": {
           "type": "object",

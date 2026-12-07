@@ -69,6 +69,8 @@ Startup also requeues idle waiting tasks with a continuation Problem and a prove
 
 When delivery and any required live check are verified, settle an eligible automatic result or offer it to a person according to the task's acceptance policy. Reuse a valid open offer and preserve rejection of the selected result. The installed-delivery live-check window starts with the first admitted check for that proof. The reducer preserves existing attempt limits and checks the task's current authority before admitting work.
 
+The hosted `worker_done` tool exposes the worker report contract's `liveCheckGap` enum. An evidence gap requires a failed outcome, a summary of the missing evidence and the exact `liveCheck` key issued to the reporting execution. An ordinary continuation without a verification admission cannot submit a gap.
+
 An idle task waiting for a result with no open question, pending work or delivery in flight needs a task-recovery Problem owned by project duty when the reducer cannot accept or offer a result. Keep the Problem current and clear it when its prerequisite is resolved.
 
 Fleet and duty share up to two turns within a 90-minute recovery window before escalating eligible failures. The second needs independently verified progress. Owner retry renews the budget once per decision.
