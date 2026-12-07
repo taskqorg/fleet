@@ -504,7 +504,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 			return nil, err
 		}
 	}
-	if err := checkExhaustedDeliveryRetry(q, t); err != nil {
+	if err := checkDeliveryRetry(q, t, latest.ID); err != nil {
 		return nil, err
 	}
 	e, err := executionMaybe(q, latest.ID)
@@ -535,7 +535,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return s, nil
 }
 
-func checkExhaustedDeliveryRetry(q *Request, t db.Task) error {
+func checkDeliveryRetry(q *Request, t db.Task, latestID string) error {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -554,7 +554,9 @@ func checkExhaustedDeliveryRetry(q *Request, t db.Task) error {
 	}
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
 	req, err := taskAcceptancePolicy(t)
-	if err != nil || !deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
+	// As in delivery reconciliation, unrelated malformed acceptance metadata
+	// does not release a verification fence for the retained exact check.
+	if !deliveryRepositoryAllowed(policy, pr) || (err == nil && !taskSelectsRetainedDelivery(t, req, pr, policy)) {
 		return nil
 	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
@@ -562,14 +564,17 @@ func checkExhaustedDeliveryRetry(q *Request, t db.Task) error {
 		return err
 	}
 	_, exhausted := deliveryCheckBudget(time.Now(), installed, attempts)
-	if !exhausted {
+	if !exhausted && !deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return nil
 	}
 	verified, err := taskDeliveryVerified(q, t, requirement, pr)
-	if err == nil && !verified {
+	if err != nil || verified {
+		return err
+	}
+	if exhausted {
 		return fail(409, "The required delivery live check exhausted its verification budget.")
 	}
-	return err
+	return fail(409, "The latest worker turn is outside the required delivery live check.")
 }
 
 func taskRecoveryDutyStatus(q *Request, projectID string) (string, error) {

@@ -79,7 +79,7 @@ Fleet and duty share up to two turns within a 90-minute recovery window before e
 
 Assigned duty may use the remaining shared budget to continue a confirmed worker turn with a result gap after checking the retained work. Retry uses the same session and includes the duty bot's recorded reason. An eligible result with a successful report or a stored required deliverable takes priority over retrying or failing idle work awaiting a result. A rejected result, a design run awaiting selection, or delivery evidence requiring reconciliation blocks the retry.
 
-For the current installed delivery, an exhausted verification budget with an unverified required live check blocks ordinary retry preview and admission, including from a companion idle Problem.
+For the current installed delivery with an unverified required live check, ordinary retry preview and admission are blocked when the verification budget is exhausted or a newer worker turn displaced the only admitted check. This applies to companion idle Problems.
 
 For worker-reported stalls, Fleet admits at most one automatic retry and one owner retry for the same task, blocker signature and verified progress. The signature uses the failure class, recorded runtime problem and reported connection and tool. It stays stable across execution IDs, timestamps and report rewrites. Fleet records each retry in the same transaction as admission. A worker that finishes and reports incomplete work without a connection to recheck goes to diagnosis without a blind retry. A duty bot can still continue the task after confirming that the prerequisite was resolved, subject to the usual recovery fences.
 

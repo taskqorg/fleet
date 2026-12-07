@@ -293,6 +293,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		gapRecovery                                                                                                               string
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 		humanOffer, settledWake, changedSelection                                                                                 bool
+		displacedCheck                                                                                                            bool
 	}{
 		{name: "worker report", requirements: "{}"},
 		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
@@ -301,6 +302,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "exhausted fixture gap after retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused},
 		{name: "exhausted fixture gap after generated recovery decision", requirements: "{}", gapRecovery: "wake_failed"},
 		{name: "idle retry after exhausted fixture gap without successful result", requirements: "{}", gapRecovery: "delivery", missingReport: true},
+		{name: "idle retry after a newer turn displaces the keyed check", requirements: "{}", gapRecovery: "delivery", missingReport: true, displacedCheck: true},
+		{name: "idle retry after exhausted check with malformed acceptance policy", requirements: `{"autoAccept":"invalid"}`, gapRecovery: "delivery", missingReport: true},
 		{name: "regression after a fixture gap and retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused, failedCheck: true},
 		{name: "project opt-out", requirements: "{}", projectManual: true, humanOffer: true},
 		{name: "human required", requirements: `{"requireHumanAcceptance":true}`, humanOffer: true},
@@ -517,7 +520,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatalf("missing retained verification key: %q (%v)", key, err)
 				}
 				latest := ""
-				for attempt := 1; attempt <= 2; attempt++ {
+				attemptCount := 2
+				if tc.displacedCheck {
+					attemptCount = 1
+				}
+				for attempt := 1; attempt <= attemptCount; attempt++ {
 					latest = fmt.Sprintf("check-%d-%s", attempt, id)
 					workReport := doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "missing_fixture", "summary": "Invented fixture unavailable"}
 					if tc.failedCheck && attempt == 2 {
@@ -528,6 +535,12 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						latest, project, id, sid, landedAt.Add(time.Duration(attempt)*time.Second), jsonBytes(doc{"report": workReport}), testOwnerEmail)
 					exec(t, `INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
 						VALUES ($1,$2,$3,$4,$5,$6)`, key, id, project, latest, landedAt.Add(time.Duration(attempt)*deliveryCheckWindow), attempt)
+				}
+				reconcileAt := landedAt.Add(2 * deliveryCheckWindow)
+				if tc.displacedCheck {
+					latest = "newer-" + id
+					report(latest, landedAt.Add(2*time.Second), "failed", "")
+					reconcileAt = landedAt.Add(3 * time.Second)
 				}
 				const reason = "Invented prior recovery refusal"
 				if !tc.missingReport {
@@ -547,7 +560,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				runLifecycleWake(t, e, "task:"+id, landedAt.Add(2*deliveryCheckWindow))
+				runLifecycleWake(t, e, "task:"+id, reconcileAt)
 				task := get()
 				if tc.missingReport {
 					if task.State == "completed" {
@@ -579,14 +592,18 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					status, payload := e.callJSON(t, "POST", "/api/ops/problem_recover",
 						doc{"id": problem, "action": "retry", "reason": idleReason}, headers)
 					const blocked = "The required delivery live check exhausted its verification budget."
-					if retry.Status != "blocked" || deref(retry.Reason) != blocked || status != 409 || payload["message"] != blocked {
+					refusal := blocked
+					if tc.displacedCheck {
+						refusal = "The latest worker turn is outside the required delivery live check."
+					}
+					if retry.Status != "blocked" || deref(retry.Reason) != refusal || status != 409 || payload["message"] != refusal {
 						t.Fatalf("exhausted check retry: preview %+v, apply %d (%v)", retry, status, payload["message"])
 					}
 					var runs, attempts int
 					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 						(SELECT count(*) FROM execution WHERE task_id=$1),
 						(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1 AND verification_key=$2)`,
-						id, key).Scan(&runs, &attempts); err != nil || runs != 3 || attempts != 2 {
+						id, key).Scan(&runs, &attempts); err != nil || runs != 3 || attempts != attemptCount {
 						t.Fatalf("refused retry changed admitted work: runs=%d, attempts=%d, err=%v", runs, attempts, err)
 					}
 					return

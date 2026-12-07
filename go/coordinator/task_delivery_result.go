@@ -981,6 +981,10 @@ func deliveryCheckBudget(now time.Time, installed bool, attempts []db.TaskDelive
 	return windowEnd, !now.Before(windowEnd) || len(attempts) >= 2
 }
 
+func deliveryCheckRetryUnavailable(installed bool, attempts []db.TaskDeliveryVerification, latestID string) bool {
+	return len(attempts) == 1 && (!installed || latestID != attempts[0].ExecutionID)
+}
+
 func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string) (string, time.Time, error) {
 	var recoveryBlocked string
 	if e != nil {
@@ -1012,8 +1016,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason)
 	}
 	var sessionID *string
+	var latestID string
 	if e != nil {
 		sessionID = strPtr(e.SessionID)
+		latestID = e.ID
 	}
 	if recoveryBlocked == "" {
 		blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID)
@@ -1040,7 +1046,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if recoveryBlocked != "" {
 		return recoveryBlocked, time.Time{}, nil
 	}
-	if exhausted || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
+	if exhausted || deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
 	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
