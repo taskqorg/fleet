@@ -47,11 +47,16 @@ type publishingCmdOutcome struct {
 
 var (
 	pubMu          sync.Mutex
-	pubRecords     = map[string]contract.PublishingRecord{}
+	pubRecords     = map[string]cachedPublishingRecord{}
 	pubCmdOutcomes = map[string]publishingCmdOutcome{}
 	pubCmdWaiters  = map[string]chan struct{}{}
 	pubIdempotent  = map[string]json.RawMessage{}
 )
+
+type cachedPublishingRecord struct {
+	contract.PublishingRecord
+	observedAt time.Time
+}
 
 func publishingRecordKey(projectID string, r contract.PublishingRecord) string {
 	return fmt.Sprintf("%s|%s|%s|%s#%d", projectID, r.Provider, strings.ToLower(r.Host), strings.ToLower(r.Repo), r.Number)
@@ -598,7 +603,7 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 		if branchFilter != "" && deref(rec.Branch) != branchFilter {
 			continue
 		}
-		recs = append(recs, rec)
+		recs = append(recs, rec.PublishingRecord)
 	}
 	pubMu.Unlock()
 
@@ -849,8 +854,13 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	cmdID := deref(b.CommandId)
 	execID := deref(b.ExecutionId)
 	action := deref(b.Action)
-	now := time.Now().UTC().Format(time.RFC3339)
+	receivedAt := time.Now().UTC()
+	now := receivedAt.Format(time.RFC3339)
 	rec := publishingRecordToContract(b, now)
+	observationTime := publishingObservationTime(b.Result)
+	if observationTime.After(receivedAt) {
+		observationTime = receivedAt
+	}
 	outcome := "completed"
 	if deref(b.Error) != "" {
 		outcome = "failed"
@@ -948,7 +958,10 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			if outcome == "completed" && rec.Number > 0 {
 				key := publishingRecordKey(rec.ProjectId, rec)
 				if action != projectpublisher.ClosePR {
-					pubRecords[key] = rec
+					old := pubRecords[key]
+					if old.observedAt.IsZero() || !observationTime.Before(old.observedAt) {
+						pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime}
+					}
 				} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
 					// The audit retains the close receipt. Delivery's open list comes from the forge.
 					delete(pubRecords, key)

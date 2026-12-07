@@ -2361,7 +2361,10 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		} else {
 			rec.State = "OPEN"
 		}
-		rec.Result = json.RawMessage(enc(res))
+		observed := make(M, len(res)+1)
+		maps.Copy(observed, res)
+		observed["observedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
+		rec.Result = json.RawMessage(enc(observed))
 	}
 	if qerr := queueTo(e.ex, contract.RoutePublishingRecord, rec); qerr != nil {
 		return qerr

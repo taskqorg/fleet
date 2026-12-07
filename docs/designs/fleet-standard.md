@@ -107,7 +107,7 @@ hidden tab reads nothing. View replies carry no stored blobs (`go/contract/view_
 in views, no `any`. Contract list rows are closed types. One JSON source for presets, view grammar and harness
 lists. See [data layer](fleet-data-layer.md).
 
-**S10 Enforcement.** `go/coordinator/DESIGN_RULES.md` lists S1–S10; `design_rules_test.go` scans the
+**S10 Enforcement.** `go/coordinator/DESIGN_RULES.md` lists S1–S11; `design_rules_test.go` scans the
 coordinator source (go/parser) and fails on SQL literals (`R-SQL`), map accessors and `map[string]any`
 (`R-MAP`), goroutines, sleeps and tickers (`R-GO`), non-S3 transaction and `onEnd` calls (`R-TX`) and raw op registration (`R-OP`) in every file (the legacy
 allowlist emptied with the `doc` map type and `docOf`, stage 8f). A short owner list names what one file owns (the work kit: its

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 )
@@ -96,28 +97,36 @@ func taskDeliveryActivity(q *Request, taskIDs []string) (map[string]contract.Del
 
 func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (map[string]contract.DeliveryStage, error) {
 	type pr struct {
-		repo     string
-		number   int64
-		branch   string
-		source   string
-		stage    contract.DeliveryStage
-		delivery contract.DeliveryItem
-		observed bool
+		repo       string
+		number     int64
+		branch     string
+		source     string
+		stage      contract.DeliveryStage
+		delivery   contract.DeliveryItem
+		observedAt time.Time
 	}
 	byKey := map[string]pr{}
 	deliveryMu.Lock()
-	for _, r := range deliveryLast.repos {
+	providerRepos := deliveryLast.repos
+	for repoKey, r := range providerRepos {
 		for _, it := range r.items {
 			if b := deref(it.Branch); b != "" && (preferActive || branchSession(b) != "") {
-				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{repo: it.Repo, number: it.Number, branch: b, stage: it.Stage, delivery: it, observed: r.problem == ""}
+				stage := it.Stage
+				if preferActive && r.problem != "" {
+					stage = ""
+				}
+				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
+					repo: it.Repo, number: it.Number, branch: b, stage: stage, delivery: it, observedAt: r.ci.ReadAt,
+				}
 			}
 		}
 	}
-	refreshed := deref(deliveryLast.refreshedAt)
 	deliveryMu.Unlock()
 	pubMu.Lock()
-	for _, rec := range pubRecords {
-		key := strings.ToLower(rec.Repo) + "#" + strconv.FormatInt(rec.Number, 10)
+	for _, cached := range pubRecords {
+		rec := cached.PublishingRecord
+		repoKey := deliveryBlocker{Provider: string(rec.Provider), Host: rec.Host, Repo: rec.Repo}.repositoryKey()
+		key := firstString(repoKey, strings.ToLower(rec.Repo)) + "#" + strconv.FormatInt(rec.Number, 10)
 		existing := byKey[key]
 		b := deref(rec.Branch)
 		if b == "" {
@@ -127,12 +136,22 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		if !stage.Valid() {
 			stage = contract.DeliveryStagePrOpen
 		}
-		if keepsInstalledDelivery(existing.delivery, rec) ||
-			(preferActive && existing.observed && existing.branch == b && (rec.Since == "" || refreshed >= rec.Since)) {
+		if keepsInstalledDelivery(existing.delivery, rec) {
 			stage = existing.delivery.Stage
+		} else if preferActive {
+			if r := providerRepos[repoKey]; r != nil && !cached.observedAt.After(r.ci.ReadAt) && r.ci.Changes[rec.Number].Closed {
+				continue
+			}
+			// A publishing receipt that merely reports an open PR has no CI observation.
+			openWithoutChecks := stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil && deliveryInFlight(existing.stage)
+			if existing.branch != "" && (!cached.observedAt.After(existing.observedAt) || openWithoutChecks) {
+				stage, b = existing.stage, existing.branch
+			} else if cached.observedAt.IsZero() && deliveryInFlight(stage) {
+				stage = ""
+			}
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
-			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, source: src, stage: stage, delivery: existing.delivery}
+			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, source: src, stage: stage, delivery: existing.delivery, observedAt: existing.observedAt}
 		}
 	}
 	pubMu.Unlock()
@@ -164,6 +183,9 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		return nil, err
 	}
 	for _, p := range prs {
+		if !p.stage.Valid() {
+			continue
+		}
 		t, ok := tasks[branchSession(p.branch)]
 		if !ok && p.source != "" {
 			st, found := bySource[p.source]

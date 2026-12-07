@@ -143,6 +143,16 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 	return nil
 }
 
+func publishingObservationTime(result json.RawMessage) time.Time {
+	var evidence struct {
+		ObservedAt time.Time `json:"observedAt"`
+	}
+	if json.Unmarshal(result, &evidence) != nil {
+		return time.Time{}
+	}
+	return evidence.ObservedAt
+}
+
 // The publishing mediator already journals status and publication receipts.
 // Consume confirmed observations without issuing any extra provider calls.
 func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) error {
@@ -150,10 +160,8 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 		deref(b.Error) != "" {
 		return nil
 	}
-	var evidence struct {
-		ObservedAt time.Time `json:"observedAt"`
-	}
-	if json.Unmarshal(b.Result, &evidence) != nil || evidence.ObservedAt.IsZero() {
+	observedAt := publishingObservationTime(b.Result)
+	if observedAt.IsZero() {
 		return nil // Older host receipts can arrive late. Use the delivery pass for those.
 	}
 	ps, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{Host: &b.Host, Repo: &b.Repo, ProjectID: b.ProjectId})
@@ -161,7 +169,7 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 		return err
 	}
 	for _, p := range ps {
-		if evidence.ObservedAt.Before(p.SeenAt) {
+		if observedAt.Before(p.SeenAt) {
 			continue
 		}
 		var data publishingBlockerData

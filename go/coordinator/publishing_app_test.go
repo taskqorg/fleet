@@ -481,8 +481,8 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		}
 	})
 
-	t.Run("confirmed closure survives a failed deletion and is handed to a new host command", func(t *testing.T) {
-		const requestID = "invented-retirement-retry"
+	retryRetirement := func(t *testing.T, lostPollReply bool) {
+		requestID := "invented-retirement-retry-" + t.Name()
 		var cmd, job string
 		write := func(fn func(*Request) error) {
 			t.Helper()
@@ -561,20 +561,26 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		if row := readRetirement(); row.State != "closed" || deref(row.CommandID) != cmd {
 			t.Fatalf("failed deletion lost the closure: %+v", row)
 		}
+		pollAt := func(q *Request, seen time.Time) error {
+			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
+				LastSeenAt: &seen, Payload: jsonBytes(hostPollObservationPayload{
+					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
+				})})
+		}
 		write(func(q *Request) error {
+			if lostPollReply {
+				return pollAt(q, time.Now().Add(-20*time.Minute))
+			}
 			if err := commandTransition(q, cmd, "accepted", nil); err != nil {
 				return err
 			}
-			now := time.Now()
-			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
-				LastSeenAt: &now, Payload: jsonBytes(hostPollObservationPayload{
-					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
-				})})
+			return pollAt(q, time.Now())
 		})
 		lifecycleSQL(t, env, `UPDATE execution SET started_at = now()-interval '20 minutes', last_seen_at = NULL WHERE id=$1`, job)
 		if err := reconcileLostExecutions(env.ctx, env.app); err != nil {
 			t.Fatal(err)
 		}
+		write(func(q *Request) error { return pollAt(q, time.Now()) })
 		if err := kitOf(env.app).runOne(env.ctx, retirementQueue, &kitClaim{Key: retirementID("fleet", requestID)}); err != nil {
 			t.Fatal(err)
 		}
@@ -603,5 +609,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		if row := readRetirement(); row.State != "done" {
 			t.Fatalf("branch absence was not retained: %+v", row)
 		}
-	})
+	}
+	t.Run("accepted-job-missing", func(t *testing.T) { retryRetirement(t, false) })
+	t.Run("poll-reply-lost-and-host-offline", func(t *testing.T) { retryRetirement(t, true) })
 }

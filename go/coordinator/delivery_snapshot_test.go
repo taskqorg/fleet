@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -25,7 +26,7 @@ func TestPublishingStatusKeepsExactInstalledDelivery(t *testing.T) {
 	deliveryMu.Unlock()
 	pubMu.Lock()
 	records := pubRecords
-	pubRecords = map[string]contract.PublishingRecord{}
+	pubRecords = map[string]cachedPublishingRecord{}
 	pubMu.Unlock()
 	t.Cleanup(func() {
 		deliveryMu.Lock()
@@ -52,7 +53,7 @@ func TestPublishingStatusKeepsExactInstalledDelivery(t *testing.T) {
 				Branch: &tc.branch, HeadSha: optStr(tc.head), Stage: string(contract.DeliveryStageMerged), Since: sinceMerge,
 			}
 			pubMu.Lock()
-			pubRecords["fixture"] = receipt
+			pubRecords["fixture"] = cachedPublishingRecord{PublishingRecord: receipt}
 			pubMu.Unlock()
 			_, items, records, err := publishingItems(&Request{}, &contract.PublishingStatusRequest{},
 				map[string]bool{item.ProjectId: true}, nil)
@@ -150,8 +151,12 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 	deliveryMu.Unlock()
 	pubMu.Lock()
 	records := pubRecords
-	pubRecords = map[string]contract.PublishingRecord{
-		"fixture": {Repo: repo, Number: 42, Branch: &keyedBranch, SourceExecutionId: &source, Stage: string(contract.DeliveryStagePrFailed)},
+	readAt := time.Now().UTC()
+	pubRecords = map[string]cachedPublishingRecord{
+		"fixture": {observedAt: readAt.Add(-time.Minute), PublishingRecord: contract.PublishingRecord{
+			Repo: repo, Number: 42, Branch: &keyedBranch, SourceExecutionId: &source, Stage: string(contract.DeliveryStagePrFailed),
+			Since: readAt.Add(time.Minute).Format(time.RFC3339), // journal replay arrived after the provider read
+		}},
 	}
 	pubMu.Unlock()
 	t.Cleanup(func() {
@@ -174,7 +179,7 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		}
 		deliveryMu.Lock()
 		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
-			repo: {items: []contract.DeliveryItem{
+			repo: {ci: deliveryEvidence{ReadAt: readAt}, items: []contract.DeliveryItem{
 				{Repo: repo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrOpen},
 				{Repo: repo, Number: 42, Branch: &keyedBranch, Stage: stage},
 			}},
@@ -189,5 +194,37 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, tc := range []struct {
+		name      string
+		receiptAt time.Time
+		want      contract.DeliveryStage
+	}{
+		{name: "failed poll alone does not confirm activity"},
+		{name: "fresh receipt after failed poll", receiptAt: readAt.Add(time.Minute), want: contract.DeliveryStageMqWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deliveryMu.Lock()
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{repo: {
+				problem: "invented poll failure", ci: deliveryEvidence{ReadAt: readAt}, items: []contract.DeliveryItem{
+					{Repo: repo, Number: 42, Branch: &keyedBranch, Stage: contract.DeliveryStagePrCi},
+				},
+			}}}
+			deliveryMu.Unlock()
+			pubMu.Lock()
+			cached := pubRecords["fixture"]
+			cached.observedAt, cached.Stage = tc.receiptAt, string(contract.DeliveryStageMqWait)
+			pubRecords["fixture"] = cached
+			pubMu.Unlock()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				stages, err := taskDeliveryActivity(q, []string{task})
+				if err == nil && stages[task] != tc.want {
+					t.Fatalf("task shows %q, want %q", stages[task], tc.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

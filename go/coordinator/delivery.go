@@ -402,6 +402,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
+		observedAt := time.Now().UTC()
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error()}
@@ -437,7 +438,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				return retain(err)
 			}
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
-			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, now)}
+			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt)}
 			if len(t.gitLabScopes) == 0 {
 				return collection{repo: r, fresh: true}, nil
 			}
@@ -539,7 +540,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
 		}
-		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: githubDeliveryFacts(g, now)}, fresh: true}, nil
+		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: githubDeliveryFacts(g, observedAt)}, fresh: true}, nil
 	})
 	for i, result := range results {
 		key := targets[i]
