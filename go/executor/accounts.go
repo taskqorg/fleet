@@ -789,7 +789,7 @@ var (
 	loginURL    = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
 	loginCode   = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b`)
 	ansiEsc     = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
-	loginSecret = regexp.MustCompile(`(?i)https?://[^\s"'<>]+|\b(?:code|state|client_secret)["']?\s*[:=]\s*["']?[^\s"',;]+|\b(?:ya29\.|1//|4/)[A-Za-z0-9._/-]+`)
+	loginSecret = regexp.MustCompile(`(?i)https?://[^\s"'<>]+|\b(?:(?:authorization[-_ ]code|oauth[-_]code|state|client_secret)["']?\s*[:=]|code\s*=)\s*["']?[^\s"',;]+|\b(?:ya29\.|1//|4/)[A-Za-z0-9._/-]+`)
 )
 
 func loginArgvOf(harness string) []string {

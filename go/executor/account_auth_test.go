@@ -91,7 +91,7 @@ func TestAccountLoginPromptAndDiagnostic(t *testing.T) {
 					script += "[ \"$code\" = '" + code + "' ] || exit 3\nprintf 'Read %s\\n' \"$code\"\n"
 				}
 			}
-			script += `printf '\033[31mProvider rejected sign-in\033[0m\naccess_token="invented-token"\n' >&2
+			script += `printf '\033[31mError code: invalid_grant\033[0m\naccess_token="invented-token"\n' >&2
 exit 1
 `
 			if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
@@ -120,7 +120,7 @@ exit 1
 				}
 				prompt = loginOutcome(42, active.proc, active.output)
 			}
-			if diagnostic := str0(prompt.Text); prompt.State != "failed" || !strings.Contains(diagnostic, "Provider rejected sign-in") ||
+			if diagnostic := str0(prompt.Text); prompt.State != "failed" || !strings.Contains(diagnostic, "Error code: invalid_grant") ||
 				strings.Contains(diagnostic, "invented-") || strings.Contains(diagnostic, "https://") ||
 				strings.Contains(diagnostic, "F1XT-UR30") || strings.Contains(diagnostic, "\x1b") {
 				t.Fatal("terminal outcome did not retain a sanitized CLI error")
