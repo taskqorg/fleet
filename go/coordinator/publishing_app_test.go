@@ -565,10 +565,16 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			if err := commandTransition(q, cmd, "accepted", nil); err != nil {
 				return err
 			}
-			// A lost host job can end while its command still has an accepted receipt.
-			_, err := executionTransition(q, job, executionEvent{To: "failed", Observation: "unconfirmed"})
-			return err
+			now := time.Now()
+			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
+				LastSeenAt: &now, Payload: jsonBytes(hostPollObservationPayload{
+					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
+				})})
 		})
+		lifecycleSQL(t, env, `UPDATE execution SET updated_at = now()-interval '20 minutes', started_at = NULL, last_seen_at = NULL WHERE id=$1`, job)
+		if err := reconcileLostExecutions(env.ctx, env.app); err != nil {
+			t.Fatal(err)
+		}
 		if err := kitOf(env.app).runOne(env.ctx, retirementQueue, &kitClaim{Key: retirementID("fleet", requestID)}); err != nil {
 			t.Fatal(err)
 		}

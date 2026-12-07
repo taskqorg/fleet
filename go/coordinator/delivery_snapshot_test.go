@@ -140,9 +140,10 @@ func TestDeliveryStateSurvivesRestart(t *testing.T) {
 // A stale receipt or an older linked PR cannot hide active delivery from liveness.
 func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	task, session := newID(), newID()
-	lifecycleTask(t, e, task, session, newID(), "succeeded")
+	task, session, source := newID(), newID(), newID()
+	lifecycleTask(t, e, task, session, source, "succeeded")
 	branch := "fleet/" + session
+	keyedBranch := branch + "-" + strings.Repeat("a", 64)
 	const repo = "taskqorg/fleet"
 	deliveryMu.Lock()
 	saved := deliveryLast
@@ -150,7 +151,7 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 	pubMu.Lock()
 	records := pubRecords
 	pubRecords = map[string]contract.PublishingRecord{
-		"fixture": {Repo: repo, Number: 42, Branch: &branch, Stage: string(contract.DeliveryStagePrFailed)},
+		"fixture": {Repo: repo, Number: 42, Branch: &keyedBranch, SourceExecutionId: &source, Stage: string(contract.DeliveryStagePrFailed)},
 	}
 	pubMu.Unlock()
 	t.Cleanup(func() {
@@ -162,13 +163,20 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		pubMu.Unlock()
 	})
 	for _, stage := range []contract.DeliveryStage{
-		contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
+		contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStagePrOpen,
 	} {
+		if stage == contract.DeliveryStagePrOpen {
+			pubMu.Lock()
+			stale := pubRecords["fixture"]
+			stale.Stage = string(contract.DeliveryStagePrCi)
+			pubRecords["fixture"] = stale
+			pubMu.Unlock()
+		}
 		deliveryMu.Lock()
 		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
 			repo: {items: []contract.DeliveryItem{
 				{Repo: repo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrOpen},
-				{Repo: repo, Number: 42, Branch: &branch, Stage: stage},
+				{Repo: repo, Number: 42, Branch: &keyedBranch, Stage: stage},
 			}},
 		}}
 		deliveryMu.Unlock()

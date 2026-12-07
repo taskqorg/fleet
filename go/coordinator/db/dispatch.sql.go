@@ -647,10 +647,10 @@ WITH flagged AS (
    SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='process.closed'
     AND ev.updated_at < now() - make_interval(secs => $1::float8))) AS is_process_closed,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-   SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script') AND c.status IN ('completed','failed','stopped')
+   SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
     AND c.updated_at < now() - make_interval(secs => $1::float8))
    AND NOT EXISTS (
-    SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script') AND c2.status IN ('pending','accepted','started','unknown'))) AS is_terminal_cmd,
+    SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script','publishing') AND c2.status IN ('pending','accepted','started','unknown'))) AS is_terminal_cmd,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='teardown'
     AND ev.payload->'data'->>'removed'='true'
@@ -660,7 +660,7 @@ WITH flagged AS (
     AND h.updated_at < now() - make_interval(secs => $1::float8))) AS is_host_removed,
   (kind IN ('agent_run','host_job') AND host_id IS NOT NULL
    AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
-    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script') AND c.status IN ('accepted','started','unknown'))))
+    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('accepted','started','unknown'))))
    AND EXISTS (
     SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
      AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
@@ -753,9 +753,9 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = $1 AND state IN ('pre
   SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='process.closed'
    AND ev.updated_at < now() - make_interval(secs => $3::float8)))
  OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-  SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script') AND c.status IN ('completed','failed','stopped')
+  SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
    AND c.updated_at < now() - make_interval(secs => $3::float8))
-  AND NOT EXISTS (SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script') AND c2.status IN ('pending','accepted','started','unknown')))
+  AND NOT EXISTS (SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script','publishing') AND c2.status IN ('pending','accepted','started','unknown')))
  OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
   SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='teardown'
    AND ev.payload->'data'->>'removed'='true'
@@ -765,7 +765,7 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = $1 AND state IN ('pre
    AND h.updated_at < now() - make_interval(secs => $3::float8)))
  OR (kind IN ('agent_run','host_job') AND host_id IS NOT NULL
   AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
-   OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script') AND c.status IN ('accepted','started','unknown'))))
+   OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('accepted','started','unknown'))))
   AND EXISTS (
    SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
     AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)

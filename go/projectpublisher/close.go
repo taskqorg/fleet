@@ -425,6 +425,9 @@ func RunRetirement(
 	}
 	switch retirement.State {
 	case "done":
+		if retirement.Reason != nil {
+			return nil, errors.New(*retirement.Reason)
+		}
 		return result(retirementURL(ref, op.Number), true, true), nil
 	case "closing":
 		return nil, refusedRetirement("recorded close is unconfirmed; branch left intact")
@@ -484,6 +487,9 @@ func RunRetirement(
 		op.RetirementStep = RetireComment
 		if _, err := provider(op); err != nil {
 			return nil, fmt.Errorf("close_pr closed the request and removed the branch, but the comment is unconfirmed: %w", err)
+		}
+		if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "comment_confirmed"}); err != nil {
+			return nil, err
 		}
 	}
 	return result(deleted.URL, false, true), nil

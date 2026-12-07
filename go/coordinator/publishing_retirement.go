@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -159,6 +160,16 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 		row, err = advanceRetirement(q, row, "closed", b.ClosedAt, b.ClosedBy, nil)
 		return retirementReply(row), err
 	case "finish":
+		var reason *string
+		if strings.TrimSpace(deref(row.ClosingComment)) != "" {
+			reason = ptr("close_pr removed the branch; the requested closing comment is unconfirmed")
+		}
+		row, err = advanceRetirement(q, row, "done", nil, nil, reason)
+		return retirementReply(row), err
+	case "comment_confirmed":
+		if row.BlockedReason == nil || strings.TrimSpace(deref(row.ClosingComment)) == "" {
+			return none, fail(409, "Publishing retirement has no pending comment")
+		}
 		row, err = advanceRetirement(q, row, "done", nil, nil, nil)
 		return retirementReply(row), err
 	case "block":
@@ -182,7 +193,8 @@ func retirementReply(row db.ForgeRetirement) contract.PublishingRetirementReply 
 func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, actor, reason *string) (db.ForgeRetirement, error) {
 	var none db.ForgeRetirement
 	allowed := (current.State == "closing" && (next == "closed" || next == "blocked")) ||
-		(current.State == "closed" && (next == "done" || next == "blocked"))
+		(current.State == "closed" && (next == "done" || next == "blocked")) ||
+		(current.State == "done" && next == "done" && current.BlockedReason != nil && reason == nil)
 	if !allowed {
 		return none, fail(409, "Publishing retirement checkpoint is out of order")
 	}

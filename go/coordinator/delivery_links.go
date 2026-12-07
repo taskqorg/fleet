@@ -107,7 +107,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 	deliveryMu.Lock()
 	for _, r := range deliveryLast.repos {
 		for _, it := range r.items {
-			if b := deref(it.Branch); branchSession(b) != "" {
+			if b := deref(it.Branch); b != "" && (preferActive || branchSession(b) != "") {
 				byKey[strings.ToLower(it.Repo)+"#"+strconv.FormatInt(it.Number, 10)] = pr{it.Repo, it.Number, b, "", it.Stage, it}
 			}
 		}
@@ -126,7 +126,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 			stage = contract.DeliveryStagePrOpen
 		}
 		if keepsInstalledDelivery(existing.delivery, rec) ||
-			(preferActive && !deliveryInFlight(stage) && existing.branch == b && deliveryInFlight(existing.delivery.Stage)) {
+			(preferActive && existing.branch != "" && existing.branch == b) {
 			stage = existing.delivery.Stage
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {

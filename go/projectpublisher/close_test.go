@@ -18,7 +18,7 @@ func TestCloseManagedPR(t *testing.T) {
 			for _, tc := range []struct {
 				name, state, branch, defaultBranch                                      string
 				protected, absent, fork, moved                                          bool
-				deleteFails, ambiguous, wrongActor                                      bool
+				deleteFails, ambiguous, wrongActor, commentLost                         bool
 				resume, moveOnResume, protectAfter, vanishBeforeClose, vanishAfterClose bool
 				wantErr                                                                 string
 				writes                                                                  []string
@@ -38,6 +38,7 @@ func TestCloseManagedPR(t *testing.T) {
 				{name: "partial completion", deleteFails: true, resume: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
 				{name: "head moves before retry", deleteFails: true, resume: true, moveOnResume: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
 				{name: "ambiguous close", ambiguous: true, wantErr: "could not be attributed", writes: []string{"close"}},
+				{name: "unconfirmed comment", commentLost: true, wantErr: "comment is unconfirmed", writes: []string{"close", "delete", "comment"}},
 				{name: "foreign closing actor", wrongActor: true, wantErr: "closure actor", writes: []string{"close"}},
 				{name: "branch becomes protected after close", protectAfter: true, wantErr: "protection", writes: []string{"close"}},
 			} {
@@ -94,6 +95,12 @@ func TestCloseManagedPR(t *testing.T) {
 								t.Fatal("retirement finished without observed branch absence")
 							}
 							retirement.State = "done"
+							retirement.Reason = textPointer("close_pr removed the branch; the requested closing comment is unconfirmed")
+						case "comment_confirmed":
+							if retirement.State != "done" || retirement.Reason == nil {
+								t.Fatal("confirmed comment without a durable pending outcome")
+							}
+							retirement.Reason = nil
 						case "block":
 							retirement.State, retirement.Reason = "blocked", req.Reason
 						default:
@@ -176,6 +183,9 @@ func TestCloseManagedPR(t *testing.T) {
 								t.Fatal("closing comment is out of order or does not match")
 							}
 							writes = append(writes, "comment")
+							if tc.commentLost {
+								return errors.New("invented lost comment response")
+							}
 							return nil
 						default:
 							t.Fatalf("unexpected provider call %s %s", method, path)
@@ -233,6 +243,12 @@ func TestCloseManagedPR(t *testing.T) {
 						out, err := run()
 						if err != nil || out["alreadyClosed"] != true || absent || !slices.Equal(writes, tc.writes) {
 							t.Fatalf("fresh call against an ambiguous closure had effects: result %+v, error %v, writes %v", out, err, writes)
+						}
+					}
+					if tc.commentLost {
+						_, err := run()
+						if err == nil || !strings.Contains(err.Error(), "comment is unconfirmed") || !slices.Equal(writes, tc.writes) {
+							t.Fatalf("lost comment response replay: error %v, writes %v", err, writes)
 						}
 					}
 					if tc.wantErr == "" {
