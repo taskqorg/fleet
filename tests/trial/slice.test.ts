@@ -446,6 +446,8 @@ test('cancellation withdraws both launch question kinds and preserves other deci
   const agent = await tool(pm, 'ask', agentArgs);
   const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
     text: 'Which design scope should the live task use?', choice: {options: ['local', 'full']}});
+  const attachment = await op('session_task_attach', {sessionId: pm.sessionId, taskId: liveTaskId});
+  assert.equal(attachment.taskId, liveTaskId);
 
   const read = async (questionId: string) => (await op('questions_list', {questionId})).questions[0];
   for (const [id, kind] of [[decision.id, 'operator_decision'], [agent.id, 'agent_question']]) {

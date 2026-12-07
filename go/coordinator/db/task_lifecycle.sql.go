@@ -33,13 +33,9 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
 UNION ALL
 SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason
 FROM question q JOIN task t ON t.id=q.task_id
-LEFT JOIN execution e ON e.id=q.execution_id
-LEFT JOIN session s ON s.id=q.session_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
  AND q.project_id IS NOT DISTINCT FROM t.project_id
- AND (q.execution_id IS NULL OR (e.id IS NOT NULL AND (e.task_id IS NULL OR e.task_id=t.id)))
- AND (q.session_id IS NULL OR (s.id IS NOT NULL AND (s.task_id IS NULL OR s.task_id=t.id)))
  AND ($1::text IS NULL OR t.id=$1::text)
  AND $2::text[] IS NULL
 ) decision ORDER BY decision.seq LIMIT $3::int
@@ -59,6 +55,7 @@ type StaleLifecycleDecisionsRow struct {
 
 // A generated stall card can have only a problemId and stall key, without question.task_id.
 // The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
+// The validated question target stays fixed when the asking conversation attaches to another task.
 func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycleDecisionsParams) ([]StaleLifecycleDecisionsRow, error) {
 	rows, err := q.db.Query(ctx, staleLifecycleDecisions, arg.TaskID, arg.ProblemIds, arg.Lim)
 	if err != nil {
