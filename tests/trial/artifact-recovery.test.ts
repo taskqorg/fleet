@@ -204,6 +204,9 @@ test('remote verification recovers missing staging from the uploader spool', asy
 
   const missing = scenarios[0];
   const request = {artifactId: missing.id, storeId: 'test-store'};
+  const failedVerifications = () => Number(sql(
+    `SELECT count(*) FROM command WHERE kind='artifact-verify' AND status='failed' AND payload->'payload'->>'artifactId'=${lit(missing.id)}`,
+  ));
   await until(() => missing.stage || undefined, 'first remote verifier reached staging', deadline.signal);
   const renew = await uploader.post('artifacts/renew', request);
   assert.deepEqual(renew, {status: 200, body: {state: 'pending'}}, 'open verifier fences recovery');
@@ -211,14 +214,15 @@ test('remote verification recovers missing staging from the uploader spool', asy
   const spool = join(dir, missing.id + '.bin');
   assert.deepEqual(readFileSync(spool), missing.bytes);
   missing.first.release();
-  await until(() => missing.deniedProbes || undefined, 'owner checked missing staging with the store', deadline.signal);
+  await until(() => failedVerifications() >= 1 || undefined, 'the first failed verification was recorded', deadline.signal);
+  // Exercise the denied probe directly without waiting for the uploader's retry backoff.
+  assert.deepEqual(await uploader.post('artifacts/renew', request), {status: 200, body: {state: 'pending'}});
+  assert.ok(missing.deniedProbes > 0, 'owner checked missing staging with the store');
   assert.equal(missing.uploads, 1, 'store authorization failure did not trigger a replacement');
   const firstVerify = verifierDB.prepare("SELECT state,response FROM transfers WHERE kind='verify' AND json_extract(body,'$.artifactId')=? ORDER BY created_at LIMIT 1").get(missing.id);
   assert.equal(firstVerify?.state, 'failed');
   assert.match(String(firstVerify?.response), /NoSuchKey/);
-  await until(() => Number(sql(
-    `SELECT count(*) FROM command WHERE kind='artifact-verify' AND status='failed' AND payload->'payload'->>'artifactId'=${lit(missing.id)}`,
-  )) >= 2 || undefined, 'the old key recheck finished after the denied probe', deadline.signal);
+  await until(() => failedVerifications() >= 2 || undefined, 'the old key recheck finished after the denied probe', deadline.signal);
   missing.holdNextProbe = true;
   missing.denyProbe = false;
   const staleRenew = uploader.post('artifacts/renew', request);
