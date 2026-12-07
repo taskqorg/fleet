@@ -301,7 +301,8 @@ func (q *Queries) TaskBotAcceptancesInPass(ctx context.Context, id string) ([]Ta
 const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
 SELECT EXISTS (
  SELECT 1 FROM execution x
- WHERE x.task_id=$1 AND x.seq>(SELECT base.seq FROM execution base WHERE base.id=$2)
+ JOIN execution base ON base.id=$1 AND x.seq>base.seq
+ WHERE x.task_id=$2
  AND x.tombstoned_at IS NULL AND NOT (x.id=ANY($3::text[]))
  AND (x.kind='pipeline_run' AND x.parent_execution_id IS NULL OR x.kind='agent_run' AND (
   x.parent_execution_id IS NULL OR (x.delegation IS NULL AND EXISTS (
@@ -309,18 +310,63 @@ SELECT EXISTS (
     AND up.task_id IS DISTINCT FROM x.task_id
   ))
  ))
+ AND ($4::boolean AND base.problem='unknown:abandoned'
+  AND base.state='failed' AND base.observation='unconfirmed'
+  AND x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+  AND x.session_id=base.session_id AND x.project_id=base.project_id
+  AND x.ended_at>=$5::timestamptz AND x.ended_at<$6::timestamptz
+  AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
+  AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)
+  AND NOT EXISTS (
+   SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
+    AND a.tombstoned_at IS NULL AND a.state<>'deleted'
+    AND NOT EXISTS (
+     SELECT 1 FROM artifact b WHERE b.execution_id=base.id AND b.role='original'
+      AND b.tombstoned_at IS NULL AND b.state='stored' AND a.state='stored'
+      AND b.name=a.name AND b.content_hash=a.content_hash AND b.size=a.size AND b.media_type=a.media_type
+      AND b.project_id=x.project_id AND (b.task_id IS NULL OR b.task_id=x.task_id)
+    )
+  )
+  AND EXISTS (
+   SELECT 1 FROM audit_log a
+   WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
+    AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+    AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+    AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
+    AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
+    AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+    AND a.value->>'headSha'=$9::text
+  )
+ ) IS NOT TRUE
 )::boolean
 `
 
 type TaskDeliveryGapHasNewerWorkParams struct {
-	TaskID     *string
-	ResultID   string
-	AttemptIds []string
+	ResultID           string
+	TaskID             *string
+	AttemptIds         []string
+	AllowMergeFollowup bool
+	MergedAt           pgtype.Timestamptz
+	InstalledAt        pgtype.Timestamptz
+	Number             string
+	Branch             string
+	Head               string
 }
 
-// The selected success must be the last primary work apart from these exact verification turns.
+// The selected result must be the last primary work apart from these exact
+// verification turns and pre-install observations of the same reviewed merge.
 func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliveryGapHasNewerWorkParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryGapHasNewerWork, arg.TaskID, arg.ResultID, arg.AttemptIds)
+	row := q.db.QueryRow(ctx, taskDeliveryGapHasNewerWork,
+		arg.ResultID,
+		arg.TaskID,
+		arg.AttemptIds,
+		arg.AllowMergeFollowup,
+		arg.MergedAt,
+		arg.InstalledAt,
+		arg.Number,
+		arg.Branch,
+		arg.Head,
+	)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

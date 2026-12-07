@@ -94,6 +94,164 @@ func TestBoundWorkerDoneLiveCheckGap(t *testing.T) {
 	}
 }
 
+// Installation and exact-head originals can supply a minor UI result after the
+// reviewed publisher is abandoned and a follow-up only observes the merge.
+func TestInstalledMinorUIWithMissingFixture(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.opInto(t, "project_create", doc{"id": "fleet", "requestId": "installed-minor-ui", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	for _, name := range []string{"exact installed result", "stale head", "no review", "missing original", "rejected",
+		"regression", "other key", "unrelated follow-up", "distinct original", "active work", "owner decision", "manual acceptance", "full design"} {
+		t.Run(name, func(t *testing.T) {
+			const requirement = "Verify the corrected label"
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-30 * time.Minute)
+			task, session, publisher, followup := newID(), newID(), newID(), newID()
+			pr := installedRecoveryTestPR(session, merged)
+			key := deliveryCheckKey(task, requirement, pr)
+			insert := func(sql string, args ...any) { lifecycleSQL(t, e, sql, args...) }
+			policy := doc{"visualImpact": "minor-ui", "liveCheck": requirement}
+			switch name {
+			case "manual acceptance":
+				policy["requireHumanAcceptance"] = true
+			case "full design":
+				policy["visualImpact"] = "visual"
+			}
+			insert(`INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,completion_requirements)
+				VALUES($1,'Invented minor UI delivery','fleet','waiting','awaiting result',$2,$3)`, task, testOwnerEmail, jsonBytes(policy))
+			insert(`INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,'fleet',$3)`, session, task, testOwnerEmail)
+			addRun := func(id, state, observation, problem string, end time.Time, data doc) {
+				insert(`INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,problem,data)
+					VALUES($1,'agent_run',$2,$3,$4,$5,'fleet',$6,$7::timestamptz-interval '10 seconds',
+					CASE WHEN $2::execution_state<>'running' THEN $7 END,nullif($8,''),$9)`,
+					id, state, observation, task, session, testOwnerEmail, end, problem, jsonBytes(data))
+			}
+			addRun(publisher, "failed", "unconfirmed", "unknown:abandoned", merged.Add(-time.Minute), doc{})
+			addRun(followup, "succeeded", "confirmed", "", merged.Add(30*time.Second), doc{})
+			var originals []string
+			for _, file := range []struct{ name, media string }{
+				{"ui-before-" + pr.HeadSHA + ".png", "image/png"}, {"ui-after-" + pr.HeadSHA + ".png", "image/png"},
+				{"ui-regression-" + pr.HeadSHA + ".md", "text/markdown"},
+			} {
+				hash := sha256hex([]byte(file.name))
+				for _, run := range []string{publisher, followup} {
+					id := newID()
+					state, content := "stored", hash
+					if run == publisher {
+						originals = append(originals, id)
+						if name == "missing original" && file.media == "text/markdown" {
+							state = "failed"
+						}
+					} else if name == "distinct original" && file.media == "text/markdown" {
+						content = sha256hex([]byte("new regression report"))
+					}
+					insert(`INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required)
+						VALUES($1,'prod',$2,8,$3,$4,$5,$6,'fleet',$7,true)`, id, content, file.media, file.name, run, task, state)
+				}
+			}
+			latest := ""
+			for attempt := 1; attempt <= 2; attempt++ {
+				latest = newID()
+				report := doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "missing_fixture", "summary": "Invented fixture unavailable"}
+				if attempt == 2 && name == "regression" {
+					report = doc{"outcome": "failed", "summary": "Invented regression"}
+				}
+				if attempt == 2 && name == "other key" {
+					report["liveCheck"] = strings.Repeat("c", 64)
+				}
+				addRun(latest, "succeeded", "confirmed", "", merged.Add(time.Duration(attempt+1)*time.Minute), doc{"report": report})
+				insert(`INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES($1,$2,'fleet',$3,$4,$5)`, key, task, latest, merged.Add(time.Duration(attempt)*deliveryCheckWindow), attempt)
+			}
+			if name == "active work" {
+				addRun(newID(), "running", "confirmed", "", now, doc{})
+			}
+			if name == "owner decision" {
+				insert(`INSERT INTO question(id,kind,project_id,task_id,text,state,asked_by,addressed_to,data)
+					VALUES($1,'operator_decision','fleet',$2,'Approve a scope change?','open','fleet',$3,'{"humanOnly":true}')`,
+					newID(), task, testOwnerEmail)
+			}
+			if name == "rejected" {
+				insert(`INSERT INTO question(id,kind,project_id,task_id,execution_id,text,state,answer,answered_at,data)
+					VALUES($1,'acceptance','fleet',$2,$3,'Accept the installed result?','answered','rejected',$4,$5)`,
+					newID(), task, publisher, now, jsonBytes(questionData{Delivery: &pr}))
+			}
+			insert(`INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+				VALUES($1,'fleet',$2,1,$3)`, task, merged, publisher)
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				exact := func(source, state, head string) doc {
+					return doc{"sourceExecutionId": source, "commandId": "invented", "baseBranch": "main", "provider": "github",
+						"host": "github.com", "kind": "pull_request", "state": state, "branch": pr.Branch, "number": pr.Number, "headSha": head}
+				}
+				head := pr.HeadSHA
+				if name == "stale head" {
+					head = strings.Repeat("c", 40)
+				}
+				extra := auditExtra{ProjectID: ptr("fleet")}
+				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, exact(publisher, "OPEN", head), extra); err != nil {
+					return err
+				}
+				if name != "no review" {
+					review := exact(publisher, "OPEN", pr.HeadSHA)
+					review["repo"], review["taskId"] = pr.Repo, task
+					if err := audit(q, "forge:"+pr.Repo, "code-review", nil, review, extra); err != nil {
+						return err
+					}
+				}
+				if name != "unrelated follow-up" {
+					if err := audit(q, "publishing:"+pr.Repo, "status", nil, exact(followup, "MERGED", pr.HeadSHA), extra); err != nil {
+						return err
+					}
+				}
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if err := taskRecoveryProblem(q, row, latest, session, "Invented earlier refusal", recoveryRetryRefused); err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, row, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
+			var state string
+			var accepted []string
+			var gap, verified, decision, refusalClosed bool
+			var attempts, runs int
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,accepted_artifact_ids,
+				EXISTS(SELECT 1 FROM problem WHERE cause=$2 AND data->>'liveCheck'=$3 AND data->>'liveCheckGap'='missing_fixture'),
+				EXISTS(SELECT 1 FROM execution WHERE task_id=$1 AND data->'report'->>'liveCheck'=$3 AND data->'report'->>'outcome'='succeeded'),
+				EXISTS(SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind='operator_decision'),
+				EXISTS(SELECT 1 FROM problem WHERE cause=$4 AND state='closed'),
+				(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1),
+				(SELECT count(*) FROM execution WHERE task_id=$1)
+				FROM task WHERE id=$1`, task, deliveryGapCause(task), key, taskRecoveryCause(task, recoveryRetryRefused)).
+				Scan(&state, &accepted, &gap, &verified, &decision, &refusalClosed, &attempts, &runs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "exact installed result" {
+				if state != "completed" || !gap || decision || !refusalClosed || !slices.Equal(accepted, originals) {
+					t.Fatalf("task=%s gap=%t decision=%t refusal closed=%t originals=%v, want %v", state, gap, decision, refusalClosed, accepted, originals)
+				}
+			} else if state == "completed" || gap || name == "owner decision" && !decision {
+				t.Fatalf("task=%s gap=%t decision=%t", state, gap, decision)
+			}
+			wantRuns := 4
+			if name == "active work" {
+				wantRuns++
+			}
+			if verified || attempts != 2 || runs != wantRuns {
+				t.Fatalf("verified=%t attempts=%d runs=%d, want %d", verified, attempts, runs, wantRuns)
+			}
+		})
+	}
+}
+
 // Closed PR and release history outlive both the worker and the recent PR poll.
 // A replay must settle the exact result or leave project duty a next action.
 func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
