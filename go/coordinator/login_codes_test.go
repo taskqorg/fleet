@@ -16,7 +16,7 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const nativeHost = "test-coord"
 	const otherHost = "other-login-host"
-	const binding = "claude-fixture"
+	const binding = "antigravity-fixture"
 	const invented = "invented-one-time-code#for-fleet-459"
 	owner := e.ownerHeaders()
 	person := func(email string) map[string]string {
@@ -25,7 +25,7 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		return h
 	}
 	var account accountRec
-	e.opInto(t, "account_create", contract.AccountCreateRequest{Name: binding, Harness: "claude", Holder: ptr("member@trial.test")}, owner, &account)
+	e.opInto(t, "account_create", contract.AccountCreateRequest{Name: binding, Harness: "antigravity", Holder: ptr("member@trial.test")}, owner, &account)
 	hostHeaders := func(host string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	}
@@ -51,7 +51,7 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		var err error
 		execution, err = accountInspectionJob(q, nativeHost, contract.AccountInspectPayload{
-			AccountId: account.ID, Harness: "claude", Binding: ptr(binding), NativeHostId: ptr(nativeHost), Mode: ptr("login"),
+			AccountId: account.ID, Harness: "antigravity", Binding: ptr(binding), NativeHostId: ptr(nativeHost), Mode: ptr("login"),
 		}, "")
 		return err
 	}); err != nil {
@@ -73,7 +73,8 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		t.Fatal("fixture login command missing")
 	}
 	command := initial.Commands[0].AccountInspect.Id
-	prompt := contract.AccountLoginPrompt{State: "waiting", NeedsCode: ptr(true), StartedAt: nowMs(), Url: ptr("https://provider.example.invalid/login")}
+	prompt := contract.AccountLoginPrompt{State: "waiting", NeedsCode: ptr(true), StartedAt: nowMs(),
+		Url: ptr("https://provider.example.invalid/login?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback")}
 	attempt := contract.AccountLoginAttempt{AccountId: account.ID, Binding: binding, StartedAt: prompt.StartedAt}
 	report := func(prompt contract.AccountLoginPrompt, readiness string) {
 		t.Helper()

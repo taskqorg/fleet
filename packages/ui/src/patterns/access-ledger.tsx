@@ -27,15 +27,16 @@ export function AccessLedger(props: {
   setSelection: (value?: AccessSelection) => void;
   canSignIn: (item: Item) => boolean;
   checking?: string | null;
-  activeLogin?: AccessSelection;
+  activeLogin?: AccessSelection & { source?: 'needs' | 'row' };
   hostError?: { key: string; text: string };
   check: (item: Item, host?: AccessHost) => void;
-  signIn: (item: Item, host: AccessHost, event: MouseEvent) => void;
+  signIn: (item: Item, host: AccessHost, event: MouseEvent, source: 'needs' | 'row') => void;
   action: (item: Item, action: 'next' | 'open' | 'limit', event: MouseEvent) => void;
   intervene: (item: Item, event: MouseEvent) => void;
   refresh?: { count: number; newest?: number; busy: boolean; run: (event: MouseEvent) => void };
   refreshPanel?: JSX.Element;
-  loginPanel?: (item: Item, host: AccessHost) => JSX.Element;
+  needsLoginPanel?: JSX.Element;
+  loginPanel?: JSX.Element;
   inlinePanel?: (item: Item) => JSX.Element;
 }) {
   const items = () => props.items;
@@ -62,7 +63,7 @@ export function AccessLedger(props: {
   }));
   const jobs = createMemo(() => interventions().map(job => `${job.item.id}:${job.host?.hostId ?? ''}`));
   return <>
-    <Show when={jobs().length || props.refresh?.count}>
+    <Show when={jobs().length || props.refresh?.count || props.activeLogin?.source === 'needs'}>
       <section class="access-needs" aria-label="Needs you">
         <h3><Icon name="circle-alert" />Needs you</h3>
         <div class="access-actions">
@@ -73,7 +74,7 @@ export function AccessLedger(props: {
                 disabledReason={props.activeLogin?.id === job().item.id && props.activeLogin?.hostId === job().host?.hostId ? 'Sign-in is open' : undefined}
                 onClick={event => {
                   const { item, host } = job();
-                  if (host) props.signIn(item, host, event);
+                  if (host) props.signIn(item, host, event, 'needs');
                   else props.intervene(item, event);
                 }} />
               <span class="access-need-reason muted" data-tip={job().reason}>{job().reason}</span>
@@ -91,6 +92,7 @@ export function AccessLedger(props: {
             </div>
           </Show>
         </div>
+        {props.needsLoginPanel}
       </section>
     </Show>
     {props.refreshPanel}
@@ -189,12 +191,12 @@ export function AccessLedger(props: {
                           <Show when={canSignIn(item())}>
                             <Button label={`Sign in on ${h().hostId}`} kind="primary"
                               returnKey={`sign-in:${id + ':host:' + h().hostId}`} disabledReason={login() ? 'Sign-in is open' : undefined}
-                              onClick={event => props.signIn(item(), h(), event)} />
+                              onClick={event => props.signIn(item(), h(), event, 'row')} />
                           </Show>
                           <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly={hostState(h()) === 'works'} kind="quiet"
                             disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item(), h())} />
                         </div>
-                        {props.loginPanel?.(item(), h())}
+                        <Show when={login() && props.activeLogin?.source !== 'needs'}>{props.loginPanel}</Show>
                         <Show when={props.hostError?.key === `${id}:host:${h().hostId}`}><ErrorBanner text={props.hostError!.text} /></Show>
                       </>}</Show>
                       {props.inlinePanel?.(item())}

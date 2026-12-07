@@ -173,7 +173,8 @@
     border-radius: var(--radius-md);
     background: var(--attention-soft);
   }
-  .access-needs h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--attention-fg); font-size: var(--font-size-sm); }
+  .access-needs > h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--attention-fg); font-size: var(--font-size-sm); }
+  .access-needs > .access-host-login { flex: 1 1 100%; min-inline-size: 0; }
   .access-actions, .access-hosts, .access-host-detail, .access-uses { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-inline-size: 0; }
   .access-actions .btn { white-space: normal; text-align: start; height: auto; min-height: var(--size-control); padding-block: var(--space-1); }
   .access-need { flex: 0 1 auto; min-inline-size: 0; max-inline-size: min(100%, 25rem); }

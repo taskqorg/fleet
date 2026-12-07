@@ -158,9 +158,10 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkLiveIndices(page, origin);
+  out.push('Live hourly charts: passed');
   await checkAccessReplacement(page, origin);
   await checkAccessSubscription(page, origin);
-  out.push('Live hourly charts: passed');
+  out.push('Access browser regressions: passed');
   // Owners add and revoke a human without sending a replacement roster.
   await page.goto(origin + '/system/people');
   await page.getByRole('button', { name: 'Invite person', exact: true }).click();
