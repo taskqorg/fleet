@@ -277,25 +277,37 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		}}}
 		deliveryMu.Unlock()
 		for _, tc := range []struct {
-			seen time.Time
-			want contract.DeliveryStage
-		}{{openRead.Add(-time.Second), contract.DeliveryStageMqCi}, {openRead.Add(time.Second), contract.DeliveryStagePrOpen}} {
-			pubMu.Lock()
-			cached := pubRecords["fixture"]
-			cached.Provider, cached.Host, cached.observedAt = "gitlab", host, tc.seen
-			cached.HeadSha, cached.AutoMergeEnabled, cached.ChecksState = &oldHead, ptr(false), ptr("completed")
-			cached.Stage = string(contract.DeliveryStagePrOpen)
-			pubRecords["fixture"] = cached
-			pubMu.Unlock()
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-				stages, err := taskDeliveryActivity(q, []string{task})
-				if err == nil && stages[task] != tc.want {
-					t.Fatalf("GitLab activity after cancellation at %s: got %q, want %q", tc.seen, stages[task], tc.want)
+			name   string
+			seen   time.Time
+			head   string
+			checks *string
+			want   contract.DeliveryStage
+		}{
+			{"older cancellation", openRead.Add(-time.Second), oldHead, nil, contract.DeliveryStageMqCi},
+			{"newer cancellation with completed checks", openRead.Add(time.Second), oldHead, ptr("success"), contract.DeliveryStagePrOpen},
+			{"newer cancellation without check data", openRead.Add(time.Second), oldHead, nil, contract.DeliveryStagePrCi},
+			{"newer cancellation on a different head", openRead.Add(time.Second), newHead, nil, contract.DeliveryStagePrOpen},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				receipt := contract.PublishingHostRecord{
+					Provider: "gitlab", Host: host, Repo: repo, Branch: keyedBranch, Number: 42,
+					State: "OPEN", HeadSha: tc.head, AutoMergeEnabled: ptr(false), ChecksState: tc.checks,
 				}
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+				pubMu.Lock()
+				pubRecords["fixture"] = cachedPublishingRecord{
+					PublishingRecord: publishingRecordToContract(&receipt, ""), observedAt: tc.seen,
+				}
+				pubMu.Unlock()
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					stages, err := taskDeliveryActivity(q, []string{task})
+					if err == nil && stages[task] != tc.want {
+						t.Fatalf("GitLab activity after cancellation at %s: got %q, want %q", tc.seen, stages[task], tc.want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
 	})
 	t.Run("complete GitLab open list supersedes omitted merge request", func(t *testing.T) {

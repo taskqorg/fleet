@@ -159,14 +159,19 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 					stage = ""
 				}
 			}
-			// A receipt without checks cannot settle an observed CI run on the same ref and head.
-			head := deref(rec.HeadSha)
-			openWithoutChecks := stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil && existing.stage == contract.DeliveryStagePrCi &&
-				existing.branch == b && validCommitSHA(head) && deref(existing.delivery.HeadSha) == head
-			if existing.branch != "" && (!cached.observedAt.After(existing.observedAt) || openWithoutChecks) {
+			if existing.branch != "" && !cached.observedAt.After(existing.observedAt) {
 				stage, b = existing.stage, existing.branch
 			} else if cached.observedAt.IsZero() && deliveryInFlight(stage) {
 				stage = ""
+			}
+			// Clearing GitLab auto-merge leaves any observed same-head pipeline running.
+			head := deref(rec.HeadSha)
+			gitLabQueueCleared := rec.Provider == contract.PublishingProviderGitlab && rec.AutoMergeEnabled != nil &&
+				!*rec.AutoMergeEnabled && existing.stage == contract.DeliveryStageMqCi
+			if stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil &&
+				(existing.stage == contract.DeliveryStagePrCi || gitLabQueueCleared) &&
+				existing.branch == b && validCommitSHA(head) && deref(existing.delivery.HeadSha) == head {
+				stage = contract.DeliveryStagePrCi
 			}
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
