@@ -58,15 +58,13 @@ export default function Scene() {
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close-login]')?.focus());
       }}
       action={(item, action, event) => openPanel(action === 'open' ? `${item.name} settings` : action === 'limit' ? 'Limit' : item.next?.label ?? 'Details', event)}
-      loginPanel={(item, host) => <Show when={login()?.id === item.id && login()?.hostId === host.hostId}>
-        <DetailSection title={`Sign in on ${host.hostId}`}>
+      loginPanel={<DetailSection title={`Sign in on ${login()?.hostId}`}>
           <div class="stack">
             <span class="muted">Provider sign-in · simulation</span>
             <TextField label="Authorization code" type="password" value="" onChange={() => {}} />
             <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close-login" onClick={close} /></div>
           </div>
-        </DetailSection>
-      </Show>}
+      </DetailSection>}
       inlinePanel={item => <Show when={selection()?.id === item.id && panel() && panel() !== 'Add access'}>
         <DetailSection title={panel()}>
           <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close" onClick={close} /></div>

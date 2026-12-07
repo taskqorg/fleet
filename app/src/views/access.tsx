@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from 'solid-js';
 import {
   AccessLedger, Button, Choice, DetailHead, DetailSection, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TextField,
   copyText, focusOnMount,
@@ -188,9 +188,9 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
           }
         }}
         needsLoginPanel={<Show when={loginInNeeds()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
-        loginPanel={(item, host) => <Show when={(() => {
+        loginPanel={<Show when={(() => {
           const f = activeLogin();
-          return f?.source === 'row' && f.item.id === item.id && f.host.hostId === host.hostId && f;
+          return f?.source === 'row' && f;
         })()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
         inlinePanel={item => inlineFlow(item.id)} />
       <Show when={status.data?.managesMachines}>
@@ -344,7 +344,7 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
   onSettled(() => {
     panel.scrollIntoView({ block: props.flow.source === 'row' ? 'center' : 'nearest', behavior: 'instant' });
     panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`)?.focus({ preventScroll: true });
-    void untrack(start);
+    void start();
   });
   createEffect(prompt, current => {
     if (current?.state === 'waiting' && panel.contains(document.activeElement)) {

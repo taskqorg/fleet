@@ -36,7 +36,7 @@ export function AccessLedger(props: {
   refresh?: { count: number; newest?: number; busy: boolean; run: (event: MouseEvent) => void };
   refreshPanel?: JSX.Element;
   needsLoginPanel?: JSX.Element;
-  loginPanel?: (item: Item, host: AccessHost) => JSX.Element;
+  loginPanel?: JSX.Element;
   inlinePanel?: (item: Item) => JSX.Element;
 }) {
   const items = () => props.items;
@@ -196,7 +196,7 @@ export function AccessLedger(props: {
                           <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly={hostState(h()) === 'works'} kind="quiet"
                             disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item(), h())} />
                         </div>
-                        {props.loginPanel?.(item(), h())}
+                        <Show when={login() && props.activeLogin?.source !== 'needs'}>{props.loginPanel}</Show>
                         <Show when={props.hostError?.key === `${id}:host:${h().hostId}`}><ErrorBanner text={props.hostError!.text} /></Show>
                       </>}</Show>
                       {props.inlinePanel?.(item())}
