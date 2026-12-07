@@ -157,13 +157,16 @@ jobs:
         run: |
           # The merge queue run tested this exact commit; the push run covers an admin bypass.
           id=$(gh run list --workflow ci --commit "$SHA" --event merge_group --json databaseId -q '.[0].databaseId')
-          until [ -n "$id" ]; do
-            id=$(gh run list --workflow ci --commit "$SHA" --event push --json databaseId -q '.[0].databaseId')
-            [ -n "$id" ] || { echo "no ci run for $SHA yet"; sleep 30; }
-          done
-          # Diagnostic jobs may still be running; only the required go and app checks authorize release
-          # (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
           while :; do
+            if [ -z "$id" ]; then
+              id=$(gh run list --workflow ci --commit "$SHA" --event push --json databaseId -q '.[0].databaseId')
+              if [ -z "$id" ]; then
+                echo "no push ci run for $SHA yet"
+                sleep 30
+                continue
+              fi
+            fi
+            # Diagnostic jobs may still be running; only the required go and app checks authorize release.
             jobs=$(gh run view "$id" --json jobs)
             pending=false
             # A run from before 2026-11-25 (a rollback drill of an older commit) has no go job: its app job posted go.
@@ -176,12 +179,21 @@ jobs:
                 echo "::error::$job of ci run $id: $result"; exit 1
               fi
             done
-            "$pending" || break
-            sleep 30
+            if "$pending"; then
+              sleep 30
+              continue
+            fi
+            # A reused queue check produced no bundle. Qualify the exact push run before downloading its bundle.
+            if [ "$UI" = true ] && jq -e '
+              any(.jobs[] | select(.name == "app") | .steps[];
+                .name == "Reuse pull request CI" and .conclusion == "success")
+            ' <<< "$jobs" > /dev/null; then
+              echo "ci run $id reused PR checks; waiting for the bundle from the push of $SHA"
+              id=
+              continue
+            fi
+            break
           done
-          # UI-only: the app job of this exact commit built the tree (fleet-ui) and the go job ran the smoke on a coordinator
-          # built from the Go sources of the released backend (the UI-only diff leaves them unchanged); publish signs that
-          # tree. The gate accepts merge_group and push runs only, never a pull_request context.
           if [ "$UI" = true ]; then
             echo "ui_run=$id" >> "$GITHUB_OUTPUT"
           fi

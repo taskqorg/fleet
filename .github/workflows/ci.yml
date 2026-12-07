@@ -1,10 +1,6 @@
-# The two required checks, go and app, run on every pull request, merge group and push to main: no selection, no path
-# filter, about a minute each (docs/designs/fleet-delivery-pipeline.md#checks-per-change). Their commands are
-# scripts/check.sh, the same as locally. The release builds after the merge (release.yml). The design, docs and lab
-# reports never gate (D6, D14).
+# The required checks go and app report on every PR, merge group and push to main. Only a merge group with successful
+# PR checks of the same tree reuses them (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
 # ubuntu-24.04 is pinned because Playwright has no Chromium build for ubuntu-latest (26.04) yet.
-# Least privilege: no token scopes by default; the check jobs read only, and only the comment job,
-# which checks out no PR code, may write a PR comment.
 name: ci
 on:
   # Description edits (## Drift) are handled by pr-drift-comment.yml so bot PR body edits never trigger duplicate CI runs.
@@ -26,21 +22,81 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
 jobs:
+  reuse:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      evidence: ${{ steps.lookup.outputs.evidence }}
+    steps:
+      - name: Find passing PR checks for the queue tree
+        id: lookup
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          commit=$(gh api "$repo/git/commits/$GITHUB_SHA")
+          tree=$(jq -er '.tree.sha | select(test("^[0-9a-f]{40}$"))' <<< "$commit")
+          head=$(jq -r 'if (.parents | length) == 2 then .parents[1].sha else "" end' <<< "$commit")
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          runs=$(gh api -X GET "$repo/actions/workflows/ci.yml/runs" -f event=pull_request -f head_sha="$head")
+          source=$(jq -r --arg repo "$GITHUB_REPOSITORY" --arg head "$head" '
+            [.workflow_runs[] | select(.head_repository.full_name == $repo and .head_sha == $head)]
+            | max_by(.id) | select(. != null) | "\(.id)/attempts/\(.run_attempt)"
+          ' <<< "$runs")
+          [[ "$source" =~ ^[0-9]+/attempts/[0-9]+$ ]] || exit 0
+          jobs=$(gh api "$repo/actions/runs/$source/jobs")
+          if jq -e --arg stamp "Tested Git tree $tree" '
+            .jobs as $jobs | ["go", "app"] | all(. as $name |
+              [$jobs[] | select(.name == $name)] |
+              length == 1 and .[0].conclusion == "success" and
+              any(.[0].steps[]; .name == $stamp and .conclusion == "success"))
+          ' <<< "$jobs" > /dev/null; then
+            echo "evidence=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$source (tree $tree)" >> "$GITHUB_OUTPUT"
+          fi
   # Generated code unchanged, vet, the four binaries, go test (design rules and pure logic), the smoke on the real
   # coordinator against the runner's PostgreSQL (tests/trial/run.ts).
   go:
-    runs-on: ubuntu-24.04
+    needs: reuse
+    if: ${{ !cancelled() }}
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true' && fromJSON('["self-hosted","linux","x64","fleet-pds18"]') || 'ubuntu-24.04' }}
     # Leave time for a full cold gate after a timed-out cache restore.
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
+      - name: Reuse pull request CI
+        if: needs.reuse.outputs.evidence != ''
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: needs.reuse.outputs.evidence == ''
         with:
           persist-credentials: false
+      - name: Identify PR checkout tree
+        if: github.event_name == 'pull_request'
+        id: tree
+        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Prepare job-local PostgreSQL on PDS18
+        if: runner.environment == 'self-hosted'
+        run: |
+          out=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager RemoveIPC)
+          [ "$out" = 'b false' ] || { echo "::error::PDS18 must keep PostgreSQL IPC across logins (RemoveIPC: $out)"; exit 1; }
+          echo "FLEET_TEST_PGDATA=$RUNNER_TEMP/pg" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        if: runner.environment == 'self-hosted'
+        with:
+          go-version-file: go/go.mod
+          cache: false
       - uses: ./.github/actions/go
-      # Restore on every event. Only main refreshes the shared build cache, so short-lived refs don't fill the cache store.
+        if: needs.reuse.outputs.evidence == '' && runner.environment == 'github-hosted'
+      # Only main refreshes the hosted build cache. The PDS18 job inherits the guest's Go caches.
       - uses: actions/cache/restore@v4
+        if: needs.reuse.outputs.evidence == '' && runner.environment == 'github-hosted'
         id: go-build-cache
         timeout-minutes: 4
         continue-on-error: true
@@ -55,15 +111,23 @@ jobs:
         if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
         working-directory: go
         run: go clean -cache -modcache
+      - name: Isolate Go from a failed cache restore
+        if: steps.go-build-cache.outcome == 'failure'
+        run: |
+          echo "GOCACHE=$RUNNER_TEMP/go-build-fallback" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$RUNNER_TEMP/go-mod-fallback" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
+        if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
-      - name: Run scripts/check.sh go (cache ${{ steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
-        # A timed-out restore may leave an extractor writing to the original directories.
-        env:
-          GOCACHE: ${{ steps.go-build-cache.outcome == 'failure' && format('{0}/go-build-fallback', runner.temp) || '' }}
-          GOMODCACHE: ${{ steps.go-build-cache.outcome == 'failure' && format('{0}/go-mod-fallback', runner.temp) || '' }}
+      - name: Run scripts/check.sh go (cache ${{ runner.environment == 'self-hosted' && 'PDS18' || steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
+        if: needs.reuse.outputs.evidence == ''
         run: scripts/check.sh go
+      - name: Tested Git tree ${{ steps.tree.outputs.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          TREE: ${{ steps.tree.outputs.sha }}
+        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
@@ -71,6 +135,12 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+      - name: Stop job-local PostgreSQL on PDS18
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$RUNNER_TEMP/pg/postmaster.pid" ]; then
+            "$(ls -d /usr/lib/postgresql/*/bin | tail -1)/pg_ctl" -D "$RUNNER_TEMP/pg" -m immediate -w stop
+          fi
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.
@@ -94,19 +164,32 @@ jobs:
           }
           report go "$GO"
           report app "$APP"
-  # Contract lint, a branch without merge commits, typecheck and bundle, the app unit tests. A merge group or push uploads
-  # the bundle as fleet-ui for the UI-only release (release.yml).
+  # Contract lint, a branch without merge commits, typecheck and bundle, the app unit tests. A full merge-group or push
+  # app gate uploads fleet-ui for the UI-only release (release.yml).
   app:
-    runs-on: ubuntu-24.04
+    needs: reuse
+    if: ${{ !cancelled() }}
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true' && fromJSON('["self-hosted","linux","x64","fleet-pds18"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     steps:
+      - name: Reuse pull request CI
+        if: needs.reuse.outputs.evidence != ''
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: needs.reuse.outputs.evidence == ''
         with:
           persist-credentials: false
+      - name: Identify PR checkout tree
+        if: github.event_name == 'pull_request'
+        id: tree
+        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - name: Check out shared rules
+        if: needs.reuse.outputs.evidence == ''
         uses: actions/checkout@v4
         with:
           repository: taskqorg/specq
@@ -114,6 +197,7 @@ jobs:
           path: .specq
           persist-credentials: false
       - name: Contract lint
+        if: needs.reuse.outputs.evidence == ''
         run: python3 .specq/engineering/scripts/contract_lint.py fleet.md
       # Branches are rebased on main, never merged with it (docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests).
       # Pull requests only: a merge group has no number and its own commit is a merge.
@@ -125,12 +209,20 @@ jobs:
           merges=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/commits" -q '.[] | select(.parents | length > 1) | .sha[0:12]')
           [ -z "$merges" ] || { echo "Merge commits in this branch: $merges"; echo "Run: git fetch origin && git rebase origin/main && git push --force-with-lease"; exit 1; }
       - uses: pnpm/action-setup@v4
+        if: needs.reuse.outputs.evidence == ''
       - uses: actions/setup-node@v4
+        if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
-          cache: pnpm
-      - run: scripts/check.sh app
-      - if: github.event_name != 'pull_request'
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+      - if: needs.reuse.outputs.evidence == ''
+        run: scripts/check.sh app
+      - name: Tested Git tree ${{ steps.tree.outputs.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          TREE: ${{ steps.tree.outputs.sha }}
+        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'
+      - if: github.event_name != 'pull_request' && needs.reuse.outputs.evidence == ''
         uses: actions/upload-artifact@v4
         with:
           name: fleet-ui

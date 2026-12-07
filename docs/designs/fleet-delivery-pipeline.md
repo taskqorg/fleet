@@ -298,14 +298,18 @@ One pull request per item, in this order. Items 1 and 2 wait for #191: the rules
 
 ## Checks per change
 
-Owner decision of 2026-11-25. It replaces the selected-gate qualification (test selection, PDS18 routing of test jobs, `-race` runs and the test suites of the time).
+Owner decision of 2026-11-25. It replaced the selected-gate qualification (test selection, `-race` runs and the test suites of the time).
 
 **Why.** Measured on the merge queue from 2026-11-16 to 2026-11-25: 500 runs, 148 failed (30 %); a run took 6 to 9 minutes (median about 6). The critical path was `go-tests (unit)` (about 300 s: the coordinator package 177 s and the executor 94 s under `-race`), the outside tests (278 tests, about 800 s of test time, 250 to 630 s per run) and the browser checks (about 170 s). The most frequent failures were flaky tests, not bugs (`TestDownloadEmptyFileProviderStalls` 8 times, the scaled definition-usage test 6, `TestAgentToolRowOvertakesOtherExecutionsEvents` 6, `TestForgeReviewRoute` 5). Every small change paid minutes of tests, and the suites filled the hosts with test clusters and caches.
 
-**What runs on every pull request and merge group.** Two jobs in parallel, each about a minute, no selection and no path filter. Their names are the required checks `go` and `app`; with `code-review` they are the whole ruleset.
+**Required checks.** The `go` and `app` jobs report on every PR, merge group and push to `main`. Together with `code-review` they are the whole ruleset. PRs and manual dispatches run the full gate on hosted runners.
 
 * `go`: `go generate ./...` must leave no diff, `go vet ./...` (and a windows/amd64 vet of `go/coordinator`), the four binaries built with `CGO_ENABLED=0`, `go test ./...` (what is left: the design rules, pure logic and the two schema drift checks `TestMigrationSqlcSchema` and `TestMigrationSchemaFiles`, which also regenerate `db/schema.sql` and `schema/*.sql`; no sleeps), and the smoke: `node tests/trial/run.ts`, the real coordinator binary on a fresh database of the runner's PostgreSQL, 11 checks over HTTP and SSE (browser and host credentials, a session and its execution, the host poll, receipts, events, the stream with resume, row-level visibility, concurrent writes).
-* `app`: contract lint, no merge commits in the branch, the documentation checks, `pnpm install`, typecheck and bundle, the pure app unit tests that are left. On a merge group and a push it uploads the bundle as `fleet-ui` for the UI-only release.
+* `app`: contract lint, no merge commits in the branch, the documentation checks, `pnpm install`, typecheck and bundle, the pure app unit tests that are left. When the full app gate runs on a merge group or push, it uploads the bundle as `fleet-ui` for the UI-only release.
+
+**Merge-group reuse.** Each successful PR job records the root tree of its checkout in the Actions step metadata. A merge group can reuse both jobs from the latest same-repository PR run for its second parent only when both jobs in that run's current attempt succeeded and both recorded the queue commit's root tree. Missing evidence, a different tree, a fork, or a lookup error runs the full hosted gate. Both required jobs report success on the queue commit after logging the source run and tree. The protected design candidate job still runs. A UI-only release whose queue app job reused CI takes the bundle from the successful push run for the exact commit.
+
+**Warm pool.** A push to `main` runs the full gate, using the persistent PDS18 caches when the CI workflow has been [admitted and enabled](../../deploy/infrastructure/pds18-ci/README.md#admission). Hosted runners still handle the full gate when warm routing is disabled.
 
 The hosted `go` job gives its optional combined Go build and module cache restore four minutes of the fifteen-minute job limit. The full gate reuses completed exact and prefix hits, clears the cache directories on a miss, and uses isolated empty directories if the restore step fails or times out. Only a successful gate on a push to `main` can save the cache, and a failed restore leaves its cache directories ineligible for saving.
 
