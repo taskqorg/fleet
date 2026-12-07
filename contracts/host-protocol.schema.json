@@ -305,13 +305,14 @@
       }
     },
     "AccountLoginPrompt": {
-      "$comment": "A login the owner started on this host (inspection mode login): the vendor CLI's sign-in link and code as it printed them, for the owner to open; the CLI keeps waiting on the host until the sign-in completes or 15 minutes pass. Fleet never sees the password; the code is the CLI's one-time device code.",
+      "$comment": "A login the owner started on this host (inspection mode login): the vendor CLI's sign-in link and code as it printed them, for the owner to open; the CLI keeps waiting on the host until the sign-in completes or 15 minutes pass. Fleet never sees the password; code is a device code the CLI printed for entry on the provider page. needsCode asks the person to send the provider-issued authorization code back to the CLI.",
       "type": "object",
       "required": ["state", "startedAt"],
       "properties": {
         "state": {"type": "string", "$comment": "waiting (link shown, CLI waiting), signed-in (the CLI ended without an error), failed"},
         "url": {"type": "string"},
         "code": {"type": "string"},
+        "needsCode": {"type": "boolean"},
         "text": {"type": "string", "$comment": "The CLI's last lines, at most 500 characters, without terminal escapes."},
         "startedAt": {"type": "integer"}
       }
@@ -428,6 +429,7 @@
         "activeExecutions"
       ],
       "properties": {
+        "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
           "type": "string"
         },
@@ -871,6 +873,24 @@
         "version-behind"
       ]
     },
+    "AccountLoginAttempt": {
+      "type": "object",
+      "required": ["accountId", "binding", "startedAt"],
+      "properties": {
+        "accountId": {"type": "string"},
+        "binding": {"type": "string"},
+        "startedAt": {"type": "integer"}
+      }
+    },
+    "AccountLoginDelivery": {
+      "$comment": "One-time stdin input returned only to the authenticated polling executor. Never journaled.",
+      "type": "object",
+      "required": ["attempt", "code"],
+      "properties": {
+        "attempt": {"$ref": "#/$defs/AccountLoginAttempt"},
+        "code": {"type": "string"}
+      }
+    },
     "PollReply": {
       "type": "object",
       "required": [
@@ -898,6 +918,7 @@
           "$comment": "true when host_diagnose asked for a report since the host's latest one: the executor sends PollRequest.diagnosis in its next poll",
           "type": "boolean"
         },
+        "accountLoginCodes": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginDelivery"}},
         "inventoryDiagnosticAck": {"$comment": "Inventory timestamp consumed by this poll, including replays and superseded samples.", "type": "integer"}
       }
     },

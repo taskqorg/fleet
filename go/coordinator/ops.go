@@ -29,6 +29,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	nameHTTPSpan(q.ctx(), name)
 	sub := *q
 	sub.body = b
+	if name == "access_onboard" && recOf(b)["code"] != nil {
+		return typedOp(accessSubmitLoginCode)(&sub)
+	}
 	if h, ok := longOperations[name]; ok {
 		sub.tx = nil
 		sub.accessTx = nil

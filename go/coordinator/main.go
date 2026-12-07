@@ -85,6 +85,7 @@ type App struct {
 	pollMu     sync.Mutex
 	hostWake   map[string]*hostWakeEntry
 	heartbeats map[string]*hostHeartbeat
+	loginCodes map[loginBindingKey]*loginCodeSlot // guarded by pollMu
 
 	connSpool map[string]spoolPosition // protected by ingestMu
 

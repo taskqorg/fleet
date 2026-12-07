@@ -372,6 +372,18 @@ func postJSONCtx(ctx context.Context, c *http.Client, url, token string, v any) 
 
 func sendWithClient(ctx context.Context, c *http.Client, url, token, reqRoute, metricRoute string, v any) answer {
 	a := classify(postJSONCtx(ctx, c, url+reqRoute, token, v))
+	// Poll replies can hold an ephemeral login code. Keep diagnostics to transport
+	// metadata even if a proxy garbles the response or returns it as an HTTP error.
+	if metricRoute == pollRoute && a.kind != answerOK && a.status >= 200 {
+		switch {
+		case a.status == 410 && strings.Contains(a.text, "host-removed"):
+			a.text = "host-removed"
+		case a.kind == answerEdge && a.status >= 300 && a.status < 400:
+			a.text = "coordinator poll redirected"
+		case a.status != 401:
+			a.text = fmt.Sprintf("coordinator poll returned an unusable reply (HTTP %d)", a.status)
+		}
+	}
 	observe(metricRoute, a)
 	return a
 }

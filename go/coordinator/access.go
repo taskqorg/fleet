@@ -249,6 +249,9 @@ func accessSubscription(a accountRec, period contract.LimitPeriod, profiles []ac
 			h.ObservedAt = &at
 		}
 		h.Login = b.Login
+		if h.Login != nil && h.Login.State == "waiting" && nowMs()-h.Login.StartedAt >= contract.AccountLoginWindow.Milliseconds() {
+			h.Login = &contract.AccountLoginPrompt{State: "failed", StartedAt: h.Login.StartedAt, Text: ptr("The host login expired. Start sign-in again.")}
+		}
 		it.Hosts = append(it.Hosts, h)
 		if h.Readiness == "ready" {
 			ready = append(ready, h.HostId)
@@ -698,6 +701,9 @@ func accessItem(q *Request, id string) (contract.AccessItem, error) {
 }
 
 func accessOnboard(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
+	if r.Code != nil {
+		return contract.AccessOnboardReply{}, fail(403, "Submit authorization codes only in System › Access")
+	}
 	switch r.Kind {
 	case contract.AccessOnboardKindKey:
 		return accessOnboardKey(q, r)
@@ -707,6 +713,47 @@ func accessOnboard(q *Request, r *contract.AccessOnboardRequest) (contract.Acces
 		return accessOnboardLimit(q, r)
 	}
 	return contract.AccessOnboardReply{}, fail(400, "kind: key, login or limit")
+}
+
+func canSignIn(q *Request, account accountRec) bool {
+	return q.agent == "" && q.person != nil && !q.person.machine() && (q.person.Owner || q.person.Email == account.Holder)
+}
+
+// This branch has no write transaction, agent receipt or audit. Only the browser operation can supply a code.
+func accessSubmitLoginCode(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
+	var no contract.AccessOnboardReply
+	if q.agent != "" || q.host != nil || q.caller != nil || q.person == nil || q.person.machine() ||
+		q.r == nil || q.r.URL.Path != "/api/ops/access_onboard" {
+		return no, fail(403, "Submit authorization codes only in System › Access")
+	}
+	if r.Kind != contract.AccessOnboardKindLogin || r.Code == nil || r.Start != nil ||
+		r.AccountId == nil || r.HostId == nil || r.Binding == nil {
+		return no, fail(400, "Expected a login, account, host, binding and authorization code")
+	}
+	if err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+		if err := authorizeOp(q, "access_onboard"); err != nil {
+			return err
+		}
+		a, err := accountGet(q, *r.AccountId)
+		if err != nil {
+			return err
+		}
+		if !canSignIn(q, a) {
+			return fail(403, "Only the subscription holder or Fleet owner can submit an authorization code")
+		}
+		return nil
+	}); err != nil {
+		return no, err
+	}
+	code := *r.Code
+	if !contract.ValidAccountLoginCode(code) {
+		return no, fail(400, "Expected a single authorization code")
+	}
+	key := loginBindingKey{*r.HostId, *r.AccountId, *r.Binding}
+	if !q.app.submitLoginCode(key, r.StartedAt, code) {
+		return no, fail(409, "This login is no longer waiting for a code. Start sign-in again if needed.")
+	}
+	return contract.AccessOnboardReply{Kind: string(r.Kind), Steps: []string{}}, nil
 }
 
 // accessKeylessOf: a connection of provider without an active key, or nil.
@@ -823,18 +870,23 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 	login := strings.Join(loginArgv[a.Harness], " ")
 	if r.Start != nil && *r.Start {
 		// Only the holder or the owner starts a login, from the Sign in button; an agent asks the owner (below) instead.
-		if q.agent != "" || (q.person != nil && !fullAccess(q.person) && q.person.Email != a.Holder) {
+		if !canSignIn(q, a) {
 			return no, fail(403, "Only the holder or the owner starts a login")
 		}
 		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login"); err != nil {
 			return no, err
 		}
+		if previous := a.binding(h.HostId, r.Binding, true); previous != nil && previous.Login != nil {
+			key := loginBindingKey{h.HostId, a.ID, *r.Binding}
+			startedAt := previous.Login.StartedAt
+			afterCommit(q, func() { q.app.clearLoginCode(key, startedAt) })
+		}
 		started := true
 		return contract.AccessOnboardReply{Kind: string(r.Kind), Started: &started, Guide: &contract.AccessGuide{Login: &login},
-			Steps: []string{"Fleet started " + login + " on " + h.HostId + "; the sign-in link and code show here in a few seconds", "Open the link, enter the code and sign in as " + a.Name, "Press Check: Fleet reads who is signed in, the models and the quota"}}, nil
+			Steps: []string{"Fleet started " + login + " on " + h.HostId, "Open the provider link in System › Access and follow the sign-in prompt for " + a.Name}}, nil
 	}
 	out := contract.AccessOnboardReply{Kind: string(r.Kind), Guide: &contract.AccessGuide{Login: &login},
-		Steps: []string{"On System › Access, press Sign in on " + a.Name + " · " + h.HostId, "Open the link and enter the code Fleet shows; sign in as " + a.Name}}
+		Steps: []string{"On System › Access, press Sign in on " + a.Name + " · " + h.HostId, "Open the provider link and follow the sign-in prompt for " + a.Name}}
 	if text, ok := jsonAs[string](h.RequiredUserInteraction); ok && text != "" {
 		out.Steps = append(out.Steps, text)
 	}

@@ -1059,6 +1059,7 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 
 func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply, error) {
 	host := hostOf(q)
+	a.observeLoginPoll(host, b.ActiveAccountLogins)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
 	now := nowMs()
@@ -1234,6 +1235,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 	inventoryDiagnosticAck := recordInventoryDiagnostic(q, host, b)
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
+	var loginCodes []contract.AccountLoginDelivery
 	var err error
 	if wait == 0 {
 		target := flushGen
@@ -1258,7 +1260,8 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 			if err != nil {
 				return contract.PollReply{}, err
 			}
-			if len(out) > 0 || pollWantsDiagnosis(q, host) {
+			loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
+			if len(out) > 0 || len(loginCodes) > 0 || pollWantsDiagnosis(q, host) {
 				break
 			}
 			select {
@@ -1278,7 +1281,10 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 		}
 	}
 replyNow:
-	reply := contract.PollReply{Commands: out, Target: pace.target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	if len(loginCodes) == 0 && ctx.Err() == nil {
+		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
+	}
+	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, Target: pace.target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
 	if pollWantsDiagnosis(q, host) {
 		reply.Diagnose = ptr(true)
 	}

@@ -342,7 +342,7 @@ func (a *App) routes() http.Handler {
 
 // serve: credential check, body, the route's transaction, then JSON (or the raw writer) or the error.
 func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler) {
-	if hr.URL.Path == contract.RouteBrowserAccess.Path || hr.URL.Path == "/api/ops/service_grant_take" {
+	if hr.URL.Path == contract.RouteBrowserAccess.Path || hr.URL.Path == contract.RoutePoll.Path || hr.URL.Path == "/api/ops/service_grant_take" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")

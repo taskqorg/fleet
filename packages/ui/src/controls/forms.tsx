@@ -10,7 +10,7 @@ import { draftEpoch, draftPersistence } from '../drafts.ts';
 
 /** An unsaved form value; it never claims that a setting was applied (controls/text-field.md). */
 export function TextField(p: {
-  label: string; value: string; onChange: (value: string) => void; multiline?: boolean;
+  label: string; value: string; onChange: (value: string) => void; multiline?: boolean; name?: string;
   /** password: a write-only value (an API key) typed once, never shown, never autofilled. */
   type?: 'text' | 'number' | 'email' | 'password';
   help?: string; error?: string; disabledReason?: string; focus?: boolean;
@@ -21,7 +21,7 @@ export function TextField(p: {
       <FieldLabel>{p.label}</FieldLabel>
       <Show
         when={p.multiline}
-        fallback={<Input ref={el => { if (p.focus) focusOnMount(el); }} type={(p.type ?? 'text') as 'text'} autocomplete={p.type === 'email' ? 'email' : p.type === 'password' ? 'off' : undefined} value={p.value} onValueChange={v => p.onChange(v)} />}
+        fallback={<Input name={p.name} ref={el => { if (p.focus) focusOnMount(el); }} type={(p.type ?? 'text') as 'text'} autocomplete={p.type === 'email' ? 'email' : p.type === 'password' ? 'off' : undefined} value={p.value} onValueChange={v => p.onChange(v)} />}
       >
         <Textarea ref={el => { if (p.focus) focusOnMount(el); }} value={p.value} rows={3} onValueChange={v => p.onChange(v)} />
       </Show>
@@ -712,11 +712,16 @@ export function DraftBar(p: {
 /** Semantic inline form wrapper for edit/rename sections in views. */
 export function InlineForm(p: {
   cls?: string;
+  label?: string;
+  /** A write-only form's POST destination. */
+  postAction?: string;
   onSubmit: (e: Event) => void;
   onKeyDown?: (e: KeyboardEvent) => void;
   children: JSX.Element;
 }) {
-  return <form class={p.cls} data-ui="inline-form" onSubmit={e => p.onSubmit(e)} onKeyDown={e => p.onKeyDown?.(e)}>{p.children}</form>;
+  return <form class={p.cls} data-ui="inline-form" aria-label={p.label} action={p.postAction}
+    method={p.postAction ? 'post' : undefined} autocomplete={p.postAction ? 'off' : undefined}
+    onSubmit={e => p.onSubmit(e)} onKeyDown={e => p.onKeyDown?.(e)}>{p.children}</form>;
 }
 
 /** A button that opens the file picker and hands back the chosen file (controls/button.md); `accept` narrows the picker. */

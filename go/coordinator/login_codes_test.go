@@ -1,0 +1,148 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+)
+
+// A submitted code crosses only the original host's poll for the exact waiting login.
+// A durable SQL snapshot detects accidental writes through the ordinary operation or receipt paths.
+func TestAccountLoginCodeHandoff(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const nativeHost = "test-coord"
+	const otherHost = "other-login-host"
+	const binding = "claude-fixture"
+	const invented = "invented-one-time-code#for-fleet-459"
+	owner := e.ownerHeaders()
+	person := func(email string) map[string]string {
+		h := e.ownerHeaders()
+		h["X-Fleet-Person"] = email
+		return h
+	}
+	var account accountRec
+	e.opInto(t, "account_create", contract.AccountCreateRequest{Name: binding, Harness: "claude", Holder: ptr("member@trial.test")}, owner, &account)
+	hostHeaders := func(host string) map[string]string {
+		return map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	}
+	native, other := hostHeaders(nativeHost), hostHeaders(otherHost)
+	request := contract.AccessOnboardRequest{Kind: contract.AccessOnboardKindLogin, AccountId: &account.ID, HostId: ptr(nativeHost), Binding: ptr(binding), Code: ptr(invented)}
+	submit := func(headers map[string]string, want int) {
+		t.Helper()
+		got, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", request, headers)
+		if got != want || strings.Contains(string(jsonBytes(reply)), invented) {
+			t.Fatalf("submission status %d, want %d, with no code in reply", got, want)
+		}
+	}
+	submit(owner, 409)
+	submit(person("agents@trial.test"), 403)
+	q := &Request{app: e.app, r: httptest.NewRequest("POST", "/api/hosts/agent-tools", nil), person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + newID()}
+	if _, err := e.app.runOp(q, "access_onboard", jsonBytes(request), nil); err == nil {
+		t.Fatal("agent was allowed to submit a code")
+	} else if status, _, _ := errorAnswer(err); status != 403 {
+		t.Fatalf("agent submission status %d, want 403", status)
+	}
+
+	var execution string
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		execution, err = accountInspectionJob(q, nativeHost, contract.AccountInspectPayload{
+			AccountId: account.ID, Harness: "claude", Binding: ptr(binding), NativeHostId: ptr(nativeHost), Mode: ptr("login"),
+		}, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(host string, headers map[string]string, attempts ...contract.AccountLoginAttempt) contract.PollReply {
+		t.Helper()
+		status, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{
+			HostId: host, Platform: contract.PlatformWin32, ActiveAccountLogins: attempts,
+		}, headers)
+		var reply contract.PollReply
+		if err := json.Unmarshal(jsonBytes(body), &reply); status != 200 || err != nil {
+			t.Fatalf("host poll: status %d, decode %v", status, err)
+		}
+		return reply
+	}
+	initial := poll(nativeHost, native)
+	if len(initial.Commands) != 1 || initial.Commands[0].AccountInspect == nil {
+		t.Fatal("fixture login command missing")
+	}
+	command := initial.Commands[0].AccountInspect.Id
+	prompt := contract.AccountLoginPrompt{State: "waiting", NeedsCode: ptr(true), StartedAt: nowMs(), Url: ptr("https://provider.example.invalid/login")}
+	attempt := contract.AccountLoginAttempt{AccountId: account.ID, Binding: binding, StartedAt: prompt.StartedAt}
+	report := func(prompt contract.AccountLoginPrompt, readiness string) {
+		t.Helper()
+		status, body := e.callJSON(t, "POST", contract.RouteAccountsReport.Path, contract.AccountReceipt{
+			HostId: nativeHost, CommandId: command, ExecutionId: execution,
+			AccountObservation: &contract.AccountObservation{AccountId: account.ID, Binding: binding, Platform: contract.PlatformWin32,
+				Quota: "unknown", Readiness: readiness, Reason: "login-started", Login: &prompt},
+		}, native)
+		if status != 200 || strings.Contains(string(jsonBytes(body)), invented) {
+			t.Fatalf("login receipt status %d, want 200 and no code", status)
+		}
+	}
+	report(prompt, "unknown")
+	var access contract.AccessStatusReply
+	e.opInto(t, "access_status", contract.AccessStatusRequest{}, owner, &access)
+	seen := false
+	for _, i := range access.Items {
+		for _, h := range i.Hosts {
+			if i.Id == "account:"+account.ID && h.HostId == nativeHost && h.Login != nil && h.Login.NeedsCode != nil && *h.Login.NeedsCode {
+				seen = true
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("waiting prompt missing from access_status")
+	}
+	request.StartedAt = ptr(prompt.StartedAt - 1)
+	submit(owner, 409)
+	request.StartedAt = &prompt.StartedAt
+	wrong := attempt
+	wrong.StartedAt--
+	poll(nativeHost, native, wrong)
+	submit(owner, 409)
+	poll(nativeHost, native, attempt)
+	submit(person("agents@trial.test"), 403)
+	submit(person("member@trial.test"), 200)
+	submit(owner, 409)
+	if len(poll(otherHost, other, attempt).AccountLoginCodes) != 0 {
+		t.Fatal("another host picked up the code")
+	}
+	got := poll(nativeHost, native, attempt).AccountLoginCodes
+	if len(got) != 1 || got[0].Attempt != attempt || got[0].Code != invented {
+		t.Fatal("the live host did not pick up its code")
+	}
+	if len(poll(nativeHost, native, attempt).AccountLoginCodes) != 0 {
+		t.Fatal("pickup replayed the code")
+	}
+	submit(owner, 409)
+	report(contract.AccountLoginPrompt{State: "signed-in", StartedAt: prompt.StartedAt}, "ready")
+	report(prompt, "unknown") // a delayed waiting receipt cannot reopen the signed-in attempt
+	submit(owner, 409)
+
+	for _, table := range []string{"managed_account", "account_check", "execution", "event", "command", "audit_log"} {
+		var saved bool
+		query := "SELECT EXISTS(SELECT FROM " + table + " AS r WHERE strpos(row_to_json(r)::text, $1) > 0)"
+		if err := e.ownerStore.pool.QueryRow(e.ctx, query, invented).Scan(&saved); err != nil || saved {
+			t.Fatalf("authorization code retention check for %s: saved %t, error %v", table, saved, err)
+		}
+	}
+}
+
+func TestAccountLoginCodeExpired(t *testing.T) {
+	a := &App{}
+	key := loginBindingKey{"windows", "fixture", "claude"}
+	a.observeLoginPrompt(key, key.host, contract.AccountLoginPrompt{
+		StartedAt: time.Now().Add(-contract.AccountLoginWindow - time.Second).UnixMilli(),
+		State:     "waiting", NeedsCode: ptr(true),
+	})
+	if a.submitLoginCode(key, nil, "invented-expired-code") {
+		t.Fatal("expired login was allowed to receive a code")
+	}
+}
