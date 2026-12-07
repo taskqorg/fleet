@@ -737,13 +737,13 @@ const (
 	CapabilityAttachments                Capability = "attachments"
 	CapabilityPublishingCiRerunV1        Capability = "publishing-ci-rerun-v1"
 	CapabilityPublishingMergeAdmissionV1 Capability = "publishing-merge-admission-v1"
-	CapabilityPublishingClosePrV1        Capability = "publishing-close-pr-v1"
+	CapabilityPublishingClosePrV2        Capability = "publishing-close-pr-v2"
 	CapabilityAgentSiteAccessV1          Capability = "agent-site-access-v1"
 	CapabilityRetentionTeardownV1        Capability = "retention-teardown-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -3595,6 +3595,38 @@ func (v *PublishingHostRecordReply) Validate() error {
 	return nil
 }
 
+type PublishingRetirementReply struct {
+	ClosedAt             *string `json:"closedAt,omitempty"`
+	ClosedBy             *string `json:"closedBy,omitempty"`
+	ProviderRepositoryId *int64  `json:"providerRepositoryId,omitempty"`
+	Reason               *string `json:"reason,omitempty"`
+	State                string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PublishingRetirementReply) Validate() error {
+	return nil
+}
+
+type PublishingRetirementRequest struct {
+	Checkpoint           string  `json:"checkpoint"`
+	ClosedAt             *string `json:"closedAt,omitempty"`
+	ClosedBy             *string `json:"closedBy,omitempty"`
+	CommandId            string  `json:"commandId"`
+	ExecutionId          string  `json:"executionId"`
+	HostId               string  `json:"hostId"`
+	ProviderRepositoryId *int64  `json:"providerRepositoryId,omitempty"`
+	Reason               *string `json:"reason,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PublishingRetirementRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*PublishingRetirementRequest) Closed() bool { return true }
+
 // Readiness: data of a readiness event
 type Readiness struct {
 	Checks []ReadinessCheck `json:"checks"`
@@ -4414,6 +4446,7 @@ var (
 	RoutePublishingCiClaim       = HostRoute[PublishingCIClaim, OkReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
 	RoutePublishingCiObservation = HostRoute[PublishingCIReport, OkReply]{Path: "/api/hosts/publishing/ci-observation", Long: false, Plain: false}
 	RoutePublishingRecord        = HostRoute[PublishingHostRecord, PublishingHostRecordReply]{Path: "/api/hosts/publishing/record", Long: true, Plain: false}
+	RoutePublishingRetirement    = HostRoute[PublishingRetirementRequest, PublishingRetirementReply]{Path: "/api/hosts/publishing/retirement", Long: true, Plain: false}
 	RouteReceipts                = HostRoute[Receipt, ReceiptReply]{Path: "/api/hosts/receipts", Long: true, Plain: false}
 	RouteSpans                   = HostRoute[SpanBatchRequest, SpanBatchReply]{Path: "/api/hosts/spans", Long: true, Plain: true}
 	RouteStores                  = HostRoute[StoresRequest, StoresReply]{Path: "/api/hosts/stores", Long: true, Plain: false}
@@ -4446,6 +4479,7 @@ var HostRoutes = []string{
 	"/api/hosts/publishing/ci-claim",
 	"/api/hosts/publishing/ci-observation",
 	"/api/hosts/publishing/record",
+	"/api/hosts/publishing/retirement",
 	"/api/hosts/receipts",
 	"/api/hosts/spans",
 	"/api/hosts/stores",

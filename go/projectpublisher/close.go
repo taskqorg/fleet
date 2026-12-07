@@ -1,17 +1,30 @@
 package projectpublisher
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 )
 
 const ClosePR = "close_pr"
+
+const (
+	RetireInspect = "inspect"
+	RetireClose   = "close"
+	RetireDelete  = "delete"
+	RetireComment = "comment"
+)
+
+const retirementFence = "close_pr fence: "
+
+func refusedRetirement(reason string) error { return errors.New(retirementFence + reason) }
 
 // ForgeAPI uses the credential and fixed provider origin of the selected publishing route.
 type ForgeAPI func(method, path string, payload, out any) error
@@ -29,12 +42,19 @@ type retirementRepository struct {
 	Default string `json:"default_branch"`
 }
 
+type retirementRequest struct {
+	state, url, node, closedBy string
+	closedAt                   time.Time
+}
+
 type retirementPull struct {
-	Number int64  `json:"number"`
-	URL    string `json:"html_url"`
-	State  string `json:"state"`
-	Merged *bool  `json:"merged"`
-	Head   struct {
+	Node     string    `json:"node_id"`
+	ClosedAt time.Time `json:"closed_at"`
+	Number   int64     `json:"number"`
+	URL      string    `json:"html_url"`
+	State    string    `json:"state"`
+	Merged   *bool     `json:"merged"`
+	Head     struct {
 		Ref  string               `json:"ref"`
 		SHA  string               `json:"sha"`
 		Repo retirementRepository `json:"repo"`
@@ -46,6 +66,10 @@ type retirementPull struct {
 }
 
 type retirementMR struct {
+	ClosedAt time.Time `json:"closed_at"`
+	ClosedBy struct {
+		Username string `json:"username"`
+	} `json:"closed_by"`
 	Number        int64  `json:"iid"`
 	URL           string `json:"web_url"`
 	State         string `json:"state"`
@@ -66,155 +90,398 @@ type retirementBranch struct {
 	} `json:"commit"`
 }
 
-// CloseManagedPR closes the exact open request before removing its head under a Git lease.
-// A request observed closed at entry grants no authority for a new mutation.
-func CloseManagedPR(ref contract.RepoRef, op Operation, api ForgeAPI, deleteBranch func(branch, head string) error) (map[string]any, error) {
-	if (ref.Provider != "github" && ref.Provider != "gitlab") || op.Number <= 0 || op.Base == "" || !validSHA(op.Head) || !ManagedCloseBranch(op.Branch, op.Prefix, op.Base) {
-		return nil, errors.New("close_pr requires a request number and exact head on a managed branch")
+// RetirementObservation is the provider readback for a single authorized step.
+type RetirementObservation struct {
+	State                string `json:"state"`
+	URL                  string `json:"url"`
+	ProviderRepositoryID int64  `json:"providerRepositoryId"`
+	ClosedAt             string `json:"closedAt,omitempty"`
+	ClosedBy             string `json:"closedBy,omitempty"`
+	BranchAbsent         bool   `json:"branchAbsent"`
+}
+
+type retirementTarget struct {
+	ref                                      contract.RepoRef
+	op                                       Operation
+	api                                      ForgeAPI
+	repoPath, pullPath, branchPath, notePath string
+	repo                                     retirementRepository
+}
+
+func newRetirementTarget(ref contract.RepoRef, op Operation, api ForgeAPI) (retirementTarget, error) {
+	t := retirementTarget{ref: ref, op: op, api: api}
+	if (ref.Provider != "github" && ref.Provider != "gitlab") || op.Number <= 0 || op.Base == "" ||
+		!validSHA(op.Head) || !ManagedCloseBranch(op.Branch, op.Prefix, op.Base) {
+		return t, refusedRetirement("requires a request number and exact head on a managed branch")
 	}
+	number, branch := strconv.FormatInt(op.Number, 10), url.PathEscape(op.Branch)
+	t.repoPath = "/repos/" + ref.Slug
+	t.pullPath, t.branchPath, t.notePath = "/pulls/"+number, "/branches/"+branch, "/issues/"+number+"/comments"
+	if ref.Provider == "gitlab" {
+		t.repoPath = "/projects/" + url.PathEscape(ref.Slug)
+		t.pullPath, t.branchPath = "/merge_requests/"+number, "/repository/branches/"+branch
+		t.notePath = t.pullPath + "/notes"
+	}
+	if err := api(http.MethodGet, t.repoPath, nil, &t.repo); err != nil {
+		return t, err
+	}
+	if t.repo.ID <= 0 || t.repo.Default == "" ||
+		(op.ProviderRepositoryID != 0 && t.repo.ID != op.ProviderRepositoryID) {
+		return t, refusedRetirement("repository identity or non-default branch could not be verified")
+	}
+	return t, nil
+}
+
+func (t retirementTarget) request(close bool) (retirementRequest, error) {
+	var out retirementRequest
+	op, ref := t.op, t.ref
 	number := strconv.FormatInt(op.Number, 10)
-	repoEndpoint := "/repos/" + ref.Slug
-	if ref.Provider == "gitlab" {
-		repoEndpoint = "/projects/" + url.PathEscape(ref.Slug)
-	}
-	var repo retirementRepository
-	if err := api(http.MethodGet, repoEndpoint, nil, &repo); err != nil {
-		return nil, err
-	}
-	if repo.ID <= 0 || repo.Default == "" || op.Branch == repo.Default {
-		return nil, errors.New("close_pr cannot verify a non-default head branch")
+	method, path := http.MethodGet, t.repoPath+t.pullPath
+	var body any
+	if ref.Provider == "github" {
+		if close {
+			method, body = http.MethodPatch, map[string]string{"state": "closed"}
+		}
+		var pr retirementPull
+		if err := t.api(method, path, body, &pr); err != nil {
+			return out, err
+		}
+		if pr.Number != op.Number || pr.Head.Repo.ID != t.repo.ID || pr.Base.Repo.ID != t.repo.ID ||
+			pr.Head.Ref != op.Branch || pr.Base.Ref != op.Base || pr.Head.SHA != op.Head || pr.Merged == nil ||
+			pr.URL != "https://"+ref.Host+"/"+ref.Slug+"/pull/"+number {
+			return out, refusedRetirement("pull request binding changed or is unverified")
+		}
+		state := pr.State
+		if *pr.Merged {
+			state = "merged"
+		}
+		return retirementRequest{state: state, url: pr.URL, node: pr.Node, closedAt: pr.ClosedAt}, nil
 	}
 
-	readRequest := func(method string) (state, requestURL string, err error) {
-		switch ref.Provider {
-		case "github":
-			var body any
-			if method == http.MethodPatch {
-				body = map[string]string{"state": "closed"}
-			}
-			var pr retirementPull
-			if err := api(method, repoEndpoint+"/pulls/"+number, body, &pr); err != nil {
-				return "", "", err
-			}
-			if pr.Number != op.Number || pr.Head.Repo.ID != repo.ID || pr.Base.Repo.ID != repo.ID ||
-				pr.Head.Ref != op.Branch || pr.Base.Ref != op.Base || pr.Head.SHA != op.Head || pr.Merged == nil ||
-				pr.URL != "https://"+ref.Host+"/"+ref.Slug+"/pull/"+number {
-				return "", "", errors.New("close_pr pull request binding changed or is unverified")
-			}
-			if *pr.Merged {
-				return "merged", pr.URL, nil
-			}
-			return pr.State, pr.URL, nil
-		case "gitlab":
-			var body any
-			if method == http.MethodPatch {
-				method = http.MethodPut
-				body = map[string]string{"state_event": "close"}
-			}
-			var mr retirementMR
-			if err := api(method, repoEndpoint+"/merge_requests/"+number, body, &mr); err != nil {
-				return "", "", err
-			}
-			if mr.Number != op.Number || mr.SourceProject != repo.ID || mr.TargetProject != repo.ID ||
-				mr.Source != op.Branch || mr.Target != op.Base || mr.SHA != op.Head ||
-				mr.URL != "https://"+ref.Host+"/"+ref.Slug+"/-/merge_requests/"+number {
-				return "", "", errors.New("close_pr merge request binding changed or is unverified")
-			}
-			if mr.State == "opened" {
-				mr.State = "open"
-			}
-			return mr.State, mr.URL, nil
-		default:
-			return "", "", errors.New("close_pr provider unsupported")
-		}
+	if close {
+		method, body = http.MethodPut, map[string]string{"state_event": "close"}
 	}
+	var mr retirementMR
+	if err := t.api(method, path, body, &mr); err != nil {
+		return out, err
+	}
+	if mr.Number != op.Number || mr.SourceProject != t.repo.ID || mr.TargetProject != t.repo.ID ||
+		mr.Source != op.Branch || mr.Target != op.Base || mr.SHA != op.Head ||
+		mr.URL != "https://"+ref.Host+"/"+ref.Slug+"/-/merge_requests/"+number {
+		return out, refusedRetirement("merge request binding changed or is unverified")
+	}
+	if mr.State == "opened" {
+		mr.State = "open"
+	}
+	return retirementRequest{state: mr.State, url: mr.URL, closedAt: mr.ClosedAt, closedBy: mr.ClosedBy.Username}, nil
+}
 
-	state, requestURL, err := readRequest(http.MethodGet)
-	if err != nil {
-		return nil, err
+func (t retirementTarget) branchAbsent(eligible bool) (bool, error) {
+	if eligible && t.op.Branch == t.repo.Default {
+		return false, refusedRetirement("requires a non-default source branch")
 	}
-	if state != "open" && state != "closed" {
-		return nil, errors.New("close_pr requires an open or already closed unmerged request")
+	var branch retirementBranch
+	if err := t.api(http.MethodGet, t.repoPath+t.branchPath, nil, &branch); err != nil {
+		if err.Error() == "publisher-provider-http-404" {
+			return true, nil
+		}
+		return false, err
 	}
-	branchEndpoint := repoEndpoint + "/branches/" + url.PathEscape(op.Branch)
-	kind, commentEndpoint := "pull_request", repoEndpoint+"/issues/"+number+"/comments"
-	if ref.Provider == "gitlab" {
-		branchEndpoint = repoEndpoint + "/repository/branches/" + url.PathEscape(op.Branch)
-		kind, commentEndpoint = "merge_request", repoEndpoint+"/merge_requests/"+number+"/notes"
+	if branch.Name != t.op.Branch {
+		return false, refusedRetirement("source branch identity changed")
 	}
-	branchAbsent := func(fenceHead bool) (bool, error) {
-		var branch retirementBranch
-		if err := api(http.MethodGet, branchEndpoint, nil, &branch); err != nil {
-			if err.Error() == "publisher-provider-http-404" {
-				return true, nil
-			}
-			return false, err
-		}
-		if branch.Name != op.Branch || branch.Protected == nil || *branch.Protected || branch.Default {
-			return false, errors.New("close_pr branch protection or identity check refused")
-		}
-		if ref.Provider == "gitlab" {
-			branch.Commit.SHA = branch.Commit.ID
-		}
-		if fenceHead && branch.Commit.SHA != op.Head {
-			return false, errors.New("close_pr branch head changed")
-		}
+	if !eligible {
 		return false, nil
 	}
+	if branch.Protected == nil || *branch.Protected || branch.Default {
+		return false, refusedRetirement("source branch protection check refused")
+	}
+	head := branch.Commit.SHA
+	if t.ref.Provider == "gitlab" {
+		head = branch.Commit.ID
+	}
+	if head != t.op.Head {
+		return false, refusedRetirement("source branch head changed")
+	}
+	return false, nil
+}
 
-	alreadyClosed := state == "closed"
-	absent, err := branchAbsent(!alreadyClosed)
+func (t retirementTarget) publishingActor(appActor string) (string, error) {
+	if appActor != "" {
+		return appActor, nil
+	}
+	var actor struct {
+		Login    string `json:"login"`
+		Username string `json:"username"`
+	}
+	if err := t.api(http.MethodGet, "/user", nil, &actor); err != nil {
+		return "", err
+	}
+	if t.ref.Provider == "gitlab" {
+		actor.Login = actor.Username
+	}
+	if actor.Login == "" {
+		return "", refusedRetirement("publishing identity could not be verified")
+	}
+	return actor.Login, nil
+}
+
+func (t retirementTarget) closureActor(observed retirementRequest) (string, error) {
+	if t.ref.Provider == "gitlab" {
+		return observed.closedBy, nil
+	}
+	if observed.node == "" {
+		return "", refusedRetirement("pull request node identity is unavailable")
+	}
+	const query = `query($id:ID!){node(id:$id){... on PullRequest{ id timelineItems(last:1,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt actor{login}}}}}}}`
+	var reply struct {
+		Errors []json.RawMessage
+		Data   struct {
+			Node struct {
+				ID            string
+				TimelineItems struct {
+					Nodes []struct {
+						Type      string `json:"__typename"`
+						CreatedAt time.Time
+						Actor     struct{ Login string }
+					}
+				}
+			}
+		}
+	}
+	if err := t.api(http.MethodPost, "/graphql", map[string]any{"query": query, "variables": map[string]string{"id": observed.node}}, &reply); err != nil {
+		return "", err
+	}
+	nodes := reply.Data.Node.TimelineItems.Nodes
+	if len(reply.Errors) > 0 || reply.Data.Node.ID != observed.node || len(nodes) != 1 ||
+		nodes[0].Type != "ClosedEvent" || !nodes[0].CreatedAt.Equal(observed.closedAt) {
+		return "", refusedRetirement("current closure event could not be attributed")
+	}
+	return nodes[0].Actor.Login, nil
+}
+
+func (t retirementTarget) close(appActor string) (RetirementObservation, error) {
+	var out RetirementObservation
+	actor, err := t.publishingActor(appActor)
+	if err != nil {
+		return out, err
+	}
+	if _, err := t.branchAbsent(true); err != nil {
+		return out, err
+	}
+	before, err := t.request(false)
+	if err != nil {
+		return out, err
+	}
+	if before.state != "open" {
+		return out, refusedRetirement("request was no longer open and unmerged before close")
+	}
+
+	// The forge has no conditional close. Reconcile even when the mutation's reply was lost.
+	receipt, closeErr := t.request(true)
+	after, readErr := t.request(false)
+	if closeErr != nil || readErr != nil || receipt.state != "closed" || after.state != "closed" ||
+		receipt.closedAt.IsZero() || !receipt.closedAt.Equal(after.closedAt) || before.node != after.node {
+		return out, refusedRetirement(fmt.Sprintf("close outcome could not be attributed (observed state %q, close error %v, read error %v)", after.state, closeErr, readErr))
+	}
+	closedBy, err := t.closureActor(after)
+	if err != nil {
+		return out, err
+	}
+	if closedBy == "" || closedBy != actor {
+		return out, refusedRetirement("provider closure actor differs from Fleet publishing identity")
+	}
+	return RetirementObservation{State: "closed", URL: after.url, ProviderRepositoryID: t.repo.ID,
+		ClosedAt: after.closedAt.UTC().Format(time.RFC3339Nano), ClosedBy: closedBy}, nil
+}
+
+func (t retirementTarget) confirmedClosure() (retirementRequest, error) {
+	request, err := t.request(false)
+	if err != nil {
+		return request, err
+	}
+	if request.state != "closed" || request.closedAt.IsZero() ||
+		request.closedAt.UTC().Format(time.RFC3339Nano) != t.op.ClosedAt {
+		return request, refusedRetirement("request no longer matches the confirmed Fleet closure")
+	}
+	actor, err := t.closureActor(request)
+	if err != nil {
+		return request, err
+	}
+	if actor == "" || actor != t.op.ClosedBy {
+		return request, refusedRetirement("request closure is no longer attributable to Fleet")
+	}
+	return request, nil
+}
+
+func (t retirementTarget) delete(deleteBranch func(branch, head string) error) (RetirementObservation, error) {
+	var out RetirementObservation
+	request, err := t.confirmedClosure()
+	if err != nil {
+		return out, err
+	}
+	absent, err := t.branchAbsent(true)
+	if err != nil {
+		return out, err
+	}
+	if !absent {
+		fresh, err := t.request(false)
+		if err != nil {
+			return out, err
+		}
+		if fresh.state != "closed" || !fresh.closedAt.Equal(request.closedAt) {
+			return out, refusedRetirement("request changed before branch removal")
+		}
+		deleteErr := deleteBranch(t.op.Branch, t.op.Head)
+		absent, err = t.branchAbsent(true)
+		if err != nil {
+			return out, err
+		}
+		if !absent {
+			return out, fmt.Errorf("close_pr closed the request, but its branch still exists (delete error %v)", deleteErr)
+		}
+	}
+	return RetirementObservation{State: "closed", URL: request.url, ProviderRepositoryID: t.repo.ID, BranchAbsent: true}, nil
+}
+
+func ManagedRetirementStep(ref contract.RepoRef, op Operation, api ForgeAPI, appActor string, deleteBranch func(branch, head string) error) (RetirementObservation, error) {
+	var out RetirementObservation
+	t, err := newRetirementTarget(ref, op, api)
+	if err != nil {
+		return out, err
+	}
+	switch op.RetirementStep {
+	case RetireInspect:
+		request, err := t.request(false)
+		if err != nil {
+			return out, err
+		}
+		if request.state != "open" && request.state != "closed" {
+			return out, refusedRetirement("request must be open or already closed and unmerged")
+		}
+		absent, err := t.branchAbsent(request.state == "open")
+		return RetirementObservation{State: request.state, URL: request.url, ProviderRepositoryID: t.repo.ID, BranchAbsent: absent}, err
+	case RetireClose:
+		if op.ProviderRepositoryID <= 0 {
+			return out, refusedRetirement("missing verified repository identity for close")
+		}
+		return t.close(appActor)
+	case RetireDelete, RetireComment:
+		if op.ProviderRepositoryID <= 0 || op.ClosedAt == "" || op.ClosedBy == "" {
+			return out, refusedRetirement("missing confirmed closure for retirement")
+		}
+		if op.RetirementStep == RetireDelete {
+			return t.delete(deleteBranch)
+		}
+		if _, err := t.confirmedClosure(); err != nil {
+			return out, err
+		}
+		return out, t.api(http.MethodPost, t.repoPath+t.notePath, map[string]string{"body": op.Body}, nil)
+	default:
+		return out, refusedRetirement("invalid retirement step")
+	}
+}
+
+// RunRetirement orders provider operations around committed coordinator checkpoints. A closing
+// intent alone authorizes no replay. Only a durable, positively attributed closure permits deletion.
+func RunRetirement(
+	ref contract.RepoRef, op Operation,
+	provider func(Operation) (RetirementObservation, error),
+	checkpoint func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error),
+) (map[string]any, error) {
+	retirement, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "lookup"})
 	if err != nil {
 		return nil, err
 	}
-	if !alreadyClosed {
-		// Recheck the live request after the branch preflight, before any write.
-		state, _, err = readRequest(http.MethodGet)
+	result := func(requestURL string, alreadyClosed, absent bool) map[string]any {
+		kind := "pull_request"
+		if ref.Provider == "gitlab" {
+			kind = "merge_request"
+		}
+		return map[string]any{
+			"action": ClosePR, "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
+			"kind": kind, "number": op.Number, "url": requestURL, "branch": op.Branch,
+			"headSha": op.Head, "state": "CLOSED", "alreadyClosed": alreadyClosed, "branchAbsent": absent,
+		}
+	}
+	block := func(cause error) error {
+		_, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "block", Reason: textPointer(cause.Error())})
+		return errors.Join(cause, err)
+	}
+	switch retirement.State {
+	case "done":
+		return result(retirementURL(ref, op.Number), true, true), nil
+	case "closing":
+		return nil, refusedRetirement("recorded close is unconfirmed; branch left intact")
+	case "blocked":
+		if retirement.Reason != nil {
+			return nil, errors.New(*retirement.Reason)
+		}
+		return nil, refusedRetirement("recorded retirement is blocked; branch left intact")
+	case "new":
+		op.RetirementStep = RetireInspect
+		observation, err := provider(op)
 		if err != nil {
 			return nil, err
 		}
-		if state == "closed" {
-			alreadyClosed = true
-			absent, err = branchAbsent(false)
-			if err != nil {
-				return nil, err
-			}
-		} else if state != "open" {
-			return nil, errors.New("close_pr request changed before close")
+		if observation.State == "closed" {
+			return result(observation.URL, true, observation.BranchAbsent), nil
 		}
-	}
-	if !alreadyClosed {
-		state, _, err = readRequest(http.MethodPatch)
-		if err != nil || state != "closed" {
-			return nil, fmt.Errorf("close_pr outcome unconfirmed: state %q: %v", state, err)
+		if observation.State != "open" || observation.ProviderRepositoryID <= 0 {
+			return nil, refusedRetirement("open request preflight is unconfirmed")
 		}
-		absent, err = branchAbsent(true)
-		if err == nil && !absent {
-			state, _, err = readRequest(http.MethodGet)
-			if err != nil || state != "closed" {
-				return nil, errors.New("close_pr request changed after close; branch was left in place")
-			}
-			// Read back even if the push failed: the ref may already have disappeared.
-			deleteErr := deleteBranch(op.Branch, op.Head)
-			absent, err = branchAbsent(true)
-			if err == nil && !absent {
-				err = fmt.Errorf("head branch still exists: %v", deleteErr)
-			}
+		op.ProviderRepositoryID = observation.ProviderRepositoryID
+		if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "begin", ProviderRepositoryId: &op.ProviderRepositoryID}); err != nil {
+			return nil, err
 		}
+		op.RetirementStep = RetireClose
+		receipt, err := provider(op)
 		if err != nil {
-			return nil, fmt.Errorf("close_pr closed the request, but branch removal is unconfirmed: %w", err)
+			return nil, block(err)
 		}
-		if strings.TrimSpace(op.Body) != "" {
-			if err := api(http.MethodPost, commentEndpoint, map[string]string{"body": op.Body}, nil); err != nil {
-				return nil, fmt.Errorf("close_pr closed the request and removed the branch, but the comment is unconfirmed: %w", err)
-			}
+		if receipt.State != "closed" || receipt.ProviderRepositoryID != op.ProviderRepositoryID || receipt.ClosedAt == "" || receipt.ClosedBy == "" {
+			return nil, block(refusedRetirement("positive closure receipt is missing"))
+		}
+		retirement, err = checkpoint(contract.PublishingRetirementRequest{Checkpoint: "confirm", ClosedAt: &receipt.ClosedAt, ClosedBy: &receipt.ClosedBy})
+		if err != nil {
+			return nil, err
 		}
 	}
-	return map[string]any{
-		"action": ClosePR, "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
-		"kind": kind, "number": op.Number, "url": requestURL, "branch": op.Branch,
-		"headSha": op.Head, "state": "CLOSED", "alreadyClosed": alreadyClosed, "branchAbsent": absent,
-	}, nil
+	if retirement.State != "closed" || retirement.ProviderRepositoryId == nil || retirement.ClosedAt == nil || retirement.ClosedBy == nil {
+		return nil, refusedRetirement("durable closure proof is missing")
+	}
+	op.ProviderRepositoryID, op.ClosedAt, op.ClosedBy = *retirement.ProviderRepositoryId, *retirement.ClosedAt, *retirement.ClosedBy
+	op.RetirementStep = RetireDelete
+	deleted, err := provider(op)
+	if err != nil {
+		if strings.HasPrefix(err.Error(), retirementFence) {
+			return nil, block(err)
+		}
+		return nil, err
+	}
+	if deleted.State != "closed" || !deleted.BranchAbsent || deleted.ProviderRepositoryID != op.ProviderRepositoryID {
+		return nil, errors.New("close_pr branch removal is unconfirmed")
+	}
+	if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "finish"}); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(op.Body) != "" {
+		op.RetirementStep = RetireComment
+		if _, err := provider(op); err != nil {
+			return nil, fmt.Errorf("close_pr closed the request and removed the branch, but the comment is unconfirmed: %w", err)
+		}
+	}
+	return result(deleted.URL, false, true), nil
+}
+
+func textPointer(s string) *string { return &s }
+
+func retirementURL(ref contract.RepoRef, number int64) string {
+	path := "/pull/"
+	if ref.Provider == "gitlab" {
+		path = "/-/merge_requests/"
+	}
+	return "https://" + ref.Host + "/" + ref.Slug + path + strconv.FormatInt(number, 10)
 }
 
 // DeleteBranchArgs leases deletion against the exact head from the provider observation.

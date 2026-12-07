@@ -63,6 +63,7 @@ type forgeContext struct {
 	ReportPublishing bool   `json:"reportPublishing,omitempty"`
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
+	checkpointRetirement func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error)
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	mergeProbeDeadline   time.Time
@@ -1959,7 +1960,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		return out, nil
 
 	case projectpublisher.ClosePR:
-		if !ctx.SkipWorktreeHead || ctx.requestAppPublishing == nil {
+		if !ctx.SkipWorktreeHead || ctx.checkpointRetirement == nil {
 			return nil, errors.New("close_pr requires a coordinator publishing command")
 		}
 		return closeForgeRequest(ctx, ref, expectedSha, reqID, str0(args.Body))
@@ -2251,6 +2252,15 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)
+			if failure != nil {
+				return reply, failure
+			}
+			return reply, nil
+		},
+		checkpointRetirement: func(r contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
+			r.HostId, r.ExecutionId, r.CommandId = e.host, execution, cid
+			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
+			reply, failure := transferReply(client, contract.RoutePublishingRetirement, r)
 			if failure != nil {
 				return reply, failure
 			}

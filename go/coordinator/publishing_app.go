@@ -103,6 +103,9 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		q.app.wakeHost(projectpublisher.Executor)
 		return appPackResult(q, relayCommand)
 	}
+	if g.op.Action == projectpublisher.ClosePR {
+		return publishAppRetirement(q, b, g, authorize)
+	}
 	if g.op.Action == "capabilities" {
 		ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 		defer cancel()

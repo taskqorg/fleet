@@ -51,9 +51,11 @@ func closeForgeRequest(ctx forgeContext, ref contract.RepoRef, head, requestID, 
 		Action: projectpublisher.ClosePR, Number: ctx.Number, Branch: ctx.Branch, Prefix: ctx.Prefix,
 		Base: ctx.Base, Head: head, Body: comment,
 	}
-	result, err := projectpublisher.CloseManagedPR(ref, op, api, func(branch, head string) error {
-		return deleteForgeBranch(ctx, ref, cli, branch, head)
-	})
+	result, err := projectpublisher.RunRetirement(ref, op, func(step projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
+		return projectpublisher.ManagedRetirementStep(ref, step, api, "", func(branch, head string) error {
+			return deleteForgeBranch(ctx, ref, cli, branch, head)
+		})
+	}, ctx.checkpointRetirement)
 	if err != nil {
 		return nil, err
 	}

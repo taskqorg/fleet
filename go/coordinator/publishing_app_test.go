@@ -421,7 +421,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 				now := time.Now()
 				if err := q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
 					LastSeenAt: &now, Payload: jsonBytes(hostPollObservationPayload{Capabilities: &[]string{
-						projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV1),
+						projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2),
 					}})}); err != nil {
 					return err
 				}
@@ -431,7 +431,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 					return err
 				}
 				return commandPut(q, &agentCommand{ID: cmd, ExecutionID: job, ProjectID: "fleet", HostID: host, Kind: "publishing", Status: "accepted",
-					Payload: jsonBytes(contract.PublishingCommandPayload{Action: projectpublisher.ClosePR, ProjectId: "fleet",
+					Payload: jsonBytes(contract.PublishingCommandPayload{Action: projectpublisher.ClosePR, ProjectId: "fleet", RequestId: cmd, RepoId: ptr("main"),
 						Repo: projectpublisher.Repo, Provider: "github", Host: projectpublisher.Host, BaseBranch: "main",
 						Branch: &tc.branch, Prefix: &tc.prefix, Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
 						Body: ptr("Invented authorized comment")})})
@@ -447,11 +447,122 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 				if op.Number != 42 || op.Branch != tc.branch || op.Prefix != tc.prefix || op.Head != head || op.Body != "Invented authorized comment" {
 					t.Fatalf("close escaped command scope: %+v", op)
 				}
-				return projectpublisher.Reply{Result: json.RawMessage(`{"state":"CLOSED"}`)}, nil
+				return projectpublisher.Reply{Result: json.RawMessage(`{"state":"closed","providerRepositoryId":1}`)}, nil
 			})
 			if called != tc.allowed || (err == nil) != tc.allowed {
 				t.Fatalf("allowed %v, called %v, error %v", tc.allowed, called, err)
 			}
 		})
 	}
+
+	t.Run("confirmed closure survives a failed deletion and is handed to a new host command", func(t *testing.T) {
+		const requestID = "invented-retirement-retry"
+		var cmd, job string
+		write := func(fn func(*Request) error) {
+			t.Helper()
+			if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload := contract.PublishingCommandPayload{
+			Action: projectpublisher.ClosePR, ProjectId: "fleet", RequestId: requestID, RepoId: ptr("main"),
+			Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, BaseBranch: "main",
+			Branch: &branch, Prefix: ptr("fleet"), Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
+		}
+		write(func(q *Request) error {
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			var err error
+			cmd, err = queueRetirementCommand(q, host, payload)
+			if err != nil {
+				return err
+			}
+			c, err := commandGet(q, cmd)
+			if err != nil {
+				return err
+			}
+			job = c.ExecutionID
+			return q.db().CommandHandOut(q.ctx(), cmd)
+		})
+
+		readRetirement := func() db.ForgeRetirement {
+			t.Helper()
+			var row db.ForgeRetirement
+			write(func(q *Request) error {
+				var err error
+				row, err = q.db().ForgeRetirementGet(q.ctx(), retirementID("fleet", requestID))
+				return err
+			})
+			return row
+		}
+		q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+		b := contract.PublishingAppRequest{HostId: host, ExecutionId: job, CommandId: cmd, AgentToolKey: "invented-retry",
+			Action: projectpublisher.ClosePR, ExpectedHeadSha: &head}
+		const closedAt = "2026-12-07T21:00:00Z"
+		const providerRepo = int64(123)
+		var steps []string
+		allowDelete := false
+		authorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+			steps = append(steps, op.RetirementStep)
+			out := projectpublisher.RetirementObservation{URL: "https://github.com/" + projectpublisher.Repo + "/pull/42", ProviderRepositoryID: providerRepo}
+			switch op.RetirementStep {
+			case projectpublisher.RetireInspect:
+				out.State = "open"
+			case projectpublisher.RetireClose:
+				row := readRetirement()
+				if row.State != "closing" || row.ProviderRepositoryID != providerRepo ||
+					row.ExpectedHeadSha != head || row.SourceRef != branch || op.ProviderRepositoryID != providerRepo {
+					t.Fatalf("close before durable and exact intent: %+v", row)
+				}
+				out.State, out.ClosedAt, out.ClosedBy = "closed", closedAt, projectpublisher.Actor
+			case projectpublisher.RetireDelete:
+				row := readRetirement()
+				if row.State != "closed" || op.ClosedAt != closedAt || op.ClosedBy != projectpublisher.Actor || op.Head != head {
+					t.Fatalf("deletion without matching closure proof: %+v", row)
+				}
+				if !allowDelete {
+					return projectpublisher.Reply{}, fmt.Errorf("invented transport failure deleting branch")
+				}
+				out.State, out.BranchAbsent = "closed", true
+			default:
+				t.Fatalf("unexpected retirement step %+v", op)
+			}
+			return projectpublisher.Reply{Result: jsonBytes(out)}, nil
+		}
+		reply, err := publishApp(q, &b, authorize)
+		if err != nil || !strings.Contains(deref(reply.Error), "transport failure") {
+			t.Fatalf("first retirement attempt = %+v, %v", reply, err)
+		}
+		if row := readRetirement(); row.State != "closed" || deref(row.CommandID) != cmd {
+			t.Fatalf("failed deletion lost the closure: %+v", row)
+		}
+		write(func(q *Request) error { return commandTransition(q, cmd, "failed", nil) })
+		if err := kitOf(env.app).runOne(env.ctx, retirementQueue, &kitClaim{Key: retirementID("fleet", requestID)}); err != nil {
+			t.Fatal(err)
+		}
+		row := readRetirement()
+		if deref(row.CommandID) == "" || deref(row.CommandID) == cmd {
+			t.Fatalf("reconciliation did not hand off the same retirement: %+v", row)
+		}
+		write(func(q *Request) error {
+			retry, err := commandGet(q, *row.CommandID)
+			if err != nil {
+				return err
+			}
+			b.CommandId, b.ExecutionId = retry.ID, retry.ExecutionID
+			return q.db().CommandHandOut(q.ctx(), retry.ID)
+		})
+		allowDelete = true
+		reply, err = publishApp(q, &b, authorize)
+		var result contract.PublishingClosePrReply
+		if err != nil || reply.Error != nil || json.Unmarshal(reply.Result, &result) != nil ||
+			!result.BranchAbsent || result.RequestId != requestID {
+			t.Fatalf("resumed retirement = %+v, %v", reply, err)
+		}
+		if got := strings.Join(steps, ","); got != "inspect,close,delete,delete" {
+			t.Fatalf("resumed retirement repeated a provider effect: %s", got)
+		}
+		if row := readRetirement(); row.State != "done" {
+			t.Fatalf("branch absence was not retained: %+v", row)
+		}
+	})
 }

@@ -1198,7 +1198,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			(requireHost == "" || h.id == requireHost) &&
 			(len(envHosts) == 0 || envHosts[h.id]) &&
 			(p.action != "request_merge" || app || contract.HasCapability(h.caps, string(contract.CapabilityPublishingMergeAdmissionV1))) &&
-			(p.action != projectpublisher.ClosePR || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrV1))) &&
+			(p.action != projectpublisher.ClosePR || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrV2))) &&
 			hostHolderAllowsProject(q, h.holder, projectID)
 	})
 	if targetHost == "" {
@@ -1262,6 +1262,10 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		case q.agent == "":
 			decision = "merge_resume"
 		}
+	}
+	if p.action == projectpublisher.ClosePR {
+		cmdID, err = queueRetirementCommand(q, targetHost, payload)
+		return projectID, targetHost, cmdID, err
 	}
 	cmdID, err = queuePublishingCommand(q, targetHost, payload)
 	if err == nil && decision != "" {

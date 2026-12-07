@@ -18,7 +18,8 @@ func TestCloseManagedPR(t *testing.T) {
 			for _, tc := range []struct {
 				name, state, branch, defaultBranch string
 				protected, absent, fork, moved     bool
-				deleteFails                        bool
+				deleteFails, ambiguous, wrongActor bool
+				resume, moveOnResume, protectAfter bool
 				wantErr                            string
 				writes                             []string
 			}{
@@ -32,7 +33,11 @@ func TestCloseManagedPR(t *testing.T) {
 				{name: "merged", state: "merged", wantErr: "unmerged"},
 				{name: "fork", fork: true, wantErr: "binding"},
 				{name: "moved head", moved: true, wantErr: "head changed"},
-				{name: "partial completion", deleteFails: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
+				{name: "partial completion", deleteFails: true, resume: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
+				{name: "head moves before retry", deleteFails: true, resume: true, moveOnResume: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
+				{name: "ambiguous close", ambiguous: true, wantErr: "could not be attributed", writes: []string{"close"}},
+				{name: "foreign closing actor", wrongActor: true, wantErr: "closure actor", writes: []string{"close"}},
+				{name: "branch becomes protected after close", protectAfter: true, wantErr: "protection", writes: []string{"close"}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					ref := contract.RepoRef{Provider: provider, Host: provider + ".example", Slug: "invented/project"}
@@ -57,10 +62,51 @@ func TestCloseManagedPR(t *testing.T) {
 					if state == "" {
 						state = open
 					}
-					absent := tc.absent
+					absent, moved, deleteFails := tc.absent, tc.moved, tc.deleteFails
+					closeReads := 0
+					const closedAt = "2026-12-07T21:00:00Z"
+					const actor = "invented-fleet"
+					closedBy := actor
+					if tc.wrongActor {
+						closedBy = "invented-other"
+					}
+					retirement := contract.PublishingRetirementReply{State: "new"}
+					checkpoint := func(req contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
+						switch req.Checkpoint {
+						case "lookup":
+						case "begin":
+							if retirement.State != "new" || state != open || req.ProviderRepositoryId == nil || *req.ProviderRepositoryId != 12 {
+								t.Fatalf("invalid retirement intent: %+v", req)
+							}
+							retirement.State, retirement.ProviderRepositoryId = "closing", req.ProviderRepositoryId
+						case "confirm":
+							if retirement.State != "closing" || req.ClosedAt == nil || *req.ClosedAt != closedAt || req.ClosedBy == nil || *req.ClosedBy != actor {
+								t.Fatalf("invalid closure confirmation: %+v", req)
+							}
+							retirement.State, retirement.ClosedAt, retirement.ClosedBy = "closed", req.ClosedAt, req.ClosedBy
+						case "finish":
+							if retirement.State != "closed" || !absent {
+								t.Fatal("retirement finished without observed branch absence")
+							}
+							retirement.State = "done"
+						case "block":
+							retirement.State, retirement.Reason = "blocked", req.Reason
+						default:
+							t.Fatalf("unexpected checkpoint: %+v", req)
+						}
+						return retirement, nil
+					}
 					var writes []string
 					api := func(method, path string, payload, out any) error {
 						switch {
+						case method == http.MethodGet && path == "/user":
+							return closeTestJSON(out, map[string]any{"login": actor, "username": actor})
+						case method == http.MethodPost && path == "/graphql":
+							return closeTestJSON(out, map[string]any{"data": map[string]any{"node": map[string]any{
+								"id": "invented-node", "timelineItems": map[string]any{"nodes": []any{
+									map[string]any{"__typename": "ClosedEvent", "createdAt": closedAt, "actor": map[string]any{"login": closedBy}},
+								}},
+							}}})
 						case method == http.MethodGet && path == repo:
 							defaultBranch := tc.defaultBranch
 							if defaultBranch == "" {
@@ -73,11 +119,20 @@ func TestCloseManagedPR(t *testing.T) {
 								if provider == "gitlab" {
 									expected = "close"
 								}
-								if state != open || payload.(map[string]string)[closeBody] != expected {
+								if state != open || retirement.State != "closing" || payload.(map[string]string)[closeBody] != expected {
 									t.Fatalf("invalid close in state %q: %+v", state, payload)
 								}
 								state = "closed"
 								writes = append(writes, "close")
+								if tc.ambiguous {
+									return errors.New("invented lost close response")
+								}
+							} else if state == "closed" {
+								closeReads++
+							}
+							var closureTime any
+							if state == "closed" {
+								closureTime = closedAt
 							}
 							sourceID := 12
 							if tc.fork {
@@ -87,14 +142,15 @@ func TestCloseManagedPR(t *testing.T) {
 							if provider == "gitlab" {
 								return closeTestJSON(out, map[string]any{"iid": 42, "web_url": prefix + "/-/merge_requests/42",
 									"state": state, "source_project_id": sourceID, "target_project_id": 12,
-									"source_branch": op.Branch, "target_branch": op.Base, "sha": op.Head})
+									"source_branch": op.Branch, "target_branch": op.Base, "sha": op.Head, "closed_at": closureTime,
+									"closed_by": map[string]any{"username": closedBy}})
 							}
 							ghState := state
 							if state == "merged" {
 								ghState = "closed"
 							}
 							return closeTestJSON(out, map[string]any{"number": 42, "html_url": prefix + "/pull/42",
-								"state": ghState, "merged": state == "merged",
+								"state": ghState, "merged": state == "merged", "node_id": "invented-node", "closed_at": closureTime,
 								"head": map[string]any{"ref": op.Branch, "sha": op.Head, "repo": map[string]any{"id": sourceID}},
 								"base": map[string]any{"ref": op.Base, "repo": map[string]any{"id": 12}}})
 						case method == http.MethodGet && path == repo+branch+url.PathEscape(op.Branch):
@@ -102,10 +158,10 @@ func TestCloseManagedPR(t *testing.T) {
 								return errors.New("publisher-provider-http-404")
 							}
 							head := op.Head
-							if tc.moved {
+							if moved {
 								head = strings.Repeat("b", 40)
 							}
-							return closeTestJSON(out, map[string]any{"name": op.Branch, "protected": tc.protected,
+							return closeTestJSON(out, map[string]any{"name": op.Branch, "protected": tc.protected || (tc.protectAfter && state == "closed"),
 								"commit": map[string]any{"id": head, "sha": head}})
 						case method == http.MethodPost && path == repo+comment:
 							if state != "closed" || !absent || payload.(map[string]string)["body"] != op.Body {
@@ -119,17 +175,22 @@ func TestCloseManagedPR(t *testing.T) {
 						}
 					}
 					deleteBranch := func(branch, head string) error {
-						if state != "closed" || absent || branch != op.Branch || head != op.Head {
+						if state != "closed" || retirement.State != "closed" || absent || branch != op.Branch || head != op.Head {
 							t.Fatalf("unexpected deletion for %s at %s in state %s", branch, head, state)
 						}
 						writes = append(writes, "delete")
-						if tc.deleteFails {
+						if deleteFails {
 							return errors.New("invented provider refusal")
 						}
 						absent = true
 						return nil
 					}
-					out, err := CloseManagedPR(ref, op, api, deleteBranch)
+					run := func() (map[string]any, error) {
+						return RunRetirement(ref, op, func(step Operation) (RetirementObservation, error) {
+							return ManagedRetirementStep(ref, step, api, "", deleteBranch)
+						}, checkpoint)
+					}
+					out, err := run()
 					if tc.wantErr != "" {
 						if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 							t.Fatalf("expected %q, got %v", tc.wantErr, err)
@@ -140,8 +201,34 @@ func TestCloseManagedPR(t *testing.T) {
 					if !slices.Equal(writes, tc.writes) {
 						t.Fatalf("writes = %v, want %v", writes, tc.writes)
 					}
+					if tc.resume {
+						deleteFails, moved = false, tc.moveOnResume
+						out, err := run()
+						if tc.moveOnResume {
+							if err == nil || !strings.Contains(err.Error(), "head changed") || absent ||
+								retirement.State != "blocked" || !slices.Equal(writes, tc.writes) {
+								t.Fatalf("retry with moved head: result %+v, error %v, state %s, writes %v", out, err, retirement.State, writes)
+							}
+						} else if err != nil || !absent || !slices.Equal(writes, []string{"close", "delete", "delete", "comment"}) {
+							t.Fatalf("retry did not finish the same retirement: result %+v, error %v, writes %v", out, err, writes)
+						}
+					}
+					if tc.ambiguous {
+						if closeReads == 0 || retirement.State != "blocked" {
+							t.Fatal("lost close response was not reconciled and blocked")
+						}
+						_, err := run()
+						if err == nil || absent || !slices.Equal(writes, tc.writes) {
+							t.Fatalf("ambiguous close replay had effects: error %v, writes %v", err, writes)
+						}
+						retirement = contract.PublishingRetirementReply{State: "new"}
+						out, err := run()
+						if err != nil || out["alreadyClosed"] != true || absent || !slices.Equal(writes, tc.writes) {
+							t.Fatalf("fresh call against an ambiguous closure had effects: result %+v, error %v, writes %v", out, err, writes)
+						}
+					}
 					if tc.wantErr == "" {
-						out, err := CloseManagedPR(ref, op, api, deleteBranch)
+						out, err := run()
 						if err != nil || out["alreadyClosed"] != true || !slices.Equal(writes, tc.writes) {
 							t.Fatalf("replay changed provider state: %+v, %v, writes = %v", out, err, writes)
 						}

@@ -306,7 +306,8 @@ func validOperation(op Operation) bool {
 	case RepublishDraft:
 		return validSHA(op.Head) && validSHA(op.Lease) && op.Head != op.Lease && op.Number > 0
 	case ClosePR:
-		return op.Prefix == "fleet" && ManagedCloseBranch(op.Branch, op.Prefix, op.Base) && op.Number > 0 && validSHA(op.Head)
+		return op.Prefix == "fleet" && ManagedCloseBranch(op.Branch, op.Prefix, op.Base) && op.Number > 0 && validSHA(op.Head) &&
+			(op.RetirementStep == RetireInspect || op.RetirementStep == RetireClose || op.RetirementStep == RetireDelete || op.RetirementStep == RetireComment)
 	case "mark_ready":
 		return true
 	case "record_code_review":
@@ -342,15 +343,23 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		}
 		return err
 	}
-	var result map[string]any
-	switch op.Action {
-	case ClosePR:
+	if op.Action == ClosePR {
 		ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
-		result, err = CloseManagedPR(ref, op, func(method, path string, payload, out any) error {
+		result, err := ManagedRetirementStep(ref, op, func(method, path string, payload, out any) error {
 			return g.rest(ctx, method, path, payload, out)
-		}, func(branch, head string) error {
+		}, Actor, func(branch, head string) error {
 			return deleteRemoteBranch(ctx, branch, head, t)
 		})
+		if err != nil {
+			writeReply(w, Reply{}, err)
+			return
+		}
+		body, err := json.Marshal(result)
+		writeReply(w, Reply{Result: body}, err)
+		return
+	}
+	var result map[string]any
+	switch op.Action {
 	case RepublishDraft:
 		result, err = g.republish(ctx, op, pushPack)
 	case "publish_draft":

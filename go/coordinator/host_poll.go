@@ -837,7 +837,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		if (p.Action == "request_merge" && !contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) &&
 			!projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo})) ||
-			(p.Action == projectpublisher.ClosePR && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV1))) {
+			(p.Action == projectpublisher.ClosePR && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV2))) {
 			return nil, nil
 		}
 		if p.Action == projectpublisher.ClosePR {

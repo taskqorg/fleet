@@ -79,18 +79,22 @@ func Identity() Readiness {
 }
 
 type Operation struct {
-	Prefix      string `json:",omitempty"`
-	Action      string
-	Branch      string
-	Number      int64
-	Base        string
-	Head        string
-	Title       string
-	Body        string
-	Lease       string
-	MergeMethod string
-	Description string
-	TargetURL   string
+	RetirementStep       string `json:",omitempty"`
+	ProviderRepositoryID int64  `json:",omitempty"`
+	ClosedAt             string `json:",omitempty"`
+	ClosedBy             string `json:",omitempty"`
+	Prefix               string `json:",omitempty"`
+	Action               string
+	Branch               string
+	Number               int64
+	Base                 string
+	Head                 string
+	Title                string
+	Body                 string
+	Lease                string
+	MergeMethod          string
+	Description          string
+	TargetURL            string
 }
 
 type Reply struct {
