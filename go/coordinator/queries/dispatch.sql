@@ -346,6 +346,12 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
 -- name: DispQueuedIDs :many
 SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq;
 
+-- name: DispQueuedForFailure :one
+SELECT project_id, task_id FROM execution
+WHERE id=$1 AND host_id IS NULL AND state='preparing' AND kind='agent_run'
+ AND tombstoned_at IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'
+FOR UPDATE;
+
 -- name: DispRouteDecision :exec
 INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner)
 VALUES(@execution_id,sqlc.narg(project_id),sqlc.narg(host_id),@candidates,sqlc.narg(winner));

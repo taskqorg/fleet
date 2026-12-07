@@ -1481,6 +1481,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		return err
 	}
 	st := &dispatchStalls{causes: map[string]dispatchStall{}}
+	var passErr error
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1504,8 +1505,8 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 			return nil
 		})
 		readSpan.End(err)
-		if err != nil {
-			return err
+		if errors.Is(err, errNotFound) {
+			continue // the execution disappeared after the queue snapshot
 		}
 		if skip {
 			continue
@@ -1514,27 +1515,80 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		span.Set("fleet.execution.id", id)
 		if !a.updateDrain.Enter(true) {
 			span.End(nil)
-			return nil
+			return passErr
 		}
-		err = a.store.Write(ectx, nil, locks, func(q *Request) error {
-			pending, current := a.balancePending.Load(), a.balanceEpoch.Load()
-			if pending != 0 || current != balanceEpoch {
-				var err error
-				k, err = loadDispatchContext(q, q.ctx())
-				if err != nil {
-					return err
+		executionError := err != nil
+		if err == nil {
+			err = a.store.Write(ectx, nil, locks, func(q *Request) error {
+				executionError = false
+				pending, current := a.balancePending.Load(), a.balanceEpoch.Load()
+				if pending != 0 || current != balanceEpoch {
+					fresh, err := loadDispatchContext(q, q.ctx())
+					if err != nil {
+						return err
+					}
+					k, balanceEpoch = fresh, current
 				}
-				balanceEpoch = current
-			}
-			return a.dispatchOne(q, id, k, polling, st)
-		})
-		a.updateDrain.Leave()
+				executionError = true
+				return a.dispatchOne(q, id, k, polling, st)
+			})
+		}
 		span.End(err)
 		if err != nil {
+			if executionError && dispatchPermanentError(err) {
+				// Placement's transaction has rolled back, including any start command.
+				failure := err
+				err = a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+					return failDispatchExecution(q, id, failure.Error())
+				})
+				if err != nil {
+					err = fmt.Errorf("quarantine after %v: %w", failure, err)
+				}
+			}
+			if err != nil {
+				st.skipped = true // this execution's stall status is unknown
+				if passErr == nil {
+					passErr = fmt.Errorf("execution %s: %w", id, err)
+				}
+			}
+		}
+		a.updateDrain.Leave()
+	}
+	err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error { return dispatchStallsSet(q, st) })
+	return errors.Join(passErr, err)
+}
+
+func dispatchPermanentError(err error) bool {
+	code := pgCode(err)
+	return code == "P0001" || strings.HasPrefix(code, "23") || errors.Is(err, errNotFound)
+}
+
+func failDispatchExecution(q *Request, id, reason string) error {
+	if err := lockExecutionTask(q, id); err != nil {
+		return err
+	}
+	e, err := q.db().DispQueuedForFailure(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // a concurrent claim or stop won
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := executionTransition(q, id, executionEvent{To: "failed", Observation: "confirmed", Problem: &reason}); err != nil {
+		return err
+	}
+	if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
+		return err
+	}
+	if e.TaskID != nil {
+		if err := wakeTask(q, *e.TaskID); err != nil {
 			return err
 		}
 	}
-	return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error { return dispatchStallsSet(q, st) })
+	return problemRaise(q, "dispatch", Problem{
+		Cause: "dispatch-failure:" + id, Text: reason, ProjectID: deref(e.ProjectID),
+		Data: map[string]string{"executionId": id},
+	})
 }
 
 // dispatchOne places one queued execution, or records why it waits, in q's transaction (dispatchRun).
@@ -1714,8 +1768,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: queued.WaitReason})
 				}
 				var he *HTTPError
-				if !asHTTP(err, &he) {
-					return err // database or transport: retried by the next pass
+				if errors.Is(err, errNotFound) || !asHTTP(err, &he) {
+					return err // dispatchRun handles missing records and database or transport errors after rollback
 				}
 				if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
 					return err
@@ -2656,8 +2710,18 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 					return none, err
 				}
 				if taken {
-					if err := q.db().SessionSetMachineDirector(q.ctx(), db.SessionSetMachineDirectorParams{ID: liveSession.ID, Holder: binding.Holder}); err != nil {
+					// The task may already have been reassigned. Its recorded take must
+					// match this execution before the conversation can follow it.
+					recorded, err := q.db().SessionMachineTakeRecorded(q.ctx(), db.SessionMachineTakeRecordedParams{
+						SessionID: liveSession.ID, Holder: binding.Holder, ExecutionID: e.ID,
+					})
+					if err != nil {
 						return none, err
+					}
+					if recorded {
+						if err := q.db().SessionSetMachineDirector(q.ctx(), db.SessionSetMachineDirectorParams{ID: liveSession.ID, Holder: binding.Holder}); err != nil {
+							return none, err
+						}
 					}
 				}
 			}
