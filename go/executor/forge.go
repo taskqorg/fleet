@@ -1979,7 +1979,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		out := M{
 			"action": "cancel_merge_request", "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
 			"branch": firstStr(pr.HeadRefName, ctx.Branch), "kind": adapter.kind(),
-			"cancelled": cancelled, "alreadyInactive": alreadyInactive,
+			"cancelled": cancelled, "alreadyInactive": alreadyInactive, "autoMergeEnabled": false,
 			"prNumber": pr.Number, "number": pr.Number, "prUrl": pr.URL, "url": pr.URL,
 			"headSha": pr.HeadRefOid,
 		}

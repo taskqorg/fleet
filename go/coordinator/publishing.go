@@ -737,11 +737,17 @@ func keepsInstalledDelivery(item contract.DeliveryItem, rec contract.PublishingR
 func publishingRecordToContract(b *contract.PublishingHostRecord, now string) contract.PublishingRecord {
 	stage := string(contract.DeliveryStagePrOpen)
 	checksState := b.ChecksState
+	autoMerge := b.AutoMergeEnabled
 	switch strings.ToUpper(b.State) {
 	case "MERGED":
 		stage = string(contract.DeliveryStageMerged)
 	case "OPEN":
-		checks, observed := publishingChecks(*b, publishingFacts(*b))
+		facts := publishingFacts(*b)
+		// Older dispatched cancellation receipts only carry the outcome in the result.
+		if autoMerge == nil && deref(b.Action) == "cancel_merge_request" && (facts.Cancelled || facts.AlreadyInactive) {
+			autoMerge = ptr(false)
+		}
+		checks, observed := publishingChecks(*b, facts)
 		if observed && deref(checksState) == "" {
 			switch checks {
 			case contract.ThreadDeliveryStageChecks:
@@ -752,7 +758,7 @@ func publishingRecordToContract(b *contract.PublishingHostRecord, now string) co
 				checksState = ptr("completed")
 			}
 		}
-		if b.AutoMergeEnabled != nil && *b.AutoMergeEnabled {
+		if isTrue(autoMerge) {
 			stage = string(contract.DeliveryStageMqWait)
 		} else if checks == contract.ThreadDeliveryStageChecksFailed {
 			stage = string(contract.DeliveryStagePrFailed)
@@ -777,7 +783,7 @@ func publishingRecordToContract(b *contract.PublishingHostRecord, now string) co
 		HeadSha:           optStr(b.HeadSha),
 		IsDraft:           ptr(b.IsDraft),
 		State:             optStr(b.State),
-		AutoMergeEnabled:  b.AutoMergeEnabled,
+		AutoMergeEnabled:  autoMerge,
 		MergeMethod:       b.MergeMethod,
 		Mergeable:         b.Mergeable,
 		ChecksState:       checksState,
@@ -805,6 +811,8 @@ func threadDeliveryStage(raw []byte) (*contract.ThreadDeliveryStage, error) {
 }
 
 type publishingStatusFacts struct {
+	Cancelled         bool                                         `json:"cancelled"`
+	AlreadyInactive   bool                                         `json:"alreadyInactive"`
 	MergeQueueEntry   *struct{ State string }                      `json:"mergeQueueEntry"`
 	HeadPipeline      *struct{ SHA, Status string }                `json:"headPipeline"`
 	StatusCheckRollup []struct{ Status, Conclusion, State string } `json:"statusCheckRollup"`

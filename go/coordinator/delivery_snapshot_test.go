@@ -277,21 +277,24 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		}}}
 		deliveryMu.Unlock()
 		for _, tc := range []struct {
-			name   string
-			seen   time.Time
-			head   string
-			checks *string
-			want   contract.DeliveryStage
+			name      string
+			seen      time.Time
+			head      string
+			autoMerge *bool
+			checks    *string
+			want      contract.DeliveryStage
 		}{
-			{"older cancellation", openRead.Add(-time.Second), oldHead, nil, contract.DeliveryStageMqCi},
-			{"newer cancellation with completed checks", openRead.Add(time.Second), oldHead, ptr("success"), contract.DeliveryStagePrOpen},
-			{"newer cancellation without check data", openRead.Add(time.Second), oldHead, nil, contract.DeliveryStagePrCi},
-			{"newer cancellation on a different head", openRead.Add(time.Second), newHead, nil, contract.DeliveryStagePrOpen},
+			{"older cancellation", openRead.Add(-time.Second), oldHead, ptr(false), nil, contract.DeliveryStageMqCi},
+			{"newer cancellation with completed checks", openRead.Add(time.Second), oldHead, ptr(false), ptr("success"), contract.DeliveryStagePrOpen},
+			{"newer cancellation without check data", openRead.Add(time.Second), oldHead, ptr(false), nil, contract.DeliveryStagePrCi},
+			{"newer cancellation from an older executor", openRead.Add(time.Second), oldHead, nil, nil, contract.DeliveryStagePrCi},
+			{"newer cancellation on a different head", openRead.Add(time.Second), newHead, ptr(false), nil, contract.DeliveryStagePrOpen},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				receipt := contract.PublishingHostRecord{
 					Provider: "gitlab", Host: host, Repo: repo, Branch: keyedBranch, Number: 42,
-					State: "OPEN", HeadSha: tc.head, AutoMergeEnabled: ptr(false), ChecksState: tc.checks,
+					State: "OPEN", HeadSha: tc.head, AutoMergeEnabled: tc.autoMerge, ChecksState: tc.checks,
+					Action: ptr("cancel_merge_request"), Result: jsonBytes(doc{"cancelled": true}),
 				}
 				pubMu.Lock()
 				pubRecords["fixture"] = cachedPublishingRecord{
