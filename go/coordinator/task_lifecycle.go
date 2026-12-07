@@ -550,11 +550,26 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil || reply && lease.IsZero() {
 		return "", now.Add(5 * time.Second), err
 	}
+	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
+	const pendingReply = "A retained answer still needs reconciliation."
 	if proof.TaskID != "" {
 		if reply && !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
-			return settleExpiredRecovery(q, now, lease, t, latest, "A retained answer still needs reconciliation.")
+			return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 		}
 		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
+		if err == nil && !due.IsZero() && !lease.IsZero() && pr.Stage == string(contract.DeliveryStagePrOpen) {
+			stages, err := taskDeliveryStages(q, []string{t.ID})
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if stage := stages[t.ID]; stage == "" || stage == contract.DeliveryStagePrOpen {
+				reason := idlePR
+				if reply {
+					reason = pendingReply
+				}
+				return settleExpiredRecovery(q, now, lease, t, latest, reason)
+			}
+		}
 		if err != nil || !due.IsZero() || lease.IsZero() || deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err
 		}
@@ -565,12 +580,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	switch {
-	case deliveryInFlight(stage[t.ID]):
+	case deliveryProgressing(stage[t.ID]) || (lease.IsZero() && deliveryInFlight(stage[t.ID])):
 		return "", now.Add(time.Minute), nil
 	case !lease.IsZero():
 		reason := "Review the retained work and delivery evidence."
 		if reply {
-			reason = "A retained answer still needs reconciliation."
+			reason = pendingReply
+		} else if stage[t.ID] == contract.DeliveryStagePrOpen {
+			reason = idlePR
 		} else if stage[t.ID] == "" {
 			awaitsDelivery, err := taskAwaitsDelivery(q, t)
 			if err != nil {
