@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -692,15 +695,9 @@ func modelNames(list any) []string {
 	return out
 }
 
-// Login on the host (inspection mode login, System › Access "Sign in"): the owner pressed Sign in for this binding.
-// The vendor CLI's login (contracts/vocabulary.json loginArgv: codex device auth, claude, agy) starts under the binding's
-// environment with its output in a private file; the command reports the sign-in link and code as soon as the CLI
-// prints them and ends, while the CLI keeps waiting on the host for the owner's sign-in (at most loginWait). Fleet never
-// sees a password; a later status inspection shows the login.
-const (
-	loginWait   = 15 * time.Minute
-	loginPrompt = 60 * time.Second
-)
+// Login on the host starts the vendor CLI under the selected binding. Only output
+// produced before any inbound authorization code can be reported as a prompt.
+const loginPrompt = 60 * time.Second
 
 var (
 	loginURL  = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
@@ -717,13 +714,20 @@ func loginArgvOf(harness string) []string {
 	return nil
 }
 
+type runningAccountLogin struct {
+	proc      *supervise.Proc
+	stdin     io.WriteCloser
+	needsCode atomic.Bool
+	finished  chan contract.AccountObservation
+	command   contract.Command
+}
+
 func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPayload, reg map[string]registryEntry, rerr error) error {
-	cid, _ := idOf(c, "id")
-	execution, _ := idOf(c, "executionId")
 	binding := str0(p.Binding)
 	x, known := reg[binding]
 	o := contract.AccountObservation{AccountId: p.AccountId, Binding: binding, Platform: contract.Platform(platform()), Quota: "unknown", Readiness: "unknown", Reason: "login-started"}
-	prompt := contract.AccountLoginPrompt{State: "failed", StartedAt: nowMs()}
+	e.loginStartedAt = max(nowMs(), e.loginStartedAt+1)
+	prompt := contract.AccountLoginPrompt{State: "failed", StartedAt: e.loginStartedAt}
 	argv := loginArgvOf(p.Harness)
 	switch {
 	case rerr != nil:
@@ -733,30 +737,175 @@ func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPay
 	case len(argv) == 0:
 		o.Reason = "this harness has no login command"
 	default:
+		if err := e.stopBindingLogin(binding); err != nil {
+			return err
+		}
 		o.Readiness = nonEmpty(x.Readiness, "unknown")
 		o.Roots = &contract.AccountRoots{Home: &x.Home, NativeHome: &x.NativeHome, Executable: &x.Executable}
-		prompt = runLogin(x, argv)
-		if prompt.State == "failed" && x.Harness == "claude" {
-			// Claude Code's login takes the code back on its own terminal, which a host login started by Fleet does not have.
-			t := "Claude's login asks for the code back in its own terminal; sign in on the host itself. " + str0(prompt.Text)
-			prompt.Text = &t
+		var active *runningAccountLogin
+		prompt, active = runLogin(e.baseCtx(), x, argv, prompt.StartedAt)
+		o.Login = &prompt
+		if active != nil {
+			if err := e.queueLoginObservation(c, o); err != nil {
+				active.proc.Kill()
+				return err
+			}
+			attempt := contract.AccountLoginAttempt{AccountId: p.AccountId, Binding: binding, StartedAt: prompt.StartedAt}
+			active.command = c
+			active.finished = make(chan contract.AccountObservation, 1)
+			e.accountLogins.Store(attempt, active)
+			errtrack.Go("account.login", func() {
+				final := loginOutcome(prompt.StartedAt, active.proc)
+				active.needsCode.Store(false)
+				active.finished <- loginObservation(o, x, final)
+			})
+			return nil
 		}
+		o = loginObservation(o, x, prompt)
 	}
-	o.Login = &prompt
-	r := contract.AccountReceipt{HostId: e.host, CommandId: cid, ExecutionId: execution, AccountObservation: &o}
-	if err := e.inTx(func() error { return queueTo(e.ex, contract.RouteAccountsReport, r) }); err != nil {
-		return err
+	if o.Login == nil {
+		o.Login = &prompt
 	}
-	return e.finish(c, "completed", "")
+	return e.finishLogin(c, o)
 }
 
-// runLogin starts the login and reads its output file until the CLI printed a link (and its code), ended, or
-// loginPrompt passed. The CLI runs on in its own process group until it ends or loginWait passes.
-func runLogin(x registryEntry, argv []string) contract.AccountLoginPrompt {
-	out := contract.AccountLoginPrompt{State: "failed", StartedAt: nowMs()}
+func (e *executor) stopBindingLogin(binding string) error {
+	var err error
+	e.accountLogins.Range(func(key, value any) bool {
+		if key.(contract.AccountLoginAttempt).Binding != binding {
+			return true
+		}
+		login := value.(*runningAccountLogin)
+		login.needsCode.Store(false)
+		login.proc.Kill()
+		_ = login.proc.Wait()
+		err = e.finish(login.command, "stopped", "")
+		if err == nil {
+			e.accountLogins.Delete(key)
+		}
+		return err == nil
+	})
+	return err
+}
+
+func loginObservation(o contract.AccountObservation, x registryEntry, prompt contract.AccountLoginPrompt) contract.AccountObservation {
+	o.Login = &prompt
+	if prompt.State == "signed-in" {
+		o.Reason = "ready"
+		o.NativeLoginObserved = loginObserved(x)
+		o.Models = probeModels(x)
+	} else {
+		o.Readiness, o.Reason = "unknown", "login-failed"
+	}
+	return o
+}
+
+func (e *executor) queueLoginObservation(c contract.Command, o contract.AccountObservation) error {
+	cid, _ := idOf(c, "id")
+	execution, _ := idOf(c, "executionId")
+	r := contract.AccountReceipt{HostId: e.host, CommandId: cid, ExecutionId: execution, AccountObservation: &o}
+	return queueTo(e.ex, contract.RouteAccountsReport, r)
+}
+
+func (e *executor) finishLogin(c contract.Command, o contract.AccountObservation) error {
+	return e.inTx(func() error {
+		if err := e.queueLoginObservation(c, o); err != nil {
+			return err
+		}
+		return e.finish(c, "completed", "")
+	})
+}
+
+func (e *executor) activeAccountLogins() []contract.AccountLoginAttempt {
+	var active []contract.AccountLoginAttempt
+	e.accountLogins.Range(func(key, value any) bool {
+		login := value.(*runningAccountLogin)
+		if login.needsCode.Load() {
+			active = append(active, key.(contract.AccountLoginAttempt))
+		}
+		return true
+	})
+	return active
+}
+
+func (e *executor) deliverLoginCodes(deliveries []contract.AccountLoginDelivery) {
+	for _, delivery := range deliveries {
+		v, ok := e.accountLogins.Load(delivery.Attempt)
+		if !ok || !contract.ValidAccountLoginCode(delivery.Code) {
+			continue
+		}
+		login := v.(*runningAccountLogin)
+		if login.needsCode.CompareAndSwap(true, false) {
+			_, err := io.WriteString(login.stdin, delivery.Code+"\n")
+			login.stdin.Close()
+			if err != nil {
+				login.proc.Kill()
+			}
+		}
+	}
+}
+
+func (e *executor) finishAccountLogins() error {
+	var err error
+	e.accountLogins.Range(func(key, value any) bool {
+		login := value.(*runningAccountLogin)
+		select {
+		case o := <-login.finished:
+			err = e.finishLogin(login.command, o)
+			if err == nil {
+				e.accountLogins.Delete(key)
+			} else {
+				login.finished <- o
+			}
+		default:
+		}
+		return err == nil
+	})
+	return err
+}
+
+// loginOutput captures the initial prompt in memory and discards all subsequent CLI output.
+type loginOutput struct {
+	mu      sync.Mutex
+	initial bytes.Buffer
+	sealed  bool
+	changed chan struct{}
+}
+
+func (o *loginOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.sealed {
+		const promptBytes = 32 * 1024
+		if left := promptBytes - o.initial.Len(); left > 0 {
+			o.initial.Write(p[:min(left, len(p))])
+		}
+		select {
+		case o.changed <- struct{}{}:
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+func (o *loginOutput) text() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return ansiEsc.ReplaceAllString(o.initial.String(), "")
+}
+
+func (o *loginOutput) seal() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sealed = true
+	o.initial = bytes.Buffer{}
+}
+
+func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int64) (contract.AccountLoginPrompt, *runningAccountLogin) {
+	out := contract.AccountLoginPrompt{State: "failed", StartedAt: startedAt}
 	executable, managed, err := managedExecutable(x.Harness, x.Executable, "")
 	if err != nil {
-		return withText(out, err.Error())
+		return withText(out, err.Error()), nil
 	}
 	x.Executable, x.ReleaseManaged = executable, managed
 	cmd := probeCmd(x, argv...)
@@ -766,56 +915,84 @@ func runLogin(x registryEntry, argv []string) contract.AccountLoginPrompt {
 			setEnv(cmd, "HOME", x.CredentialHome)
 		}
 	}
-	log := filepath.Join(x.Home, ".fleet-login.log")
-	f, err := os.OpenFile(log, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return withText(out, err.Error())
+		return withText(out, "Could not open input for the host login."), nil
 	}
-	cmd.Stdout, cmd.Stderr = f, f
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
-	f.Close()
+	output := loginOutput{changed: make(chan struct{}, 1)}
+	defer output.seal()
+	cmd.Stdout, cmd.Stderr = &output, &output
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: contract.AccountLoginWindow, KillLeftovers: true})
 	if err != nil {
-		return withText(out, err.Error())
+		stdin.Close()
+		return withText(out, "Could not start the host login."), nil
 	}
-	ended := make(chan error, 1)
-	errtrack.Go("account.login", func() {
-		t := time.AfterFunc(loginWait, func() { proc.Kill() })
-		ended <- proc.Wait()
-		t.Stop()
+	stop := context.AfterFunc(ctx, proc.Kill)
+	errtrack.Go("account.login.cleanup", func() {
+		<-proc.Done()
+		stop()
 	})
-	deadline := time.Now().Add(loginPrompt)
-	var urlSeen time.Time
-	for time.Now().Before(deadline) {
-		b, _ := os.ReadFile(log)
-		text := ansiEsc.ReplaceAllString(string(b), "")
-		u, code := loginURL.FindString(text), loginCode.FindString(text)
+	deadline := time.NewTimer(loginPrompt)
+	defer deadline.Stop()
+	var linkGrace *time.Timer
+	var linkReady <-chan time.Time
+	delayPassed := false
+	defer func() {
+		if linkGrace != nil {
+			linkGrace.Stop()
+		}
+	}()
+	for {
+		text := output.text()
+		u, deviceCode := loginURL.FindString(text), loginCode.FindString(text)
+		if u != "" {
+			if linkGrace == nil {
+				linkGrace = time.NewTimer(3 * time.Second)
+				linkReady = linkGrace.C
+			}
+			asksCode := strings.Contains(strings.ToLower(text), "paste code here")
+			if asksCode || (x.Harness != "claude" && deviceCode != "") || delayPassed {
+				select {
+				case <-proc.Done():
+					return loginOutcome(out.StartedAt, proc), nil
+				default:
+				}
+				out.State, out.Url = "waiting", &u
+				active := &runningAccountLogin{proc: proc, stdin: stdin}
+				needsCode := x.Harness == "claude" || asksCode
+				if needsCode {
+					out.NeedsCode = &needsCode
+					active.needsCode.Store(true)
+				} else if deviceCode != "" {
+					out.Code = &deviceCode
+				}
+				return out, active
+			}
+		}
 		select {
-		case werr := <-ended:
-			out = withText(out, text)
-			if u != "" {
-				out.Url = &u
-			}
-			if werr == nil {
-				out.State = "signed-in"
-			}
-			return out
-		default:
+		case <-proc.Done():
+			return loginOutcome(out.StartedAt, proc), nil
+		case <-deadline.C:
+			proc.Kill()
+			return withText(out, "The host login printed no sign-in link within a minute."), nil
+		case <-linkReady:
+			delayPassed = true
+		case <-output.changed:
 		}
-		if u != "" && urlSeen.IsZero() {
-			urlSeen = time.Now()
-		}
-		if u != "" && (code != "" || time.Since(urlSeen) > 3*time.Second) {
-			out = withText(out, text)
-			out.State, out.Url = "waiting", &u
-			if code != "" {
-				out.Code = &code
-			}
-			return out
-		}
-		time.Sleep(300 * time.Millisecond)
 	}
-	b, _ := os.ReadFile(log)
-	return withText(out, "the login printed no sign-in link within a minute: "+ansiEsc.ReplaceAllString(string(b), ""))
+}
+
+func loginOutcome(startedAt int64, proc *supervise.Proc) contract.AccountLoginPrompt {
+	out := contract.AccountLoginPrompt{State: "failed", StartedAt: startedAt}
+	switch {
+	case proc.Wait() == nil:
+		out.State = "signed-in"
+	case proc.TimedOut():
+		out = withText(out, "The host login expired. Start sign-in again.")
+	default:
+		out = withText(out, "The host could not complete sign-in.")
+	}
+	return out
 }
 
 // withText: the last lines of the CLI's output, at most 500 characters.

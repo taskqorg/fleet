@@ -60,6 +60,9 @@ type executor struct {
 	loadPressure  contract.HostLoad // swap, compressor, tmpfs and top consumers, sampled with memory
 	loadMemTotal  float64
 	loadMemOK     bool
+
+	accountLogins  sync.Map // AccountLoginAttempt -> *runningAccountLogin
+	loginStartedAt int64    // last login timestamp allocated by the process loop
 }
 
 // inTx runs fn with every journal write of the executor inside one transaction.
@@ -498,7 +501,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	}
 	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(),
-		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, Load: e.sampleHostLoad()}
+		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	update := localUpdateState(e.root)
 	body.Update = update.Last
 	if diagnoseNext.Swap(false) {
@@ -597,6 +600,10 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			return nil, nil, signalErr
 		}
 	}
+	if reply != nil {
+		e.deliverLoginCodes(reply.AccountLoginCodes)
+		reply.AccountLoginCodes = nil
+	}
 	_, err := answerValue(a)
 	if flush {
 		return reply, nil, err
@@ -654,6 +661,9 @@ func (e *executor) tick() error {
 }
 
 func (e *executor) tickProcesses() error {
+	if err := e.finishAccountLogins(); err != nil {
+		return err
+	}
 	for execution, l := range e.live {
 		done, err := e.tickOne(execution, l)
 		if err != nil {

@@ -4,12 +4,13 @@
 // flows (a key, a host login, a monthly limit) open in the same work area. Every fact and write is an operation agents
 // call too (access_status, access_check, access_onboard, connections_key_add, account_login_handoff). A check is
 // read-only and never starts a login.
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import {
-  AgeChip, Button, Choice, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, KvRow, Skeleton, StateBadge, TableRow, TextField,
+  AgeChip, Button, Choice, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TableRow, TextField,
   copyText, focusOnMount,
 } from '../../../packages/ui/src/index.ts';
-import { op, type Ops } from '../api.ts';
+import { op, OpError, type Ops } from '../api.ts';
+import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
 import { useOp } from '../store.ts';
 import { AccessServers, useAccessGrants } from './access-grants.tsx';
 import { MachineAccess } from './machine-access.tsx';
@@ -33,7 +34,7 @@ const needsYou = (s: Item['state']) => s === 'failing' || s === 'needs-login' ||
 
 type Flow =
   | { kind: 'key'; provider?: string; target?: Item; trigger?: HTMLElement }
-  | { kind: 'login'; item: Item; hostId?: string; binding?: string }
+  | { kind: 'login'; item: Item; hostId?: string; returnTo?: PaneSnapshot }
   | { kind: 'limit'; item: Item };
 
 export function Access(props: { onOpen: (path: string) => void }) {
@@ -44,6 +45,9 @@ export function Access(props: { onOpen: (path: string) => void }) {
   const [flow, setFlow] = createSignal<Flow | null>(null);
   const [checking, setChecking] = createSignal<string | null>(null);
   const [err, setErr] = createSignal('');
+  let page: HTMLElement | undefined;
+  let stopRestore: (() => void) | undefined;
+  onCleanup(() => stopRestore?.());
   const items = createMemo(() => status.data?.items ?? []);
   const check = (it: Item) => {
     setChecking(it.id); setErr('');
@@ -62,7 +66,10 @@ export function Access(props: { onOpen: (path: string) => void }) {
     const n = it.next;
     if (!n) return;
     switch (n.action) {
-      case 'login': return setFlow({ kind: 'login', item: it, hostId: n.hostId, binding: n.binding });
+      case 'login': return setFlow({
+        kind: 'login', item: it, hostId: n.hostId,
+        returnTo: capturePane(event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined),
+      });
       case 'add-key': case 'add-connection': return setFlow({
         kind: 'key', provider: it.provider, target: it.id.startsWith('connection:') ? it : undefined,
         trigger: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined,
@@ -80,7 +87,7 @@ export function Access(props: { onOpen: (path: string) => void }) {
     else setFlow({ kind: 'key', provider: it.provider });
   };
 
-  return <article class="detail" data-ui="detail" tabindex={-1} aria-label="Access">
+  return <article ref={el => { page = el; }} class="detail" data-ui="detail" tabindex={-1} aria-label="Access">
     <DetailHead crumb="system · access" title="Accounts & keys"
       state={<Show when={status.data} fallback={<span class="muted">Reading…</span>}>{s =>
         <span class="muted">{s().counts.works} work · <span class={s().counts.needYou ? 't-attention' : undefined}>{s().counts.needYou} need you</span> · {s().counts.notAdded} not added</span>}</Show>}
@@ -101,7 +108,18 @@ export function Access(props: { onOpen: (path: string) => void }) {
           focusOnMount(keyFlow.trigger ?? null);
         }} />}
       </Match>
-      <Match when={f().kind === 'login'}><LoginFlow flow={f() as Flow & { kind: 'login' }} onDone={() => { setFlow(null); status.reload(); }} /></Match>
+      <Match when={f().kind === 'login' && f() as Flow & { kind: 'login' }} keyed>{loginFlow =>
+        <LoginFlow flow={loginFlow} onDone={() => {
+          setFlow(null);
+          stopRestore?.();
+          void status.refresh().catch(() => {}).then(() => {
+            const pane = page?.closest<HTMLElement>('.work-route');
+            if (pane?.isConnected && loginFlow.returnTo && !flow() && document.activeElement === document.body) {
+              stopRestore = restorePane(pane, loginFlow.returnTo);
+            }
+          });
+        }} />}
+      </Match>
       <Match when={f().kind === 'limit'}><LimitFlow flow={f() as Flow & { kind: 'limit' }} onDone={() => { setFlow(null); status.reload(); }} /></Match>
     </Switch>}</Show>
     <Show when={status.data} fallback={<Skeleton rows={8} />}>
@@ -122,9 +140,9 @@ export function Access(props: { onOpen: (path: string) => void }) {
                   <span class={c().ok ? 'muted' : 't-danger'} data-tip={c().text}><AgeChip t={c().at} /></span>}</Show></td>
                 <td onClick={e => e.stopPropagation()}>
                   <Show when={it.next} fallback={<Show when={it.state !== 'not-added'}>
-                    <Button label={checking() === it.id ? 'Checking' : 'Check'} kind="quiet" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(it)} />
+                    <Button label={checking() === it.id ? 'Checking' : 'Check'} returnKey={it.id} kind="quiet" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(it)} />
                   </Show>}>{n =>
-                    <Button label={n().label} kind={needsYou(it.state) ? 'primary' : 'quiet'} disabledReason={checking() === it.id ? 'Checking' : undefined} onClick={e => next(it, e)} />}
+                    <Button label={n().label} returnKey={it.id} kind={needsYou(it.state) ? 'primary' : 'quiet'} disabledReason={checking() === it.id ? 'Checking' : undefined} onClick={e => next(it, e)} />}
                   </Show>
                   <Show when={it.id.startsWith('connection:')}>
                     <Button label="Limit" icon="gauge" iconOnly kind="quiet" onClick={() => setFlow({ kind: 'limit', item: it })} />
@@ -225,46 +243,136 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
  * the host printed; the owner signs in in the browser and Fleet never sees the password. */
 function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }) {
   const it = () => props.flow.item;
-  const accountId = () => it().id.slice('account:'.length);
   const [host, setHost] = createSignal(props.flow.hostId ?? it().hosts?.[0]?.hostId ?? '');
-  const binding = () => props.flow.binding ?? it().hosts?.find(h => h.hostId === host())?.binding;
-  // started: the host's previous prompt time at Sign in (0: none); a newer prompt is this login's (host clock only).
+  const selected = () => it().hosts?.find(h => h.hostId === host());
+  const target = () => ({
+    accountId: it().id.slice('account:'.length),
+    hostId: host(),
+    binding: selected()?.binding ?? '',
+  });
   const [started, setStarted] = createSignal<number | null>(null);
+  const [starting, setStarting] = createSignal(false);
+  const [checking, setChecking] = createSignal(false);
   const [err, setErr] = createSignal('');
-  // While a login runs the host reports its link: reread every 3 s until it shows (access_status, the same read agents use).
+  const [code, setCode] = createSignal('');
+  const [sending, setSending] = createSignal(false);
+  const [submitted, setSubmitted] = createSignal(false);
+  const [restart, setRestart] = createSignal(false);
+  const flowRequest = new AbortController();
+  onCleanup(() => flowRequest.abort());
+  // Only the active sign-in form rereads Access while the host is working.
   const live = useOp('access_status', () => (started() !== null ? {} : null), { every: 3000 });
+  const observed = () => live.data?.items.find(i => i.id === it().id)?.hosts?.find(
+    x => x.hostId === host() && x.binding === target().binding,
+  )?.login;
   const prompt = createMemo(() => {
     const before = started();
-    const h = live.data?.items.find(i => i.id === it().id)?.hosts?.find(x => x.hostId === host());
-    return before !== null && h?.login && h.login.startedAt > before ? h.login : null;
+    const current = observed();
+    return before !== null && current && current.startedAt > before ? current : null;
   });
-  const start = () => {
+  const needsCode = () => prompt()?.needsCode ?? /paste code here/i.test(prompt()?.text ?? '');
+  const start = async () => {
+    const where = target();
+    const before = observed() ?? selected()?.login;
     setErr('');
-    const before = it().hosts?.find(x => x.hostId === host())?.login?.startedAt ?? 0;
-    void op('access_onboard', { kind: 'login', accountId: accountId(), hostId: host(), ...(binding() ? { binding: binding()! } : {}), start: true })
-      .then(() => setStarted(before), e => setErr(String(e.message ?? e)));
+    setCode('');
+    setSubmitted(false);
+    setRestart(false);
+    setStarting(true);
+    try {
+      await op('access_onboard', { kind: 'login', ...where, start: true }, { signal: flowRequest.signal });
+      setStarted(before?.startedAt ?? 0);
+    } catch (e) {
+      setErr(e instanceof OpError ? e.message : 'Could not start sign-in.');
+    } finally {
+      setStarting(false);
+    }
   };
-  const recheck = () => void op('access_check', { id: it().id }).then(props.onDone, props.onDone);
+  const submit = async () => {
+    const current = prompt();
+    const value = code().trim();
+    if (!current || current.state !== 'waiting' || !value || sending() || submitted() || restart()) return;
+    setCode('');
+    setErr('');
+    setSending(true);
+    try {
+      await op('access_onboard', { kind: 'login', ...target(), startedAt: current.startedAt, code: value }, { signal: flowRequest.signal });
+      setSubmitted(true);
+    } catch (e) {
+      if (e instanceof OpError && e.status === 409) {
+        setRestart(true);
+        setErr('This login is no longer waiting for a code. Start sign-in again if needed.');
+      } else {
+        setErr('Fleet could not confirm the code submission. Check the sign-in status before trying again.');
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+  const recheck = async () => {
+    setChecking(true);
+    setErr('');
+    try {
+      await op('access_check', { id: it().id }, { signal: flowRequest.signal });
+      props.onDone();
+    } catch (e) {
+      setErr(e instanceof OpError ? e.message : 'Could not check the account.');
+    } finally {
+      setChecking(false);
+    }
+  };
+  let checked: number | undefined;
+  let displayed: number | undefined;
+  createEffect(prompt, current => {
+    if (current && displayed !== current.startedAt) {
+      displayed = current.startedAt;
+      setCode('');
+      setSubmitted(false);
+    }
+    if (current?.state === 'signed-in' && checked !== current.startedAt) {
+      checked = current.startedAt;
+      void recheck();
+    }
+  });
   return <DetailSection title={`Sign in ${it().name}`}>
     <div class="stack sys-form">
-      <Show when={(it().hosts ?? []).length} fallback={<span class="muted">No host has a login place for this account yet. Add the account on a host first (System › Hosts).</span>}>
-        <Choice label="Host" options={(it().hosts ?? []).map(h => ({ id: h.hostId, label: h.hostId }))} value={host()} onChange={v => { setHost(v); setStarted(null); }} />
+      <Show when={started() === null}>
+        <Show when={(it().hosts ?? []).length} fallback={<span class="muted">No host has a login place for this account yet. Add the account on a host first (System › Hosts).</span>}>
+          <Choice label="Host" options={(it().hosts ?? []).map(h => ({ id: h.hostId, label: h.hostId }))} value={host()} onChange={v => { if (!starting()) setHost(v); }} />
+        </Show>
+        <span class="muted">Sign in as {it().name} on the provider’s page. Enter your password there.</span>
       </Show>
-      <span class="muted">Fleet starts {it().guide?.login ?? 'the login'} on {host() || 'the host'} only when you press Sign in. Sign in as {it().name}; Fleet never sees the password.</span>
       <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
       <Show when={started() !== null} fallback={<div class="res-bar">
-        <Button label={`Sign in on ${host() || 'host'}`} kind="primary" disabledReason={host() ? undefined : 'Pick a host'} onClick={start} />
+        <Button label={`Sign in on ${host() || 'host'}`} kind="primary" busy={starting()} disabledReason={target().binding ? undefined : 'Pick a host with a binding'} onClick={() => void start()} />
         <Button label="Cancel" kind="quiet" onClick={props.onDone} /></div>}>
-        <Show when={prompt()} fallback={<span class="t-running">Waiting for the host…</span>}>{p => <Switch>
+        <Show when={prompt()} fallback={<span class="t-running" role="status">Waiting for the host…</span>}>{p => <Switch>
           <Match when={p().state === 'waiting'}>
-            <Show when={p().url}>{u => <KvRow icon="external-link" label="Open" value={<a href={u()} target="_blank" rel="noopener">{u()}</a>} />}</Show>
-            <Show when={p().code}>{c => <KvRow icon="shield" label="Code" value={<code>{c()}</code>} meta={<Button label="Copy" icon="copy" iconOnly kind="quiet" onClick={() => copyText(c())} />} />}</Show>
-            <span class="muted">The host waits up to 15 minutes for you to finish. Then press Check.</span>
+            <Show when={p().url}>{u => <KvRow icon="external-link" label="Open" value={<a href={u()} target="_blank" rel="noopener noreferrer">Provider sign-in</a>} />}</Show>
+            <Show when={needsCode()} fallback={
+              <Show when={p().code}>{c => <KvRow icon="shield" label="Device code" value={<code>{c()}</code>} meta={<Button label="Copy" icon="copy" iconOnly kind="quiet" onClick={() => copyText(c())} />} />}</Show>
+            }>
+              <Show when={!restart() && !submitted()} fallback={<Show when={submitted()}><span class="t-running" role="status">Waiting for the host to finish sign-in…</span></Show>}>
+                <InlineForm cls="stack" postAction="/api/ops/access_onboard" label="Submit authorization code"
+                  onSubmit={event => { event.preventDefault(); void submit(); }}>
+                  <TextField name="code" label="Authorization code" type="password" value={code()} onChange={setCode} disabledReason={sending() ? 'Sending code' : undefined} />
+                  <div class="res-bar">
+                    <Button type="submit" label="Submit code" kind="primary" busy={sending()} disabledReason={code().trim() || sending() ? undefined : 'Paste the authorization code'} />
+                  </div>
+                </InlineForm>
+              </Show>
+            </Show>
+            <span class="muted">The host waits up to 15 minutes for you to finish.</span>
           </Match>
-          <Match when={p().state === 'signed-in'}><span class="t-success">The host's login ended without an error. Press Check.</span></Match>
-          <Match when={p().state === 'failed'}><ErrorBanner text={p().text ?? 'The login did not start on the host.'} /></Match>
+          <Match when={p().state === 'signed-in'}><span class="t-success" role="status">{checking() ? 'Signed in. Checking the account…' : 'Signed in.'}</span></Match>
+          <Match when={p().state === 'failed'}><ErrorBanner text={p().text ?? 'The host could not complete sign-in.'} /></Match>
         </Switch>}</Show>
-        <div class="res-bar"><Button label="Check" kind="primary" onClick={recheck} /><Button label="Close" kind="quiet" onClick={props.onDone} /></div>
+        <div class="res-bar">
+          <Show when={prompt()?.state === 'waiting' && !needsCode()}><Button label="Check" busy={checking()} onClick={() => void recheck()} /></Show>
+          <Show when={restart() || prompt()?.state === 'failed'}><Button label="Start sign-in again" busy={starting()} onClick={() => void start()} /></Show>
+          <Show when={prompt()?.state === 'signed-in' && !checking() && err()}><Button label="Retry check" onClick={() => void recheck()} /></Show>
+          <Button label="Close" kind="quiet" onClick={props.onDone} />
+        </div>
       </Show>
     </div>
   </DetailSection>;

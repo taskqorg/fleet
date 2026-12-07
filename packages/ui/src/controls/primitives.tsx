@@ -23,7 +23,7 @@ export function Icon(p: { name: IconName; label?: string }) {
 
 type ButtonProps = {
   label: string; icon?: IconName; iconOnly?: boolean; kind?: 'primary' | 'default' | 'quiet' | 'attention' | 'danger';
-  kbd?: string; cls?: string; rowLink?: boolean; busy?: boolean; disabledReason?: string; tip?: string; pressed?: boolean;
+  type?: 'button' | 'submit'; kbd?: string; cls?: string; rowLink?: boolean; busy?: boolean; disabledReason?: string; tip?: string; pressed?: boolean;
   /** A fuller accessible name than the visible label ("Wake Release manager"). */
   name?: string;
   returnKey?: string;
@@ -33,6 +33,7 @@ export function Button(p: ButtonProps) {
   const disabled = () => !!(p.busy || p.disabledReason);
   return (
     <SdkButton
+      type={p.type}
       data-ui="button"
       class={['btn', p.kind ?? 'default', { 'icon-only': !!p.iconOnly, 'row-link': !!p.rowLink, busy: !!p.busy }, p.cls]}
       disabled={disabled()}

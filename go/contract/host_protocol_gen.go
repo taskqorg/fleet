@@ -126,9 +126,35 @@ func (v *AccountInspectPayload) Validate() error {
 	return nil
 }
 
-// AccountLoginPrompt: A login the owner started on this host (inspection mode login): the vendor CLI's sign-in link and code as it printed them, for the owner to open; the CLI keeps waiting on the host until the sign-in completes or 15 minutes pass. Fleet never sees the password; the code is the CLI's one-time device code.
+type AccountLoginAttempt struct {
+	AccountId string `json:"accountId"`
+	Binding   string `json:"binding"`
+	StartedAt int64  `json:"startedAt"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountLoginAttempt) Validate() error {
+	return nil
+}
+
+// AccountLoginDelivery: One-time stdin input returned only to the authenticated polling executor. Never journaled.
+type AccountLoginDelivery struct {
+	Attempt AccountLoginAttempt `json:"attempt"`
+	Code    string              `json:"code"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountLoginDelivery) Validate() error {
+	if err := Check(&v.Attempt, "attempt"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// AccountLoginPrompt: A login the owner started on this host (inspection mode login): the vendor CLI's sign-in link and code as it printed them, for the owner to open; the CLI keeps waiting on the host until the sign-in completes or 15 minutes pass. Fleet never sees the password; code is a device code the CLI printed for entry on the provider page. needsCode asks the person to send the provider-issued authorization code back to the CLI.
 type AccountLoginPrompt struct {
 	Code      *string `json:"code,omitempty"`
+	NeedsCode *bool   `json:"needsCode,omitempty"`
 	StartedAt int64   `json:"startedAt"`
 	State     string  `json:"state"`
 	Text      *string `json:"text,omitempty"`
@@ -2643,15 +2669,21 @@ func (v Platform) Valid() bool {
 }
 
 type PollReply struct {
-	AutoUpdate             *string   `json:"autoUpdate,omitempty"`
-	Commands               []Command `json:"commands"`
-	Diagnose               *bool     `json:"diagnose,omitempty"`
-	InventoryDiagnosticAck *int64    `json:"inventoryDiagnosticAck,omitempty"`
-	Target                 *string   `json:"target,omitempty"`
+	AccountLoginCodes      []AccountLoginDelivery `json:"accountLoginCodes,omitempty"`
+	AutoUpdate             *string                `json:"autoUpdate,omitempty"`
+	Commands               []Command              `json:"commands"`
+	Diagnose               *bool                  `json:"diagnose,omitempty"`
+	InventoryDiagnosticAck *int64                 `json:"inventoryDiagnosticAck,omitempty"`
+	Target                 *string                `json:"target,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *PollReply) Validate() error {
+	for i := range v.AccountLoginCodes {
+		if err := Check(&v.AccountLoginCodes[i], "accountLoginCodes"); err != nil {
+			return err
+		}
+	}
 	if v.Commands == nil {
 		return Missing("commands")
 	}
@@ -2664,6 +2696,7 @@ func (v *PollReply) Validate() error {
 }
 
 type PollRequest struct {
+	ActiveAccountLogins    []AccountLoginAttempt      `json:"activeAccountLogins,omitempty"`
 	ActiveExecutions       []string                   `json:"activeExecutions"`
 	BrowserProductionReady *bool                      `json:"browserProductionReady,omitempty"`
 	BrowserTargets         []BrowserTargetObservation `json:"browserTargets,omitempty"`
@@ -2688,6 +2721,11 @@ type PollRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *PollRequest) Validate() error {
+	for i := range v.ActiveAccountLogins {
+		if err := Check(&v.ActiveAccountLogins[i], "activeAccountLogins"); err != nil {
+			return err
+		}
+	}
 	if v.ActiveExecutions == nil {
 		return Missing("activeExecutions")
 	}

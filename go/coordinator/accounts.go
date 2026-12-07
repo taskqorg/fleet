@@ -51,7 +51,7 @@ func init() {
 		if !allowed {
 			return nil, fail(403, "Account observations need an owner-held host")
 		}
-		return accountReport(q, b, q.hostID())
+		return accountReport(q, b, q.hostID(), "")
 	})
 }
 
@@ -566,6 +566,7 @@ type accountInspectionPayload struct {
 	Binding     *string         `json:"binding"`
 	CreatedAt   json.RawMessage `json:"createdAt,omitempty"`
 	LoginAction *string         `json:"loginAction,omitempty"`
+	Mode        string          `json:"mode,omitempty"`
 }
 
 // accountInspectionRec: an inspection as stored (account_inspection); accountInspectionView adds its execution's state.
@@ -737,7 +738,7 @@ func accountCreate(q *Request, r *contract.AccountCreateRequest) (any, error) {
 		return nil, fail(403, "Only the owner creates a subscription for another person")
 	}
 	kind, plan, comment := "personal", deref(r.Plan), deref(r.Comment)
-	login := "Native login on the holder's host, under its protected binding environment: " + loginCommands[harness] + ". Never paste codes or tokens into Fleet. Inspect an existing authorized login first; creation does not authenticate."
+	login := "Sign in from System › Access. Fleet starts " + loginCommands[harness] + " under the protected binding on the selected host. Creating the account does not sign it in."
 	a := accountRec{ID: newID(), Name: r.Name, Harness: harness, Holder: holder, Intake: "all",
 		accountPayload: accountPayload{Kind: &kind, Plan: &plan, Comment: &comment, Login: &login,
 			Take: json.RawMessage(`{"projects":[]}`), SwitchPct: json.RawMessage("null"), CreatedAt: jsonBytes(nowMs()), Bindings: []json.RawMessage{}}}
@@ -813,7 +814,7 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 		return nil, err
 	}
 	for _, x := range olds {
-		if login == "" && x.AccountID == a.ID && x.HostID == host && sameText(x.Binding, binding) {
+		if login == "" && x.Mode != "login" && x.AccountID == a.ID && x.HostID == host && sameText(x.Binding, binding) {
 			e, err := accountInspectionExecution(q, x.ID)
 			if err != nil {
 				return nil, err
@@ -836,7 +837,7 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	}
 	action := "Read-only inspection; no authentication changes. Await host result, then explicit login handoff only if needed."
 	r := accountInspectionRec{ID: newID(), AccountID: a.ID, HostID: host, ExecutionID: id,
-		accountInspectionPayload: accountInspectionPayload{Binding: binding, CreatedAt: jsonBytes(nowMs()), LoginAction: &action}}
+		accountInspectionPayload: accountInspectionPayload{Binding: binding, CreatedAt: jsonBytes(nowMs()), LoginAction: &action, Mode: mode}}
 	return r, q.db().AccountInspectionPut(q.ctx(), db.AccountInspectionPutParams{
 		ID:          r.ID,
 		AccountID:   &r.AccountID,
@@ -1026,7 +1027,7 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 	interaction := "Login need is not established: inspect status first; missing executable/config requires host provisioning."
 	if reasonText == "login-absent" && len(loginArgv[a.Harness]) > 0 {
 		command = loginArgv[a.Harness]
-		interaction = "On the selected host, run this executable/argv with exactly the displayed host-owned environment, complete the native flow locally, then Recheck. Never paste credentials/codes into Fleet."
+		interaction = "Open System › Access and sign in on the selected host. Enter your password only on the provider page. If Fleet requests the provider's authorization code, submit it in the sign-in form."
 	} else if existing != nil && deref(existing.Readiness) == "ready" {
 		interaction = "Existing ready binding: no login needed; recheck metadata only."
 	}
@@ -1184,7 +1185,7 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 	return a, accountPut(q, a)
 }
 
-var checkReasons = []string{"ready", "login-started", "login-absent", "executable-missing", "binding-unprovisioned", "binding-absent", "status-unknown", "catalogue-only", "configuration-error"}
+var checkReasons = []string{"ready", "login-started", "login-failed", "login-absent", "executable-missing", "binding-unprovisioned", "binding-absent", "status-unknown", "catalogue-only", "configuration-error"}
 
 // accountLastCheck: a binding's last check as accountReport writes it.
 type accountLastCheck struct {
@@ -1211,14 +1212,13 @@ type accountBindingOut struct {
 	Models           []string         `json:"models,omitempty"`
 	ModelsObservedAt *int64           `json:"modelsObservedAt,omitempty"`
 	RejectedModels   map[string]int64 `json:"rejectedModels,omitempty"`
-	// The sign-in link and code of a login the owner started on this host (System › Access); the next status inspection
-	// drops it.
+	// The latest sign-in prompt and outcome. Status inspections update readiness independently.
 	Login              *contract.AccountLoginPrompt `json:"login,omitempty"`
 	QuotaIdentityAfter *int64                       `json:"quotaIdentityAfter,omitempty"`
 }
 
 // accountReport: a host's observation of one binding of a subscription.
-func accountReport(q *Request, b *contract.AccountObservation, host string) (any, error) {
+func accountReport(q *Request, b *contract.AccountObservation, host, loginExecutor string) (any, error) {
 	a, err := accountGet(q, b.AccountId)
 	if err != nil {
 		return nil, err
@@ -1254,6 +1254,13 @@ func accountReport(q *Request, b *contract.AccountObservation, host string) (any
 			previous = &x
 		}
 	}
+	if b.Login != nil && previous != nil && previous.Login != nil {
+		prior := previous.Login
+		if b.Login.StartedAt < prior.StartedAt ||
+			(b.Login.StartedAt == prior.StartedAt && b.Login.State == "waiting" && prior.State != "waiting") {
+			return a, nil
+		}
+	}
 	observedAt := nowMs()
 	reason := "legacy-observation"
 	if inList(checkReasons, b.Reason) {
@@ -1284,6 +1291,9 @@ func accountReport(q *Request, b *contract.AccountObservation, host string) (any
 	last := accountLastCheck{Readiness: b.Readiness, Reason: reason, NativeLoginObserved: b.NativeLoginObserved, Quota: "unknown", ObservedAt: observedAt}
 	binding := accountBindingOut{HostID: host, Binding: b.Binding, Platform: b.Platform, Readiness: readiness, ObservedAt: observedAt, Roots: roots,
 		QuotaIdentityAfter: &identityAfter, LastCheck: last, ReadinessBasis: basis, Authority: "host-owned native registry; no credentials transferred", Login: b.Login}
+	if b.Login == nil && previous != nil {
+		binding.Login = previous.Login
+	}
 	switch {
 	case b.Models != nil:
 		// A malformed name is dropped, never the observation: readiness still counts.
@@ -1319,6 +1329,10 @@ func accountReport(q *Request, b *contract.AccountObservation, host string) (any
 			}
 		}
 		a.Bindings = append(kept, jsonBytes(binding))
+		if loginExecutor != "" && b.Login != nil {
+			key := loginBindingKey{host, b.AccountId, b.Binding}
+			afterCommit(q, func() { q.app.observeLoginPrompt(key, loginExecutor, *b.Login) })
+		}
 	}
 	if a.Bindings == nil {
 		a.Bindings = []json.RawMessage{}

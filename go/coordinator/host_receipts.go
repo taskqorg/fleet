@@ -190,7 +190,11 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 		}
 		return accountCatalogue(q, b.AccountCatalogue, p.NativeHostID)
 	}
-	return accountReport(q, b.AccountObservation, p.NativeHostID)
+	o := b.AccountObservation
+	if o.Login != nil && p.Mode != "login" {
+		return nil, fail(403, "Account login ownership rejected")
+	}
+	return accountReport(q, o, p.NativeHostID, c.HostID)
 }
 
 // projectReceiptRoute: an operation registered with read=true (project_context, catalogue, ...) runs in a read
