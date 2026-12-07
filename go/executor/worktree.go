@@ -233,7 +233,7 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 	if project.Worktree != nil {
 		wt = *project.Worktree
 	}
-	branch := sessionBranch(project, session)
+	branch := contract.SessionBranch(project, session)
 	ceil := "GIT_CEILING_DIRECTORIES=" + root
 	v := hardenedGit("-C", top, "rev-parse", "--verify", "--quiet", branch)
 	v.Env = append(v.Env, ceil)
@@ -550,18 +550,9 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	if deleteBranch {
 		flag = "-D"
 	}
-	deleted := hardenedGit("-C", top, "branch", flag, sessionBranch(project, session)).Run() == nil
+	deleted := hardenedGit("-C", top, "branch", flag, contract.SessionBranch(project, session)).Run() == nil
 	out.BranchDeleted = &deleted
 	return out, contract.InventoryOutcomeRemoved
-}
-
-// sessionBranch: <prefix>/<session>, the branch a session with a branch works on.
-func sessionBranch(project contract.ProjectContext, session string) string {
-	prefix := "fleet"
-	if project.Worktree != nil && project.Worktree.BranchPrefix != nil {
-		prefix = *project.Worktree.BranchPrefix
-	}
-	return prefix + "/" + session
 }
 
 // refusedTeardown: a teardown that removed nothing, with its reason.

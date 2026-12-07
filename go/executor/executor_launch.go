@@ -520,7 +520,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			ConnectionsDir:   connectionsDir(),
 			Base:             base,
 			Branch:           strings.TrimSpace(string(branchBytes)),
-			SessionBranch:    sessionBranch(project, branchSession),
+			SessionBranch:    contract.SessionBranch(project, branchSession),
 			Prefix:           prefix,
 			AutoMerge:        autoMerge,
 			MergeMethod:      mergeMethod,

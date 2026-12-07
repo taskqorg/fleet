@@ -167,6 +167,8 @@ Sessions without a cleanup trigger, bot worktrees already cleaned, and worktrees
 
 When teardown reports `output-unverified`, inventory counts the workspace as kept and delivery also skips dispatch while the last launch and the output proof supplied to teardown stay the same. Teardown can retry when the effective proof changes, the host confirms there is no remaining output, or a later run supplies a new workspace launch. An older refusal without its original command can be retried to establish that evidence. Every retry applies the same workspace ownership and local byte checks before any removal.
 
+When teardown confirms that a branched workspace has a different symbolic HEAD or is detached, it reports `worktree-branch-mismatch` and keeps the worktree. For that launch, inventory counts the workspace as kept until its host observes the expected symbolic branch in that workspace in a scan started after the refusal. Delivery uses the same keep and leaves the retry to inventory. An unavailable Git probe reports `worktree-branch-probe-failed` and remains eligible for retry. Legacy `worktree-branch-unknown` receipts are ambiguous and remain eligible for a guarded attempt to classify them. A missing observation cannot reopen a confirmed mismatch. A retry rechecks current branch and ownership on the host and applies the ordinary artifact, source and unpushed-work guards before removal.
+
 There is no per-worktree round trip. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
 
 #### Personal output attribution

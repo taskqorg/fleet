@@ -256,6 +256,15 @@ func WorkspaceSession(session, key string) string {
 	return session + "-" + WorkspaceDirectory(key)
 }
 
+// SessionBranch names the branch for a session or keyed workspace.
+func SessionBranch(project ProjectContext, session string) string {
+	prefix := "fleet"
+	if project.Worktree != nil && project.Worktree.BranchPrefix != nil {
+		prefix = *project.Worktree.BranchPrefix
+	}
+	return prefix + "/" + session
+}
+
 // WorkspaceDirectory is the executor's directory name for a keyed workspace.
 func WorkspaceDirectory(key string) string {
 	if key == "" {

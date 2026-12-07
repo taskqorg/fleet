@@ -76,6 +76,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	outputAbsent := map[string]bool{}
 	outputOnly := map[string]*bool{}
 	workspaces := map[string][]string{}
+	branchScans := map[string]*contract.InventoryBranchScan{}
 	measuredAll := b.RetentionTeardown != nil && *b.RetentionTeardown && b.Disk != nil && b.Disk.SessionGoCacheCount != nil
 	for _, s := range b.Sessions {
 		if s.Id == "" || len(ids) >= 5000 {
@@ -95,6 +96,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		outputAbsent[s.Id] = s.Output != nil && !*s.Output && s.OutputOnly != nil && !*s.OutputOnly
 		outputOnly[s.Id] = s.OutputOnly
 		workspaces[s.Id] = s.Workspaces
+		branchScans[s.Id] = s.Branches
 	}
 	summary := inventorySummary{HostDiskReading: contract.HostDiskReading{Projects: []contract.HostDiskProject{}}}
 	if b.Disk != nil {
@@ -139,7 +141,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			p.Bytes += bytes[r.ID]
 			p.Worktrees++
-			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID])
+			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID])
 			if err != nil {
 				return err
 			}
@@ -335,7 +337,7 @@ func recordInventoryDiagnostic(q *Request, host string, b *contract.PollRequest)
 
 // inventoryTeardownOf uses the most recent launch for each workspace the
 // reporting host still holds. The delivery path visits the same launch set.
-func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool) (inventoryVerdict, error) {
+func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan) (inventoryVerdict, error) {
 	if verdict := classifyInventory(r); verdict != inventoryTeardown {
 		return verdict, nil
 	}
@@ -396,7 +398,7 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{
 			preserveSource: true, deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline,
 			merges: merges, mergeRequired: !(r.Accepted || r.Archived || r.Pipeline || r.TaskTerminal || r.Bot), priorKeep: result,
-			outputAbsent: outputAbsent,
+			outputAbsent: outputAbsent, branchScan: branchScan,
 		})
 		if err != nil {
 			return inventoryKeep, err

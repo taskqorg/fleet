@@ -2025,16 +2025,22 @@ func (v *HostInventoryRequest) Validate() error {
 }
 
 type HostInventorySession struct {
-	Bytes      float64  `json:"bytes"`
-	ChangedAt  float64  `json:"changedAt"`
-	Id         string   `json:"id"`
-	Output     *bool    `json:"output,omitempty"`
-	OutputOnly *bool    `json:"outputOnly,omitempty"`
-	Workspaces []string `json:"workspaces,omitempty"`
+	Branches   *InventoryBranchScan `json:"branches,omitempty"`
+	Bytes      float64              `json:"bytes"`
+	ChangedAt  float64              `json:"changedAt"`
+	Id         string               `json:"id"`
+	Output     *bool                `json:"output,omitempty"`
+	OutputOnly *bool                `json:"outputOnly,omitempty"`
+	Workspaces []string             `json:"workspaces,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostInventorySession) Validate() error {
+	if v.Branches != nil {
+		if err := Check(v.Branches, "branches"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -2117,6 +2123,34 @@ func (v *InputCommand) Validate() error {
 	}
 	if v.Run != nil {
 		if err := Check(v.Run, "run"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type InventoryBranchRef struct {
+	Sha256    string `json:"sha256"`
+	Workspace string `json:"workspace"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryBranchRef) Validate() error {
+	return nil
+}
+
+type InventoryBranchScan struct {
+	Refs      []InventoryBranchRef `json:"refs"`
+	StartedAt int64                `json:"startedAt"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryBranchScan) Validate() error {
+	if v.Refs == nil {
+		return Missing("refs")
+	}
+	for i := range v.Refs {
+		if err := Check(&v.Refs[i], "refs"); err != nil {
 			return err
 		}
 	}
