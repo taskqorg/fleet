@@ -529,6 +529,8 @@ func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string,
 }
 
 func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
+	const spanLimit = 10000
+	limit := spanLimit
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
 	params := map[string]string{}
@@ -551,6 +553,7 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 		}
 		params["from"], params["until"] = from.UTC().Format(obs.TimeFormat), until.UTC().Format(obs.TimeFormat)
 		params["hold"] = globalHoldSpan
+		limit++ // Read one extra match to detect an incomplete holder list.
 		selection = `service = 'coordinator' AND kind = 'check' AND name = {hold:String}
 		AND start < {until:DateTime64(6, 'UTC')}
 		AND start + toIntervalNanosecond(toInt64(duration_ns)) > {from:DateTime64(6, 'UTC')}`
@@ -619,6 +622,7 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 	if spanStore == nil {
 		return out, nil
 	}
+	params["limit"] = strconv.Itoa(limit)
 	where := spanScope(q.person, params)
 	var rows []struct {
 		TraceID, SpanID, Parent, Service, HostID, Name, Kind, Start, Outcome, ErrorClass, ExecutionID string
@@ -632,11 +636,14 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 	name AS Name, toString(kind) AS Kind, toString(start) AS Start, toString(outcome) AS Outcome, error_class AS ErrorClass,
 	ifNull(execution_id, '') AS ExecutionID, duration_ns / 1e6 AS DurationMs, cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak,
 	attrs AS Attrs, (`+where+`) AS Visible
-	FROM span WHERE `+selection+` ORDER BY start LIMIT 10000`, params, &rows); err != nil {
+	FROM span WHERE `+selection+` ORDER BY start LIMIT {limit:UInt32}`, params, &rows); err != nil {
 		if r.Pass != nil || r.GlobalLockWindow != nil {
 			return out, fail(503, "Span store unavailable")
 		}
 		return out, fail(503, "Span store: "+err.Error())
+	}
+	if r.GlobalLockWindow != nil && len(rows) > spanLimit {
+		return out, fail(400, "GLOBAL wait window matches more than 10000 holder spans. Narrow the interval.")
 	}
 	for _, x := range rows {
 		if x.Visible == 0 {
