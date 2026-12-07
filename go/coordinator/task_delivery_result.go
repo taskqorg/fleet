@@ -1022,13 +1022,12 @@ func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pen
 	return selected, err
 }
 
-func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult) (string, time.Time, error) {
+func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, latest db.TaskAcceptanceExecutionRow, bindingFailure bool) (string, time.Time, error) {
 	if deref(proof.ProjectID) != deref(t.ProjectID) {
 		return "delivery project mismatch", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery evidence belongs to a different project.")
 	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil {
-		return "", time.Time{}, err
+	if bindingFailure {
+		return "native binding recovery", time.Time{}, reportDeliveredBindingFailure(q, t, latest, proof)
 	}
 	if !pr.Delivered {
 		if pr.RollbackConfirmed {

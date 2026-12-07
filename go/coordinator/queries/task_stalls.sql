@@ -1,17 +1,19 @@
 -- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
-    coalesce(e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
-    coalesce(q.holder,'')::text AS question_holder,
-    coalesce(e.recovery_kind,'')::text AS recovery_kind,
+    coalesce(lease.execution_id,e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
+    coalesce(q.kind::text,'')::text AS question_kind,
+    coalesce(lease.kind,e.recovery_kind,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
+         WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
          ELSE '' END::text AS stall_kind,
     CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
+         WHEN lease.kind IS NOT NULL THEN lease.reason
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          ELSE '' END::text AS reason,
-    coalesce(q.asked_at + interval '30 minutes', e.reported_at)::timestamptz AS since
+    coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
     SELECT ex.id, coalesce(nullif(ex.data->'report'->>'summary',''),
@@ -38,7 +40,7 @@ WITH signals AS (
     ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked
   LEFT JOIN LATERAL (
-    SELECT qq.id, qq.asked_at, coalesce(nullif(qq.addressed_to,''),nullif(t.directed_by,'')) AS holder FROM question qq
+    SELECT qq.id, qq.asked_at, qq.kind FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
@@ -47,6 +49,23 @@ WITH signals AS (
       AND qq.asked_at <= sqlc.arg(now_at)::timestamptz - interval '30 minutes'
     ORDER BY qq.asked_at, qq.seq LIMIT 1
   ) q ON true
+  LEFT JOIN LATERAL (
+    -- Only the lifecycle reducer opens the episode, after attempting settlement.
+    SELECT 'recovery_exhausted'::text AS kind, p.data->>'executionId' AS execution_id,
+      p.data->>'reason' AS reason, p.stall_since AS since
+    FROM task_recovery r JOIN problem p ON p.cause='problem:task-recovery:'||r.task_id||':recovery_exhausted'
+    WHERE r.task_id=t.id AND r.deadline=p.stall_since AND r.deadline<=sqlc.arg(now_at)::timestamptz
+      AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')
+      AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
+        AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating')
+      AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
+        WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+      AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+        AND x.state IN ('preparing','running','waiting') AND (x.task_id=t.id OR (x.task_id IS NULL AND EXISTS (
+          SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id=t.id))))
+      AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+        WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
+  ) lease ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
@@ -58,7 +77,8 @@ SELECT p.*, coalesce(p.data->>'taskId','')::text AS task_id,
   coalesce(p.data->>'stallKind','')::text AS stall_kind,
   coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation
 FROM problem p LEFT JOIN execution e ON e.id=p.stall_pass_id
-WHERE p.state='open' AND p.stall_since IS NOT NULL
+WHERE p.state='open' AND (p.stall_since IS NOT NULL
+  OR p.cause='problem:task-recovery:'||(p.data->>'taskId')||':recovery_deadline')
 ORDER BY p.seq;
 
 -- name: TaskWorkStallProblem :one
@@ -140,24 +160,12 @@ SELECT (EXISTS (
     AND (e.data->'report'->>'outcome') IS DISTINCT FROM 'failed'
 ))::boolean;
 
--- name: WorkStallSourceQuestionOpen :one
--- An overdue inbox question already carries the human decision for its stall.
-SELECT EXISTS (
-  SELECT 1 FROM question source
-  WHERE source.id = sqlc.arg(question_id)::text
-    AND source.state = 'open' AND source.tombstoned_at IS NULL
-    AND coalesce(source.addressed_to, '') NOT LIKE 'bot:%'
-    AND NOT (source.data ? 'stallEscalation')
-    AND task_recovery_question_cause(source.kind::text, source.asked_by, source.data) IS NULL
-)::boolean;
-
 -- name: WorkStallDecisionSeen :one
 -- An execution failure survives task state and wait-reason changes for generated cards.
 -- Old cards without a source key use their task code or linked Problem and creation time.
 SELECT EXISTS (
   SELECT 1 FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> @exclude_id::text
-  AND NOT (q.state='withdrawn' AND (@stall_key::jsonb->>'Kind') IS NOT DISTINCT FROM 'recovery_deadline')
   AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
     AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
   AND (q.data->'stallKey' = @stall_key::jsonb OR q.data->'stallKey' @> sqlc.narg(failure_key)::jsonb OR (
@@ -174,21 +182,6 @@ SELECT EXISTS (
   WHERE target = sqlc.arg(target)::text AND field = sqlc.arg(field)::text
     AND value = sqlc.arg(signature)::jsonb
 )::boolean;
-
--- name: WorkStallAnsweredRoute :one
--- Lease expiry changes the stall kind, while the owner choice still applies to the retained worker execution.
-SELECT coalesce((
-  SELECT coalesce(q.code, q.id) FROM question q
-  WHERE q.task_id = @task_id::text AND q.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
-    AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
-    AND q.addressed_to = @owner_email::text AND q.answered_by = @owner_email::text
-    AND q.options ? q.answer
-    AND q.data @> '{"humanOnly":true,"stallEscalation":true}'::jsonb
-    AND q.data->>'escalation' IN ('authority', 'only-you')
-    AND q.data->'stallKey'->>'TaskID' = @task_id::text
-    AND q.data->'stallKey'->>'ExecutionID' = @execution_id::text
-  ORDER BY q.answered_at DESC, q.seq DESC LIMIT 1
-), '')::text AS decision;
 
 -- name: WorkStallRecoveryRows :many
 -- Join the addressed answer to its recorded task and current Problem episode.
