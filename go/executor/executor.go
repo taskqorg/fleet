@@ -319,7 +319,7 @@ func runExecutor() error {
 			status("error", "")
 			return err
 		}
-		if nextExe := selfExecTarget(); nextExe != "" {
+		if nextExe := e.drainedExecTarget(); nextExe != "" {
 			baseEnv.restore()
 			_ = odb.Close()
 			_ = db.Close()
@@ -647,7 +647,7 @@ func (e *executor) heldPoll() (*pollReply, error) {
 				<-got
 				return nil, tickFailed{err}
 			}
-			if selfExecTarget() != "" {
+			if e.drainedExecTarget() != "" {
 				cancel()
 				<-got
 				return nil, errSelfExec

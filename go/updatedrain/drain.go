@@ -19,16 +19,21 @@ import (
 )
 
 const (
-	grace = 30 * time.Second
-	lease = 2 * time.Minute
+	grace    = 30 * time.Second
+	lease    = 2 * time.Minute
+	activate = "activate"
 )
 
+var ErrBusy = errors.New("executor work is draining")
+
 type Gate struct {
-	mu       sync.Mutex
-	draining bool
-	sealed   bool
-	active   int
-	revision uint64
+	serveMu       sync.Mutex
+	mu            sync.Mutex
+	draining      bool
+	sealed        bool
+	allowSelfExec bool
+	active        int
+	revision      uint64
 }
 
 // Enter tracks an operation through its completion. Work which consumes a new
@@ -54,6 +59,12 @@ func (g *Gate) Draining() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.draining
+}
+
+func (g *Gate) CanSelfExec() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sealed && g.allowSelfExec
 }
 
 func (g *Gate) quiesce(ctx context.Context, idle func(context.Context) (bool, error)) (bool, error) {
@@ -84,7 +95,18 @@ func Listen(ctx context.Context, part string, gate *Gate, idle func(context.Cont
 	if err != nil {
 		return err
 	}
-	path := socketPath(home, part)
+	if err := listen(ctx, socketPath(home, part), gate, idle, false); err != nil {
+		return err
+	}
+	if part == "executor" {
+		// Only an activation lease may replace the poller. A restart lease
+		// fences the same process until the service manager stops it.
+		return listen(ctx, socketPath(home, activate), gate, idle, true)
+	}
+	return nil
+}
+
+func listen(ctx context.Context, path string, gate *Gate, idle func(context.Context) (bool, error), allowSelfExec bool) error {
 	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -119,18 +141,20 @@ func Listen(ctx context.Context, part string, gate *Gate, idle func(context.Cont
 			conn, err := ln.Accept()
 			if err != nil {
 				if ctx.Err() == nil {
-					log.Printf("%s: drain socket: %v", part, err)
+					log.Printf("%s: drain socket: %v", path, err)
 				}
 				return
 			}
-			gate.serve(ctx, conn, idle)
+			gate.serve(ctx, conn, idle, allowSelfExec)
 		}
 	})
 	return nil
 }
 
-func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Context) (bool, error)) {
+func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Context) (bool, error), allowSelfExec bool) {
 	defer conn.Close()
+	g.serveMu.Lock()
+	defer g.serveMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, lease)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -142,11 +166,11 @@ func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Co
 	})
 
 	g.mu.Lock()
-	g.draining = true
+	g.draining, g.allowSelfExec = true, allowSelfExec
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
-		g.draining, g.sealed = false, false
+		g.draining, g.sealed, g.allowSelfExec = false, false, false
 		g.mu.Unlock()
 	}()
 	if _, err := io.WriteString(conn, "draining\n"); err != nil {
@@ -181,11 +205,20 @@ func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Co
 	}
 }
 
-// Begin waits for readiness while keeping the admission fence leased. A
-// missing listener is possible on a first upgrade or a stopped service.
-func Begin(home, part string) (release func(), err error) {
-	conn, err := net.DialTimeout("unix", socketPath(home, part), time.Second)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+// Begin waits for readiness while keeping the admission fence leased.
+// Executor updates require a positive quiescence result.
+func Begin(home, part string, allowSelfExec bool) (release func(), err error) {
+	var conn net.Conn
+	if part == "executor" && allowSelfExec {
+		conn, err = net.DialTimeout("unix", socketPath(home, activate), time.Second)
+	}
+	if conn == nil && (err == nil || listenerAbsent(err)) {
+		conn, err = net.DialTimeout("unix", socketPath(home, part), time.Second)
+	}
+	if listenerAbsent(err) {
+		if part == "executor" {
+			return nil, fmt.Errorf("executor update drain unavailable: %w", err)
+		}
 		log.Printf("%s: update drain unavailable, service stopped or release does not support draining", part)
 		return func() {}, nil
 	}
@@ -212,8 +245,15 @@ func Begin(home, part string) (release func(), err error) {
 		log.Printf("%s: update drain completed", part)
 	case "timeout\n":
 		log.Printf("%s: update drain grace expired after %s", part, grace)
+		if part == "executor" {
+			return nil, ErrBusy
+		}
 	default:
 		return nil, errors.New("invalid update drain result")
 	}
 	return func() { _ = conn.Close() }, nil
+}
+
+func listenerAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
