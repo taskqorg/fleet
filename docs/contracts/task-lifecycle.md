@@ -73,6 +73,8 @@ When delivery and any required live check are verified, settle an eligible autom
 
 Verified installation supersedes pre-install recovery Problems, generated decisions and stalls for the linked delivery. Where delivery supplies the required result, a pre-install execution failure or unknown outcome does not require old-session ownership for acceptance. A first check of the installed delivery after an abandoned run can use a fresh task-bound verification conversation under the current director. Reports at or after merge, mandatory artifacts, design evidence, rejection and human acceptance retain their gates.
 
+For the first check of an installed delivery, clear an older reply-ownership Problem when the same task conversation has a confirmed successful ordinary turn after the technical answer and before installation. Retain the original answer and wake disposition. The check uses its own admission deadline even if the earlier recovery lease expired. Conflicting reply receipts, owner decisions and pending work retain their existing guards.
+
 The hosted `worker_done` tool exposes the worker report contract's `liveCheckGap` enum. An evidence gap requires a failed outcome, a summary of the missing evidence and the exact `liveCheck` key issued to the reporting execution. An ordinary continuation without a verification admission cannot submit a gap.
 
 An idle task waiting for a result with no open question, pending work or delivery in flight needs a task-recovery Problem owned by project duty when the reducer cannot accept or offer a result. Keep the Problem current and clear it when its prerequisite is resolved.

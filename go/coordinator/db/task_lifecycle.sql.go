@@ -1141,6 +1141,52 @@ func (q *Queries) TaskReturnBotAcceptance(ctx context.Context, arg TaskReturnBot
 	return result.RowsAffected(), nil
 }
 
+const taskSupersededDeliveryReplyProblems = `-- name: TaskSupersededDeliveryReplyProblems :many
+SELECT p.id FROM problem p
+JOIN execution e ON e.id=$1::text
+WHERE p.cause='problem:task-recovery:'||e.task_id||':reply' AND p.source='task-recovery'
+ AND p.state='open' AND p.question_id IS NULL AND p.project_id=e.project_id
+ AND p.data->>'sessionId'=e.session_id
+ AND e.kind='agent_run' AND e.state='succeeded' AND e.observation='confirmed'
+ AND e.tombstoned_at IS NULL AND e.ended_at<$2::timestamptz
+ AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%'
+ AND EXISTS (
+  SELECT 1 FROM question qq JOIN task_wake w ON w.id='reply:'||qq.id
+  WHERE qq.state='answered' AND qq.tombstoned_at IS NULL AND qq.project_id=e.project_id
+   AND qq.session_id=e.session_id AND qq.execution_id=p.data->>'executionId'
+   AND qq.execution_id<>e.id AND qq.answered_at<e.started_at AND w.task_id=e.task_id
+   AND w.disposition='asking turn ownership requires recovery'
+   AND qq.data->>'humanOnly' IS DISTINCT FROM 'true'
+ )
+`
+
+type TaskSupersededDeliveryReplyProblemsParams struct {
+	Followup    string
+	InstalledAt pgtype.Timestamptz
+}
+
+// A confirmed pre-install follow-up can supersede an old ownership refusal.
+// Conflicting receipts and owner-only answers keep their recovery route.
+func (q *Queries) TaskSupersededDeliveryReplyProblems(ctx context.Context, arg TaskSupersededDeliveryReplyProblemsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskSupersededDeliveryReplyProblems, arg.Followup, arg.InstalledAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskTechnicalRecoveryQuestions = `-- name: TaskTechnicalRecoveryQuestions :many
 SELECT q.id,q.text,q.execution_id,q.session_id,
  task_recovery_question_cause(q.kind::text,q.asked_by,q.data,e.problem,e.data->'report'->>'outcome',e.data->>'automaticStop')::text AS cause
