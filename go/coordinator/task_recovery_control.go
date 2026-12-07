@@ -504,6 +504,9 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 			return nil, err
 		}
 	}
+	if err := checkDeliveryRetry(q, t, latest.ID); err != nil {
+		return nil, err
+	}
 	e, err := executionMaybe(q, latest.ID)
 	if err != nil {
 		return nil, err
@@ -530,6 +533,48 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 		return nil, fail(409, reason)
 	}
 	return s, nil
+}
+
+func checkDeliveryRetry(q *Request, t db.Task, latestID string) error {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || deref(proof.ProjectID) != deref(t.ProjectID) {
+		return err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil || !pr.Delivered {
+		return err
+	}
+	_, installed := deliveryCheckInstallation(pr)
+	requirement, err := taskLiveCheck(t)
+	if !installed || err != nil || requirement == "" || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
+		return nil
+	}
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	req, err := taskAcceptancePolicy(t)
+	// As in delivery reconciliation, unrelated malformed acceptance metadata
+	// does not release a verification fence for the retained exact check.
+	if !deliveryRepositoryAllowed(policy, pr) || (err == nil && !taskSelectsRetainedDelivery(t, req, pr, policy)) {
+		return nil
+	}
+	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
+	if err != nil {
+		return err
+	}
+	_, exhausted := deliveryCheckBudget(time.Now(), installed, attempts)
+	if !exhausted && !deliveryCheckRetryUnavailable(installed, attempts, latestID) {
+		return nil
+	}
+	verified, err := taskDeliveryVerified(q, t, requirement, pr)
+	if err != nil || verified {
+		return err
+	}
+	if exhausted {
+		return fail(409, "The required delivery live check exhausted its verification budget.")
+	}
+	return fail(409, "The latest worker turn is outside the required delivery live check.")
 }
 
 func taskRecoveryDutyStatus(q *Request, projectID string) (string, error) {

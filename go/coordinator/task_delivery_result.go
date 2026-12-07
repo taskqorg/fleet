@@ -963,6 +963,28 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 
 const deliveryCheckWindow = 45 * time.Minute
 
+func deliveryCheckInstallation(pr deliveryMergedPR) (native, installed bool) {
+	_, landedAtErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	native = strings.EqualFold(pr.Repo, githubPublicRepo) && pr.ReleaseCovered &&
+		!pr.RollbackConfirmed && len(pr.InstalledOn) > 0 && validCommitSHA(pr.ReleaseTarget)
+	installed = (native || pr.GitLab != nil) && pr.Stage == string(contract.DeliveryStageInstalled) &&
+		pr.Number > 0 && landedAtErr == nil && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
+	return native, installed
+}
+
+func deliveryCheckBudget(now time.Time, installed bool, attempts []db.TaskDeliveryVerification) (time.Time, bool) {
+	windowEnd := now.Add(recoveryWindow)
+	if installed && len(attempts) > 0 {
+		// The first admission's deadline anchors the remaining time for an eligible retry.
+		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
+	}
+	return windowEnd, !now.Before(windowEnd) || len(attempts) >= 2
+}
+
+func deliveryCheckRetryUnavailable(installed bool, attempts []db.TaskDeliveryVerification, latestID string) bool {
+	return len(attempts) == 1 && (!installed || latestID != attempts[0].ExecutionID)
+}
+
 func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string) (string, time.Time, error) {
 	var recoveryBlocked string
 	if e != nil {
@@ -989,17 +1011,15 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	_, landedAtErr := time.Parse(time.RFC3339, pr.DeliveredAt)
-	nativeInstalled := strings.EqualFold(pr.Repo, githubPublicRepo) && pr.ReleaseCovered &&
-		!pr.RollbackConfirmed && len(pr.InstalledOn) > 0 && validCommitSHA(pr.ReleaseTarget)
-	installed := (nativeInstalled || pr.GitLab != nil) && pr.Stage == string(contract.DeliveryStageInstalled) &&
-		pr.Number > 0 && landedAtErr == nil && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
+	nativeInstalled, installed := deliveryCheckInstallation(pr)
 	recover := func(reason string) (string, time.Time, error) {
 		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason)
 	}
 	var sessionID *string
+	var latestID string
 	if e != nil {
 		sessionID = strPtr(e.SessionID)
+		latestID = e.ID
 	}
 	if recoveryBlocked == "" {
 		blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID)
@@ -1010,13 +1030,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			recoveryBlocked = "technical recovery blocked"
 		}
 	}
-	windowEnd := now.Add(recoveryWindow)
-	if installed && len(attempts) > 0 {
-		// The first check receives one window when admitted. Its durable
-		// deadline also anchors the remaining time for an eligible retry.
-		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
-	}
-	exhausted := !now.Before(windowEnd) || len(attempts) >= 2
+	windowEnd, exhausted := deliveryCheckBudget(now, installed, attempts)
 	if exhausted && installed && nativeInstalled {
 		var requiredGap contract.LiveCheckGap
 		if recoveryBlocked != "" {
@@ -1032,7 +1046,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if recoveryBlocked != "" {
 		return recoveryBlocked, time.Time{}, nil
 	}
-	if exhausted || (len(attempts) == 1 && (!installed || e == nil || e.ID != attempts[0].ExecutionID)) {
+	if exhausted || deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
 	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {

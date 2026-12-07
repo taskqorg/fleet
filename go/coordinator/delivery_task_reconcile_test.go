@@ -293,6 +293,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		gapRecovery                                                                                                               string
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 		humanOffer, settledWake, changedSelection                                                                                 bool
+		displacedCheck                                                                                                            bool
 	}{
 		{name: "worker report", requirements: "{}"},
 		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
@@ -300,6 +301,9 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "failed post-install verification", requirements: "{}", liveCheck: true, failedCheck: true},
 		{name: "exhausted fixture gap after retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused},
 		{name: "exhausted fixture gap after generated recovery decision", requirements: "{}", gapRecovery: "wake_failed"},
+		{name: "idle retry after exhausted fixture gap without successful result", requirements: "{}", gapRecovery: "delivery", missingReport: true},
+		{name: "idle retry after a newer turn displaces the keyed check", requirements: "{}", gapRecovery: "delivery", missingReport: true, displacedCheck: true},
+		{name: "idle retry after exhausted check with malformed acceptance policy", requirements: `{"autoAccept":"invalid"}`, gapRecovery: "delivery", missingReport: true},
 		{name: "regression after a fixture gap and retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused, failedCheck: true},
 		{name: "project opt-out", requirements: "{}", projectManual: true, humanOffer: true},
 		{name: "human required", requirements: `{"requireHumanAcceptance":true}`, humanOffer: true},
@@ -434,11 +438,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			report("run-"+id, landedAt.Add(-time.Second), outcome, "")
 			var retainedArtifact string
-			if tc.forgeLinked {
+			if tc.forgeLinked || tc.gapRecovery != "" {
 				retainedArtifact = newID()
-				exec(t, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state)
-					VALUES($1,'prod',$2,5,'text/plain','verification.txt',$3,$4,$5,'stored')`,
-					retainedArtifact, sha256hex([]byte("proof")), "run-"+id, id, project)
+				exec(t, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required)
+					VALUES($1,'prod',$2,5,'text/plain','verification.txt',$3,$4,$5,'stored',$6)`,
+					retainedArtifact, sha256hex([]byte("proof")), "run-"+id, id, project, tc.gapRecovery != "")
 			}
 			var original contract.QuestionRow
 			if tc.existingOffer || tc.rejected {
@@ -516,7 +520,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatalf("missing retained verification key: %q (%v)", key, err)
 				}
 				latest := ""
-				for attempt := 1; attempt <= 2; attempt++ {
+				attemptCount := 2
+				if tc.displacedCheck {
+					attemptCount = 1
+				}
+				for attempt := 1; attempt <= attemptCount; attempt++ {
 					latest = fmt.Sprintf("check-%d-%s", attempt, id)
 					workReport := doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "missing_fixture", "summary": "Invented fixture unavailable"}
 					if tc.failedCheck && attempt == 2 {
@@ -528,24 +536,78 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					exec(t, `INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
 						VALUES ($1,$2,$3,$4,$5,$6)`, key, id, project, latest, landedAt.Add(time.Duration(attempt)*deliveryCheckWindow), attempt)
 				}
-				const reason = "Invented prior recovery refusal"
-				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					task, err := taskLoad(q, id)
-					if err != nil {
-						return err
-					}
-					if tc.gapRecovery == recoveryRetryRefused {
-						return taskRecoveryProblem(q, task, latest, sid, reason, tc.gapRecovery)
-					}
-					ask := legacyDeliveryQuestion(task, reason)
-					ask.Data = jsonBytes(questionData{Idle: true, TaskRecovery: tc.gapRecovery})
-					legacyDecision, err = askQuestionAs(q, ask)
-					return err
-				}); err != nil {
-					t.Fatal(err)
+				reconcileAt := landedAt.Add(2 * deliveryCheckWindow)
+				if tc.displacedCheck {
+					latest = "newer-" + id
+					report(latest, landedAt.Add(2*time.Second), "failed", "")
+					reconcileAt = time.Now().Add(time.Second)
 				}
-				runLifecycleWake(t, e, "task:"+id, landedAt.Add(2*deliveryCheckWindow))
+				const reason = "Invented prior recovery refusal"
+				if !tc.missingReport {
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						task, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						if tc.gapRecovery == recoveryRetryRefused {
+							return taskRecoveryProblem(q, task, latest, sid, reason, tc.gapRecovery)
+						}
+						ask := legacyDeliveryQuestion(task, reason)
+						ask.Data = jsonBytes(questionData{Idle: true, TaskRecovery: tc.gapRecovery})
+						legacyDecision, err = askQuestionAs(q, ask)
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				runLifecycleWake(t, e, "task:"+id, reconcileAt)
 				task := get()
+				if tc.missingReport {
+					if task.State == "completed" {
+						t.Fatal("a fixture gap cannot replace a successful work result")
+					}
+					assertTaskRecoveryProblem(t, e, id, "delivery", "without an affirmative live check")
+					const idleReason = "Invented idle alert for the exhausted live check"
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						row, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						return taskRecoveryProblem(q, row, latest, sid, idleReason, "stalled")
+					}); err != nil {
+						t.Fatal(err)
+					}
+					problem := assertTaskRecoveryProblem(t, e, id, "stalled", idleReason)
+					var preview contract.ProblemGetReply
+					e.opInto(t, "problem_get", doc{"id": problem}, headers, &preview)
+					if preview.Recovery == nil || preview.Recovery.State != "current" {
+						t.Fatalf("missing idle recovery preview: %+v", preview.Recovery)
+					}
+					var retry contract.ProblemRecoveryAction
+					for _, action := range preview.Recovery.Actions {
+						if action.Action == "retry" {
+							retry = action
+						}
+					}
+					status, payload := e.callJSON(t, "POST", "/api/ops/problem_recover",
+						doc{"id": problem, "action": "retry", "reason": idleReason}, headers)
+					const blocked = "The required delivery live check exhausted its verification budget."
+					refusal := blocked
+					if tc.displacedCheck {
+						refusal = "The latest worker turn is outside the required delivery live check."
+					}
+					if retry.Status != "blocked" || deref(retry.Reason) != refusal || status != 409 || payload["message"] != refusal {
+						t.Fatalf("exhausted check retry: preview %+v, apply %d (%v)", retry, status, payload["message"])
+					}
+					var runs, attempts int
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+						(SELECT count(*) FROM execution WHERE task_id=$1),
+						(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1 AND verification_key=$2)`,
+						id, key).Scan(&runs, &attempts); err != nil || runs != 3 || attempts != attemptCount {
+						t.Fatalf("refused retry changed admitted work: runs=%d, attempts=%d, err=%v", runs, attempts, err)
+					}
+					return
+				}
 				if tc.failedCheck {
 					if task.State == "completed" {
 						t.Fatal("a confirmed regression completed as a verification gap")
@@ -555,6 +617,9 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 				if task.State != "completed" || deref(task.AcceptedBy) != deliveryActor {
 					t.Fatalf("exhausted fixture gap stayed %s (%s)", task.State, deref(task.WaitReason))
+				}
+				if !slices.Contains(task.AcceptedArtifactIds, retainedArtifact) {
+					t.Fatal("the delivered result lost its required original")
 				}
 				var runs, attempts int
 				var gap, refusal, verified, openDecision bool
