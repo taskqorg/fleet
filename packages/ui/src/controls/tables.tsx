@@ -151,7 +151,7 @@ export function TabBar<T extends string>(p: {
             {t => (
               <TabsTab value={t().id}>
                 <span>{t().label}</span>
-                <Show when={t().count !== undefined}><span class="tab-n mono" title={count(t())?.toString()}>{count(t())}</span></Show>
+                <Show when={t().count !== undefined}><span class="tab-n mono" title={count(t())?.toString()}>{count(t())?.toString().padStart(5, '\u00a0')}</span></Show>
               </TabsTab>
             )}
           </For>

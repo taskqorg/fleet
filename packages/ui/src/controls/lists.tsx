@@ -87,7 +87,7 @@ export function StateCounters<F extends Family>(p: {
             onClick={() => onAll()()}
           >
             <span class="sig" aria-hidden="true">Σ</span>
-            <span class="num">{total() === null ? '?' : total()!.toLocaleString('en')}</span>
+            <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
           </button>
         )}
       </Show>
@@ -108,7 +108,7 @@ export function StateCounters<F extends Family>(p: {
                 onClick={() => p.onToggle(s)}
               >
                 <Icon name={d().icon} />
-                <span class="num">{n() === 0 ? '' : n() === null ? '?' : n()!.toLocaleString('en')}</span>
+                <span class="num">{(n() === 0 ? '' : n() === null ? '?' : n()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
               </button>
             </Show>
           );

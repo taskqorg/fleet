@@ -255,7 +255,8 @@ export function Ago(p: AgeProps & { chip?: boolean }) {
             <Show when={p.alertAfter !== undefined}>
               <span class={alert() ? undefined : 'age-alert-reserve'} aria-hidden="true"><Icon name="triangle-alert" /></span>
             </Show>
-            {a().text}
+            {/* Keep the text node's painted start stable when the relative age loses a digit. */}
+            {p.chip ? a().text.padStart(3, '\u00a0') : a().text}
           </time>
         );
       })()}

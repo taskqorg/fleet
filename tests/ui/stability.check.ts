@@ -107,7 +107,7 @@ export function stabilityAccess(at: number, active: boolean, polls: number) {
 export async function checkAppStability(page: Page, origin: string, seed: ReturnType<typeof seeder>, taskId: string, at: number) {
   const opURL = (op: string) => `**/api/ops/${op}`;
   const nextRead = (op: string) => page.waitForResponse(response => response.url().endsWith(`/api/ops/${op}`) && response.ok());
-  const age = (value: string, stamp = at) => page.locator(`time.chip-age[datetime="${new Date(stamp).toISOString()}"]`).filter({ hasText: new RegExp(`^${value}$`) }).first();
+  const age = (value: string, stamp = at) => page.locator(`time.chip-age[datetime="${new Date(stamp).toISOString()}"]`).filter({ hasText: new RegExp(`^\\s*${value}$`) }).first();
   const setAge = async (seconds: number, label: string, stamp = at) => {
     await page.clock.setFixedTime(stamp + seconds * 1000);
     await age(label, stamp).waitFor();
