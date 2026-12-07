@@ -63,8 +63,11 @@ func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {
 	if e.Kind == "question" {
 		k.ExecutionID, k.Blocker = "", ""
 	}
-	if e.Kind == "idle" {
+	if e.Kind == "idle" || e.Kind == recoveryLeaseStall {
 		k.IdleSince = since.UnixMicro()
+	}
+	if e.Kind == recoveryLeaseStall {
+		k.ExecutionID, k.State, k.WaitReason = "", "", ""
 	}
 	return k
 }
@@ -165,6 +168,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		var old workStallEvidence
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
+		}
+		if old.Kind == recoveryLeaseStall && evidence.Kind != recoveryLeaseStall {
+			return nil
 		}
 		if old.Key != nil && evidence.Key != nil && !sameStallKey(old.Key, evidence.Key) ||
 			old.Key == nil && (old.Kind != evidence.Kind || old.QuestionID != evidence.QuestionID || old.ExecutionID != evidence.ExecutionID) {
@@ -368,6 +374,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		if pending, err := taskGitLabInstallationPending(q, taskID); err != nil || pending {
 			return err
 		}
+		if installed, err := installedDeliverySupersedesStall(q, taskID, s.ExecutionID); err != nil || installed {
+			return err
+		}
 		run, err := executionMaybe(q, s.ExecutionID)
 		if err != nil {
 			return err
@@ -391,6 +400,21 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		}
 	}
 	return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
+}
+
+func installedDeliverySupersedesStall(q *Request, taskID, executionID string) (bool, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return false, err
+	}
+	return deliverySupersedesRecovery(q, taskID, executionID, pr)
 }
 
 func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Time) (bool, error) {
@@ -499,8 +523,19 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	if err != nil || p.State != "open" || p.StallStage == nil || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
 		return err
 	}
-	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
-		return problemsCloseIDs(q, []string{p.ID}, "cleared")
+	if previous.StallKind == recoveryLeaseStall {
+		current, err := currentRecoveryLeaseStall(q, now, previous.TaskID, *p.StallSince)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
+		if p.QuestionID == nil && p.Phase != "working" {
+			_, err := askWorkStallDecision(q, p, "")
+			return err
+		}
+		return nil
 	}
 	if previous.StallKind == "idle" || previous.StallKind == "blocked" {
 		if pending, err := taskGitLabInstallationPending(q, previous.TaskID); err != nil {
@@ -508,6 +543,17 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		} else if pending {
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
+		if installed, err := installedDeliverySupersedesStall(q, previous.TaskID, jsonPathString(p.Data, "executionId")); err != nil {
+			return err
+		} else if installed {
+			if replaceable, err := recoveryQuestionReplaceable(q, p.QuestionID); err != nil || !replaceable {
+				return err
+			}
+			return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		}
+	}
+	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
+		return problemsCloseIDs(q, []string{p.ID}, "cleared")
 	}
 	if previous.StallKind == "idle" && !signal {
 		idleBefore := now.Add(-taskIdleInterval())
@@ -614,6 +660,93 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		return nil
 	}
 	return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, *p.StallStage)
+}
+
+func currentRecoveryLeaseStall(q *Request, now time.Time, taskID string, deadline time.Time) (bool, error) {
+	t, err := taskLoad(q, taskID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil || t.State != db.TaskStateWaiting || t.HeldBy != nil {
+		return false, err
+	}
+	recovery, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if !deadline.Equal(expiredRecoveryLease(now, t, recovery, latest)) {
+		return false, nil
+	}
+	if blocked, err := waitReason(q, taskID); err != nil || blocked != "" {
+		return false, err
+	}
+	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID); err != nil || pending {
+		return false, err
+	}
+	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID); err != nil || len(offers) != 0 {
+		return false, err
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		stages, err := taskDeliveryStages(q, []string{taskID})
+		if err != nil || stages[taskID] != "" {
+			return !deliveryInFlight(stages[taskID]), err
+		}
+		if awaits, err := taskAwaitsDelivery(q, t); err != nil || awaits {
+			return err == nil, err
+		}
+		if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || designStageExecution(latest) {
+			return true, nil
+		}
+		if latest.Outcome == "" {
+			offer, err := planExpiredRecoveryOffer(q, t, latest)
+			return offer.task.ID == "", err
+		}
+		selected, err := eligibleTaskResult(q, taskID, false, false, true, nil)
+		return recoveryLeaseResultNeedsDecision(q, t, selected, err, nil)
+	}
+	if err != nil {
+		return false, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil || deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+		return false, err
+	}
+	if !pr.Delivered || deref(proof.ProjectID) != deref(t.ProjectID) {
+		return true, nil
+	}
+	requirement, err := taskLiveCheck(t)
+	if err != nil {
+		return true, nil // Invalid completion policy requires triage.
+	}
+	verified, err := taskDeliveryVerified(q, t, requirement, pr)
+	if err != nil || !verified {
+		return err == nil, err
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil || !taskSelectsRetainedDelivery(t, req, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+		return true, nil
+	}
+	selected, _, err := selectDeliveredResult(q, t, pr, false)
+	return recoveryLeaseResultNeedsDecision(q, t, selected, err, &pr)
+}
+
+func recoveryLeaseResultNeedsDecision(q *Request, t db.Task, selected taskAcceptanceResult, err error, delivery *deliveryMergedPR) (bool, error) {
+	var conflict *HTTPError
+	if errors.As(err, &conflict) && conflict.Code == 409 {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if delivery == nil {
+		return taskResultRejected(q, t.ID, selected.id)
+	}
+	return deliveryRejectedEarlier(q, t.ID, selected.id, *delivery)
 }
 
 func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, stage string) error {

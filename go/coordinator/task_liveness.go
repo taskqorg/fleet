@@ -220,6 +220,9 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			if installed, err := installedDeliverySupersedesStall(q, id, latest.ID); err != nil || installed {
+				return err
+			}
 			since := idleStallSince(t, latest, now.Sub(cutoff))
 			return recordWorkStall(q, now, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
 				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID, Kind: "idle", Reason: reason,

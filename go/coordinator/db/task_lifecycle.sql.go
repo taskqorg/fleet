@@ -991,20 +991,31 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 }
 
 const taskRecoveryProblemFind = `-- name: TaskRecoveryProblemFind :one
-SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
- AND data->>'taskId'=$1::text ORDER BY seq DESC LIMIT 1
+SELECT seq,owner_bot_id,text,question_id,
+ (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_deadline')::boolean AS recovery_lease
+FROM problem WHERE state='open' AND source='task-recovery'
+ AND data->>'taskId'=$1::text
+ ORDER BY recovery_lease DESC,seq DESC LIMIT 1
 `
 
 type TaskRecoveryProblemFindRow struct {
-	Seq        int64
-	OwnerBotID *string
-	Text       string
+	Seq           int64
+	OwnerBotID    *string
+	Text          string
+	QuestionID    *string
+	RecoveryLease bool
 }
 
 func (q *Queries) TaskRecoveryProblemFind(ctx context.Context, taskID string) (TaskRecoveryProblemFindRow, error) {
 	row := q.db.QueryRow(ctx, taskRecoveryProblemFind, taskID)
 	var i TaskRecoveryProblemFindRow
-	err := row.Scan(&i.Seq, &i.OwnerBotID, &i.Text)
+	err := row.Scan(
+		&i.Seq,
+		&i.OwnerBotID,
+		&i.Text,
+		&i.QuestionID,
+		&i.RecoveryLease,
+	)
 	return i, err
 }
 
@@ -1218,7 +1229,8 @@ WITH attempt AS (
   AND anchor.created_at BETWEEN $6 AND source.ended_at
   AND anchor.code IN (SELECT regexp_split_to_table(v.summary, '[^A-Za-z0-9-]+'))
 )
-SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary FROM sources s JOIN artifact a ON a.execution_id=s.id AND a.task_id=s.task_id AND a.project_id=s.project_id
+SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary,coalesce((SELECT id FROM verified),'')::text AS verification_id
+FROM sources s JOIN artifact a ON a.execution_id=s.id AND a.task_id=s.task_id AND a.project_id=s.project_id
 WHERE a.role='original' AND a.required AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
  AND a.created_at<=s.ended_at
 ORDER BY a.seq
@@ -1233,8 +1245,13 @@ type TaskVisualInstalledEvidenceParams struct {
 	DeliveredAt     pgtype.Timestamptz
 }
 
+type TaskVisualInstalledEvidenceRow struct {
+	Artifact       Artifact
+	VerificationID string
+}
+
 // The current native verification names the retained turn that supplied the live originals.
-func (q *Queries) TaskVisualInstalledEvidence(ctx context.Context, arg TaskVisualInstalledEvidenceParams) ([]Artifact, error) {
+func (q *Queries) TaskVisualInstalledEvidence(ctx context.Context, arg TaskVisualInstalledEvidenceParams) ([]TaskVisualInstalledEvidenceRow, error) {
 	rows, err := q.db.Query(ctx, taskVisualInstalledEvidence,
 		arg.TaskID,
 		arg.VerificationKey,
@@ -1247,37 +1264,38 @@ func (q *Queries) TaskVisualInstalledEvidence(ctx context.Context, arg TaskVisua
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Artifact
+	var items []TaskVisualInstalledEvidenceRow
 	for rows.Next() {
-		var i Artifact
+		var i TaskVisualInstalledEvidenceRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.Scope,
-			&i.ContentHash,
-			&i.Size,
-			&i.MediaType,
-			&i.Name,
-			&i.ExecutionID,
-			&i.TaskID,
-			&i.Required,
-			&i.PreviousArtifactID,
-			&i.DerivedFromArtifactID,
-			&i.Role,
-			&i.State,
-			&i.LastError,
-			&i.DeletedAt,
-			&i.DeletedBy,
-			&i.LegacyID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Seq,
-			&i.ApprovedAt,
-			&i.TombstonedAt,
-			&i.SessionID,
-			&i.Code,
-			&i.UseCaseID,
-			&i.Summary,
+			&i.Artifact.ID,
+			&i.Artifact.ProjectID,
+			&i.Artifact.Scope,
+			&i.Artifact.ContentHash,
+			&i.Artifact.Size,
+			&i.Artifact.MediaType,
+			&i.Artifact.Name,
+			&i.Artifact.ExecutionID,
+			&i.Artifact.TaskID,
+			&i.Artifact.Required,
+			&i.Artifact.PreviousArtifactID,
+			&i.Artifact.DerivedFromArtifactID,
+			&i.Artifact.Role,
+			&i.Artifact.State,
+			&i.Artifact.LastError,
+			&i.Artifact.DeletedAt,
+			&i.Artifact.DeletedBy,
+			&i.Artifact.LegacyID,
+			&i.Artifact.CreatedAt,
+			&i.Artifact.UpdatedAt,
+			&i.Artifact.Seq,
+			&i.Artifact.ApprovedAt,
+			&i.Artifact.TombstonedAt,
+			&i.Artifact.SessionID,
+			&i.Artifact.Code,
+			&i.Artifact.UseCaseID,
+			&i.Artifact.Summary,
+			&i.VerificationID,
 		); err != nil {
 			return nil, err
 		}
@@ -1360,7 +1378,7 @@ func (q *Queries) TaskWakeAuditAnswers(ctx context.Context, limit int32) ([]stri
 const taskWakeAuditTasks = `-- name: TaskWakeAuditTasks :many
 SELECT t.id FROM task t
 LEFT JOIN LATERAL (
- SELECT e.kind,e.state,e.observation
+ SELECT e.kind,e.state,e.observation,e.ended_at
  FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
  AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))
@@ -1371,6 +1389,7 @@ LEFT JOIN LATERAL (
  ))
  ORDER BY e.seq DESC LIMIT 1
 ) latest ON true
+LEFT JOIN task_recovery recovery ON recovery.task_id=t.id
 WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition IS NULL)
  AND (
@@ -1386,6 +1405,15 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   )
   OR (
    ((
+    t.state='waiting' AND t.held_by IS NULL
+    AND t.wait_reason IN ('awaiting result','awaiting recovery')
+    AND coalesce(recovery.deadline,
+      greatest(t.state_at,latest.ended_at) + $1::int * interval '1 second') <= now()
+    AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
+      AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open'
+      AND p.cause='problem:task-recovery:'||t.id||':recovery_deadline')
+   ) OR (
     latest.state IN ('succeeded','failed','cancelled')
     AND EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':missing_result'
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
@@ -1406,11 +1434,16 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   )
  )
-ORDER BY t.updated_at,t.id LIMIT $1
+ORDER BY t.updated_at,t.id LIMIT $2::int
 `
 
-func (q *Queries) TaskWakeAuditTasks(ctx context.Context, limit int32) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskWakeAuditTasks, limit)
+type TaskWakeAuditTasksParams struct {
+	RecoveryWindowSeconds int32
+	Lim                   int32
+}
+
+func (q *Queries) TaskWakeAuditTasks(ctx context.Context, arg TaskWakeAuditTasksParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskWakeAuditTasks, arg.RecoveryWindowSeconds, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

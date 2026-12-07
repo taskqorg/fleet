@@ -130,7 +130,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if e.TaskID != "" {
+	if e.TaskID != "" && e.Kind != recoveryLeaseStall {
 		if !openTask[string(t.State)] {
 			return "", nil
 		}
@@ -160,7 +160,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
-	if e.OwnerOnly && e.Kind == "blocked" {
+	if e.OwnerOnly && (e.Kind == "blocked" || e.Kind == recoveryLeaseStall) {
 		text = stallTaskName(t) + ". " + e.Reason
 	}
 	if e.QuestionID != "" {
@@ -402,13 +402,25 @@ func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
 		return t, err
 	}
 	if t.HeldBy != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused ||
-		(key.Kind != "blocked" && (string(t.State) != key.State || deref(t.WaitReason) != key.WaitReason)) {
+		(key.Kind != "blocked" && key.Kind != recoveryLeaseStall && (string(t.State) != key.State || deref(t.WaitReason) != key.WaitReason)) {
 		return t, stale
+	}
+	if key.Kind == recoveryLeaseStall {
+		current, err := currentRecoveryLeaseStall(q, now, t.ID, time.UnixMicro(key.IdleSince))
+		if err == nil && !current {
+			err = stale
+		}
+		return t, err
 	}
 	if key.Kind == "idle" || key.Kind == "blocked" {
 		if pending, err := taskGitLabInstallationPending(q, t.ID); err != nil {
 			return t, err
 		} else if pending {
+			return t, stale
+		}
+		if installed, err := installedDeliverySupersedesStall(q, t.ID, key.ExecutionID); err != nil {
+			return t, err
+		} else if installed {
 			return t, stale
 		}
 	}

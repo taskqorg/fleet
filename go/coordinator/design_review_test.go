@@ -799,6 +799,20 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 		}
 	}
 	expectConflict(doc{"artifactIds": []string{build, companion}})
+	for _, source := range []struct{ name, executionID string }{
+		{"verifier", verification},
+		{"evidence source", evidence},
+	} {
+		t.Run("mandatory refusal on "+source.name, func(t *testing.T) {
+			exec(`UPDATE execution SET data=data||'{
+				"requiredArtifacts":["invented-required.txt"],
+				"refusedArtifacts":[{"name":"invented-required.txt","error":"Invented upload refusal"}]
+			}'::jsonb WHERE id=$1`, source.executionID)
+			defer exec("UPDATE execution SET data=data-'requiredArtifacts'-'refusedArtifacts' WHERE id=$1", source.executionID)
+
+			expectConflict(doc{})
+		})
+	}
 	for _, tc := range []struct {
 		name, sql string
 		args      []any

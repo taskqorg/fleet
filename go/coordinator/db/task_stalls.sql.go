@@ -361,6 +361,7 @@ const workStallDecisionSeen = `-- name: WorkStallDecisionSeen :one
 SELECT EXISTS (
   SELECT 1 FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> $1::text
+  AND NOT (q.state='withdrawn' AND ($2::jsonb->>'Kind') IS NOT DISTINCT FROM 'recovery_deadline')
   AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
     AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
   AND (q.data->'stallKey' = $2::jsonb OR q.data->'stallKey' @> $3::jsonb OR (

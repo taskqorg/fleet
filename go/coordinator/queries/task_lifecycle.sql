@@ -115,7 +115,7 @@ SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||sqlc.arg(task_
 -- name: TaskWakeAuditTasks :many
 SELECT t.id FROM task t
 LEFT JOIN LATERAL (
- SELECT e.kind,e.state,e.observation
+ SELECT e.kind,e.state,e.observation,e.ended_at
  FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
  AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))
@@ -126,6 +126,7 @@ LEFT JOIN LATERAL (
  ))
  ORDER BY e.seq DESC LIMIT 1
 ) latest ON true
+LEFT JOIN task_recovery recovery ON recovery.task_id=t.id
 WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition IS NULL)
  AND (
@@ -141,6 +142,15 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   )
   OR (
    ((
+    t.state='waiting' AND t.held_by IS NULL
+    AND t.wait_reason IN ('awaiting result','awaiting recovery')
+    AND coalesce(recovery.deadline,
+      greatest(t.state_at,latest.ended_at) + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
+    AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
+      AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open'
+      AND p.cause='problem:task-recovery:'||t.id||':recovery_deadline')
+   ) OR (
     latest.state IN ('succeeded','failed','cancelled')
     AND EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.cause='problem:task-recovery:'||t.id||':missing_result'
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
@@ -161,7 +171,7 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   )
  )
-ORDER BY t.updated_at,t.id LIMIT $1;
+ORDER BY t.updated_at,t.id LIMIT sqlc.arg(lim)::int;
 
 -- name: TaskUnresolvableDependency :one
 SELECT EXISTS (
@@ -266,7 +276,8 @@ WITH attempt AS (
   AND anchor.created_at BETWEEN sqlc.arg(delivered_at) AND source.ended_at
   AND anchor.code IN (SELECT regexp_split_to_table(v.summary, '[^A-Za-z0-9-]+'))
 )
-SELECT a.* FROM sources s JOIN artifact a ON a.execution_id=s.id AND a.task_id=s.task_id AND a.project_id=s.project_id
+SELECT sqlc.embed(a),coalesce((SELECT id FROM verified),'')::text AS verification_id
+FROM sources s JOIN artifact a ON a.execution_id=s.id AND a.task_id=s.task_id AND a.project_id=s.project_id
 WHERE a.role='original' AND a.required AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
  AND a.created_at<=s.ended_at
 ORDER BY a.seq;
@@ -420,8 +431,11 @@ SELECT id FROM question WHERE task_id=sqlc.arg(task_id) AND execution_id=sqlc.ar
  AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb ORDER BY seq;
 
 -- name: TaskRecoveryProblemFind :one
-SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
- AND data->>'taskId'=sqlc.arg(task_id)::text ORDER BY seq DESC LIMIT 1;
+SELECT seq,owner_bot_id,text,question_id,
+ (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_deadline')::boolean AS recovery_lease
+FROM problem WHERE state='open' AND source='task-recovery'
+ AND data->>'taskId'=sqlc.arg(task_id)::text
+ ORDER BY recovery_lease DESC,seq DESC LIMIT 1;
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (

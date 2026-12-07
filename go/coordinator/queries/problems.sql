@@ -189,7 +189,7 @@ FOR SHARE OF p, q NOWAIT;
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
 
 -- name: TaskRecoveryProblems :many
-SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id
+SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
 
 -- name: ProblemRefreshRecovery :exec

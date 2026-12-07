@@ -156,6 +156,13 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
    SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
   ))
  ))
+ AND (NOT sqlc.arg(implementation_report)::bool OR (
+  x.kind='agent_run' AND (
+   x.data->'report'->>'outcome'='failed'
+   OR (x.state='succeeded' AND x.observation='confirmed' AND x.data->'report'->>'outcome'='succeeded')
+  )
+  AND NOT EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id)
+ ))
  AND (NOT @earlier::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY seq DESC LIMIT 1;
@@ -189,6 +196,22 @@ SELECT coalesce(legacy_id,id)::text AS id FROM artifact
 WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
  AND execution_id= @execution_id AND (task_id IS NULL OR task_id= @task_id)
 ORDER BY seq;
+
+-- name: TaskEarlierArtifactRefusals :many
+-- A refused required reservation can have no artifact row at all.
+SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
+ coalesce(prior.data->'requiredArtifacts' ? (refused->>'name'),false)::boolean AS declared
+ FROM execution current_run
+ JOIN execution prior ON prior.task_id=current_run.task_id AND prior.seq<current_run.seq
+  AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
+ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(prior.data->'refusedArtifacts')='array'
+  THEN prior.data->'refusedArtifacts' ELSE '[]'::jsonb END) AS refused
+ WHERE current_run.id= @execution_id AND current_run.task_id= @task_id
+  AND prior.kind='agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
+  AND (prior.parent_execution_id IS NULL OR EXISTS (
+   SELECT 1 FROM execution up WHERE up.id=prior.parent_execution_id
+    AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
+  AND refused->>'name' IS NOT NULL;
 
 -- name: TaskHasEarlierRequiredOriginal :one
 -- A required deliverable on earlier primary work cannot be silently dropped by a follow-up.

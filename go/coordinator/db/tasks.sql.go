@@ -168,15 +168,23 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
    SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
   ))
  ))
- AND (NOT $3::boolean OR (state='succeeded' AND observation='confirmed'
+ AND (NOT $3::bool OR (
+  x.kind='agent_run' AND (
+   x.data->'report'->>'outcome'='failed'
+   OR (x.state='succeeded' AND x.observation='confirmed' AND x.data->'report'->>'outcome'='succeeded')
+  )
+  AND NOT EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id)
+ ))
+ AND (NOT $4::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY seq DESC LIMIT 1
 `
 
 type TaskAcceptanceExecutionParams struct {
-	TaskID      *string
-	ExecutionID *string
-	Earlier     bool
+	TaskID               *string
+	ExecutionID          *string
+	ImplementationReport bool
+	Earlier              bool
 }
 
 type TaskAcceptanceExecutionRow struct {
@@ -200,7 +208,12 @@ type TaskAcceptanceExecutionRow struct {
 // the director that started the worker (session_start with the task) from its own conversation.
 // A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
 func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanceExecutionParams) (TaskAcceptanceExecutionRow, error) {
-	row := q.db.QueryRow(ctx, taskAcceptanceExecution, arg.TaskID, arg.ExecutionID, arg.Earlier)
+	row := q.db.QueryRow(ctx, taskAcceptanceExecution,
+		arg.TaskID,
+		arg.ExecutionID,
+		arg.ImplementationReport,
+		arg.Earlier,
+	)
 	var i TaskAcceptanceExecutionRow
 	err := row.Scan(
 		&i.ID,
@@ -713,6 +726,53 @@ func (q *Queries) TaskDesignPromotionRetiredSession(ctx context.Context, arg Tas
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const taskEarlierArtifactRefusals = `-- name: TaskEarlierArtifactRefusals :many
+SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
+ coalesce(prior.data->'requiredArtifacts' ? (refused->>'name'),false)::boolean AS declared
+ FROM execution current_run
+ JOIN execution prior ON prior.task_id=current_run.task_id AND prior.seq<current_run.seq
+  AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
+ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(prior.data->'refusedArtifacts')='array'
+  THEN prior.data->'refusedArtifacts' ELSE '[]'::jsonb END) AS refused
+ WHERE current_run.id= $1 AND current_run.task_id= $2
+  AND prior.kind='agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
+  AND (prior.parent_execution_id IS NULL OR EXISTS (
+   SELECT 1 FROM execution up WHERE up.id=prior.parent_execution_id
+    AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
+  AND refused->>'name' IS NOT NULL
+`
+
+type TaskEarlierArtifactRefusalsParams struct {
+	ExecutionID string
+	TaskID      *string
+}
+
+type TaskEarlierArtifactRefusalsRow struct {
+	Name     string
+	Declared bool
+}
+
+// A refused required reservation can have no artifact row at all.
+func (q *Queries) TaskEarlierArtifactRefusals(ctx context.Context, arg TaskEarlierArtifactRefusalsParams) ([]TaskEarlierArtifactRefusalsRow, error) {
+	rows, err := q.db.Query(ctx, taskEarlierArtifactRefusals, arg.ExecutionID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskEarlierArtifactRefusalsRow
+	for rows.Next() {
+		var i TaskEarlierArtifactRefusalsRow
+		if err := rows.Scan(&i.Name, &i.Declared); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskExecutionLink = `-- name: TaskExecutionLink :one
