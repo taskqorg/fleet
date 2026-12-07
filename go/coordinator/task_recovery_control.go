@@ -27,6 +27,10 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, fail(400, "Expected a reason of 1 to 4000 characters")
 	}
 	action := string(r.Action)
+	authorityRef := strings.TrimSpace(deref(r.AuthorityQuestionId))
+	if r.AuthorityQuestionId != nil && (action != "fail" || !idOK(authorityRef)) {
+		return out, fail(400, "authorityQuestionId requires a question ID or code and action fail")
+	}
 	if action == "supersede" {
 		if strings.TrimSpace(deref(r.SourceTaskId)) == "" || strings.TrimSpace(deref(r.PrUrl)) == "" {
 			return out, fail(400, recoverySupersedeInputs)
@@ -89,13 +93,41 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err := recoveryControlReady(q, t, latest, kind, action, true); err != nil {
 		return out, err
 	}
+	var authorityDecision, auditNote string
+	if authorityRef != "" {
+		// A system Problem can be linked to this work even when the operator
+		// cannot read system questions. Resolve only the caller's nominated decision.
+		authorityDecision, err = unscoped(q, func() (string, error) {
+			questionID := authorityRef
+			if code := strings.ToUpper(authorityRef); strings.HasPrefix(code, "Q-") && codePattern.FindString(code) == code {
+				found, err := resolveCodes(q, []string{code})
+				if err != nil {
+					return "", err
+				}
+				questionID = found[code].Id
+			}
+			return q.db().TaskRecoveryAuthorityDecision(q.ctx(), db.TaskRecoveryAuthorityDecisionParams{
+				QuestionID: questionID, ProjectID: t.ProjectID, TaskID: t.ID, ExecutionID: latest.ID,
+			})
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return out, fail(409, "Expected an open authority decision linked to the current task work")
+		}
+		if pgCode(err) == "55P03" {
+			return out, fail(409, "The authority decision is changing. Recheck the current decision.")
+		}
+		if err != nil {
+			return out, err
+		}
+		auditNote = "Open retry prerequisite: " + authorityDecision
+	}
 	switch action {
 	case "retry":
 		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind, reason)
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
 	case "fail":
-		err = failTaskRecovery(q, t, latest, kind, reason)
+		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "")
 	case "supersede":
 		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
 	default:
@@ -105,7 +137,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, err
 	}
 	if err := audit(q, "task:"+t.ID, "recovery", nil, action,
-		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason}); err != nil {
+		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason, Note: auditNote}); err != nil {
 		return out, err
 	}
 	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
@@ -121,7 +153,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	return out, err
 }
 
-func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, reason string) error {
+func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, reason string, authorityBlocked bool) error {
 	// The fail control already checked shared recovery fences under the task lock.
 	// Check retry-specific eligibility while the task is still open.
 	retryErr := previewTaskRecoveryRetry(q, t, latest, kind)
@@ -132,7 +164,7 @@ func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRo
 	if _, err := taskTransition(q, t.ID, "recovery_fail", reason); err != nil {
 		return err
 	}
-	if retryErr == nil {
+	if retryErr == nil && !authorityBlocked {
 		return recordTaskFailure(q, t, reason)
 	}
 	return nil

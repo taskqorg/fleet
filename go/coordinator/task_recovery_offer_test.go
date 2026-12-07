@@ -280,13 +280,68 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 		return task, sid, assertTaskRecoveryProblem(t, e, task, cause, "Recovery authority fixture")
 	}
 	const reason = "Recovered existing task evidence."
-	for _, tc := range []struct{ action, state, cause string }{
-		{"retry", "failed", "run_failed"},
-		{"offer", "succeeded", "missing_result"},
-		{"fail", "failed", "run_failed"},
+	for _, tc := range []struct {
+		name, action, state, cause string
+	}{
+		{"retry", "retry", "failed", "run_failed"},
+		{"offer", "offer", "succeeded", "missing_result"},
+		{"fail", "fail", "failed", "run_failed"},
+		{"fail_with_open_authority", "fail", "succeeded", "worker_incomplete"},
 	} {
-		t.Run(tc.action, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			task, sid, problem := newProblem(t, project, machine, tc.state, tc.cause)
+			args := doc{"id": problem, "action": tc.action, "reason": reason}
+			var authorityQuestion, authorityCode, partialReport string
+			if tc.action == "fail" {
+				authorityQuestion = newID()
+				parentProblem := newID()
+				lifecycleSQL(t, e, `INSERT INTO question (id,kind,text,options,data)
+					VALUES ($1,'operator_decision','Authorize measurements','["Authorize","Monitor"]',
+					jsonb_build_object('problemId',$2::text,'escalation','only-you'))`, authorityQuestion, parentProblem)
+				lifecycleSQL(t, e, `INSERT INTO problem (id,cause,source,phase,text,work,question_id)
+					SELECT $1,'test:allocation:'||$1,'test','escalated','Measure allocation',code,$2 FROM task WHERE id=$3`,
+					parentProblem, authorityQuestion, task)
+				if tc.name == "fail_with_open_authority" {
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM question WHERE id=$1`, authorityQuestion).Scan(&authorityCode); err != nil {
+						t.Fatal(err)
+					}
+					const formerCode = "Q-LGC-598"
+					lifecycleSQL(t, e, `INSERT INTO entity_code (code,entity_id,type,superseded_by) VALUES ($1,$2,'Q',$3)`,
+						formerCode, authorityQuestion, authorityCode)
+					args["authorityQuestionId"] = formerCode
+					args["reason"] = "Retry requires the measurements covered by " + authorityCode + "."
+					lifecycleSQL(t, e, `UPDATE problem SET work='https://github.com/example/project/pull/1' WHERE id=$1`, parentProblem)
+					if status, _ := e.callJSON(t, "POST", "/api/ops/problem_recover", args, h); status != 409 {
+						t.Fatalf("unlinked decision returned %d", status)
+					}
+					lifecycleSQL(t, e, `UPDATE execution e SET data=jsonb_build_object('report',jsonb_build_object(
+						'outcome','failed','summary','Awaiting allocation evidence for P-'||p.seq))
+						FROM problem p WHERE e.task_id=$1 AND p.id=$2`, task, parentProblem)
+					closing, err := e.ownerStore.pool.Begin(e.ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer closing.Rollback(e.ctx) //nolint:errcheck
+					if _, err := closing.Exec(e.ctx, `UPDATE problem SET state='closed' WHERE id=$1`, parentProblem); err != nil {
+						t.Fatal(err)
+					}
+					if status, payload := e.callJSON(t, "POST", "/api/ops/problem_recover", args, h); status != 409 ||
+						payload["message"] != "The authority decision is changing. Recheck the current decision." {
+						t.Fatalf("failure during authority closure returned %d: %+v", status, payload)
+					}
+					if err := closing.Commit(e.ctx); err != nil {
+						t.Fatal(err)
+					}
+					if status, _ := e.callJSON(t, "POST", "/api/ops/problem_recover", args, h); status != 409 {
+						t.Fatalf("failure after authority closure returned %d", status)
+					}
+					lifecycleSQL(t, e, `UPDATE problem SET state='open' WHERE id=$1`, parentProblem)
+					partialReport = newID()
+					lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state,required)
+						SELECT $1,project_id,task_id,id,'prod',$2,7,'text/plain','partial.txt','stored',true FROM execution WHERE task_id=$3`,
+						partialReport, sha256hex([]byte("partial")), task)
+				}
+			}
 			if tc.action == "offer" {
 				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE task_id=$1`, task)
 				args := doc{"id": problem, "action": "fail", "reason": reason}
@@ -314,14 +369,27 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 				lifecycleSQL(t, e, `UPDATE task SET state='waiting' WHERE id=$1`, task)
 			}
 			var result contract.ProblemRecoverReply
-			e.opInto(t, "problem_recover", doc{"id": problem, "action": tc.action, "reason": reason}, h, &result)
+			e.opInto(t, "problem_recover", args, h, &result)
 			if result.Problem.State != "closed" || tc.action == "offer" && result.QuestionId == nil {
 				t.Fatalf("recovery did not settle: %+v", result)
 			}
 			if tc.action == "fail" {
 				var detail contract.TaskDetail
 				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
-				if detail.State != "failed" || len(detail.Questions) != 1 || detail.Questions[0].State != "open" ||
+				if detail.State != "failed" {
+					t.Fatalf("recovery did not fail the task: %s", detail.State)
+				}
+				if authorityCode != "" {
+					if len(detail.Questions) != 0 {
+						t.Fatalf("linked authority decision already covers the blocked retry: %+v", detail.Questions)
+					}
+					var questionState, artifactState string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,a.state FROM question q CROSS JOIN artifact a
+						WHERE q.id=$1 AND a.id=$2`, authorityQuestion, partialReport).Scan(&questionState, &artifactState); err != nil ||
+						questionState != "open" || artifactState != "stored" {
+						t.Fatalf("authority decision or partial report changed: %q %q (%v)", questionState, artifactState, err)
+					}
+				} else if len(detail.Questions) != 1 || detail.Questions[0].State != "open" ||
 					!slices.Contains(tgChoices(detail.Questions[0].Options), retryFailedTask) {
 					t.Fatalf("eligible retry lost its failure triage: %s, %+v", detail.State, detail.Questions)
 				}
@@ -334,10 +402,14 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 					t.Fatalf("retry did not preserve its director and conversation: %s %s %v", actualDirector, actualSession, err)
 				}
 			}
-			var actor string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor FROM audit_log WHERE target=$1 AND field='recovery'`, "task:"+task).
-				Scan(&actor); err != nil || actor != machine {
-				t.Fatalf("recovery actor = %q (%v)", actor, err)
+			var actor, auditReason, auditNote string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor,payload->>'reason',coalesce(payload->>'note','')
+				FROM audit_log WHERE target=$1 AND field='recovery'`, "task:"+task).
+				Scan(&actor, &auditReason, &auditNote); err != nil || actor != machine || !strings.HasSuffix(auditReason, args["reason"].(string)) {
+				t.Fatalf("recovery audit = %q %q (%v)", actor, auditReason, err)
+			}
+			if authorityCode != "" && auditNote != "Open retry prerequisite: "+authorityCode {
+				t.Fatalf("recovery audit lost the authority reference: %q", auditNote)
 			}
 		})
 	}
