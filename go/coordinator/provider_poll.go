@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -38,7 +40,14 @@ type providerPollDeferred struct {
 }
 
 func (d *providerPollDeferred) Error() string {
-	return fmt.Sprintf("Provider returned HTTP %d. Next poll is eligible at %s.", d.status, d.until.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("%s. Next poll is eligible at %s.", providerPollFailure(d.status), d.until.UTC().Format(time.RFC3339))
+}
+
+func providerPollFailure(status int16) string {
+	if status == http.StatusGatewayTimeout {
+		return "Provider read timed out (HTTP 504 or gateway provider-timeout)"
+	}
+	return fmt.Sprintf("Provider returned HTTP %d", status)
 }
 
 func providerPollRetryAt(err error) time.Time {
@@ -90,6 +99,11 @@ func providerPoll[T any](ctx context.Context, a *App, target providerPollTarget,
 	// Older coordinators backed off missing Telegram targets even though they
 	// were skips. Recheck those targets once under the current classification.
 	if previous.SkipReason == "" && previous.RetryAt != nil && time.Now().Before(*previous.RetryAt) {
+		_, span := obs.Start(ctx, "provider.poll.suppressed", obs.KindCheck)
+		span.Set("fleet.problem.cause", id)
+		span.Set("fleet.provider.poll.reason", providerPollFailure(previous.Status))
+		span.Set("fleet.provider.poll.retry_at", previous.RetryAt.UTC().Format(time.RFC3339))
+		span.End(nil)
 		return zero, &providerPollDeferred{providerPollReply{previous.Status, previous.SkipReason}, *previous.RetryAt}
 	}
 	value, reply, fetchErr := fetch()
@@ -114,7 +128,8 @@ func recordProviderPoll(ctx context.Context, a *App, id string, target providerP
 	next := db.ProviderPollBackoffPutParams{ID: id}
 	switch {
 	case settled:
-	case reply.status == 400 || reply.status == 403 || reply.status == 404:
+	case reply.status == 400 || reply.status == 403 || reply.status == 404 ||
+		reply.status == http.StatusGatewayTimeout && (target.provider == "gitlab" || target.provider == "github"):
 		next.Status, next.Streak = reply.status, 1
 		if previous.Status == reply.status && previous.SkipReason == "" {
 			next.Streak = min(previous.Streak+1, int16(len(providerPollDelays)+2))
@@ -127,6 +142,14 @@ func recordProviderPoll(ctx context.Context, a *App, id string, target providerP
 			return nil, nil
 		}
 	}
+	var span *obs.Span
+	var traceID string
+	if next.RetryAt != nil {
+		ctx, span = obs.Start(ctx, "provider.poll.backoff", obs.KindCheck)
+		span.Set("fleet.problem.cause", id)
+		span.Set("fleet.provider.poll.reason", providerPollFailure(next.Status))
+		traceID = span.TraceID
+	}
 	err := a.store.Write(ctx, nil, []string{"problems:" + id}, func(q *Request) error {
 		if settled {
 			if err := q.db().ProviderPollBackoffDelete(q.ctx(), id); err != nil {
@@ -137,8 +160,9 @@ func recordProviderPoll(ctx context.Context, a *App, id string, target providerP
 		if err := q.db().ProviderPollBackoffPut(q.ctx(), next); err != nil || next.RetryAt == nil {
 			return err
 		}
-		text := fmt.Sprintf("%s %s returned HTTP %d for %s. Next poll eligible after %s.",
-			target.provider, target.endpoint, next.Status, target.resource, providerPollDelays[next.Streak-3])
+		reason := providerPollFailure(next.Status)
+		text := fmt.Sprintf("%s %s for %s. %s. Next poll eligible after %s.",
+			target.provider, target.endpoint, target.resource, reason, providerPollDelays[next.Streak-3])
 		return problemRaise(q, "provider-poll", Problem{
 			Cause: id, ProjectID: target.project, Text: text, RefreshText: true,
 			Data: struct {
@@ -148,8 +172,11 @@ func recordProviderPoll(ctx context.Context, a *App, id string, target providerP
 				Route    string    `json:"route"`
 				Status   int16     `json:"status"`
 				RetryAt  time.Time `json:"retryAt"`
-			}{target.provider, target.endpoint, target.resource, target.route, next.Status, *next.RetryAt},
+				Reason   string    `json:"reason"`
+				TraceID  string    `json:"traceId"`
+			}{target.provider, target.endpoint, target.resource, target.route, next.Status, *next.RetryAt, reason, traceID},
 		})
 	})
+	span.End(err)
 	return next.RetryAt, err
 }

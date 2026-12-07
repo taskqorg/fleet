@@ -311,8 +311,9 @@ type candidate struct {
 	binding          *resolvedAccount
 	limitAccount     *dispatchAccountRec
 	probeSince       time.Time
-	RunningAgents    *int64 `json:"runningAgents,omitempty"`
-	EffectiveSlots   *int64 `json:"effectiveSlots,omitempty"`
+	RunningAgents    *int64        `json:"runningAgents,omitempty"`
+	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
+	Headroom         *hostHeadroom `json:"headroom,omitempty"`
 	subscriptionRank subscriptionRank
 	move             *placementMove
 	HoldsHome        bool `json:"holdsHome,omitempty"`
@@ -861,6 +862,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	projectID := x.ProjectID
 	harness := x.Harness
 	x.selectHarness(harness)
+	prof, _ := profileOf(e.AgentConfig)
+	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
+		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
+		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
 	effort, _ := jsonText(e.Effort)
 	order := []string{}
 	if deref(x.Host) != "" {
@@ -910,7 +915,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		return nil, err
 	}
 	requirements := settings.Execution
-	prof, _ := profileOf(e.AgentConfig)
 	design := fleetDesigner(deref(projectID), prof.ID)
 	if design || requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
 		requirements = nil
@@ -1301,6 +1305,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
 				continue
 			}
+			if weightHeadroom {
+				c.Headroom = observedHostHeadroom(k.loads[id], slots, k.running[id], limitNow)
+			}
 			if harness == "antigravity" || harness == "acp" {
 				c.Warnings = append(c.Warnings, "ACP-driven harness: provider terms note (terms research §2)")
 			}
@@ -1334,6 +1341,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	sort.SliceStable(out, func(i, j int) bool { return !k.spare(out[i].Host) && k.spare(out[j].Host) })
 	if deref(x.Host) == "" {
 		rankHostLoad(out)
+		if weightHeadroom {
+			rankHostHeadroom(out)
+		}
 	}
 	live := []*candidate{}
 	for _, c := range out {
@@ -1397,7 +1407,16 @@ func asHTTP(err error, he **HTTPError) bool {
 
 func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*candidate, winner *candidate) error {
 	var w []byte
+	var span *obs.Span
 	if winner != nil {
+		var reason, traceID string
+		if hostHeadroomWon(winner, cs) {
+			reason = "observed-cpu-headroom"
+			_, span = obs.Start(q.ctx(), "dispatch.host-headroom", obs.KindCheck)
+			span.Set("fleet.execution.id", e.ID)
+			span.Set("fleet.host.id", winner.Host)
+			traceID = span.TraceID
+		}
 		w = jsonBytes(struct {
 			Subscription *candidateSubscription `json:"subscription"`
 			Host         string                 `json:"host"`
@@ -1405,9 +1424,13 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 			Model        string                 `json:"model,omitempty"`
 			Effort       *string                `json:"effort,omitempty"`
 			Move         *placementMove         `json:"move,omitempty"`
-		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move})
+			Reason       string                 `json:"reason,omitempty"`
+			TraceID      string                 `json:"traceId,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID})
 	}
-	return q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
+	err := q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
+	span.End(err)
+	return err
 }
 
 var causeHost = regexp.MustCompile(`^host:([^:]+)`)

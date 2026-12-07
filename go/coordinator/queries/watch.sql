@@ -84,3 +84,35 @@ SELECT EXISTS (
 -- name: WatchSession :one
 -- The session fields a watch reads: its project, task, director, bot and payload (deliveryId, focus).
 SELECT project_id, task_id, directed_by, bot_id, payload FROM session WHERE id=$1;
+
+-- name: LatestPMChangeWake :one
+-- Queue admission time survives promotion. Use the message receipt for direct admissions.
+-- Pick the same destination as BotConversationBySubject when older conversations share a subject.
+WITH target AS (
+ SELECT id FROM session WHERE id = sqlc.narg(session_id)::text AND tombstoned_at IS NULL
+ UNION ALL
+ (SELECT id FROM session WHERE bot_id = sqlc.narg(bot_id)::text AND subject = @subject::text AND tombstoned_at IS NULL
+  ORDER BY archived_at NULLS FIRST, seq DESC LIMIT 1)
+), receipts AS (
+ SELECT m.request_id, m.payload, m.created_at AS admitted_at
+ FROM target s JOIN queued_message m ON m.session_id = s.id
+ LEFT JOIN execution e ON e.id = m.execution_id
+ WHERE m.source = 'trigger' AND m.tombstoned_at IS NULL AND m.created_at >= @since::timestamptz
+   AND (m.state = 'queued' OR (m.state = 'started' AND e.state NOT IN ('failed', 'cancelled')))
+ UNION ALL
+ SELECT m.request_id, m.payload, m.updated_at AS admitted_at
+ FROM target s JOIN message m ON m.session_id = s.id JOIN execution e ON e.id = m.execution_id
+ WHERE m.source = 'trigger' AND m.tombstoned_at IS NULL AND m.updated_at >= @since::timestamptz
+   AND e.state NOT IN ('failed', 'cancelled')
+   AND NOT EXISTS (SELECT 1 FROM queued_message qm WHERE qm.session_id = m.session_id AND qm.request_id = m.request_id)
+), relevant AS (
+ SELECT coalesce(request_id, '')::text AS request_id,
+        coalesce(payload #>> '{botWake,pmChange,digest}', '')::text AS digest, admitted_at, false AS replay
+ FROM receipts
+ WHERE payload->>'triggerId' = @trigger_id::text AND payload #>> '{botWake,revision}' = @revision::text
+   AND payload #>> '{botWake,instance}' = @instance::text AND payload #>> '{botWake,pmChange,subject}' = @subject::text
+ UNION ALL
+ SELECT request_id, '', at, true FROM trigger_log WHERE trigger_id = @trigger_id::text AND request_id = @skip_request_id::text
+)
+SELECT request_id, digest, replay FROM relevant ORDER BY replay DESC, admitted_at DESC, request_id DESC
+LIMIT 1;

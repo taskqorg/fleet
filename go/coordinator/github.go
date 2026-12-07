@@ -481,8 +481,15 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 		defer release()
 		ctx, request := deliverySpan(ctx, "forge-request")
 		defer func() { request.End(err) }()
-		line := gatewayCall(ctx, token, connection, tool, args, gatewayProviders[provider].Tools[tool].Idempotent)
+		spec := gatewayProviders[provider].Tools[tool]
+		line := gatewayCall(ctx, token, connection, tool, args, spec.Idempotent)
 		reply := providerGatewayReply(line)
+		// The gateway confirmed a failed read attempt. Keep the original call outcome
+		// and back off the next automatic poll of this GET.
+		if spec.Method == http.MethodGet && spec.Idempotent && line.CallId != "" &&
+			line.Status == http.StatusGatewayTimeout && deref(line.ErrorCode) == "provider-timeout" {
+			reply.status = http.StatusGatewayTimeout
+		}
 		if line.Outcome != contract.CallOutcomeOk {
 			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
