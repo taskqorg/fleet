@@ -843,10 +843,10 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if designStageExecution(latest) || idleExecutionNeedsDecision(latest) {
 		return none, fail(409, "The latest turn cannot supply implementation or delivery evidence")
 	}
-	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), true)
+	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), true, false)
 }
 
-func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport, allowLiveEvidence bool) (taskAcceptanceResult, error) {
+func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport, allowLiveEvidence, allowAbandonedPublisher bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
 		return none, fail(409, "The visual delivery has no exact Fleet repository head")
@@ -865,6 +865,21 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	}
 	if err != nil {
 		return none, err
+	}
+	if allowAbandonedPublisher && run.Kind == db.ExecutionKindAgentRun && !designStageExecution(run) &&
+		run.State == db.ExecutionStateFailed && run.Observation == db.ObservationUnconfirmed &&
+		deref(run.Problem) == "unknown:abandoned" && run.Outcome == "" &&
+		deliverySupersedesExecution(pr, run.EndedAt, "failed") {
+		reviewed, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
+			Host: "github.com", Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if reviewed == run.ID {
+			return acceptanceExecutionArtifacts(q, t, run, pr.HeadSHA)
+		}
 	}
 	var liveEvidence []Artifact
 	if allowLiveEvidence && requireReport && run.Outcome == "" && run.Kind == db.ExecutionKindAgentRun &&
@@ -1309,8 +1324,11 @@ func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr 
 		return false, err
 	}
 	var selected taskAcceptanceResult
+	allowAbandonedPublisher := minorUITask(t) && valueOr(gap.Report.LiveCheckGap) == contract.LiveCheckGapMissingFixture &&
+		deliverySuppliesResult(t, pr)
 	if needsDesignSelection(t) || minorUITask(t) {
-		selected, err = visualPublishedResult(q, t, pr, true, false)
+		selected, err = visualPublishedResult(q, t, pr, true, false, allowAbandonedPublisher)
+		selected, err = checkInstalledArtifactRefusals(q, t, &pr, selected, err)
 	} else {
 		selected, err = acceptanceResult(q, t.ID, true, false, true)
 	}
@@ -1325,8 +1343,12 @@ func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr 
 	if err != nil || rejected {
 		return false, err
 	}
+	mergedAt, _ := time.Parse(time.RFC3339, pr.MergedAt)
+	installedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt)
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: selected.id, AttemptIds: ids,
+		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
+		InstalledAt: tsOf(&installedAt), MergedAt: tsOf(&mergedAt),
 	})
 	if err != nil || newer {
 		return false, err

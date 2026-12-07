@@ -1216,19 +1216,24 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 }
 
 func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {
-	var result taskAcceptanceResult
+	var none taskAcceptanceResult
 	if e.Outcome == "failed" {
-		return result, fail(409, "The worker reported that the task is incomplete")
+		return none, fail(409, "The worker reported that the task is incomplete")
 	}
 	if e.State != db.ExecutionStateSucceeded || e.Observation != db.ObservationConfirmed {
-		return result, fail(409, "Latest work has no confirmed successful result")
+		return none, fail(409, "Latest work has no confirmed successful result")
 	}
 	if designStageExecution(e) {
-		return result, fail(409, "Design-stage work awaits implementation")
+		return none, fail(409, "Design-stage work awaits implementation")
 	}
 	if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
-		return result, fail(409, "The agent process finished without a successful work report")
+		return none, fail(409, "The agent process finished without a successful work report")
 	}
+	return acceptanceExecutionArtifacts(q, task, e, head, liveEvidence...)
+}
+
+func acceptanceExecutionArtifacts(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {
+	var result taskAcceptanceResult
 	if needsDesignSelection(task) || minorUITask(task) {
 		var err error
 		result.required, err = visualResultEvidence(q, task, e, head)
