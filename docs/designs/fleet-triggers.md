@@ -63,6 +63,8 @@ The delivery pass records each observed entry into a delivery stage in the chang
 
 A problem phase update within 30 seconds of the same problem’s last automatic batch wake stays pending for the next eligible pass. Further updates use the latest phase. New and reopened problems and work stalls awaiting their manager or system pass may wake immediately. Direct questions and refusal routing keep their existing admission paths.
 
+Automatic task change wakes for PM sessions and bots combine adjacent identical signals for a subject in one batch. If the latest admitted automatic wake from the same trigger revision and subject carried the same signals and the task's wait and pause reasons match, a repeat within two minutes of its admission shares that wake. The window starts at admission and repeats do not extend it. A changed signal, including a different question or execution, gets its own admission. Fleet uses durable message and queue receipts and records the suppression trace in the trigger log. Manual, scheduled and direct messages keep their own admission.
+
 The source of a message is `source: trigger` plus `payload.triggerId`, not a request-id prefix. Queries that ask "is a trigger wake still queued" read `payload->>'triggerId'`.
 
 ## Monitoring

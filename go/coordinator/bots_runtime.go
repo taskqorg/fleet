@@ -609,10 +609,11 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 
 // botWakeProvenance is captured on admission and carried through queued turns.
 type botWakeProvenance struct {
-	Cause    string `json:"cause"`
-	Name     string `json:"name,omitempty"`
-	Revision int32  `json:"revision,omitempty"`
-	Instance int64  `json:"instance,omitempty"`
+	Cause    string        `json:"cause"`
+	Name     string        `json:"name,omitempty"`
+	Revision int32         `json:"revision,omitempty"`
+	Instance int64         `json:"instance,omitempty"`
+	PMChange *pmChangeWake `json:"pmChange,omitempty"`
 }
 
 type botWakeReq struct {
@@ -627,6 +628,7 @@ type botWakeReq struct {
 	At             time.Time
 	FocusedProblem string // an automatic diagnosis records a pass in its idle Problem conversation
 	Thread         string // the subject the wake belongs to (threads_bot.go changeThread); "" the bot's conversation without one
+	PMChange       *pmChangeWake
 }
 
 // admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A busy conversation
@@ -645,7 +647,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	triggerID := ""
-	wake := &botWakeProvenance{Cause: req.Cause}
+	wake := &botWakeProvenance{Cause: req.Cause, PMChange: req.PMChange}
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
 		wake.Name, wake.Revision, wake.Instance = t.Name, t.Revision, t.CreatedAt.UnixMicro()

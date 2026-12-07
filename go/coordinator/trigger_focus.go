@@ -21,6 +21,8 @@ type watchSession struct {
 	ProjectID, TaskID, DirectedBy, BotID *string         `json:"-"`
 	DeliveryID                           any             `json:"deliveryId"`
 	Focus                                json.RawMessage `json:"focus"`
+	AgentConfig                          json.RawMessage `json:"agentConfig"`
+	Role                                 string          `json:"role"`
 }
 
 // watchSessionOf: the session sid, nil when it is not visible.

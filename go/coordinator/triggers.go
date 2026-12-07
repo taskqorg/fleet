@@ -20,6 +20,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -967,6 +968,21 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 
 // triggerSendOne: the trigger's message to its target for one thread ("" the main thread).
 func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, now time.Time, manual bool) (bool, error) {
+	var pmChange *pmChangeWake
+	if taskID, taskSubject := strings.CutPrefix(thread, "task:"); !manual && len(parts) > 0 && taskSubject && target.isPM(q) {
+		task, err := q.db().TaskGet(q.ctx(), taskID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		// A task can change its waiting or pause reason without changing the rendered state.
+		if err == nil {
+			parts = slices.Compact(slices.Clone(parts))
+			pmChange = &pmChangeWake{Subject: thread, Digest: sha256hex(jsonBytes(struct {
+				Parts                   []string
+				WaitReason, PauseReason *string
+			}{parts, task.WaitReason, task.PauseReason}))}
+		}
+	}
 	changes := ""
 	if len(parts) > 0 {
 		if !manual {
@@ -1003,14 +1019,19 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	} else if len(parts) > 0 {
 		cause = "needs_you"
 	}
+	if pmChange != nil {
+		if skipped, err := debouncePMChangeWake(q, t, target, pmChange, rid, now); err != nil || skipped {
+			return false, err
+		}
+	}
 	if target.bot == nil {
 		text := strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{t.Text, changes}, func(s string) bool { return s == "" }), "\n"))
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
 		}
 		var wake *botWakeProvenance
-		if target.session != nil && deref(target.session.BotID) != "" {
-			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro()}
+		if pmChange != nil || (target.session != nil && deref(target.session.BotID) != "") {
+			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}
 		}
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake)
 		return err == nil, err
@@ -1030,9 +1051,58 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		subject = "trigger:" + t.ID // a timed wake or Run now: the trigger's own conversation
 	}
 	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, SentBy: "Fleet", Source: "trigger",
-		CheckPause: !manual, Trigger: &t, Thread: subject, At: now})
+		CheckPause: !manual, Trigger: &t, Thread: subject, At: now, PMChange: pmChange})
 	// A retry of a partially committed slot can confirm a wake from its retained run.
 	return sent || run != nil, err
+}
+
+type pmChangeWake struct {
+	Subject string `json:"subject"`
+	Digest  string `json:"digest"`
+}
+
+func (t triggerTarget) isPM(q *Request) bool {
+	if t.bot != nil {
+		profile := t.bot.Settings.ProfileId
+		return !t.bot.Paused && (profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"])
+	}
+	if t.session == nil {
+		return false
+	}
+	profile, _ := profileOf(t.session.AgentConfig)
+	return profile.ID == "pm" || t.session.Role == "pm"
+}
+
+func debouncePMChangeWake(q *Request, t db.Trigger, target triggerTarget, change *pmChangeWake, rid string, now time.Time) (bool, error) {
+	session, bot := target.ref()
+	instance := fmt.Sprint(t.CreatedAt.UnixMicro())
+	skipID := instance + ":" + rid + ":" + change.Digest
+	last, err := q.db().LatestPMChangeWake(q.ctx(), db.LatestPMChangeWakeParams{
+		SessionID: session, BotID: bot, TriggerID: t.ID, Subject: change.Subject,
+		Revision: fmt.Sprint(t.Revision), Instance: instance, Since: tstz(now.Add(-2 * time.Minute)), SkipRequestID: skipID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if last.Replay {
+		return true, err
+	}
+	if err != nil || last.RequestID == rid || last.Digest != change.Digest {
+		return false, err
+	}
+	_, span := obs.Start(q.ctx(), "trigger.pm-change-coalesced", obs.KindCheck)
+	span.Set("fleet.trigger.id", t.ID)
+	span.Set("fleet.subject", change.Subject)
+	span.Set("fleet.wake.receipt", last.RequestID)
+	span.Set("fleet.wake.request", rid)
+	err = q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{
+		TriggerID: t.ID, RequestID: skipID, LegacyRequestID: skipID,
+		TriggerCreatedAt: tstz(t.CreatedAt), ProjectID: target.projectID,
+		Reason: "Duplicate PM change wake (trace " + span.TraceID + ")",
+		Cause:  ptr("needs_you"), TriggerName: &t.Name, TriggerRevision: &t.Revision, BotID: bot,
+	})
+	span.End(err)
+	return err == nil, err
 }
 
 func triggerChangeText(project string, parts []string) string {
