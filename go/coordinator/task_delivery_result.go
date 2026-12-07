@@ -1151,6 +1151,18 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		sessionID = strPtr(e.SessionID)
 		latestID = e.ID
 	}
+	if recoveryBlocked == "" && installed && len(attempts) == 0 && latestID != "" {
+		landedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt) // Checked by deliveryCheckInstallation.
+		stale, err := q.db().TaskSupersededDeliveryReplyProblems(q.ctx(), db.TaskSupersededDeliveryReplyProblemsParams{
+			Followup: latestID, InstalledAt: tsOf(&landedAt),
+		})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if err := problemsCloseIDs(q, stale, "cleared"); err != nil {
+			return "", time.Time{}, err
+		}
+	}
 	if recoveryBlocked == "" {
 		blocked, err := taskRecoveryReplayBlocked(q, t.ID, sessionID)
 		if err != nil {

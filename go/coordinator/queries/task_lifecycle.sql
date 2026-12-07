@@ -78,6 +78,26 @@ SELECT EXISTS (
    AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%')
 )::boolean;
 
+-- name: TaskSupersededDeliveryReplyProblems :many
+-- A confirmed pre-install follow-up can supersede an old ownership refusal.
+-- Conflicting receipts and owner-only answers keep their recovery route.
+SELECT p.id FROM problem p
+JOIN execution e ON e.id=sqlc.arg(followup)::text
+WHERE p.cause='problem:task-recovery:'||e.task_id||':reply' AND p.source='task-recovery'
+ AND p.state='open' AND p.question_id IS NULL AND p.project_id=e.project_id
+ AND p.data->>'sessionId'=e.session_id
+ AND e.kind='agent_run' AND e.state='succeeded' AND e.observation='confirmed'
+ AND e.tombstoned_at IS NULL AND e.ended_at<sqlc.arg(installed_at)::timestamptz
+ AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%'
+ AND EXISTS (
+  SELECT 1 FROM question qq JOIN task_wake w ON w.id='reply:'||qq.id
+  WHERE qq.state='answered' AND qq.tombstoned_at IS NULL AND qq.project_id=e.project_id
+   AND qq.session_id=e.session_id AND qq.execution_id=p.data->>'executionId'
+   AND qq.execution_id<>e.id AND qq.answered_at<e.started_at AND w.task_id=e.task_id
+   AND w.disposition='asking turn ownership requires recovery'
+   AND qq.data->>'humanOnly' IS DISTINCT FROM 'true'
+ );
+
 -- name: TaskWakeAuditAnswers :many
 SELECT qq.id FROM question qq LEFT JOIN session s ON s.id=qq.session_id AND qq.asked_by='execution:'||qq.execution_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)

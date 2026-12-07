@@ -2074,6 +2074,103 @@ func installedRecoveryTestPR(session string, merged time.Time) deliveryMergedPR 
 	}
 }
 
+func TestInstalledLiveCheckAfterCompletedReplyFollowup(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name, followupState, disposition string
+		ownerDecision, ownerReply        bool
+		wantCheck                        bool
+	}{
+		{name: "stale reply and expired lease", followupState: "succeeded", disposition: "asking turn ownership requires recovery", wantCheck: true},
+		{name: "active followup", followupState: "running", disposition: "asking turn ownership requires recovery"},
+		{name: "genuine owner decision", followupState: "succeeded", disposition: "asking turn ownership requires recovery", ownerDecision: true},
+		{name: "retained owner-only answer", followupState: "succeeded", disposition: "asking turn ownership requires recovery", ownerReply: true},
+		{name: "conflicting receipt", followupState: "succeeded", disposition: "reply receipt needs recovery"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, asker, followup, question := newID(), newID(), newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			pr := installedRecoveryTestPR(sid, now.Add(-5*time.Minute))
+			answeredAt := now.Add(-2 * time.Hour)
+			lease := now.Add(-time.Minute)
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,expected_outcome,completion_requirements)
+				VALUES($1,$1,$2,'waiting','awaiting result',$3,$4,'{"acceptance":"human"}')`,
+				id, project, testOwnerEmail, "Deliver the task.\nLanding: wait — live check: Read the installed target.")
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid, id, project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,problem)
+				VALUES($1,'agent_run','failed','unconfirmed',$2,$3,$4,$5,$6::timestamptz-interval '1 minute',$6::timestamptz+interval '1 minute','unknown:abandoned'),
+				($7,'agent_run',$8::execution_state,'confirmed',$2,$3,$4,$5,$6::timestamptz+interval '2 minutes',
+				 CASE WHEN $8::execution_state='succeeded' THEN $6::timestamptz+interval '3 minutes' END,NULL)`,
+				asker, id, sid, project, testOwnerEmail, answeredAt, followup, tc.followupState)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,execution_id,asked_by,text,state,answered_by,answered_at,answer,data)
+				VALUES($1,'operator_decision',$2,$3,$4,$5,'execution:'||$5,'Register the existing criterion?','answered',$6,$7,
+				'Criterion registered',jsonb_build_object('humanOnly',$8::bool))`,
+				question, project, id, sid, asker, testOwnerEmail, answeredAt, tc.ownerReply)
+			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition)
+				VALUES('reply:'||$1,'reply',$1,$2,$3,$4)`, question, id, project, tc.disposition)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+				VALUES($1,$2,$3,1,$4)`, id, project, lease, asker)
+			if tc.ownerDecision {
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,asked_by,addressed_to,data)
+					VALUES($1,'operator_decision',$2,$3,'Approve a scope change?','open','fleet',$4,'{"humanOnly":true}')`,
+					newID(), project, id, testOwnerEmail)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if err := taskRecoveryProblem(q, task, asker, sid, "Invented retained reply recovery", "reply"); err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, task, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runAt := time.Now().UTC().Add(time.Second)
+			runLifecycleWake(t, e, "task:"+id, runAt)
+			var admitted, sameSession, offers, openDecisions int
+			var followupState, problemState, answer, replyDisposition string
+			var retainedLease time.Time
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+				(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1),
+				(SELECT count(*) FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
+				 JOIN task_delivery_result d ON d.task_id=v.task_id AND d.verification_key=v.verification_key
+				 WHERE v.task_id=$1 AND v.attempt=1 AND v.deadline>$4 AND x.session_id=$2 AND x.task_id=$1),
+				(SELECT count(*) FROM question WHERE task_id=$1 AND kind='acceptance'),
+				(SELECT state FROM problem WHERE cause='problem:task-recovery:'||$1||':reply'),
+				(SELECT answer FROM question WHERE id=$3),
+				(SELECT disposition FROM task_wake WHERE id='reply:'||$3),
+				(SELECT deadline FROM task_recovery WHERE task_id=$1),
+				(SELECT state FROM execution WHERE id=$5),
+				(SELECT count(*) FROM question WHERE task_id=$1 AND state='open' AND kind='operator_decision'
+				 AND data->>'humanOnly'='true' AND text='Approve a scope change?')`, id, sid, question, runAt, followup).
+				Scan(&admitted, &sameSession, &offers, &problemState, &answer, &replyDisposition, &retainedLease, &followupState, &openDecisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantCheck && (admitted != 1 || sameSession != 1 || problemState == "open") ||
+				!tc.wantCheck && (admitted != 0 || problemState != "open") {
+				t.Fatalf("verification admissions = %d (%d scoped), reply Problem = %s", admitted, sameSession, problemState)
+			}
+			if offers != 0 || answer != "Criterion registered" || replyDisposition != tc.disposition || !retainedLease.Equal(lease) {
+				t.Fatalf("offers=%d answer=%q reply=%q recovery deadline=%s", offers, answer, replyDisposition, retainedLease)
+			}
+			if followupState != tc.followupState || (openDecisions == 1) != tc.ownerDecision {
+				t.Fatalf("follow-up state = %q, open owner decisions = %d", followupState, openDecisions)
+			}
+			if tc.wantCheck {
+				runLifecycleWake(t, e, "task:"+id, runAt.Add(6*time.Second))
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_delivery_verification WHERE task_id=$1`, id).Scan(&admitted)
+				if err != nil || admitted != 1 {
+					t.Fatalf("repeated wake: %d admissions (%v)", admitted, err)
+				}
+			}
+		})
+	}
+}
+
 func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
