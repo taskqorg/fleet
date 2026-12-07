@@ -35,10 +35,10 @@ async function host(id: string) {
 }
 // The coordinator's default host is trial-host (FLEET_HOST_ID in run.ts): its poll claims a queued execution.
 const session = async () => ok(await browser('POST', '/api/ops/session_create', {})).sessionId as string;
-async function started(taskId?: string) {
+async function started(taskId?: string, projectId = 'hello-world') {
   const h = await host('trial-host');
   // Receipt/event transport fixtures use explicit placement; asynchronous dispatch may choose either registered host.
-  const started = ok(await browser('POST', '/api/ops/session_start', {requestId: randomUUID(), text: 'hello', projectId: 'hello-world', profileId: 'pm', hostId: 'trial-host', taskId}));
+  const started = ok(await browser('POST', '/api/ops/session_start', {requestId: randomUUID(), text: 'hello', projectId, profileId: 'pm', hostId: 'trial-host', taskId}));
   const sessionId = started.sessionId;
   const execution = {id: started.executionId};
   const command = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {platform: 'darwin', capabilities: [], stores: [], problems: []})), (c: any) => c.executionId === execution.id);
@@ -220,61 +220,6 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
   assert.equal(messages[1].executionId, command.executionId);
   assert.equal(queued.length, 0);
   assert.ok(command?.payload?.text.includes(messages[1].text), 'the host receives the answer in the continuation input');
-});
-
-test('cancellation withdraws both launch question kinds and preserves other decisions', async () => {
-  const projectId = 'hello-world';
-  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
-  const botId = randomUUID();
-  await op('bot_settings_save', {botId, projectId, baseRevision: 0,
-    settings: {name: 'Invented launch PM', purpose: 'Route the smoke question', profileId: 'pm'}});
-  const makeTask = async (title: string) => (await op('task_create', {projectId, title})).id as string;
-  const taskId = await makeTask('Task to cancel');
-  const liveTaskId = await makeTask('Task with a live decision');
-  const writer = await started(taskId);
-  const pm = await started();
-  for (const {h, executionId, commandId} of [writer, pm]) {
-    for (const status of ['accepted', 'started']) {
-      ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
-    }
-  }
-  const tool = async ({h, executionId, commandId}: typeof writer, name: string, args: object) => {
-    const reply = ok(await h('/api/hosts/agent-tools', {
-      hostId: 'trial-host', commandId, executionId, agentToolKey: randomUUID(),
-      request: {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}},
-    }));
-    assert.ok(!reply.result.isError, JSON.stringify(reply.result));
-    return JSON.parse(reply.result.content[0].text);
-  };
-  const decision = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(),
-    blocker: 'technical', taskLaunch: true, text: 'Route this task to the available Designer.'});
-  assert.equal(decision.addressedTo, 'bot:' + botId);
-  const agentArgs = {taskId, requestId: randomUUID(),
-    taskLaunch: true, question: 'Can a person launch the Designer for this task?'};
-  const agent = await tool(pm, 'ask', agentArgs);
-  const shared = await tool(pm, 'ask', {taskId, requestId: randomUUID(),
-    question: 'Which prerequisite should this task and the sibling task use?'});
-  const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
-    text: 'Which design scope should the live task use?', choice: {options: ['local', 'full']}});
-
-  const read = async (questionId: string) => (await op('questions_list', {questionId})).questions[0];
-  for (const [id, kind] of [[decision.id, 'operator_decision'], [agent.id, 'agent_question']]) {
-    const row = await read(id);
-    assert.deepEqual([row.kind, row.state], [kind, 'open']);
-  }
-  assert.equal((await op('task_cancel', {taskId})).state, 'cancelled');
-  for (const original of [decision, agent]) {
-    const row = await read(original.id);
-    assert.equal(row.state, 'withdrawn');
-    assert.equal(row.text, original.text ?? original.question);
-    assert.equal(row.answer, null);
-  }
-  assert.equal((await read(shared.id)).state, 'open');
-  assert.equal((await read(live.id)).state, 'open');
-  const replay = await tool(pm, 'ask', agentArgs);
-  assert.equal(replay.id, agent.id);
-  assert.equal(replay.state, 'withdrawn');
-  assert.equal(replay.withdrawal.reason, 'Requested launch withdrawn because the task was cancelled');
 });
 
 nodeTest('an exhausted recovery episode routes one Problem and leaves the original authority intact', {timeout: 45_000}, async () => {
@@ -460,4 +405,59 @@ test('SL12 session_view reads the conversation screen as summaries; thread_entri
   assert.deepEqual(full.input, tool.input);
   assert.equal((await browser('POST', '/api/ops/session_view', {sessionId}, OUTSIDER)).status, 404, 'an outsider sees no session');
   assert.equal((await browser('POST', '/api/ops/tool_output', {callId: call.callId}, OUTSIDER)).status, 404, 'nor its calls');
+});
+
+test('cancellation withdraws both launch question kinds and preserves other decisions', async () => {
+  const projectId = 'hello-world-alt';
+  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
+  const botId = randomUUID();
+  await op('bot_settings_save', {botId, projectId, baseRevision: 0,
+    settings: {name: 'Invented launch PM', purpose: 'Route the smoke question', profileId: 'pm'}});
+  const makeTask = async (title: string) => (await op('task_create', {projectId, title})).id as string;
+  const taskId = await makeTask('Task to cancel');
+  const liveTaskId = await makeTask('Task with a live decision');
+  const writer = await started(taskId, projectId);
+  const pm = await started(undefined, projectId);
+  for (const {h, executionId, commandId} of [writer, pm]) {
+    for (const status of ['accepted', 'started']) {
+      ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
+    }
+  }
+  const tool = async ({h, executionId, commandId}: typeof writer, name: string, args: object) => {
+    const reply = ok(await h('/api/hosts/agent-tools', {
+      hostId: 'trial-host', commandId, executionId, agentToolKey: randomUUID(),
+      request: {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}},
+    }));
+    assert.ok(!reply.result.isError, JSON.stringify(reply.result));
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const decision = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(),
+    blocker: 'technical', taskLaunch: true, text: 'Route this task to the available Designer.'});
+  assert.equal(decision.addressedTo, 'bot:' + botId);
+  const agentArgs = {taskId, requestId: randomUUID(),
+    taskLaunch: true, question: 'Can a person launch the Designer for this task?'};
+  const agent = await tool(pm, 'ask', agentArgs);
+  const shared = await tool(pm, 'ask', {taskId, requestId: randomUUID(),
+    question: 'Can a person coordinate a Designer launch shared by this task and the sibling task?'});
+  const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
+    text: 'Which design scope should the live task use?', choice: {options: ['local', 'full']}});
+
+  const read = async (questionId: string) => (await op('questions_list', {questionId})).questions[0];
+  for (const [id, kind] of [[decision.id, 'operator_decision'], [agent.id, 'agent_question']]) {
+    const row = await read(id);
+    assert.deepEqual([row.kind, row.state], [kind, 'open']);
+  }
+  assert.equal((await op('task_cancel', {taskId})).state, 'cancelled');
+  for (const original of [decision, agent]) {
+    const row = await read(original.id);
+    assert.equal(row.state, 'withdrawn');
+    assert.equal(row.text, original.text ?? original.question);
+    assert.equal(row.answer, null);
+  }
+  assert.equal((await read(shared.id)).state, 'open');
+  assert.equal((await read(live.id)).state, 'open');
+  const replay = await tool(pm, 'ask', agentArgs);
+  assert.equal(replay.id, agent.id);
+  assert.equal(replay.state, 'withdrawn');
+  assert.equal(replay.withdrawal.reason, 'Requested launch withdrawn because the task was cancelled');
 });
