@@ -70,7 +70,8 @@ func (v *AccessCheckReply) Validate() error {
 }
 
 type AccessCheckRequest struct {
-	Id string `json:"id"`
+	HostId *string `json:"hostId,omitempty"`
+	Id     string  `json:"id"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -301,6 +302,7 @@ type AccessHost struct {
 	ObservedAt *int64              `json:"observedAt,omitempty"`
 	Readiness  string              `json:"readiness"`
 	Reason     *string             `json:"reason,omitempty"`
+	StateText  *string             `json:"stateText,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2673,7 +2675,7 @@ func (v *TransportInspectRequest) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"access_check":                {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks one access item now, read-only, never starting a login: a connection with one cheap provider call (its reply's reason on failure), a subscription by re-inspecting each host login. id: an access_status item id. The reply is the item as access_status shows it after the check.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
+		"access_check":                {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks one access item now, read-only, never starting a login: a connection with one cheap provider call (its reply's reason on failure), a subscription by re-inspecting each host login, or just the optional hostId. id: an access_status item id. The reply is the item as access_status shows it after the check.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"$comment\":\"Optional exact subscription binding host.\",\"type\":\"string\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"access_grant_ask":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks for access to one resource of a project on an access server (docs/designs/fleet-project-access.md): projectId, requestId (the same id reads the grant), server, kind (mysql: scope {database, tables}; files: scope {paths}), level (read; write only when the work needs it), reason. Creates an approval card for the owner that states the exact recipe; once approved Fleet provisions it and probes that read works and, for read, that write fails. Read the state with access_grants; the grant is usable when it is ready.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"mysql\",\"postgres\",\"files\"],\"type\":\"string\"},\"level\":{\"enum\":[\"read\",\"write\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"scope\":{\"$comment\":\"mysql and postgres: database and tables; files: absolute paths on the server.\",\"additionalProperties\":false,\"properties\":{\"database\":{\"type\":\"string\"},\"exclude\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables left out of the grant.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"paths\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"tables\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"server\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"server\",\"kind\",\"level\",\"scope\",\"reason\"],\"type\":\"object\"}")},
 		"access_grant_check":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Probes a ready or failed grant again (grant: its id): read must work, write must fail for a read grant. The probe runs in the background; read the result with access_grants.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grant_revoke":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revokes a grant (grant: its id): an asked grant is withdrawn with its card; a provisioned one has its database user, OS user and keys removed on the server and on PDS18, then is revoked.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},

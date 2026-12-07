@@ -168,6 +168,7 @@ func (v *AccountLoginPrompt) Validate() error {
 
 type AccountObservation struct {
 	AccountId           string              `json:"accountId"`
+	AuthCause           *string             `json:"authCause,omitempty"`
 	Binding             string              `json:"binding"`
 	Login               *AccountLoginPrompt `json:"login,omitempty"`
 	Models              []string            `json:"models,omitempty"`

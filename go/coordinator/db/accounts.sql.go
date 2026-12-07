@@ -12,6 +12,56 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accountAuthCommand = `-- name: AccountAuthCommand :one
+SELECT kind, payload FROM command
+WHERE execution_id = $1 AND host_id = $2
+  AND (kind='start' OR (kind='account-inspect' AND payload #>> '{payload,mode}'='limits'))
+ORDER BY seq DESC LIMIT 1
+`
+
+type AccountAuthCommandParams struct {
+	ExecutionID *string
+	HostID      *string
+}
+
+type AccountAuthCommandRow struct {
+	Kind    string
+	Payload []byte
+}
+
+func (q *Queries) AccountAuthCommand(ctx context.Context, arg AccountAuthCommandParams) (AccountAuthCommandRow, error) {
+	row := q.db.QueryRow(ctx, accountAuthCommand, arg.ExecutionID, arg.HostID)
+	var i AccountAuthCommandRow
+	err := row.Scan(&i.Kind, &i.Payload)
+	return i, err
+}
+
+const accountBindingAuthPut = `-- name: AccountBindingAuthPut :exec
+UPDATE managed_account SET updated_at=now(), payload=jsonb_set(payload, '{bindings}', (
+ SELECT jsonb_agg(CASE WHEN b->>'hostId' = $1::text AND b->>'binding' = $2::text
+  THEN $3::jsonb ELSE b END ORDER BY ord)
+ FROM jsonb_array_elements(payload->'bindings') WITH ORDINALITY AS x(b, ord)))
+WHERE id = $4::text
+`
+
+type AccountBindingAuthPutParams struct {
+	HostID      string
+	Binding     string
+	Observation []byte
+	ID          string
+}
+
+// Replace the exact binding while holding the subscription row lock.
+func (q *Queries) AccountBindingAuthPut(ctx context.Context, arg AccountBindingAuthPutParams) error {
+	_, err := q.db.Exec(ctx, accountBindingAuthPut,
+		arg.HostID,
+		arg.Binding,
+		arg.Observation,
+		arg.ID,
+	)
+	return err
+}
+
 const accountBindingQuotaIdentity = `-- name: AccountBindingQuotaIdentity :one
 WITH binding_commands AS MATERIALIZED (
  SELECT x.id, x.kind='agent_run' AS is_run, x.started_at, x.data, c.seq
@@ -625,6 +675,31 @@ SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, up
 
 func (q *Queries) AccountRowOf(ctx context.Context, id string) (ManagedAccount, error) {
 	row := q.db.QueryRow(ctx, accountRowOf, id)
+	var i ManagedAccount
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Holder,
+		&i.Intake,
+		&i.Harness,
+		&i.Provider,
+		&i.ProjectID,
+		&i.Payload,
+		&i.Seq,
+		&i.UpdatedAt,
+		&i.TombstonedAt,
+		&i.QuotaAccountID,
+		&i.QuotaIdentityFingerprint,
+	)
+	return i, err
+}
+
+const accountRowOfForUpdate = `-- name: AccountRowOfForUpdate :one
+SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at, quota_account_id, quota_identity_fingerprint FROM managed_account WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) AccountRowOfForUpdate(ctx context.Context, id string) (ManagedAccount, error) {
+	row := q.db.QueryRow(ctx, accountRowOfForUpdate, id)
 	var i ManagedAccount
 	err := row.Scan(
 		&i.ID,

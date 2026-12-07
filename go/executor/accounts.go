@@ -165,20 +165,13 @@ func (e *executor) accountInspect(c contract.Command) error {
 		o := contract.AccountObservation{AccountId: p.AccountId, Binding: binding, Platform: contract.Platform(platform()), Quota: "unknown", Readiness: "unknown"}
 		switch {
 		case rerr != nil:
-			o.Reason = rerr.Error()
+			o.Reason = "configuration-error"
 		case !known || x.Harness != p.Harness || !filepath.IsAbs(x.Executable):
-			o.Readiness, o.Reason = "unavailable", "binding not in this host's account registry for "+p.Harness
+			o.Readiness, o.Reason = "unavailable", "binding-absent"
 		default:
-			o.NativeLoginObserved = loginObserved(x)
-			if x.Readiness == "ready" {
-				o.Readiness, o.Reason = "ready", "registry readiness ready"
-			} else {
-				o.Reason = "registry readiness " + nonEmpty(x.Readiness, "unset")
-			}
-			o.Roots = &contract.AccountRoots{Home: &x.Home, NativeHome: &x.NativeHome, Executable: &x.Executable}
-			if o.Readiness == "ready" {
-				o.Models = probeModels(x) // J5: absent when the probe fails, never an empty list
-			}
+			o.Roots = &contract.AccountRoots{Home: &x.Home, NativeHome: &x.NativeHome, Executable: &x.Executable,
+				CredentialAuthority: nonEmptyPtr(x.CredentialAuthority), CredentialHome: nonEmptyPtr(x.CredentialHome)}
+			o = inspectAccountStatus(o, x)
 		}
 		r.AccountObservation = &o
 	}
@@ -186,6 +179,42 @@ func (e *executor) accountInspect(c contract.Command) error {
 		return err
 	}
 	return e.finish(c, "completed", "")
+}
+
+// inspectAccountStatus is also the verification step after a successful vendor login.
+func inspectAccountStatus(o contract.AccountObservation, x registryEntry) contract.AccountObservation {
+	o.NativeLoginObserved = loginObserved(x)
+	o.Readiness, o.Reason = "unknown", "configuration-error"
+	if err := runnable(x); err != nil {
+		if x.Readiness != "ready" {
+			o.Readiness, o.Reason = "unavailable", "binding-unprovisioned"
+		}
+		return o
+	}
+	if !contract.HasAccountAuthProbe(x.Harness) {
+		o.Reason = "status-unknown"
+		o.Models = probeModels(x)
+		return o
+	}
+	_, err := authenticatedLimits(x)
+	switch {
+	case err == nil:
+		o.Readiness, o.Reason = "ready", "auth-verified"
+		o.Models = probeModels(x)
+	case contract.ValidAccountAuthCause(err.Error()):
+		cause := err.Error()
+		o.Readiness, o.Reason, o.AuthCause = "unavailable", "auth-expired", &cause
+	default:
+		o.Reason = "auth-failed"
+	}
+	return o
+}
+
+func nonEmptyPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func nonEmpty(s, def string) string {
@@ -223,23 +252,7 @@ func (e *executor) readLimits(c contract.Command, p contract.AccountInspectPaylo
 	if err := runnable(x); err != nil {
 		return fail(err.Error())
 	}
-	executable, managed, err := managedExecutable(x.Harness, x.Executable, "")
-	if err != nil {
-		return fail(err.Error())
-	}
-	x.Executable = executable
-	x.ReleaseManaged = managed
-	var reading M
-	switch p.Harness {
-	case "codex":
-		reading, err = codexReadLimits(x)
-	case "claude":
-		reading, err = claudeReadLimits(x)
-	case "antigravity":
-		reading, err = antigravityReadLimits(x)
-	default:
-		return fail("unsupported: " + p.Harness + " has no limits request")
-	}
+	reading, err := authenticatedLimits(x)
 	if err != nil {
 		return fail("limits read failed: " + err.Error())
 	}
@@ -248,6 +261,25 @@ func (e *executor) readLimits(c contract.Command, p contract.AccountInspectPaylo
 		return err
 	}
 	return e.finish(c, "completed", "")
+}
+
+// authenticatedLimits returns only fixed error text, never a vendor's raw diagnostic.
+func authenticatedLimits(x registryEntry) (M, error) {
+	executable, managed, err := managedExecutable(x.Harness, x.Executable, "")
+	if err != nil {
+		return nil, errors.New("vendor CLI executable unavailable")
+	}
+	x.Executable, x.ReleaseManaged = executable, managed
+	switch x.Harness {
+	case "codex":
+		return codexReadLimits(x)
+	case "claude":
+		return claudeReadLimits(x)
+	case "antigravity":
+		return antigravityReadLimits(x)
+	default:
+		return nil, errors.New("harness has no authenticated limits request")
+	}
 }
 
 // ponytail: one bounded wait for a vendor answer (60 s), so a hung CLI never holds the command loop; a background
@@ -268,16 +300,24 @@ func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 		return nil, err
 	}
 	defer out.Close()
-	cmd.Stdout = w
+	errOut, errW, err := os.Pipe()
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	defer errOut.Close()
+	cmd.Stdout, cmd.Stderr = w, errW
 	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
 	w.Close()
+	errW.Close()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { p.Kill(); p.Wait() }() // the CLI runs in its own group
+	auth := probeAuthDiagnostics(errOut)
 	for _, f := range frames {
 		if _, err := in.Write([]byte(enc(f) + "\n")); err != nil {
-			return nil, err
+			return nil, expectProbeAuth(ctx, auth, "the CLI closed its request stream")
 		}
 	}
 	found := make(chan M, 1)
@@ -292,15 +332,53 @@ func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 		}
 		close(found)
 	})
-	select {
-	case v, ok := <-found:
-		if !ok {
-			return nil, errors.New("the CLI ended without an answer")
+	for {
+		select {
+		case v, ok := <-found:
+			if ok {
+				return v, nil
+			}
+			return nil, expectProbeAuth(ctx, auth, "the CLI ended without an answer")
+		case cause, ok := <-auth:
+			if ok {
+				return nil, errors.New(cause)
+			}
+			// Stderr can close before the response. Keep waiting for stdout.
+			auth = nil
+		case <-ctx.Done():
+			return nil, errors.New("no answer from the CLI")
 		}
-		return v, nil
-	case <-ctx.Done():
-		return nil, errors.New("no answer from the CLI")
 	}
+}
+
+// probeAuthDiagnostics drains stderr without retaining any vendor output.
+func probeAuthDiagnostics(stderr io.Reader) <-chan string {
+	auth := make(chan string, 1)
+	errtrack.Go("account-probe.stderr", func() {
+		defer close(auth)
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			if cause := contract.AccountAuthCause(sc.Text()); cause != "" {
+				auth <- cause
+				return
+			}
+		}
+	})
+	return auth
+}
+
+func expectProbeAuth(ctx context.Context, auth <-chan string, fallback string) error {
+	if auth != nil {
+		select {
+		case cause := <-auth:
+			if cause != "" {
+				return errors.New(cause)
+			}
+		case <-ctx.Done():
+			return errors.New("no answer from the CLI")
+		}
+	}
+	return errors.New(fallback)
 }
 
 func decAny(s string) any { v, _ := dec(s); return v }
@@ -345,7 +423,11 @@ func codexReadLimits(x registryEntry) (M, error) {
 		return nil, err
 	}
 	if has(r, "error") {
-		return nil, errors.New("account/rateLimits/read refused")
+		return nil, accountProbeError(jAt(r, "error"), "account/rateLimits/read refused")
+	}
+	result, _ := jAt(r, "result").(M)
+	if _, ok := result["rateLimits"].(M); !ok && !has(result, "primary") && !has(result, "secondary") {
+		return nil, errors.New("account/rateLimits/read answered without limits")
 	}
 	return codexLimitResult(r), nil
 }
@@ -358,24 +440,47 @@ func claudeReadLimits(x registryEntry) (M, error) {
 		{"type": "control_request", "request_id": "fleet-usage", "request": M{"subtype": "get_usage"}},
 	}, func(v M) bool {
 		a := claudeControlAnswer(v)
-		return a.Type == "control_response" && a.Response.RequestId == "fleet-usage"
+		return a.Type == "control_response" && a.Response.RequestId == "fleet-usage" ||
+			v["type"] == "result" && v["is_error"] == true
 	})
 	if err != nil {
 		return nil, err
 	}
 	a := claudeControlAnswer(r)
 	if a.Response.Subtype != "success" {
-		return nil, errors.New("get_usage refused")
+		return nil, accountProbeError(r, "get_usage refused")
 	}
-	native := typed[struct {
-		RateLimits jsonValue `json:"rate_limits"`
-	}](a.Response.Response).RateLimits.V
+	usage, ok := a.Response.Response.V.(M)
+	if !ok || len(usage) == 0 {
+		return nil, errors.New("get_usage answered without usage")
+	}
+	if has(usage, "error") {
+		return nil, accountProbeError(usage["error"], "get_usage refused")
+	}
+	native := usage["rate_limits"]
+	if _, ok := native.(M); !ok && !has(usage, "five_hour") && !has(usage, "seven_day") {
+		return nil, errors.New("get_usage answered without rate limits")
+	}
 	return claudeUsageReading(json.RawMessage(enc(a.Response.Response.V)), native), nil
+}
+
+func accountProbeError(value any, fallback string) error {
+	for _, field := range []string{"code", "status", "statusCode"} {
+		v := jAt(value, field)
+		if code, _ := num(v); code == 401 || v == "401" {
+			return errors.New(contract.AccountAuthRejected)
+		}
+	}
+	if cause := contract.AccountAuthCause(enc(value)); cause != "" {
+		return errors.New(cause)
+	}
+	return errors.New(fallback)
 }
 
 // antigravityReadLimits: agy's /usage slash command in print mode (agy 1.5.10, seen live 2026-11-25). It sends no prompt,
 // so it uses no quota. It runs with the run's GEMINI_HOME and, for a native-current login, its own HOME.
 func antigravityReadLimits(x registryEntry) (M, error) {
+	// Print mode with no terminal or stdin refuses authentication without opening an interactive browser.
 	cmd := probeCmd(x, "-p", "/usage")
 	setEnv(cmd, "GEMINI_HOME", x.NativeHome)
 	if x.CredentialAuthority == "native-current" {
@@ -387,7 +492,7 @@ func antigravityReadLimits(x registryEntry) (M, error) {
 	}
 	windows := antigravityUsageWindows(text)
 	if len(windows) == 0 {
-		return nil, errors.New("agy /usage answered no limit lines")
+		return nil, accountProbeError(text, "agy /usage answered no limit lines")
 	}
 	return limitReading("antigravity", windows, text), nil
 }
@@ -422,8 +527,7 @@ func antigravityUsageWindows(text string) []contract.LimitWindow {
 	return windows
 }
 
-// textExchange starts cmd and returns its whole stdout once it exits, within probeWait. A CLI that asks for a sign-in on
-// stderr (agy: "Authentication required") ends the wait at once with errSignIn instead of the timeout.
+// textExchange returns stdout once the headless CLI exits. A classified authentication refusal ends the wait early.
 func textExchange(cmd *exec.Cmd) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 	defer cancel()
@@ -446,62 +550,44 @@ func textExchange(cmd *exec.Cmd) (string, error) {
 		return "", err
 	}
 	defer func() { p.Kill(); p.Wait() }() // the CLI runs in its own group
-	type stderrEnd struct {
-		signIn bool
-		tail   string
-	}
-	read, stderr := make(chan string, 1), make(chan stderrEnd, 2)
+	read := make(chan string, 1)
+	stderr := probeAuthDiagnostics(errOut)
 	errtrack.Go("text.read", func() {
 		b, _ := io.ReadAll(io.LimitReader(out, 1<<20))
 		read <- string(b)
 	})
-	errtrack.Go("text.stderr", func() {
-		sc := bufio.NewScanner(errOut)
-		var tail string
-		for sc.Scan() {
-			if strings.Contains(sc.Text(), "Authentication required") {
-				stderr <- stderrEnd{signIn: true}
-				return
-			}
-			if line := strings.TrimSpace(sc.Text()); line != "" {
-				tail = line
-			}
-		}
-		stderr <- stderrEnd{tail: tail}
-	})
-	var ended *stderrEnd // stderr's end, once it came first
 	for {
 		select {
 		case text := <-read:
-			// stdout ended: the CLI exited, so its stderr ends too; a sign-in prompt there wins over an empty answer.
-			if ended == nil {
+			if stderr != nil {
 				select {
-				case e := <-stderr:
-					ended = &e
+				case cause := <-stderr:
+					if cause != "" {
+						return "", errors.New(cause)
+					}
 				case <-ctx.Done():
-					ended = &stderrEnd{}
+					return "", errors.New("no answer from the CLI")
 				}
 			}
-			if ended.signIn {
-				return "", errSignIn
+			select {
+			case <-p.Done():
+				if p.Wait() != nil {
+					return "", accountProbeError(text, "the CLI exited without a successful answer")
+				}
+				return text, nil
+			case <-ctx.Done():
+				return "", errors.New("no answer from the CLI")
 			}
-			if strings.TrimSpace(text) == "" && ended.tail != "" {
-				return "", errors.New("the CLI answered nothing: " + ended.tail)
+		case cause, ok := <-stderr:
+			if ok {
+				return "", errors.New(cause)
 			}
-			return text, nil
-		case e := <-stderr:
-			if e.signIn {
-				return "", errSignIn
-			}
-			ended, stderr = &e, nil // the answer still comes on stdout
+			stderr = nil
 		case <-ctx.Done():
 			return "", errors.New("no answer from the CLI")
 		}
 	}
 }
-
-// errSignIn: the CLI is not signed in on this binding; it asked for a browser sign-in.
-var errSignIn = errors.New("not signed in: the CLI asks for a Google sign-in (run agy on this host and sign in)")
 
 // claudeControl: a Claude Code stream-json control response; a field of another type reads as absent.
 // A response that is not an object: only the type is read.
@@ -740,8 +826,8 @@ func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPay
 		if err := e.stopBindingLogin(binding); err != nil {
 			return err
 		}
-		o.Readiness = nonEmpty(x.Readiness, "unknown")
-		o.Roots = &contract.AccountRoots{Home: &x.Home, NativeHome: &x.NativeHome, Executable: &x.Executable}
+		o.Roots = &contract.AccountRoots{Home: &x.Home, NativeHome: &x.NativeHome, Executable: &x.Executable,
+			CredentialAuthority: nonEmptyPtr(x.CredentialAuthority), CredentialHome: nonEmptyPtr(x.CredentialHome)}
 		var active *runningAccountLogin
 		prompt, active = runLogin(e.baseCtx(), x, argv, prompt.StartedAt)
 		o.Login = &prompt
@@ -791,9 +877,7 @@ func (e *executor) stopBindingLogin(binding string) error {
 func loginObservation(o contract.AccountObservation, x registryEntry, prompt contract.AccountLoginPrompt) contract.AccountObservation {
 	o.Login = &prompt
 	if prompt.State == "signed-in" {
-		o.Reason = "ready"
-		o.NativeLoginObserved = loginObserved(x)
-		o.Models = probeModels(x)
+		o = inspectAccountStatus(o, x)
 	} else {
 		o.Readiness, o.Reason = "unknown", "login-failed"
 	}

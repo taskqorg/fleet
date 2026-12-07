@@ -233,30 +233,19 @@ func accessSubscription(a accountRec, period contract.LimitPeriod, profiles []ac
 	if n := firstString(deref(a.Comment), deref(a.Plan)); n != "" {
 		it.Note = &n
 	}
-	ready, notReady := []string{}, []contract.AccessHost{}
+	ready, notReady := []string{}, []string{}
+	var unavailable []contract.AccessHost
 	for _, b := range a.bindings() {
-		h := contract.AccessHost{HostId: deref(b.HostID), Binding: deref(b.Binding), Readiness: firstString(deref(b.Readiness), "unknown")}
-		if b.Models != nil {
-			n := int64(len(b.Models))
-			h.Models = &n
-		}
-		if lc, ok := jsonAs[struct {
-			Reason string `json:"reason"`
-		}](b.LastCheck); ok && lc.Reason != "" && lc.Reason != "ready" && lc.Reason != "login-started" {
-			h.Reason = &lc.Reason
-		}
-		if at, ok := jsonAs[int64](b.ObservedAt); ok && at > 0 {
-			h.ObservedAt = &at
-		}
-		h.Login = b.Login
-		if h.Login != nil && h.Login.State == "waiting" && nowMs()-h.Login.StartedAt >= contract.AccountLoginWindow.Milliseconds() {
-			h.Login = &contract.AccountLoginPrompt{State: "failed", StartedAt: h.Login.StartedAt, Text: ptr("The host login expired. Start sign-in again.")}
-		}
+		h := accessSubscriptionHost(b, contract.HasAccountAuthProbe(a.Harness))
 		it.Hosts = append(it.Hosts, h)
-		if h.Readiness == "ready" {
+		switch h.Readiness {
+		case "ready":
 			ready = append(ready, h.HostId)
-		} else {
-			notReady = append(notReady, h)
+		case "unavailable":
+			unavailable = append(unavailable, h)
+			fallthrough
+		default:
+			notReady = append(notReady, h.HostId)
 		}
 	}
 	where := []string{}
@@ -275,26 +264,26 @@ func accessSubscription(a accountRec, period contract.LimitPeriod, profiles []ac
 	login := strings.Join(loginArgv[a.Harness], " ")
 	it.Guide = &contract.AccessGuide{Login: &login}
 	switch {
+	case len(unavailable) > 0:
+		it.State, it.StateText = contract.AccessStateFailing, "Needs attention on "+strings.Join(notReady, ", ")
+		if len(ready) == 0 {
+			it.State, it.StateText = contract.AccessStateNeedsLogin, "Needs login or setup on "+strings.Join(notReady, ", ")
+		}
+		h := unavailable[0]
+		it.Next = &contract.AccessNext{Action: contract.AccessActionLogin, Label: "Sign in on " + h.HostId, HostId: &h.HostId, Binding: &h.Binding}
 	case a.Intake == "paused":
 		it.State, it.StateText = contract.AccessStatePaused, "Takes no new work (intake paused)"
+		if len(notReady) > 0 {
+			it.StateText += ". Unverified on " + strings.Join(notReady, ", ")
+		}
 		it.Next = &contract.AccessNext{Action: contract.AccessActionCheck, Label: "Use in work"}
 	case len(it.Hosts) == 0:
 		it.State, it.StateText = contract.AccessStateNeedsLogin, "No host is signed in yet"
 		it.Next = &contract.AccessNext{Action: contract.AccessActionLogin, Label: "Sign in on a host"}
-	case len(ready) == 0:
-		h := notReady[0]
-		it.State, it.StateText = contract.AccessStateNeedsLogin, "Needs a login on "+h.HostId
-		if h.Reason != nil {
-			it.StateText += " (" + *h.Reason + ")"
-		}
-		it.Next = &contract.AccessNext{Action: contract.AccessActionLogin, Label: "Sign in on " + h.HostId, HostId: &h.HostId, Binding: &h.Binding}
+	case len(notReady) != 0:
+		it.State, it.StateText = contract.AccessStateUnknown, "Unverified on "+strings.Join(notReady, ", ")
 	default:
 		it.State, it.StateText = contract.AccessStateWorks, "Works on "+strings.Join(ready, ", ")
-		if len(notReady) > 0 {
-			h := notReady[0]
-			it.StateText += "; needs a login on " + h.HostId
-			it.Next = &contract.AccessNext{Action: contract.AccessActionLogin, Label: "Sign in on " + h.HostId, HostId: &h.HostId, Binding: &h.Binding}
-		}
 	}
 	if period.Pct != nil {
 		pct := 100 - *period.Pct
@@ -313,9 +302,52 @@ func accessSubscription(a accountRec, period contract.LimitPeriod, profiles []ac
 		}
 	}
 	if latest > 0 {
-		it.LastCheck = &contract.AccessCheck{At: latest, Ok: len(ready) > 0, Text: it.StateText}
+		it.LastCheck = &contract.AccessCheck{At: latest, Ok: len(ready) > 0 && len(notReady) == 0, Text: it.StateText}
 	}
 	return it
+}
+
+func accessSubscriptionHost(b accountBinding, oauth bool) contract.AccessHost {
+	h := contract.AccessHost{HostId: deref(b.HostID), Binding: deref(b.Binding), Readiness: firstString(deref(b.Readiness), "unknown"), Login: b.Login}
+	if b.Models != nil {
+		h.Models = ptr(int64(len(b.Models)))
+	}
+	check, _ := jsonAs[accountLastCheck](b.LastCheck)
+	if check.Reason != "" && check.Reason != "ready" && check.Reason != "auth-verified" && check.Reason != "login-started" {
+		h.Reason = &check.Reason
+	}
+	at, _ := jsonAs[int64](b.ObservedAt)
+	if oauth {
+		at = max(b.AuthVerifiedAt, b.AuthFailedAt)
+		if h.Readiness == "ready" && b.AuthVerifiedAt == 0 {
+			h.Readiness = "unknown"
+			h.Reason = nil
+		}
+	}
+	if at > 0 {
+		h.ObservedAt = &at
+	}
+	switch {
+	case b.AuthFailedAt > 0:
+		h.Readiness, h.Reason = "unavailable", ptr("auth-expired")
+		h.StateText = ptr(firstString(check.AuthCause, "The provider requires sign-in"))
+	case h.Readiness == "ready":
+		h.StateText = ptr("Verified")
+	case check.Reason == "binding-unprovisioned" || check.Reason == "binding-absent":
+		h.StateText = ptr("Set up this binding on the host")
+	case h.Readiness == "unavailable":
+		h.StateText = ptr("The host has no ready login")
+	case check.Reason == "auth-failed":
+		h.StateText = ptr("The provider check did not confirm the login")
+	case check.Reason == "configuration-error":
+		h.StateText = ptr("The host could not run the provider check")
+	default:
+		h.StateText = ptr("Awaiting a verified provider check")
+	}
+	if h.Login != nil && h.Login.State == "waiting" && nowMs()-h.Login.StartedAt >= contract.AccountLoginWindow.Milliseconds() {
+		h.Login = &contract.AccountLoginPrompt{State: "failed", StartedAt: h.Login.StartedAt, Text: ptr("The host login expired. Start sign-in again.")}
+	}
+	return h
 }
 
 func accessConnections(q *Request, profiles []accessProfile) ([]contract.AccessItem, error) {
@@ -542,13 +574,25 @@ func accessGrantItem(it contract.AccessItem, g accessGrant, ok, paused bool) con
 	return it
 }
 
+func accessCheckBindings(a accountRec, host *string) ([]accountBinding, error) {
+	if host == nil {
+		return a.bindings(), nil
+	}
+	if b := a.binding(*host, nil, false); b != nil {
+		return []accountBinding{*b}, nil
+	}
+	return nil, fail(404, "No subscription binding on "+*host)
+}
+
 // accessCheck: one item now, read-only (a long operation: the gateway call holds no transaction). A connection: its
 // provider's cheap call through the gateway (recorded as a tool_run like any other); a subscription: a status inspection
-// of each host login. An Antigravity login is inspected only where an earlier probe found it signed in: agy may open a
-// browser sign-in for a login it lacks, and a check never starts a login.
+// of all bound host logins, or exactly the named host when supplied.
 func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessCheckReply, error) {
 	var no contract.AccessCheckReply
 	kind, id, _ := strings.Cut(r.Id, ":")
+	if r.HostId != nil && (kind != "account" || *r.HostId == "") {
+		return no, fail(400, "hostId requires a subscription and a bound host name")
+	}
 	read := func(fn func(q *Request) error) error { return q.app.store.Read(q.ctx(), q, fn) }
 	switch kind {
 	case "account":
@@ -561,14 +605,24 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 			if q.person != nil && !fullAccess(q.person) && q.person.Email != a.Holder {
 				return fail(403, "Only the holder or the owner checks this subscription")
 			}
-			for _, b := range a.bindings() {
-				if a.Harness == "antigravity" && len(b.Models) == 0 {
+			bindings, err := accessCheckBindings(a, r.HostId)
+			if err != nil {
+				return err
+			}
+			var unavailable error
+			for _, b := range bindings {
+				if _, err := accountInspect(q, a.ID, deref(b.HostID), b.Binding); err != nil {
+					var he *HTTPError
+					if r.HostId != nil || !asHTTP(err, &he) || he.Code != 409 && he.Code != 404 {
+						return err
+					}
+					unavailable = err
 					continue
 				}
-				if _, err := accountInspect(q, a.ID, deref(b.HostID), b.Binding); err != nil {
-					return err
-				}
 				queued = true
+			}
+			if !queued {
+				return unavailable
 			}
 			return nil
 		}); err != nil {

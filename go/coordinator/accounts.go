@@ -51,7 +51,7 @@ func init() {
 		if !allowed {
 			return nil, fail(403, "Account observations need an owner-held host")
 		}
-		return accountReport(q, b, q.hostID(), "")
+		return accountReport(q, b, q.hostID(), "", 0)
 	})
 }
 
@@ -78,6 +78,7 @@ type accountFields struct {
 
 // accountBinding: one host binding of a subscription (accountReport writes it).
 type accountBinding struct {
+	accountAuthState
 	Binding            *string         `json:"binding"`
 	HostID             *string         `json:"hostId"`
 	LastCheck          json.RawMessage `json:"lastCheck"`
@@ -284,6 +285,17 @@ func accountGet(q *Request, id string) (accountRec, error) {
 		return accountRec{}, errNotFound
 	}
 	r, err := q.db().AccountRowOf(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return accountRec{}, errNotFound
+	}
+	if err != nil {
+		return accountRec{}, err
+	}
+	return accountRecOf(r)
+}
+
+func accountGetForUpdate(q *Request, id string) (accountRec, error) {
+	r, err := q.db().AccountRowOfForUpdate(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return accountRec{}, errNotFound
 	}
@@ -795,10 +807,6 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	case !h.OnboardingSupported:
 		return nil, fail(409, h.Reason)
 	}
-	integ := host
-	if h.Inspector != nil && *h.Inspector != "" {
-		integ = *h.Inspector
-	}
 	var binding *string
 	if !catalogue {
 		if !accountName.MatchString(*wanted) {
@@ -808,20 +816,8 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 		if err := accountBound(q, a, host, binding); err != nil {
 			return nil, err
 		}
-	}
-	olds, err := accountInspections(q, a.ID)
-	if err != nil {
-		return nil, err
-	}
-	for _, x := range olds {
-		if login == "" && x.Mode != "login" && x.AccountID == a.ID && x.HostID == host && sameText(x.Binding, binding) {
-			e, err := accountInspectionExecution(q, x.ID)
-			if err != nil {
-				return nil, err
-			}
-			if !executionEnds(deref(e.State)) && e.Observation != "unconfirmed" {
-				return x, nil
-			}
+		if h.Inspector != nil && *h.Inspector != host && contract.HasAccountAuthProbe(a.Harness) {
+			return nil, fail(409, "This binding needs its own online executor")
 		}
 	}
 	mode := "status"
@@ -831,7 +827,40 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	if login != "" {
 		mode = login
 	}
-	id, err := accountInspectionJob(q, integ, contract.AccountInspectPayload{AccountId: a.ID, Harness: a.Harness, Binding: binding, NativeHostId: &host, Mode: &mode}, "")
+	return queueAccountInspection(q, a, *h, binding, mode, "")
+}
+
+func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *string, mode, trigger string) (any, error) {
+	host, integ := h.ID, h.ID
+	if h.Inspector != nil && *h.Inspector != "" {
+		integ = *h.Inspector
+	}
+	olds, err := accountInspections(q, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range olds {
+		if x.HostID != host || !sameText(x.Binding, binding) || mode == "login" {
+			continue
+		}
+		if x.Mode != mode && (trigger != accountAuthWatchdog || x.Mode != "login") {
+			continue
+		}
+		e, err := accountInspectionExecution(q, x.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !executionEnds(deref(e.State)) && e.Observation != "unconfirmed" {
+			return x, nil
+		}
+		if trigger == accountAuthWatchdog && x.Mode == "status" {
+			at, _ := jsonAs[int64](x.CreatedAt)
+			if nowMs()-at < accountAuthInterval.Milliseconds() {
+				return x, nil // suppress requeue if the executor never reports the observation
+			}
+		}
+	}
+	id, err := accountInspectionJob(q, integ, contract.AccountInspectPayload{AccountId: a.ID, Harness: a.Harness, Binding: binding, NativeHostId: &host, Mode: &mode}, trigger)
 	if err != nil {
 		return nil, err
 	}
@@ -1025,7 +1054,10 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 	var command []string
 	var warning *string
 	interaction := "Login need is not established: inspect status first; missing executable/config requires host provisioning."
-	if reasonText == "login-absent" && len(loginArgv[a.Harness]) > 0 {
+	if existing != nil && existing.AuthFailedAt > 0 {
+		reasonText = "auth-expired"
+	}
+	if (reasonText == "login-absent" || reasonText == "auth-expired") && len(loginArgv[a.Harness]) > 0 {
 		command = loginArgv[a.Harness]
 		interaction = "Open System › Access and sign in on the selected host. Enter your password only on the provider page. If Fleet requests the provider's authorization code, submit it in the sign-in form."
 	} else if existing != nil && deref(existing.Readiness) == "ready" {
@@ -1075,7 +1107,7 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 		LowPct     json.RawMessage `json:"lowPct"`
 	}
 	_ = json.Unmarshal(q.body, &sent)
-	a, err := accountGet(q, r.AccountId)
+	a, err := accountGetForUpdate(q, r.AccountId)
 	if err != nil {
 		return nil, err
 	}
@@ -1185,10 +1217,11 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 	return a, accountPut(q, a)
 }
 
-var checkReasons = []string{"ready", "login-started", "login-failed", "login-absent", "executable-missing", "binding-unprovisioned", "binding-absent", "status-unknown", "catalogue-only", "configuration-error"}
+var checkReasons = []string{"ready", "auth-verified", "auth-expired", "auth-failed", "login-started", "login-failed", "login-absent", "executable-missing", "binding-unprovisioned", "binding-absent", "status-unknown", "catalogue-only", "configuration-error"}
 
 // accountLastCheck: a binding's last check as accountReport writes it.
 type accountLastCheck struct {
+	AuthCause           string `json:"authCause,omitempty"`
 	Readiness           string `json:"readiness"`
 	Reason              string `json:"reason"`
 	NativeLoginObserved *bool  `json:"nativeLoginObserved"`
@@ -1198,6 +1231,7 @@ type accountLastCheck struct {
 
 // accountBindingOut: a binding as accountReport writes it.
 type accountBindingOut struct {
+	accountAuthState
 	HostID         string            `json:"hostId"`
 	Binding        string            `json:"binding"`
 	Platform       contract.Platform `json:"platform"`
@@ -1218,8 +1252,8 @@ type accountBindingOut struct {
 }
 
 // accountReport: a host's observation of one binding of a subscription.
-func accountReport(q *Request, b *contract.AccountObservation, host, loginExecutor string) (any, error) {
-	a, err := accountGet(q, b.AccountId)
+func accountReport(q *Request, b *contract.AccountObservation, host, loginExecutor string, sentAt int64) (any, error) {
+	a, err := accountGetForUpdate(q, b.AccountId)
 	if err != nil {
 		return nil, err
 	}
@@ -1266,6 +1300,10 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if inList(checkReasons, b.Reason) {
 		reason = b.Reason
 	}
+	var authCause string
+	if reason == "auth-expired" && contract.ValidAccountAuthCause(deref(b.AuthCause)) {
+		authCause = *b.AuthCause
+	}
 	var roots json.RawMessage
 	if r := b.Roots; r != nil {
 		kept := *r
@@ -1288,9 +1326,12 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if retained {
 		identityAfter = previous.quotaIdentityAfter()
 	}
-	last := accountLastCheck{Readiness: b.Readiness, Reason: reason, NativeLoginObserved: b.NativeLoginObserved, Quota: "unknown", ObservedAt: observedAt}
+	last := accountLastCheck{Readiness: b.Readiness, Reason: reason, AuthCause: authCause, NativeLoginObserved: b.NativeLoginObserved, Quota: "unknown", ObservedAt: observedAt}
 	binding := accountBindingOut{HostID: host, Binding: b.Binding, Platform: b.Platform, Readiness: readiness, ObservedAt: observedAt, Roots: roots,
 		QuotaIdentityAfter: &identityAfter, LastCheck: last, ReadinessBasis: basis, Authority: "host-owned native registry; no credentials transferred", Login: b.Login}
+	if !applyAccountAuthObservation(&binding, previous, a.Harness, sentAt) {
+		return a, nil
+	}
 	if b.Login == nil && previous != nil {
 		binding.Login = previous.Login
 	}
@@ -1321,14 +1362,22 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		return nil, err
 	}
 	current := a.binding(host, nil, false)
-	if current == nil || deref(current.Binding) == b.Binding || b.Readiness == "ready" {
-		kept := []json.RawMessage{}
+	if current == nil || deref(current.Binding) == b.Binding || binding.Readiness == "ready" {
+		encoded := jsonBytes(binding)
+		kept := make([]json.RawMessage, 0, len(a.Bindings)+1)
+		inserted := false
 		for _, x := range a.bindings() {
 			if deref(x.HostID) != host {
 				kept = append(kept, x.raw)
+			} else if !inserted {
+				kept = append(kept, encoded)
+				inserted = true
 			}
 		}
-		a.Bindings = append(kept, jsonBytes(binding))
+		if !inserted {
+			kept = append(kept, encoded)
+		}
+		a.Bindings = kept
 		if loginExecutor != "" && b.Login != nil {
 			key := loginBindingKey{host, b.AccountId, b.Binding}
 			afterCommit(q, func() { q.app.observeLoginPrompt(key, loginExecutor, *b.Login) })
@@ -1452,7 +1501,7 @@ func resolveAccount(q *Request, selection *string, harness, host string, directo
 		return nil, err
 	}
 	b := a.binding(host, nil, false)
-	if b == nil || deref(b.Readiness) != "ready" {
+	if b == nil || b.AuthFailedAt > 0 || deref(b.Readiness) != "ready" {
 		return nil, fail(409, "Selected account has no observed ready binding on this host")
 	}
 	paused := intake(*a) == "paused" || root != "" && slices.ContainsFunc(as, func(account accountRec) bool {
