@@ -39,18 +39,19 @@ func init() { runMCP = mcpRun }
 
 // delegationContext: the delegation server's context (executor.go writes it at the start of a Fleet tools run).
 type delegationContext struct {
-	HostId        *string          `json:"hostId"`
-	CommandId     *string          `json:"commandId"`
-	ExecutionId   jsonValue        `json:"executionId"` // a string names the execution; requests carry the value as written
-	ProjectId     *string          `json:"projectId"`
-	Workdir       *string          `json:"workdir"`
-	TempDir       *string          `json:"tempDir"` // the run's TMPDIR (runTempDir): artifact_save takes files from it too
-	InputDir      jsonValue        `json:"inputDir"`
-	Spool         *string          `json:"spool"`
-	Profiles      jsonValue        `json:"profiles"` // read through profiles()
-	Operations    []fleetOperation `json:"operations"`
-	FleetDesigner bool             `json:"fleetDesigner"`
-	HideQueueList bool             `json:"hideQueueList"`
+	HostId              *string          `json:"hostId"`
+	CommandId           *string          `json:"commandId"`
+	ExecutionId         jsonValue        `json:"executionId"` // a string names the execution; requests carry the value as written
+	ProjectId           *string          `json:"projectId"`
+	Workdir             *string          `json:"workdir"`
+	TempDir             *string          `json:"tempDir"` // the run's TMPDIR (runTempDir): artifact_save takes files from it too
+	InputDir            jsonValue        `json:"inputDir"`
+	Spool               *string          `json:"spool"`
+	Profiles            jsonValue        `json:"profiles"` // read through profiles()
+	Operations          []fleetOperation `json:"operations"`
+	FleetDesigner       bool             `json:"fleetDesigner"`
+	HideQueueList       bool             `json:"hideQueueList"`
+	HideSessionHandoffs bool             `json:"hideSessionHandoffs"`
 }
 
 // execution: the context's execution id, and whether it is a string.
@@ -219,10 +220,13 @@ var yes, no = true, false
 // mcpTools: the delegation server's tools/list for its context, each entry a JSON object as published.
 func mcpTools(ctx any) M {
 	c := contextOf(ctx)
+	hideByGrant := func(name string) bool {
+		return (c.HideQueueList && name == "queue_list") || (c.HideSessionHandoffs && name == "session_handoffs")
+	}
 	out := []any{}
 	names := []string{}
 	for _, t := range mcpToolEntries {
-		if c.HideQueueList && t.Name == "queue_list" || c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
+		if hideByGrant(t.Name) || c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
 			continue
 		}
 		entry := decM(t.raw)
@@ -243,7 +247,7 @@ func mcpTools(ctx any) M {
 		out, names = append(out, entry), append(names, t.Name)
 	}
 	for _, o := range c.Operations { // the director's operations from the start command (profile fleetOperations)
-		if c.HideQueueList && o.Name == "queue_list" || c.FleetDesigner && !contract.FleetDesignerAgentTool(o.Name) {
+		if hideByGrant(o.Name) || c.FleetDesigner && !contract.FleetDesignerAgentTool(o.Name) {
 			continue
 		}
 		if n := o.Name; !slices.Contains(names, n) {

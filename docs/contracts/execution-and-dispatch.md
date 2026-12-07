@@ -34,6 +34,10 @@ A task-bound `session_start` with nonblank text or attachments retains its first
 
 Host-agent reads of queued messages and context handoffs default to the calling session. An explicit target must be that session or one it created. A bot may also target its own bot sessions and sessions attached to tasks it created or manages. A visible session outside that scope returns `403 Session belongs to another agent`. A missing or hidden target returns `404`.
 
+Fleet omits `session_handoffs` from direct MCP and Code Mode discovery when the effective agent-tools identity has a machine grant that denies it. The execution's original requester supplies that identity after a subscription take. The coordinator still checks the current grant on every call. Fleet designer previews exclude this tool under their existing grant.
+
+Fleet includes the applicable handoff packet in the receiving turn. Where offered, `session_get` for the worker's own session shows handoff metadata and delivery state. For a publishing run, use `project-publishing.status` with the candidate head to read pull request, review, CI and merge evidence. See [continuation and handoff](../execution-continuity.md#continuation-and-handoff) and [project publishing](project-publishing.md).
+
 ## Placement diagnostics
 
 - [E2BIG shadow](../work-allocation.md#e2big) leaves placement intact.
