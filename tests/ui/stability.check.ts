@@ -181,12 +181,8 @@ export async function checkAppStability(page: Page, origin: string, seed: Return
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await startStabilityProbe(page);
   const board = nextRead('work_board_get');
-  const post = await fetch(origin + '/api/ops/board_post', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ projectId: 'fleet', scopeKind: 'task', scopeId: taskId, authorMember: 'fixture', text: 'Tenth update', wake: false }),
-  });
-  assert.ok(post.ok, `Board fixture update failed with HTTP ${post.status}`);
+  seed.sql(`INSERT INTO board_message(id, project_id, scope_kind, scope_id, seq, author_member, kind, text)
+    VALUES('stability-board-10', 'fleet', 'task', ${lit(taskId)}, 10, 'fixture', 'message', 'Tenth update')`);
   await (await board).finished();
   await assertStabilityProbe(page, '/tasks overflowed tab count');
   await more.click();
