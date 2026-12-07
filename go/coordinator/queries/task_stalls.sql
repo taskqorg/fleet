@@ -175,6 +175,21 @@ SELECT EXISTS (
     AND value = sqlc.arg(signature)::jsonb
 )::boolean;
 
+-- name: WorkStallAnsweredRoute :one
+-- Lease expiry changes the stall kind, while the owner choice still applies to the retained worker execution.
+SELECT coalesce((
+  SELECT coalesce(q.code, q.id) FROM question q
+  WHERE q.task_id = @task_id::text AND q.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+    AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
+    AND q.addressed_to = @owner_email::text AND q.answered_by = @owner_email::text
+    AND q.options ? q.answer
+    AND q.data @> '{"humanOnly":true,"stallEscalation":true}'::jsonb
+    AND q.data->>'escalation' IN ('authority', 'only-you')
+    AND q.data->'stallKey'->>'TaskID' = @task_id::text
+    AND q.data->'stallKey'->>'ExecutionID' = @execution_id::text
+  ORDER BY q.answered_at DESC, q.seq DESC LIMIT 1
+), '')::text AS decision;
+
 -- name: WorkStallRecoveryRows :many
 -- Join the addressed answer to its recorded task and current Problem episode.
 SELECT q.id AS decision_id, t.code AS task_code, t.title, q.options, q.data

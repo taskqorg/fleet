@@ -2080,9 +2080,13 @@ func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                 string
 		legacy, report, ci, active, lands, lateReport, pause bool
+		route                                                string
 		wantOffers, wantTriage                               int
 	}{
 		{name: "expired lease without result", wantTriage: 1},
+		{name: "owner already chose the route for this result", route: "same"},
+		{name: "owner chose a route for a different result", route: "different", wantTriage: 1},
+		{name: "recorded route supersedes an open deadline card", route: "late", wantTriage: 1},
 		{name: "legacy orphan with settled wake and no primary", legacy: true, wantTriage: 1},
 		{name: "expired lease with eligible result", report: true, wantOffers: 1},
 		{name: "active CI keeps custody", ci: true},
@@ -2137,13 +2141,28 @@ func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 					VALUES('task:'||$1,'task',$1,$1,$2,'technical recovery blocked')
 					ON CONFLICT (id) DO UPDATE SET disposition=excluded.disposition`, id, project)
 			}
+			recordRoute := func(execution string) {
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,options,state,
+					addressed_to,answered_by,answered_at,answer,data)
+					VALUES($1,'operator_decision',$2,$3,'How should review evidence be recovered?',
+					  '["Resume original reviewer","Keep delivery pending"]','answered',$4,$4,now(),
+					  'Resume original reviewer', jsonb_build_object('stallEscalation',true,'humanOnly',true,
+					  'escalation','authority','stallKey',jsonb_build_object('TaskID',$3::text,
+					  'ExecutionID',$5::text,'Kind','blocked')))`, newID(), project, id, testOwnerEmail, execution)
+			}
+			switch tc.route {
+			case "same":
+				recordRoute(run)
+			case "different":
+				recordRoute(newID())
+			}
 			if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.active {
 				runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
 			}
-			if tc.wantTriage > 0 {
+			if tc.wantTriage > 0 || tc.route == "same" {
 				// A repeated wake and work-stall audit must leave one owner decision.
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
 					t.Fatal(err)
@@ -2162,6 +2181,28 @@ func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 			if err != nil || offers != tc.wantOffers || triage != tc.wantTriage {
 				t.Fatalf("offers=%d triage=%d, want %d/%d (%v)", offers, triage, tc.wantOffers, tc.wantTriage, err)
 			}
+			if tc.route == "late" {
+				recordRoute(run)
+				if err := auditWorkStalls(e.ctx, e.app, now.Add(4*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if err := auditWorkStalls(e.ctx, e.app, now.Add(5*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				var withdrawn, open int
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE q.state='withdrawn'
+				  AND p.state='open' AND p.question_id IS NULL AND p.data->>'executionId'=$2
+				  AND q.data->'withdrawal'->>'reason' LIKE 'The owner already chose the recovery route in %'
+				  AND EXISTS (
+				    SELECT 1 FROM audit_log a WHERE a.target='question:'||q.id AND a.field='state'
+				    AND a.value='"withdrawn"'::jsonb)),
+				  count(*) FILTER (WHERE q.state='open')
+				  FROM question q JOIN problem p ON p.id=q.data->>'problemId'
+				  WHERE p.data->>'taskId'=$1 AND q.data->>'escalation'='work-stall'`, id, run).Scan(&withdrawn, &open)
+				if err != nil || withdrawn != 1 || open != 0 {
+					t.Fatalf("deadline decisions: %d audited withdrawals, %d open (%v)", withdrawn, open, err)
+				}
+			}
 			if tc.pause {
 				var detail contract.TaskDetail
 				e.opInto(t, "task_update", doc{"taskId": id, "action": "pause"}, e.ownerHeaders(), &detail)
@@ -2171,7 +2212,16 @@ func TestExpiredRecoveryLeaseSettlesOrAsksOwnerOnce(t *testing.T) {
 				e.opInto(t, "task_update", doc{"taskId": id, "action": "resume"}, e.ownerHeaders(), &detail)
 				runLifecycleWake(t, e, "task:"+id, now.Add(5*time.Second))
 			}
-			if tc.legacy || tc.lands || tc.lateReport || tc.pause {
+			if tc.route == "same" || tc.route == "late" {
+				var state, answer string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state, q.answer FROM task t
+				  JOIN question q ON q.task_id=t.id AND q.state='answered' AND q.data->>'escalation'='authority'
+				  WHERE t.id=$1`, id).Scan(&state, &answer)
+				if err != nil || state != "waiting" || answer != "Resume original reviewer" {
+					t.Fatalf("original task and route: state=%q answer=%q (%v)", state, answer, err)
+				}
+			}
+			if tc.legacy || tc.lands || tc.lateReport || tc.pause || tc.route == "different" {
 				var detail contract.TaskDetail
 				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
 				if detail.NextAction == nil || detail.NextAction.Kind != "question" || detail.NextAction.Owner != testOwnerEmail {

@@ -91,9 +91,22 @@ func stallLegacySince(since time.Time, t db.Task) time.Time {
 	return since
 }
 
+func answeredWorkStallRoute(q *Request, p db.Problem, e workStallEvidence) (string, error) {
+	owner := ownerEmail(q)
+	if e.Kind != recoveryLeaseStall || e.TaskID == "" || e.ExecutionID == "" || owner == "" {
+		return "", nil
+	}
+	return q.db().WorkStallAnsweredRoute(q.ctx(), db.WorkStallAnsweredRouteParams{
+		TaskID: e.TaskID, ExecutionID: e.ExecutionID, ProjectID: p.ProjectID, OwnerEmail: owner,
+	})
+}
+
 func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, error) {
 	e, t, d, seen, err := stallDecisionContext(q, p, supersedes, true)
 	if err != nil || seen {
+		return "", err
+	}
+	if route, err := answeredWorkStallRoute(q, p, e); err != nil || route != "" {
 		return "", err
 	}
 	if e.TaskID != "" {
@@ -191,6 +204,39 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	_, err = linkProblemEscalation(q, p.ID, qid)
 	return qid, err
+}
+
+func withdrawDecidedRecoveryLeaseCard(q *Request, p db.Problem) error {
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || row.State != db.QuestionStateOpen || deref(row.AskedBy) != "fleet" {
+		return err
+	}
+	var d workStallDecision
+	if err := lenientDecode(row.Data, &d); err != nil {
+		return err
+	}
+	if !d.StallEscalation || d.Escalation != "work-stall" || d.ProblemID != p.ID ||
+		d.Key == nil || d.Key.Kind != recoveryLeaseStall {
+		return nil
+	}
+	var e workStallEvidence
+	if err := lenientDecode(p.Data, &e); err != nil {
+		return err
+	}
+	if !sameStallKey(d.Key, e.Key) {
+		return nil
+	}
+	route, err := answeredWorkStallRoute(q, p, e)
+	if err != nil || route == "" {
+		return err
+	}
+	if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, "The owner already chose the recovery route in "+route+"."); err != nil {
+		return err
+	}
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("stuck")})
 }
 
 func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *workStallDecision, text, lang string) (string, error) {
