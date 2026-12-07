@@ -222,6 +222,8 @@ For a native release, the required executor version defaults to the release vers
 
 A project that deploys through GitLab CI sets `delivery.gitlab.deployJobs` to the required job names, for example `["deploy-dev-next", "deploy-next"]`. `delivery.gitlab.branch` can name the deploy branch when it differs from the repository's default branch. Fleet uses the repository's granted GitLab connection to read the deploy branch head, a pipeline with status `success` for that exact head and branch, and the successful jobs of that pipeline. The linked merge commit must equal the pipeline SHA or be its ancestor. With `delivery.gitlab.healthUrl` configured, the public HTTPS endpoint must also return a JSON `sha` equal to the pipeline SHA.
 
+For a merged fast-forward or rebase merge request with neither a merge commit SHA nor a squash commit SHA, use the merge request's head SHA as the merge SHA. The head must be a valid commit SHA and equal the deploy branch head or be its ancestor. A pipeline that finished before the merge request's `merged_at` cannot prove installation.
+
 Retain the branch and SHA, pipeline ID, required job names and IDs, and optional health observation with the task's exact merge. Missing, refused, or incomplete reads leave new installation evidence unknown. Preserve previously verified installation of the same merge when an observation is missing or a newer deploy is pending. Without GitLab deployment settings, the merge remains the project's delivery boundary.
 
 ### Compatibility
