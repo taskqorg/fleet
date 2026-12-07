@@ -264,6 +264,19 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
+	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
+		asking, err := executionMaybe(q, *question.ExecutionID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if asking != nil {
+			profile, _ := profileOf(asking.AgentConfig)
+			if fleetDesigner(asking.ProjectID, profile.ID) {
+				wakeDispatchAfter(q)
+				return "design selection advances implementation", time.Time{}, nil
+			}
+		}
+	}
 	sid, runID := questionAskerSession(question), deref(question.ExecutionID)
 	taskID := deref(question.TaskID)
 	fallback := sid == ""
@@ -541,6 +554,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		return "missing delivery proof", time.Time{}, deliveredTaskDecision(q, t, e,
 			"The linked pull request has left active delivery, and Fleet has no retained verification proof.")
+	}
+	if retired, err := designRetiredSession(q, t, deref(latest.SessionID)); retired || err != nil {
+		wakeDispatchAfter(q)
+		return "awaiting design workflow", time.Time{}, err
 	}
 	if refused, err := taskRetryRefused(q, t.ID, latest.ID); err != nil || refused {
 		return "retry prerequisite", time.Time{}, err

@@ -648,7 +648,7 @@ func TestDesignStageDoesNotPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	if start.WorkingDirectory != nil || start.Branch == nil || *start.Branch || isTrue(start.GitNetwork) ||
-		parsed.Execution == nil || isTrue(parsed.Execution.Forge) || len(parsed.Execution.Tools) != 1 ||
+		parsed.Execution == nil || isTrue(parsed.Execution.Forge) || !slices.Equal(parsed.Execution.Tools, []string{"node", "pnpm", "browser"}) ||
 		len(parsed.Environments) != 2 || deref(parsed.Environments[0].CheckoutPath) != "/invented/fleet" ||
 		len(parsed.Repos) != 2 || parsed.Repos[0].Connection != nil || len(parsed.Worktree.LinkPaths) != 0 ||
 		!bytes.Equal(profile["settings"], []byte(`{"sandbox":true}`)) {

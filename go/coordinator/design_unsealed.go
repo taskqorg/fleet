@@ -355,6 +355,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if err := audit(q, "task:"+t.ID, "designUnsealedSelection", replaced, s, auditExtra{ProjectID: t.ProjectID, Note: "question:" + id}); err != nil {
 		return out, err
 	}
+	wakeDispatchAfter(q)
 	if err := wakeTask(q, t.ID); err != nil {
 		return out, err
 	}

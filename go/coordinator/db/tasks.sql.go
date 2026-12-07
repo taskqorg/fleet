@@ -667,6 +667,54 @@ func (q *Queries) TaskDerivedDrift(ctx context.Context) ([]byte, error) {
 	return drifted, err
 }
 
+const taskDesignPromotionBlocked = `-- name: TaskDesignPromotionBlocked :one
+WITH linked AS (
+ SELECT e.id,e.state,e.observation FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.kind <> 'tool_run' AND (
+  e.task_id=$1 OR s.task_id=$1
+  OR e.data->>'deliveryId'=$1 OR s.payload->>'deliveryId'=$1)
+)
+SELECT (
+ EXISTS (SELECT 1 FROM linked WHERE state IN ('preparing','running','waiting') OR observation='unconfirmed')
+ OR EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=$1)
+ OR EXISTS (
+  SELECT 1 FROM command c JOIN linked e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+  WHERE c.kind='publishing' AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft','mark_ready','request_merge')
+ )
+ OR EXISTS (
+  SELECT 1 FROM audit_log a JOIN linked e ON coalesce(a.value->>'sourceExecutionId',a.value->>'executionId')=e.id
+  WHERE a.project_id='fleet' AND a.target LIKE 'publishing:%'
+  AND a.field IN ('publish_draft','republish_draft','mark_ready','request_merge')
+ )
+)::boolean
+`
+
+func (q *Queries) TaskDesignPromotionBlocked(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDesignPromotionBlocked, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskDesignPromotionRetiredSession = `-- name: TaskDesignPromotionRetiredSession :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a WHERE a.project_id='fleet' AND a.target='task:'||$1::text
+ AND a.field='designImpactPromotion' AND a.value->'retiredSessions' ? $2::text
+)::boolean
+`
+
+type TaskDesignPromotionRetiredSessionParams struct {
+	TaskID    string
+	SessionID string
+}
+
+func (q *Queries) TaskDesignPromotionRetiredSession(ctx context.Context, arg TaskDesignPromotionRetiredSessionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDesignPromotionRetiredSession, arg.TaskID, arg.SessionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskExecutionLink = `-- name: TaskExecutionLink :one
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1
 `
@@ -1040,25 +1088,6 @@ SELECT (
 
 func (q *Queries) TaskHasPendingWork(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasPendingWork, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskHasPriorDesignWriter = `-- name: TaskHasPriorDesignWriter :one
-SELECT EXISTS (
- SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
- WHERE (e.task_id=$1 OR s.task_id=$1 OR e.data->>'deliveryId'=$1
-        OR s.payload->>'deliveryId'=$1)
- AND e.kind IN ('agent_run','pipeline_step','child_agent')
- AND (e.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
- AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
- AND NOT (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')='codex-designer' AND coalesce(s.payload->>'role','')='designer')
-)::boolean
-`
-
-func (q *Queries) TaskHasPriorDesignWriter(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasPriorDesignWriter, taskID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1531,6 +1560,36 @@ func (q *Queries) TaskPipelineResultArtifact(ctx context.Context, id string) (Ta
 		&i.Artifact.Summary,
 	)
 	return i, err
+}
+
+const taskPriorDesignWriterSessions = `-- name: TaskPriorDesignWriterSessions :many
+SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE (e.task_id=$1 OR s.task_id=$1 OR e.data->>'deliveryId'=$1
+        OR s.payload->>'deliveryId'=$1)
+ AND e.kind IN ('agent_run','pipeline_step','child_agent')
+ AND (e.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
+ AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
+ AND NOT (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')='codex-designer' AND coalesce(s.payload->>'role','')='designer')
+`
+
+func (q *Queries) TaskPriorDesignWriterSessions(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskPriorDesignWriterSessions, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskQuestion = `-- name: TaskQuestion :one

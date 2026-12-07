@@ -23,7 +23,7 @@ func IsFleetDesigner(project, profile string) bool {
 // FleetDesignerAgentTool reports whether the Fleet preview grant allows a call through the host agent-tools route.
 func FleetDesignerAgentTool(name string) bool {
 	switch name {
-	case "design_capture", "design_offer", "design_review_get", "execution_status", "project_context", "worker_done":
+	case "design_capture", "design_offer", "design_review_get", "design_unsealed_get", "execution_status", "project_context", "question_ask", "worker_done":
 		return true
 	}
 	return false

@@ -47,6 +47,6 @@ Fleet tasks declare visual impact before the first production writer. See [visua
 
 A standalone unsealed card may offer one draft with retained desktop and mobile previews. The Fleet owner accepts it or requests changes in Web or Telegram. Acceptance records its artifacts for writer admission. A successful designer run leaves the task for implementation. Cards use action labels and working evidence links.
 
-The designer's isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
+Fleet routes the official designer to an eligible Linux executor with the Fleet checkout, Node, pnpm and managed Chromium. Those tools belong to the design role even when the project's writer tool list differs. The designer can read the bound task's design decisions, offer sealed evidence, or ask for an unsealed owner selection or a task blocker. The isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
 
 Designer tool discovery omits queue and handoff reads. The host agent endpoint returns `403 Operation is outside the Fleet designer grant` for either call before session binding.

@@ -542,7 +542,7 @@ func settleTask(q *Request, id, target string) (string, error) {
 				return state, err
 			}
 		}
-		reason, err = taskResultWait(q, id, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery)
+		reason, err = taskResultWait(q, t, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery)
 		if err != nil {
 			return "", err
 		}
@@ -580,7 +580,8 @@ func settleTask(q *Request, id, target string) (string, error) {
 	return state, err
 }
 
-func taskResultWait(q *Request, id string, started bool) (string, error) {
+func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
+	id := t.ID
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending {
 		return "", err
@@ -594,6 +595,9 @@ func taskResultWait(q *Request, id string, started bool) (string, error) {
 	}
 	if err != nil {
 		return "", err
+	}
+	if retired, err := designRetiredSession(q, t, deref(latest.SessionID)); retired || err != nil {
+		return awaitingImplementation, err
 	}
 	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" ||
 		(latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun) {
@@ -947,6 +951,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return false, err
 	}
 	if reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &id, SessionID: latest.SessionID}); err != nil || reply {
+		return false, err
+	}
+	if retired, err := designRetiredSession(q, task, deref(latest.SessionID)); retired || err != nil {
 		return false, err
 	}
 	if bindingFailure {

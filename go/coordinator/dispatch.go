@@ -384,6 +384,7 @@ type dispatchHost struct {
 	Intake             *string
 	MaxConcurrent      *int64
 	ClaudeBestUsesOpus bool
+	Platform           string
 	Harnesses          map[string]struct {
 		Allowed *bool `json:"allowed"`
 	}
@@ -475,6 +476,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		if h, ok := k.hosts[r.ID]; ok {
+			h.Platform = o.Platform
 			h.ClaudeBestUsesOpus = slices.ContainsFunc(o.HarnessVersions, func(v contract.HarnessVersion) bool {
 				return v.Harness == "claude" && deref(v.Observed) == v.Expected && harnessrelease.ClaudeBestUsesOpus(v.Expected)
 			})
@@ -910,7 +912,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	requirements := settings.Execution
 	prof, _ := profileOf(e.AgentConfig)
 	design := fleetDesigner(deref(projectID), prof.ID)
-	if !design && requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
+	if design || requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
 		requirements = nil
 	}
 	var permissionProblems map[string]string
@@ -1057,6 +1059,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(id+" is offline", "host:"+id+":offline")
 				continue
 			}
+			if design && hv.Platform != string(contract.PlatformLinux) {
+				skip("Fleet Design requires a Linux executor", "host:"+id+":design-platform")
+				continue
+			}
 			if len(permissionProblems) > 0 {
 				if problem := mergePermissionBlock(permissionProblems, deref(projectID), settings, id); problem != "" {
 					skip(contract.ForgePermissionDenied+": see "+problem, contract.ForgePermissionDenied)
@@ -1079,17 +1085,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					c.mergeProbe = probe
 				}
 			}
+			var tools []string
+			if design {
+				tools = fleetDesignTools
+			} else if requirements != nil {
+				tools = requirements.Tools
+			}
 			missingTool := ""
-			if requirements != nil {
-				for _, tool := range requirements.Tools {
-					if tool == "browser" && settings.AgentSiteAccess != nil {
-						// Agent site access is advisory. The executor checks it before granting the tool.
-						continue
-					}
-					if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
-						missingTool = tool
-						break
-					}
+			for _, tool := range tools {
+				if tool == "browser" && !design && settings.AgentSiteAccess != nil {
+					// Agent site access is advisory. The executor checks it before granting the tool.
+					continue
+				}
+				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
+					missingTool = tool
+					break
 				}
 			}
 			if missingTool != "" {
@@ -1140,7 +1150,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			roots, haveRoots := k.roots[id]
 			checkout := deref(x.WorkingDirectory)
-			if checkout == "" {
+			if design {
+				checkout = fleetDesignCheckout(settings, id)
+				if checkout == "" {
+					skip("Fleet Design requires one configured Fleet checkout on "+id, "host:"+id+":design-checkout")
+					continue
+				}
+			} else if checkout == "" {
 				for _, co := range cos {
 					if co.HostID != id {
 						continue
@@ -1181,7 +1197,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
-			if have, known := k.conns[id]; known {
+			if have, known := k.conns[id]; known && !design {
 				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
 					skip(fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
@@ -2221,6 +2237,18 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		if deref(liveSession.Role) != "designer" || presetSettingsOf(projectSettingsOf(q, "fleet")).Roles["designer"] != designProfileID {
 			return none, fail(403, "Fleet Design requires the official designer role")
 		}
+		if task != "" {
+			if err := q.db().TaskLifecycleLock(q.ctx(), task); err != nil {
+				return none, err
+			}
+			t, err := taskLoad(q, task)
+			if err != nil {
+				return none, err
+			}
+			if err := designStageAllowsStart(t); err != nil {
+				return none, err
+			}
+		}
 	}
 	if !writes {
 		if err := taskAllowsWork(q, task); err != nil {
@@ -2330,13 +2358,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if cfg != nil {
 		p.AgentConfig, p.Instructions = cfg, ptr("")
 		if design {
-			if dir := q.peopleSnapshot().person(deref(e.DirectedBy)); dir != nil {
-				for _, operation := range fleetOperations(dir) {
-					if operation.Name == "design_offer" || operation.Name == "design_review_get" || operation.Name == "design_capture" {
-						opsList = append(opsList, operation)
-					}
-				}
-				p.FleetOperations = rawList(opsList)
+			if toolPerson != nil {
+				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
 		} else if prof.FleetOperations { // the profile opts in to every operation its director may call (fleet-pm-agent.md §1)
 			if dir := q.peopleSnapshot().person(firstString(deref(e.DirectedBy), ownerEmail(q))); dir != nil {

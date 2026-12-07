@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const dispAbandonData = `-- name: DispAbandonData :exec
@@ -320,6 +322,56 @@ func (q *Queries) DispCopyStart(ctx context.Context, arg DispCopyStartParams) er
 	return err
 }
 
+const dispDesignPreviewBlocked = `-- name: DispDesignPreviewBlocked :one
+SELECT EXISTS(
+ SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE (e.task_id=$1 OR s.task_id=$1
+        OR e.data->>'deliveryId'=$1 OR s.payload->>'deliveryId'=$1)
+ AND e.kind NOT IN ('tool_run','child_agent') AND e.tombstoned_at IS NULL
+ AND (e.state IN ('preparing','running','waiting') OR e.observation='unconfirmed')
+ AND NOT (e.kind='agent_run' AND e.project_id IS NOT DISTINCT FROM 'fleet' AND e.state='preparing' AND e.host_id IS NULL AND e.started_at IS NULL
+          AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')<>'codex-designer'
+          AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
+          AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
+) AS blocked
+`
+
+// A pre-selection writer can be parked without holding up the preview. A start
+// already bound to a host, including an unconfirmed one, must settle first.
+func (q *Queries) DispDesignPreviewBlocked(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, dispDesignPreviewBlocked, taskID)
+	var blocked bool
+	err := row.Scan(&blocked)
+	return blocked, err
+}
+
+const dispDesignPreviewReserved = `-- name: DispDesignPreviewReserved :one
+SELECT (EXISTS(
+ SELECT 1 FROM session s WHERE s.task_id=$1 AND s.tombstoned_at IS NULL
+ AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
+ AND s.payload->>'role'='designer' AND s.payload->'agentConfig'->>'id'=$2::text
+ AND ($3::timestamptz IS NULL OR s.created_at>$3::timestamptz
+      OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run'))
+) OR EXISTS(
+ SELECT 1 FROM execution e WHERE e.task_id=$1 AND e.kind='agent_run'
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=$2::text
+ AND ($3::timestamptz IS NULL OR e.started_at>$3::timestamptz)
+))::boolean AS reserved
+`
+
+type DispDesignPreviewReservedParams struct {
+	TaskID          *string
+	DesignerProfile string
+	WithdrawnAt     pgtype.Timestamptz
+}
+
+func (q *Queries) DispDesignPreviewReserved(ctx context.Context, arg DispDesignPreviewReservedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dispDesignPreviewReserved, arg.TaskID, arg.DesignerProfile, arg.WithdrawnAt)
+	var reserved bool
+	err := row.Scan(&reserved)
+	return reserved, err
+}
+
 const dispDetectProblems = `-- name: DispDetectProblems :exec
 WITH found AS (SELECT e.id,CASE
     WHEN e.host_id IS NOT NULL AND NOT (e.host_id = ANY($1::text[]) OR EXISTS (SELECT 1 FROM host_observation h WHERE h.id=e.host_id)) THEN 'unregistered host '||e.host_id
@@ -540,6 +592,26 @@ func (q *Queries) DispHarnessVersion(ctx context.Context, arg DispHarnessVersion
 	return err
 }
 
+const dispLatestDesignWithdrawal = `-- name: DispLatestDesignWithdrawal :one
+SELECT latest.id,latest.updated_at FROM (
+ SELECT q.id,q.updated_at,q.state FROM question q WHERE q.task_id=$1
+ AND (q.data ? 'designOffer' OR q.data->'productChoice' ? 'unsealedArtifacts')
+ ORDER BY q.seq DESC LIMIT 1
+) latest WHERE latest.state='withdrawn'
+`
+
+type DispLatestDesignWithdrawalRow struct {
+	ID        string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) DispLatestDesignWithdrawal(ctx context.Context, taskID *string) (DispLatestDesignWithdrawalRow, error) {
+	row := q.db.QueryRow(ctx, dispLatestDesignWithdrawal, taskID)
+	var i DispLatestDesignWithdrawalRow
+	err := row.Scan(&i.ID, &i.UpdatedAt)
+	return i, err
+}
+
 const dispLatestReconciliation = `-- name: DispLatestReconciliation :one
 SELECT jsonb_build_object('id', id, 'at', (extract(epoch FROM at) * 1000)::bigint, 'items', payload)::jsonb FROM reconciliation ORDER BY seq DESC LIMIT 1
 `
@@ -747,7 +819,7 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
  OR EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ $1::text)
  OR EXISTS(SELECT 1 FROM execution WHERE state IN ('preparing','running','waiting'))
  OR EXISTS(SELECT 1 FROM task t WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
-  AND coalesce(t.wait_reason,'') NOT IN ('no worker role','worker start refused')
+  AND coalesce(t.wait_reason,'') NOT IN ('no worker role','no designer role','worker start refused')
   AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
   AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
@@ -1237,19 +1309,24 @@ func (q *Queries) DispStartNeverHandedOut(ctx context.Context, executionID *stri
 
 const dispStartableTasks = `-- name: DispStartableTasks :many
 SELECT t.id, coalesce(t.code,'')::text AS code, t.project_id::text AS project_id, t.title,
- coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.directed_by,'')::text AS directed_by,
- coalesce(t.wait_reason,'')::text AS wait_reason
+ coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.wait_reason,'')::text AS wait_reason,
+ coalesce(t.directed_by,'')::text AS directed_by,
+ coalesce(t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown'), false)::boolean AS full_design
 FROM task t
-WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
+WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL AND t.held_by IS NULL
  AND ($1::text IS NULL OR t.id=$1::text)
- AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
- AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
-  (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=$2::text)
-  OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
-  OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
- ))
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND b.state<>'completed')
+ AND (
+  (t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
+   AND t.state IN ('queued','in_progress','waiting'))
+  OR (t.state='queued' AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
+   AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
+    (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=$2::text)
+    OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
+    OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
+   )))
+ )
 ORDER BY t.priority DESC, t.created_at
 `
 
@@ -1264,12 +1341,13 @@ type DispStartableTasksRow struct {
 	ProjectID       string
 	Title           string
 	ExpectedOutcome string
-	DirectedBy      string
 	WaitReason      string
+	DirectedBy      string
+	FullDesign      bool
 }
 
-// Queued tasks with no primary run, pending session work, Fleet designer reservation, open blocking dependency,
-// or managing bot. Held tasks are paused, so never listed.
+// Ordinary autostart is first-turn only. A full-design task can advance between
+// stages after earlier runs; the stage is checked under its task lock.
 func (q *Queries) DispStartableTasks(ctx context.Context, arg DispStartableTasksParams) ([]DispStartableTasksRow, error) {
 	rows, err := q.db.Query(ctx, dispStartableTasks, arg.TaskID, arg.DesignerProfile)
 	if err != nil {
@@ -1285,8 +1363,9 @@ func (q *Queries) DispStartableTasks(ctx context.Context, arg DispStartableTasks
 			&i.ProjectID,
 			&i.Title,
 			&i.ExpectedOutcome,
-			&i.DirectedBy,
 			&i.WaitReason,
+			&i.DirectedBy,
+			&i.FullDesign,
 		); err != nil {
 			return nil, err
 		}
