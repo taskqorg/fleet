@@ -1,10 +1,125 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"fleet/updatedrain"
 )
+
+func TestUpdateDrainReapsOrphanedLaunch(t *testing.T) {
+	for _, name := range []string{"missing command", "terminal command", "open command", "live worker", "unresolved exit", "surviving MCP group", "unrecorded launch"} {
+		t.Run(name, func(t *testing.T) {
+			db := journal(t)
+			defer db.Close()
+			root, err := os.MkdirTemp("/tmp", "fleet-drain-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(root)
+			t.Setenv("HOME", root)
+			e := &executor{db: db, ex: db, root: root}
+			insert := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.Exec(query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name != "missing command" {
+				insert("INSERT INTO commands(id,body,terminal) VALUES('command','{}',?)", name != "open command")
+			}
+			insert("INSERT INTO launches(execution,command,session) VALUES('execution','command','session')")
+			// No supported host assigns this PID or process group ID.
+			const deadPID = 1 << 30
+			if !errors.Is(syscall.Kill(deadPID, 0), syscall.ESRCH) {
+				t.Fatal("fixture PID is not absent")
+			}
+			if name != "unrecorded launch" {
+				insert("INSERT INTO owned VALUES('execution',?,'dead')", deadPID)
+				insert("INSERT INTO mcp_groups VALUES('execution',?,'dead')", deadPID)
+			}
+			wdir := workerDirFor(root, "execution")
+			if err := os.MkdirAll(wdir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(file, body string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(wdir, file), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch name {
+			case "terminal command":
+				write("exit.json", `{"processesUnresolved":true}`)
+			case "live worker":
+				f, err := os.Create(filepath.Join(wdir, "worker.lock"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			case "unresolved exit":
+				write("exit.json", `{"processesUnresolved":true}`)
+				id, err := identity(os.Getpid())
+				if err != nil {
+					t.Fatal(err)
+				}
+				write("owned.jsonl", enc(M{"pid": os.Getpid(), "identity": id})+"\n")
+			case "surviving MCP group":
+				// A surviving group still fences even if the recorded guardian died.
+				insert("INSERT INTO mcp_groups VALUES('execution',?,'old guardian')", syscall.Getpgrp())
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if err := updatedrain.Listen(ctx, "executor", &e.updateDrain, e.updateIdle); err != nil {
+				t.Fatal(err)
+			}
+			if idle, err := e.updateIdle(ctx); err != nil || idle {
+				t.Fatalf("before drain: idle=%t, err=%v", idle, err)
+			}
+			conn, err := net.Dial("unix", filepath.Join(root, ".fleet-update", "executor.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			wire := bufio.NewReader(conn)
+			if ack, err := wire.ReadString('\n'); err != nil || ack != "draining\n" {
+				t.Fatalf("drain acknowledgement %q, err=%v", ack, err)
+			}
+			if err := e.tick(); err != nil {
+				t.Fatal(err)
+			}
+			wantIdle := name == "missing command" || name == "terminal command"
+			if idle, err := e.updateIdle(ctx); err != nil || idle != wantIdle {
+				t.Fatalf("after tick: idle=%t, want %t, err=%v", idle, wantIdle, err)
+			}
+			if wantIdle {
+				if result, err := wire.ReadString('\n'); err != nil || result != "ready\n" {
+					t.Fatalf("drain result %q, err=%v", result, err)
+				}
+				for _, table := range []string{"launches", "owned", "mcp_groups"} {
+					if n := count(db, table); n != 0 {
+						t.Errorf("%s retains %d rows", table, n)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestPollSignal(t *testing.T) {
 	for _, c := range []struct {

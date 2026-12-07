@@ -1212,10 +1212,15 @@ func readWorkerSpec(workerDir string) (*workerSpec, bool) {
 }
 
 func readWorkerPIDLines(path string) map[int]string {
+	ids, _ := workerPIDLines(path)
+	return ids
+}
+
+func workerPIDLines(path string) (map[int]string, error) {
 	out := map[int]string{}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return out
+		return out, err
 	}
 	for _, line := range strings.Split(string(b), "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -1227,9 +1232,11 @@ func readWorkerPIDLines(path string) map[int]string {
 		}
 		if json.Unmarshal([]byte(line), &row) == nil && row.Pid > 0 && row.Identity != "" {
 			out[row.Pid] = row.Identity
+		} else {
+			err = errors.New("invalid worker process identity")
 		}
 	}
-	return out
+	return out, err
 }
 
 func (e *executor) drainWorkerEvents(execution string, l *live) error {
