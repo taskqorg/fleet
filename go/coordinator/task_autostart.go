@@ -3,39 +3,34 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // noWorkerRole: the wait reason of a queued task whose project maps no profile to the worker role.
 const noWorkerRole = "no worker role"
+const noDesignerRole = "no designer role"
 
 // workerStartRefused: the wait reason of a queued task whose worker session_start was refused (the log has why); the
 // next explicit dispatch pass tries again.
 const workerStartRefused = "worker start refused"
 
-// taskAutoStart starts a worker session for every eligible queued task.
-// The session is the one session_start {projectId, taskId, role: worker} makes, directed by the
-// task's director, with the task as its first message; the dispatch pass that follows places its execution under the
-// ordinary placement rules. requestId autostart:<task> makes a repeat a replay. A project without a worker role leaves
-// the task queued with wait reason "no worker role"; any other refusal leaves it queued with "worker start refused" and
-// is logged once, and the other tasks still start. A task with either reason is retried on explicit passes only.
+// taskAutoStart advances eligible tasks under the director's identity. Each
+// start has a durable request ID and a refusal leaves the other tasks eligible.
 func taskAutoStart(q *Request) error {
 	rows, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID})
 	if err != nil || len(rows) == 0 {
 		return err
 	}
 	for _, t := range rows {
-		if !profileForRole(projectSettingsOf(q, t.ProjectID), "worker") {
-			if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: ptr(noWorkerRole)}); err != nil {
-				return err
-			}
-			continue
-		}
 		if err := exec(q, "SAVEPOINT task_autostart"); err != nil {
 			return err
 		}
@@ -73,6 +68,21 @@ func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 		return err
 	}
 	t = startable[0]
+	role, key := "worker", "autostart:"+t.ID
+	if t.FullDesign {
+		var err error
+		role, key, err = designAutoStart(q, t.ID)
+		if err != nil || role == "" {
+			return err
+		}
+	}
+	if !profileForRole(projectSettingsOf(q, t.ProjectID), role) {
+		reason := noWorkerRole
+		if role == "designer" {
+			reason = noDesignerRole
+		}
+		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: &reason})
+	}
 	director := q.peopleSnapshot().person(t.DirectedBy)
 	if director == nil {
 		if serviceGrantName.MatchString(t.DirectedBy) {
@@ -81,7 +91,14 @@ func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 		director = q.peopleSnapshot().person(ownerEmailOf(q.app))
 	}
 	text := autoStartText(t)
-	r := contract.SessionStartRequest{ProjectId: &t.ProjectID, TaskId: &t.ID, Role: ptr("worker"), RequestId: ptr("autostart:" + t.ID), Text: &text}
+	if role == "designer" {
+		text += "\n\nPrepare a private design proposal for the owner's selection. Follow the project rules."
+	} else if t.FullDesign {
+		text += "\n\nImplement the owner's current design selection using the retained inputs supplied with this turn."
+	} else {
+		text += "\n\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules."
+	}
+	r := contract.SessionStartRequest{ProjectId: &t.ProjectID, TaskId: &t.ID, Role: &role, RequestId: &key, Text: &text}
 	person, body := q.person, q.body
 	q.person, q.body = director, jsonBytes(r)
 	defer func() { q.person, q.body = person, body }()
@@ -98,13 +115,52 @@ func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 	return nil
 }
 
-// autoStartText: the worker's first message, the task as written.
+func designAutoStart(q *Request, id string) (string, string, error) {
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return "", "", err
+	}
+	if reason, err := waitReason(q, id); err != nil || reason != "" {
+		return "", "", err
+	}
+	choice, err := designSelection(q, t)
+	if err != nil {
+		return "", "", err
+	}
+	blocked, err := q.db().DispDesignPreviewBlocked(q.ctx(), &id)
+	if err != nil || blocked {
+		return "", "", err
+	}
+	if hasDesignSelection(choice) {
+		writer, err := designWriter(choice)
+		if err != nil || writer != "" {
+			return "", "", err
+		}
+		pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
+		if err != nil || pending {
+			return "", "", err
+		}
+		return "worker", "autostart:implement:" + choice.ID, nil
+	}
+	withdrawal, err := q.db().DispLatestDesignWithdrawal(q.ctx(), &id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", "", err
+	}
+	reserved, err := q.db().DispDesignPreviewReserved(q.ctx(), db.DispDesignPreviewReservedParams{
+		TaskID: &id, DesignerProfile: designProfileID, WithdrawnAt: pgtype.Timestamptz{Time: withdrawal.UpdatedAt, Valid: withdrawal.ID != ""},
+	})
+	if err != nil || reserved {
+		return "", "", err
+	}
+	return "designer", "autostart:design:" + id + ":" + withdrawal.ID, nil
+}
+
+// autoStartText gives the agent the task as written.
 func autoStartText(t db.DispStartableTasksRow) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Task %s: %s\n", firstString(t.Code, t.ID), t.Title)
 	if s := strings.TrimSpace(t.ExpectedOutcome); s != "" {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
 	}
-	b.WriteString("\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules.")
 	return b.String()
 }

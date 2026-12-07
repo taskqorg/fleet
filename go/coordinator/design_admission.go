@@ -63,17 +63,94 @@ func declareDesignImpact(q *Request, id, impact string) error {
 		minorUITask(task) && impact == "nonvisual" {
 		return fail(409, "An enrolled visual task cannot move to a lighter workflow")
 	}
-	started, err := q.db().TaskHasPriorDesignWriter(q.ctx(), &id)
+	prior, err := q.db().TaskPriorDesignWriterSessions(q.ctx(), &id)
 	if err != nil {
 		return err
 	}
-	if started {
-		return fail(409, "Declare design impact before the task's first implementation writer")
+	if len(prior) > 0 {
+		if needsDesignSelection(task) || impact != "visual" && impact != "unknown" {
+			return fail(409, "After the first implementation writer, only promotion to full design is allowed")
+		}
+		if !humanFleetOwner(q) {
+			return fail(403, "Only the Fleet owner can promote a task after its first implementation writer")
+		}
+		if err := checkDesignPromotion(q, id); err != nil {
+			return err
+		}
+		promotion := struct {
+			Impact          string   `json:"impact"`
+			RetiredSessions []string `json:"retiredSessions"`
+		}{impact, prior}
+		if err := audit(q, "task:"+id, "designImpactPromotion", designImpactOf(task.CompletionRequirements), promotion, auditExtra{ProjectID: task.ProjectID}); err != nil {
+			return err
+		}
 	}
 	if err := q.db().TaskDeclareDesignImpact(q.ctx(), db.TaskDeclareDesignImpactParams{TaskID: id, Impact: impact}); err != nil {
 		return err
 	}
+	wakeDispatchAfter(q)
 	return wakeTask(q, id)
+}
+
+func checkDesignPromotion(q *Request, task string) error {
+	pending, err := q.db().TaskHasPendingWork(q.ctx(), &task)
+	if err != nil {
+		return err
+	}
+	active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &task)
+	if err != nil {
+		return err
+	}
+	blocked, err := q.db().TaskDesignPromotionBlocked(q.ctx(), task)
+	if err != nil {
+		return err
+	}
+	deliveries, err := taskDeliveryStages(q, []string{task})
+	if err != nil {
+		return err
+	}
+	if pending || active || blocked || deliveries[task] != "" {
+		return fail(409, "Promotion requires confirmed closure of linked work and an unpublished task without publishing commands")
+	}
+	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &task)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(offers))
+	for _, offer := range offers {
+		ids = append(ids, offer.ID)
+	}
+	return questionsWithdraw(q, ids)
+}
+
+// A design selection advances the task to its implementation conversation.
+func designAnswerStartsImplementation(question db.Question) bool {
+	if deref(question.Answer) == designRework {
+		return false
+	}
+	var data struct {
+		productChoiceData
+		DesignOffer json.RawMessage `json:"designOffer"`
+	}
+	return json.Unmarshal(question.Data, &data) == nil &&
+		(jsonGiven(data.DesignOffer) || data.Choice != nil && len(data.Choice.UnsealedArtifacts) > 0)
+}
+
+func designStageAllowsStart(t db.Task) error {
+	if !openTask[string(t.State)] {
+		return fail(409, "Design task is terminal")
+	}
+	if t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return &designBuildWait{"Design task is paused"}
+	}
+	return nil
+}
+
+func designRetiredSession(q *Request, t db.Task, session string) (bool, error) {
+	if !needsDesignSelection(t) {
+		return false, nil
+	}
+	return q.db().TaskDesignPromotionRetiredSession(q.ctx(), db.TaskDesignPromotionRetiredSessionParams{TaskID: t.ID, SessionID: session})
 }
 
 func activeDesignOffer(q *Request, task string) (db.Task, db.Question, error) {
@@ -314,6 +391,11 @@ func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract
 	if err != nil {
 		return nil, "", err
 	}
+	if needsDesignSelection(t) {
+		if err := designStageAllowsStart(t); err != nil {
+			return nil, "", err
+		}
+	}
 	if minorUITask(t) {
 		return nil, minorUIEvidenceNotice, nil
 	}
@@ -380,6 +462,13 @@ func attachDesignSources(q *Request, task string, e *dispatchExecution, host, co
 		}
 		return nil
 	}
+	retired, err := q.db().TaskDesignPromotionRetiredSession(q.ctx(), db.TaskDesignPromotionRetiredSessionParams{TaskID: task, SessionID: e.SessionID})
+	if err != nil {
+		return err
+	}
+	if retired {
+		return fail(409, "Start a fresh implementation conversation for the promoted design")
+	}
 	for _, old := range p.Inputs {
 		if strings.HasPrefix(old.Path, designInputDirectory+"/") || old.Path == designInputDirectory {
 			return fail(409, "Input path collides with the selected design")
@@ -434,6 +523,29 @@ func checkDesignPublication(q *Request, task, id, repo, action, head string) err
 	return nil
 }
 
+var fleetDesignTools = []string{"node", "pnpm", "browser"}
+
+func fleetDesignCheckout(settings runSettings, host string) string {
+	for _, repo := range settings.Repos {
+		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		if !ok || ref.Host+"/"+ref.Slug != fleetDesignRepository {
+			continue
+		}
+		path := ""
+		for _, env := range settings.Environments {
+			if env.HostID != host || env.CheckoutPath == "" || env.Repo != nil && *env.Repo != repo.ID {
+				continue
+			}
+			if path != "" {
+				return "" // The preview requires an unambiguous checkout.
+			}
+			path = env.CheckoutPath
+		}
+		return path
+	}
+	return ""
+}
+
 // restrictFleetDesignStart narrows the preview's payload without changing shared project grants.
 func restrictFleetDesignStart(p *contract.StartPayload, cfg rawObject, host string) error {
 	if p.Project == nil || cfg == nil || deref(p.Harness) != "codex" {
@@ -444,16 +556,9 @@ func restrictFleetDesignStart(p *contract.StartPayload, cfg rawObject, host stri
 	p.Project["worktree"] = jsonBytes(contract.ProjectWorktree{
 		BaseRef: worktree.BaseRef, StartFromOrigin: worktree.StartFromOrigin, EnvMode: ptr("worktree"),
 	})
-	var execution contract.ProjectExecution
-	_ = json.Unmarshal(p.Project["execution"], &execution)
-	tools := []string{}
-	for _, tool := range execution.Tools {
-		switch tool {
-		case "node", "pnpm", "browser":
-			tools = append(tools, tool)
-		}
-	}
-	p.Project["execution"] = jsonBytes(contract.ProjectExecution{Forge: ptr(false), Tools: tools, Profiles: []string{designProfileID}})
+	p.Project["execution"] = jsonBytes(contract.ProjectExecution{
+		Forge: ptr(false), Tools: fleetDesignTools, Profiles: []string{designProfileID},
+	})
 	var repos []contract.ProjectRepo
 	var environments []contract.ProjectEnvironment
 	if json.Unmarshal(p.Project["repos"], &repos) != nil || json.Unmarshal(p.Project["environments"], &environments) != nil {

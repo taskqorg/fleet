@@ -26,7 +26,9 @@ For whole-viewport approval, the designer’s capture must replay the actual app
 
 ### Task stages
 
-At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown`, `minor-ui` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. An enrolled full-design task cannot move to the fast-track. A minor UI task can move to the full workflow before its first writer.
+At intake, Fleet tasks set `completionRequirements.visualImpact` (`visual`, `unknown`, `minor-ui` or `nonvisual`). Before the first production writer, `task_update.visualImpact` can declare or promote impact. An enrolled full-design task stays in that workflow. The Fleet owner can also promote an unpublished task to the full workflow after an earlier writer when all linked work has conclusively stopped and no publishing mutation is retained. Promotion preserves the earlier history and requires a fresh implementation conversation under the new selection.
+
+Fleet starts the designer for eligible full-design tasks and starts the implementation worker after the current owner selection. An attached idle designer retains its reservation for the attach-then-send flow. Rework wakes the proposing conversation. An existing unplaced writer can wait for the selection while the designer runs. Held tasks, dependencies, open blocking questions and project-managed starts keep their normal queue rules.
 
 `task_get.visualStage` reports the current stage of declared visual work. It is independent of the task's queue, wait and acceptance state.
 

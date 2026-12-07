@@ -337,7 +337,7 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
  OR EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text)
  OR EXISTS(SELECT 1 FROM execution WHERE state IN ('preparing','running','waiting'))
  OR EXISTS(SELECT 1 FROM task t WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
-  AND coalesce(t.wait_reason,'') NOT IN ('no worker role','worker start refused')
+  AND coalesce(t.wait_reason,'') NOT IN ('no worker role','no designer role','worker start refused')
   AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
   AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
@@ -383,23 +383,63 @@ WHERE host_id IS NOT NULL AND kind = 'host_job' AND state = 'preparing'
 GROUP BY 1;
 
 -- name: DispStartableTasks :many
--- Queued tasks with no primary run, pending session work, Fleet designer reservation, open blocking dependency,
--- or managing bot. Held tasks are paused, so never listed.
+-- Ordinary autostart is first-turn only. A full-design task can advance between
+-- stages after earlier runs; the stage is checked under its task lock.
 SELECT t.id, coalesce(t.code,'')::text AS code, t.project_id::text AS project_id, t.title,
- coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.directed_by,'')::text AS directed_by,
- coalesce(t.wait_reason,'')::text AS wait_reason
+ coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.wait_reason,'')::text AS wait_reason,
+ coalesce(t.directed_by,'')::text AS directed_by,
+ coalesce(t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown'), false)::boolean AS full_design
 FROM task t
-WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
+WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL AND t.held_by IS NULL
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
- AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
- AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
-  (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=sqlc.arg(designer_profile)::text)
-  OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
-  OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
- ))
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND b.state<>'completed')
+ AND (
+  (t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
+   AND t.state IN ('queued','in_progress','waiting'))
+  OR (t.state='queued' AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
+   AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
+    (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=sqlc.arg(designer_profile)::text)
+    OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
+    OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
+   )))
+ )
 ORDER BY t.priority DESC, t.created_at;
+
+-- name: DispLatestDesignWithdrawal :one
+SELECT latest.id,latest.updated_at FROM (
+ SELECT q.id,q.updated_at,q.state FROM question q WHERE q.task_id=$1
+ AND (q.data ? 'designOffer' OR q.data->'productChoice' ? 'unsealedArtifacts')
+ ORDER BY q.seq DESC LIMIT 1
+) latest WHERE latest.state='withdrawn';
+
+-- name: DispDesignPreviewReserved :one
+SELECT (EXISTS(
+ SELECT 1 FROM session s WHERE s.task_id=sqlc.arg(task_id) AND s.tombstoned_at IS NULL
+ AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
+ AND s.payload->>'role'='designer' AND s.payload->'agentConfig'->>'id'=sqlc.arg(designer_profile)::text
+ AND (sqlc.narg(withdrawn_at)::timestamptz IS NULL OR s.created_at>sqlc.narg(withdrawn_at)::timestamptz
+      OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run'))
+) OR EXISTS(
+ SELECT 1 FROM execution e WHERE e.task_id=sqlc.arg(task_id) AND e.kind='agent_run'
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=sqlc.arg(designer_profile)::text
+ AND (sqlc.narg(withdrawn_at)::timestamptz IS NULL OR e.started_at>sqlc.narg(withdrawn_at)::timestamptz)
+))::boolean AS reserved;
+
+-- name: DispDesignPreviewBlocked :one
+-- A pre-selection writer can be parked without holding up the preview. A start
+-- already bound to a host, including an unconfirmed one, must settle first.
+SELECT EXISTS(
+ SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE (e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id)
+        OR e.data->>'deliveryId'=sqlc.arg(task_id) OR s.payload->>'deliveryId'=sqlc.arg(task_id))
+ AND e.kind NOT IN ('tool_run','child_agent') AND e.tombstoned_at IS NULL
+ AND (e.state IN ('preparing','running','waiting') OR e.observation='unconfirmed')
+ AND NOT (e.kind='agent_run' AND e.project_id IS NOT DISTINCT FROM 'fleet' AND e.state='preparing' AND e.host_id IS NULL AND e.started_at IS NULL
+          AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')<>'codex-designer'
+          AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
+          AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
+) AS blocked;
 
 -- name: DispTaskSetWaitReason :exec
 UPDATE task SET wait_reason=sqlc.narg(wait_reason), updated_at=now() WHERE id= @id AND state='queued' AND wait_reason IS DISTINCT FROM sqlc.narg(wait_reason);

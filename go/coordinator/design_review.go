@@ -285,7 +285,8 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 	_ = json.Unmarshal(e.ProjectSnapshot, &snapshot)
 	_ = json.Unmarshal(snapshot.Settings, &settings)
 	repo, ok := forgeSelectedRepoRef(settings, deref(e.HostID))
-	if !fleetDesigner(e.ProjectID, profile.ID) || !ok || repo.Host+"/"+repo.Slug != fleetDesignRepository || r.Repository != fleetDesignRepository || e.TaskID == "" || e.ProjectID == "" {
+	if !fleetDesigner(e.ProjectID, profile.ID) || (!ok || repo.Host+"/"+repo.Slug != fleetDesignRepository) && fleetDesignCheckout(settings, deref(e.HostID)) == "" ||
+		r.Repository != fleetDesignRepository || e.TaskID == "" {
 		return out, fail(403, "Offer requires the design profile and its pinned project repository")
 	}
 	if err := activeDesignTask(q, e.TaskID, e.ProjectID); err != nil {

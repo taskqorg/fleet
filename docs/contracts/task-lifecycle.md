@@ -149,7 +149,7 @@ An idle conversation does not prevent automatic worker start on an otherwise eli
 
 An eligible technical blocker is recorded on its task together with a durable wake in the authorized, unpaused project PM bot's task conversation. If there is no unambiguous eligible PM or no wake can be admitted, return the actionable routing refusal so the asker can use an owner authority or access blocker.
 
-Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest worker or PM when the task is idle. Recovery and delivery decisions use their own paths.
+Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest worker or PM when the task is idle. Recovery and delivery decisions use their own paths. An accepted design offered by the Fleet designer advances to [implementation](../design-system/README.md#task-stages). Rework wakes the proposing conversation.
 
 An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe.
 

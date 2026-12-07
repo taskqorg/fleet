@@ -462,6 +462,27 @@ func init() {
 			if a == nil {
 				a = map[string]json.RawMessage{}
 			}
+			if designer {
+				switch name {
+				case "design_review_get", "design_unsealed_get", "question_ask":
+					link, err := q.db().TaskExecutionLink(q.ctx(), executionID)
+					if err != nil {
+						return nil, err
+					}
+					task := deref(link.TaskID)
+					supplied, _ := jsonText(a["taskId"])
+					if task == "" || jsonGiven(a["taskId"]) && supplied != task {
+						return nil, fail(403, "Fleet Design tools require the execution's own task")
+					}
+					a["taskId"] = jsonBytes(task)
+					if name == "question_ask" && !jsonGiven(a["blocker"]) {
+						var choice contract.ProductChoice
+						if json.Unmarshal(a["choice"], &choice) != nil || len(choice.UnsealedArtifacts) == 0 {
+							return nil, fail(403, "Fleet Design questions require draft evidence or a task blocker")
+						}
+					}
+				}
+			}
 			if name == "task_page" && focus != nil {
 				var f map[string]json.RawMessage
 				json.Unmarshal(a["filter"], &f) // a filter that is not an object reads as none
@@ -1122,8 +1143,12 @@ type agentOperation struct {
 // fleetOperations: name and description of every tool the director may call, for the
 // executor's tool list of a profile with fleetOperations (its MCP server forwards them to /api/hosts/agent-tools).
 func fleetOperations(p *Person) []agentOperation {
+	return fleetOperationsFor(p, false)
+}
+
+func fleetOperationsFor(p *Person, designer bool) []agentOperation {
 	out := []agentOperation{}
-	for _, t := range mcpserve.List(agentTools(p, false), true) { // the agent table too: the executor's own list predates focus_set and watch_*
+	for _, t := range mcpserve.List(agentTools(p, designer), true) { // the agent table too: the executor's own list predates focus_set and watch_*
 		out = append(out, agentOperation{Name: t.Name, InputSchema: t.InputSchema, Description: t.Description})
 	}
 	return out

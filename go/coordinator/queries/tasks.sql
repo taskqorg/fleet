@@ -406,15 +406,40 @@ WHERE id = @id;
 UPDATE task SET completion_requirements=jsonb_set(completion_requirements,'{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
 WHERE id=sqlc.arg(task_id);
 
--- name: TaskHasPriorDesignWriter :one
-SELECT EXISTS (
- SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+-- name: TaskPriorDesignWriterSessions :many
+SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM execution e LEFT JOIN session s ON s.id=e.session_id
  WHERE (e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id) OR e.data->>'deliveryId'=sqlc.arg(task_id)
         OR s.payload->>'deliveryId'=sqlc.arg(task_id))
  AND e.kind IN ('agent_run','pipeline_step','child_agent')
  AND (e.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
  AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
- AND NOT (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')='codex-designer' AND coalesce(s.payload->>'role','')='designer')
+ AND NOT (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')='codex-designer' AND coalesce(s.payload->>'role','')='designer');
+
+-- name: TaskDesignPromotionBlocked :one
+WITH linked AS (
+ SELECT e.id,e.state,e.observation FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.kind <> 'tool_run' AND (
+  e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id)
+  OR e.data->>'deliveryId'=sqlc.arg(task_id) OR s.payload->>'deliveryId'=sqlc.arg(task_id))
+)
+SELECT (
+ EXISTS (SELECT 1 FROM linked WHERE state IN ('preparing','running','waiting') OR observation='unconfirmed')
+ OR EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=sqlc.arg(task_id))
+ OR EXISTS (
+  SELECT 1 FROM command c JOIN linked e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+  WHERE c.kind='publishing' AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft','mark_ready','request_merge')
+ )
+ OR EXISTS (
+  SELECT 1 FROM audit_log a JOIN linked e ON coalesce(a.value->>'sourceExecutionId',a.value->>'executionId')=e.id
+  WHERE a.project_id='fleet' AND a.target LIKE 'publishing:%'
+  AND a.field IN ('publish_draft','republish_draft','mark_ready','request_merge')
+ )
+)::boolean;
+
+-- name: TaskDesignPromotionRetiredSession :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a WHERE a.project_id='fleet' AND a.target='task:'||sqlc.arg(task_id)::text
+ AND a.field='designImpactPromotion' AND a.value->'retiredSessions' ? sqlc.arg(session_id)::text
 )::boolean;
 
 -- name: TaskQuestionLock :one
