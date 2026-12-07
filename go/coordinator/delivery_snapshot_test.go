@@ -201,12 +201,13 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 		want      contract.DeliveryStage
 	}{
 		{name: "failed poll alone does not confirm activity"},
-		{name: "fresh receipt after failed poll", receiptAt: readAt.Add(time.Minute), want: contract.DeliveryStageMqWait},
+		{name: "receipt predates failed poll", receiptAt: readAt.Add(time.Minute)},
+		{name: "fresh receipt after failed poll", receiptAt: readAt.Add(3 * time.Minute), want: contract.DeliveryStageMqWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deliveryMu.Lock()
 			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{repo: {
-				problem: "invented poll failure", ci: deliveryEvidence{ReadAt: readAt}, items: []contract.DeliveryItem{
+				problem: "invented poll failure", ci: deliveryEvidence{ReadAt: readAt}, checkedAt: readAt.Add(2 * time.Minute), items: []contract.DeliveryItem{
 					{Repo: repo, Number: 42, Branch: &keyedBranch, Stage: contract.DeliveryStagePrCi},
 				},
 			}}}
@@ -227,4 +228,26 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 			}
 		})
 	}
+	t.Run("complete GitLab open list supersedes omitted merge request", func(t *testing.T) {
+		const host = "gitlab.example.test"
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"gitlab:" + host + "/" + repo: {
+			ci: gitLabDeliveryFacts(glRepo{open: []glMR{}}, readAt), checkedAt: readAt,
+		}}}
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		cached := pubRecords["fixture"]
+		cached.Provider, cached.Host, cached.observedAt = "gitlab", host, readAt.Add(-time.Minute)
+		pubRecords["fixture"] = cached
+		pubMu.Unlock()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			stages, err := taskDeliveryActivity(q, []string{task})
+			if err == nil && stages[task] != "" {
+				t.Fatalf("omitted MR still shows %q", stages[task])
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

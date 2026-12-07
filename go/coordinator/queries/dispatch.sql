@@ -194,8 +194,7 @@ WITH flagged AS (
    AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
     OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
      AND ((c.kind IN ('start','script','publishing') AND c.status IN ('accepted','started','unknown'))
-      OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND EXISTS (
-       SELECT 1 FROM forge_retirement r WHERE r.command_id=c.id AND r.state IN ('closing','closed')))))))
+      OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
    AND EXISTS (
     SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
      AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
@@ -203,8 +202,8 @@ WITH flagged AS (
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_missing_active,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
-   AND EXISTS (SELECT 1 FROM command c JOIN forge_retirement r ON r.command_id=c.id
-    WHERE c.execution_id=execution.id AND c.status IN ('pending','accepted','started') AND r.state IN ('closing','closed'))
+   AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
+    AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - interval '300 seconds')) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(last_seen_at, started_at, updated_at) < now() - make_interval(secs => @secs::float8)
@@ -270,8 +269,7 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = @id AND state IN ('pr
   AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
     AND ((c.kind IN ('start','script','publishing') AND c.status IN ('accepted','started','unknown'))
-     OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND EXISTS (
-      SELECT 1 FROM forge_retirement r WHERE r.command_id=c.id AND r.state IN ('closing','closed')))))))
+     OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
   AND EXISTS (
    SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
     AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
@@ -279,8 +277,8 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = @id AND state IN ('pr
     AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)))
  OR (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
-   AND EXISTS (SELECT 1 FROM command c JOIN forge_retirement r ON r.command_id=c.id
-    WHERE c.execution_id=execution.id AND c.status IN ('pending','accepted','started') AND r.state IN ('closing','closed'))
+   AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
+    AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - interval '300 seconds'))
  OR (kind='pipeline_step' AND coalesce(started_at, updated_at) < now() - make_interval(secs => @secs::float8)

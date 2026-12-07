@@ -231,7 +231,7 @@ func retirementCommandActive(status string) bool {
 func queueRetirementCommand(q *Request, host string, payload contract.PublishingCommandPayload) (string, error) {
 	row, err := q.db().ForgeRetirementGet(q.ctx(), retirementID(payload.ProjectId, payload.RequestId))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return queuePublishingCommand(q, host, payload)
+		return queueInitialRetirement(q, host, payload)
 	}
 	if err != nil {
 		return "", err
@@ -260,6 +260,31 @@ func queueRetirementCommand(q *Request, host string, payload contract.Publishing
 		err = fail(409, "Publishing retirement changed during handoff")
 	}
 	return cmd, err
+}
+
+func queueInitialRetirement(q *Request, host string, payload contract.PublishingCommandPayload) (string, error) {
+	prior, err := q.db().ForgeRetirementInitialCommand(q.ctx(), db.ForgeRetirementInitialCommandParams{
+		ProjectID: payload.ProjectId, RequestID: payload.RequestId,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return queuePublishingCommand(q, host, payload)
+	}
+	if err != nil {
+		return "", err
+	}
+	stored, _ := jsonAs[commandBody](prior.Payload)
+	p, ok := jsonAs[contract.PublishingCommandPayload](stored.Payload)
+	if !ok || deref(prior.DirectedBy) != q.person.Email || p.Provider != payload.Provider || p.Host != payload.Host ||
+		p.Repo != payload.Repo || deref(p.RepoId) != deref(payload.RepoId) || p.BaseBranch != payload.BaseBranch ||
+		deref(p.Branch) != deref(payload.Branch) || deref(p.Prefix) != deref(payload.Prefix) ||
+		valueOr(p.Number) != valueOr(payload.Number) || deref(p.ExpectedHeadSha) != deref(payload.ExpectedHeadSha) ||
+		deref(p.Body) != deref(payload.Body) {
+		return "", fail(409, "Publishing retirement request ID is bound to a different target or operator")
+	}
+	if isTrue(prior.Active) {
+		return prior.ID, nil
+	}
+	return queuePublishingCommand(q, host, payload)
 }
 
 func publishingRetirementsDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {

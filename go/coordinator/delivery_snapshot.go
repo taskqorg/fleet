@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"time"
 
 	"fleet/contract"
 
@@ -26,6 +27,7 @@ type deliverySnapRepo struct {
 	Projects       []string                                  `json:"projects"`
 	Items          []contract.DeliveryItem                   `json:"items"`
 	CI             deliveryEvidence                          `json:"ci,omitzero"`
+	CheckedAt      time.Time                                 `json:"checkedAt,omitzero"`
 	Landing        int64                                     `json:"landing"`
 	Problem        string                                    `json:"problem"`
 	Delivered      []deliverySnapPR                          `json:"delivered"`
@@ -62,7 +64,7 @@ func snapshotOf(s deliveryState) deliverySnapshot {
 			}
 			prs = append(prs, p)
 		}
-		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
+		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, CheckedAt: r.checkedAt, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
 	}
 	return out
 }
@@ -77,7 +79,7 @@ func (s deliverySnapshot) state() deliveryState {
 			pr.gitLabTarget, pr.gitLabSource = p.SnapGitLabTarget, p.SnapGitLabSource
 			prs = append(prs, pr)
 		}
-		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, ci: r.CI, landing: r.Landing, problem: r.Problem, delivered: prs, gitLabInstalls: r.GitLabInstalls}
+		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, ci: r.CI, checkedAt: r.CheckedAt, landing: r.Landing, problem: r.Problem, delivered: prs, gitLabInstalls: r.GitLabInstalls}
 	}
 	return out
 }

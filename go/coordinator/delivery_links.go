@@ -112,11 +112,13 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		for _, it := range r.items {
 			if b := deref(it.Branch); b != "" && (preferActive || branchSession(b) != "") {
 				stage := it.Stage
+				observedAt := r.ci.ReadAt
 				if preferActive && r.problem != "" {
 					stage = ""
+					observedAt = r.checkedAt
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
-					repo: it.Repo, number: it.Number, branch: b, stage: stage, delivery: it, observedAt: r.ci.ReadAt,
+					repo: it.Repo, number: it.Number, branch: b, stage: stage, delivery: it, observedAt: observedAt,
 				}
 			}
 		}
@@ -126,7 +128,8 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 	for _, cached := range pubRecords {
 		rec := cached.PublishingRecord
 		repoKey := deliveryBlocker{Provider: string(rec.Provider), Host: rec.Host, Repo: rec.Repo}.repositoryKey()
-		key := firstString(repoKey, strings.ToLower(rec.Repo)) + "#" + strconv.FormatInt(rec.Number, 10)
+		repoKey = firstString(repoKey, strings.ToLower(rec.Repo))
+		key := repoKey + "#" + strconv.FormatInt(rec.Number, 10)
 		existing := byKey[key]
 		b := deref(rec.Branch)
 		if b == "" {
@@ -139,8 +142,14 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		if keepsInstalledDelivery(existing.delivery, rec) {
 			stage = existing.delivery.Stage
 		} else if preferActive {
-			if r := providerRepos[repoKey]; r != nil && !cached.observedAt.After(r.ci.ReadAt) && r.ci.Changes[rec.Number].Closed {
-				continue
+			if r := providerRepos[repoKey]; r != nil {
+				revision, listed := r.ci.Changes[rec.Number]
+				if !cached.observedAt.After(r.ci.ReadAt) && (revision.Closed || !listed && r.ci.OpenListComplete) {
+					continue
+				}
+				if r.problem != "" && !cached.observedAt.After(r.checkedAt) {
+					stage = ""
+				}
 			}
 			// A publishing receipt that merely reports an open PR has no CI observation.
 			openWithoutChecks := stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil && deliveryInFlight(existing.stage)

@@ -1278,6 +1278,11 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 	if p.action == projectpublisher.ClosePR {
 		cmdID, err = queueRetirementCommand(q, targetHost, payload)
+		if err == nil {
+			var cmd agentCommand
+			cmd, err = commandGet(q, cmdID)
+			targetHost = cmd.HostID
+		}
 		return projectID, targetHost, cmdID, err
 	}
 	cmdID, err = queuePublishingCommand(q, targetHost, payload)

@@ -44,6 +44,7 @@ type deliveryRepo struct {
 	projects       []string
 	items          []contract.DeliveryItem
 	ci             deliveryEvidence
+	checkedAt      time.Time
 	landing        int64
 	problem        string
 	delivered      []deliveryMergedPR
@@ -402,10 +403,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
-		observedAt := time.Now().UTC()
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
-			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error()}
+			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
 			if p := prev.repos[key]; p != nil {
 				r.items, r.landing, r.delivered, r.ci, r.gitLabInstalls = p.items, p.landing, p.delivered, p.ci, p.gitLabInstalls
 			}
@@ -437,8 +437,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 			if err != nil {
 				return retain(err)
 			}
+			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
-			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt)}
+			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
 			if len(t.gitLabScopes) == 0 {
 				return collection{repo: r, fresh: true}, nil
 			}
@@ -466,7 +467,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		if !keyedRepo[key] && !readKeyless {
 			if p := prev.repos[key]; p != nil {
-				return collection{repo: &deliveryRepo{projects: t.projects, items: p.items, landing: p.landing, problem: p.problem, delivered: p.delivered, ci: p.ci}}, nil
+				r := *p
+				r.projects = t.projects
+				return collection{repo: &r}, nil
 			}
 		}
 		var g ghRepo
@@ -512,6 +515,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			}
 		}
 		g.runs, g.finished, g.queueDone = append(active.Runs, queued.Runs...), finished.Runs, queueDone.Runs
+		observedAt := time.Now().UTC()
 		if strings.EqualFold(name, githubPublicRepo) {
 			g.releases = withReleases(g.releases, recordedUI)
 			pinsCtx, pins := deliverySpan(repoCtx, "pins")
@@ -540,7 +544,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
 		}
-		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: githubDeliveryFacts(g, observedAt)}, fresh: true}, nil
+		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: githubDeliveryFacts(g, observedAt), checkedAt: observedAt}, fresh: true}, nil
 	})
 	for i, result := range results {
 		key := targets[i]

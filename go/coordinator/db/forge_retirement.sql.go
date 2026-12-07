@@ -259,3 +259,37 @@ func (q *Queries) ForgeRetirementHandoff(ctx context.Context, arg ForgeRetiremen
 	}
 	return result.RowsAffected(), nil
 }
+
+const forgeRetirementInitialCommand = `-- name: ForgeRetirementInitialCommand :one
+SELECT c.id, c.payload, e.directed_by,
+ (c.status IN ('pending','accepted','started') AND e.state IN ('preparing','running','waiting')) AS active
+FROM command c JOIN execution e ON e.id = c.execution_id
+WHERE c.project_id=$1::text AND c.kind='publishing' AND c.payload->'payload'->>'action'='close_pr'
+ AND c.payload->'payload'->>'requestId'=$2::text
+ORDER BY active DESC, c.seq DESC
+LIMIT 1
+`
+
+type ForgeRetirementInitialCommandParams struct {
+	ProjectID string
+	RequestID string
+}
+
+type ForgeRetirementInitialCommandRow struct {
+	ID         string
+	Payload    []byte
+	DirectedBy *string
+	Active     *bool
+}
+
+func (q *Queries) ForgeRetirementInitialCommand(ctx context.Context, arg ForgeRetirementInitialCommandParams) (ForgeRetirementInitialCommandRow, error) {
+	row := q.db.QueryRow(ctx, forgeRetirementInitialCommand, arg.ProjectID, arg.RequestID)
+	var i ForgeRetirementInitialCommandRow
+	err := row.Scan(
+		&i.ID,
+		&i.Payload,
+		&i.DirectedBy,
+		&i.Active,
+	)
+	return i, err
+}

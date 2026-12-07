@@ -39,3 +39,12 @@ SELECT EXISTS (
   WHERE c.id = sqlc.arg(command_id) AND c.status IN ('pending', 'accepted', 'started')
     AND e.state IN ('preparing', 'running', 'waiting')
 );
+
+-- name: ForgeRetirementInitialCommand :one
+SELECT c.id, c.payload, e.directed_by,
+ (c.status IN ('pending','accepted','started') AND e.state IN ('preparing','running','waiting')) AS active
+FROM command c JOIN execution e ON e.id = c.execution_id
+WHERE c.project_id=sqlc.arg(project_id)::text AND c.kind='publishing' AND c.payload->'payload'->>'action'='close_pr'
+ AND c.payload->'payload'->>'requestId'=sqlc.arg(request_id)::text
+ORDER BY active DESC, c.seq DESC
+LIMIT 1;

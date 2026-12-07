@@ -495,7 +495,13 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, BaseBranch: "main",
 			Branch: &branch, Prefix: ptr("fleet"), Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
 		}
-		write(func(q *Request) error {
+		pollAt := func(q *Request, seen time.Time) error {
+			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
+				LastSeenAt: &seen, Payload: jsonBytes(hostPollObservationPayload{
+					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
+				})})
+		}
+		queueAndHandOut := func(q *Request) error {
 			q.person = q.peopleSnapshot().person(testOwnerEmail)
 			var err error
 			cmd, err = queueRetirementCommand(q, host, payload)
@@ -508,7 +514,41 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			}
 			job = c.ExecutionID
 			return q.db().CommandHandOut(q.ctx(), cmd)
-		})
+		}
+		abandon := func() {
+			t.Helper()
+			lifecycleSQL(t, env, `UPDATE execution SET started_at = now()-interval '20 minutes', last_seen_at = NULL WHERE id=$1`, job)
+			if err := reconcileLostExecutions(env.ctx, env.app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(queueAndHandOut)
+		if lostPollReply {
+			// A dropped first poll leaves only the command, before any provider inspection.
+			oldCommand := cmd
+			write(func(q *Request) error {
+				q.person = q.peopleSnapshot().person(testOwnerEmail)
+				got, err := queueRetirementCommand(q, host, payload)
+				if err != nil || got != oldCommand {
+					t.Fatalf("initial replay did not reuse the outstanding command: %q, %v", got, err)
+				}
+				return pollAt(q, time.Now().Add(-20*time.Minute))
+			})
+			abandon()
+			write(func(q *Request) error {
+				status, err := commandStatus(q, oldCommand)
+				if err != nil || status != "stopped" {
+					t.Fatalf("unconfirmed initial handout not fenced: %q, %v", status, err)
+				}
+				if err := pollAt(q, time.Now()); err != nil {
+					return err
+				}
+				return queueAndHandOut(q)
+			})
+			if cmd == oldCommand {
+				t.Fatal("fenced initial command was reused")
+			}
+		}
 
 		readRetirement := func() db.ForgeRetirement {
 			t.Helper()
@@ -561,12 +601,6 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 		if row := readRetirement(); row.State != "closed" || deref(row.CommandID) != cmd {
 			t.Fatalf("failed deletion lost the closure: %+v", row)
 		}
-		pollAt := func(q *Request, seen time.Time) error {
-			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
-				LastSeenAt: &seen, Payload: jsonBytes(hostPollObservationPayload{
-					ActiveExecutions: &[]string{}, Capabilities: &[]string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
-				})})
-		}
 		write(func(q *Request) error {
 			if lostPollReply {
 				return pollAt(q, time.Now().Add(-20*time.Minute))
@@ -576,10 +610,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			}
 			return pollAt(q, time.Now())
 		})
-		lifecycleSQL(t, env, `UPDATE execution SET started_at = now()-interval '20 minutes', last_seen_at = NULL WHERE id=$1`, job)
-		if err := reconcileLostExecutions(env.ctx, env.app); err != nil {
-			t.Fatal(err)
-		}
+		abandon()
 		write(func(q *Request) error { return pollAt(q, time.Now()) })
 		if err := kitOf(env.app).runOne(env.ctx, retirementQueue, &kitClaim{Key: retirementID("fleet", requestID)}); err != nil {
 			t.Fatal(err)
