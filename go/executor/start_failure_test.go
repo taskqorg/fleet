@@ -35,7 +35,10 @@ func TestNativeStartProtectsWorktreeRegistration(t *testing.T) {
 	}
 	git(repo, "init", "-q", "-b", "main")
 	git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-	home := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	harness := filepath.Join(root, "codex-fixture")
 	if err := os.WriteFile(harness, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
