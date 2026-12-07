@@ -30,11 +30,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   A redirect completes one response and starts a separate request. Navigation timing describes the
   network request, not the document commit. The in-memory buffer reports incomplete and omitted counts.
   The diagnostic retains no raw URL, headers, cookies, body, browser identity, or network error text.
-- On Fleet production, initial same-origin Fetch/XHR to contract-declared read operations and the
-  fixed app-shell and UI release reads use the ephemeral request ID as the W3C trace ID when the
-  request has no trace header. Look up matching coordinator spans with `telemetry_trace`. A positive
-  match proves coordinator handling. Missing spans leave ingress unknown. The adapter adds no trace
-  header to mutations, redirected requests, or previews.
+- On supported same-origin requests, the initial Fetch/XHR hop can carry an app-supplied W3C trace
+  ID. The outcome exposes that validated ID as `traceId` alongside the collector's ephemeral
+  `requestId`. A redirect hop starts a distinct outcome and does not reuse the app trace ID.
+  On Fleet production, the adapter can still use its ephemeral request ID as the W3C trace ID for
+  registered reads and the app-shell and UI release reads without an existing trace header.
+  The adapter adds no header to mutations, redirected requests, or previews. Look up the ID in
+  `telemetry_trace` for an [arrival check](../designs/fleet-telemetry.md#3-trace-context) or a
+  completed server span. A missing observation leaves arrival unknown.
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.

@@ -11,7 +11,8 @@ import bugsink from '../../config/bugsink.json' with { type: 'json' };
 import type { Ops } from '../../contracts/generated/ops.ts';
 
 type RequestTarget = keyof Ops | 'POST /api/tools' | 'GET /{screen...}' | 'GET /ui-release.json' | 'GET /api/results/{id}' | 'PUT /api/uploads/{id}';
-type EdgeFailure = { target: RequestTarget; kind: 'transport' | 'http' | 'reply'; status?: number };
+type EdgeFailure = { target: RequestTarget; kind: 'transport' | 'http' | 'reply'; status?: number; traceId?: string };
+const responseTraces = new WeakMap<object, string>();
 
 let ignored: (e: unknown) => boolean = () => false;
 const enabled = typeof window !== 'undefined' && !!bugsink.web;
@@ -61,6 +62,7 @@ if (enabled) {
           message: event.message,
           fingerprint: event.fingerprint,
           tags: { source: 'request-edge', operation: edge.target, failure: edge.kind,
+            ...(edge.traceId ? { trace_id: edge.traceId } : {}),
             ...(edge.status === undefined ? {} : { status: String(edge.status) }) },
         };
       }
@@ -86,10 +88,6 @@ function captureEdge(edge: EdgeFailure) {
   }, { data: { fleetRequestEdge: edge } });
 }
 
-function reportFleetTransport(target: RequestTarget, signal?: AbortSignal | null) {
-  if (!signal?.aborted) captureEdge({ target, kind: 'transport' });
-}
-
 export function objectReply(data: unknown): data is Record<string, unknown> {
   return data !== null && typeof data === 'object' && !Array.isArray(data);
 }
@@ -107,20 +105,37 @@ function ignoreResponse(r: FleetResponse) {
 
 export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: unknown, signal?: AbortSignal) {
   if (!enabled || signal?.aborted || ignoreResponse(r)) return;
+  const traceId = responseTraces.get(r);
   if (r.ok) {
-    if (data === undefined) captureEdge({ target, kind: 'reply', status: r.status });
+    if (data === undefined) captureEdge({ target, kind: 'reply', status: r.status, traceId });
     return;
   }
   if (objectReply(data) && data.statusCode === r.status
       && typeof data.error === 'string' && typeof data.message === 'string') return;
-  captureEdge({ target, kind: 'http', status: r.status });
+  captureEdge({ target, kind: 'http', status: r.status, traceId });
 }
 
 export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit) {
+  let traceId: string | undefined;
+  if (enabled && init.redirect === 'manual' && URL.parse(url, document.baseURI)?.origin === location.origin) {
+    const random = crypto.getRandomValues(new Uint8Array(24));
+    const hex = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+    const parentId = hex.slice(32);
+    if (random.subarray(0, 16).some(Boolean) && random.subarray(16).some(Boolean)) {
+      traceId = hex.slice(0, 32);
+      const headers = new Headers(init.headers);
+      headers.set('traceparent', `00-${traceId}-${parentId}-01`);
+      init = { ...init, headers };
+    }
+  }
   try {
-    return await fetch(url, init);
+    const response = await fetch(url, init);
+    if (traceId) responseTraces.set(response, traceId);
+    return response;
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'AbortError')) reportFleetTransport(target, init.signal);
+    if (!init.signal?.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
+      captureEdge({ target, kind: 'transport', traceId });
+    }
     throw error;
   }
 }
