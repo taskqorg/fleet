@@ -56,8 +56,8 @@ async function stream(person: string, cursor?: number) {
     for (let i; (i = buf.indexOf('\n\n')) >= 0;) { const block = buf.slice(0, i); buf = buf.slice(i + 2); const e: any = {};
       for (const line of block.split('\n')) { const m = line.match(/^(id|event|data): ?(.*)$/); if (m) e[m[1]] = m[1] === 'data' ? JSON.parse(m[2]) : m[2]; }
       if ('data' in e) { events.push(e); for (const w of waiters.splice(0)) w(); } } } } catch {} })();
-  const until = async (pred: (e: typeof events) => boolean, ms = 5000) => { const end = Date.now() + ms;
-    while (!pred(events)) { if (Date.now() > end) return false; await new Promise<void>(res => { waiters.push(res); setTimeout(res, 100); }); } return true; };
+  const until = async (pred: (e: typeof events) => boolean | Promise<boolean>, ms = 5000) => { const end = Date.now() + ms;
+    while (!await pred(events)) { if (Date.now() > end) return false; await new Promise<void>(res => { waiters.push(res); setTimeout(res, 100); }); } return true; };
   return {response: r, events, until, close: () => ac.abort()};
 }
 
@@ -240,8 +240,15 @@ nodeTest('an exhausted recovery episode routes one Problem and leaves the origin
     })), (c: any) => c.kind === 'start' && c.sessionId === sessionId && c.executionId !== executionId);
     assert.ok(first, 'automatic recovery starts in the original session');
     await complete(first);
-    assert.ok(await events.until(changes => changes.some(({data}) =>
-      data?.kind === 'problem' && data.op === 'I'), 8_000));
+    const cause = `problem:task-recovery:${taskId}:missing_result`;
+    assert.ok(await events.until(async changes => {
+      const insertions = changes.filter(({data}) => data?.kind === 'problem' && data.op === 'I');
+      if (!insertions.length) return false;
+      const result = await browser('POST', '/api/ops/problem_get', {cause});
+      if (result.status === 404) return false;
+      const {problem} = ok(result);
+      return insertions.some(({data}) => data.id === problem.id);
+    }, 8_000), 'the task recovery Problem insertion reaches the stream');
     const detail = await op('task_get', {taskId});
     assert.equal(detail.nextAction?.kind, 'reconcile');
     assert.match(detail.nextAction.reference, /^P-\d+$/);
