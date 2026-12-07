@@ -263,6 +263,41 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 			}
 		})
 	}
+	t.Run("GitLab queue activity uses the open-list sample time", func(t *testing.T) {
+		const host = "gitlab.example.test"
+		openRead := readAt.Add(-2 * time.Minute)
+		gl := glRepo{openReadAt: openRead, open: []glMR{{
+			IID: 42, SourceBranch: keyedBranch, SHA: oldHead,
+			MergeWhenPipelineSucceeds: true, HeadPipeline: &glMRPipeline{SHA: oldHead, Status: "running"},
+		}}}
+		items, _ := gitlabDeliveryStages("fleet", host, repo, gl, readAt)
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"gitlab:" + host + "/" + repo: {
+			ci: gitLabDeliveryFacts(gl, readAt), items: items, checkedAt: readAt,
+		}}}
+		deliveryMu.Unlock()
+		for _, tc := range []struct {
+			seen time.Time
+			want contract.DeliveryStage
+		}{{openRead.Add(-time.Second), contract.DeliveryStageMqCi}, {openRead.Add(time.Second), contract.DeliveryStagePrOpen}} {
+			pubMu.Lock()
+			cached := pubRecords["fixture"]
+			cached.Provider, cached.Host, cached.observedAt = "gitlab", host, tc.seen
+			cached.HeadSha, cached.AutoMergeEnabled, cached.ChecksState = &oldHead, ptr(false), ptr("completed")
+			cached.Stage = string(contract.DeliveryStagePrOpen)
+			pubRecords["fixture"] = cached
+			pubMu.Unlock()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				stages, err := taskDeliveryActivity(q, []string{task})
+				if err == nil && stages[task] != tc.want {
+					t.Fatalf("GitLab activity after cancellation at %s: got %q, want %q", tc.seen, stages[task], tc.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	t.Run("complete GitLab open list supersedes omitted merge request", func(t *testing.T) {
 		const host = "gitlab.example.test"
 		openRead := readAt.Add(-2 * time.Minute)

@@ -494,6 +494,7 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			Action: projectpublisher.ClosePR, ProjectId: "fleet", RequestId: requestID, RepoId: ptr("main"),
 			Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, BaseBranch: "main",
 			Branch: &branch, Prefix: ptr("fleet"), Number: ptr(int64(42)), ExpectedHeadSha: &head, MergeMethod: "squash",
+			Body: ptr("invented closing comment"),
 		}
 		pollAt := func(q *Request, seen time.Time) error {
 			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail),
@@ -602,6 +603,12 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 					return projectpublisher.Reply{}, fmt.Errorf("invented transport failure deleting branch")
 				}
 				out.State, out.BranchAbsent = "closed", true
+			case projectpublisher.RetireComment:
+				row := readRetirement()
+				if row.State != "done" || row.BlockedReason == nil {
+					t.Fatalf("comment before branch removal was recorded: %+v", row)
+				}
+				assertSharedCommand()
 			default:
 				t.Fatalf("unexpected retirement step %+v", op)
 			}
@@ -647,11 +654,11 @@ func TestFleetAppPublishingCloseFence(t *testing.T) {
 			!result.BranchAbsent || result.RequestId != requestID {
 			t.Fatalf("resumed retirement = %+v, %v", reply, err)
 		}
-		if got := strings.Join(steps, ","); got != "inspect,close,delete,delete" {
+		if got := strings.Join(steps, ","); got != "inspect,close,delete,delete,comment" {
 			t.Fatalf("resumed retirement repeated a provider effect: %s", got)
 		}
-		if row := readRetirement(); row.State != "done" {
-			t.Fatalf("branch absence was not retained: %+v", row)
+		if row := readRetirement(); row.State != "done" || row.BlockedReason != nil {
+			t.Fatalf("branch absence and comment confirmation were not retained: %+v", row)
 		}
 	}
 	t.Run("accepted-job-missing", func(t *testing.T) { retryRetirement(t, false) })
@@ -681,7 +688,7 @@ func TestRetirementPublishingWakesEveryCaller(t *testing.T) {
 	}
 }
 
-func TestPublishingReceiptCompletedChecksSettleActivity(t *testing.T) {
+func TestPublishingReceiptCheckActivity(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	for _, b := range []contract.PublishingHostRecord{
 		{State: "OPEN", Provider: "github", HeadSha: head, Result: json.RawMessage(`{"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}`)},
@@ -691,5 +698,19 @@ func TestPublishingReceiptCompletedChecksSettleActivity(t *testing.T) {
 		if record.Stage != string(contract.DeliveryStagePrOpen) || deref(record.ChecksState) != "completed" {
 			t.Fatalf("%s check completion not recorded: %+v", b.Provider, record)
 		}
+	}
+	for _, status := range []string{"WAITING", "REQUESTED", "UNRECOGNIZED"} {
+		t.Run(status, func(t *testing.T) {
+			b := contract.PublishingHostRecord{State: "OPEN", Provider: "github", HeadSha: head,
+				Result: jsonBytes(doc{"statusCheckRollup": []doc{{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": status}}})}
+			record := publishingRecordToContract(&b, "")
+			if status == "UNRECOGNIZED" {
+				if record.ChecksState != nil {
+					t.Fatalf("unknown check status settled activity: %+v", record)
+				}
+			} else if record.Stage != string(contract.DeliveryStagePrCi) || deref(record.ChecksState) != "running" {
+				t.Fatalf("pending check did not preserve activity: %+v", record)
+			}
+		})
 	}
 }

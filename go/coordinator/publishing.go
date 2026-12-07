@@ -824,20 +824,22 @@ func publishingChecks(b contract.PublishingHostRecord, result publishingStatusFa
 	if state == "" && b.Provider == "gitlab" && result.HeadPipeline != nil && b.HeadSha != "" && result.HeadPipeline.SHA == b.HeadSha {
 		state = result.HeadPipeline.Status
 	}
-	checks := observedPublishingCheck(state)
-	if state == "" && b.Provider == "github" {
-		for _, check := range result.StatusCheckRollup {
-			observed := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
-			if observed == contract.ThreadDeliveryStageChecksFailed {
-				checks = observed
-				break
-			}
-			if observed == contract.ThreadDeliveryStageChecks {
-				checks = observed
-			}
+	checks, _ := observedPublishingCheck(state)
+	if state != "" || b.Provider != "github" {
+		return checks, state != ""
+	}
+	complete := result.StatusCheckRollup != nil
+	for _, check := range result.StatusCheckRollup {
+		stage, known := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
+		complete = complete && known
+		if stage == contract.ThreadDeliveryStageChecksFailed {
+			return stage, true
+		}
+		if stage == contract.ThreadDeliveryStageChecks {
+			checks = stage
 		}
 	}
-	return checks, state != "" || b.Provider == "github" && result.StatusCheckRollup != nil
+	return checks, checks == contract.ThreadDeliveryStageChecks || complete
 }
 
 func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliveryStage {
@@ -853,14 +855,16 @@ func openPublishingStage(b contract.PublishingHostRecord) contract.ThreadDeliver
 	return checks
 }
 
-func observedPublishingCheck(state string) contract.ThreadDeliveryStage {
+func observedPublishingCheck(state string) (contract.ThreadDeliveryStage, bool) {
 	switch strings.ToLower(state) {
 	case "failed", "failure", "error", "timed_out", "startup_failure", "action_required":
-		return contract.ThreadDeliveryStageChecksFailed
-	case "running", "pending", "queued", "in_progress":
-		return contract.ThreadDeliveryStageChecks
+		return contract.ThreadDeliveryStageChecksFailed, true
+	case "running", "pending", "queued", "in_progress", "waiting", "requested":
+		return contract.ThreadDeliveryStageChecks, true
+	case "completed", "success", "cancelled", "neutral", "skipped", "stale":
+		return contract.ThreadDeliveryStagePrOpen, true
 	default:
-		return contract.ThreadDeliveryStagePrOpen
+		return contract.ThreadDeliveryStagePrOpen, false
 	}
 }
 

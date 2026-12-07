@@ -239,7 +239,7 @@ func queueRetirementCommand(q *Request, host string, payload contract.Publishing
 	if !retirementMatches(row, payload, q.person.Email) {
 		return "", fail(409, "Publishing retirement request ID is bound to a different target or operator")
 	}
-	if row.State != "closed" && row.State != "closing" {
+	if row.State == "blocked" {
 		return queuePublishingCommand(q, host, payload) // lookup returns a terminal or unconfirmed result without a write
 	}
 	active, err := q.db().ForgeRetirementCommandActive(q.ctx(), deref(row.CommandID))
@@ -249,8 +249,10 @@ func queueRetirementCommand(q *Request, host string, payload contract.Publishing
 	if active {
 		return deref(row.CommandID), nil
 	}
-	if row.State == "closing" {
-		return queuePublishingCommand(q, host, payload) // read back the unconfirmed close without resending it
+	// A done retirement can still have a closing comment in flight. Share the
+	// original command until it finishes, then use lookup for terminal results.
+	if row.State != "closed" {
+		return queuePublishingCommand(q, host, payload)
 	}
 	cmd, err := queuePublishingCommand(q, host, payload)
 	if err != nil {
