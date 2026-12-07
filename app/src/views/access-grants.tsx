@@ -136,7 +136,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
     <Show when={g().questionId}>{q => <KvRow icon="message-circle-question" label="Approval" meta={`asked by ${g().askedBy}`} value={<EntityCode kind="question" id={q()} label />} />}</Show>
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={confirm()} fallback={<div class="res-bar">
-      <Show when={canCheck()}><Button label={busy() === 'check' ? 'Checking' : checkLabel()} icon="rotate-cw" disabledReason={busy() ? 'Working' : undefined} onClick={check} /></Show>
+      <Show when={canCheck()}><Button label={checkLabel()} busyLabel="Checking" busy={busy() === 'check'} icon="rotate-cw" disabledReason={busy() ? 'Working' : undefined} onClick={check} /></Show>
       <Show when={canRevoke()}><Button label={revokeLabel()} kind="danger" disabledReason={busy() ? 'Working' : undefined} onClick={() => setConfirm(true)} /></Show>
     </div>}>
       <div class="res-bar">
@@ -231,7 +231,7 @@ export function AccessServers() {
               <Enroll server={srv()} via={server(srv().via)} command={cmd()} />}</Show>
             <div class="res-bar">
               <Show when={srv().enroll}>{cmd => <Button label="Copy command" icon="copy" kind="primary" onClick={() => void copyText(cmd())} />}</Show>
-              <Button label={checking() === srv().id ? 'Checking' : 'Check'} icon="rotate-cw" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(srv().id)} />
+              <Button label="Check" busyLabel="Checking" busy={checking() === srv().id} icon="rotate-cw" disabledReason={checking() ? 'Checking' : undefined} onClick={() => check(srv().id)} />
               <Show when={srv().enroll}>{cmd => <span class="muted">{Math.max(1, Math.round(cmd().length / 1024))} KB, one line</span>}</Show>
             </div>
             <div>

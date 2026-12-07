@@ -1,7 +1,8 @@
 // Lab comparison (docs/design-system/pages/laboratory.md#target, owner decision 2026-11-25): the Model × Pipeline matrix of
 // a collection or a use case. Each cell carries score, median wall time and failure rate; tokens and cost are in the
 // cell's Details (OR-54, OR-59). When the matrix does not fit its width the same cells become a ranked table (OR-66).
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import {
   Button, DataTable, Empty, ErrorBanner, MatrixCell, Num, ProblemRow, Skeleton, TableName, TableRow, agentLabel, msMeasured,
   type MatrixCellState,
@@ -10,6 +11,21 @@ import {
 import { op, useAlive, type Ops } from '../api.ts';
 import { useLocation } from '../router.ts';
 import type { LabLeaderboardEntry } from '../../../contracts/generated/ops.ts';
+
+function FitMatrix(p: { children: JSX.Element }) {
+  let frame!: HTMLDivElement;
+  const [ranked, setRanked] = createSignal(false);
+  onSettled(() => {
+    const table = frame.querySelector<HTMLTableElement>('.lab-matrix')!;
+    const layout = () => setRanked(table.getBoundingClientRect().width > frame.clientWidth + 1);
+    const observer = new ResizeObserver(layout);
+    observer.observe(frame);
+    observer.observe(table);
+    layout();
+    return () => observer.disconnect();
+  });
+  return <div class={['lab-cmp-body', { 'show-rank': ranked() }]} ref={frame}>{p.children}</div>;
+}
 
 /** One model × pipeline cell: every leaderboard group of that pair over the scope, on one score form. */
 export type ComparisonCell = {
@@ -184,19 +200,19 @@ export function LabComparison(props: {
             <For each={bestRows()}>{r => (
               <TableRow onOpen={() => props.onOpenUseCase?.(r.id)}>
                 <TableName label={props.useCaseName?.(r.id) ?? r.id} onOpen={() => props.onOpenUseCase?.(r.id)} />
-                <td class={r.best ? '' : 'muted'}>{r.best ? `${r.best.row} · ${r.best.col}` : 'no variant scored yet'}</td>
-                <td class="num"><Show when={r.best}>{b => <Num m={{ value: b().score, basis: b().score == null ? 'unavailable' : 'measured' }} kind="score" />}</Show></td>
-                <td class="num"><Show when={r.best}>{b => <Num m={msMeasured(b().wallMs)} kind="duration" />}</Show></td>
-                <td class="num mono">{r.runs}</td>
+                <td data-label="Best variant" class={r.best ? '' : 'muted'}>{r.best ? `${r.best.row} · ${r.best.col}` : 'no variant scored yet'}</td>
+                <td data-label="Score" class="num"><Show when={r.best}>{b => <Num m={{ value: b().score, basis: b().score == null ? 'unavailable' : 'measured' }} kind="score" />}</Show></td>
+                <td data-label="Median" class="num"><Show when={r.best}>{b => <Num m={msMeasured(b().wallMs)} kind="duration" />}</Show></td>
+                <td data-label="Runs" class="num mono">{r.runs}</td>
               </TableRow>
             )}</For>
           </DataTable>
           <p class="lab-note muted">Open a use case to compare and promote.</p>
         </Show>
         <Show when={!perUseCase() && data().cells.length > 0} fallback={<Show when={!perUseCase()}><Empty text={`No finished trials for ${props.title} in this window yet.`} /></Show>}>
-          <div class="lab-cmp-body">
+          <FitMatrix>
             <div class="lab-mx">
-              <DataTable label={`Model × Pipeline: ${props.title}`} head={
+              <DataTable label={`Model × Pipeline: ${props.title}`} cls="lab-matrix" head={
                 <tr>
                   <th scope="col" class="lab-mx-corner">Score · median · failed</th>
                   <For each={data().cols}>{c => <th scope="col">{c}</th>}</For>
@@ -227,14 +243,14 @@ export function LabComparison(props: {
                 <For each={ranked()}>{c => (
                   <TableRow selected={c === winner()} onOpen={() => props.onOpenExperiment(c.best.latestExperimentId)}>
                     <TableName label={`${c.row} · ${c.col}`} onOpen={() => props.onOpenExperiment(c.best.latestExperimentId)} />
-                    <td class="num"><Num m={{ value: c.score, basis: c.score == null ? 'unavailable' : 'measured' }} kind="score" /></td>
-                    <td class="num"><Num m={msMeasured(c.wallMs)} kind="duration" /></td>
-                    <td class="num mono" data-tip={cellDetails(c, data().form)}>{pct(failRate(c))}</td>
+                    <td data-label="Score" class="num"><Num m={{ value: c.score, basis: c.score == null ? 'unavailable' : 'measured' }} kind="score" /></td>
+                    <td data-label="Median" class="num"><Num m={msMeasured(c.wallMs)} kind="duration" /></td>
+                    <td data-label="Failed" class="num mono" data-tip={cellDetails(c, data().form)}>{pct(failRate(c))}</td>
                   </TableRow>
                 )}</For>
               </DataTable>
             </div>
-          </div>
+          </FitMatrix>
         </Show>
         <Show when={!perUseCase() && notRanked() > 0}>
           <p class="lab-note muted">{notRanked()} variant{notRanked() === 1 ? '' : 's'} not ranked: retired, no score or every run failed · <a class="row-link" href="/history?section=lab" onClick={e => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go('/history?section=lab'); } }}>History</a></p>

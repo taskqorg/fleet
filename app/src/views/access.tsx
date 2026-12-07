@@ -188,11 +188,11 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
           }
         }}
         needsLoginPanel={<Show when={loginInNeeds()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
-        loginPanel={<Show when={(() => {
+        loginPanel={(itemId, hostId) => <Show when={(() => {
           const f = activeLogin();
-          return f?.source === 'row' && f;
+          return f?.source === 'row' && f.item.id === itemId && f.host.hostId === hostId && f;
         })()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
-        inlinePanel={item => inlineFlow(item.id)} />
+        inlinePanel={inlineFlow} />
       <Show when={status.data?.managesMachines}>
         <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
       </Show>

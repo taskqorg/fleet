@@ -16,7 +16,7 @@
 * A state capsule toggles that state in the filter. Several states can be on together. Clicking an active state turns it off; when the last one turns off, Σ is pressed again.
 * The Σ total is the sum of the shown states. If any count is unknown, the total is `?`.
 * Counts reflect every other active filter (project, agent, search), so they show what one click will give.
-* Counts update in place and never reorder (W13).
+* Counts update in place and never reorder (W13). A quick filter reserves the count space when its value is zero.
 * Callers may omit states that are not relevant, as the Overview does with completed and cancelled.
 
 **Accessibility.** `group` named for its scope ("Tasks by state"). Each capsule is named "Waiting: 230".

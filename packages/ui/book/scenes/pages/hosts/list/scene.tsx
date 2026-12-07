@@ -24,8 +24,8 @@ function LimitsMock() {
         ['alex-pro', 'codex', '', [[62, '3h', 'ahead', 4, 'execution', ''], [55, '2d', 'on', 40, 'probe', ''], null]],
         ['team-max', 'claude', '×2.5', [[91, '1h', 'Low', 2, 'execution', 't-danger'], [30, '5d', 'under', 2, 'execution', ''], [70, '5d', 'ahead', 2, 'execution', '']]],
       ] as const}>{([sub, har, mul, cells]) => <tr><th scope="row"><span class="title">{sub}</span> <span class="id">{har}</span>{mul && <span class="num muted"> {mul}</span>}</th>
-        <For each={cells}>{c => c ? <td><span class="limit-cell"><FillBar total={100} segments={[{ label: 'used', bytes: c[0] }]} warnAt={20} unit="percent" /><time>{c[1]}</time><span class={`chip ${c[5] || (c[2] === 'ahead' ? 't-attention' : '')}`}>{c[5] && <Icon name="triangle-alert" />}{c[2]}</span><AgeChip t={NOW - c[3] * min} /><span class="muted">{c[4]}</span></span></td> : <td class="muted">—</td>}</For>
-        <td><Button label={`Refresh ${sub}`} icon="rotate-cw" iconOnly /></td></tr>}</For>
+        <For each={cells}>{(c, index) => c ? <td data-label={["5h", "weekly", "weekly-opus"][index()]}><span class="limit-cell"><FillBar total={100} segments={[{ label: 'used', bytes: c[0] }]} warnAt={20} unit="percent" /><time>{c[1]}</time><span class={`chip ${c[5] || (c[2] === 'ahead' ? 't-attention' : '')}`}>{c[5] && <Icon name="triangle-alert" />}{c[2]}</span><AgeChip t={NOW - c[3] * min} /><span class="muted">{c[4]}</span></span></td> : <td data-label={["5h", "weekly", "weekly-opus"][index()]} class="muted">—</td>}</For>
+        <td data-label="Refresh"><Button label={`Refresh ${sub}`} icon="rotate-cw" iconOnly /></td></tr>}</For>
     </DataTable></Panel>
   </section>;
 }

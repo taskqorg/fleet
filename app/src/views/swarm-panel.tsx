@@ -175,10 +175,10 @@ export function SwarmPanel(props: {
   const tabs = createMemo<{ id: SwarmTab; label: string; count?: number }[]>(() => {
     const s = summary();
     return [
-      { id: 'overview', label: 'Overview', count: threads().length || undefined },
-      { id: 'board', label: 'Board', count: s?.messagesTotal || undefined },
-      { id: 'roster', label: 'Roster', count: s?.membersTotal || undefined },
-      { id: 'timeline', label: 'Timeline & Screenshots', count: timelineCount() || undefined },
+      { id: 'overview', label: 'Overview', count: threads().length },
+      { id: 'board', label: 'Board', count: s?.messagesTotal ?? 0 },
+      { id: 'roster', label: 'Roster', count: s?.membersTotal ?? 0 },
+      { id: 'timeline', label: 'Timeline & Screenshots', count: timelineCount() },
     ];
   });
 
@@ -765,7 +765,7 @@ function SwarmRosterTab(props: {
               const modelText = agentLabel(r.model) || r.harness || '—';
               return (
                 <tr>
-                  <td>
+                  <td data-label="State">
                     <StateBadge family={b.family} state={b.state as never} reason={b.reason} />
                   </td>
                   <th scope="row">
@@ -775,21 +775,21 @@ function SwarmRosterTab(props: {
                       {r.workspaceMode ? ` · ${r.workspaceMode}` : ''}
                     </div>
                   </th>
-                  <td>
+                  <td data-label="Agent">
                     <span class="agent-mark" data-tip={r.model ?? undefined}>
                       <Show when={isHarness(r.harness)}><HarnessMark h={r.harness!} /></Show>
                       <span class="lbl">{modelText}</span>
                     </span>
                   </td>
-                  <td>
+                  <td data-label="Host">
                     <Show when={r.hostId} fallback={<span class="muted">—</span>}>
                       <EntityCode id={r.hostId!} code={r.hostId!} kind="host" cls="inline" />
                     </Show>
                   </td>
-                  <td>
+                  <td data-label="Thread">
                     {r.threadId ? (threadTitleMap().get(r.threadId) ?? r.threadId) : <span class="muted">—</span>}
                   </td>
-                  <td class="num">
+                  <td data-label="Duration" class="num">
                     <div><Num m={msMeasured(r.durationMs)} kind="duration" /></div>
                     <Show when={tokTotal > 0}>
                       <div class="muted">
@@ -797,15 +797,15 @@ function SwarmRosterTab(props: {
                       </div>
                     </Show>
                   </td>
-                  <td class="num">
+                  <td data-label="Spend" class="num">
                     <CostFigures cost={r.cost} empty="—" />
                   </td>
-                  <td class="num">
+                  <td data-label="Last post" class="num">
                     <Show when={r.lastPostSeq != null} fallback={<span class="muted">—</span>}>
                       <span class="mono">#{r.lastPostSeq}</span>
                     </Show>
                   </td>
-                  <td>
+                  <td data-label="Transcript">
                     <span class="deps">
                       <Show when={r.sessionId}><EntityCode code={r.sessionCode} id={r.sessionId!} kind="conversation" /></Show>
                       <Show when={r.executionId}><EntityCode id={r.executionId!} kind="execution" /></Show>

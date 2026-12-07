@@ -138,7 +138,7 @@ test('Library keeps one tree mounted through loading and retry', () => {
   assert.match(source, /<ListFrame pending=\{initialLoading\(\) \|\| retrying\(\)\} bar=\{null\}>\s*<CatalogueTree/);
   assert.match(source, /const count = view\.data \? undefined : null/);
   const tree = readFileSync(new URL('../../packages/ui/src/controls/catalogue-tree.tsx', import.meta.url), 'utf8');
-  assert.match(tree, /<Show when=\{node\.count !== null\}>\s*<span class="cat-count num"/);
+  assert.match(tree, /<Show when=\{node\(\)\.count !== null\}>\s*<span class="cat-count num"/);
   assert.match(source, /query=\{view\.data \? treeQuery\(\) : ''\}/);
   assert.match(source, /<Show when=\{view\.data\} fallback=.*Loading items…/);
   assert.match(source, /<ErrorBanner[^>]+onRetry=\{retryTree\}/);

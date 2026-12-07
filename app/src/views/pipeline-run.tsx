@@ -154,7 +154,7 @@ function RunResult(props: { artifactId: string }) {
             <TableRow>
               <For each={cols()}>{(c, i) => {
                 const v = cell(rec[c]);
-                return i() === 0 ? <th scope="row" class={['t-name', 'mono', v.tone]}>{v.text}</th> : <td class={v.tone}>{v.text}</td>;
+                return i() === 0 ? <th scope="row" class={['t-name', 'mono', v.tone]}>{v.text}</th> : <td data-label={heading(c)} class={v.tone}>{v.text}</td>;
               }}</For>
             </TableRow>
           )}</For>

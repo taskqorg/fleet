@@ -80,12 +80,12 @@ function missingCostReason(cost: readonly CostFigureLike[]) {
 function UnavailableCell(props: { label: string; reason?: string }) {
   const value = createMemo(() => measured({ value: null, basis: 'unavailable', reason: props.reason }, 'money'));
   const description = () => `${props.label} ${value().long}`;
-  return <td class="num b-unavailable" aria-label={description()} data-tip={description()} tabindex={0}>{value().text}</td>;
+  return <td data-label={props.label} class="num b-unavailable" aria-label={description()} data-tip={description()} tabindex={0}>{value().text}</td>;
 }
 
 function ShareCell(props: { label: string; amount: number | null; total: number | null }) {
   return (
-    <Switch fallback={<td class="num">{shareText(props.amount! / props.total!)}</td>}>
+    <Switch fallback={<td data-label={props.label} class="num">{shareText(props.amount! / props.total!)}</td>}>
       <Match when={props.total == null || props.total <= 0 || !Number.isFinite(props.total)}>
         <UnavailableCell label={props.label} reason="no positive USD total for this basis in the selected period and scope" />
       </Match>
@@ -108,7 +108,7 @@ function CostCell(props: { cost: readonly CostFigureLike[]; label: string }) {
       when={props.cost.some(c => c.value != null && c.basis !== 'unavailable')}
       fallback={<UnavailableCell label={props.label} reason={missingCostReason(props.cost)} />}
     >
-      <td class="num"><CostFigures cost={props.cost} /></td>
+      <td data-label={props.label} class="num"><CostFigures cost={props.cost} /></td>
     </Show>
   );
 }
@@ -345,10 +345,10 @@ export function Spend() {
                           <For each={shareBases()}>
                             {b => <ShareCell label={`${b.label} share`} amount={shareAmount(cost, b.id)} total={b.total} />}
                           </For>
-                          <td class="num"><Num m={{ value: r.runs, basis: 'measured' }} kind="count" /></td>
-                          <td class="num"><Num m={{ value: r.failed, basis: 'measured' }} kind="count" /></td>
-                          <td class="num"><Num m={{ value: r.tokens, basis: 'measured' }} kind="count" /></td>
-                          <td class="num">
+                          <td data-label="Runs" class="num"><Num m={{ value: r.runs, basis: 'measured' }} kind="count" /></td>
+                          <td data-label="Failed" class="num"><Num m={{ value: r.failed, basis: 'measured' }} kind="count" /></td>
+                          <td data-label="Tokens" class="num"><Num m={{ value: r.tokens, basis: 'measured' }} kind="count" /></td>
+                          <td data-label="Unpriced" class="num">
                             <Show when={r.unpriced > 0} fallback="">
                               <Num m={{ value: r.unpriced, basis: 'measured' }} kind="count" />
                             </Show>
@@ -409,7 +409,7 @@ export function Spend() {
                                   {part => (
                                     <tr>
                                       <th scope="row">{part.label}</th>
-                                      <td class="num">{money(part.v, 'USD').text}</td>
+                                      <td data-label="Amount" class="num">{money(part.v, 'USD').text}</td>
                                       <ShareCell label={`${b.label} share`} amount={part.v} total={b.total} />
                                     </tr>
                                   )}
@@ -462,7 +462,7 @@ export function Spend() {
                             <EntityCode code={p.projectId} id={p.projectId} kind="project" />
                           </Show>
                         </th>
-                        <td class="num"><Num m={{ value: p.completedTasks, basis: 'measured' }} kind="count" /></td>
+                        <td data-label="Completed tasks" class="num"><Num m={{ value: p.completedTasks, basis: 'measured' }} kind="count" /></td>
                         <CostCell cost={p.taskCost as CostFigureLike[]} label="Task spend" />
                         <Show
                           when={p.costPerTaskUsd != null}
@@ -475,9 +475,9 @@ export function Spend() {
                             />
                           }
                         >
-                          <td class="num"><Num m={{ value: p.costPerTaskUsd!, basis: 'estimated', currency: 'USD' }} kind="money" /></td>
+                          <td data-label="Cost / task" class="num"><Num m={{ value: p.costPerTaskUsd!, basis: 'estimated', currency: 'USD' }} kind="money" /></td>
                         </Show>
-                        <td class="num">
+                        <td data-label="Unpriced" class="num">
                           <Show when={p.unpriced > 0} fallback="">
                             <Num m={{ value: p.unpriced, basis: 'measured' }} kind="count" />
                           </Show>

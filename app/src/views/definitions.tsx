@@ -976,11 +976,11 @@ function UsageTab(props: { kind: 'agent' | 'pipeline'; id: string }) {
                 const wallBasis = w.resources?.durations.basis === 'unavailable' && (w.wallMsMedian ?? 0) > 0 ? 'measured' : (w.resources?.durations.basis ?? 'measured');
                 return <tr>
                   <th scope="row" class="mono">r{rv.revision}</th>
-                  <td class="num"><Num m={{ value: w.runs, basis: 'measured' }} kind="count" /></td>
-                  <td class="num"><Num m={{ value: w.succeeded, basis: 'measured' }} kind="count" /></td>
-                  <td class="num">{w.wallMsMedian != null ? <Num m={msMeasured(w.wallMsMedian, wallBasis)} kind="duration" /> : <span class="muted">—</span>}</td>
-                  <td class="num"><Num m={tokM} kind="count" /></td>
-                  <td class="num"><CostFigures cost={cost} showUnavailable={false} empty="—" /></td>
+                  <td data-label="Runs" class="num"><Num m={{ value: w.runs, basis: 'measured' }} kind="count" /></td>
+                  <td data-label="Succeeded" class="num"><Num m={{ value: w.succeeded, basis: 'measured' }} kind="count" /></td>
+                  <td data-label="Median wall" class="num">{w.wallMsMedian != null ? <Num m={msMeasured(w.wallMsMedian, wallBasis)} kind="duration" /> : <span class="muted">—</span>}</td>
+                  <td data-label="Tokens" class="num"><Num m={tokM} kind="count" /></td>
+                  <td data-label="Cost" class="num"><CostFigures cost={cost} showUnavailable={false} empty="—" /></td>
                 </tr>;
               }}</For>
             </DataTable>

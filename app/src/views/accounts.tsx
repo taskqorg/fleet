@@ -147,9 +147,9 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                 <For each={skips()}>{k => (
                   <tr>
                     <th scope="row" data-tip={k.executionId}>{k.reason.includes('modelNotFound') ? `${k.model}: rejected after start (modelNotFound)` : `${k.model} not offered (probe)`}</th>
-                    <td class="num mono">{k.host}</td>
-                    <td class="num mono">{k.won ?? '—'}</td>
-                    <td class="num"><AgeChip t={Date.parse(k.at)} /></td>
+                    <td data-label="Skipped" class="num mono">{k.host}</td>
+                    <td data-label="Won" class="num mono">{k.won ?? '—'}</td>
+                    <td data-label="Age" class="num"><AgeChip t={Date.parse(k.at)} /></td>
                   </tr>
                 )}</For>
               </DataTable>

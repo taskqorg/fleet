@@ -364,15 +364,15 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
   /** A group header's tone (Delivery: the stage's); neutral by default. */
   groupTone?: (group: string, key: string) => Tone;
   /** The state icon cell. */
-  state: (r: R) => JSX.Element;
+  state: (r: Accessor<R>) => JSX.Element;
   /** Content before the title link. */
-  before?: (r: R) => JSX.Element;
-  facts: (r: R) => JSX.Element;
+  before?: (r: Accessor<R>) => JSX.Element;
+  facts: (r: Accessor<R>) => JSX.Element;
   focused?: string;
   onOpen?: (row: R) => void;
   retainOnOpen?: boolean;
   /** Rows under a row, spanning its width ; the list then measures its rows. */
-  after?: (r: R) => JSX.Element;
+  after?: (r: Accessor<R>) => JSX.Element;
   /** A class on the panel, for a page's own row layout (Conversations: the phone row). */
   cls?: string;
   /** Rows of their own height (two-line titles, rows under a row): measured once, cached by key. */
@@ -428,27 +428,35 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
             ...(i.pinned && !g.selecting ? g.reorder.item(i.r.id) : undefined),
             ...(p.onOpen ? { 'aria-selected': isFocused(i.r) ? 'true' : 'false' } : undefined),
           } : undefined}
-          render={i => i.kind === 'group'
-            ? <GroupHeader icon={i.icon ?? p.groupIcon(g.rowsGroup, i.key)} tone={i.icon ? undefined : p.groupTone?.(g.rowsGroup, i.key)} label={i.label} count={i.count} open={!g.closed.has(i.key)} onToggle={() => g.toggleGroup(i.key)} />
-            : <>
-              <Show when={g.selecting}><span class="lead"><RowCheck checked={g.sel.includes(i.r.id)} label={'Select ' + p.title(i.r)} onToggle={() => g.select(i.r)} /></span></Show>
-              <Show when={i.pinned}><span class="lead"><RowPin label={p.title(i.r)} onToggle={() => {
+          renderReactive={item => {
+            // The virtual key fixes the kind for the lifetime of this row.
+            if (untrack(item).kind === 'group') {
+              const group = () => item() as Extract<ListItem<R>, { kind: 'group' }>;
+              return <GroupHeader icon={group().icon ?? p.groupIcon(g.rowsGroup, group().key)} tone={group().icon ? undefined : p.groupTone?.(g.rowsGroup, group().key)} label={group().label} count={group().count} open={!g.closed.has(group().key)} onToggle={() => g.toggleGroup(group().key)} />;
+            }
+            const entry = () => item() as Extract<ListItem<R>, { kind: 'row' }>;
+            const row = () => entry().r;
+            return <>
+              <Show when={g.selecting}><span class="lead"><RowCheck checked={g.sel.includes(row().id)} label={'Select ' + p.title(row())} onToggle={() => g.select(row())} /></span></Show>
+              <Show when={entry().pinned}><span class="lead"><RowPin label={p.title(row())} onToggle={() => {
                 // In selection mode the pin selects like the rest of the row; otherwise it unpins and focus follows the row to its group.
-                if (g.selecting) return g.select(i.r);
-                g.pins.toggle(i.r.id); requestAnimationFrame(() => document.querySelector<HTMLElement>(`.vl-row[data-key="${CSS.escape(i.r.id)}"] .row-link`)?.focus({ preventScroll: true }));
+                if (g.selecting) return g.select(row());
+                const id = row().id;
+                g.pins.toggle(id); requestAnimationFrame(() => document.querySelector<HTMLElement>(`.vl-row[data-key="${CSS.escape(id)}"] .row-link`)?.focus({ preventScroll: true }));
               }} /></span></Show>
-              <span class="lead">{p.state(i.r)}</span>
-              <span class="tt">{p.before?.(i.r)}<a class="title row-link" href={targetUrl(g.href(g.opening(i.r)))} aria-keyshortcuts="P X"
-                onClick={e => { if (e.metaKey || e.ctrlKey || e.altKey) return; e.preventDefault(); if (g.selecting || e.shiftKey) g.select(i.r); else open(i.r, e.currentTarget); }}
+              <span class="lead">{p.state(row)}</span>
+              <span class="tt">{p.before?.(row)}<a class="title row-link" href={targetUrl(g.href(g.opening(row())))} aria-keyshortcuts="P X"
+                onClick={e => { if (e.metaKey || e.ctrlKey || e.altKey) return; e.preventDefault(); if (g.selecting || e.shiftKey) g.select(row()); else open(row(), e.currentTarget); }}
                 onKeyDown={e => {
                   if (e.altKey || e.ctrlKey || e.metaKey) return;
-                  if (e.key === 'p') { e.preventDefault(); g.pins.toggle(i.r.id); }
-                  else if (e.key === 'x') { e.preventDefault(); g.select(i.r); }
+                  if (e.key === 'p') { e.preventDefault(); g.pins.toggle(row().id); }
+                  else if (e.key === 'x') { e.preventDefault(); g.select(row()); }
                   // The Menu key and Shift+F10 fire contextmenu on the row: onRowMenu opens the menu.
-                }}>{p.title(i.r)}</a><EntityCode code={i.r.code} id={i.r.id} kind={g.entity} form="code" /></span>
-              <span class="rz">{p.facts(i.r)}</span>
-              <Show when={p.after}>{a => a()(i.r)}</Show>
-            </>} />}
+                }}>{p.title(row())}</a><EntityCode code={row().code} id={row().id} kind={g.entity} form="code" /></span>
+              <span class="rz">{p.facts(row)}</span>
+              <Show when={p.after}>{after => after()(row)}</Show>
+            </>;
+          }} />}
       {g.reorder.view()}
     </ListFrame>
     <Show when={g.menu} keyed>{m => <ContextMenu at={m.at} label={p.title(m.r)} items={rowMenu(m.r)} onClose={g.closeMenu} />}</Show>

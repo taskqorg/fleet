@@ -248,13 +248,13 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
               meta={it().autoMergeEnabled ? `Auto-merge active${it().mergeMethod ? ` (${it().mergeMethod})` : ''}` : 'Auto-merge inactive'}
               value={isOpen() ? <span class="acts">
                 <Show when={it().isDraft && canAction('mark_ready')}>
-                  <Button label={busyAction() === 'mark_ready' ? 'Marking ready…' : 'Mark ready'} kind="primary" busy={busyAction() === 'mark_ready'} disabledReason={busyAction() ? 'Action in progress' : undefined} onClick={() => runPub('mark_ready')} />
+                  <Button label="Mark ready" busyLabel="Marking ready…" kind="primary" busy={busyAction() === 'mark_ready'} disabledReason={busyAction() ? 'Action in progress' : undefined} onClick={() => runPub('mark_ready')} />
                 </Show>
                 <Show when={!it().isDraft && !it().autoMergeEnabled && canAction('request_merge')}>
-                  <Button label={busyAction() === 'request_merge' ? 'Requesting merge…' : 'Request merge'} kind="primary" busy={busyAction() === 'request_merge'} disabledReason={busyAction() ? 'Action in progress' : undefined} onClick={() => runPub('request_merge')} />
+                  <Button label="Request merge" busyLabel="Requesting merge…" kind="primary" busy={busyAction() === 'request_merge'} disabledReason={busyAction() ? 'Action in progress' : undefined} onClick={() => runPub('request_merge')} />
                 </Show>
                 <Show when={it().autoMergeEnabled && canAction('cancel_merge_request')}>
-                  <Button label={busyAction() === 'cancel_merge_request' ? 'Cancelling…' : 'Cancel merge'} busy={busyAction() === 'cancel_merge_request'} disabledReason={busyAction() ? 'Action in progress' : undefined} onClick={() => runPub('cancel_merge_request')} />
+                  <Button label="Cancel merge" busyLabel="Cancelling…" busy={busyAction() === 'cancel_merge_request'} disabledReason={busyAction() ? 'Action in progress' : undefined} onClick={() => runPub('cancel_merge_request')} />
                 </Show>
               </span> : undefined} />
           </Show>

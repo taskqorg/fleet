@@ -126,7 +126,7 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
               </Show>
               <Show when={commands().find(c => c.name === a.name)}>{c => <Command c={c()} />}</Show>
               <div class="res-bar">
-                <Button label={busy() === a.machine + a.harness ? 'Refreshing' : a.state === 'disconnected' ? 'Connect again' : 'Refresh'} icon="rotate-cw"
+                <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'} busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw"
                   disabledReason={busy() ? 'Working' : undefined} onClick={() => void connect(a.machine, a.harness, a.state === 'disconnected')} />
                 <Show when={a.state !== 'disconnected'}>
                   <Button label="Disconnect" icon="circle-slash" kind="quiet" disabledReason={busy() ? 'Working' : undefined} onClick={() => disconnect(a)} />
@@ -162,7 +162,7 @@ function ConnectFlow(props: { busy: string; commands: Connected[]; onConnect: (m
     <span class="muted">2. Harnesses</span>
     <Choice label="Harnesses" options={HARNESSES.map(id => ({ id, label: HARNESS(id) }))} value={harnesses()} onChange={toggle} />
     <div class="res-bar">
-      <Button label={props.busy ? 'Getting commands' : 'Get commands'} icon="terminal" kind="primary"
+      <Button label="Get commands" busyLabel="Getting commands" busy={!!props.busy} icon="terminal" kind="primary"
         disabledReason={!pick() ? 'No host' : !harnesses().length ? 'Pick a harness' : props.busy ? 'Working' : undefined} onClick={() => void go()} />
     </div>
     <span class="muted">3. Run each command on {pick() || 'the machine'}. It saves the key, adds Fleet tools to that harness and calls each connection once. Settings that are not Fleet tools stay as they are.</span>

@@ -10,7 +10,7 @@ People work by talking to sessions: bots and project PMs. They come back many ti
 
 * Each rule has a stable id, written `**UR-<n>.**` as its bold lead, one sentence that can be tested, and its check. Ids never change or get reused; page specs and agent context cite them.
 * Each rule has one home. The rules here need judgment. A rule that a control or pattern spec carries lives in that spec's "Rules kept here", a rule a script enforces is named with its check, and a rule that repeats an owner rule is merged into it; [rules kept elsewhere](#rules-kept-elsewhere) lists each by id.
-* Checks help and show; they never block a merge. A browser check reports where a screen breaks a rule.
+* Design reports show where a screen breaks a rule. The live-control stability check is part of required CI.
 * **Browser:** a Playwright step on the built app, at 1440 × 900 unless the check names another size. It can live in `tests/ui/` once the rule gets an automated check.
 * **Review:** a reviewer checks it by reading the screen or the page spec.
 * A rule that depends on a *Target* owner rule applies once that screen is built. Until then the current screen keeps its current behaviour (owner rules, *Target*).

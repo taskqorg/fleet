@@ -123,6 +123,22 @@ jobs:
       - name: Run scripts/check.sh go (cache ${{ runner.environment == 'self-hosted' && 'PDS18' || steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
         run: scripts/check.sh go
+      - uses: pnpm/action-setup@v4
+        if: needs.reuse.outputs.evidence == ''
+      - name: Install UI check dependencies
+        if: needs.reuse.outputs.evidence == ''
+        run: pnpm install --frozen-lockfile
+      - uses: actions/cache@v4
+        if: needs.reuse.outputs.evidence == '' && runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/ms-playwright
+          key: ui-stability-chromium-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Verify live UI control stability
+        if: needs.reuse.outputs.evidence == ''
+        run: |
+          pnpm exec playwright install chromium
+          pnpm run app:bundle
+          node tests/ui/app.check.ts --stability-only
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
         if: github.event_name == 'pull_request'
         env:

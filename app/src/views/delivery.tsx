@@ -151,14 +151,14 @@ export function Delivery(props: { id?: string; project?: string; frame?: Frame }
       onRemoveChip={() => setPace(url().release ? { release: undefined } : { at: undefined })}
       listLabel="Pull requests" title={r => r.it.title || `#${r.it.number}`}
       groupIcon={(g, k) => g === 'stage' && k in states.delivery ? states.delivery[k as Stage].icon : 'folder-open'} groupTone={(g, k) => g === 'stage' && k in states.delivery ? states.delivery[k as Stage].tone : 'neutral'}
-      state={r => <StateBadge family="delivery" state={r.it.stage} compact />} actions={() => []}
+      state={r => <StateBadge family="delivery" state={r().it.stage} compact />} actions={() => []}
       menu={r => [{ label: r.it.provider === 'gitlab' || r.it.kind === 'merge_request' ? 'Open on GitLab' : 'Open on GitHub', icon: actions.open, onClick: () => window.open(r.it.url, '_blank', 'noopener') }]}
       empty={<Empty text={p() ? 'No pull requests merged then.' : page.filtered ? 'No pull requests match.' : incomplete() ? 'Unavailable. GitHub data is incomplete.' : 'No pull requests in flight.'} />}
       facts={r => <RowFacts>
-        {r.it.provider === 'gitlab' && <Fact text={`${providerLabel(r.it.provider, r.it.kind)}${r.it.host && r.it.host !== 'gitlab.com' ? ` · ${r.it.host}` : ''}`} tip="Provider" />}
-        {r.it.repo !== FLEET && <Fact text={r.it.repo} tip="Repository" />}
-        {r.it.release && <EntityCode code={releaseLabel(r.it.release)} id={r.it.release} kind="release" />}
-        <Fact tip={`${states.delivery[r.it.stage].label} for`}><AgeChip t={ms(r.it.since)} alertAfter={alertOf(norms(), r.it)} alertLabel="past the stage's P90" /></Fact>
+        {r().it.provider === 'gitlab' && <Fact text={`${providerLabel(r().it.provider, r().it.kind)}${r().it.host && r().it.host !== 'gitlab.com' ? ` · ${r().it.host}` : ''}`} tip="Provider" />}
+        {r().it.repo !== FLEET && <Fact text={r().it.repo} tip="Repository" />}
+        <Show when={r().it.release}>{release => <EntityCode code={releaseLabel(release())} id={release()} kind="release" />}</Show>
+        <Fact tip={`${states.delivery[r().it.stage].label} for`}><AgeChip t={ms(r().it.since)} alertAfter={alertOf(norms(), r().it)} alertLabel="past the stage's P90" /></Fact>
       </RowFacts>} />
   </>;
   const Layout = props.frame ?? ListDetail;

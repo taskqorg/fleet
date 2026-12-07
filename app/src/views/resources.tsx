@@ -172,21 +172,21 @@ export function resourceTotals(
 function ResourceCells(props: { s: ResourceSummary }) {
   return (
     <>
-      <td class="num"><Num m={{ value: props.s.executions, basis: 'measured' }} kind="count" /></td>
-      <td class="num"><Num m={resNum(props.s.durations.elapsedMs, props.s.durations.basis, 0.001)} kind="duration" /></td>
-      <td class="num"><Num m={resNum(props.s.durations.executionWallMs, props.s.durations.basis, 0.001)} kind="duration" /></td>
-      <td class="num">
+      <td data-label="Runs" class="num"><Num m={{ value: props.s.executions, basis: 'measured' }} kind="count" /></td>
+      <td data-label="Elapsed" class="num"><Num m={resNum(props.s.durations.elapsedMs, props.s.durations.basis, 0.001)} kind="duration" /></td>
+      <td data-label="Execution wall" class="num"><Num m={resNum(props.s.durations.executionWallMs, props.s.durations.basis, 0.001)} kind="duration" /></td>
+      <td data-label="CPU" class="num">
         <Show when={props.s.durations.cpuMs != null} fallback={<span class="muted">—</span>}>
           <Num m={msMeasured(props.s.durations.cpuMs!, 'measured')} kind="duration" />
         </Show>
       </td>
-      <td class="num">
+      <td data-label="Peak mem" class="num">
         <Show when={props.s.peakMemoryBytes.value != null} fallback={<span class="muted">—</span>}>
           <Num m={resNum(props.s.peakMemoryBytes.value, props.s.peakMemoryBytes.basis)} kind="bytes" />
         </Show>
       </td>
-      <td class="num"><Num m={resNum(props.s.tokens.total, props.s.tokens.basis)} kind="count" /></td>
-      <td class="num">
+      <td data-label="Tokens" class="num"><Num m={resNum(props.s.tokens.total, props.s.tokens.basis)} kind="count" /></td>
+      <td data-label="Tools" class="num">
         <Show when={props.s.tools.totalCalls > 0} fallback={<span class="muted">—</span>}>
           <Num m={resNum(props.s.tools.totalCalls, props.s.tools.basis)} kind="count" />
           <Show when={props.s.tools.failedCalls > 0}>
@@ -194,7 +194,7 @@ function ResourceCells(props: { s: ResourceSummary }) {
           </Show>
         </Show>
       </td>
-      <td class="num"><CostFigures cost={props.s.cost} showUnavailable empty="—" /></td>
+      <td data-label="Cost" class="num"><CostFigures cost={props.s.cost} showUnavailable empty="—" /></td>
     </>
   );
 }

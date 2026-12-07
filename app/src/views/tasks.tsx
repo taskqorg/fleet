@@ -121,32 +121,32 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
         title={t => t.title}
         groupIcon={g => (g === 'priority' ? 'list-ordered' : 'folder-open')}
         state={t => {
-          const unconfirmed = isUnconfirmedActiveTask(t);
+          const unconfirmed = createMemo(() => isUnconfirmedActiveTask(t()));
           return (
             <StateBadge
               family="task"
-              state={t.pauseReason === 'held' ? 'held' : t.state}
-              reason={t.waitReason ?? undefined}
-              unconfirmed={unconfirmed}
-              lastSeen={unconfirmed ? (ms(t.activeLastSeenAt) ?? undefined) : undefined}
+              state={t().pauseReason === 'held' ? 'held' : t().state}
+              reason={t().waitReason ?? undefined}
+              unconfirmed={unconfirmed()}
+              lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined}
               compact
             />
           );
         }}
-        before={t => (page.rowsGroup !== 'priority' ? <PriorityChip p={t.priority} /> : undefined)}
+        before={t => (page.rowsGroup !== 'priority' ? <PriorityChip p={t().priority} /> : undefined)}
         facts={t => (
           <TaskFacts
-            t={t}
+            t={t()}
             now={now()}
             fences={fences()}
             spend={
               <RowSpend
-                cost={spend.cost.get(t.id)}
+                cost={spend.cost.get(t().id)}
                 stale={!!spend.error}
-                name={t.code ?? t.title}
-                href={page.href({ focus: t.code ?? t.id })}
-                open={(extend, opener) => page.selecting || extend ? page.select(t)
-                  : go(page.href({ focus: t.code ?? t.id }), { retainSource: true, opener })}
+                name={t().code ?? t().title}
+                href={page.href({ focus: t().code ?? t().id })}
+                open={(extend, opener) => page.selecting || extend ? page.select(t())
+                  : go(page.href({ focus: t().code ?? t().id }), { retainSource: true, opener })}
               />
             }
           />
@@ -377,7 +377,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const fault = () => workFault('Task', tDoc.status);
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
   const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());
-  const swarmCount = createMemo(() => (board.data ? (board.data.summary.messagesTotal || board.data.roster.length || undefined) : undefined));
+  const swarmCount = createMemo(() => board.data ? board.data.summary.messagesTotal || board.data.roster.length : 0);
   const result = createMemo(() => latestResult(t()?.latestResult));
   const req = createMemo(() => {
     const cr = t()?.completionRequirements;

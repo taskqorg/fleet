@@ -212,10 +212,10 @@ export function MachineAccess(p: { grants: Grant[]; onChange: () => void }) {
             const issue = () => g().reconcileError ?? g().providerProblem ?? g().bindingProblem;
             return <TableRow>
               <TableName label={g().name} lead={<Icon name="terminal" />} />
-              <td>{roleLabel(g().role)}</td><td>{scope(g())}</td>
-              <td>{rowActions(g())}<Show when={issue()}><span class="muted">{issue()}</span></Show></td>
-              <td class="num">{g().lastConfirmedExpiry ? day(g().lastConfirmedExpiry!) : 'Unknown'}</td>
-              <td class="num">{g().providerLastSeenAt ? moment(g().providerLastSeenAt!) : 'Unknown'}</td>
+              <td data-label="Role">{roleLabel(g().role)}</td><td data-label="Project scope">{scope(g())}</td>
+              <td data-label="Actions">{rowActions(g())}<Show when={issue()}><span class="muted">{issue()}</span></Show></td>
+              <td data-label="Expires" class="num">{g().lastConfirmedExpiry ? day(g().lastConfirmedExpiry!) : 'Unknown'}</td>
+              <td data-label="Last use" class="num">{g().providerLastSeenAt ? moment(g().providerLastSeenAt!) : 'Unknown'}</td>
             </TableRow>;
           }}</For>
         </DataTable>

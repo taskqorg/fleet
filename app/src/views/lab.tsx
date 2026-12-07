@@ -1153,7 +1153,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
               <div class="stack">
                 <Choice label="Experiment decision" options={decisionOptions()} value={currentDecision()} onChange={setDecisionDraft} />
                 <TextField label="Rationale" value={currentReason()} onChange={setReasonDraft} help="Why this outcome was chosen" />
-                <div><Button label={savingDecision() ? 'Saving decision…' : e().decision && e().decision !== 'pending' ? 'Update decision' : 'Record decision'} kind="primary" icon="check" disabledReason={!currentDecision() ? 'Select a decision first' : savingDecision() ? 'Saving decision' : undefined} onClick={saveDecision} /></div>
+                <div><Button label={e().decision && e().decision !== 'pending' ? 'Update decision' : 'Record decision'} busyLabel="Saving decision…" busy={savingDecision()} kind="primary" icon="check" disabledReason={!currentDecision() ? 'Select a decision first' : savingDecision() ? 'Saving decision' : undefined} onClick={saveDecision} /></div>
               </div>
             </Show>
           </DetailSection>
@@ -1195,7 +1195,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
                   const view = createMemo(() => cellView(e().cells.find(x => x.example === p.id && x.variant === v.label)));
                   const key = `${p.id}|${v.label}`;
                   return (
-                    <td>
+                    <td data-label={v.label}>
                       <MatrixCell state={view().state} label={`Example ${p.id}, variant ${v.label}`} score={view().score} k={view().k} n={view().n}
                         step={view().step} time={view().time} cost={view().cost} note={view().note} confounders={view().confounders}
                         onOpen={() => setOpenCell(c => c === key ? null : key)}

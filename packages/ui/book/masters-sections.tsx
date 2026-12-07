@@ -161,7 +161,7 @@ export const MASTERS_SECTIONS: MasterSpec[] = [
       : <DataTable label="Leaderboard" head={tableHead()}>
         <TableRow selected={v.kind === 'selected'} onOpen={noop}>
           <TableName label={slot('name', 'codeMode · opus-5.5')} current={v.kind === 'selected'} onOpen={noop} />
-          <td class="num">{slot('c1', '0.83')}</td><td class="num">{slot('c2', '4m 12s')}</td><td class="num">{slot('c3', '$1.84')}</td>
+          <td data-label="Score" class="num">{slot('c1', '0.83')}</td><td data-label="Time" class="num">{slot('c2', '4m 12s')}</td><td data-label="Cost" class="num">{slot('c3', '$1.84')}</td>
         </TableRow>
       </DataTable> },
   { name: 'Diff row', axes: { state: ['changed', 'inherited'] }, w: 560, pick: ':is(.diff-row, .diff-inherited)',

@@ -449,59 +449,62 @@ export function CatalogueTree(props: CatalogueTreeProps) {
   const hasQuery = createMemo(() => !!(props.query && props.query.trim()));
   const statusMessage = createMemo(() => hasQuery() ? `${leafCount()} matching ${leafCount() === 1 ? 'item' : 'items'}` : '');
 
-  const renderRow = (row: FlattenedCatalogueRow, index: number) => {
-    const { node } = row;
-    const isActive = () => index === activeIndex();
+  const renderRow = (row: () => FlattenedCatalogueRow, index: () => number) => {
+    const node = () => row().node;
+    const isActive = () => index() === activeIndex();
     const isSelected = () => mode() === 'multiple'
-      ? (!row.isFolder && selectedSet().has(node.id)) || props.selectedId === node.id
-      : props.selectedId === node.id;
-    const st = node.state && node.state.state in states[node.state.family] ? node.state : undefined;
+      ? (!row().isFolder && selectedSet().has(node().id)) || props.selectedId === node().id
+      : props.selectedId === node().id;
+    const st = () => {
+      const state = node().state;
+      return state && state.state in states[state.family] ? state : undefined;
+    };
 
     return (
       <div
         role="treeitem"
-        data-tree-key={row.key}
-        data-node-id={node.id}
-        aria-level={row.depth + 1}
-        aria-expanded={row.isFolder ? (!row.collapsed ? 'true' : 'false') : undefined}
+        data-tree-key={row().key}
+        data-node-id={node().id}
+        aria-level={row().depth + 1}
+        aria-expanded={row().isFolder ? (!row().collapsed ? 'true' : 'false') : undefined}
         aria-selected={isSelected() ? 'true' : 'false'}
-        aria-disabled={node.disabled ? 'true' : undefined}
-        data-tip={node.disabled ? node.disabledReason : undefined}
+        aria-disabled={node().disabled ? 'true' : undefined}
+        data-tip={node().disabled ? node().disabledReason : undefined}
         tabindex={isActive() ? 0 : -1}
-        class={['cat-row', `depth-${row.depth}`, row.isFolder || node.root ? 'folder' : 'leaf', { disabled: !!node.disabled }]}
-        onFocus={() => setFocusedKey(row.key)}
-        onClick={() => handleRowActivate(row)}
+        class={['cat-row', `depth-${row().depth}`, row().isFolder || node().root ? 'folder' : 'leaf', { disabled: !!node().disabled }]}
+        onFocus={() => setFocusedKey(row().key)}
+        onClick={() => handleRowActivate(row())}
       >
         <Show
-          when={row.isFolder}
+          when={row().isFolder}
           fallback={
             <>
               <Show when={mode() === 'multiple'}>
                 <RowCheck
-                  checked={selectedSet().has(node.id)}
-                  label={`Select ${node.label}`}
+                  checked={selectedSet().has(node().id)}
+                  label={`Select ${node().label}`}
                   onToggle={() => {
-                    if (!node.disabled) (props.onToggleSelect ?? props.onSelect)?.(node);
+                    if (!node().disabled) (props.onToggleSelect ?? props.onSelect)?.(node());
                   }}
                 />
               </Show>
-              <Show when={row.isPinned && props.onPin}>
-                <RowPin label={node.label} onToggle={() => props.onPin!(node)} />
+              <Show when={row().isPinned && props.onPin}>
+                <RowPin label={node().label} onToggle={() => props.onPin!(node())} />
               </Show>
-              {node.root ? (
-                <><span class="cat-tw" aria-hidden="true" /><Icon name={node.icon ?? 'folder-open'} /></>
-              ) : node.lead ? (
-                <span class="cat-ic">{node.lead}</span>
-              ) : st ? (
-                <StateBadge family={st.family} state={st.state as never} reason={st.reason} compact />
-              ) : node.icon ? (
-                <span class="cat-ic"><Icon name={node.icon} /></span>
+              {node().root ? (
+                <><span class="cat-tw" aria-hidden="true" /><Icon name={node().icon ?? 'folder-open'} /></>
+              ) : node().lead ? (
+                <span class="cat-ic">{node().lead}</span>
+              ) : st() ? (
+                <StateBadge family={st()!.family} state={st()!.state as never} reason={st()!.reason} compact />
+              ) : node().icon ? (
+                <span class="cat-ic"><Icon name={node().icon!} /></span>
               ) : null}
-              {!node.root && st && node.icon ? <span class="cat-ic"><Icon name={node.icon} /></span> : null}
+              {!node().root && st() && node().icon ? <span class="cat-ic"><Icon name={node().icon!} /></span> : null}
               <Show
-                when={node.href}
+                when={node().href}
                 keyed
-                fallback={<span class="cat-label">{node.label}</span>}
+                fallback={<span class="cat-label">{node().label}</span>}
               >
                 {href => (
                   <a
@@ -509,7 +512,7 @@ export function CatalogueTree(props: CatalogueTreeProps) {
                     href={href}
                     tabindex={-1}
                     onClick={e => {
-                      if (node.disabled) { e.preventDefault(); return; }
+                      if (node().disabled) { e.preventDefault(); return; }
                       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
                         e.stopPropagation();
                         return;
@@ -517,13 +520,13 @@ export function CatalogueTree(props: CatalogueTreeProps) {
                       if (props.onSelect || mode() === 'multiple') e.preventDefault();
                     }}
                   >
-                    {node.label}
+                    {node().label}
                   </a>
                 )}
               </Show>
-              <Show when={node.sub} keyed>{sub => <span class="cat-sub muted">{sub}</span>}</Show>
-              <Show when={node.right !== undefined && node.right !== null}>
-                <span class="cat-right">{node.right}</span>
+              <Show when={node().sub} keyed>{sub => <span class="cat-sub muted">{sub}</span>}</Show>
+              <Show when={node().right !== undefined && node().right !== null}>
+                <span class="cat-right">{node().right}</span>
               </Show>
             </>
           }
@@ -532,24 +535,24 @@ export function CatalogueTree(props: CatalogueTreeProps) {
             type="button"
             class="tw cat-tw"
             tabindex={-1}
-            aria-label={row.collapsed ? `Expand ${node.label}` : `Collapse ${node.label}`}
-            data-dir={row.collapsed ? 'right' : 'down'}
+            aria-label={row().collapsed ? `Expand ${node().label}` : `Collapse ${node().label}`}
+            data-dir={row().collapsed ? 'right' : 'down'}
             onClick={e => {
               e.stopPropagation();
-              toggleFolder(row);
+              toggleFolder(row());
             }}
           >
-            <span class={['chev', { open: !row.collapsed }]}>
+            <span class={['chev', { open: !row().collapsed }]}>
               <Icon name={actions.expand} />
             </span>
           </button>
-          <Icon name={node.icon ?? 'folder-open'} />
-          <span class="cat-label">{node.label}</span>
-          <Show when={node.sub} keyed>{sub => <span class="cat-sub muted">{sub}</span>}</Show>
+          <Icon name={node().icon ?? 'folder-open'} />
+          <span class="cat-label">{node().label}</span>
+          <Show when={node().sub} keyed>{sub => <span class="cat-sub muted">{sub}</span>}</Show>
           <span class="cat-right">
-            {node.right}
-            <Show when={node.count !== null}>
-              <span class="cat-count num">{row.count.toLocaleString('en')}</span>
+            {node().right}
+            <Show when={node().count !== null}>
+              <span class="cat-count num">{row().count.toLocaleString('en')}</span>
             </Show>
           </span>
         </Show>
@@ -590,7 +593,7 @@ export function CatalogueTree(props: CatalogueTreeProps) {
             ].filter(Boolean).join(' ');
           }}
           onRowMenu={props.onRowMenu ? (r, at) => props.onRowMenu!(r.node, at) : undefined}
-          render={renderRow}
+          renderReactive={renderRow}
         />
       </Show>
       <span class="sr-only" aria-live="polite">{statusMessage()}</span>
