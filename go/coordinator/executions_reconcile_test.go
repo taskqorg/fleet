@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -164,7 +165,8 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
 		t.Fatalf("live host with queued terminal receipt: %+v", r)
 	}
-	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '3 hours',
+		payload=jsonb_set(payload,'{outbox,executions,0,terminalQueued}','false') WHERE id='windows'`)
 	e.app.enterHostPoll(host)
 	if r := reconcile(true); len(r.Candidates) != 0 {
 		t.Fatalf("current poll supersedes stale persisted heartbeat: %+v", r)
@@ -174,6 +176,13 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	e.app.pollMu.Lock()
 	e.app.heartbeats[host].lastSeenAt -= 90000
 	e.app.pollMu.Unlock()
+	lifecycleSQL(t, e, `UPDATE host_observation SET
+		payload=jsonb_set(payload,'{outbox,executions,0,terminalQueued}','true') WHERE id='windows'`)
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("stale poll still reports the completed turn's terminal receipt: %+v", r)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET
+		payload=jsonb_set(payload,'{outbox,executions,0,terminalQueued}','false') WHERE id='windows'`)
 	if r := reconcile(false); !slices.Equal(r.Reconciled, []string{"closed-run"}) ||
 		len(r.Candidates) != 1 || r.Candidates[0].Cause != "process_closed_no_receipt" {
 		t.Fatalf("offline host verdict: %+v", r)
@@ -216,19 +225,38 @@ func TestReconcileClosedRunRequiresCompleteMissingReport(t *testing.T) {
 	}
 }
 
-func TestReconcileHostSilentBeforeBundledCloseArrives(t *testing.T) {
+func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	e.registerHost(t, "windows")
-	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id)
-		VALUES ('close-in-outbox','agent_run','running','confirmed','windows');
+	token := e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO session (id) VALUES ('receipt-session');
+		INSERT INTO execution (id,kind,state,observation,host_id,session_id)
+		VALUES ('close-in-outbox','agent_run','running','confirmed','windows','receipt-session');
+		INSERT INTO command (id,execution_id,host_id,session_id,kind,status)
+		VALUES ('start-command','close-in-outbox','windows','receipt-session','start','started');
 		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now()-interval '90 seconds',
 		'{"activeExecutions":["close-in-outbox"],"outbox":{"depth":1,"executions":[{"executionId":"close-in-outbox","terminalQueued":true,"depth":1,"oldestAgeMs":12000,"close":{"exitCode":0,"turnCompleted":true}}]}}')
 		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
-	var result contract.ExecutionsReconcileReply
-	e.opInto(t, "executions_reconcile", contract.ExecutionsReconcileRequest{Ids: []string{"close-in-outbox"}}, e.ownerHeaders(), &result)
-	if len(result.Candidates) != 1 || result.Candidates[0].Cause != "process_closed_no_receipt" ||
-		!slices.Equal(result.Reconciled, []string{"close-in-outbox"}) {
-		t.Fatalf("host stopped polling before bundled close arrived: %+v", result)
+	// Run the startup pass with only the persisted poll snapshot and no live poll.
+	if err := reconcileLostExecutions(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "running" {
+		t.Fatalf("before receipt: state=%q, err=%v", state, err)
+	}
+	receipt := contract.Receipt{
+		HostId: "windows", CommandId: "start-command", ExecutionId: "close-in-outbox",
+		Status: contract.ReceiptStatusCompleted, Artifacts: []string{},
+		ProcessClosed: &contract.HostEvent{
+			Id: "start-command-1", Seq: 1, Type: "process.closed", Timestamp: nowMs(),
+			Data: json.RawMessage(`{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}`),
+		},
+	}
+	if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", receipt, map[string]string{"Authorization": "Bearer " + token}); code != 200 {
+		t.Fatalf("retried receipt: HTTP %d %v", code, body)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "succeeded" {
+		t.Fatalf("after receipt: state=%q, err=%v", state, err)
 	}
 }
 

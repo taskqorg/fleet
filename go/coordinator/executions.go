@@ -1435,6 +1435,11 @@ func lostCandidateReason(a *App, c db.DispLostCandidatesRow) string {
 func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 	switch c.Cause {
 	case "process_closed_host_offline":
+		// Poll admission can fail while the host's durable outbox still
+		// owns the completed turn's receipt. A stale poll proves no loss.
+		if c.ReportedTerminalQueued && closedReceiptMissing(c) {
+			return false
+		}
 		online, _ := lostCandidateOnline(a, c)
 		return !online
 	case "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
