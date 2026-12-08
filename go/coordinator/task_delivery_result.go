@@ -1140,7 +1140,22 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	})
 }
 
-func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
+const retiredRecoveryOfferActor = "fleet:recovery"
+
+var errRetiredRecoveryOffer = fail(409, "The automatic recovery offer needs a successful work report.")
+
+func checkRetiredRecoveryOffer(q *Request, offerID, askedBy string) error {
+	if askedBy != retiredRecoveryOfferActor {
+		return nil
+	}
+	retired, err := q.db().TaskRecoveryOfferRetired(q.ctx(), offerID)
+	if retired {
+		return errRetiredRecoveryOffer
+	}
+	return err
+}
+
+func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
 	if data.EarlierResult && data.Delivery != nil && askedBy == deliveryActor {
 		t, err := taskLoad(q, taskID)
 		if err != nil {
@@ -1151,6 +1166,9 @@ func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pen
 			err = fail(409, "The offer no longer matches the eligible result")
 		}
 		return selected, err
+	}
+	if err := checkRetiredRecoveryOffer(q, offerID, askedBy); err != nil {
+		return taskAcceptanceResult{}, err
 	}
 	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
 	if err == nil && selected.humanOnly && !data.HumanOnly {
@@ -1601,7 +1619,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 			}
 			selected, err = eligibleTaskResult(q, t.ID, data.EarlierResult, pending, false, &pr)
 		} else if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
-			selected, err = eligibleOfferedTaskResult(q, t.ID, data, pending, deliveryActor)
+			selected, err = eligibleOfferedTaskResult(q, t.ID, offer.ID, data, pending, deliveryActor)
 		} else {
 			selected, err = acceptanceResult(q, t.ID, data.EarlierResult, pending, false)
 		}

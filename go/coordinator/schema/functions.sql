@@ -2045,6 +2045,29 @@ CREATE OR REPLACE FUNCTION public.task_derived_values(p_task text)
 AS $function$ SELECT (SELECT t.project_id FROM task t WHERE t.id = p_task), (SELECT e.harness FROM execution e WHERE e.task_id = p_task AND e.state IN ('preparing', 'running') ORDER BY e.seq DESC LIMIT 1), (SELECT e.host_id FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1), (SELECT min(e.started_at) FROM execution e WHERE e.task_id = p_task), (SELECT count(*)::int FROM question q WHERE q.task_id = p_task AND q.state = 'open'), (SELECT count(*)::int FROM execution e WHERE e.task_id = p_task AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL), (SELECT e.harness FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1) $function$;
 REVOKE ALL ON FUNCTION task_derived_values(p_task text) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION public.task_recovery_offer_retired(offer_id text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+ SELECT EXISTS (
+  SELECT 1 FROM question q
+  WHERE q.id = offer_id AND q.kind = 'acceptance' AND q.asked_by = 'fleet:recovery'
+   AND jsonb_typeof(q.data->'delivery') IS DISTINCT FROM 'object'
+   AND NOT EXISTS (
+    SELECT 1 FROM agent_tool_receipt r
+    WHERE (r.operation = 'task_request_acceptance'
+     AND r.result->>'id' = q.id AND r.result->>'askedBy' = q.asked_by
+     AND r.result->>'taskId' = q.task_id AND r.result->>'executionId' = q.execution_id
+     AND r.result->>'projectId' IS NOT DISTINCT FROM q.project_id
+     AND r.result->'artifactIds' = q.data->'artifactIds')
+     OR (r.operation = 'problem_recover' AND r.result->>'questionId' = q.id
+      AND r.result->'problem'->'data'->>'taskId' = q.task_id)
+   )
+ )
+$function$;
+
 CREATE OR REPLACE FUNCTION public.task_recovery_question_cause(kind text, asked_by text, data jsonb, failure text DEFAULT NULL::text, outcome text DEFAULT NULL::text, stop text DEFAULT NULL::text)
  RETURNS text
  LANGUAGE sql

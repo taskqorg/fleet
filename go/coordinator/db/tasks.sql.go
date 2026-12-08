@@ -1468,6 +1468,7 @@ func (q *Queries) TaskNotFoundDiag(ctx context.Context, id string) (TaskNotFound
 
 const taskOpenAcceptances = `-- name: TaskOpenAcceptances :many
 SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open'
+ AND NOT task_recovery_offer_retired(id)
 `
 
 type TaskOpenAcceptancesRow struct {
@@ -1737,6 +1738,7 @@ func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsert
 const taskQuestions = `-- name: TaskQuestions :many
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
+ (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  CASE WHEN data ? 'productChoice' THEN jsonb_build_object('productChoice', data->'productChoice', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question
 WHERE ($1::text IS NULL OR id = $1)
@@ -1775,27 +1777,28 @@ type TaskQuestionsParams struct {
 }
 
 type TaskQuestionsRow struct {
-	ID               string
-	Code             *string
-	Kind             QuestionKind
-	ProjectID        *string
-	TaskID           *string
-	ExecutionID      *string
-	SessionID        *string
-	Text             string
-	Options          []byte
-	AskedBy          *string
-	AskedAt          time.Time
-	Answer           *string
-	AnsweredBy       *string
-	AnsweredAt       *time.Time
-	State            string
-	ArtifactIds      []byte
-	Cause            []byte
-	ReworkNote       string
-	AddressedTo      *string
-	UnansweredReason string
-	ChoiceData       []byte
+	ID                   string
+	Code                 *string
+	Kind                 QuestionKind
+	ProjectID            *string
+	TaskID               *string
+	ExecutionID          *string
+	SessionID            *string
+	Text                 string
+	Options              []byte
+	AskedBy              *string
+	AskedAt              time.Time
+	Answer               *string
+	AnsweredBy           *string
+	AnsweredAt           *time.Time
+	State                string
+	ArtifactIds          []byte
+	Cause                []byte
+	ReworkNote           string
+	AddressedTo          *string
+	UnansweredReason     string
+	RetiredRecoveryOffer bool
+	ChoiceData           []byte
 }
 
 // Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
@@ -1843,6 +1846,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 			&i.ReworkNote,
 			&i.AddressedTo,
 			&i.UnansweredReason,
+			&i.RetiredRecoveryOffer,
 			&i.ChoiceData,
 		); err != nil {
 			return nil, err
@@ -1853,6 +1857,17 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskRecoveryOfferRetired = `-- name: TaskRecoveryOfferRetired :one
+SELECT task_recovery_offer_retired($1::text)::boolean AS retired
+`
+
+func (q *Queries) TaskRecoveryOfferRetired(ctx context.Context, offerID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryOfferRetired, offerID)
+	var retired bool
+	err := row.Scan(&retired)
+	return retired, err
 }
 
 const taskReusableDecision = `-- name: TaskReusableDecision :one
@@ -2112,18 +2127,22 @@ func (q *Queries) TaskTraceOf(ctx context.Context, id string) (string, error) {
 }
 
 const taskUnsupportedAcceptanceOffers = `-- name: TaskUnsupportedAcceptanceOffers :many
-SELECT q.id,q.project_id FROM question q JOIN execution x ON x.id=q.execution_id
+SELECT q.id,q.project_id,(CASE WHEN task_recovery_offer_retired(q.id)
+ THEN 'The automatic recovery offer needs a successful work report.'
+ ELSE 'The offered execution was ancillary to the task result.' END)::text AS reason
+FROM question q JOIN execution x ON x.id=q.execution_id
 WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
- AND NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id))))
+ AND (task_recovery_offer_retired(q.id) OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))))
 `
 
 type TaskUnsupportedAcceptanceOffersRow struct {
 	ID        string
 	ProjectID *string
+	Reason    string
 }
 
-// Open offers for executions that are not primary task work (TaskAcceptanceExecution).
+// Open offers from the retired recovery fallback or work outside TaskAcceptanceExecution.
 func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *string) ([]TaskUnsupportedAcceptanceOffersRow, error) {
 	rows, err := q.db.Query(ctx, taskUnsupportedAcceptanceOffers, taskID)
 	if err != nil {
@@ -2133,7 +2152,7 @@ func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *s
 	var items []TaskUnsupportedAcceptanceOffersRow
 	for rows.Next() {
 		var i TaskUnsupportedAcceptanceOffersRow
-		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Reason); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

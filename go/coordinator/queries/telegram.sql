@@ -313,6 +313,7 @@ CROSS JOIN LATERAL (VALUES (coalesce(
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || ':action-context'))) upgrade(action_context_due)
 WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
+  AND (q.state<>'open' OR NOT task_recovery_offer_retired(q.id))
   AND (NOT sqlc.arg(stalls_only)::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (

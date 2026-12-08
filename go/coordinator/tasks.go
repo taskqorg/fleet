@@ -909,21 +909,9 @@ func withdrawUnsupportedAcceptanceOffers(q *Request, taskID string) error {
 	if err != nil {
 		return err
 	}
-	const reason = "The offered execution was ancillary to the task result."
 	for _, offer := range offers {
-		withdrawal := struct {
-			Reason string `json:"reason"`
-			Actor  string `json:"actor"`
-			At     int64  `json:"at"`
-		}{reason, actor(q, "fleet"), nowMs()}
-		moved, err := questionTransition(q, offer.ID, questionEvent{To: "withdrawn", Withdrawal: jsonBytes(withdrawal)})
-		if err != nil {
+		if err := withdrawLifecycleDecision(q, offer.ID, offer.ProjectID, offer.Reason); err != nil {
 			return err
-		}
-		if moved {
-			if err := audit(q, "question:"+offer.ID, "state", "open", "withdrawn", auditExtra{ProjectID: offer.ProjectID, Reason: reason}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -983,7 +971,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 				return false, err
 			}
 		}
-		selected, err := eligibleOfferedTaskResult(q, id, data, pending, deref(question.AskedBy))
+		selected, err := eligibleOfferedTaskResult(q, id, question.ID, data, pending, deref(question.AskedBy))
 		var conflict *HTTPError
 		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
 			return false, err
@@ -1507,7 +1495,7 @@ func answerableOffer(q *Request, row db.Question, data questionData, by string) 
 	if err != nil {
 		return none, err
 	}
-	selected, err := eligibleOfferedTaskResult(q, t.ID, data, pending, deref(row.AskedBy))
+	selected, err := eligibleOfferedTaskResult(q, t.ID, row.ID, data, pending, deref(row.AskedBy))
 	if err == nil && (selected.id != deref(row.ExecutionID) || !selected.matches(data.ArtifactIds)) {
 		err = fail(409, "The offer no longer matches the eligible result")
 	}
@@ -1590,6 +1578,9 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	}
 	if row.Kind == db.QuestionKindAcceptance {
 		_, err = answerableOffer(q, row, data, p.Email)
+	}
+	if errors.Is(err, errRetiredRecoveryOffer) {
+		return "unavailable", nil
 	}
 	if errors.As(err, &denied) && denied.Code < 500 {
 		return "rework-only", nil
@@ -1738,6 +1729,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if cur.State != db.QuestionStateOpen {
 		return nil, fail(409, "Question withdrawn")
+	}
+	if cur.Kind == db.QuestionKindAcceptance {
+		if err := checkRetiredRecoveryOffer(q, cur.ID, deref(cur.AskedBy)); err != nil {
+			return nil, err
+		}
 	}
 	if autoStall {
 		if err := kitLock(q, DISPATCH); err != nil {
@@ -1974,9 +1970,13 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
+		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
-			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)})
+			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
+		if r.RetiredRecoveryOffer {
+			row.AnswerEligibility = ptr("unavailable")
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

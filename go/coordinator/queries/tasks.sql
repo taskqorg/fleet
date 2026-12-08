@@ -90,14 +90,18 @@ VALUES( @id, @kind,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_
  sqlc.narg(asked_by),coalesce(sqlc.narg(asked_at)::timestamptz,now()),sqlc.narg(request_id), @data);
 
 -- name: TaskOpenAcceptances :many
-SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open';
+SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open'
+ AND NOT task_recovery_offer_retired(id);
 
 -- name: TaskUnsupportedAcceptanceOffers :many
--- Open offers for executions that are not primary task work (TaskAcceptanceExecution).
-SELECT q.id,q.project_id FROM question q JOIN execution x ON x.id=q.execution_id
+-- Open offers from the retired recovery fallback or work outside TaskAcceptanceExecution.
+SELECT q.id,q.project_id,(CASE WHEN task_recovery_offer_retired(q.id)
+ THEN 'The automatic recovery offer needs a successful work report.'
+ ELSE 'The offered execution was ancillary to the task result.' END)::text AS reason
+FROM question q JOIN execution x ON x.id=q.execution_id
 WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
- AND NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id))));
+ AND (task_recovery_offer_retired(q.id) OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))));
 
 -- name: TaskHasPendingWork :one
 SELECT (
@@ -248,6 +252,9 @@ SELECT * FROM question WHERE id=$1;
 -- Serialize acceptance authority checks with an in-place change of addressee.
 SELECT * FROM question WHERE id=$1 FOR UPDATE;
 
+-- name: TaskRecoveryOfferRetired :one
+SELECT task_recovery_offer_retired(sqlc.arg(offer_id)::text)::boolean AS retired;
+
 -- name: TaskAccept :exec
 UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[] WHERE id= @id;
 
@@ -259,6 +266,7 @@ UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WH
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
+ (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  CASE WHEN data ? 'productChoice' THEN jsonb_build_object('productChoice', data->'productChoice', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))

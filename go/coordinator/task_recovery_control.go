@@ -978,7 +978,7 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		if json.Unmarshal(existing.Data, &data) != nil {
 			return offer, fail(409, "The acceptance has invalid result data")
 		}
-		selected, err := eligibleOfferedTaskResult(q, t.ID, data, false, deref(existing.AskedBy))
+		selected, err := eligibleOfferedTaskResult(q, t.ID, existing.ID, data, false, deref(existing.AskedBy))
 		if err != nil {
 			return offer, err
 		}

@@ -667,15 +667,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				if _, err := settleIdleTask(q, t.ID); err != nil {
 					return "", time.Time{}, err
 				}
-				offer, err := planExpiredRecoveryOffer(q, t, latest)
-				if err != nil {
-					return "", time.Time{}, err
-				}
-				if offer.task.ID != "" {
-					if _, err := requestAcceptanceWithDelivery(q, offer.task, offer.result.artifacts, nil, "fleet:recovery", nil); err != nil {
-						return "", time.Time{}, err
-					}
-				}
 			}
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, reason)
@@ -773,26 +764,6 @@ func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db
 		return deadline
 	}
 	return time.Time{}
-}
-
-func planExpiredRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (taskRecoveryOffer, error) {
-	var none taskRecoveryOffer
-	if latest.Outcome != "" || latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed {
-		return none, nil
-	}
-	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(offers) != 0 {
-		return none, err
-	}
-	offer, err := planTaskRecoveryOffer(q, t, latest)
-	var conflict *HTTPError
-	if errors.As(err, &conflict) && conflict.Code == 409 {
-		return none, nil
-	}
-	if err != nil || len(offer.result.required) == 0 {
-		return none, err
-	}
-	offer.task.HumanOnly, offer.task.AutoAccept = true, false
-	return offer, nil
 }
 
 func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, latest db.TaskAcceptanceExecutionRow, reason string) (string, time.Time, error) {
@@ -1469,6 +1440,13 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		case "agent_question", "operator_decision", "secret":
 			return makeAction(contract.TaskNextActionKindQuestion, holder, question.Id, "The addressee answers or an authorized operator withdraws the question."), nil
 		case "acceptance":
+			err := checkRetiredRecoveryOffer(q, question.Id, deref(question.AskedBy))
+			if errors.Is(err, errRetiredRecoveryOffer) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
 			offer = makeAction(contract.TaskNextActionKindAcceptance, holder, question.Id, "The reviewer accepts or rejects the offered result.")
 		}
 	}
