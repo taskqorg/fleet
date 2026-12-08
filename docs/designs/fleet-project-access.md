@@ -27,6 +27,18 @@ target recovers or ceases to apply. Project setup readiness does not substitute 
 
 See [configuration and cutover](../configuration.md#agent-site-access-configuration) for the owner-managed store.
 
+An access approval either starts Fleet's authorized provisioner or states the exact owner-only installation
+step in the original question. Keep installation and readiness in the existing Problem until verified, with
+no second owner question for the same grant.
+
+For the owner-managed browser store, declare the intended targets first. The Problem owner bot uses
+`problem_escalate` with `kind: "authority"` and `siteAccessTargets` set to those target IDs. Fleet renders the
+approved scope, coordinator host, grant file, required fields and readiness check in that question. Approval
+records consent only. The owner still installs the grant privately. An open request or an approval for the
+same target configuration and role bindings covers retries and overlapping requests. Submit only newly
+requested targets. A declined or withdrawn question leaves the scope available for a new decision.
+Telegram opens the same Fleet question so the owner sees the complete recipe before answering.
+
 ## Machine service access
 
 A managed machine grant binds one Fleet person to one Cloudflare service token of 8760 hours and one exact Service Auth policy on the existing `fleet.ufobe.com` Access application. Use `service_grant_ask` with the `fleet-machine-…` name, a stable request ID, a reason and the project that owns the approval conversation. Explicit `role` is `operator` or `viewer`. Use `projectIds` for named projects or `allProjects: true` for every project, including Fleet and projects created later. The approval names the exact role, projects, authority and revocation path. Only the addressed Fleet owner can approve it.

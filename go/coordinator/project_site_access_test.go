@@ -363,6 +363,125 @@ func TestAgentSiteAccessReadiness(t *testing.T) {
 	}
 }
 
+func TestProblemSiteAccessApprovalIncludesInstallationAndReusesQuestion(t *testing.T) {
+	previousOrigin := browserOrigin
+	browserOrigin = "https://fleet.example.test"
+	t.Cleanup(func() { browserOrigin = previousOrigin })
+	e := openTestCoordinator(t, false)
+	const project, bot, run, session = "site-test", "invented-site-duty", "invented-site-run", "invented-site-session"
+	legacy := siteTestTarget()
+	next := siteTestTarget()
+	next["id"], next["origin"] = "next", "https://next.site.example"
+	extra := siteTestTarget()
+	extra["id"], extra["origin"] = "extra", "https://extra.site.example"
+	var version projectWriteResult
+	e.opInto(t, "project_create", doc{"id": project, "requestId": "invented-site-approval-project",
+		"content": siteTestBundle(doc{"mode": "web", "targets": []doc{legacy, next, extra}})}, e.ownerHeaders(), &version)
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, bot_id) VALUES ($1,$2,$3)`, session, project, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id)
+		VALUES ($1,$2,'agent_run','running',$3,$4)`, run, project, session, bot)
+	for _, id := range []string{"invented-comparison", "invented-same-grant"} {
+		lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id)
+			VALUES ($1,$1,'test','test',$2,'Browser comparison denied',$3)`, id, project, bot)
+	}
+	task, taskSession, taskRun := newID(), newID(), newID()
+	lifecycleTask(t, e, task, taskSession, taskRun, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, task, project)
+	lifecycleSQL(t, e, `UPDATE problem SET work=(SELECT code FROM task WHERE id=$1) WHERE id='invented-comparison'`, task)
+	asBot := func(operation string, args doc) (any, error) {
+		q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		q.agent = "execution:" + run
+		return e.app.runOp(q, operation, jsonBytes(args), nil)
+	}
+	escalate := func(args doc) contract.ProblemEscalateReply {
+		t.Helper()
+		reply, err := asBot("problem_escalate", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply.(contract.ProblemEscalateReply)
+	}
+	ask := doc{"id": "invented-comparison", "kind": "authority", "text": "Compare the old and next sites.",
+		"siteAccessTargets": []string{"production", "next"}}
+	first := escalate(ask)
+	var list contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"questionId": first.QuestionId}, e.ownerHeaders(), &list)
+	if len(list.Questions) != 1 {
+		t.Fatalf("wanted one approval, got %+v", list)
+	}
+	card := list.Questions[0]
+	for _, fragment := range []string{
+		"Approval records consent only, without installing a grant", "PDS18", "$FLEET_SECRET_DIR/project-browser",
+		"site-test.production.grant.json", "site-test.next.grant.json", "0600", "verify_read_only",
+		"\"worker\":\"coding-worker\"", "generation", "siteReadOnly", "accessFile", "headers", "project_readiness",
+	} {
+		if !strings.Contains(card.Text, fragment) {
+			t.Errorf("approval omits %q: %s", fragment, card.Text)
+		}
+	}
+	if deref(card.AddressedTo) != testOwnerEmail {
+		t.Fatalf("approval addressed to %q", deref(card.AddressedTo))
+	}
+	if deref(card.TaskId) != task {
+		t.Fatalf("approval task = %q, want %q", deref(card.TaskId), task)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		row, data, _, err := telegramPrivateDecision(q, first.QuestionId, false)
+		if err != nil {
+			return err
+		}
+		kind := telegramDecisionKind(row, data)
+		spec, err := telegramDecisionSpec(q, row, data, kind, "en", nil, "qp:", true)
+		if err == nil && (kind != "act" || len(spec.Options) != 0 || !strings.Contains(spec.Summary, "without installing a grant") ||
+			!strings.Contains(spec.FleetURL, "/home?question="+first.QuestionId)) {
+			t.Errorf("Telegram should open the original question without approval buttons: %+v", spec)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertReuse := func(args doc) {
+		t.Helper()
+		if result := escalate(args); !isTrue(result.Reused) || result.QuestionId != first.QuestionId {
+			t.Fatalf("request produced a second question: %+v", result)
+		}
+	}
+	assertReuse(ask)
+	answer := doc{"questionId": first.QuestionId, "answer": approveSiteAccess}
+	if _, err := asBot("questions_answer", answer); err == nil {
+		t.Fatal("delegated owner authority approved the grant")
+	}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer",
+		doc{"questionId": first.QuestionId, "answer": "Acknowledged"}, e.ownerHeaders()); status != http.StatusBadRequest {
+		t.Fatalf("accepted an answer outside the offered choices: %d", status)
+	}
+	var answered contract.QuestionRow
+	e.opInto(t, "questions_answer", answer, e.ownerHeaders(), &answered)
+	var readiness contract.ProjectReadinessReply
+	e.opInto(t, "project_readiness", doc{"projectId": project, "mode": "status"}, e.ownerHeaders(), &readiness)
+	if readiness.SiteAccess == nil || len(readiness.SiteAccess.Targets) != 3 {
+		t.Fatalf("missing target readiness: %+v", readiness)
+	}
+	for _, target := range readiness.SiteAccess.Targets {
+		if target.ReasonCode != "grant_missing" {
+			t.Errorf("approval unexpectedly changed readiness for %s: %s", target.TargetId, target.ReasonCode)
+		}
+	}
+	assertReuse(doc{"id": "invented-comparison", "kind": "only-you", "text": "Install the approved grants."})
+	assertReuse(doc{"id": "invented-same-grant", "kind": "authority", "text": "Use next again.", "siteAccessTargets": []string{"next"}})
+
+	if _, err := asBot("problem_escalate", doc{"id": "invented-same-grant", "kind": "authority", "text": "Include extra.",
+		"siteAccessTargets": []string{"next", "extra"}}); err == nil || !strings.Contains(err.Error(), "newly requested targets") {
+		t.Fatalf("overlap should require narrowing the new request, got %v", err)
+	}
+	var count int
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE project_id=$1 AND kind='operator_decision'`, project).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("questions after approval and follow-up = %d, err %v", count, err)
+	}
+}
+
 func TestAgentSiteAccessIgnoresLateEvidence(t *testing.T) {
 	now := time.Now().UnixMilli()
 	target := agentView[contract.AgentSiteTarget](siteTestTarget())

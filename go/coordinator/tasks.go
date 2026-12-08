@@ -1476,6 +1476,7 @@ type questionData struct {
 	BlockerDelivery     map[string]string  `json:"blockerDelivery,omitempty"`
 	UnansweredExecution string             `json:"unansweredExecution,omitempty"`
 	Blocker             string             `json:"blocker,omitempty"`
+	SiteAccessKeys      []string           `json:"siteAccessKeys,omitempty"`
 	EarlierResult       bool               `json:"earlierResult"`
 	HumanOnly           bool               `json:"humanOnly"`
 	Idle                bool               `json:"idle"`
@@ -1680,6 +1681,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if !allowed {
 			return nil, fail(403, "Only the addressed project PM bot, re-addressed director or Fleet owner can answer this blocker")
 		}
+	}
+	if len(data.SiteAccessKeys) > 0 && answer != approveSiteAccess && answer != declineOwnerAction {
+		return nil, fail(400, "Choose Approve site access or Decline")
 	}
 	if err := productChoiceMayAnswer(q, cur, answer); err != nil {
 		return nil, err
