@@ -800,9 +800,6 @@ type dispatchAgentProfile struct {
 
 // dispatchExecution: the execution record fields dispatch reads and writes; other fields stay in rest.
 type dispatchExecution struct {
-	Kind                  string               `json:"kind,omitempty"`
-	TaskID                string               `json:"taskId,omitempty"`
-	ProjectID             string               `json:"projectId,omitempty"`
 	CreatedAt             int64                `json:"createdAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	ID                    string               `json:"id"`
@@ -2434,7 +2431,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	var opsList []agentOperation
 	// Match hostAgentPerson: a subscription take keeps the original requester's grants.
 	toolPerson := q.peopleSnapshot().person(firstString(rawText(e.TakenFrom), deref(e.DirectedBy), deref(liveSession.row.DirectedBy)))
-	projectAgent := boundAgentProject(e.Kind, e.TaskID, e.ProjectID, liveSession.TaskID, deref(liveSession.row.ProjectID)) != ""
+	projectAgent := false
+	if toolPerson != nil && toolPerson.MachineProjects != nil {
+		run, err := q.db().ExecutionByID(q.ctx(), e.ID)
+		if err != nil {
+			return none, err
+		}
+		projectAgent = boundAgentProject(run, liveSession.TaskID, deref(liveSession.row.ProjectID)) != ""
+	}
 	machineDirector := machineDirectorCall(toolPerson, projectAgent)
 	hideQueueList := machineDirector && !machineGrantPermits(toolPerson, "queue_list")
 	hideSessionHandoffs := machineDirector && !machineGrantPermits(toolPerson, "session_handoffs")

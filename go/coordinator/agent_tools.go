@@ -319,9 +319,9 @@ func agentTable(name string) bool {
 }
 
 // boundAgentProject identifies an agent run with a consistent, persisted project and optional task binding.
-func boundAgentProject(kind, task, project, sessionTask, sessionProject string) string {
-	if kind == "agent_run" && task == sessionTask && project == sessionProject {
-		return project
+func boundAgentProject(run db.Execution, sessionTask, sessionProject string) string {
+	if run.Kind == db.ExecutionKindAgentRun && deref(run.TaskID) == sessionTask && deref(run.ProjectID) == sessionProject {
+		return sessionProject
 	}
 	return ""
 }
@@ -367,14 +367,22 @@ func init() {
 		prove := func() error {
 			q.agentRunProject = ""
 			var e agentExecution
+			var row db.Execution
 			var sessionDirector string
 			if executionID != "" {
 				var err error
-				if e, err = getExecution(q, executionID); err != nil {
+				row, err = q.db().ExecutionByID(q.ctx(), executionID)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errNotFound
+				}
+				if err != nil {
 					return err
 				}
-				if deref(e.HostID) != b.HostId {
+				if deref(row.HostID) != b.HostId {
 					return fail(403, "Execution rejected")
+				}
+				if e, err = executionAs[agentExecution](row); err != nil {
+					return err
 				}
 			}
 			c, err := commandGet(q, b.CommandId)
@@ -398,8 +406,8 @@ func init() {
 				} else if s != nil {
 					focus, sessionProject, focused = focusIDsOf(s.Focus), s.ProjectID, s.Focus != nil
 					sessionDirector = s.DirectedBy
-					q.agentRunProject = boundAgentProject(e.Kind, e.TaskID, e.ProjectID, s.TaskID, s.ProjectID)
-					bindToolCallerSpan(q, e.TaskID, s.Role)
+					q.agentRunProject = boundAgentProject(row, s.TaskID, s.ProjectID)
+					bindToolCallerSpan(q, deref(row.TaskID), s.Role)
 					if s.BotID != "" {
 						bot, err := unscoped(q, func() (botFull, error) {
 							return readBotFull(q, s.BotID)
