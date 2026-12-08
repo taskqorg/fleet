@@ -68,13 +68,13 @@ ORDER BY a.name, a.size, a.content_hash;
 -- execution since @before.
 SELECT s.id::text FROM session s
 WHERE s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.pipeline_run_id IS NULL AND s.task_id IS NULL AND s.bot_id IS NULL
+  AND (sqlc.narg('session_id')::text IS NULL OR s.id = sqlc.narg('session_id')::text)
   AND s.created_at < @before
   AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.session_id = s.id AND (e.state IN ('preparing', 'running', 'waiting') OR coalesce(e.ended_at, e.updated_at) >= @before))
   AND NOT EXISTS(SELECT 1 FROM message m WHERE m.session_id = s.id AND m.updated_at >= @before)
   AND NOT EXISTS(SELECT 1 FROM command c WHERE c.session_id = s.id AND c.status IN ('pending', 'accepted', 'started'))
   AND NOT EXISTS(SELECT 1 FROM question x WHERE x.session_id = s.id AND x.state = 'open')
-ORDER BY s.created_at
-LIMIT @lim;
+ORDER BY s.created_at, s.id;
 
 -- name: HostInventorySet :execrows
 -- The host's latest inventory summary (hosts_list disk); the poll's HostObservationPut keeps it.

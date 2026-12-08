@@ -226,6 +226,9 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host = "cleanup-fixture"
 	h := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux"}, h); code != 200 {
+		t.Fatalf("fixture poll returned %d", code)
+	}
 	const store = "cleanup-store"
 	lifecycleSQL(t, e, "INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ($1,$2,'fleet','http://127.0.0.1','reachable')", store, host)
 	for _, tc := range []struct {
@@ -261,12 +264,19 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 				code, reply := e.callJSON(t, "POST", "/api/hosts/inventory", contract.HostInventoryRequest{
 					RetentionTeardown: ptr(true),
 					Sessions:          []contract.HostInventorySession{{Id: sid, Workspaces: []string{""}, OutputOnly: ptr(tc.stored)}},
+					Disk:              &contract.HostDisk{SessionGoCacheCount: ptr(int64(0))},
 				}, h)
 				if code != 200 {
 					t.Fatalf("inventory = %d %v", code, reply)
 				}
 				if tc.busy && (reply["deferred"] != float64(1) || reply["keep"] != float64(0)) {
 					t.Fatalf("pending command was not deferred: %v", reply)
+				}
+				var physical int
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (payload->'inventory'->'closedTaskWorktrees'->>$2)::int
+					FROM host_observation WHERE id=$1`, host, sid).Scan(&physical)
+				if err != nil || physical != 1 {
+					t.Fatalf("closed task worktree census = %d, %v", physical, err)
 				}
 			}
 			var count int
@@ -468,4 +478,69 @@ func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {
 		t.Fatalf("previous unpushed keep wasn't retried with recovered merge: %q %v", mergedHead, err)
 	}
 
+}
+
+// The idle archive must finish the snapshot even when its oldest row fails
+// and the next eligible rows extend beyond the former 100-row batch.
+func TestIdleArchiveContinuesAfterRowFailure(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_SESSIONS_IDLE_ARCHIVE_DAYS", "7")
+	lifecycleSQL(t, e, `INSERT INTO session(id, directed_by, created_at)
+		SELECT 'idle-fixture-' || n, $1, now() - interval '14 days' + n * interval '1 second'
+		FROM generate_series(0, 101) n`, testOwnerEmail)
+	lifecycleSQL(t, e, `CREATE FUNCTION reject_idle_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.id = 'idle-fixture-0' AND NEW.archived_at IS NOT NULL THEN
+				RAISE EXCEPTION 'idle fixture rollback';
+			END IF;
+			RETURN NEW;
+		END $$`)
+	lifecycleSQL(t, e, `CREATE TRIGGER reject_idle_fixture BEFORE UPDATE ON session
+		FOR EACH ROW EXECUTE FUNCTION reject_idle_fixture()`)
+
+	if err := idleArchivePass(e.ctx, e.app); err == nil || !strings.Contains(err.Error(), "idle fixture rollback") {
+		t.Fatalf("pass error = %v, want the row failure", err)
+	}
+	var remaining int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session
+		WHERE id LIKE 'idle-fixture-%' AND archived_at IS NULL`).Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatalf("remaining = %d, err = %v, want only the failed row", remaining, err)
+	}
+}
+
+// A historical terminal run with its exact process close can stop blocking
+// inventory. A close from a different command or a live execution cannot.
+func TestInventoryUnblocksStrandedStartReceipt(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, item := range []struct {
+		id, state, command, closedCommand string
+	}{
+		{"closed", "failed", "closed-start", "closed-start"},
+		{"other", "failed", "other-start", "some-other-start"},
+		{"live", "running", "live-start", "live-start"},
+	} {
+		lifecycleSQL(t, e, "INSERT INTO session(id,directed_by) VALUES($1,$2)", item.id, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, host_id)
+			VALUES($1,'agent_run',$2,'unconfirmed',$1,'fixture-host')`, item.id, item.state)
+		lifecycleSQL(t, e, `INSERT INTO command(id, kind, status, session_id, execution_id, host_id)
+			VALUES($1,'start','started',$2,$2,'fixture-host')`, item.command, item.id)
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, event_seq, type, payload)
+			VALUES($1,$2,1,'process.closed','{}')`, "event:"+item.id+":"+item.closedCommand+"-1", item.id)
+	}
+	for range 2 {
+		if err := reconcileStrandedStartReceipts(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().InventorySessions(q.ctx(), []string{"closed", "other", "live"})
+		for _, row := range rows {
+			if row.Busy != (row.ID != "closed") {
+				t.Errorf("%s busy = %t", row.ID, row.Busy)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

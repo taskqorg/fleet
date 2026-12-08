@@ -138,13 +138,14 @@ func removeSharedMemory(pids map[string]bool) {
 }
 
 type cleanupLedger struct {
-	processes, dirs int
-	bytes           int64
+	processes, dirs                          int
+	bytes                                    int64
+	registrationsReleased, registrationsKept int
 }
 
 // record writes one host.cleanup span when the pass removed something.
 func (c cleanupLedger) record(trigger string) {
-	if c.processes == 0 && c.dirs == 0 {
+	if c.processes == 0 && c.dirs == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 {
 		return
 	}
 	_, s := obs.Start(context.Background(), "host.cleanup", obs.KindCheck)
@@ -152,6 +153,10 @@ func (c cleanupLedger) record(trigger string) {
 	s.Set("fleet.cleanup.processes", strconv.Itoa(c.processes))
 	s.Set("fleet.cleanup.dirs", strconv.Itoa(c.dirs))
 	s.Set("fleet.cleanup.bytes", strconv.FormatInt(c.bytes, 10))
+	if trigger == "sweep" {
+		s.Set("fleet.cleanup.registrations_released", strconv.Itoa(c.registrationsReleased))
+		s.Set("fleet.cleanup.registrations_kept", strconv.Itoa(c.registrationsKept))
+	}
 	s.End(nil)
 }
 
@@ -312,6 +317,7 @@ func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDia
 		return quarantineSweepDir(path, st, gone)
 	})
 	c.add(e.sweepLegacyGoCaches(roots))
+	c.add(e.sweepWorktreeRegistrations(roots))
 	if tmp {
 		c.add(sweepTmp("/tmp", age, now))
 	}
@@ -479,6 +485,8 @@ func (c *cleanupLedger) add(o cleanupLedger) {
 	c.processes += o.processes
 	c.dirs += o.dirs
 	c.bytes += o.bytes
+	c.registrationsReleased += o.registrationsReleased
+	c.registrationsKept += o.registrationsKept
 }
 
 // sweepTmp: an entry is removed when the executor user owns it, its newest change within two levels is older than age,

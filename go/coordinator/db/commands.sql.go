@@ -327,6 +327,41 @@ func (q *Queries) CommandsStopOpen(ctx context.Context, arg CommandsStopOpenPara
 	return items, nil
 }
 
+const commandsWithStrandedStartReceipt = `-- name: CommandsWithStrandedStartReceipt :many
+SELECT c.id::text
+FROM command c JOIN execution e ON e.id = c.execution_id AND e.host_id = c.host_id
+WHERE c.kind = 'start' AND c.status IN ('accepted', 'started') AND c.tombstoned_at IS NULL
+  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.tombstoned_at IS NULL
+  AND ($1::text IS NULL OR c.id = $1::text)
+  AND EXISTS (
+    SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.type = 'process.closed'
+      AND NOT ev.delta AND ev.tombstoned_at IS NULL
+      AND ev.id = 'event:' || e.id || ':' || c.id || '-' || ev.event_seq::text
+  )
+ORDER BY c.id
+`
+
+// The exact command's process has closed and the execution is already terminal.
+func (q *Queries) CommandsWithStrandedStartReceipt(ctx context.Context, commandID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, commandsWithStrandedStartReceipt, commandID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var c_id string
+		if err := rows.Scan(&c_id); err != nil {
+			return nil, err
+		}
+		items = append(items, c_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nativeSpawnFirstFailure = `-- name: NativeSpawnFirstFailure :one
 SELECT coalesce((
   SELECT id FROM execution
