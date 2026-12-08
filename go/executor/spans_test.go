@@ -114,7 +114,7 @@ func TestHeartbeatShips(t *testing.T) {
 	}))
 	defer srv.Close()
 	db := journal(t)
-	queueSpans(db)
+	queueSpans(db, defaultSpanOutboxMaxBatches)
 	if left, _ := filepath.Glob(filepath.Join(spanDir, "*")); len(left) != 0 || count(db, "outbox") != 1 {
 		t.Fatal("the batch is queued and its file removed", left)
 	}
@@ -194,5 +194,35 @@ func TestHostCPUTelemetry(t *testing.T) {
 	if err := json.Unmarshal([]byte(data.String()), &top); err != nil || !slices.Equal(top, latest.TopCpu) ||
 		hb.Attrs["fleet.top_cpu_workers"] != "[6]" {
 		t.Fatalf("heartbeat CPU=%+v workers=%q err=%v", top, hb.Attrs["fleet.top_cpu_workers"], err)
+	}
+}
+
+// The cap keeps the newest telemetry while preserving unrelated rows and their delivery identity.
+func TestSpanOutboxEvictsOldest(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	batch := func(id string, spans int) contract.SpanBatchRequest {
+		return contract.SpanBatchRequest{BatchId: id, Spans: slices.Repeat([]json.RawMessage{json.RawMessage(`{}`)}, spans)}
+	}
+	before := spanOutboxDropped.Load()
+	if err := queue(db, contract.RouteEvents.Path, M{"executionId": "test-work"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueSpanBatches(db, []contract.SpanBatchRequest{batch("in-flight", 2)}, 1); err != nil {
+		t.Fatal(err)
+	}
+	var inFlight int64
+	if err := db.QueryRow("SELECT rowid FROM outbox WHERE route=?", spansRoute).Scan(&inFlight); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueSpanBatches(db, []contract.SpanBatchRequest{batch("older", 3), batch("newest", 4)}, 1); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	var rowID int64
+	err := db.QueryRow("SELECT rowid,json_extract(body,'$.batchId') FROM outbox WHERE route=?", spansRoute).Scan(&rowID, &id)
+	if err != nil || id != "newest" || rowID <= inFlight || count(db, "outbox") != 2 || spanOutboxDropped.Load()-before != 5 {
+		t.Fatalf("retained %q at row %d (previous %d), outbox size %d, dropped %d, err %v",
+			id, rowID, inFlight, count(db, "outbox"), spanOutboxDropped.Load()-before, err)
 	}
 }

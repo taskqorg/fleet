@@ -290,9 +290,12 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			spanWriter.Discard(accepted) // telemetry off: dropped and counted, the host does not retry
 		}
 	} else if accepted > 0 {
-		if err := spanStore.Insert(q.ctx(), "span", buf.Bytes(), host+":"+b.BatchId); err != nil {
+		err := spanStore.Insert(q.ctx(), "span", buf.Bytes(), host+":"+b.BatchId)
+		if spanWriter != nil {
+			spanWriter.ObserveInsert(q.ctx(), accepted, err)
+		}
+		if err != nil {
 			log.Printf("telemetry: host spans: %v", err)
-			return nil, fail(503, "Span store unavailable")
 		}
 	}
 	return contract.SpanBatchReply{Accepted: int64(accepted), Skipped: int64(skipped)}, nil

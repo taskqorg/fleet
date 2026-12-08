@@ -196,12 +196,15 @@ type Writer struct {
 	OnUp        func(dropped int64)
 	ch          chan *Span
 	done        chan struct{}
-	notes       chan func()
+	notes       chan struct{}
 	loss        atomic.Pointer[WriterLoss]
 	discarded   atomic.Int64
-	downDrop    int64
-	failed      int
-	down        bool
+
+	insertMu  sync.Mutex
+	downDrop  int64
+	failed    int
+	down      bool
+	recovered int64
 
 	payloadWritesMu sync.Mutex
 	payloadWrites   [64]PayloadStorageWrite
@@ -301,10 +304,27 @@ func (w *Writer) Run(ctx context.Context) {
 	if w.Fails == 0 {
 		w.Fails = 3
 	}
-	w.ch, w.done, w.notes = make(chan *Span, 10*w.Rows), make(chan struct{}), make(chan func(), 16)
+	w.ch, w.done, w.notes = make(chan *Span, 10*w.Rows), make(chan struct{}), make(chan struct{}, 1)
 	go func() { // OnDown and OnUp in order, off the writer goroutine
-		for f := range w.notes {
-			f()
+		notifiedDown := false
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.notes:
+			}
+			w.insertMu.Lock()
+			down, recovered := w.down, w.recovered
+			w.insertMu.Unlock()
+			if down == notifiedDown {
+				continue
+			}
+			notifiedDown = down
+			if down && w.OnDown != nil {
+				w.OnDown()
+			} else if !down && w.OnUp != nil {
+				w.OnUp(recovered)
+			}
 		}
 	}()
 	go func() {
@@ -359,30 +379,41 @@ func (w *Writer) flush(ctx context.Context, batch []*Span) {
 	if len(payloadRoots) > 0 {
 		w.recordPayloadStorageWrites(payloadRoots, dispatchUs, time.Now().UnixMicro(), err)
 	}
+	w.ObserveInsert(ctx, len(batch), err)
+}
+
+// ObserveInsert accounts for both local flushes and host batch inserts in completion order.
+func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
+	w.insertMu.Lock()
+	defer w.insertMu.Unlock()
 	if err != nil {
 		if w.failed == 0 {
 			w.downDrop = w.Dropped()
 		}
-		w.recordLoss(int64(len(batch)), insertErrorClass(err))
+		w.recordLoss(int64(count), insertErrorClass(err))
 		if w.failed++; w.failed >= w.Fails && !w.down {
 			w.down = true
-			if w.OnDown != nil {
-				w.notes <- w.OnDown // a Postgres write: never on the writer goroutine
-			}
+			w.wakeInsertProblem()
 		}
 		return
 	}
 	w.failed = 0
 	if w.down {
 		w.down = false
-		lost := w.Dropped() - w.downDrop
+		w.recovered = w.Dropped() - w.downDrop
 		_, s := Start(ctx, "telemetry.recovered", KindCheck)
-		u := uint64(max(lost, 0))
+		u := uint64(w.recovered)
 		s.Items = &u
 		s.End(nil)
-		if w.OnUp != nil {
-			w.notes <- func() { w.OnUp(lost) }
-		}
+		w.wakeInsertProblem()
+	}
+}
+
+// One pending wake is enough to reconcile the latest state. Problem writes cannot hold an insert caller.
+func (w *Writer) wakeInsertProblem() {
+	select {
+	case w.notes <- struct{}{}:
+	default:
 	}
 }
 

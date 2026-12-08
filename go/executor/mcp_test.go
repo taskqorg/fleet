@@ -377,7 +377,7 @@ func checkAgentToolRetry(t *testing.T, name string) {
 	if err := db.QueryRow("SELECT coalesce(response,'') FROM delegation_requests WHERE id=?", key).Scan(&receipt); err != nil || receipt != "" {
 		t.Fatalf("retry settled the request: %q, %v", receipt, err)
 	}
-	retryDone(row) // exercise the next attempt without waiting out backoff, covered by TestRetryingRowBacksOff
+	retryDone(rowKey(row)) // exercise the next attempt without waiting out backoff, covered by TestRetryingRowBacksOff
 	if err := flush(db, server.URL, "token", "host"); err != nil {
 		t.Fatal(err)
 	}

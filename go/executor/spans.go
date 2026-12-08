@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -34,9 +35,20 @@ var fleetProcesses = map[string][]string{
 }
 
 var (
-	spanMu  sync.Mutex
-	spanDir string
+	spanMu            sync.Mutex
+	spanDir           string
+	spanOutboxDropped atomic.Uint64
 )
+
+const defaultSpanOutboxMaxBatches = 32
+
+func spanOutboxMaxBatches() int {
+	n, err := strconv.Atoi(os.Getenv("FLEET_SPAN_OUTBOX_MAX_BATCHES"))
+	if err != nil || n < 1 {
+		return defaultSpanOutboxMaxBatches
+	}
+	return n
+}
 
 func startTelemetry(root string, db *sql.DB, host string) {
 	obs.Service, obs.HostID, obs.Version = "executor", host, version
@@ -52,13 +64,14 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	obs.SetSink(appendSpan)
 	var memoryOnset hostMemoryOnset
 	memoryOnset.start()
+	maxBatches := spanOutboxMaxBatches()
 	errtrack.Go("telemetry.minute", func() {
 		prev := map[int]float64{}
 		var memoryActivity hostMemoryActivity
 		var cpu hostCPUSampler
 		for t := time.Now(); ; t = time.Now() {
 			heartbeat(root, prev, &memoryActivity, &memoryOnset, &cpu)
-			queueSpans(db)
+			queueSpans(db, maxBatches)
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
 	})
@@ -80,11 +93,8 @@ func appendSpan(s *obs.Span) {
 	f.Close()
 }
 
-// queueSpans: current.jsonl becomes a pending file; each pending file is queued in the outbox under the request
-// byte and 1000-span limits, with stable batch ids (a retried batch is deduplicated by the coordinator), and removed in the same
-// transaction. The outbox delivers them like every other row; a batch the coordinator refuses for good goes to
-// outbox_failed. A file with a line longer than the buffer becomes failed-*.jsonl: kept for a look, never queued.
-func queueSpans(db *sql.DB) {
+// queueSpans rotates staged files and removes each after the bounded enqueue commits.
+func queueSpans(db *sql.DB, maxBatches int) {
 	spanMu.Lock()
 	cur := filepath.Join(spanDir, "current.jsonl")
 	if st, err := os.Stat(cur); err == nil && st.Size() > 0 {
@@ -99,23 +109,82 @@ func queueSpans(db *sql.DB) {
 	}
 	files, _ := filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
 	sort.Strings(files)
+	if len(files) == 0 {
+		if err := queueSpanBatches(db, nil, maxBatches); err != nil {
+			log.Printf("telemetry: trim span outbox: %v", err)
+		}
+		return
+	}
 	for _, f := range files {
 		batches, err := spanBatches(f)
 		if err != nil {
-			os.Rename(f, filepath.Join(spanDir, "failed-"+strings.TrimPrefix(filepath.Base(f), "pending-")))
-			continue
-		}
-		if (dbExec{db}).tx(func(x execer) error {
-			for _, b := range batches {
-				if err := queueTo(x, contract.RouteSpans, b); err != nil {
-					return err
-				}
+			log.Printf("telemetry: dropping unreadable host span file, span count unknown: %v", err)
+		} else if err := queueSpanBatches(db, batches, maxBatches); err != nil {
+			// A failing journal must not turn staging files into another retry queue.
+			var dropped uint64
+			for _, batch := range batches {
+				dropped += uint64(len(batch.Spans))
 			}
-			return nil
-		}) != nil {
-			return // the journal is busy or failing: the file waits for the next minute
+			log.Printf("telemetry: queue host spans: %v", err)
+			countSpanOutboxDrop(dropped, "journal write failed")
 		}
-		os.Remove(f)
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			log.Printf("telemetry: remove staged host spans: %v", err)
+		}
+	}
+}
+
+func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBatches int) error {
+	newest := make([]string, 0, min(len(batches), maxBatches))
+	var dropped uint64
+	for i := len(batches) - 1; i >= 0; i-- {
+		if len(newest) < maxBatches {
+			if body := enc(batches[i]); len(body) <= maxRequestBytes {
+				newest = append(newest, body)
+				continue
+			}
+		}
+		dropped += uint64(len(batches[i].Spans))
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Insert first so SQLite cannot reuse an evicted row ID while the delivery lane still holds it.
+	for i := len(newest) - 1; i >= 0; i-- {
+		if _, err := tx.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", spansRoute, newest[i]); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`DELETE FROM outbox WHERE rowid IN (
+		SELECT rowid FROM outbox WHERE route=? ORDER BY rowid DESC LIMIT -1 OFFSET ?
+	) RETURNING coalesce(json_array_length(body,'$.spans'),0)`, spansRoute, maxBatches)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var n uint64
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		dropped += n
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	countSpanOutboxDrop(dropped, "outbox bound or oversized batch")
+	return nil
+}
+
+func countSpanOutboxDrop(n uint64, reason string) {
+	if n > 0 {
+		spanOutboxDropped.Add(n)
+		log.Printf("telemetry: dropped %d host spans (%s)", n, reason)
 	}
 }
 
@@ -437,6 +506,7 @@ func spanUploadHistogram(hb *obs.Span) {
 func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, memoryOnset *hostMemoryOnset, cpu *hostCPUSampler) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	spanUploadHistogram(hb)
+	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
 	} else {
