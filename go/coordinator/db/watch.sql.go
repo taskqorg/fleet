@@ -15,9 +15,10 @@ import (
 const answeredQuestionTaskForBot = `-- name: AnsweredQuestionTaskForBot :one
 SELECT coalesce(answered.task_id,'')::text AS task_id FROM question answered
 WHERE answered.id=$1 AND answered.state='answered' AND answered.tombstoned_at IS NULL
- AND EXISTS (SELECT 1 FROM question pending WHERE pending.task_id=answered.task_id
-   AND pending.state='open' AND pending.tombstoned_at IS NULL
-   AND pending.addressed_to='bot:'||$2::text)
+ AND ((answered.data->>'blocker'='technical' AND answered.addressed_to='bot:'||$2::text)
+   OR EXISTS (SELECT 1 FROM question pending WHERE pending.task_id=answered.task_id
+     AND pending.state='open' AND pending.tombstoned_at IS NULL
+     AND pending.addressed_to='bot:'||$2::text))
 `
 
 type AnsweredQuestionTaskForBotParams struct {

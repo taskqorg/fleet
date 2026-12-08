@@ -57,9 +57,10 @@ WHERE id=sqlc.arg(id) AND state='open'
 -- name: AnsweredQuestionTaskForBot :one
 SELECT coalesce(answered.task_id,'')::text AS task_id FROM question answered
 WHERE answered.id=sqlc.arg(id) AND answered.state='answered' AND answered.tombstoned_at IS NULL
- AND EXISTS (SELECT 1 FROM question pending WHERE pending.task_id=answered.task_id
-   AND pending.state='open' AND pending.tombstoned_at IS NULL
-   AND pending.addressed_to='bot:'||sqlc.arg(bot_id)::text);
+ AND ((answered.data->>'blocker'='technical' AND answered.addressed_to='bot:'||sqlc.arg(bot_id)::text)
+   OR EXISTS (SELECT 1 FROM question pending WHERE pending.task_id=answered.task_id
+     AND pending.state='open' AND pending.tombstoned_at IS NULL
+     AND pending.addressed_to='bot:'||sqlc.arg(bot_id)::text));
 
 -- name: ExecutionWatchState :one
 -- A failed or unconfirmed run, as the Needs you list counts it: not dismissed, not cancelled or abandoned, and not a

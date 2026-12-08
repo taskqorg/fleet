@@ -1510,7 +1510,7 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 		return "", err
 	}
 	p := q.person
-	if row.State != db.QuestionStateOpen || p == nil || isViewer(p) || q.agent != "" || q.caller != nil {
+	if row.State != db.QuestionStateOpen || p == nil || isViewer(p) || q.caller != nil {
 		return "read-only", nil
 	}
 	data, err := taskBlockerDataOf(row)
@@ -1518,13 +1518,12 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 		return "", err
 	}
 	if data.Blocker == "technical" {
-		allowed, err := technicalBlockerMayAnswer(q, row, data)
-		if err != nil {
-			return "", err
-		}
-		if allowed {
+		if !data.HumanOnly && ownerActionOf(row.Options) == nil && technicalBlockerAnswerAuthority(q, row) == nil {
 			return "eligible", nil
 		}
+		return "read-only", nil
+	}
+	if q.agent != "" {
 		return "read-only", nil
 	}
 	if (deref(row.AddressedTo) != "" && !strings.EqualFold(deref(row.AddressedTo), p.Email)) ||
@@ -1662,12 +1661,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	if data.Blocker == "technical" {
-		allowed, err := technicalBlockerMayAnswer(q, cur, data)
-		if err != nil {
+		if err := technicalBlockerAnswerAuthority(q, cur); err != nil {
 			return nil, err
-		}
-		if !allowed {
-			return nil, fail(403, "Only the addressed project PM bot, re-addressed director or Fleet owner can answer this blocker")
 		}
 	}
 	if len(data.SiteAccessKeys) > 0 && answer != approveSiteAccess && answer != declineOwnerAction {
@@ -1685,9 +1680,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	// Keep project machine grants from applying operator decisions such as failing a task
+	// through a recovery card. Those decisions can change task state beyond recording a reply.
 	if q.person != nil && q.person.MachineProjects != nil &&
 		data.Blocker != "technical" && cur.Kind != db.QuestionKindAgentQuestion && cur.Kind != db.QuestionKindAcceptance {
-		return nil, fail(403, "A machine operator can answer technical questions and eligible result offers only")
+		return nil, fail(403, "A machine operator cannot apply this decision")
 	}
 	var stall workStallDecision
 	if err := lenientDecode(cur.Data, &stall); err != nil {

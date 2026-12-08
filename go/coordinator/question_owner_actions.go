@@ -52,12 +52,12 @@ func configureOwnerQuestionAction(q *Request, action contract.QuestionOwnerActio
 		if err != nil {
 			return "", err
 		}
-		allowed, err := technicalBlockerMayAnswer(q, blocker, data)
+		allowed, err := technicalBlockerMayWithdrawOrEscalate(q, blocker, data)
 		if err != nil {
 			return "", err
 		}
 		if !allowed {
-			return "", fail(403, "Only a party who can answer the technical blocker can escalate it for an owner action")
+			return "", fail(403, "Only the technical blocker's authorized routing recipient or Fleet owner can escalate it for an owner action")
 		}
 	}
 	holder := ownerEmail(q)
