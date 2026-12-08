@@ -455,7 +455,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	receipt := func(status contract.ReceiptStatus, artifacts []string) error {
 		q := &Request{app: e.app, host: &authHost{HostID: contract.DesignCaptureHost, Holder: testOwnerEmail}}
 		return e.app.store.Write(e.ctx, q, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			_, _, err := e.app.statusReceiptIn(q, &contract.Receipt{HostId: contract.DesignCaptureHost, ExecutionId: start.JobId, CommandId: start.JobId, Status: status, Artifacts: artifacts})
+			_, _, err := e.app.statusReceiptIn(q, &contract.Receipt{HostId: contract.DesignCaptureHost, ExecutionId: start.JobId, CommandId: start.JobId, Status: status, Artifacts: artifacts}, []string{GLOBAL, DISPATCH})
 			return err
 		})
 	}

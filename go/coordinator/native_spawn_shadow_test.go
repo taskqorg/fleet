@@ -167,7 +167,7 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 	for _, r := range concurrent {
 		go func() {
 			results <- e.app.store.Write(e.ctx, nil, receiptLocks(&r), func(q *Request) error {
-				_, _, err := e.app.statusReceiptIn(q, &r)
+				_, _, err := e.app.statusReceiptIn(q, &r, receiptLocks(&r))
 				return err
 			})
 		}()

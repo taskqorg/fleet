@@ -28,7 +28,7 @@ Host moves start fresh with the retained handoff. Check native identity against 
 
 The executor drains native turn output and closes owned processes before reporting the outcome. If a rejected host event leaves an ended turn active past shutdown grace, Fleet asks the owning host to clean up without cancelling queued turns. Host receipts and reconciliation determine the outcome.
 
-A terminal host receipt for an agent run outside a pipeline or experiment locks the execution, its session and the session that created it when present. The bundled process close, execution transition, creator wake and workspace release settle in the same transaction. Dispatch skips busy sessions and can advance other work while the receipt settles.
+A terminal host receipt for an agent run outside a pipeline or experiment locks the execution, its session and the session that created it when present. The receipt rechecks eligibility and the lock set inside the write transaction. A changed scope asks the host to retry before the receipt can settle. The bundled process close, execution transition, creator wake and workspace release settle in the same transaction. Dispatch skips busy sessions and can advance other work while the receipt settles.
 
 Workspace teardown reuses a run's execution ID. Its receipt settles the cleanup command only. Lost-run reconciliation uses a teardown event only when it confirms workspace removal. A rejected teardown receipt provides no evidence that the run ended.
 
