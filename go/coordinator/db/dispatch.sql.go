@@ -736,7 +736,7 @@ WITH flagged AS (
    AND NOT coalesce(queued.terminal_queued,false)) AS closed_missing,
   (coalesce(closed.updated_at,queued.closed_at) IS NOT NULL AND coalesce(ho.last_seen_at,closed.updated_at) <
    clock_timestamp() - make_interval(secs => $1::float8)) AS closed_offline,
-  coalesce(queued.terminal_queued,false)::boolean AS reported_terminal_queued,
+  coalesce(queued.pending,false)::boolean AS reported_outbox_pending,
   coalesce(queued.terminal_queued AND ho.last_seen_at >= clock_timestamp() - make_interval(secs => $1::float8),false) AS terminal_queued,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
@@ -765,8 +765,8 @@ WITH flagged AS (
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
     AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
-    AND h.last_seen_at > now() - interval '300 seconds')) AS lost_retirement_host,
-  (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)
+    AND h.last_seen_at > now() - make_interval(secs => $3::float8))) AS lost_retirement_host,
+  (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $4::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
   (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
    (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
@@ -774,8 +774,8 @@ WITH flagged AS (
    AND coalesce(
      CASE WHEN pg_input_is_valid(data->>'updatedAt', 'double precision') THEN (data->>'updatedAt')::float8 END,
      extract(epoch FROM coalesce(started_at, execution.updated_at)) * 1000
-   ) < extract(epoch FROM now() - make_interval(secs => $3::float8)) * 1000) AS is_unconfirmed,
-  (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)
+   ) < extract(epoch FROM now() - make_interval(secs => $4::float8)) * 1000) AS is_unconfirmed,
+  (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => $4::float8)
    AND (
     (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
     OR EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1)) AND r.state IN ('succeeded','failed','cancelled') AND coalesce(r.ended_at, r.updated_at) < now() - make_interval(secs => $2::float8))
@@ -791,21 +791,22 @@ WITH flagged AS (
  ) closed ON kind IN ('agent_run','host_job') AND host_id IS NOT NULL
   AND (state <> 'waiting' OR coalesce(data->>'waitReason','') <> 'artifacts')
  LEFT JOIN LATERAL (
-  SELECT true AS terminal_queued, ex->'close' AS close_data,
-   CASE WHEN jsonb_typeof(ex->'close')='object' AND (state<>'waiting' OR coalesce(data->>'waitReason','')<>'artifacts') THEN ho.last_seen_at END AS closed_at
+  SELECT true AS pending, ex->>'terminalQueued'='true' AS terminal_queued,
+   CASE WHEN ex->>'terminalQueued'='true' THEN ex->'close' END AS close_data,
+   CASE WHEN ex->>'terminalQueued'='true' AND jsonb_typeof(ex->'close')='object'
+    AND (state<>'waiting' OR coalesce(data->>'waitReason','')<>'artifacts') THEN ho.last_seen_at END AS closed_at
   FROM jsonb_array_elements(CASE
    WHEN jsonb_typeof(ho.payload->'outbox'->'executions')='array' THEN ho.payload->'outbox'->'executions'
    WHEN jsonb_typeof(ho.payload->'lastCompleteOutbox'->'executions')='array' THEN ho.payload->'lastCompleteOutbox'->'executions'
    ELSE '[]'::jsonb END) ex
-  WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true'
-   AND (jsonb_typeof(ho.payload->'outbox'->'executions')='array'
-    OR coalesce(closed.close_data->>'exitCode',ex->'close'->>'exitCode')='0') LIMIT 1
+  WHERE ex->>'executionId'=execution.id AND (ex->>'terminalQueued'='true'
+   OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb)) LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
-  AND execution.seq > $4::bigint
-  AND ($5::text[] IS NULL OR execution.id = ANY($5::text[]))
+  AND execution.seq > $5::bigint
+  AND ($6::text[] IS NULL OR execution.id = ANY($6::text[]))
 )
-SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_outbox_pending,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
@@ -827,28 +828,29 @@ ORDER BY seq
 `
 
 type DispLostCandidatesParams struct {
-	HostOfflineSecs float64
-	ClosedGraceSecs float64
-	Secs            float64
-	AfterSeq        int64
-	Ids             []string
+	HostOfflineSecs           float64
+	ClosedGraceSecs           float64
+	RetirementHostOfflineSecs float64
+	Secs                      float64
+	AfterSeq                  int64
+	Ids                       []string
 }
 
 type DispLostCandidatesRow struct {
-	ID                     string
-	Seq                    int64
-	Kind                   string
-	State                  string
-	HostID                 *string
-	LastPoll               *time.Time
-	HasClose               bool
-	ExitCode               string
-	TurnCompleted          bool
-	Outbox                 string
-	OutboxCoversClose      bool
-	CleanupUnconfirmed     bool
-	ReportedTerminalQueued bool
-	Cause                  string
+	ID                    string
+	Seq                   int64
+	Kind                  string
+	State                 string
+	HostID                *string
+	LastPoll              *time.Time
+	HasClose              bool
+	ExitCode              string
+	TurnCompleted         bool
+	Outbox                string
+	OutboxCoversClose     bool
+	CleanupUnconfirmed    bool
+	ReportedOutboxPending bool
+	Cause                 string
 }
 
 // Unfinished runs no host will finish (executions.go), silent for secs or finished/dropped by their host.
@@ -856,6 +858,7 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 	rows, err := q.db.Query(ctx, dispLostCandidates,
 		arg.HostOfflineSecs,
 		arg.ClosedGraceSecs,
+		arg.RetirementHostOfflineSecs,
 		arg.Secs,
 		arg.AfterSeq,
 		arg.Ids,
@@ -880,7 +883,7 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 			&i.Outbox,
 			&i.OutboxCoversClose,
 			&i.CleanupUnconfirmed,
-			&i.ReportedTerminalQueued,
+			&i.ReportedOutboxPending,
 			&i.Cause,
 		); err != nil {
 			return nil, err

@@ -1359,10 +1359,13 @@ func executionFailure(problem, detail string) *contract.Failure {
 	return contract.PlainCause(problem, detail)
 }
 
+const retirementHostOfflineSecs = 300
+
 func lostCandidateParams(ids []string) db.DispLostCandidatesParams {
 	return db.DispLostCandidatesParams{
 		Ids: ids, Secs: lostAfter.Seconds(), ClosedGraceSecs: lostClosedGrace().Seconds(),
-		HostOfflineSecs: (hostStaleMs * time.Millisecond).Seconds(),
+		HostOfflineSecs:           (hostStaleMs * time.Millisecond).Seconds(),
+		RetirementHostOfflineSecs: retirementHostOfflineSecs,
 	}
 }
 
@@ -1435,18 +1438,14 @@ func lostCandidateReason(a *App, c db.DispLostCandidatesRow) string {
 func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 	switch c.Cause {
 	case "process_closed_host_offline":
-		// Poll admission can fail while the host's durable outbox still
-		// owns the completed turn's receipt. A stale poll proves no loss.
-		if c.ReportedTerminalQueued && closedReceiptMissing(c) {
-			return false
-		}
 		online, _ := lostCandidateOnline(a, c)
-		return !online
-	case "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
-		if c.ReportedTerminalQueued {
-			online, _ := lostCandidateOnline(a, c)
-			return !online
-		}
+		return !c.ReportedOutboxPending && !online &&
+			time.Since(a.hostPollServingSince) >= hostStaleMs*time.Millisecond
+	case "retirement_host_offline":
+		return !c.ReportedOutboxPending &&
+			time.Since(a.hostPollServingSince) >= retirementHostOfflineSecs*time.Second
+	case "process_closed_host_missing", "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
+		return !c.ReportedOutboxPending
 	}
 	return true
 }

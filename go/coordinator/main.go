@@ -78,6 +78,9 @@ type App struct {
 	taskStallWake       chan struct{}
 	triggerCoverage     atomic.Pointer[triggerPassCoverage]
 
+	// Set before starting reconciliation, when the poll listener is available.
+	hostPollServingSince time.Time
+
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor   passCursor
 	archiveCursor         passCursor
@@ -276,7 +279,6 @@ func main() {
 	a.stream = listen(bgCtx, database, store)
 	a.stream.setOnWake(a.wakeBots)
 	startTelemetry(bgCtx, a)
-	startAll(bgCtx, a)
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8787"
@@ -306,6 +308,8 @@ func main() {
 			log.Printf("coordinator: update drain listener: %v", err)
 		}
 	}
+	a.hostPollServingSince = time.Now()
+	startAll(bgCtx, a)
 	startDeliverySiteObservations(bgCtx, a.recordDeliverySite)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)

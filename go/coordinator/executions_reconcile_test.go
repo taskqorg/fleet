@@ -167,7 +167,12 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 		t.Fatalf("live host with queued terminal receipt: %+v", r)
 	}
 	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '3 hours',
-		payload=jsonb_set(payload,'{outbox,executions,0,terminalQueued}','false') WHERE id='windows'`)
+		payload=jsonb_set(payload,'{outbox,executions}','[]') WHERE id='windows'`)
+	e.app.hostPollServingSince = time.Now()
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("startup must give the host a full polling interval: %+v", r)
+	}
+	e.app.hostPollServingSince = time.Now().Add(-time.Minute)
 	e.app.enterHostPoll(host)
 	if r := reconcile(true); len(r.Candidates) != 0 {
 		t.Fatalf("current poll supersedes stale persisted heartbeat: %+v", r)
@@ -178,12 +183,13 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	e.app.heartbeats[host].lastSeenAt -= 90000
 	e.app.pollMu.Unlock()
 	lifecycleSQL(t, e, `UPDATE host_observation SET
-		payload=jsonb_set(payload,'{outbox,executions,0,terminalQueued}','true') WHERE id='windows'`)
+		payload=jsonb_set(payload,'{outbox,executions}',
+		  '[{"executionId":"closed-run","terminalQueued":false,"depth":2,"oldestAgeMs":430000}]') WHERE id='windows'`)
 	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
-		t.Fatalf("stale poll still reports the completed turn's terminal receipt: %+v", r)
+		t.Fatalf("stale poll still reports undelivered work for the run: %+v", r)
 	}
 	lifecycleSQL(t, e, `UPDATE host_observation SET
-		payload=jsonb_set(payload,'{outbox,executions,0,terminalQueued}','false') WHERE id='windows'`)
+		payload=jsonb_set(payload,'{outbox,executions}','[]') WHERE id='windows'`)
 	if r := reconcile(false); !slices.Equal(r.Reconciled, []string{"closed-run"}) ||
 		len(r.Candidates) != 1 || r.Candidates[0].Cause != "process_closed_no_receipt" {
 		t.Fatalf("offline host verdict: %+v", r)
@@ -192,7 +198,7 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT problem,data->>'error' FROM execution WHERE id='closed-run'`).Scan(&problem, &detail); err != nil {
 		t.Fatal(err)
 	}
-	for _, evidence := range []string{"process_closed_host_offline", "exit code 0", "turn completed true", "host offline", "last poll age", "outbox depth 4", "oldest age 485000", "execution outbox depth 2", "oldest age 430000"} {
+	for _, evidence := range []string{"process_closed_host_offline", "exit code 0", "turn completed true", "host offline", "last poll age", "outbox depth 4", "oldest age 485000", "execution outbox depth 0", "oldest age unknown"} {
 		if !strings.Contains(detail, evidence) {
 			t.Fatalf("missing %q in %s", evidence, detail)
 		}
@@ -286,22 +292,24 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		VALUES($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, duty)
 	const journaledClose = `{"exitCode":1,"receiptJournalEpoch":"origin","receiptJournalPosition":2500,"cleanupUnknown":false}`
+	const emptyOutbox = `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`
 	for _, tc := range []struct {
 		name, poll, outbox, close, uncertainReason string
+		hold                                       bool
 	}{
-		{name: "host missing", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose},
-		{name: "host offline", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`},
+		{name: "host missing", poll: "1 second", outbox: emptyOutbox, close: journaledClose},
+		{name: "host offline", poll: "2 hours", outbox: emptyOutbox, close: journaledClose},
 		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "delayed pre-close snapshot", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":1000,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "sample before durable legacy close", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":2200,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "sample from a new process", poll: "1 second", outbox: `{"journalEpoch":"restart","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
-		{name: "unknown cleanup", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":true}}]}`, uncertainReason: "owned-process cleanup is unconfirmed"},
+		{name: "unknown cleanup", poll: "2 hours", outbox: emptyOutbox, close: strings.Replace(journaledClose, "false", "true", 1), uncertainReason: "owned-process cleanup is unconfirmed"},
 		{name: "open task question", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose},
 		{name: "unreconciled reply", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "An unreconciled receipt prevents retry"},
 		{name: "unconfirmed publication", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "publishing action has no confirmed forge result"},
 		{name: "untracked forge grant", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "could publish outside the Fleet App"},
 		{name: "profile excluded from forge grant", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose},
-		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`, uncertainReason: "requests with unconfirmed effects"},
+		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`, hold: true},
 		{name: "completed turn", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":0,"turnCompleted":true}`, uncertainReason: "outcome is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -350,13 +358,19 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 			}
 			var state, observation, problem string
 			var continuations, turns, messages int
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,observation::text,problem,
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,observation::text,coalesce(problem,''),
 				(SELECT count(*) FROM execution n JOIN message m ON m.execution_id=n.id
 				 WHERE n.task_id=$2 AND n.session_id=$3 AND n.state='preparing'
 				 AND m.source='wake' AND m.sent_by='Fleet' AND m.request_id='recover:host-loss:'||$1),
 				coalesce((SELECT turns FROM task_recovery WHERE task_id=$2),0),
 				(SELECT count(*) FROM message WHERE session_id=$3)
 				FROM execution WHERE id=$1`, run, task, sid).Scan(&state, &observation, &problem, &continuations, &turns, &messages)
+			if tc.hold {
+				if err != nil || state != "running" || problem != "" || continuations != 0 || turns != 0 || messages != 0 {
+					t.Fatalf("queued delivery lost custody: %s / %q, continuations=%d, budget=%d, messages=%d (%v)", state, problem, continuations, turns, messages, err)
+				}
+				return
+			}
 			if err != nil || state != "failed" || observation != "unconfirmed" || problem != "unknown:abandoned" {
 				t.Fatalf("lost run = %s / %s / %s, %v", state, observation, problem, err)
 			}
