@@ -159,8 +159,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
-    AND NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id))))
+    AND (q.asked_by='fleet:recovery' OR NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))))
   )
   OR (
    ((

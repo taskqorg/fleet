@@ -909,21 +909,9 @@ func withdrawUnsupportedAcceptanceOffers(q *Request, taskID string) error {
 	if err != nil {
 		return err
 	}
-	const reason = "The offered execution was ancillary to the task result."
 	for _, offer := range offers {
-		withdrawal := struct {
-			Reason string `json:"reason"`
-			Actor  string `json:"actor"`
-			At     int64  `json:"at"`
-		}{reason, actor(q, "fleet"), nowMs()}
-		moved, err := questionTransition(q, offer.ID, questionEvent{To: "withdrawn", Withdrawal: jsonBytes(withdrawal)})
-		if err != nil {
+		if err := withdrawLifecycleDecision(q, offer.ID, offer.ProjectID, offer.Reason); err != nil {
 			return err
-		}
-		if moved {
-			if err := audit(q, "question:"+offer.ID, "state", "open", "withdrawn", auditExtra{ProjectID: offer.ProjectID, Reason: reason}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

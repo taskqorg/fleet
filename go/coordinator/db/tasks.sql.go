@@ -2112,18 +2112,22 @@ func (q *Queries) TaskTraceOf(ctx context.Context, id string) (string, error) {
 }
 
 const taskUnsupportedAcceptanceOffers = `-- name: TaskUnsupportedAcceptanceOffers :many
-SELECT q.id,q.project_id FROM question q JOIN execution x ON x.id=q.execution_id
+SELECT q.id,q.project_id,(CASE WHEN q.asked_by='fleet:recovery'
+ THEN 'The automatic recovery offer needs a successful work report.'
+ ELSE 'The offered execution was ancillary to the task result.' END)::text AS reason
+FROM question q JOIN execution x ON x.id=q.execution_id
 WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
- AND NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id))))
+ AND (q.asked_by='fleet:recovery' OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))))
 `
 
 type TaskUnsupportedAcceptanceOffersRow struct {
 	ID        string
 	ProjectID *string
+	Reason    string
 }
 
-// Open offers for executions that are not primary task work (TaskAcceptanceExecution).
+// Open offers from the retired recovery fallback or work outside TaskAcceptanceExecution.
 func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *string) ([]TaskUnsupportedAcceptanceOffersRow, error) {
 	rows, err := q.db.Query(ctx, taskUnsupportedAcceptanceOffers, taskID)
 	if err != nil {
@@ -2133,7 +2137,7 @@ func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *s
 	var items []TaskUnsupportedAcceptanceOffersRow
 	for rows.Next() {
 		var i TaskUnsupportedAcceptanceOffersRow
-		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Reason); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
