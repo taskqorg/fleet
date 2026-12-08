@@ -966,6 +966,12 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if live, err := knownHost(q, host); err != nil || !live {
 		return teardownSkipped{SessionID: sid, Cleanup: "skipped", Reason: "host-gone"}, err
 	}
+	if f.release {
+		ready, err := capable(q, host, string(contract.CapabilityWorkspaceReleaseV1))
+		if err != nil || !ready {
+			return teardownSkipped{SessionID: sid, Cleanup: "deferred", Reason: "host-release-capability-unavailable"}, err
+		}
+	}
 	payload := teardownPayload{RetentionTeardown: true, BotConversation: f.keepBot || !f.release && s.BotID != "", PreserveSource: f.preserveSource,
 		ReleaseWorkspace: f.release, KeepBranch: f.keepBranch, DiscardSource: f.discardSource}
 	missingWorkspace := teardownSkipped{SessionID: sid, Cleanup: "unknown", Reason: "cleanup_context_unknown: original workspace settings unavailable"}

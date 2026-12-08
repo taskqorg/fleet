@@ -26,7 +26,7 @@ func TestInventoryPersonalOutputAttribution(t *testing.T) {
 		}}, e.ownerHeaders(), &created)
 	}
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux"}, headers); code != 200 {
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux", "capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, headers); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)
 	}
 	task, sid, run := newID(), newID(), newID()
@@ -230,7 +230,23 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host = "cleanup-fixture"
 	h := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux"}, h); code != 200 {
+	// The coordinator can deploy before the executor. Closing work must
+	// archive it without placing a command that the older host cannot run.
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return deliveredTeardown(q, task) }); err != nil {
+		t.Fatal(err)
+	}
+	var archived, pending bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT archived_at IS NOT NULL,
+		EXISTS (SELECT 1 FROM command WHERE session_id=$1 AND kind='teardown') FROM session WHERE id=$1`, sid).Scan(&archived, &pending); err != nil || !archived || pending {
+		t.Fatalf("old executor: archived=%v, teardown=%v, err=%v", archived, pending, err)
+	}
+
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux",
+		"capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, h); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)
 	}
 	const store = "cleanup-store"
@@ -355,7 +371,7 @@ func TestInventoryRetriesOutputTeardownWithNewEvidence(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host = "output-retry-fixture"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "win32"}, headers); code != 200 {
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "win32", "capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, headers); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)
 	}
 	task, sid, run := newID(), newID(), newID()
@@ -412,7 +428,7 @@ func TestInventoryRetriesBranchTeardownWithFreshEvidence(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host = "branch-retry-fixture"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "darwin"}, headers); code != 200 {
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "darwin", "capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, headers); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)
 	}
 	for _, reason := range []string{"worktree-branch-mismatch", "worktree-branch-probe-failed", "worktree-branch-unknown"} {
@@ -467,6 +483,10 @@ func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {
 	const project = "fleet"
 	const host = "cleanup-merge-fixture"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux",
+		"capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, headers); code != 200 {
+		t.Fatalf("fixture poll returned %d", code)
+	}
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "failed")
 	lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", id)

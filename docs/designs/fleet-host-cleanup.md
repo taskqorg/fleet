@@ -136,7 +136,7 @@ Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed som
 
 ### 10. Worktree lifecycle for every run kind
 
-A session is **settled** when it has no live execution, pending command, open question or pending artifact. The executor’s journal also protects unresolved processes and pending commands at removal time. Delivery and inventory use the same eligibility check.
+A session is **settled** when it has no live execution, pending command, open question or pending artifact. The executor’s journal also protects unresolved processes and pending commands at removal time. Delivery and inventory use the same eligibility check. During a mixed-version rollout, inventory retries release once the executor reports support.
 
 Execution reconciliation moves a stranded start receipt to `unknown` when the execution is already terminal and its own start command has a retained process-close event. The closed process therefore stops blocking settlement. A later terminal receipt can still settle the command.
 
