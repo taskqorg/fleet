@@ -1396,6 +1396,13 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		case "agent_question", "operator_decision", "secret":
 			return makeAction(contract.TaskNextActionKindQuestion, holder, question.Id, "The addressee answers or an authorized operator withdraws the question."), nil
 		case "acceptance":
+			err := checkRetiredRecoveryOffer(q, question.Id, deref(question.AskedBy))
+			if errors.Is(err, errRetiredRecoveryOffer) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
 			offer = makeAction(contract.TaskNextActionKindAcceptance, holder, question.Id, "The reviewer accepts or rejects the offered result.")
 		}
 	}

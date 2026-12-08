@@ -90,7 +90,8 @@ VALUES( @id, @kind,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_
  sqlc.narg(asked_by),coalesce(sqlc.narg(asked_at)::timestamptz,now()),sqlc.narg(request_id), @data);
 
 -- name: TaskOpenAcceptances :many
-SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open';
+SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open'
+ AND NOT task_recovery_offer_retired(id);
 
 -- name: TaskUnsupportedAcceptanceOffers :many
 -- Open offers from the retired recovery fallback or work outside TaskAcceptanceExecution.

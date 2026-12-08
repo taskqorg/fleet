@@ -1468,6 +1468,7 @@ func (q *Queries) TaskNotFoundDiag(ctx context.Context, id string) (TaskNotFound
 
 const taskOpenAcceptances = `-- name: TaskOpenAcceptances :many
 SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open'
+ AND NOT task_recovery_offer_retired(id)
 `
 
 type TaskOpenAcceptancesRow struct {
