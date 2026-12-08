@@ -332,8 +332,9 @@ UPDATE execution SET problem='unknown:abandoned' WHERE id=$1;
 UPDATE execution_totals SET wall_ms=NULL,wall_ms_basis='unavailable' WHERE execution_id=$1;
 
 -- name: DispOpenQuestions :many
--- Questions answered back into this execution lose their recipient on abandonment.
-SELECT id FROM question WHERE execution_id=$1 AND state='open' AND kind='agent_question';
+-- For host-loss recovery a task question keeps custody of the task and its reply.
+SELECT id FROM question WHERE execution_id=sqlc.arg(execution_id) AND state='open' AND kind='agent_question'
+AND (NOT sqlc.arg(preserve_task_questions)::boolean OR task_id IS NULL);
 
 -- Dispatch (dispatch.go).
 

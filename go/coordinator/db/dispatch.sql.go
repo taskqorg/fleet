@@ -988,11 +988,17 @@ func (q *Queries) DispOpenDelegations(ctx context.Context) ([][]byte, error) {
 
 const dispOpenQuestions = `-- name: DispOpenQuestions :many
 SELECT id FROM question WHERE execution_id=$1 AND state='open' AND kind='agent_question'
+AND (NOT $2::boolean OR task_id IS NULL)
 `
 
-// Questions answered back into this execution lose their recipient on abandonment.
-func (q *Queries) DispOpenQuestions(ctx context.Context, executionID *string) ([]string, error) {
-	rows, err := q.db.Query(ctx, dispOpenQuestions, executionID)
+type DispOpenQuestionsParams struct {
+	ExecutionID           *string
+	PreserveTaskQuestions bool
+}
+
+// For host-loss recovery a task question keeps custody of the task and its reply.
+func (q *Queries) DispOpenQuestions(ctx context.Context, arg DispOpenQuestionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, dispOpenQuestions, arg.ExecutionID, arg.PreserveTaskQuestions)
 	if err != nil {
 		return nil, err
 	}

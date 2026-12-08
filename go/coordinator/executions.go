@@ -1750,7 +1750,9 @@ func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandid
 		return "", err
 	}
 	// Record the loss and withdraw questions that need the old turn before executionPut settles its task.
-	asked, err := q.db().DispOpenQuestions(q.ctx(), &id)
+	asked, err := q.db().DispOpenQuestions(q.ctx(), db.DispOpenQuestionsParams{
+		ExecutionID: &id, PreserveTaskQuestions: hostLoss != nil,
+	})
 	if err != nil {
 		return "", err
 	}

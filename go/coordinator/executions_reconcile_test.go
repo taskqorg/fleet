@@ -249,6 +249,7 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 		{name: "host offline", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1}}]}`, close: `{"exitCode":1}`},
 		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "observation does not cover the process close"},
 		{name: "delayed pre-close snapshot", poll: "1 second", outbox: `{"sampledAt":1000,"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "observation does not cover the process close"},
+		{name: "open task question", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`},
 		{name: "unreconciled reply", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "An unreconciled receipt prevents retry"},
 		{name: "unconfirmed publication", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "publishing action has no confirmed forge result"},
 		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1}}]}`, close: `{"exitCode":1}`, uncertainReason: "requests with unconfirmed effects"},
@@ -256,6 +257,7 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, sid, run := newID(), newID(), newID()
+			var question string
 			lifecycleTask(t, e, task, sid, run, "running")
 			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
 			lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
@@ -266,6 +268,11 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`,
 				host, tc.poll, strings.ReplaceAll(tc.outbox, "RUN_ID", run))
 			switch tc.name {
+			case "open task question":
+				question = newID()
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text)
+					VALUES ($1,'agent_question','open',$2,$3,$4,'execution:'||$4,'Choose whether to continue')`,
+					question, task, sid, run)
 			case "unreconciled reply":
 				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data)
 					VALUES ($1,$2,'task-recovery','Reconcile the reply receipt',jsonb_build_object('executionId',$3::text))`,
@@ -293,7 +300,13 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 			if err != nil || state != "failed" || observation != "unconfirmed" || problem != "unknown:abandoned" {
 				t.Fatalf("lost run = %s / %s / %s, %v", state, observation, problem, err)
 			}
-			if tc.uncertainReason != "" {
+			if question != "" {
+				var questionState string
+				err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", question).Scan(&questionState)
+				if err != nil || questionState != "open" || continuations != 0 || turns != 0 || messages != 0 {
+					t.Fatalf("question=%q, continuations=%d, budget=%d, messages=%d (%v)", questionState, continuations, turns, messages, err)
+				}
+			} else if tc.uncertainReason != "" {
 				id := assertTaskRecoveryProblem(t, e, task, "abandoned", tc.uncertainReason)
 				var owner string
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT owner_bot_id FROM problem WHERE id=$1", id).Scan(&owner); err != nil || owner != duty {
