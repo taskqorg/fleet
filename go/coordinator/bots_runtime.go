@@ -302,12 +302,14 @@ func subjectTitle(q *Request, subject string) (string, error) {
 	return threadTitle(subject, ""), nil
 }
 
+var errBotPendingTransition = fail(409, "The bot conversation has a pending profile or project change outside its assigned route.")
+
 // syncBotSessionCompatibility continues the native session when project, workspace, host, profile and account are
 // compatible, and otherwise creates a retained handoff scoped to the bot's execution project.
 func syncBotSessionCompatibility(q *Request, s *agentSession, b *botFull) error {
 	if s.PendingTransition != nil {
 		if !botTransitionMatches(s, b) {
-			return fail(409, "The bot conversation has a pending profile or project change outside its assigned route.")
+			return errBotPendingTransition
 		}
 		return nil
 	}
@@ -387,7 +389,7 @@ func checkTechnicalBlockerSession(q *Request, s *agentSession, b *botFull, proje
 		return err
 	}
 	if !botTransitionMatches(s, b) {
-		return fail(409, "The PM conversation has a pending profile or project change. Resolve its routing prerequisite before asking again.")
+		return errBotPendingTransition
 	}
 	return nil
 }

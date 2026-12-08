@@ -617,6 +617,23 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 		}
 		if earlier {
+			// An incompatible transition can hold older work in the queue. Settle
+			// an ineligible blocker without consuming the earlier message.
+			if technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
+				s, err := sessionLocked(q, sid)
+				if err != nil {
+					return err
+				}
+				if s.PendingTransition != nil && s.BotID != "" {
+					_, err := prepareBotSessionForTurn(q, &s, false, m.ProjectID)
+					if errors.Is(err, errBotPendingTransition) {
+						m.State, queued[i].State, m.Error = "failed", "failed", err.Error()
+						if err := queuedMessagePut(q, &m); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			continue
 		}
 		if a, err := agentActive(q, sid); err != nil {
@@ -729,6 +746,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}()
 		es.End(err)
 		if err != nil {
+			if errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
+				// Keep ordinary work in order until the director reconciles the transition.
+				if m.Error != err.Error() {
+					m.Error = err.Error()
+					if err := queuedMessagePut(q, &m); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if pgCode(err) != "" {
 				return err
 			}

@@ -469,14 +469,17 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 							$2::jsonb) WHERE id=$1`, botSession, jsonBytes(transition))
 						promote(oldTurn)
 						promote("")
-						var kept, open bool
+						var kept, open, earlierQueued bool
 						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
 							SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
 							WHERE m.request_id=$1 AND m.state='failed' AND m.execution_id IS NULL
 							AND s.payload->'pendingTransition'=$3::jsonb
-							), EXISTS (SELECT 1 FROM question WHERE id=$2 AND state='open')`,
-							"blocker:"+reply.Id, reply.Id, jsonBytes(transition)).Scan(&kept, &open); err != nil || !kept || !open {
-							t.Fatalf("incompatible transition preserved = %t and blocker still open = %t, %v", kept, open, err)
+							), EXISTS (SELECT 1 FROM question WHERE id=$2 AND state='open'),
+							EXISTS (SELECT 1 FROM queued_message WHERE session_id=$4 AND request_id='older-work'
+							  AND state='queued' AND execution_id IS NULL)`,
+							"blocker:"+reply.Id, reply.Id, jsonBytes(transition), botSession).Scan(&kept, &open, &earlierQueued); err != nil ||
+							!kept || !open || !earlierQueued {
+							t.Fatalf("transition preserved = %t, blocker open = %t, older work queued = %t, %v", kept, open, earlierQueued, err)
 						}
 						return
 					}
