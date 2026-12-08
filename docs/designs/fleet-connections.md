@@ -149,6 +149,14 @@ A successful read returns GitHub's combined `state`, including `pending` when th
 
 Missing or invalid path fields return Fleet HTTP 400 `bad-request` before any GitHub request. A GitHub rejection carries the provider status, for example `provider-404` when the PR is absent or outside the connection's visibility.
 
+#### GitHub workflow runs by head SHA
+
+`github.workflow_runs_sha` reads up to 100 runs of one workflow filtered by event and exact head commit. Send all five fields as strings. Use the owner and bare repository name separately, and use a workflow filename or a quoted numeric workflow ID. Each of these three fields is a single segment of ASCII letters, digits, underscores, periods or hyphens. Fleet rejects `.` and `..`. The event uses lowercase ASCII letters and underscores, such as `pull_request`. The SHA is the full 40-character lowercase hexadecimal head commit SHA.
+
+For example, `{"owner":"taskqorg","repo":"fleet","workflow":"ci.yml","event":"pull_request","sha":"6d210ec9d3496072303391f7bdc9f1ec09d9269e"}`.
+
+Fleet returns HTTP 400 `bad-request` for missing or invalid path or filter fields before it calls GitHub. An upstream rejection carries the provider status, for example `provider-404` for a workflow GitHub cannot find or expose to the connection. [GitHub workflow runs API](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+
 ### 6. Accounting and budgets
 
 *   Prices for `estimated` money live in the price table ([fleet-analytics.md](fleet-analytics.md#price-table)); a catalogue tool with a fixed vendor price gets its entry with its catalogue entry. A typed-decision provider (yes/no and pick-one answers with probabilities, unit `input_tokens`) is one such catalogue entry.

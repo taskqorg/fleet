@@ -216,6 +216,34 @@ func TestGitHubFileAtSchema(t *testing.T) {
 	}
 }
 
+// Agents need the gateway's argument rules in the published workflow lookup declaration.
+func TestGitHubWorkflowRunsSHASchema(t *testing.T) {
+	const name = "workflow_runs_sha"
+	tool := snapshotProviders()["github"].Tools[name]
+	spec := connectionToolSpec(name, tool)
+	var schema struct {
+		Required   []string
+		Properties map[string]struct {
+			Type, Pattern, Description string
+			Not                        struct{ Enum []string }
+		}
+	}
+	if err := json.Unmarshal(spec.InputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"owner", "repo", "workflow", "event", "sha"} {
+		p := schema.Properties[field]
+		if !slices.Contains(schema.Required, field) || p.Type != "string" || p.Pattern == "" || p.Pattern != tool.PathPatterns[field] || p.Description == "" {
+			t.Errorf("%s must be a required string describing the gateway pattern %q, got %+v", field, tool.PathPatterns[field], p)
+		}
+	}
+	for _, field := range []string{"owner", "repo", "workflow"} {
+		if !slices.Equal(schema.Properties[field].Not.Enum, []string{".", ".."}) {
+			t.Errorf("%s must exclude dot segments", field)
+		}
+	}
+}
+
 // Agents must see the exact SHA contract before submitting a comparison.
 func TestGitHubCompareCommitsSchema(t *testing.T) {
 	tool := snapshotProviders()["github"].Tools["compare_commits"]
