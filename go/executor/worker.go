@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -418,6 +419,8 @@ func runWorker(args []string) error {
 		sendReply(workerStartReply{Ok: false, FailReason: "worker lock held: " + err.Error()})
 		return err
 	}
+	// A poller that replaced itself in place reaps this worker by pid (reapReattachedWorker).
+	_ = os.WriteFile(filepath.Join(workerDir, "worker.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 
 	evFile, err := os.OpenFile(filepath.Join(workerDir, "events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -1250,6 +1253,28 @@ func workerSteer(sock, cid, text string) bool {
 	return err == nil && resp.Ok
 }
 
+// reapReattachedWorker waits for a worker that an earlier image of this process started. After an in-place replacement
+// the worker is still this process's child and nothing else waits for it, so it would stay a zombie. A pid that is not
+// our child fails at once.
+func reapReattachedWorker(workerDir string) {
+	b, err := os.ReadFile(filepath.Join(workerDir, "worker.pid"))
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 1 {
+		return
+	}
+	errtrack.Go("worker.reap", func() {
+		var ws unix.WaitStatus
+		for {
+			if _, err := unix.Wait4(pid, &ws, 0, nil); err != unix.EINTR {
+				return
+			}
+		}
+	})
+}
+
 // workerLockAlive checks whether worker.lock is currently held by a running run-worker.
 func workerLockAlive(workerDir string) (alive bool, err error) {
 	lockPath := filepath.Join(workerDir, "worker.lock")
@@ -1569,15 +1594,10 @@ func (s baseEnvState) restore() {
 // selfExecTarget returns the resolved current/fleet-executor binary path when this poller runs inside a versioned
 // release tree and current now points to another installed release.
 func selfExecTarget() string {
-	self, err := os.Executable()
-	if err != nil {
+	if selfPath == "" {
 		return ""
 	}
-	resolvedSelf, err := filepath.EvalSymlinks(self)
-	if err != nil {
-		return ""
-	}
-	return selfExecTargetFrom(resolvedSelf)
+	return selfExecTargetFrom(selfPath)
 }
 
 func selfExecTargetFrom(resolvedSelf string) string {

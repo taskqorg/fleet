@@ -292,7 +292,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if version != "dev" && runtime.GOOS != "windows" {
-		if err := updatedrain.Listen(reqCtx, "coordinator", &a.updateDrain, a.updateIdle); err != nil {
+		if err := updatedrain.Listen(reqCtx, "coordinator", &a.updateDrain, a.updateIdle, nil); err != nil {
 			log.Printf("coordinator: update drain listener: %v", err)
 		}
 	}

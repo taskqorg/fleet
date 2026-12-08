@@ -296,7 +296,7 @@ func runExecutor() error {
 		return nil
 	}
 	if version != "dev" {
-		if err := updatedrain.Listen(stopCtx, "executor", &e.updateDrain, e.updateIdle); err != nil {
+		if err := updatedrain.Listen(stopCtx, "executor", &e.updateDrain, e.updateIdle, e.activateIdle); err != nil {
 			fmt.Fprintln(os.Stderr, "executor: update drain listener:", err)
 		}
 	}
