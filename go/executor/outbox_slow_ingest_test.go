@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Requirement: an outbox row the coordinator needs longer than the heartbeat deadline to ingest is delivered by one
@@ -114,4 +115,25 @@ func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
 	if count(db, "outbox") != 0 || !slices.Equal(stored, []string{closed.Id, "completed"}) {
 		t.Fatalf("pending=%d stored=%v", count(db, "outbox"), stored)
 	}
+}
+
+func TestProjectOperationsRecordsSuccessfulDeliveryLatency(t *testing.T) {
+	const delay = 100 * time.Millisecond
+	var spans []*obs.Span
+	obs.SetSink(func(span *obs.Span) { spans = append(spans, span) })
+	t.Cleanup(func() { obs.SetSink(nil) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	route := contract.RouteProjectOperations.Path
+	if a := sendWithClient(t.Context(), outboxClient, server.URL, "invented-token", route, route, M{}); a.kind != answerOK {
+		t.Fatalf("project operation: %+v", a)
+	}
+	if len(spans) != 1 || spans[0].Name != "POST "+route || spans[0].Outcome != obs.OK ||
+		spans[0].Attrs["http.route"] != route || time.Duration(spans[0].DurationNs) < delay {
+		t.Fatalf("latency spans: %+v", spans)
+	}
+	t.Logf("%s successful fixture delivery %s", route, time.Duration(spans[0].DurationNs).Round(time.Millisecond))
 }

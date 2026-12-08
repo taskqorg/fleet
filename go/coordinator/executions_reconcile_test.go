@@ -61,8 +61,8 @@ func TestStalledTurnShutdownRequestsHostCleanupOnce(t *testing.T) {
 	}
 	old := time.Now().Add(-2 * time.Hour)
 	exec(`INSERT INTO host_observation (id,last_seen_at,payload) VALUES
-	 ('windows',now(),'{"activeExecutions":["stalled","still-working","closed","recent"]}')`)
-	for _, id := range []string{"stalled", "still-working", "closed", "recent"} {
+	 ('windows',now(),'{"activeExecutions":["stalled","still-working","closed","recent","close-queued"],"outbox":{"depth":1,"executions":[{"executionId":"close-queued","terminalQueued":true}]}}')`)
+	for _, id := range []string{"stalled", "still-working", "closed", "recent", "close-queued"} {
 		exec(`INSERT INTO execution (id,kind,state,observation,harness,host_id,last_seen_at,data)
 		 VALUES ($1,'agent_run','running','confirmed','codex','windows',$2,'{}')`, id, old)
 		exec(`INSERT INTO command (id,execution_id,host_id,kind,status,payload)
@@ -70,7 +70,7 @@ func TestStalledTurnShutdownRequestsHostCleanupOnce(t *testing.T) {
 		exec(`INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
 		 VALUES ($1||'-reject',$1,false,'outbox.failed',1,$2,'{"data":{"route":"/api/hosts/events"}}')`, id, old)
 	}
-	for _, id := range []string{"stalled", "closed", "recent"} {
+	for _, id := range []string{"stalled", "closed", "recent", "close-queued"} {
 		at := old
 		if id == "recent" {
 			at = time.Now()

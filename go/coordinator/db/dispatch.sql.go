@@ -1303,6 +1303,8 @@ WHERE e.kind='agent_run' AND e.state='running' AND e.observation='confirmed'
  AND e.last_seen_at < now() - make_interval(secs => $2::float8)
  AND h.last_seen_at > now() - interval '300 seconds'
  AND h.payload->'activeExecutions' ? e.id
+ AND NOT coalesce(h.payload->'outbox'->'executions' @> jsonb_build_array(
+  jsonb_build_object('executionId',e.id,'terminalQueued',true)),false)
  AND EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND NOT ev.delta AND ev.type='outbox.failed'
   AND ev.payload->'data'->>'route'='/api/hosts/events')
  AND EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND NOT ev.delta AND ev.type='turn.completed'
