@@ -23,6 +23,30 @@ func (q *Queries) LifecycleDecisionSweepEnd(ctx context.Context) (int64, error) 
 	return column_1, err
 }
 
+const lostRunPublishingUnconfirmed = `-- name: LostRunPublishingUnconfirmed :one
+SELECT EXISTS (
+ SELECT 1 FROM command c
+ WHERE c.kind='publishing' AND c.tombstoned_at IS NULL
+ AND c.payload->'payload'->>'sourceExecutionId'=$1::text
+ AND c.payload->'payload'->>'action' NOT IN ('status','capabilities')
+ AND (c.handed_out OR c.status<>'stopped')
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log a WHERE a.target LIKE 'publishing:%' AND a.project_id=c.project_id
+  AND a.value->>'commandId'=c.id AND a.field=c.payload->'payload'->>'action'
+  AND coalesce(a.value->>'error','')=''
+ )
+)::boolean
+`
+
+// A publisher can outlive the originating run. A terminal host receipt alone
+// does not establish whether the forge mutation happened.
+func (q *Queries) LostRunPublishingUnconfirmed(ctx context.Context, executionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, lostRunPublishingUnconfirmed, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
 SELECT decision.id,decision.seq,decision.project_id,decision.reason FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq

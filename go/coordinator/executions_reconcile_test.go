@@ -232,6 +232,84 @@ func TestReconcileHostSilentBeforeBundledCloseArrives(t *testing.T) {
 	}
 }
 
+// The lost-run pass itself must hand off custody. A later task wake, duty
+// turn or person sending a message cannot satisfy this check.
+func TestReconcileHostLostTaskContinuation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	const duty = "host-loss-duty"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES($1,'fleet',$2,1)", duty, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, duty)
+	for _, tc := range []struct {
+		name, poll, outbox, close, uncertainReason string
+	}{
+		{name: "host missing", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":1}`},
+		{name: "host offline", poll: "2 hours", outbox: `{"executions":[]}`, close: `{"exitCode":1}`},
+		{name: "unreconciled reply", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "An unreconciled receipt prevents retry"},
+		{name: "unconfirmed publication", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "publishing action has no confirmed forge result"},
+		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"lost-outbox","depth":2,"terminalQueued":true}]}`, close: `{"exitCode":1}`, uncertainReason: "requests with unconfirmed effects"},
+		{name: "completed turn", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":0,"turnCompleted":true}`, uncertainReason: "outcome is unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, sid, run := newID(), newID(), newID()
+			if tc.name == "pending outbox work" {
+				run = "lost-outbox"
+			}
+			lifecycleTask(t, e, task, sid, run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+			lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
+				VALUES ($1||'-close',$1,false,'process.closed',1,now()-interval '1 hour',jsonb_build_object('data',$2::jsonb))`, run, tc.close)
+			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
+				VALUES ($1,now()-$2::interval,jsonb_build_object('activeExecutions','[]'::jsonb,'outbox',$3::jsonb))
+				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host, tc.poll, tc.outbox)
+			switch tc.name {
+			case "unreconciled reply":
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data)
+					VALUES ($1,$2,'task-recovery','Reconcile the reply receipt',jsonb_build_object('executionId',$3::text))`,
+					newID(), taskRecoveryCause(task, "reply"), run)
+			case "unconfirmed publication":
+				job := newID()
+				lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,host_id) VALUES($1,'host_job','succeeded',$2)", job, host)
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload)
+					VALUES ($1,$2,$3,'publishing','completed',true,
+						jsonb_build_object('payload',jsonb_build_object('sourceExecutionId',$4::text,'action','publish_draft')))`, newID(), job, host, run)
+			}
+
+			if err := reconcileLostExecutions(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			var state, observation, problem string
+			var continuations, turns, messages int
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,observation::text,problem,
+				(SELECT count(*) FROM execution n JOIN message m ON m.execution_id=n.id
+				 WHERE n.task_id=$2 AND n.session_id=$3 AND n.state='preparing'
+				 AND m.source='wake' AND m.sent_by='Fleet' AND m.request_id='recover:host-loss:'||$1),
+				coalesce((SELECT turns FROM task_recovery WHERE task_id=$2),0),
+				(SELECT count(*) FROM message WHERE session_id=$3)
+				FROM execution WHERE id=$1`, run, task, sid).Scan(&state, &observation, &problem, &continuations, &turns, &messages)
+			if err != nil || state != "failed" || observation != "unconfirmed" || problem != "unknown:abandoned" {
+				t.Fatalf("lost run = %s / %s / %s, %v", state, observation, problem, err)
+			}
+			if tc.uncertainReason != "" {
+				id := assertTaskRecoveryProblem(t, e, task, "abandoned", tc.uncertainReason)
+				var owner string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT owner_bot_id FROM problem WHERE id=$1", id).Scan(&owner); err != nil || owner != duty {
+					t.Fatalf("recovery Problem owner = %q, %v, want %q", owner, err, duty)
+				}
+				if continuations != 0 || turns != 0 || messages != 0 {
+					t.Fatalf("uncertain run admitted work: continuations=%d, budget=%d, messages=%d", continuations, turns, messages)
+				}
+				runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+				assertTaskRecoveryProblem(t, e, task, "abandoned", tc.uncertainReason)
+			} else if continuations != 1 || turns != 1 || messages != 1 {
+				t.Fatalf("continuations=%d, budget=%d, messages=%d, want one of each", continuations, turns, messages)
+			}
+		})
+	}
+}
+
 func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	e.registerHost(t, "windows")

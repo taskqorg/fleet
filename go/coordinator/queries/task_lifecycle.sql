@@ -80,6 +80,22 @@ SELECT EXISTS (
    AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%')
 )::boolean;
 
+-- name: LostRunPublishingUnconfirmed :one
+-- A publisher can outlive the originating run. A terminal host receipt alone
+-- does not establish whether the forge mutation happened.
+SELECT EXISTS (
+ SELECT 1 FROM command c
+ WHERE c.kind='publishing' AND c.tombstoned_at IS NULL
+ AND c.payload->'payload'->>'sourceExecutionId'=sqlc.arg(execution_id)::text
+ AND c.payload->'payload'->>'action' NOT IN ('status','capabilities')
+ AND (c.handed_out OR c.status<>'stopped')
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log a WHERE a.target LIKE 'publishing:%' AND a.project_id=c.project_id
+  AND a.value->>'commandId'=c.id AND a.field=c.payload->'payload'->>'action'
+  AND coalesce(a.value->>'error','')=''
+ )
+)::boolean;
+
 -- name: TaskSupersededDeliveryReplyProblems :many
 -- A confirmed pre-install follow-up can supersede an old ownership refusal.
 -- Conflicting receipts and owner-only answers keep their recovery route.

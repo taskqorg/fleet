@@ -889,7 +889,11 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 	if dutyReason != "" {
 		input += "\n\nDuty bot's recovery reason:\n" + dutyReason
 	}
-	continued, err := submitTaskContinuation(q, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input)
+	return admitBudgetedTaskContinuation(q, t, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input, progress)
+}
+
+func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string) (*agentExecution, error) {
+	continued, err := submitTaskContinuation(q, s, requestID, input)
 	if err != nil || continued == nil {
 		return continued, err
 	}
