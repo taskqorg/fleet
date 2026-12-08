@@ -39,7 +39,7 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
 		everyWake(ctx, "task-lifecycle-audit", time.Minute, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
+			return errors.Join(auditTaskBlockers(ctx, a, time.Now()), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
 		})
 	})
 }

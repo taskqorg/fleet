@@ -621,6 +621,8 @@ FROM task t LEFT JOIN task_delivery_result p ON t.id = p.task_id
 CROSS JOIN LATERAL (VALUES (p.proof->>'url'), (btrim(t.result_destination)),
  (btrim(t.completion_requirements->>'prUrl')), (btrim(t.completion_requirements->>'pullRequest'))) AS link(url)
 WHERE t.project_id = sqlc.arg(project_id) AND t.state IN ('queued','in_progress','waiting')
+ AND (NOT sqlc.arg(blockers_only)::boolean OR EXISTS (SELECT 1 FROM question q
+  WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL AND q.data->>'blocker'='technical'))
  AND t.tombstoned_at IS NULL AND starts_with(link.url, sqlc.arg(prefix)::text)
  AND substring(link.url FROM length(sqlc.arg(prefix)::text) + 1) ~ '^[0-9]{1,12}$'
 ORDER BY iid;

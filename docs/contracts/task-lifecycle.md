@@ -108,6 +108,12 @@ Use `blocker: "technical"` for technical and routing questions. An eligible bot 
 
 An open blocker question fences automatic recovery. An authorized answer uses the existing durable reply wake to continue the asking session once when eligible. Transient failures remain eligible for bounded recovery.
 
+The recorded asker may withdraw an open question with a reason. An execution may also withdraw a question asked in the same task session while both task and project still match. Fleet audits the withdrawal and settles the task through its durable wake. A technical blocker can also be withdrawn by its assigned PM or its re-addressed director. Other decision authorities still apply.
+
+When a bot finishes a confirmed turn prompted by a technical blocker without answering, Fleet records the unanswered pass and the bot's stated reason if available on the task question. After 30 minutes from the ask by default (`FLEET_BLOCKER_QUESTION_TIMEOUT_MS`), Fleet re-addresses the open technical blocker to the creating task director with current project access. Fleet routes to the owner if that director cannot act or leaves the blocker unanswered for another response interval. The re-addressed director can answer or withdraw it. Escalation keeps the question open and retains its audit history.
+
+A confirmed merge, closure or passing required pipeline for linked delivery wakes the PM in the task conversation once per request head and milestone. The wake states the observed change and asks the PM to withdraw an obsolete blocker with a reason. A PM admitted for this wake may settle the obsolete blocker even if timeout routing has since handed it to the director. Fleet retains the fact on the question and still applies the timeout. A delivery observation confers no publishing permission.
+
 Artifact progress requires stored, required original deliverables linked to the task. Workers mark actual deliverables as required and keep diagnostic material, including blocker reports, optional. Verified review, delivery, answers and completed dependencies can also establish progress.
 
 Before retry, check external `worker_done.blockedConnection` reports against current grants and the session profile. An executor-provided server such as `fleet` follows normal bounded recovery and keeps its own operation-level access checks. Tell the owner the project and missing connection or tool for confirmed external gaps. Cross-project diagnosis needs its own read grant.

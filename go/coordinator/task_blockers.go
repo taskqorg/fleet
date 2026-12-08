@@ -1,0 +1,330 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
+	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) && row.ProjectID != nil {
+		return false, nil
+	}
+	if q.agent == "" && q.caller == nil && fullAccess(q.person) {
+		return true, nil
+	}
+	if row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindOperatorDecision {
+		return false, nil
+	}
+	if row.AskedBy != nil && *row.AskedBy == actor(q, "") {
+		return true, nil
+	}
+	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
+		if row.TaskID != nil && row.SessionID != nil && row.ExecutionID != nil && deref(row.AskedBy) == "execution:"+*row.ExecutionID {
+			link, err := q.db().TaskExecutionLink(q.ctx(), eid)
+			if err != nil {
+				return false, err
+			}
+			if deref(link.SessionID) == *row.SessionID && deref(link.TaskID) == *row.TaskID && deref(link.ProjectID) == deref(row.ProjectID) {
+				return true, nil
+			}
+		}
+	}
+	data, err := taskBlockerDataOf(row)
+	if err != nil || data.Blocker != "technical" {
+		return false, err
+	}
+	if allowed, err := technicalBlockerMayAnswer(q, row, data); err != nil || allowed {
+		return allowed, err
+	}
+	// An admitted delivery pass can withdraw the obsolete blocker even if its timeout handed it over.
+	eid, ok := strings.CutPrefix(q.agent, "execution:")
+	if !ok || len(data.BlockerDelivery) == 0 || data.BlockerBot == "" {
+		return false, nil
+	}
+	return q.db().TaskBlockerAdmittedDeliveryPass(q.ctx(), db.TaskBlockerAdmittedDeliveryPassParams{
+		Execution: eid, Bot: data.BlockerBot, ProjectID: deref(row.ProjectID), QuestionID: row.ID,
+	})
+}
+
+func taskBlockerDataOf(row db.Question) (questionData, error) {
+	var data questionData
+	err := lenientDecode(row.Data, &data)
+	return data, err
+}
+
+func technicalBlockerMayAnswer(q *Request, row db.Question, data questionData) (bool, error) {
+	if humanFleetOwner(q) {
+		return true, nil
+	}
+	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) {
+		return false, nil
+	}
+	holder := deref(row.AddressedTo)
+	if botID, bot := strings.CutPrefix(holder, "bot:"); bot {
+		eid, run := strings.CutPrefix(q.agent, "execution:")
+		if !run {
+			return false, nil
+		}
+		id, err := q.db().ExecutionBotID(q.ctx(), eid)
+		return id != "" && id == botID, err
+	}
+	return data.BlockerBot != "" && holder != "" && q.agent == "" && q.person.Email == holder &&
+		(q.person.MachineProjects == nil || machineGrantPermits(q.person, "questions_answer")), nil
+}
+
+func blockerQuestionTimeout() time.Duration {
+	return max(time.Millisecond, envMs("FLEET_BLOCKER_QUESTION_TIMEOUT_MS", 30*60*1000))
+}
+
+func auditTaskBlockers(ctx context.Context, a *App, now time.Time) error {
+	var rows []db.Question
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		rows, err = q.db().TaskOpenTechnicalBlockers(q.ctx(), nil)
+		return err
+	}); err != nil {
+		return err
+	}
+	var failed error
+	for _, candidate := range rows {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			row, err := q.db().TaskQuestionForAnswer(q.ctx(), candidate.ID)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.State != db.QuestionStateOpen || row.TombstonedAt != nil) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return reconcileTaskBlocker(q, row, now)
+		}))
+	}
+	return failed
+}
+
+func reconcileTaskBlocker(q *Request, row db.Question, now time.Time) error {
+	data, err := taskBlockerDataOf(row)
+	if err != nil {
+		return err
+	}
+	botID := firstString(data.BlockerBot, strings.TrimPrefix(deref(row.AddressedTo), "bot:"))
+	if botID == "" || (data.BlockerBot == "" && !strings.HasPrefix(deref(row.AddressedTo), "bot:")) {
+		return nil
+	}
+	t, err := taskLoad(q, deref(row.TaskID))
+	if errors.Is(err, errNotFound) || err == nil && (!openTask[string(t.State)] || deref(t.ProjectID) != deref(row.ProjectID)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	pass, err := q.db().TaskBlockerLastPass(q.ctx(), db.TaskBlockerLastPassParams{BotID: botID, ProjectID: deref(row.ProjectID), QuestionID: row.ID, TaskID: deref(row.TaskID)})
+	if err == nil && data.UnansweredExecution != pass.ID {
+		reason := pass.Summary
+		if strings.TrimSpace(reason) == "" {
+			reason, err = q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{ExecutionID: &pass.ID, Completed: pass.State == db.ExecutionStateSucceeded})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if strings.TrimSpace(reason) == "" {
+			reason = "The bot ended without recording an answer or a reason."
+		}
+		if err := q.db().TaskBlockerPassRecord(q.ctx(), db.TaskBlockerPassRecordParams{ID: row.ID, Execution: pass.ID, Reason: reason}); err != nil {
+			return err
+		}
+		if err := audit(q, "question:"+row.ID, "unansweredExecution", optStr(data.UnansweredExecution), pass.ID,
+			auditExtra{ProjectID: row.ProjectID, Reason: reason}); err != nil {
+			return err
+		}
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	// Startup can recover a recent merge even if it has fallen out of the provider's list.
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err == nil {
+		pr, err := retainedDelivery(proof)
+		if err != nil {
+			return err
+		}
+		fact, observed := taskBlockerDeliveryFact(pr, deliveryEvidence{})
+		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if now.Before(row.AskedAt.Add(blockerQuestionTimeout())) {
+		return nil
+	}
+	owner := ownerEmail(q)
+	if owner == "" || owner == deref(row.AddressedTo) {
+		return nil
+	}
+	// RequestedBy retains the creating director when execution custody is taken by another operator.
+	director := firstString(deref(t.RequestedBy), deref(t.DirectedBy))
+	holder := owner
+	if director != "" && director != owner &&
+		(data.BlockerRoutedAt.IsZero() || now.Before(data.BlockerRoutedAt.Add(blockerQuestionTimeout()))) {
+		p, err := resolveAccessTx(q.ctx(), q.tx, director)
+		var denied *HTTPError
+		if err != nil && !(errors.As(err, &denied) && denied.Code == 403) {
+			return err
+		}
+		if err == nil && mayAccessProjectID(p, deref(row.ProjectID)) && !isViewer(p) &&
+			(p.MachineProjects == nil || machineGrantPermits(p, "questions_answer")) {
+			holder = director
+		}
+	}
+	if holder == deref(row.AddressedTo) {
+		return nil
+	}
+	if err := q.db().TaskBlockerRoute(q.ctx(), db.TaskBlockerRouteParams{ID: row.ID, Holder: &holder, Bot: botID, RoutedAt: tstz(now)}); err != nil {
+		return err
+	}
+	return audit(q, "question:"+row.ID, "addressedTo", row.AddressedTo, holder, auditExtra{
+		ProjectID: row.ProjectID, Reason: "The technical blocker remained unanswered past the response deadline.",
+	})
+}
+
+func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, observed time.Time, fact string) error {
+	if fact == "" || observed.IsZero() || pr.URL == "" || !validCommitSHA(pr.HeadSHA) {
+		return nil
+	}
+	rows, err := q.db().TaskOpenTechnicalBlockers(q.ctx(), &taskID)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range rows {
+		row, err := q.db().TaskQuestionForAnswer(q.ctx(), candidate.ID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.State != db.QuestionStateOpen || row.TombstonedAt != nil || observed.Before(row.AskedAt)) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		data, err := taskBlockerDataOf(row)
+		if err != nil {
+			return err
+		}
+		key := sha256Text(pr.URL + "\x00" + pr.HeadSHA + "\x00" + fact)
+		if _, seen := data.BlockerDelivery[key]; seen {
+			continue
+		}
+		botID := data.BlockerBot
+		if id, ok := strings.CutPrefix(deref(row.AddressedTo), "bot:"); ok {
+			botID = id
+		}
+		if botID == "" {
+			continue
+		}
+		if err := acquireTxLock(q, "bot:"+botID); err != nil {
+			return err
+		}
+		b, err := readBotFull(q, botID)
+		if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != deref(row.ProjectID) || b.Paused) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := botAuthorityCheck(q, &b); err != nil {
+			var denied *HTTPError
+			if errors.As(err, &denied) && denied.Code < 500 {
+				continue
+			}
+			return err
+		}
+		reason := fmt.Sprintf("%s · %s", fact, pr.URL)
+		_, _, sent, err := admitBotWake(q, &b, botWakeReq{
+			Cause: "needs_you", DedupKey: "blocker-delivery:" + row.ID + ":" + key, Thread: "task:" + taskID,
+			Text:   fmt.Sprintf("Fleet observed %s for technical blocker %s. Check the current question and delivery. If the blocker is obsolete, use questions_withdraw with the question ID and a reason.", reason, deref(row.Code)),
+			SentBy: "Fleet", Source: "trigger", CheckPause: true,
+		})
+		if err != nil {
+			return err
+		}
+		if sent {
+			if err := q.db().TaskBlockerDeliveryRecord(q.ctx(), db.TaskBlockerDeliveryRecordParams{ID: row.ID, Key: key, Reason: reason}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Publishing receipts cover exact-head status and closures observed outside periodic delivery reads.
+func observePublishingTaskBlockers(q *Request, b *contract.PublishingHostRecord, observed time.Time) error {
+	if deref(b.Action) != "status" && deref(b.Action) != "close_pr" {
+		return nil
+	}
+	var fact string
+	switch strings.ToLower(b.State) {
+	case "merged":
+		fact = "the change request merged"
+	case "closed":
+		fact = "the change request closed"
+	case "open", "opened":
+		pipeline := publishingFacts(*b).HeadPipeline
+		if pipeline != nil && pipeline.SHA == b.HeadSha && pipeline.Status == "success" ||
+			b.Provider == "github" && strings.EqualFold(deref(b.ChecksState), "SUCCESS") {
+			fact = "the required pipeline passed"
+		}
+	}
+	if fact == "" || !validCommitSHA(b.HeadSha) {
+		return nil
+	}
+	pr := deliveryMergedPR{Repo: b.Repo, Branch: b.Branch, HeadSHA: b.HeadSha, URL: b.Url, Number: b.Number}
+	matches, err := findTaskDeliveryMatches(q, []deliveryMergedPR{pr})
+	if err != nil {
+		return err
+	}
+	for _, match := range matches {
+		if match.projectID == deref(b.ProjectId) {
+			if err := observeTaskBlockerDelivery(q, match.taskID, pr, observed, fact); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func taskBlockerDeliveryFact(pr deliveryMergedPR, ci deliveryEvidence) (string, time.Time) {
+	switch {
+	case pr.Stage == "ambiguous":
+		return "", time.Time{}
+	case pr.MergedAt != "":
+		at, _ := time.Parse(time.RFC3339, pr.MergedAt)
+		return "the change request merged", at
+	case pr.Stage == "closed":
+		at, _ := time.Parse(time.RFC3339, pr.ClosedAt)
+		return "the change request closed", at
+	}
+	if r, ok := ci.Changes[pr.Number]; ok && !r.Closed && r.Branch == pr.Branch && r.Head == pr.HeadSHA &&
+		r.Pipeline != nil && r.Pipeline.SHA == pr.HeadSHA && r.Pipeline.Status == "success" {
+		at, _ := time.Parse(time.RFC3339, r.Pipeline.UpdatedAt)
+		return "the required pipeline passed", at
+	}
+	// Fleet's public repository requires the ci.yml workflow. A successful unrelated workflow
+	// or an auto-merge flag is insufficient. Consider the latest attempt, including active runs.
+	if pr.Repo == githubPublicRepo {
+		var latest ghRun
+		for _, run := range ci.Runs {
+			if run.HeadSHA == pr.HeadSHA && run.Branch == pr.Branch && strings.SplitN(run.Path, "@", 2)[0] == ".github/workflows/ci.yml" &&
+				(run.ID > latest.ID || run.ID == latest.ID && run.Attempt > latest.Attempt) {
+				latest = run
+			}
+		}
+		if latest.Status == "completed" && latest.Conclusion == "success" {
+			at, _ := time.Parse(time.RFC3339, latest.UpdatedAt)
+			return "the required pipeline passed", at
+		}
+	}
+	return "", time.Time{}
+}

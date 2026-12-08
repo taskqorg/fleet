@@ -63,6 +63,7 @@ type deliveryMergedPR struct {
 	HeadSHA           string                  `json:"headSha,omitempty"`
 	MergeSHA          string                  `json:"mergeSha,omitempty"`
 	OpenedAt          string                  `json:"openedAt,omitempty"`
+	ClosedAt          string                  `json:"closedAt,omitempty"`
 	MergedAt          string                  `json:"mergedAt"`
 	Stage             string                  `json:"stage"`
 	Release           string                  `json:"release,omitempty"`
@@ -188,6 +189,7 @@ type ghPull struct {
 	Commits   int        `json:"commits"`
 	CreatedAt string     `json:"created_at"`
 	UpdatedAt string     `json:"updated_at"`
+	ClosedAt  string     `json:"closed_at"`
 	MergedAt  *string    `json:"merged_at"`
 	MergeSHA  string     `json:"merge_commit_sha"`
 	AutoMerge any        `json:"auto_merge"`
@@ -220,6 +222,7 @@ type ghRun struct {
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
 	Workflow   int64  `json:"workflow_id"`
+	Path       string `json:"path,omitempty"`
 }
 type ghRelease struct {
 	Tag       string `json:"tag_name"`
@@ -258,9 +261,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 	preflightCtx, preflight := deliverySpan(ctx, "preflight")
 	ui := uiServed()
 	type gitLabScope struct {
-		deployment         gitLabDeployment
+		deployment         *gitLabDeployment
 		branch, connection string
-		linked             []int64
+		linked, blockers   []int64
 	}
 	type target struct {
 		gitLabScopes map[string]gitLabScope
@@ -318,14 +321,26 @@ func deliveryPass(ctx context.Context, a *App) error {
 					if !slices.Contains(t.projects, id) {
 						t.projects = append(t.projects, id)
 					}
-					if deploy != nil {
-						prefix := "https://" + ref.Host + "/" + ref.Slug + "/-/merge_requests/"
-						linked, err := q.db().TaskLinkedGitLabMRs(q.ctx(), db.TaskLinkedGitLabMRsParams{ProjectID: &id, Prefix: prefix})
-						if err != nil {
-							return err
+					prefix := "https://" + ref.Host + "/" + ref.Slug + "/-/merge_requests/"
+					params := db.TaskLinkedGitLabMRsParams{ProjectID: &id, Prefix: prefix, BlockersOnly: deploy == nil}
+					linked, err := q.db().TaskLinkedGitLabMRs(q.ctx(), params)
+					if err != nil {
+						return err
+					}
+					if deploy != nil || len(linked) > 0 {
+						params.BlockersOnly = true
+						blockers := linked
+						if deploy != nil {
+							blockers, err = q.db().TaskLinkedGitLabMRs(q.ctx(), params)
+							if err != nil {
+								return err
+							}
 						}
-						t.gitLabScopes[id] = gitLabScope{deployment: *deploy, connection: spec.Connection,
-							branch: firstString(deploy.Branch, spec.DefaultBranch, "main"), linked: linked}
+						scope := gitLabScope{deployment: deploy, connection: spec.Connection, linked: linked, blockers: blockers}
+						if deploy != nil {
+							scope.branch = firstString(deploy.Branch, spec.DefaultBranch, "main")
+						}
+						t.gitLabScopes[id] = scope
 					}
 					continue
 				}
@@ -468,11 +483,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 					args["project_id"] = projParam
 					return gitlabRead(ctx, a, project, t.host, t.owner, scope.connection, tool, args)
 				}
-				extra := readLinkedGitLabMerges(pollCtx, read, t.host, t.slug, scope.linked, r.delivered, gl.open)
+				extra := readLinkedGitLabRequests(pollCtx, read, t.host, t.slug, scope.linked, scope.blockers, r.delivered, r.ci.Changes)
 				r.delivered = append(r.delivered, extra...)
+				if scope.deployment == nil {
+					continue
+				}
 				candidates, err := gitLabInstallationCandidates(pollCtx, a, project, r.delivered)
 				if err == nil {
-					r.gitLabInstalls[project], err = observeGitLabInstallation(pollCtx, read, scope.deployment, scope.branch, candidates, gitLabHealthSHA)
+					r.gitLabInstalls[project], err = observeGitLabInstallation(pollCtx, read, *scope.deployment, scope.branch, candidates, gitLabHealthSHA)
 				}
 				if err != nil {
 					log.Printf("delivery %s GitLab installation for %s: %v", t.slug, project, err)
@@ -858,7 +876,7 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 	for _, p := range g.closed {
 		if p.MergedAt == nil {
 			merged = append(merged, deliveryMergedPR{Repo: repo, Number: p.Number, URL: p.URL,
-				Branch: p.Head.Ref, HeadSHA: p.Head.SHA, Stage: "closed"})
+				Branch: p.Head.Ref, HeadSHA: p.Head.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(p.ClosedAt)})
 			continue
 		}
 		m := *p.MergedAt
@@ -995,6 +1013,7 @@ type glMR struct {
 	WorkInProgress            bool          `json:"work_in_progress"`
 	CreatedAt                 string        `json:"created_at"`
 	UpdatedAt                 string        `json:"updated_at"`
+	ClosedAt                  string        `json:"closed_at"`
 	MergedAt                  *string       `json:"merged_at"`
 	MergeCommitSHA            string        `json:"merge_commit_sha"`
 	SquashCommitSHA           string        `json:"squash_commit_sha"`
