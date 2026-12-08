@@ -139,10 +139,16 @@ func TestStaleDecisionAuditAdvancesPastPoisonedBatch(t *testing.T) {
 		FROM generate_series(1,$1::int) n ORDER BY n`, taskWakeCohort)
 	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,asked_by,text,data) VALUES
 		('good','agent_question','cancelled','fleet','Launch?','{"taskLaunch":true}');
-		ALTER TABLE audit_log ADD CONSTRAINT poison CHECK (target NOT LIKE 'question:poison-%')`)
+		ALTER TABLE audit_log ADD CONSTRAINT poison CHECK (target NOT LIKE 'question:poison-%');
+		ALTER TABLE problem ADD CONSTRAINT retry_observation CHECK (cause <> 'problem:pass:stale-lifecycle-decisions')`)
 
 	pass := func() error { return auditTaskLifecycle(e.ctx, e.app) }
-	requirePassFailure(t, pass(), "stale-lifecycle-decisions", "poison-1")
+	err := pass()
+	requirePassFailure(t, err, "stale-lifecycle-decisions", "poison-1")
+	if !strings.Contains(err.Error(), "retry_observation") {
+		t.Fatalf("expected the Problem write to fail: %v", err)
+	}
+	lifecycleSQL(t, e, `ALTER TABLE problem DROP CONSTRAINT retry_observation`)
 	// Arrivals could fill every page. Let the active sweep finish against its original upper key.
 	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,asked_by,text,data)
 		SELECT 'late-'||n,'agent_question','cancelled','fleet','Launch?','{"taskLaunch":true}'

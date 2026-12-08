@@ -230,7 +230,7 @@ For the [supported browser requests](fleet-error-tracking.md#2-browser-tunnel), 
 
 `every` and `everyWake` run single-flight passes inside `obs.Pass`. The item runner isolates each item's transactional work and records the identity and reason for each failure in the pass error. Independent operations still run after a failure. Bounded scans pin the upper key for each sweep, advance past attempted items regardless of outcome, and wrap at the end so failed items can retry even when more items arrive. Scan errors leave the cursor in place.
 
-Item failures use the existing Problems path with a stable cause per pass. Further failures update that cause with the failed items and reasons observed so far in the sweep. A complete clean sweep clears it. Partial success and unavailable scans leave recovery unknown. Scheduling and alert delivery use the existing mechanisms.
+Item failures use the existing Problems path with a stable cause per pass. Further failures update that cause with the failed items and reasons observed so far in the sweep. A failed Problem write leaves those observations pending for the next pass. A complete clean sweep clears the cause after pending observations have been recorded. Partial success and unavailable scans leave recovery unknown. Pending observations and cursors live in the scheduled pass process. The [work kit](fleet-standard.md#the-standards) still owns durable retry queues.
 
 #### Drift
 
@@ -239,6 +239,7 @@ Item failures use the existing Problems path with a stable cause per pass. Furth
 | Lost execution reconciliation, stalled turn shutdown and stale lifecycle decision audit | Use the common item runner. Lost reconciliation and stalled turn shutdown run independently on the same schedule. |
 | Gateway execution-token cleanup and per-key usage reconciliation | Use the common item runner for token and key writes. |
 | Idle session archive | The separate retention change owns its scan and isolation. |
+| Other scheduled scans | Some loops retain shared snapshots or checkpoint transactions. Bounded task audits outside stale-decision withdrawal still start each tick from the first page. The delivery audit records each pass's behavior. |
 
 ### Host health and pressure attribution
 

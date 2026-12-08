@@ -104,6 +104,8 @@ type passCursor struct {
 	after       int64
 	through     int64
 	failures    []string
+	failed      bool
+	unreported  bool
 	unavailable bool // this scan records the effects of an unavailable observation
 }
 
@@ -134,18 +136,27 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 		if err != nil {
 			failure := fmt.Errorf("%s item %s: %w", name, id, err)
 			failures = append(failures, failure)
-			cursor.failures = append(cursor.failures, failure.Error())
+			detail := failure.Error()
+			if !slices.Contains(cursor.failures, detail) {
+				cursor.failures = append(cursor.failures, detail)
+			}
+			cursor.failed, cursor.unreported = true, true
 		}
 	}
 	end := limit == 0 || len(rows) < limit
-	sweepFailures := cursor.failures
-	clean := end && len(sweepFailures) == 0 && !cursor.unavailable
-	if end {
-		*cursor = passCursor{unavailable: cursor.unavailable}
-	}
 	var observation error
-	if len(failures) > 0 || clean {
-		observation = observePassItems(ctx, a, name, sweepFailures)
+	switch {
+	case cursor.unreported:
+		observation = observePassItems(ctx, a, name, cursor.failures)
+		cursor.unreported = observation != nil
+	case end && !cursor.failed && !cursor.unavailable:
+		observation = observePassItems(ctx, a, name, nil)
+	}
+	if end {
+		cursor.after, cursor.through, cursor.failed = 0, 0, false
+		if !cursor.unreported {
+			cursor.failures = nil
+		}
 	}
 	return errors.Join(errors.Join(failures...), observation)
 }
@@ -157,7 +168,7 @@ func observePassItems(ctx context.Context, a *App, name string, failures []strin
 		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return problemRaise(q, "background-pass", Problem{
 				Cause: cause, RefreshText: true,
-				Text: fmt.Sprintf("%s failed for %d item(s) this sweep. First failure: %s", name, len(failures), failures[0]),
+				Text: fmt.Sprintf("%s recorded %d item failure(s). First failure: %s", name, len(failures), failures[0]),
 				Data: struct {
 					Failures []string `json:"failures"`
 				}{Failures: failures},

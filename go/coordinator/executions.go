@@ -1585,7 +1585,7 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 }
 
 func reconcileLostExecutions(ctx context.Context, a *App) error {
-	return runPassItems(ctx, a, "lost", &passCursor{}, 0, []string{GLOBAL, DISPATCH},
+	return runPassItems(ctx, a, "lost", &a.lostCursor, 0, []string{GLOBAL, DISPATCH},
 		func(q *Request, page *passCursor) ([]db.DispLostCandidatesRow, error) {
 			args := lostCandidateParams(nil)
 			args.AfterSeq = page.after
@@ -1647,7 +1647,7 @@ func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
 // an execution open, so let their stop handler clean up and report the result.
 func requestStalledTurnShutdowns(ctx context.Context, a *App) error {
 	args := db.DispStalledTurnShutdownsParams{ClosedGraceSecs: lostClosedGrace().Seconds()}
-	return runPassItems(ctx, a, "stalled-turn-shutdowns", &passCursor{}, 0, []string{GLOBAL, DISPATCH},
+	return runPassItems(ctx, a, "stalled-turn-shutdowns", &a.stalledTurnCursor, 0, []string{GLOBAL, DISPATCH},
 		func(q *Request, page *passCursor) ([]db.DispStalledTurnShutdownsRow, error) {
 			filter := args
 			filter.AfterSeq = page.after

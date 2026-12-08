@@ -353,7 +353,7 @@ func connTickPass(ctx context.Context, a *App) error {
 	_, ingestErr := connIngestPass(ingestCtx, a)
 	ingest.End(ingestErr)
 	var blockedJSON string
-	revokeErr := runPassItems(ctx, a, "connections", &passCursor{}, 0, []string{GLOBAL},
+	revokeErr := runPassItems(ctx, a, "connections", &a.tokenCleanupCursor, 0, []string{GLOBAL},
 		func(q *Request, _ *passCursor) ([]string, error) { return q.db().DanglingRunTokens(q.ctx()) },
 		func(id string) (int64, string) { return 0, id },
 		func(q *Request, id string) error {
@@ -450,7 +450,7 @@ func connReconcile(ctx context.Context, a *App) error {
 	if isNull(at) {
 		at = jsonBytes(nowMs())
 	}
-	return runPassItems(ctx, a, "reconcile", &passCursor{}, 0, []string{GLOBAL},
+	return runPassItems(ctx, a, "reconcile", &a.usageReconcileCursor, 0, []string{GLOBAL},
 		func(*Request, *passCursor) ([]usageReportKey, error) { return report.Keys, nil },
 		func(row usageReportKey) (int64, string) { return 0, row.Key },
 		func(q *Request, row usageReportKey) error {
@@ -493,7 +493,9 @@ func connReconcile(ctx context.Context, a *App) error {
 func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) error {
 	at := jsonBytes(nowMs())
 	reconcilable := map[string]bool{}
-	markErr := runPassItems(ctx, a, "reconcile", &passCursor{unavailable: true}, 0, []string{GLOBAL},
+	a.usageReconcileCursor.unavailable = true
+	defer func() { a.usageReconcileCursor.unavailable = false }()
+	markErr := runPassItems(ctx, a, "reconcile", &a.usageReconcileCursor, 0, []string{GLOBAL},
 		func(q *Request, _ *passCursor) ([]db.ConnectionKey, error) {
 			connections, err := apiConnectionAll(q)
 			if err != nil {
