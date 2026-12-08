@@ -83,7 +83,7 @@ func TestReverifyStopsOnMissingStagingObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	upSecret := e.registerHost(t, "h-up")
-	e.registerHost(t, "h-store")
+	storeSecret := e.registerHost(t, "h-store")
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := e.ownerStore.pool.Exec(e.ctx, q, args...); err != nil {
@@ -127,12 +127,26 @@ func TestReverifyStopsOnMissingStagingObject(t *testing.T) {
 
 	// Promoted already (the incident): the content key holds the object, the staging object is gone.
 	committed("a-promoted-0001")
+	probe := func(host, secret string) (int, doc) {
+		return e.callJSON(t, "POST", "/api/hosts/artifacts/verified",
+			doc{"hostId": host, "artifactId": "a-promoted-0001", "storeId": "s-reverify"},
+			map[string]string{"Authorization": "Bearer " + secret})
+	}
+	if code, reply := probe("h-store", storeSecret); code != 200 || reply["state"] != "pending" {
+		t.Fatalf("pending copy lookup = %d %v", code, reply)
+	}
 	store.put("/fleet/hello-world/prod/"+hash, 10)
 	if got := renew("a-promoted-0001"); got != "stored" {
 		t.Fatalf("promoted renew = %q, want stored", got)
 	}
 	if s := copyState("a-promoted-0001"); s != "verified" || verifies("a-promoted-0001") != 0 {
 		t.Fatalf("promoted copy %s with %d verifies", s, verifies("a-promoted-0001"))
+	}
+	if code, reply := probe("h-store", storeSecret); code != 200 || reply["state"] != "verified" {
+		t.Fatalf("verified copy lookup = %d %v", code, reply)
+	}
+	if code, reply := probe("h-up", upSecret); code != 403 {
+		t.Fatalf("copy lookup from uploader = %d %v", code, reply)
 	}
 
 	// Gone without its content: every renew answers "missing" and queues nothing.

@@ -492,11 +492,11 @@ func (v *ArtifactTransferPayload) Validate() error {
 	return nil
 }
 
-// ArtifactVerifiedRequest: POST /api/hosts/artifacts/verified: the digest a store's host read back.
+// ArtifactVerifiedRequest: POST /api/hosts/artifacts/verified: report the digest read by the store host or look up the target copy state.
 type ArtifactVerifiedRequest struct {
 	ArtifactId string  `json:"artifactId"`
 	HostId     string  `json:"hostId"`
-	Sha256     string  `json:"sha256"`
+	Sha256     *string `json:"sha256,omitempty"`
 	StagingKey *string `json:"stagingKey,omitempty"`
 	StoreId    string  `json:"storeId"`
 }

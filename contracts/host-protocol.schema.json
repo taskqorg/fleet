@@ -2287,8 +2287,7 @@
       "required": [
         "hostId",
         "artifactId",
-        "storeId",
-        "sha256"
+        "storeId"
       ],
       "properties": {
         "hostId": {
@@ -2301,14 +2300,15 @@
           "type": "string"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "$comment": "Omit to read the target copy state without a verification receipt."
         },
         "stagingKey": {
           "type": "string",
           "$comment": "The reservation the digest belongs to. Omitted by older senders."
         }
       },
-      "$comment": "POST /api/hosts/artifacts/verified: the digest a store's host read back."
+      "$comment": "POST /api/hosts/artifacts/verified: report the digest read by the store host or look up the target copy state."
     },
     "ArtifactLeaseRequest": {
       "type": "object",

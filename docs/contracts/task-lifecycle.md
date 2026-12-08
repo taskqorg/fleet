@@ -18,6 +18,7 @@ Opening the task leaves it untriaged. The task director or an operator with full
   reports decoded from structured JSON. File names, text media types and byte ranges alone provide no encoding evidence.
   File references whose type comes from an extension retain the base type.
 - Remote artifact verification preserves the upload owner’s spool until a copy is verified. With no open verifier, check for existing promotion before allowing the owner to retry from the spool when staging and the destination are missing.
+- If the store returns `404 NoSuchKey` for staging, the verifier checks the target copy's durable state. A verified copy completes the job, an unavailable state lookup is retried, and an unverified copy keeps the original store error.
 - Legacy digest callbacks acknowledge durable verification work before the coordinator rereads the reserved bytes. See the [write protocol](../designs/fleet-data-foundation.md#3-artifact-store).
 
 ## Result selection and acceptance

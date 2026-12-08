@@ -1429,6 +1429,9 @@ func artifactVerified(q *Request, b *contract.ArtifactVerifiedRequest) (any, err
 	if c == nil {
 		return contract.ArtifactStateReply{State: "unknown"}, nil
 	}
+	if b.Sha256 == nil {
+		return contract.ArtifactStateReply{State: c.State}, nil
+	}
 	if c.State != "pending" && c.State != "copying" {
 		if x.ExecutionID != nil && (c.State == "verified" || c.State == "failed") {
 			if err := settleWaiting(ctx, a, *x.ExecutionID); err != nil {
@@ -1441,12 +1444,12 @@ func artifactVerified(q *Request, b *contract.ArtifactVerifiedRequest) (any, err
 		return contract.ArtifactStateReply{State: "unknown"}, nil
 	}
 	if b.StagingKey == nil {
-		if !shaPattern.MatchString(b.Sha256) {
+		if !shaPattern.MatchString(*b.Sha256) {
 			return nil, fail(400, "Expected sha256")
 		}
-		return queueLegacyVerification(ctx, a, x, s, c, b.Sha256)
+		return queueLegacyVerification(ctx, a, x, s, c, *b.Sha256)
 	}
-	rep, err := finishArtifactVerification(ctx, a, x, s, c, b.Sha256)
+	rep, err := finishArtifactVerification(ctx, a, x, s, c, *b.Sha256)
 	if isMissingKey(err) {
 		return nil, failCode(409, "Staging object not found (NoSuchKey)", "no_such_key")
 	}

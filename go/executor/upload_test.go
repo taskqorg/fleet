@@ -119,6 +119,64 @@ func TestTypedReserveMismatchRetainsTransfer(t *testing.T) {
 	}
 }
 
+// A verifier that retries after the coordinator committed promotion and lost the reply
+// must complete its job even though the coordinator already removed staging.
+func TestArtifactVerificationRetryAfterPromotion(t *testing.T) {
+	var reads, receipts, probes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/staging":
+			if reads.Add(1) == 1 {
+				fmt.Fprint(w, "uploaded bytes")
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, "<Error><Code>NoSuchKey</Code></Error>")
+		case contract.RouteArtifactsVerified.Path:
+			var req struct {
+				ArtifactId string  `json:"artifactId"`
+				StoreId    string  `json:"storeId"`
+				Sha256     *string `json:"sha256"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ArtifactId != "artifact" || req.StoreId != "store" {
+				t.Errorf("unexpected verification request %+v, %v", req, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if req.Sha256 != nil {
+				receipts.Add(1)
+				if want := fmt.Sprintf("%x", sha256.Sum256([]byte("uploaded bytes"))); *req.Sha256 != want {
+					t.Errorf("digest = %q, want %q", *req.Sha256, want)
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if probes.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"state":"verified"}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := newTransferClient(server.URL, "token", "store-host", nil)
+	staging := "staging"
+	body := transferJob{ArtifactId: new("artifact"), StoreId: "store", Url: server.URL + "/staging", StagingKey: &staging}
+	for range 2 {
+		if _, f := runJob(client, nil, "job", "verify", body); f == nil || !f.retry {
+			t.Fatalf("expected retryable failure, got %v", f)
+		}
+	}
+	out, f := runJob(client, nil, "job", "verify", body)
+	if f != nil || out != (contract.ArtifactStateReply{State: "stored"}) || receipts.Load() != 1 || probes.Load() != 2 {
+		t.Fatalf("verification = %+v, %v; receipts = %d, probes = %d", out, f, receipts.Load(), probes.Load())
+	}
+}
+
 // Requirement: FLT-6 artifact upload recovery from NoSuchKey staging verification failure and vanished multipart
 // upload session (NoSuchUpload / Upload not found) using the local file copy.
 // Risk: transient missing staging object or vanished multipart upload fails an optional/required upload permanently or
@@ -189,6 +247,10 @@ func TestUploadRecoversFromNoSuchKeyAndVanishedUpload(t *testing.T) {
 					Sha256     string `json:"sha256"`
 				}
 				json.NewDecoder(r.Body).Decode(&req)
+				if req.ArtifactId == "art-1" && req.Sha256 == "" {
+					fmt.Fprint(w, `{"state":"pending"}`)
+					return
+				}
 				if req.ArtifactId != "art-2" || req.Sha256 != wantHash {
 					t.Fatalf("unexpected verified payload: %+v", req)
 				}
