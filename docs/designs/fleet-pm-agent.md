@@ -199,7 +199,7 @@ Watch mode now runs on triggers ([fleet-triggers.md](fleet-triggers.md)): a watc
 
 ### 6. Signals the PM watches ("anomalies")
 
-Only signals Fleet already records, as reachable through the kinds above: open `question` rows (including people-access stall questions `operator_decision`), executions `failed` or `unknown`, host problems reported with each poll. Delivery stage changes also reach explicit delivery watches. Lab state reaches the PM through its tasks and executions. Anything else is the model's reading of run results, not a Fleet signal.
+Only signals Fleet already records, as reachable through the kinds above: open `question` rows, executions `failed` or `unknown`, host problems reported with each poll. Dispatch stall alerts go to [Problems duty](fleet-system-management.md#problems-anomalies-with-a-bot-owner). Delivery stage changes also reach explicit delivery watches. Lab state reaches the PM through its tasks and executions. Anything else is the model's reading of run results, not a Fleet signal.
 
 ### 7. Questions to people
 

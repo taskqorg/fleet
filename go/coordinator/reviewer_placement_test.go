@@ -524,7 +524,7 @@ func TestReviewQuotaSignals(t *testing.T) {
 		{"a current observation after reset restores eligibility", []Reading{expired, fresh}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reason, probe := reviewQuota(tc.threshold, tc.reading, now, time.Minute, "sonnet")
+			reason, _, probe := reviewQuota(tc.threshold, tc.reading, now, time.Minute, "sonnet")
 			if (reason != "") != tc.wait || probe.IsZero() == tc.wait {
 				t.Fatalf("wait %q, probe %v, want wait %v", reason, probe, tc.wait)
 			}

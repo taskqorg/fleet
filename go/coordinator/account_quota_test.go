@@ -214,7 +214,7 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 			return err
 		}
 		for _, account := range []string{"qa-main", "qa-alias"} {
-			if skip, _ := placementLimit(nil, shared[quotaAccountID(account, links.aliases)], nowMs(), time.Minute); skip == "" {
+			if skip, _, _ := placementLimit(nil, shared[quotaAccountID(account, links.aliases)], nowMs(), time.Minute); skip == "" {
 				t.Errorf("verified full run reading did not block %s", account)
 			}
 		}

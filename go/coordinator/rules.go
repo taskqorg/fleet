@@ -279,7 +279,17 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		current = append(current, p)
 	}
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return digestProblemsSync(q, current, signals.flowKnown, signals.questions.known)
+		dispatch := a.subscriptionStalls.Load()
+		stalls := dispatch.subscriptionFindings()
+		observed := current
+		for i := range stalls {
+			f := &stalls[i]
+			f.Since = firstString(since[f.Cause], at.UTC().Format(time.RFC3339))
+			observed = append(observed, Problem{Cause: f.Cause, Rule: f.Rule, Text: *f.Text, Severity: contract.ProblemSeverityCritical,
+				RefreshText: true, RefreshData: true, Data: ruleProblemData{Value: &f.Value}})
+		}
+		afterCommit(q, func() { findings = append(findings, stalls...) })
+		return digestProblemsSync(q, observed, signals.flowKnown, signals.questions.known, dispatch != nil && !dispatch.skipped)
 	})
 	return findings, err
 }

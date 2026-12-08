@@ -154,7 +154,7 @@ Log in once per subscription per environment that runs it. The table states prov
   - **Always for listed projects:** the subscription's `take.projects`. A take-rule candidate ranks after every candidate of the current director. When it wins, the execution's `directedBy` becomes the holder, `takenFrom` the previous director, and the session's task is taken, after the start command is written in the same request.
   - **Machine-held subscriptions.** When dispatch assigns a full-access director's task run to a subscription held by a machine operator with current access to that project, the direct task session follows the task and execution in the same transaction. The previous director remains in the take record. Explicit `task_take` keeps its existing conversation boundary.
   - **Task continuation.** Fleet requires the previous run and the session to have the same directing actor. A run on an owner-held subscription counts as its session director's when the run's `directedBy` is the owner, `takenFrom` equals the session's director, and that director still holds full access. To repair a legacy machine subscription take, Fleet checks the retained account holder and take record, the current task and its take record, the confirmed run and the session's task and project, and both directors' current authority. The repair updates the session before admitting another turn. Fleet refuses other mismatches.
-- **Effects.** `requested_by` keeps the original director. Not built: a terms note on automatic takes (the subscriber doing work for someone else's project is the provider-safe case only while the requester gets no login, token or way to drive the session); person-scope budgets counting against the new director, stall questions to the new director, telling the requester, and the owner taking on the holder's behalf with notice.
+- **Effects.** `requested_by` keeps the original director. Not built: a terms note on automatic takes (the subscriber doing work for someone else's project is the provider-safe case only while the requester gets no login, token or way to drive the session); person-scope budgets counting against the new director, telling the requester, and the owner taking on the holder's behalf with notice.
 - The owner's subscriptions on other people's projects, and Simon and the owner taking each other's tasks, are this rule. `take.projects` ships empty: nothing is taken until the holder lists a project.
 
 ### Status (slice 5)
@@ -191,7 +191,7 @@ Not built (all of §6). Today `enqueue` picks a host at queue time (§5 rule) an
 - **Host intake `spare`** (`hosts_update {id, intake: "spare"}`): the host runs only work no other host can take now, such as a subscription bound to it alone, or work that finds every other host paused, offline, updating, full or overloaded. A host its owner also works on (owner-mac) keeps the work that needs it and leaves the rest to the others. A pipeline script step that names no host is placed the same way (online, accepting, `script` capability, not updating, not overloaded, spare last), else on the default host.
 - Not built: `urgent` and `projects:<ids>` modes (wait for a priority-aware scheduler).
 - Every change of intake, placement, take, `switchPct`, plan, comment, holder or a task's director writes one audit row `setting-change {target, field, previous, value, actor, at}`, visible to holders under row-level security. Not built: telling the holder when the owner overrides.
-- Not built: **stall alert.** When dispatch leaves a queued execution with no candidate, upsert one open `operator_decision` question with a unique `cause` (`host:<id>:paused`, `subscription:<id>:limit`, `files:<store>:offline`, `budget:<id>:reached`), addressed to the director and naming the holder of the cause. Five tasks with one cause give one question; it closes when a dispatch finds the cause gone. Web push later.
+- **Stall alerts.** Queued work with no candidate uses [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner). The [digest rules](fleet-telemetry.md#6-rules) report subscription stalls from dispatch's existing causes.
 
 ### 8. Readings
 
@@ -299,7 +299,8 @@ Slices 1-4 land before any non-owner host joins.
 | 3 Visibility | scope per transaction, holder clause, role tags | built |
 | 4 Holder and director | subscription fields, `directed_by`, `requested_by`, take, removal of Claude 403s, `setting-change`, `acp` | built |
 | 5 Alina's Mac | onboarding runbook, store, deploy key, file locations with preview | not built |
-| 6 Dispatch | late choice, claim, route decision, stall questions, intake, budget shape | not built |
+| 6 Dispatch | late choice, claim, route decision, intake and budget shape | see [implementation notes](#6-dispatch) |
+| 6 Stall alerts | subscription stall Problems | built |
 | 7 Readings | `limit_reading`, limits view | not built |
 | 8 Simon's PC | WSL2 executor with Claude allowed | not built |
 

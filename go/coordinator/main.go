@@ -71,6 +71,7 @@ type App struct {
 	balanceEpoch        atomic.Uint64
 	balancePending      atomic.Int64
 	dispatchDoneGen     uint64
+	subscriptionStalls  atomic.Pointer[dispatchStalls]
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}
 	botWakeCh           chan struct{}

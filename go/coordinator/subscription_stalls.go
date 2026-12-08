@@ -1,0 +1,103 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"fleet/contract"
+)
+
+const (
+	subscriptionStallRule   = "subscription-stall"
+	subscriptionStallPrefix = "problem:subscription:"
+)
+
+type subscriptionStall struct {
+	name, reason string
+	count        int
+	oldest       int64
+	reading      *Reading
+}
+
+// subscriptionCause recognizes the existing placement keys. Other subscription
+// causes continue through the dispatch Problems path.
+func subscriptionCause(c *candidate) string {
+	if c == nil || c.Subscription == nil {
+		return ""
+	}
+	reason, ok := strings.CutPrefix(c.Cause, "subscription:"+c.Subscription.ID+":")
+	if !ok {
+		return ""
+	}
+	switch reason {
+	case "limit", "paused", "not-ready", "refused":
+		return reason
+	}
+	return ""
+}
+
+func (st *dispatchStalls) addSubscriptions(blocked []*candidate, queuedAt int64) {
+	seen := map[string]bool{}
+	for _, c := range blocked {
+		reason := subscriptionCause(c)
+		if reason == "" {
+			continue
+		}
+		s := st.subscriptions[c.Cause]
+		s.name, s.reason = firstString(c.Subscription.Name, c.Subscription.ID), reason
+		if !seen[c.Cause] {
+			seen[c.Cause] = true
+			s.count++
+			if s.oldest == 0 || queuedAt > 0 && queuedAt < s.oldest {
+				s.oldest = queuedAt
+			}
+		}
+		s.reading = newerBlockingReading(s.reading, c.limitReading)
+		st.subscriptions[c.Cause] = s
+	}
+}
+
+func newerBlockingReading(current, observed *Reading) *Reading {
+	if observed != nil && (current == nil || observed.At > current.At ||
+		observed.At == current.At && observed.eventSeq > current.eventSeq) {
+		return observed
+	}
+	return current
+}
+
+func (st *dispatchStalls) subscriptionFindings() []contract.Finding {
+	if st == nil {
+		return nil
+	}
+	findings := make([]contract.Finding, 0, len(st.subscriptions))
+	for cause, s := range st.subscriptions {
+		const stamp = "2006-01-02 15:04:05 MST"
+		sinceText := " · Queue time unknown."
+		if s.oldest > 0 {
+			sinceText = " since " + time.UnixMilli(s.oldest).UTC().Format(stamp) + "."
+		}
+		count := fmt.Sprint(s.count)
+		if st.skipped {
+			count = "at least " + count
+		}
+		runs := "runs"
+		if s.count == 1 {
+			runs = "run"
+		}
+		reason := strings.ReplaceAll(s.reason, "-", " ")
+		message := fmt.Sprintf("Subscription %s (%s) · %s %s waiting%s", s.name, reason, count, runs, sinceText)
+		if s.reason == "limit" {
+			reset := "unknown"
+			if s.reading != nil && s.reading.ResetsAt != nil {
+				reset = time.UnixMilli(int64(*s.reading.ResetsAt)).UTC().Format(stamp)
+			}
+			message += " Next reset " + reset + "."
+		}
+		findings = append(findings, contract.Finding{Cause: "problem:" + cause, Rule: subscriptionStallRule,
+			Subject: s.name, Text: &message, Value: float64(s.count), Exemplars: []string{}})
+	}
+	sort.Slice(findings, func(i, j int) bool { return findings[i].Cause < findings[j].Cause })
+	return findings
+}
