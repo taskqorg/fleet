@@ -725,11 +725,12 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 			return refusal(400, "error", "bad-request", err.Error())
 		}
 	} else {
-		var ok bool
-		if path, ok = fillPath(t, args); !ok {
-			return refusal(400, "error", "bad-request", "a path field is missing or not an id")
+		var err error
+		if path, err = fillPath(t, args); err != nil {
+			return refusal(400, "error", "bad-request", err.Error())
 		}
 		if c.Provider == "anthropic" {
+			var ok bool
 			if path, ok = anthropicPath(t.Path, args); !ok {
 				return refusal(400, "error", "bad-request", "Anthropic input is invalid or unsupported; only nonstreaming Messages and model pages are supported")
 			}
@@ -1126,9 +1127,9 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		}
 	}
 	pathArgs := maps.Clone(args)
-	_, ok := fillPath(q.t, args)
+	_, pathErr := fillPath(q.t, args)
 	// fillPath took the path fields; any other argument has no place in a file call.
-	ok = ok && len(args) == 0
+	ok := pathErr == nil && len(args) == 0
 	mediaType = strings.ToLower(mediaType)
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
@@ -1171,8 +1172,8 @@ func (g *gateway) admitUpload(q *request, meta uploadMetadata, size int64) (stri
 		return "", refusal(413, "error", "file-too-large", fmt.Sprintf("the file is larger than the connection's limit of %d bytes", fileBytes))
 	}
 	args := maps.Clone(meta.pathArgs)
-	path, ok := fillPath(q.t, args)
-	if !ok || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
+	path, err := fillPath(q.t, args)
+	if err != nil || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
 		return "", refusal(400, "error", "bad-request", "the tool changed while the file arrived")
 	}
 	return path, nil
@@ -1452,7 +1453,7 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 // fillPath puts body fields into {field} in the catalogue path (Meshy task id); a used field leaves the body.
 // Query fields are query-escaped. A field before "?" is path-escaped only if it represents a single segment.
 // The caller never selects a key: api_key is dropped, and catalogue fields (Tavily include_usage) are added.
-func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
+func fillPath(t tool, body map[string]json.RawMessage) (string, error) {
 	delete(body, "api_key")
 	for k, v := range t.Inject {
 		body[k] = v
@@ -1465,35 +1466,39 @@ func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
 		start := strings.IndexByte(rest, '{')
 		if start < 0 {
 			out.WriteString(rest)
-			return out.String(), true
+			return out.String(), nil
 		}
 		query = query || strings.IndexByte(rest[:start], '?') >= 0
 		length := strings.IndexByte(rest[start:], '}')
 		if length < 0 {
-			return "", false
+			return "", errors.New("the tool has an invalid path template")
 		}
 		field := rest[start+1 : start+length]
+		raw, present := body[field]
+		if !present {
+			return "", pathArgumentError(t, field, "missing")
+		}
 		var value string
-		if json.Unmarshal(body[field], &value) != nil {
+		if json.Unmarshal(raw, &value) != nil {
 			// A whole number (a page offset sent as 50, not "50") is taken as its digits.
 			var n json.Number
-			if json.Unmarshal(body[field], &n) != nil {
-				return "", false
+			if json.Unmarshal(raw, &n) != nil {
+				return "", pathArgumentError(t, field, "invalid")
 			}
 			value = n.String()
 		}
 		if value == "" {
-			return "", false
+			return "", pathArgumentError(t, field, "invalid")
 		}
 		if pattern, ok := t.PathPatterns[field]; ok {
 			// Patterns compiled when the snapshot loaded; a "." or ".." path segment never reaches the provider.
 			if !regexp.MustCompile(pattern).MatchString(value) || !query && dotSegment(value) {
-				return "", false
+				return "", pathArgumentError(t, field, "invalid")
 			}
 		} else if strings.IndexFunc(value, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
 		}) >= 0 {
-			return "", false
+			return "", pathArgumentError(t, field, "invalid")
 		}
 		delete(body, field)
 		if query {
@@ -1506,6 +1511,24 @@ func fillPath(t tool, body map[string]json.RawMessage) (string, bool) {
 		out.WriteString(value)
 		rest = rest[start+length+1:]
 	}
+}
+
+// pathArgumentError uses the advertised schema for guidance only. Path validation stays in fillPath.
+func pathArgumentError(t tool, field, problem string) error {
+	reason := fmt.Sprintf("%s path argument %q.", problem, field)
+	var schema struct {
+		Required   []string
+		Properties map[string]struct{ Description string }
+	}
+	if json.Unmarshal(t.Rest["inputSchema"], &schema) == nil {
+		if len(schema.Required) > 0 {
+			reason += " Required arguments are " + strings.Join(schema.Required, ", ") + "."
+		}
+		if guidance := schema.Properties[field].Description; guidance != "" {
+			reason += " " + guidance
+		}
+	}
+	return errors.New(reason)
 }
 
 var (
