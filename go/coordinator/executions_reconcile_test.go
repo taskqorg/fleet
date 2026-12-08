@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -249,19 +250,32 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		 ('earlier-close','close-in-outbox',false,'process.closed',1,now()-interval '2 minutes',
 		  '{"data":{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}}')`)
 	headers := map[string]string{"Authorization": "Bearer " + token}
+	report := contract.PollRequest{HostId: "windows", Platform: contract.PlatformWin32, ActiveExecutions: []string{}}
 	poll := func(outbox *contract.OutboxSnapshot) {
 		t.Helper()
-		poll := contract.PollRequest{HostId: "windows", Platform: contract.PlatformWin32, ActiveExecutions: []string{}, Outbox: outbox}
-		if code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", poll, headers); code != 200 {
+		report.Outbox = outbox
+		if code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", report, headers); code != 200 {
 			t.Fatalf("host poll: HTTP %d %v", code, body)
 		}
 	}
 	poll(&contract.OutboxSnapshot{Executions: []contract.OutboxExecution{}})
-	poll(&contract.OutboxSnapshot{Depth: 1, Executions: []contract.OutboxExecution{{
+	var firstPoll time.Time
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT last_seen_at FROM host_observation WHERE id='windows'`).Scan(&firstPoll); err != nil {
+		t.Fatal(err)
+	}
+	// Fix the second poll's observation time at the first poll's millisecond.
+	// Only the outbox changed. The second write must win under the host lock.
+	report.Outbox = &contract.OutboxSnapshot{Depth: 1, Executions: []contract.OutboxExecution{{
 		ExecutionId: "close-in-outbox", TerminalQueued: true, Depth: 1,
 		Close: &contract.ProcessCloseObservation{ExitCode: ptr(int64(0)), TurnCompleted: ptr(true)},
-	}}})
-	// The only change between these polls is the outbox observation.
+	}}}
+	q := &Request{
+		app: e.app, r: httptest.NewRequest("POST", "/api/hosts/poll?wait=1ms", nil).WithContext(e.ctx),
+		host: &authHost{HostID: "windows", Holder: testOwnerEmail}, body: jsonBytes(report),
+	}
+	if _, err := e.app.pollOnce(q, &report, firstPoll.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 	poll(nil)
 	poll(nil)
 	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)

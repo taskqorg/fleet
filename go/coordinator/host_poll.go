@@ -238,7 +238,9 @@ func (e *hostWakeEntry) wake() {
 }
 
 func init() {
-	hostRouteObserved(contract.RoutePoll, pollObserved, func(q *Request, b *contract.PollRequest) (contract.PollReply, error) { return q.app.pollOnce(q, b) })
+	hostRouteObserved(contract.RoutePoll, pollObserved, func(q *Request, b *contract.PollRequest) (contract.PollReply, error) {
+		return q.app.pollOnce(q, b, nowMs())
+	})
 	hostRoute(contract.RoutePollStartup, startupPoll)
 }
 
@@ -1168,12 +1170,11 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 		})
 }
 
-func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply, error) {
+func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {
 	host := hostOf(q)
 	a.observeLoginPoll(host, b.ActiveAccountLogins)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
-	now := nowMs()
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
 	obs.Version, obs.Drain = b.Version, b.Drain
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
@@ -1273,9 +1274,10 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
 				}
 				if r, err := wq.db().HostObservationOf(wq.ctx(), host); err == nil {
-					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() >= now {
-						return nil // both poll write paths keep the observation that already won the host lock
+					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() > now {
+						return nil // older polls cannot overwrite a newer observation
 					}
+					// For equal timestamps, the host lock orders the writes.
 					var p struct {
 						Update         json.RawMessage                     `json:"update"`
 						PollError      json.RawMessage                     `json:"pollError"`
