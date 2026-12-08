@@ -1131,9 +1131,8 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	res := buildExecutionResourceSummary(l)
 	executionSpan(execution, l)
 	l.seq++
-	if err := e.event(l.command, l.seq, contract.FleetEventTypeProcessClosed, contract.ProcessClosed{ExitCode: code, StdoutClosed: l.eof, ObservedOwnedProcessesRemaining: new(bool), CleanupUnknown: l.cleanupUnknown, Resources: res, StderrTail: stderrTail(e.commandDir(l.sessionID(), workspaceKey(l.command)), execution, code)}); err != nil {
-		return false, err
-	}
+	closedSeq := l.seq
+	closed := contract.ProcessClosed{ExitCode: code, TurnCompleted: &l.completed, StdoutClosed: l.eof, ObservedOwnedProcessesRemaining: new(bool), CleanupUnknown: l.cleanupUnknown, Resources: res, StderrTail: stderrTail(e.commandDir(l.sessionID(), workspaceKey(l.command)), execution, code)}
 	sid, err := workOf(l.command)
 	if err != nil {
 		return false, err
@@ -1154,7 +1153,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		return true, e.finish(l.command, "failed", l.native)
+		return true, e.finishClosed(l.command, "failed", l.native, closedSeq, closed)
 	}
 	// Diagnostic retention must not turn an original unknown/failure into another execution outcome
 	// or hold a clean exit in waiting behind optional diagnostic log uploads.
@@ -1184,7 +1183,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	case l.state() != nil && l.state().Success() && l.completed:
 		status = "completed"
 	}
-	if err := e.finish(l.command, status, l.native); err != nil {
+	if err := e.finishClosed(l.command, status, l.native, closedSeq, closed); err != nil {
 		return false, err
 	}
 	if l.stopped {

@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"fleet/contract"
 	"fleet/errtrack"
+	"fleet/obs"
 
 	"golang.org/x/sys/unix"
 )
@@ -324,12 +326,23 @@ func (e *executor) browserAccess(ctx context.Context, projectID string) (contrac
 	return access, http.StatusOK
 }
 
-func requestBrowserAccess(ctx context.Context, coordinator, token string, request contract.BrowserAccessRequest) (contract.BrowserAccessReply, int) {
+func requestBrowserAccess(ctx context.Context, coordinator, token string, request contract.BrowserAccessRequest) (_ contract.BrowserAccessReply, status int) {
 	var access contract.BrowserAccessReply
 	base, err := url.Parse(coordinator)
 	if err != nil || (base.Scheme != "https" && !(base.Scheme == "http" && (base.Hostname() == "127.0.0.1" || base.Hostname() == "::1" || base.Hostname() == "localhost"))) {
 		return access, 0
 	}
+	ctx, span := obs.Start(ctx, "POST "+contract.RouteBrowserAccess.Path, obs.KindClient)
+	span.Set("http.route", contract.RouteBrowserAccess.Path)
+	defer func() {
+		if status == 0 {
+			span.Fail("network")
+		} else {
+			span.Outcome, span.ErrorClass = obs.HTTPOutcome(status, status == http.StatusForbidden)
+			span.Set("http.response.status_code", strconv.Itoa(status))
+		}
+		span.End(nil)
+	}()
 	resp, err := postJSONCtx(ctx, outboxClient, coordinator+contract.RouteBrowserAccess.Path, token, request)
 	if err != nil {
 		return access, 0

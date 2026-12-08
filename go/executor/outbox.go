@@ -370,8 +370,25 @@ func postJSONCtx(ctx context.Context, c *http.Client, url, token string, v any) 
 	return c.Do(req)
 }
 
-func sendWithClient(ctx context.Context, c *http.Client, url, token, reqRoute, metricRoute string, v any) answer {
+func hostDelivery(ctx context.Context, c *http.Client, url, token, reqRoute string, v any) answer {
+	if reqRoute == spansRoute {
+		started := time.Now()
+		a := classify(postJSONCtx(ctx, c, url+reqRoute, token, v))
+		recordSpanUpload(time.Since(started), a.kind == answerOK)
+		return a
+	}
+	path, _, _ := strings.Cut(reqRoute, "?")
+	ctx, span := obs.Start(ctx, "POST "+path, obs.KindClient)
+	span.Set("http.route", path)
+	started := time.Now()
 	a := classify(postJSONCtx(ctx, c, url+reqRoute, token, v))
+	observeDeliveryAnswer(span, a, time.Since(started))
+	span.End(nil)
+	return a
+}
+
+func sendWithClient(ctx context.Context, c *http.Client, url, token, reqRoute, metricRoute string, v any) answer {
+	a := hostDelivery(ctx, c, url, token, reqRoute, v)
 	// Poll replies can hold an ephemeral login code. Keep diagnostics to transport
 	// metadata even if a proxy garbles the response or returns it as an HTTP error.
 	if metricRoute == pollRoute && a.kind != answerOK && a.status >= 200 {
@@ -827,6 +844,23 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 		}
 		a := sendWithClient(ctx, outboxDeliveryClient(r.boardWait), p.url, p.token, r.route, r.route, value)
+		if r.route == contract.RouteReceipts.Path && legacyReceiptBody(a) {
+			receipt := typed[contract.Receipt](value)
+			if receipt.ProcessClosed != nil {
+				legacyAnswer, err := p.deliverLegacyClose(ctx, &r, receipt)
+				if err != nil {
+					cancel()
+					probeOpen(db, probe)
+					return err
+				}
+				a = legacyAnswer
+				if a.kind == answerOK {
+					rows[i].body = r.body
+					value = decM(r.body)
+					a = sendWithClient(ctx, deliveryClient, p.url, p.token, r.route, r.route, value)
+				}
+			}
+		}
 		httpElapsed := time.Since(httpStart)
 		cancel()
 		if span != nil {
@@ -853,6 +887,14 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			probeOpen(db, probe)
 		} else {
 			answered(db, !stop, probe)
+		}
+		if a.kind != answerOK {
+			for _, row := range batch {
+				if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", outboxFailure(a), row.n); err != nil {
+					endEvent("observation_failed", err)
+					return err
+				}
+			}
 		}
 		serverFailed := a.kind == answerRetry && !stop && len(batch) == 1 && serverFailedLong(r.n, a)
 		if serverFailed {
@@ -898,8 +940,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		case answerReject:
 			// A rolled-back coordinator replies "Invalid body" when strict decoding rejects the extra field.
 			// Persist a metadata-only downgrade on the same row before retrying it once.
-			if r.route == contract.RouteReceipts.Path && a.status == http.StatusBadRequest &&
-				typedRaw[contract.OpError]([]byte(a.text)).Message == "Invalid body" {
+			if r.route == contract.RouteReceipts.Path && legacyReceiptBody(a) {
 				var body string
 				err := db.QueryRow(`UPDATE outbox SET body=json_remove(body,'$.nativeSpawn')
 					WHERE rowid=? AND json_type(body,'$.nativeSpawn')='object' RETURNING body`, r.n).Scan(&body)
@@ -1003,6 +1044,23 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 	return nil
 }
 
+func legacyReceiptBody(a answer) bool {
+	return a.kind == answerReject && a.status == http.StatusBadRequest &&
+		typedRaw[contract.OpError]([]byte(a.text)).Message == "Invalid body"
+}
+
+func (p *outboxPass) deliverLegacyClose(ctx context.Context, row *outboxRow, receipt contract.Receipt) (answer, error) {
+	events := contract.HostEvents{HostId: receipt.HostId, ExecutionId: receipt.ExecutionId, Events: []contract.HostEvent{*receipt.ProcessClosed}}
+	a := sendWithClient(ctx, deliveryClient, p.url, p.token, contract.RouteEvents.Path, contract.RouteEvents.Path, events)
+	if a.kind != answerOK {
+		return a, nil
+	}
+	// Keep the same lane and row identity. A crash before this write retries the same close event.
+	err := p.db.QueryRow(`UPDATE outbox SET body=json_remove(body,'$.processClosed')
+		WHERE rowid=? RETURNING body`, row.n).Scan(&row.body)
+	return a, err
+}
+
 // poisoned moves a rejected row to outbox_failed and reports it as an event of its execution.
 func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) error {
 	now := nowMs()
@@ -1038,6 +1096,9 @@ func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) err
 			if receipt.CommandId != "" && receipt.Status.Valid() {
 				data.CommandId = &receipt.CommandId
 				data.ReceiptStatus = &receipt.Status
+				if receipt.ProcessClosed != nil {
+					data.Close = processCloseObservation(receipt.ProcessClosed.Data)
+				}
 			}
 		}
 		ev := contract.HostEvent{Id: fmt.Sprintf("outbox-failed-%d", r.n), Seq: 1_000_000_000_000 + r.n, Type: string(contract.FleetEventTypeOutboxFailed),

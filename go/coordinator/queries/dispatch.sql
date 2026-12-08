@@ -175,9 +175,23 @@ WITH flagged AS (
      AND ev.payload->'data'->>'route'='/api/hosts/receipts'
      AND ev.payload->'data'->>'receiptStatus' IN ('completed','failed','stopped')
      AND c.kind NOT IN ('input','steer','stop','teardown'))) AS is_outbox_failed,
-  (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-   SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='process.closed'
-    AND ev.updated_at < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_process_closed,
+  execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
+  coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
+  coalesce(ho.payload->>'outbox','')::text AS outbox,
+  (coalesce(closed.close_data->>'turnCompleted',queued.close_data->>'turnCompleted','false')='true'
+   OR (closed.updated_at IS NOT NULL AND EXISTS (
+    SELECT 1 FROM event ev WHERE ev.execution_id=execution.id AND NOT ev.delta
+     AND (ev.type='turn.completed' OR ev.payload->'data'->'fleetNormalized'->>'lifecycle'='turn.completed')
+     AND ev.event_seq < closed.event_seq)))::boolean AS turn_completed,
+  (closed.updated_at IS NOT NULL AND ho.last_seen_at > closed.updated_at
+   AND jsonb_typeof(ho.payload->'activeExecutions')='array'
+   AND NOT (ho.payload->'activeExecutions' ? execution.id)
+   AND jsonb_typeof(ho.payload->'outbox'->'executions')='array'
+   AND NOT coalesce(queued.terminal_queued,false)) AS closed_missing,
+  (coalesce(closed.updated_at,queued.closed_at) IS NOT NULL AND coalesce(ho.last_seen_at,closed.updated_at) <
+   clock_timestamp() - make_interval(secs => @host_offline_secs::float8)) AS closed_offline,
+  coalesce(queued.terminal_queued,false)::boolean AS reported_terminal_queued,
+  coalesce(queued.terminal_queued AND ho.last_seen_at >= clock_timestamp() - make_interval(secs => @host_offline_secs::float8),false) AS terminal_queued,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
     AND c.updated_at < now() - make_interval(secs => @closed_grace_secs::float8))
@@ -206,87 +220,59 @@ WITH flagged AS (
     AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - interval '300 seconds')) AS lost_retirement_host,
-  (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(last_seen_at, started_at, updated_at) < now() - make_interval(secs => @secs::float8)
+  (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
   (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR (coalesce((data->>'stopRequested')::boolean,false) AND EXISTS (SELECT 1 FROM command c
    WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))
-   AND coalesce(to_timestamp((data->>'updatedAt')::float8/1000), started_at, updated_at) < now() - make_interval(secs => @secs::float8)) AS is_unconfirmed,
-  (kind='pipeline_step' AND coalesce(started_at, updated_at) < now() - make_interval(secs => @secs::float8)
+   AND coalesce(to_timestamp((data->>'updatedAt')::float8/1000), started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)) AS is_unconfirmed,
+  (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND (
     (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
     OR EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1)) AND r.state IN ('succeeded','failed','cancelled') AND coalesce(r.ended_at, r.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))
    )) AS is_orphan_step
  FROM execution
+ LEFT JOIN host_observation ho ON ho.id=execution.host_id
+ LEFT JOIN LATERAL (
+  SELECT ev.updated_at,ev.event_seq,
+   CASE WHEN ev.type='process.closed' THEN ev.payload->'data' ELSE ev.payload->'data'->'close' END AS close_data
+  FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id
+   AND (ev.type='process.closed' OR (ev.type='outbox.failed' AND jsonb_typeof(ev.payload->'data'->'close')='object'))
+  ORDER BY (ev.type='process.closed') DESC,ev.event_seq DESC LIMIT 1
+ ) closed ON kind IN ('agent_run','host_job') AND host_id IS NOT NULL
+  AND (state <> 'waiting' OR coalesce(data->>'waitReason','') <> 'artifacts')
+ LEFT JOIN LATERAL (
+  SELECT true AS terminal_queued, ex->'close' AS close_data,
+   CASE WHEN jsonb_typeof(ex->'close')='object' AND (state<>'waiting' OR coalesce(data->>'waitReason','')<>'artifacts') THEN ho.last_seen_at END AS closed_at
+  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(ho.payload->'outbox'->'executions')='array'
+   THEN ho.payload->'outbox'->'executions' ELSE '[]'::jsonb END) ex
+  WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true' LIMIT 1
+ ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))
 )
-SELECT id, kind, state,
+SELECT id, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
-  WHEN is_process_closed THEN 'process_closed_no_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
   WHEN is_teardown THEN 'workspace_teardown'
   WHEN is_host_removed THEN 'host_removed'
-  WHEN is_missing_active THEN 'missing_from_host_active_executions'
-  WHEN is_silent_host_job THEN 'silent_host_job'
-  WHEN lost_retirement_host THEN 'retirement_host_offline'
-  WHEN is_unconfirmed THEN 'unconfirmed_expired'
+  WHEN closed_missing THEN 'process_closed_host_missing'
+  WHEN closed_offline THEN 'process_closed_host_offline'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_silent_host_job THEN 'silent_host_job'
+  WHEN closed_at IS NULL AND lost_retirement_host THEN 'retirement_host_offline'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_unconfirmed THEN 'unconfirmed_expired'
   WHEN is_orphan_step THEN 'orphan_pipeline_step'
  END::text AS cause
 FROM flagged
-WHERE is_outbox_failed OR is_process_closed OR is_terminal_cmd OR is_teardown OR is_host_removed OR is_missing_active OR is_silent_host_job OR lost_retirement_host OR is_unconfirmed OR is_orphan_step
+WHERE is_outbox_failed OR is_terminal_cmd OR is_teardown OR is_host_removed OR closed_missing OR closed_offline
+ OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_unconfirmed))))
+ OR is_orphan_step
 ORDER BY seq;
 
--- name: DispLostStill :one
--- DispLostCandidates for one execution, re-checked under its row lock (a receipt that just arrived wins).
-SELECT EXISTS(SELECT 1 FROM execution WHERE execution.id = @id AND state IN ('preparing','running','waiting') AND (
- (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR (coalesce((data->>'stopRequested')::boolean,false) AND EXISTS (SELECT 1 FROM command c
-  WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))
-  AND coalesce(to_timestamp((data->>'updatedAt')::float8/1000), started_at, updated_at) < now() - make_interval(secs => @secs::float8))
- OR (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(last_seen_at, started_at, updated_at) < now() - make_interval(secs => @secs::float8)
-  AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'))
- OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-  SELECT 1 FROM event ev JOIN command c ON c.id=ev.payload->'data'->>'commandId' AND c.execution_id=execution.id
-   WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='outbox.failed'
-    AND ev.payload->'data'->>'route'='/api/hosts/receipts'
-    AND ev.payload->'data'->>'receiptStatus' IN ('completed','failed','stopped')
-    AND c.kind NOT IN ('input','steer','stop','teardown')))
- OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-  SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='process.closed'
-   AND ev.updated_at < now() - make_interval(secs => @closed_grace_secs::float8)))
- OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-  SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
-   AND c.updated_at < now() - make_interval(secs => @closed_grace_secs::float8))
-  AND NOT EXISTS (SELECT 1 FROM command c2 WHERE c2.execution_id=execution.id AND c2.kind IN ('start','script','publishing') AND c2.status IN ('pending','accepted','started','unknown')))
- OR (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-  SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id AND ev.type='teardown'
-   AND ev.payload->'data'->>'removed'='true'
-   AND ev.updated_at < now() - make_interval(secs => @closed_grace_secs::float8)))
- OR (kind IN ('agent_run','host_job') AND host_id IS NOT NULL AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
-  SELECT 1 FROM host h WHERE h.host_id=execution.host_id AND h.state='removed'
-   AND h.updated_at < now() - make_interval(secs => @closed_grace_secs::float8)))
- OR (kind IN ('agent_run','host_job') AND host_id IS NOT NULL
-  AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
-   OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
-    AND ((c.kind IN ('start','script','publishing') AND c.status IN ('accepted','started','unknown'))
-     OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
-  AND EXISTS (
-   SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
-    AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
-    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
-    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)))
- OR (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
-   AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
-   AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
-    AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
-   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
-    AND h.last_seen_at > now() - interval '300 seconds'))
- OR (kind='pipeline_step' AND coalesce(started_at, updated_at) < now() - make_interval(secs => @secs::float8)
-  AND (
-   (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
-   OR EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1)) AND r.state IN ('succeeded','failed','cancelled') AND coalesce(r.ended_at, r.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))
-  )))
- FOR UPDATE SKIP LOCKED)::boolean;
+-- name: DispLockLost :one
+-- The caller reruns DispLostCandidates after taking this lock so the reason and its evidence come from one read.
+SELECT execution.id FROM execution WHERE execution.id=$1 AND state IN ('preparing','running','waiting') FOR UPDATE SKIP LOCKED;
 
 -- name: DispStalledTurnShutdowns :many
 -- A live executor still owns the run. Ask it to clean up before releasing the slot.
@@ -299,6 +285,8 @@ WHERE e.kind='agent_run' AND e.state='running' AND e.observation='confirmed'
  AND e.last_seen_at < now() - make_interval(secs => @closed_grace_secs::float8)
  AND h.last_seen_at > now() - interval '300 seconds'
  AND h.payload->'activeExecutions' ? e.id
+ AND NOT coalesce(h.payload->'outbox'->'executions' @> jsonb_build_array(
+  jsonb_build_object('executionId',e.id,'terminalQueued',true)),false)
  AND EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND NOT ev.delta AND ev.type='outbox.failed'
   AND ev.payload->'data'->>'route'='/api/hosts/events')
  AND EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND NOT ev.delta AND ev.type='turn.completed'

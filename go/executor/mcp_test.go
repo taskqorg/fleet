@@ -316,7 +316,9 @@ func checkAgentToolRetry(t *testing.T, name string) {
 			eventSpan = s
 			return
 		}
-		spans = append(spans, s)
+		if s.Name == "fleet.tool.delivery" {
+			spans = append(spans, s)
+		}
 	})
 	defer obs.SetSink(nil)
 	var attempts atomic.Int32

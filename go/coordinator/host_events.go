@@ -201,6 +201,9 @@ type preparedEvent struct {
 	conflict *transportConflict
 }
 
+// A sequence conflict is reported only after the retained recovery record commits.
+var errEventSequenceConflict = fail(409, "Sequence conflict; inspect retained transport recovery")
+
 func (a *App) ingest(q *Request, batch *contract.HostEvents) (contract.OkReply, error) {
 	var b rawObject
 	json.Unmarshal(q.body, &b)
@@ -215,7 +218,7 @@ func (a *App) ingest(q *Request, batch *contract.HostEvents) (contract.OkReply, 
 	write := func(locks ...string) error {
 		return a.store.Write(q.ctx(), q, locks, func(q *Request) error {
 			var err error
-			out, err = ingestIn(q, b, batch)
+			out, err = ingestIn(q, q.body, b, batch)
 			var he *HTTPError
 			if asHTTP(err, &he) {
 				refused, err = err, nil
@@ -236,9 +239,9 @@ func (a *App) ingest(q *Request, batch *contract.HostEvents) (contract.OkReply, 
 	return out, err
 }
 
-func ingestIn(q *Request, b rawObject, batch *contract.HostEvents) (contract.OkReply, error) {
+func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.HostEvents) (contract.OkReply, error) {
 	var none contract.OkReply
-	if err := hostKeys(q.body, reflect.TypeOf(contract.HostEvents{})); err != nil {
+	if err := hostKeys(wire, reflect.TypeOf(contract.HostEvents{})); err != nil {
 		return none, err
 	}
 	hostID, xid := b.text("hostId"), b.text("executionId")
@@ -333,7 +336,7 @@ func ingestIn(q *Request, b rawObject, batch *contract.HostEvents) (contract.OkR
 			return none, fail(403, "Recovery host mismatch")
 		}
 		if c.State == "blocked" || !c.Supported {
-			return none, fail(409, "Sequence conflict; inspect retained transport recovery")
+			return none, errEventSequenceConflict
 		}
 		mapped := eventRecord{}
 		for k, v := range value {

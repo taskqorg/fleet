@@ -59,6 +59,10 @@ Operators may reject an open offer after its result loses eligibility. Reject on
 
 ## Recovery and reconciliation
 
+For an open host execution with a recorded process close or a poll reporting its queued close, elapsed time since close alone cannot settle the run. A host that is still polling keeps the run open while it reports the execution active or its terminal receipt queued. Reconcile when the host passes the host-offline threshold or a newer complete poll reports neither record. An older host may omit the outbox report. In that case a live poll without the execution is insufficient to settle a closed run. Independent evidence such as host removal, teardown, a settled work command or a rejected terminal receipt retains its existing effect.
+
+Retain the loss cause and last available evidence. A zero exit with a completed turn and a missing terminal receipt has its own cause. Record exit code, turn completion, host liveness, time since the last poll, and the reported host and execution outbox depth and oldest row age. Missing observations stay unknown.
+
 A task's terminal transition withdraws open Fleet-generated recovery decisions for that task. Closing a Problem withdraws its generated work-stall decision. Both record the withdrawal reason in question history and audit. The lifecycle audit reconciles older open cards against the same terminal state. Terminal failure triage and genuine product, authority and acceptance decisions retain their existing authority.
 
 A question whose sole pending action is launching work on one task uses `taskLaunch: true` in `question_ask` or `ask`. Fleet requires the target task to be open for a fresh launch question. The question retains that target when the asking conversation attaches to another task. Decision reuse stays within the same launch scope. Cancelling the task withdraws its open launch questions and records the reason in question history and audit. The lifecycle audit applies the same rule after cancellation. Shared questions and questions without an explicit launch purpose keep their existing lifecycle.

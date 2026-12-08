@@ -2,8 +2,11 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 // T-FLT-141: rejection of a start acknowledgement or a control receipt is
@@ -58,8 +61,8 @@ func TestStalledTurnShutdownRequestsHostCleanupOnce(t *testing.T) {
 	}
 	old := time.Now().Add(-2 * time.Hour)
 	exec(`INSERT INTO host_observation (id,last_seen_at,payload) VALUES
-	 ('windows',now(),'{"activeExecutions":["stalled","still-working","closed","recent"]}')`)
-	for _, id := range []string{"stalled", "still-working", "closed", "recent"} {
+	 ('windows',now(),'{"activeExecutions":["stalled","still-working","closed","recent","close-queued"],"outbox":{"depth":1,"executions":[{"executionId":"close-queued","terminalQueued":true}]}}')`)
+	for _, id := range []string{"stalled", "still-working", "closed", "recent", "close-queued"} {
 		exec(`INSERT INTO execution (id,kind,state,observation,harness,host_id,last_seen_at,data)
 		 VALUES ($1,'agent_run','running','confirmed','codex','windows',$2,'{}')`, id, old)
 		exec(`INSERT INTO command (id,execution_id,host_id,kind,status,payload)
@@ -67,7 +70,7 @@ func TestStalledTurnShutdownRequestsHostCleanupOnce(t *testing.T) {
 		exec(`INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
 		 VALUES ($1||'-reject',$1,false,'outbox.failed',1,$2,'{"data":{"route":"/api/hosts/events"}}')`, id, old)
 	}
-	for _, id := range []string{"stalled", "closed", "recent"} {
+	for _, id := range []string{"stalled", "closed", "recent", "close-queued"} {
 		at := old
 		if id == "recent" {
 			at = time.Now()
@@ -135,5 +138,130 @@ func TestReconcileTerminalParentPipelineStep(t *testing.T) {
 	}
 	if state != "failed" || problem != "unknown:abandoned" {
 		t.Fatalf("step state=%q problem=%q, want failed / unknown:abandoned", state, problem)
+	}
+}
+
+// A close event is evidence of process exit. A recent poll can still prove the host holds the receipt.
+func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id,last_seen_at)
+		VALUES ('closed-run','agent_run','running','confirmed','windows',now()-interval '2 hours');
+		INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload) VALUES
+		 ('turn-ended','closed-run',false,'turn.completed',1,now()-interval '2 hours','{}'),
+		 ('closed','closed-run',false,'process.closed',2,now()-interval '2 hours','{"data":{"exitCode":0}}');
+		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now(),
+		  '{"activeExecutions":[],"outbox":{"depth":4,"oldest":{"route":"/api/hosts/project-operations","ageMs":485000,"attempts":7},"executions":[{"executionId":"closed-run","terminalQueued":true,"depth":2,"oldestAgeMs":430000}]}}')
+		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
+
+	reconcile := func(preview bool) contract.ExecutionsReconcileReply {
+		t.Helper()
+		var result contract.ExecutionsReconcileReply
+		e.opInto(t, "executions_reconcile", contract.ExecutionsReconcileRequest{Ids: []string{"closed-run"}, Preview: &preview}, e.ownerHeaders(), &result)
+		return result
+	}
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("live host with queued terminal receipt: %+v", r)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)
+	e.app.enterHostPoll(host)
+	if r := reconcile(true); len(r.Candidates) != 0 {
+		t.Fatalf("current poll supersedes stale persisted heartbeat: %+v", r)
+	}
+	e.app.exitHostPoll(host)
+	// Advance the in-memory observation without waiting a real offline interval.
+	e.app.pollMu.Lock()
+	e.app.heartbeats[host].lastSeenAt -= 90000
+	e.app.pollMu.Unlock()
+	if r := reconcile(false); !slices.Equal(r.Reconciled, []string{"closed-run"}) ||
+		len(r.Candidates) != 1 || r.Candidates[0].Cause != "process_closed_no_receipt" {
+		t.Fatalf("offline host verdict: %+v", r)
+	}
+	var problem, detail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT problem,data->>'error' FROM execution WHERE id='closed-run'`).Scan(&problem, &detail); err != nil {
+		t.Fatal(err)
+	}
+	for _, evidence := range []string{"process_closed_host_offline", "exit code 0", "turn completed true", "host offline", "last poll age", "outbox depth 4", "oldest age 485000", "execution outbox depth 2", "oldest age 430000"} {
+		if !strings.Contains(detail, evidence) {
+			t.Fatalf("missing %q in %s", evidence, detail)
+		}
+	}
+	if f := executionFailure(problem, detail); f == nil || f.Cause != "process_closed_no_receipt" {
+		t.Fatalf("visible failure: %+v", f)
+	}
+}
+
+func TestReconcileClosedRunRequiresCompleteMissingReport(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id,last_seen_at)
+		VALUES ('old-close','agent_run','running','confirmed','windows',now()-interval '2 hours');
+		INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
+		VALUES ('old-closed','old-close',false,'process.closed',1,now()-interval '1 hour','{"data":{"exitCode":1}}');
+		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now(),'{"activeExecutions":[]}')
+		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
+	preview := func() []contract.ExecutionsReconcileItem {
+		t.Helper()
+		var result contract.ExecutionsReconcileReply
+		e.opInto(t, "executions_reconcile", contract.ExecutionsReconcileRequest{Ids: []string{"old-close"}, Preview: ptr(true)}, e.ownerHeaders(), &result)
+		return result.Candidates
+	}
+	if got := preview(); len(got) != 0 {
+		t.Fatalf("legacy poll lacks outbox evidence: %+v", got)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload=payload||'{"outbox":{"depth":0,"executions":[]}}' WHERE id='windows'`)
+	if got := preview(); len(got) != 1 || got[0].Cause != "process_closed_host_missing" {
+		t.Fatalf("explicit missing report: %+v", got)
+	}
+}
+
+func TestReconcileHostSilentBeforeBundledCloseArrives(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id)
+		VALUES ('close-in-outbox','agent_run','running','confirmed','windows');
+		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now()-interval '90 seconds',
+		'{"activeExecutions":["close-in-outbox"],"outbox":{"depth":1,"executions":[{"executionId":"close-in-outbox","terminalQueued":true,"depth":1,"oldestAgeMs":12000,"close":{"exitCode":0,"turnCompleted":true}}]}}')
+		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
+	var result contract.ExecutionsReconcileReply
+	e.opInto(t, "executions_reconcile", contract.ExecutionsReconcileRequest{Ids: []string{"close-in-outbox"}}, e.ownerHeaders(), &result)
+	if len(result.Candidates) != 1 || result.Candidates[0].Cause != "process_closed_no_receipt" ||
+		!slices.Equal(result.Reconciled, []string{"close-in-outbox"}) {
+		t.Fatalf("host stopped polling before bundled close arrived: %+v", result)
+	}
+}
+
+func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now(),
+		'{"outbox":{"depth":1,"oldest":{"route":"/api/hosts/project-operations","ageMs":360000,"attempts":3,"lastError":"delivery timed out"},"executions":[]}}')
+		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
+	for range 2 {
+		if err := rulesPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := e.ownerStore.pool.Query(e.ctx, `SELECT text FROM problem WHERE state='open' AND cause=$1`, outboxStallPrefix+"windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var count int
+	for rows.Next() {
+		count++
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"/api/hosts/project-operations", "6m0s", "attempts 3", "delivery timed out"} {
+			if !strings.Contains(text, part) {
+				t.Errorf("missing %q in %s", part, text)
+			}
+		}
+	}
+	if count != 1 || rows.Err() != nil {
+		t.Fatalf("outbox Problems %d, error %v", count, rows.Err())
 	}
 }

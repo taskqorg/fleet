@@ -209,7 +209,11 @@ read -r line
 				}
 			}
 		case contract.RouteReceipts.Path:
-			received = append(received, jStr(body, "status"))
+			receipt := typed[contract.Receipt](body)
+			if receipt.ProcessClosed != nil {
+				received = append(received, receipt.ProcessClosed.Type)
+			}
+			received = append(received, string(receipt.Status))
 		}
 		return http.StatusOK
 	})

@@ -72,3 +72,10 @@ WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
     WHERE w.binding_id = b.id AND w.issue_id = l.issue_id AND w.kind = 'accepted'
       AND w.confirmed_at IS NOT NULL AND w.tombstoned_at IS NULL
   ));
+
+
+-- name: RulesHostOutboxes :many
+SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
+FROM host_observation o
+LEFT JOIN host h ON h.host_id=o.id
+WHERE h.state IS DISTINCT FROM 'removed';

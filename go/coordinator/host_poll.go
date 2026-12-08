@@ -1151,6 +1151,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 	}
 	// Store changes persist with host observations without triggering global state-change work.
 	obs.Stores = stores
+	obs.Outbox = b.Outbox
 	flushObs = flushObs || flushStores
 	// Capture admission uses the persisted report's timestamp. An unchanged
 	// capture refresh must not postpone the ordinary host/store heartbeat.
@@ -1406,6 +1407,7 @@ func hostList(q *Request) ([]rawObject, error) {
 
 // hostPollObservationPayload holds the payload fields of a host observation (host_observation.payload).
 type hostPollObservationPayload struct {
+	Outbox           *contract.OutboxSnapshot            `json:"outbox,omitempty"`
 	BrowserTargets   []contract.BrowserTargetObservation `json:"browserTargets,omitempty"`
 	Platform         string                              `json:"platform,omitempty"`
 	Capabilities     *[]string                           `json:"capabilities,omitempty"`

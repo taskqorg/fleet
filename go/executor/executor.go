@@ -430,14 +430,20 @@ func (e *executor) activeExecutions() []string {
 		contract.RouteReceipts.Path,
 	)
 	if err != nil {
-		return out
+		return nil
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id sql.NullString
-		if rows.Scan(&id) == nil && id.Valid && id.String != "" {
+		if err := rows.Scan(&id); err != nil {
+			return nil
+		}
+		if id.Valid && id.String != "" {
 			out = append(out, id.String)
 		}
+	}
+	if rows.Err() != nil {
+		return nil
 	}
 	sort.Strings(out)
 	return out
@@ -502,6 +508,14 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
+	if e.db != nil {
+		snapshot, err := outboxSnapshot(e.db)
+		if err == nil {
+			body.Outbox = snapshot
+		} else {
+			fmt.Fprintf(os.Stderr, "executor: outbox observation unavailable: %v\n", err)
+		}
+	}
 	update := localUpdateState(e.root)
 	body.Update = update.Last
 	if diagnoseNext.Swap(false) {

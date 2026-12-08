@@ -113,9 +113,6 @@ func (e *executor) finishPersonalScriptRun(execution string, l *live, ex *worker
 	}
 	e.workerDiagnostics(dir, execution, c, ex.Seq+1)
 	return e.inTx(func() error {
-		if err := e.event(c, ex.Seq, contract.FleetEventTypeProcessClosed, closed); err != nil {
-			return err
-		}
 		if trial != nil {
 			if err := e.event(c, ex.Seq+2, contract.FleetEventTypeTrialRemoved, *trial); err != nil {
 				return err
@@ -132,7 +129,7 @@ func (e *executor) finishPersonalScriptRun(execution string, l *live, ex *worker
 			return err
 		}
 		e.declared = result.Names
-		return e.finish(c, status, l.native)
+		return e.finishClosed(c, status, l.native, ex.Seq, closed)
 	})
 }
 

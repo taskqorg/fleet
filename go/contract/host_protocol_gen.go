@@ -2630,19 +2630,79 @@ func (v *OkReply) Validate() error {
 	return nil
 }
 
+type OutboxExecution struct {
+	Close          *ProcessCloseObservation `json:"close,omitempty"`
+	Depth          int64                    `json:"depth"`
+	ExecutionId    string                   `json:"executionId"`
+	OldestAgeMs    int64                    `json:"oldestAgeMs"`
+	TerminalQueued bool                     `json:"terminalQueued"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *OutboxExecution) Validate() error {
+	if v.Close != nil {
+		if err := Check(v.Close, "close"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // OutboxFailed: data of an outbox.failed event.
 type OutboxFailed struct {
-	CommandId     *string        `json:"commandId,omitempty"`
-	Reason        string         `json:"reason"`
-	ReceiptStatus *ReceiptStatus `json:"receiptStatus,omitempty"`
-	Route         string         `json:"route"`
-	Status        int64          `json:"status"`
+	Close         *ProcessCloseObservation `json:"close,omitempty"`
+	CommandId     *string                  `json:"commandId,omitempty"`
+	Reason        string                   `json:"reason"`
+	ReceiptStatus *ReceiptStatus           `json:"receiptStatus,omitempty"`
+	Route         string                   `json:"route"`
+	Status        int64                    `json:"status"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *OutboxFailed) Validate() error {
+	if v.Close != nil {
+		if err := Check(v.Close, "close"); err != nil {
+			return err
+		}
+	}
 	if v.ReceiptStatus != nil {
 		if err := Check(v.ReceiptStatus, "receiptStatus"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type OutboxOldest struct {
+	AgeMs     int64   `json:"ageMs"`
+	Attempts  int64   `json:"attempts"`
+	LastError *string `json:"lastError,omitempty"`
+	Route     string  `json:"route"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *OutboxOldest) Validate() error {
+	return nil
+}
+
+type OutboxSnapshot struct {
+	Depth      int64             `json:"depth"`
+	Executions []OutboxExecution `json:"executions"`
+	Oldest     *OutboxOldest     `json:"oldest,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *OutboxSnapshot) Validate() error {
+	if v.Executions == nil {
+		return Missing("executions")
+	}
+	for i := range v.Executions {
+		if err := Check(&v.Executions[i], "executions"); err != nil {
+			return err
+		}
+	}
+	if v.Oldest != nil {
+		if err := Check(v.Oldest, "oldest"); err != nil {
 			return err
 		}
 	}
@@ -2711,6 +2771,7 @@ type PollRequest struct {
 	HostId                 string                     `json:"hostId"`
 	InventoryDiagnostic    json.RawMessage            `json:"inventoryDiagnostic,omitempty"`
 	Load                   *HostLoad                  `json:"load,omitempty"`
+	Outbox                 *OutboxSnapshot            `json:"outbox,omitempty"`
 	Platform               Platform                   `json:"platform"`
 	Problems               []EdgeProblem              `json:"problems"`
 	ProjectRoots           []string                   `json:"projectRoots"`
@@ -2764,6 +2825,11 @@ func (v *PollRequest) Validate() error {
 	}
 	if v.Load != nil {
 		if err := Check(v.Load, "load"); err != nil {
+			return err
+		}
+	}
+	if v.Outbox != nil {
+		if err := Check(v.Outbox, "outbox"); err != nil {
 			return err
 		}
 	}
@@ -2832,6 +2898,16 @@ func (v ProblemKind) Valid() bool {
 	return false
 }
 
+type ProcessCloseObservation struct {
+	ExitCode      *int64 `json:"exitCode,omitempty"`
+	TurnCompleted *bool  `json:"turnCompleted,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProcessCloseObservation) Validate() error {
+	return nil
+}
+
 type ProcessClosed struct {
 	CleanupUnknown                  bool                      `json:"cleanupUnknown"`
 	ExitCode                        *int64                    `json:"exitCode"`
@@ -2839,6 +2915,7 @@ type ProcessClosed struct {
 	Resources                       *ExecutionResourceSummary `json:"resources,omitempty"`
 	StderrTail                      *string                   `json:"stderrTail,omitempty"`
 	StdoutClosed                    bool                      `json:"stdoutClosed"`
+	TurnCompleted                   *bool                     `json:"turnCompleted,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -3725,6 +3802,7 @@ type Receipt struct {
 	HostId          string               `json:"hostId"`
 	NativeSessionId *string              `json:"nativeSessionId,omitempty"`
 	NativeSpawn     *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
+	ProcessClosed   *HostEvent           `json:"processClosed,omitempty"`
 	Status          ReceiptStatus        `json:"status"`
 }
 
@@ -3732,6 +3810,11 @@ type Receipt struct {
 func (v *Receipt) Validate() error {
 	if v.NativeSpawn != nil {
 		if err := Check(v.NativeSpawn, "nativeSpawn"); err != nil {
+			return err
+		}
+	}
+	if v.ProcessClosed != nil {
+		if err := Check(v.ProcessClosed, "processClosed"); err != nil {
 			return err
 		}
 	}
