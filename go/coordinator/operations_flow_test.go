@@ -118,7 +118,7 @@ func TestOperationsFlowRules(t *testing.T) {
 		t.Helper()
 		for range problemCleanRuns {
 			if err := e.app.store.Write(e.ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-				return digestProblemsSync(q, nil, flowKnown, true)
+				return digestProblemsSync(q, nil, flowKnown, true, false)
 			}); err != nil {
 				t.Fatal(err)
 			}

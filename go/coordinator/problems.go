@@ -291,6 +291,16 @@ func problemsSync(q *Request, source string, current []Problem) error {
 // A held cause has no current observation. Break the sequence of clean passes.
 // The optional Problem replaces the stored text and evidence with the reason.
 func problemsSyncExcept(q *Request, source string, current []Problem, hold func(string) (*Problem, bool)) error {
+	return problemsSyncObserved(q, source, current, func(p db.ProblemsOpenOfSourceRow) (*Problem, bool, error) {
+		if hold == nil {
+			return nil, false, nil
+		}
+		observation, held := hold(p.Cause)
+		return observation, held, nil
+	}, nil)
+}
+
+func problemsSyncObserved(q *Request, source string, current []Problem, hold func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error), cleared func(string) bool) error {
 	now := map[string]Problem{}
 	for _, p := range current {
 		now[p.Cause] = p
@@ -319,23 +329,25 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 			}
 			continue
 		}
-		if hold != nil {
-			if p, held := hold(h.Cause); held {
-				miss := db.ProblemMissedParams{ID: h.ID}
-				if p != nil {
-					data, err := problemData(source, *p)
-					if err != nil {
-						return err
-					}
-					miss.Text, miss.Data = &p.Text, data
-				}
-				if err := q.db().ProblemMissed(q.ctx(), miss); err != nil {
+		p, held, err := hold(h)
+		if err != nil {
+			return err
+		}
+		if held {
+			miss := db.ProblemMissedParams{ID: h.ID}
+			if p != nil {
+				data, err := problemData(source, *p)
+				if err != nil {
 					return err
 				}
-				continue
+				miss.Text, miss.Data = &p.Text, data
 			}
+			if err := q.db().ProblemMissed(q.ctx(), miss); err != nil {
+				return err
+			}
+			continue
 		}
-		if int(h.Misses)+1 >= problemCleanRuns {
+		if (cleared != nil && cleared(h.Cause)) || int(h.Misses)+1 >= problemCleanRuns {
 			if err := problemsCloseIDs(q, []string{h.ID}, "cleared"); err != nil {
 				return err
 			}
@@ -1033,6 +1045,9 @@ func problemsWatch(q *Request) error {
 		return err
 	}
 	for _, p := range due {
+		if p.Rule == subscriptionStallRule {
+			continue
+		}
 		if err := escalateCriticalProblem(q, p); err != nil {
 			return err
 		}

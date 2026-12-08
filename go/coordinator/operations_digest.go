@@ -339,11 +339,19 @@ func (s operationsSignals) digest() string {
 }
 
 // Unknown observations keep their open Problems and break the sequence of clean passes.
-func digestProblemsSync(q *Request, current []Problem, flowKnown, questionsKnown bool) error {
-	return problemsSyncExcept(q, "digest-rules", current, func(cause string) (*Problem, bool) {
-		return nil, !flowKnown && strings.HasPrefix(cause, digestCausePrefix+"flow-") ||
-			!questionsKnown && strings.HasPrefix(cause, ownerQuestionCause)
-	})
+func digestProblemsSync(q *Request, current []Problem, flowKnown, questionsKnown, dispatchComplete bool) error {
+	isSubscription := func(cause string) bool { return strings.HasPrefix(cause, subscriptionStallPrefix) }
+	return problemsSyncObserved(q, "digest-rules", current, func(p db.ProblemsOpenOfSourceRow) (*Problem, bool, error) {
+		if !dispatchComplete && isSubscription(p.Cause) {
+			open, err := q.db().ProblemGet(q.ctx(), p.ID)
+			if err != nil {
+				return nil, true, err
+			}
+			return unknownSubscriptionStall(open), true, nil
+		}
+		return nil, !flowKnown && strings.HasPrefix(p.Cause, digestCausePrefix+"flow-") ||
+			!questionsKnown && strings.HasPrefix(p.Cause, ownerQuestionCause), nil
+	}, isSubscription)
 }
 
 func clusterExamples(seqs []int64) string {

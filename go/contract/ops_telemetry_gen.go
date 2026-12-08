@@ -122,20 +122,21 @@ func (v *ExecutionHostPressureRequest) Validate() error {
 
 // Finding: One rule result of the last rules pass (fleet-telemetry.md section 6). since: when the rule first fired for this cause (RFC 3339). exemplars: trace ids. groupCause: the absence cause it folds into (no question of its own).
 type Finding struct {
-	Baseline    *float64            `json:"baseline,omitempty"`
-	Cause       string              `json:"cause"`
-	DiskGrowth  *DiskGrowthEvidence `json:"diskGrowth,omitempty"`
-	ExecutionId *string             `json:"executionId,omitempty"`
-	Exemplars   []string            `json:"exemplars"`
-	GroupCause  *string             `json:"groupCause,omitempty"`
-	HostId      *string             `json:"hostId,omitempty"`
-	ProjectId   *string             `json:"projectId,omitempty"`
-	Rule        string              `json:"rule"`
-	Since       string              `json:"since"`
-	StoreId     *string             `json:"storeId,omitempty"`
-	Subject     string              `json:"subject"`
-	Text        *string             `json:"text,omitempty"`
-	Value       float64             `json:"value"`
+	Baseline          *float64            `json:"baseline,omitempty"`
+	Cause             string              `json:"cause"`
+	DiskGrowth        *DiskGrowthEvidence `json:"diskGrowth,omitempty"`
+	ExecutionId       *string             `json:"executionId,omitempty"`
+	Exemplars         []string            `json:"exemplars"`
+	GroupCause        *string             `json:"groupCause,omitempty"`
+	HostId            *string             `json:"hostId,omitempty"`
+	ProjectId         *string             `json:"projectId,omitempty"`
+	Rule              string              `json:"rule"`
+	Since             string              `json:"since"`
+	StoreId           *string             `json:"storeId,omitempty"`
+	Subject           string              `json:"subject"`
+	Text              *string             `json:"text,omitempty"`
+	Value             float64             `json:"value"`
+	ValueIsLowerBound *bool               `json:"valueIsLowerBound,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -772,11 +772,11 @@ func (r Reading) appliesToClaudeModel(model string) bool {
 	}
 }
 
-// placementLimit returns the quota skip and, when a probe is due, the oldest attempt that can satisfy it.
+// placementLimit returns the quota skip, its reading, and the oldest probe attempt that can satisfy a refresh.
 // An expired reading can request a probe while remaining unknown to placement.
-func placementLimit(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, time.Time) {
+func placementLimit(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, *Reading, time.Time) {
 	old := func(r Reading) string { return strconv.FormatInt(max(0, (now-r.At+30000)/60000), 10) + " min old" }
-	var rejected, best *Reading
+	var rejected, best, latest *Reading
 	var probeSince time.Time
 	sw := 100.0
 	if switchPct != nil {
@@ -806,6 +806,7 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 		if expired || r.State != "known" {
 			continue
 		}
+		latest = newerBlockingReading(latest, r)
 		if denied && rejected == nil {
 			rejected = r
 		}
@@ -814,16 +815,16 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 		}
 	}
 	if rejected != nil {
-		return "provider limit reached (" + rejected.Period + "), " + old(*rejected), probeSince
+		return "provider limit reached (" + rejected.Period + "), " + old(*rejected), latest, probeSince
 	}
 	if best == nil {
-		return "", probeSince
+		return "", nil, probeSince
 	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	if switchPct == nil {
-		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), probeSince
+		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), latest, probeSince
 	}
-	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), probeSince
+	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), latest, probeSince
 }
 
 // ---- the built app (FLEET_APP_DIR, default dist/app): hashed assets immutable, entry files revalidated ----

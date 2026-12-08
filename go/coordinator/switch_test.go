@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,19 +19,20 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 	reading := func(pct float64) []Reading {
 		return []Reading{{Period: "5h", Pct: &pct, ResetsAt: &at, At: nowMs(), State: "known"}}
 	}
-	if got, _ := placementLimit(nil, reading(100), nowMs(), time.Minute); !strings.HasPrefix(got, "subscription full") {
+	if got, _, _ := placementLimit(nil, reading(100), nowMs(), time.Minute); !strings.HasPrefix(got, "subscription full") {
 		t.Fatalf("100 %% without switchPct: %q", got)
 	}
-	if got, _ := placementLimit(nil, reading(99), nowMs(), time.Minute); got != "" {
+	if got, _, _ := placementLimit(nil, reading(99), nowMs(), time.Minute); got != "" {
 		t.Fatalf("99 %% without switchPct: %q", got)
 	}
-	if got, _ := placementLimit(ptr(80.0), reading(85), nowMs(), time.Minute); !strings.HasPrefix(got, "switch point 80") {
+	if got, _, _ := placementLimit(ptr(80.0), reading(85), nowMs(), time.Minute); !strings.HasPrefix(got, "switch point 80") {
 		t.Fatalf("switchPct 80: %q", got)
 	}
 }
 
 // Requirement: a stale full reading triggers a native probe and the following dispatch pass can place the same run.
-// Risk: the only host remains skipped until someone refreshes manually, or repeated passes flood it with probes.
+// T-FLT-683: several queued runs share one critical Problem at full quota and at the switch point.
+// Risk: the queue is silent or noisy while blocked, or appears blocked after placement resumes.
 func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	t.Setenv("FLEET_LIMIT_REFRESH_INTERVAL_MS", "60000")
 	e := openTestCoordinator(t, false)
@@ -39,15 +42,16 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
 	 VALUES ('windows',now(),'{}') ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-	 VALUES ($1,$1,'codex',$2,'all','{"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
+	 VALUES ($1,$1,'codex',$2,'all','{"switchPct":95,"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
 	 {"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 	 VALUES ('full-run','agent_run','succeeded',$1,'windows','{}')`, accountID)
+	blockedReset := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
 	 VALUES ('full-reading','full-run',false,'limit_reading',1,now()-interval '2 minutes',
 	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
-	 'period','weekly','pct',100,'resetsAt',extract(epoch FROM now()+interval '1 hour')*1000)))))`)
-	var runID string
+	 'period','weekly','pct',100,'resetsAt',$1::bigint)))))`, blockedReset.UnixMilli())
+	var runIDs []string
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		offline, mode := "offline", "limits"
 		// A manual probe was stranded before the first placement pass.
@@ -55,13 +59,18 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			Binding: ptr("old-login"), NativeHostId: &offline, Mode: &mode}, ""); err != nil {
 			return err
 		}
-		s := agentSession{ID: "quota-session", DirectedBy: testOwnerEmail, Account: accountID}
-		if err := sessionPut(q, &s); err != nil {
-			return err
+		for i := range 5 {
+			s := agentSession{ID: fmt.Sprintf("quota-session-%d", i), DirectedBy: testOwnerEmail, Account: accountID}
+			if err := sessionPut(q, &s); err != nil {
+				return err
+			}
+			run, err := agentEnqueue(q, &s, "quota replay", newID(), nil, nil, host, nil)
+			if err != nil {
+				return err
+			}
+			runIDs = append(runIDs, run.ID)
 		}
-		run, err := agentEnqueue(q, &s, "quota replay", newID(), nil, nil, host, nil)
-		runID = run.ID
-		return err
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +80,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runHost := func() *string {
+	runHost := func(runID string) *string {
 		t.Helper()
 		var placed *string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id FROM execution WHERE id=$1`, runID).Scan(&placed); err != nil {
@@ -81,8 +90,85 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	}
 	dispatch()
 	dispatch()
-	if runHost() != nil {
-		t.Fatal("the full subscription took work before a fresh reading")
+	for _, id := range runIDs {
+		if runHost(id) != nil {
+			t.Fatal("the subscription took work before a fresh reading")
+		}
+	}
+	// During rollout an incomplete dispatch can leave the legacy row open.
+	legacy := "subscription:" + accountID + ":limit"
+	if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH}, func(q *Request) error {
+		return problemRaise(q, "", Problem{Cause: legacy, Text: "Legacy dispatch stall"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	partial := *e.app.subscriptionStalls.Load()
+	partial.skipped = true
+	e.app.subscriptionStalls.Store(&partial)
+	var subscriptionFinding *contract.Finding
+	readProblems := func() []contract.ProblemRow {
+		t.Helper()
+		findings, err := digestStateRules(e.ctx, e.app, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		subscriptionFinding = nil
+		for i := range findings {
+			if findings[i].Cause == "problem:"+legacy {
+				subscriptionFinding = &findings[i]
+			}
+		}
+		var listed contract.ProblemsListReply
+		e.opInto(t, "problems_list", doc{"state": "open"}, e.ownerHeaders(), &listed)
+		var stalls []contract.ProblemRow
+		for _, p := range listed.Problems {
+			if strings.Contains(p.Cause, "subscription:"+accountID+":") {
+				stalls = append(stalls, p)
+			}
+		}
+		return stalls
+	}
+	stalls := readProblems()
+	if len(stalls) != 1 || stalls[0].Cause != "problem:subscription:"+accountID+":limit" ||
+		stalls[0].Severity != contract.ProblemSeverityCritical || !strings.Contains(stalls[0].Text, accountID) ||
+		!strings.Contains(stalls[0].Text, "at least 5 runs") || !strings.Contains(stalls[0].Text, "since") ||
+		!strings.Contains(stalls[0].Text, blockedReset.Format("2006-01-02 15:04:05 MST")) {
+		t.Fatalf("want one critical subscription Problem with count, queue time and reset, got %+v", stalls)
+	}
+	var evidence subscriptionStallEvidence
+	if err := json.Unmarshal(stalls[0].Data, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if subscriptionFinding == nil || subscriptionFinding.Value != 5 || !isTrue(subscriptionFinding.ValueIsLowerBound) ||
+		evidence.Value == nil || *evidence.Value != 5 || !isTrue(evidence.ValueIsLowerBound) {
+		t.Fatalf("partial count should be marked as a lower bound in the finding and Problem data: %+v, %s", subscriptionFinding, stalls[0].Data)
+	}
+	problemID := stalls[0].Id
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(e.ctx)
+	cancel()
+	if err := e.app.dispatchPass(cancelled, true); err == nil {
+		t.Fatal("cancelled dispatch should fail before placement")
+	}
+	stalls = readProblems()
+	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||
+		!strings.Contains(stalls[0].Text, "Wait count and queue time unknown") ||
+		!strings.Contains(stalls[0].Text, "Next reset unknown") {
+		t.Fatalf("incomplete dispatch should preserve the Problem and mark stale evidence unknown: %+v", stalls)
+	}
+	switchReset := blockedReset.Add(time.Hour)
+	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+	 VALUES ('switch-reading','full-run',false,'limit_reading',2,now(),
+	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
+	 'period','weekly','pct',96,'resetsAt',$1::bigint)))))`, switchReset.UnixMilli())
+	dispatch()
+	stalls = readProblems()
+	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||
+		!strings.Contains(stalls[0].Text, "5 runs") || strings.Contains(stalls[0].Text, "at least") ||
+		!strings.Contains(stalls[0].Text, switchReset.Format("2006-01-02 15:04:05 MST")) {
+		t.Fatalf("switch point should refresh the same Problem without a question: %+v", stalls)
 	}
 	var probeID string
 	var probes int
@@ -100,8 +186,13 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 		t.Fatalf("probe result HTTP %d: %v", code, body)
 	}
 	dispatch()
-	if got := deref(runHost()); got != host {
-		t.Fatalf("placement after the probe = %q, want %q", got, host)
+	for _, id := range runIDs {
+		if got := deref(runHost(id)); got != host {
+			t.Fatalf("placement after the probe = %q, want %q", got, host)
+		}
+	}
+	if stalls := readProblems(); len(stalls) != 0 {
+		t.Fatalf("subscription Problem stayed open after placement: %+v", stalls)
 	}
 }
 
@@ -202,11 +293,11 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 func TestPlacementLimitRefreshAtReset(t *testing.T) {
 	const now = 600_000
 	reading := Reading{Period: "weekly", Pct: ptr(100.0), At: now - 1000, State: "known", ResetsAt: ptr(float64(now + 500))}
-	if reason, due := placementLimit(nil, []Reading{reading}, now, time.Minute); reason == "" || !due.IsZero() {
+	if reason, _, due := placementLimit(nil, []Reading{reading}, now, time.Minute); reason == "" || !due.IsZero() {
 		t.Fatalf("fresh full reading: skip %q, due %v", reason, due)
 	}
 	reading.State = "unknown"
-	if reason, due := placementLimit(nil, []Reading{reading}, now+500, time.Minute); reason != "" || due.UnixMilli() != now+500 {
+	if reason, _, due := placementLimit(nil, []Reading{reading}, now+500, time.Minute); reason != "" || due.UnixMilli() != now+500 {
 		t.Fatalf("expired full reading: skip %q, due %v", reason, due)
 	}
 }
@@ -222,7 +313,8 @@ func TestPlacementReadingsRetainLocalBlockingSignal(t *testing.T) {
 	shared := Reading{Period: "weekly", Pct: ptr(20.0), At: now - hourMs, ResetsAt: &reset, State: "known", eventSeq: 10}
 	local := Reading{Period: "weekly", Pct: ptr(100.0), At: now - hourMs, HostID: &host, ResetsAt: &reset, State: "known", eventSeq: 11}
 	read := func(s, l Reading) (string, time.Time) {
-		return placementLimit(nil, placementReadings([]Reading{s}, []Reading{l}, nil), now, 5*time.Minute)
+		reason, _, due := placementLimit(nil, placementReadings([]Reading{s}, []Reading{l}, nil), now, 5*time.Minute)
+		return reason, due
 	}
 	if blocked, due := read(shared, local); blocked == "" || due.IsZero() {
 		t.Fatalf("local full reading should block and request a native probe: %q, %v", blocked, due)

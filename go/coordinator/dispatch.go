@@ -1,9 +1,8 @@
 package main
 
-// dispatch (docs/designs/fleet-people-access.md, slice 6), the one late choice point, with enqueue and startCommand. On every host poll each
-// queued agent execution gets a ranked list of (subscription, host) candidates; the best unskipped one wins, and the poll
-// claims it when the winner is the polling host. With none left the execution waits with the first skip reason, and one
-// needs-you question is open per cause.
+// Dispatch ranks (subscription, host) candidates for queued agent executions.
+// With none left the execution waits with the first skip reason. Dispatch passes
+// report distinct stall causes to Problems and supply subscription skips to the digest rules.
 
 import (
 	"context"
@@ -116,7 +115,13 @@ func startDispatchLoop(ctx context.Context, a *App) {
 	})
 }
 
-func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
+func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
+	reachedPlacement := false
+	defer func() {
+		if passErr != nil && !reachedPlacement {
+			a.subscriptionStalls.Store(nil)
+		}
+	}()
 	// Startup diagnostics are system timings, even if a caller runs the pass inline.
 	startupCtx := obs.WithRun(ctx, obs.Run{})
 	sweepCtx, sweepRead := obs.Start(startupCtx, "dispatch.startup.sweep-read", obs.KindCheck)
@@ -136,7 +141,7 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 			return nil
 		}
 		_, eligibility := obs.Start(sweepCtx, "dispatch.startup.sweep-eligibility", obs.KindCheck)
-		needsSweep, err = q.db().DispNeedsSweep(q.ctx(), dispatchStallCauses)
+		needsSweep, err = q.db().DispNeedsSweep(q.ctx(), dispatchStallCauses+"|^"+subscriptionStallPrefix)
 		eligibility.End(err)
 		return err
 	})
@@ -272,7 +277,10 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 			return err
 		}
 	}
-	return dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error { return a.dispatchRun(ctx, "") })
+	return dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error {
+		reachedPlacement = true
+		return a.dispatchRun(ctx, "")
+	})
 }
 
 // trySessionLock takes the session's lock in q's transaction without waiting; busy is true when another transaction
@@ -320,6 +328,7 @@ type candidate struct {
 	Stop             bool                   `json:"stop,omitempty"`
 	binding          *resolvedAccount
 	limitAccount     *dispatchAccountRec
+	limitReading     *Reading
 	probeSince       time.Time
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
@@ -1264,9 +1273,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 							return !r.appliesToClaudeModel(model)
 						})
 					}
-					over, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
 				} else {
-					over, since = reviewQuota(s.SwitchPct, readings, limitNow, limitInterval, e.Model)
+					over, c.limitReading, since = reviewQuota(s.SwitchPct, readings, limitNow, limitInterval, e.Model)
 				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
@@ -1455,9 +1464,10 @@ type dispatchStall struct{ reason, director, ask, projectID string }
 
 // dispatchStalls: the stall causes of one pass in the order it raised them.
 type dispatchStalls struct {
-	causes  map[string]dispatchStall
-	order   []string
-	skipped bool // a placement was skipped for a busy session: its cause is unknown this pass
+	causes        map[string]dispatchStall
+	order         []string
+	subscriptions map[string]subscriptionStall
+	skipped       bool // a placement was skipped for a busy session: its cause is unknown this pass
 }
 
 func (st *dispatchStalls) add(cause string, s dispatchStall) {
@@ -1474,6 +1484,12 @@ func (st *dispatchStalls) add(cause string, s dispatchStall) {
 // run of 37 queued sessions). Host context is read once per pass, and liveness also reads the current poll cache.
 // A run ending meanwhile only frees a slot this pass does not count yet. polling == "" evaluates and assigns every host.
 func (a *App) dispatchRun(ctx context.Context, polling string) error {
+	st := &dispatchStalls{causes: map[string]dispatchStall{}, subscriptions: map[string]subscriptionStall{}}
+	finished := false
+	defer func() {
+		st.skipped = st.skipped || !finished
+		a.subscriptionStalls.Store(st)
+	}()
 	if a.updateDrain.Draining() {
 		return nil
 	}
@@ -1495,7 +1511,6 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	}); err != nil {
 		return err
 	}
-	st := &dispatchStalls{causes: map[string]dispatchStall{}}
 	var passErr error
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -1569,6 +1584,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		}
 		a.updateDrain.Leave()
 	}
+	finished = true
 	err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error { return dispatchStallsSet(q, st) })
 	return errors.Join(passErr, err)
 }
@@ -1634,6 +1650,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			if !canAcquireTxLock(q.tx, "session:"+sid) {
 				afterCommit(q, func() {
+					st.skipped = true
 					a.wakeDispatch()
 				})
 				return nil
@@ -1996,7 +2013,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if cause != contract.ForgePermissionDenied && !isBackpressureCause(cause) && !(e.Dispatch != nil && e.Dispatch.Reviewer != "" && strings.HasSuffix(cause, ":limit")) {
+		blocked := cs
+		if held != nil {
+			blocked = []*candidate{held}
+		}
+		afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
+		if subscriptionCause(first) == "" && cause != contract.ForgePermissionDenied && !isBackpressureCause(cause) {
 			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
 			afterCommit(q, func() { st.add(cause, s) })
 		}

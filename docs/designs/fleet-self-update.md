@@ -19,7 +19,7 @@ The design copies the CoreQ update model ([coreq.md](https://github.com/taskqorg
 *   **Host observation**: document kind `host-observation`, rewritten by the coordinator on every executor poll (`go/coordinator/host_poll.go`).
 *   **Host problem**: an entry in the observation's `problems`, shown by `hosts_list`.
 *   **`hosts_list`, `hosts_update`**: shared operations (R2), callable by agents, the web app and `POST /api/ops/<name>`.
-*   **Needs-you question**: a row in the `question` table addressed to a person, keyed by `cause`; dispatch stall alerts use it (`go/coordinator/dispatch.go`).
+*   **Needs-you question**: a row in the `question` table addressed to a person, keyed by `cause`. Dispatch stalls use [Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner).
 *   **Setting change**: a `setting-change` document recorded for every host-field change (`hostsUpdate`).
 
 ## The Problem
