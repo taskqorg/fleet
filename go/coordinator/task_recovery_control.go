@@ -374,16 +374,20 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		}
 	}
 	if action != "offer" && kind != prCIRecovery {
+		blocksRecovery := deliveryInFlight
+		if action == "retry" || action == "fail" {
+			blocksRecovery = taskDeliveryPending
+		}
 		stages, err := taskDeliveryActivity(q, []string{t.ID})
 		if err != nil {
 			return err
 		}
-		if deliveryInFlight(stages[t.ID]) {
+		if blocksRecovery(stages[t.ID]) {
 			return errRecoveryDeliveryPending
 		}
 		if stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID); err != nil {
 			return err
-		} else if deliveryInFlight(stage) {
+		} else if blocksRecovery(stage) {
 			return errRecoveryDeliveryPending
 		}
 	}

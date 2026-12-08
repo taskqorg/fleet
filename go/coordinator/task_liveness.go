@@ -253,9 +253,9 @@ func deliveryInFlight(stage contract.DeliveryStage) bool {
 	return false
 }
 
-// An idle open PR still fences recovery actions.
-func deliveryProgressing(stage contract.DeliveryStage) bool {
-	return stage != contract.DeliveryStagePrOpen && deliveryInFlight(stage)
+// An idle open PR is pending delivery even though it is not making progress.
+func taskDeliveryPending(stage contract.DeliveryStage) bool {
+	return stage == contract.DeliveryStagePrOpen || deliveryInFlight(stage)
 }
 
 func returnBotAcceptance(q *Request, id string, project, holder *string, reason string) (bool, error) {

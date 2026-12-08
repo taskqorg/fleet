@@ -90,7 +90,7 @@ func taskDeliveryStages(q *Request, taskIDs []string) (map[string]contract.Deliv
 	return selectTaskDeliveryStages(q, taskIDs, false)
 }
 
-// Liveness and recovery use any in-flight delivery before considering idle or failed work.
+// Liveness and recovery prefer active delivery, then idle open requests, then other stages.
 func taskDeliveryActivity(q *Request, taskIDs []string) (map[string]contract.DeliveryStage, error) {
 	return selectTaskDeliveryStages(q, taskIDs, true)
 }
@@ -217,7 +217,8 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, preferActive bool) (
 		}
 		stage, seen := out[t]
 		needsActive := preferActive && !deliveryInFlight(stage) && deliveryInFlight(p.stage)
-		if ok && (!seen || needsActive) && slices.Contains(taskIDs, t) {
+		needsOpen := preferActive && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen
+		if ok && (!seen || needsActive || needsOpen) && slices.Contains(taskIDs, t) {
 			out[t] = p.stage
 		}
 	}

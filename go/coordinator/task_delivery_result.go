@@ -1066,7 +1066,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
 				"The task has an ambiguous or blocked delivery. Inspect the linked changes before continuing.")
 		}
-		if !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+		if !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
 				"Fleet could not verify delivery for the linked changes. Inspect the pull request and installation evidence.")
 		}
