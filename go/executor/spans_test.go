@@ -268,6 +268,30 @@ func TestSpanRotationDoesNotReplayAfterJournalFailure(t *testing.T) {
 	}
 }
 
+func TestStuckSpanRotationStillTrimsJournal(t *testing.T) {
+	originalDir := spanDir
+	t.Cleanup(func() { spanDir = originalDir })
+	spanDir = t.TempDir()
+	stuck := filepath.Join(spanDir, "pending-stuck.jsonl")
+	if err := os.MkdirAll(filepath.Join(stuck, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := journal(t)
+	defer db.Close()
+	for _, id := range []string{"old", "new"} {
+		if err := queue(db, spansRoute, M{"batchId": id, "spans": []M{{}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := spanOutboxDropped.Load()
+	queueSpans(db, 1)
+	var id string
+	err := db.QueryRow("SELECT json_extract(body,'$.batchId') FROM outbox").Scan(&id)
+	if err != nil || id != "new" || count(db, "outbox") != 1 || spanOutboxDropped.Load()-before != 1 {
+		t.Fatalf("retained %q, dropped %d, err %v", id, spanOutboxDropped.Load()-before, err)
+	}
+}
+
 func TestSpanEvictionProtectsInFlightBatch(t *testing.T) {
 	resetRetryRows(t)
 	db := journal(t)

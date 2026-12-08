@@ -172,12 +172,7 @@ func queueSpans(db *sql.DB, maxBatches int) {
 		files, _ = filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
 	}
 	sort.Strings(files)
-	if len(files) == 0 {
-		if err := queueSpanBatches(db, nil, maxBatches); err != nil {
-			log.Printf("telemetry: trim span outbox: %v", err)
-		}
-		return
-	}
+	trimmed := false
 	for _, f := range files {
 		batches, err := spanBatches(f)
 		// Telemetry is best effort. Unlink before enqueue so a restart cannot replay a committed rotation.
@@ -197,6 +192,13 @@ func queueSpans(db *sql.DB, maxBatches int) {
 			}
 			log.Printf("telemetry: queue host spans: %v", err)
 			countSpanOutboxDrop(dropped, "journal write failed")
+		} else {
+			trimmed = true
+		}
+	}
+	if !trimmed {
+		if err := queueSpanBatches(db, nil, maxBatches); err != nil {
+			log.Printf("telemetry: trim span outbox: %v", err)
 		}
 	}
 }
