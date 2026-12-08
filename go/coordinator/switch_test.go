@@ -265,8 +265,8 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 					run := dispatchExecution{Model: model, DirectedBy: ptr(testOwnerEmail),
 						Dispatch: &dispatchSpec{Harness: "claude", Host: ptr(host), Account: ptr(account)}}
 					routes, err := e.app.executionCandidates(q, &run, k)
-					if err != nil || len(routes) != 1 {
-						t.Fatalf("expected one route, got %v: %v", routes, err)
+					if err != nil || len(routes) == 0 {
+						t.Fatalf("expected a route for the preferred subscription, got %v: %v", routes, err)
 					}
 					route := routes[0]
 					if route.Host != host || route.Model != model || route.Subscription == nil || route.Subscription.ID != account {

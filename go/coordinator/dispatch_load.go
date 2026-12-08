@@ -7,12 +7,14 @@ import (
 )
 
 type subscriptionRank struct {
-	// Lower tiers are tried first: the configured default, then managed accounts, then unmanaged.
+	// Lower tiers are tried first: the conversation preference, configured default, managed accounts, then unmanaged.
 	tier       int
 	preference int
 	resetAt    float64
 	spare      bool
 }
+
+func preferredAccount(c *candidate) bool { return c.subscriptionRank.tier < 0 }
 
 // rankHostLoad only exchanges eligible routes of equal rank whose slot counts are known.
 // Subscription list order decides utilization ties and still applies where load is unknown.

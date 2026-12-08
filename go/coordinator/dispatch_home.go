@@ -152,7 +152,7 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
 		case strings.HasPrefix(home.Cause, "subscription:"):
-			for _, suffix := range []string{":not-ready", ":paused", ":refused", ":limit"} {
+			for _, suffix := range []string{":not-ready", ":paused", ":refused", ":limit", ":not-taken"} {
 				forced = forced || strings.HasSuffix(home.Cause, suffix)
 			}
 			forced = forced || strings.HasPrefix(home.Cause, "subscription:"+account+":model:")

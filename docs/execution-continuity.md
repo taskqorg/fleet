@@ -68,7 +68,7 @@ The retained handoff uses the execution project's recent requests, observed outc
 2. In Actions, choose **Start fresh with context**. Enter `Reply with the demo code from the handoff.` and choose **Start fresh**.
 3. In the child, read **Routing decision** and **Trigger**, then open **Read the handoff packet**. The packet contains retained turns from the source conversation in its current project. **Fresh execution** shows the child run's state, and **Source conversation** and **Source execution** link back to the origin. The packet reads `delivered` when the host acknowledges the child start.
 
-The same path is available through `session_fork` with `strategy: "context"` and the next instruction in `text`. Ordinary Fork chooses a native fork when the source context and host support it and otherwise transfers context. The `session_fork` trace records the strategy, reason and IDs of the source, child and packet. Inspect the child with `telemetry_trace` by execution ID.
+The same path is available through `session_fork` with `strategy: "context"` and the next instruction in `text`. Ordinary Fork chooses a native fork when the source context and host support it and otherwise transfers context. If dispatch routes a named subscription’s fork to a different login or host, it transfers context from the source conversation. The `session_fork` trace records the strategy, reason and IDs of the source, child and packet. Inspect the child with `telemetry_trace` by execution ID.
 
 ## Evidence for improvement
 

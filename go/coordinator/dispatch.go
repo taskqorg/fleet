@@ -733,8 +733,6 @@ func causeOf(a dispatchAccountRec, host, message string) string {
 	switch {
 	case strings.Contains(message, "not allowed on host"):
 		return "placement:" + host + ":" + deref(a.Harness)
-	case strings.Contains(message, "held by"):
-		return "subscription:" + a.ID + ":not-taken"
 	case strings.Contains(message, "ready binding"):
 		return "subscription:" + a.ID + ":not-ready"
 	}
@@ -969,48 +967,57 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	out := []*candidate{}
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
+	if account := deref(x.Account); account != "" {
+		requested = find(k.accounts, named(account))
+	}
+	// An experiment measures the named subscription; falling back would change its trial cell.
+	trialPin := deref(x.Account) != "" && deref(e.ExperimentID) != ""
 	ranks := map[*dispatchAccountRec]subscriptionRank{}
-	// ranked: the director's usable subscriptions of this harness; when none is bound to a host, that host's wait names
-	// where they are bound (live 2026-11-26: a read-only review pinned to pds18-native waited on "no claude subscription
-	// of site-agents" while claude-owner is bound to windows only).
 	var ranked []*dispatchAccountRec
-	if acc := deref(x.Account); acc != "" {
-		s := find(k.accounts, named(acc))
-		requested = s
-		if s != nil && accountHarness(*s) != harness {
-			host := a.hostID
-			if len(order) > 0 {
-				host = order[0]
-			}
-			return []*candidate{{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: host, Warnings: []string{}, Skipped: fmt.Sprintf("%s is a %s subscription, not %s", deref(s.Name), deref(s.Harness), harness), Cause: "subscription:" + s.ID + ":harness"}}, nil
+	if requested != nil && accountHarness(*requested) == harness {
+		subs = append(subs, requested)
+		ranks[requested] = subscriptionRank{tier: -1}
+	}
+	if deref(x.Account) != "" && (len(subs) == 0 || !slices.ContainsFunc(order, func(host string) bool {
+		return slices.ContainsFunc(requested.parsedBindings, func(b accountBinding) bool { return deref(b.HostID) == host })
+	})) {
+		host := a.hostID
+		if len(order) > 0 {
+			host = order[0]
 		}
-		subs = []*dispatchAccountRec{s}
-	} else {
-		list := nonNilStrings(settings.Subscriptions)
-		pos := func(s *dispatchAccountRec) int {
-			for i, n := range list {
-				if s.Name != nil && *s.Name == n {
-					return i
-				}
+		c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Host: host, Warnings: []string{},
+			Skipped: "Subscription " + *x.Account + " is unavailable", Cause: "subscription:" + *x.Account + ":not-ready",
+			subscriptionRank: subscriptionRank{tier: -1}}
+		if requested != nil {
+			c.Subscription = subOf(requested)
+			c.Skipped, c.Cause = "Selected account has no observed ready binding on this host", "subscription:"+requested.ID+":not-ready"
+			if accountHarness(*requested) != harness {
+				c.Skipped = fmt.Sprintf("%s is a %s subscription, not %s", deref(requested.Name), accountHarness(*requested), harness)
+				c.Cause = "subscription:" + requested.ID + ":harness"
 			}
-			for i, n := range list {
-				if s.ID == n {
-					return i
-				}
-			}
-			return 100000
 		}
-		// A full-access director (the owner, or a grant on *, as site-agents has) may take any subscription, as in
-		// resolveAccount (people-access §5, development rule); without it such a director with no logins of its own
-		// never placed (live 2026-11-12: a site-agents PM stayed preparing).
-		// Only owner-held subscriptions: another person's personal login still needs its holder's take rule.
+		out = append(out, c)
+	}
+	list := nonNilStrings(settings.Subscriptions)
+	position := func(s *dispatchAccountRec) int {
+		if i := slices.Index(list, deref(s.Name)); i >= 0 {
+			return i
+		}
+		if i := slices.Index(list, s.ID); i >= 0 {
+			return i
+		}
+		return len(list)
+	}
+	if !trialPin {
+		// Automatic placement includes owner-held subscriptions for full-access directors.
+		// Another holder’s subscription needs a take rule for this project.
 		p, owner := q.peopleSnapshot().person(dir), ownerEmail(q)
 		full := p != nil && fullAccess(p)
 		mine := func(s *dispatchAccountRec) bool {
 			return sameText(s.Holder, e.DirectedBy) || full && s.Holder != nil && *s.Holder == owner || projectID != nil && inList(s.takeProjects, *projectID)
 		}
 		weight := func(s *dispatchAccountRec) int {
-			w := pos(s)
+			w := position(s)
 			if !sameText(s.Holder, e.DirectedBy) {
 				w += 1000000
 			}
@@ -1028,12 +1035,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			def = find(accounts, named(defaultAccountBinding()))
 		}
 		useDef := def != nil && mine(def)
-		if useDef {
+		if useDef && (requested == nil || def.ID != requested.ID) {
 			subs = append(subs, def)
 			ranks[def] = subscriptionRank{tier: 0}
 		}
 		for _, s := range ranked {
-			if def == nil || s.ID != def.ID {
+			if (def == nil || s.ID != def.ID) && (requested == nil || s.ID != requested.ID) {
 				subs = append(subs, s)
 				ranks[s] = subscriptionRank{tier: 1}
 			}
@@ -1043,7 +1050,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			ranks[nil] = subscriptionRank{tier: 2}
 		}
 	}
-	unmanagedHome := deref(x.Last) != "" && x.LastAccount == nil && !slices.Contains(subs, nil) && deref(x.Account) == ""
+	unmanagedHome := deref(x.Last) != "" && x.LastAccount == nil && !slices.Contains(subs, nil) && !trialPin
 	if unmanagedHome {
 		subs = append(subs, nil)
 	}
@@ -1080,7 +1087,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip("Project placement excludes "+id, "placement:only:host")
 				continue
 			}
-			if !placementSubscriptionAllowed(only, s, k.quotaAliases) {
+			if len(list) > 0 && (s == nil || position(s) == len(list)) || !placementSubscriptionAllowed(only, s, k.quotaAliases) {
 				skip("Project placement excludes this subscription", "placement:only:subscription")
 				continue
 			}
@@ -1234,7 +1241,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if s != nil {
 				name := deref(s.Name)
-				b, err := resolveAccount(q, &name, harness, id, optAny(e.DirectedBy), optAny(projectID), k)
+				if dir != "" && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
+					skip("Subscription "+name+" does not take this project", "subscription:"+s.ID+":not-taken")
+					continue
+				}
+				b, err := resolveAccount(q, s.ID, harness, id, dir, k)
 				if err != nil {
 					var he *HTTPError
 					if !asHTTP(err, &he) {
@@ -1243,19 +1254,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(he.Msg, causeOf(*s, id, he.Msg))
 					continue
 				}
-				if x.Reviewer != "" && b == nil {
-					skip("No compatible managed subscription", "director:"+dir+":"+harness)
-					continue
-				}
-				if b != nil {
-					b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
-				}
+				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
 				c.binding = b
 				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
 					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}
-				if b != nil && b.paused {
+				if b.paused {
 					skip("Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
 					continue
 				}
@@ -1289,16 +1294,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					c.Warnings = append(c.Warnings, fmt.Sprintf("%s can read this login (Claude on a host held by someone else)", deref(hv.Holder)))
 				}
 			} else {
-				if (harness != "codex" || x.Reviewer != "") && deref(x.Account) == "" {
+				if harness != "codex" || x.Reviewer != "" {
 					if elsewhere := boundElsewhere(ranked, id); elsewhere != "" {
 						skip(fmt.Sprintf("no %s subscription of %v is bound to %s (%s); run it there or without a host", harness, jsText(e.DirectedBy), id, elsewhere), "host:"+id+":subscription:"+harness)
 						continue
 					}
 					skip(fmt.Sprintf("no %s subscription of %v applies", harness, jsText(e.DirectedBy)), fmt.Sprintf("director:%v:%s", jsText(e.DirectedBy), harness))
-					continue
-				}
-				if x.Reviewer != "" {
-					skip("No compatible managed subscription", "director:"+dir+":"+harness)
 					continue
 				}
 				if dir != "" && deref(hv.Holder) != dir {
@@ -1363,7 +1364,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return !k.spare(out[i].Host) && k.spare(out[j].Host) })
+	sort.SliceStable(out, func(i, j int) bool {
+		if preferredAccount(out[i]) != preferredAccount(out[j]) {
+			return preferredAccount(out[i])
+		}
+		return !k.spare(out[i].Host) && k.spare(out[j].Host)
+	})
 	if deref(x.Host) == "" {
 		rankHostLoad(out)
 		if weightHeadroom {
@@ -1414,6 +1420,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
+	}
+	if !trialPin && !slices.ContainsFunc(out, func(c *candidate) bool { return preferredAccount(c) && c.Skipped == "" }) {
+		requested = nil
 	}
 	return a.placeContinuation(out, k, x, requested, e, limitNow, movePausedHome), nil
 }
@@ -2397,19 +2406,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	e.HostID = &host
 	if liveSession.Account != nil || binding != nil {
-		if liveSession.Account != nil {
-			e.RequestedAccount = jsonBytes(*liveSession.Account)
-		} else {
-			e.RequestedAccount = json.RawMessage("null")
-		}
-		if binding != nil {
-			e.EffectiveAccount = jsonBytes(binding)
-		} else {
-			e.EffectiveAccount = jsonBytes(struct {
-				Binding *string `json:"binding"`
-				Legacy  bool    `json:"legacy"`
-			}{liveSession.Account, true})
-		}
+		e.RequestedAccount = jsonBytes(liveSession.Account)
+	}
+	if binding != nil {
+		e.EffectiveAccount = jsonBytes(binding)
 	}
 	var cfg map[string]json.RawMessage
 	var prof dispatchAgentProfile
@@ -2427,14 +2427,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(d.Input), Setup: strPtr(setup),
 		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
 		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
-	if liveSession.Account != nil || binding != nil {
-		if binding != nil {
-			p.Account = strPtr(binding.Binding)
-			if binding.verifyQuotaIdentity {
-				p.VerifyQuotaIdentity = ptr(true)
-			}
-		} else {
-			p.Account = strPtr(liveSession.Account)
+	if binding != nil {
+		p.Account = strPtr(binding.Binding)
+		if binding.verifyQuotaIdentity {
+			p.VerifyQuotaIdentity = ptr(true)
 		}
 	}
 	if pid := deref(d.ProjectID); pid != "" {
@@ -2636,6 +2632,40 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		BotID: deref(liveSession.BotID)}
 	if nativeReset {
 		sess.ForkNativeSessionID = ""
+	} else if sess.ForkNativeSessionID != "" && (liveSession.Account != nil || binding != nil) {
+		lineage := agentView[agentForkOf](liveSession.rest["forkOf"])
+		source, err := executionMaybeAs[dispatchExecution](q, deref(lineage.ExecutionID))
+		if err != nil {
+			return none, err
+		}
+		var prior resolvedAccount
+		if source != nil {
+			prior = agentView[resolvedAccount](source.EffectiveAccount)
+		}
+		var accountID string
+		if binding != nil {
+			accountID = binding.AccountID
+		}
+		if source == nil || deref(source.HostID) != host || prior.AccountID != accountID || !sameText(prior.Binding, p.Account) {
+			sess.ForkNativeSessionID, liveSession.ForkNativeSessionID = "", ""
+			delete(liveSession.rest, "forkNativeSessionId")
+			if from := deref(lineage.ExecutionID); from != "" {
+				turns, err := transcriptScoped(q, lineage.SessionID, &sess.ProjectID, hostMoveTurns, from)
+				if err != nil {
+					return none, err
+				}
+				strategy := "account_change"
+				if source != nil && deref(source.HostID) != host {
+					strategy = "host_move"
+				}
+				if _, err := makeHandoff(q, &sess, turns, strategy, "session "+lineage.SessionID); err != nil {
+					return none, err
+				}
+			}
+			if err := dispatchSessionPut(q, &liveSession); err != nil {
+				return none, err
+			}
+		}
 	}
 	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
 	// that session, so the fresh one gets the whole handoff below instead.
