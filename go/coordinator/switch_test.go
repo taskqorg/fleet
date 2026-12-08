@@ -139,8 +139,8 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	if err := json.Unmarshal(stalls[0].Data, &evidence); err != nil {
 		t.Fatal(err)
 	}
-	if subscriptionFinding == nil || subscriptionFinding.Value != 5 || !deref(subscriptionFinding.ValueIsLowerBound) ||
-		deref(evidence.Value) != 5 || !deref(evidence.ValueIsLowerBound) {
+	if subscriptionFinding == nil || subscriptionFinding.Value != 5 || !isTrue(subscriptionFinding.ValueIsLowerBound) ||
+		evidence.Value == nil || *evidence.Value != 5 || !isTrue(evidence.ValueIsLowerBound) {
 		t.Fatalf("partial count should be marked as a lower bound in the finding and Problem data: %+v, %s", subscriptionFinding, stalls[0].Data)
 	}
 	problemID := stalls[0].Id
