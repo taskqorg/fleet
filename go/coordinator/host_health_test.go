@@ -134,3 +134,64 @@ func TestHostHealthPressureEvidence(t *testing.T) {
 		})
 	}
 }
+
+// A ClickHouse failure settles a valid host batch and contributes to the same outage and loss count as local flushes.
+func TestHostSpansDropsOnClickHouseFailure(t *testing.T) {
+	const host = "test-host-span-loss"
+	up := make(chan struct{})
+	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("insert_deduplication_token") != host+":fixture" {
+			t.Error("host batch lost its deduplication token")
+		}
+		select {
+		case <-up:
+		default:
+			http.Error(w, "fixture memory limit", http.StatusInternalServerError)
+		}
+	}))
+	defer ch.Close()
+
+	oldStore, oldWriter := spanStore, spanWriter
+	t.Cleanup(func() { spanStore, spanWriter = oldStore, oldWriter })
+	spanStore = &obs.ClickHouse{URL: ch.URL}
+	down, recovered := make(chan struct{}, 1), make(chan int64, 1)
+	writer := &obs.Writer{CH: spanStore, OnDown: func() { down <- struct{}{} }, OnUp: func(n int64) { recovered <- n }}
+	spanWriter = writer
+	ctx, cancel := context.WithCancel(context.Background())
+	writer.Run(ctx)
+	defer func() { cancel(); writer.Wait(time.Second) }()
+
+	_, valid := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
+	valid.HostID, valid.Service = host, "executor"
+	valid.Start = time.Now().UTC().Format(obs.TimeFormat)
+	wrongHost := *valid
+	wrongHost.HostID = "other-fixture-host"
+	batch := contract.SpanBatchRequest{BatchId: "fixture", Spans: []json.RawMessage{jsonBytes(valid), jsonBytes(wrongHost)}}
+	q := &Request{host: &authHost{HostID: host}}
+	for range 3 {
+		got, err := hostSpans(q, &batch)
+		if err != nil || got != (contract.SpanBatchReply{Accepted: 1, Skipped: 1}) {
+			t.Fatalf("host ingest = %+v, %v", got, err)
+		}
+	}
+	select {
+	case <-down:
+	case <-time.After(time.Second):
+		t.Fatal("host insert failures did not open the telemetry Problem")
+	}
+	if loss := writer.Loss(); loss.InsertDropped != 3 || loss.LastInsertBatchSize != 1 || loss.LastInsertErrorClass != "http_5xx" {
+		t.Fatalf("host insert losses = %+v", loss)
+	}
+	close(up)
+	if got, err := hostSpans(q, &batch); err != nil || got != (contract.SpanBatchReply{Accepted: 1, Skipped: 1}) {
+		t.Fatalf("recovered host ingest = %+v, %v", got, err)
+	}
+	select {
+	case lost := <-recovered:
+		if lost != 3 || writer.Dropped() != 3 {
+			t.Fatalf("recovery counted %d, writer total %d", lost, writer.Dropped())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("successful host insert did not close the telemetry Problem")
+	}
+}

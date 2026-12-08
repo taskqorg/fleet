@@ -330,7 +330,7 @@ func edgeProblems(except string) []contract.EdgeProblem {
 	return out
 }
 
-// outboxClient: heartbeat polls and one-off posts (span batches included) stay responsive with a 5 s deadline.
+// outboxClient gives one-off posts a 5 s deadline. Journaled span batches use the 35 s deliveryClient.
 var outboxClient = httpClient(5 * time.Second)
 
 // pollClient allows 25s coordinator long-polls plus network margin.
@@ -443,30 +443,36 @@ func queue(db execer, route string, v any) error {
 var heldOnly atomic.Bool
 
 // Rows that got a retry answer (5xx, 429, timeout), by rowKey: each waits out its own backoff while other rows flow.
-func retryWait(n int64) bool {
+func retryWait(n int64) bool { return retryWaiting(rowKey(n)) }
+
+func retryWaiting(key string) bool {
 	holdMu.Lock()
 	defer holdMu.Unlock()
-	r, ok := holds[rowKey(n)]
+	r, ok := holds[key]
 	return ok && nowMs() < r.nextAt
 }
 
-func retryFailed(n int64) {
+func retryFailed(n int64) { markRetry(rowKey(n)) }
+
+func markRetry(key string) {
 	holdMu.Lock()
 	defer holdMu.Unlock()
 	attempts, first := 0, nowMs()
-	if r, ok := holds[rowKey(n)]; ok {
+	if r, ok := holds[key]; ok {
 		attempts = r.attempts + 1
 		if r.firstAt > 0 {
 			first = r.firstAt
 		}
 	}
-	holds[rowKey(n)] = &hold{attempts: attempts, nextAt: nowMs() + backoff(int64(attempts)), firstAt: first}
+	holds[key] = &hold{attempts: attempts, nextAt: nowMs() + backoff(int64(attempts)), firstAt: first}
 }
 
-func retryDone(n int64) {
+func retryDone(n int64) { clearRetry(rowKey(n)) }
+
+func clearRetry(key string) {
 	holdMu.Lock()
 	defer holdMu.Unlock()
-	delete(holds, rowKey(n))
+	delete(holds, key)
 }
 
 // Outbox lanes: the rows of one execution are one lane, delivered in rowid order; a row without an execution is in
@@ -598,7 +604,7 @@ const outboxBoardWaitSQL = `CASE WHEN route=? AND json_valid(body) THEN CASE
 // execution (its route when it has none): one slow row must not stop other executions' events and receipts (16 Nov
 // 2026: a cancelled project operation at the head held 435 rows and the update drain). When the coordinator as a whole
 // cannot be reached (dial refused or timed out) or answers 429 or 503, every lane holds for 2 s, then one request probes
-// it (mayAsk).
+// it (mayAsk). Span batches use their own backoff and never set the coordinator stop.
 func startFlush(db *sql.DB, url, token, host string) (wait func() error, err error) {
 	// The scan reads lane keys only (in SQL; a body that is not JSON is in its route's lane) and claims idle lanes under
 	// laneMu: a lane run that ends meanwhile releases its lane after the scan, so no claimed lane holds rows its earlier
@@ -731,6 +737,9 @@ func flush(db *sql.DB, url, token, host string) error {
 // lane delivers one lane's rows in order until they are sent or one holds the lane. Bodies are read once its head row
 // may go, so a held lane does not reread its backlog on every scan.
 func (p *outboxPass) lane(rows []outboxRow) error {
+	if rows[0].route == spansRoute {
+		return p.spanLane(rows[0].n)
+	}
 	db := p.db
 	single, read := false, false
 	nextTool := 0
@@ -879,15 +888,9 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			eventSpan.Set("fleet.event_disposition", disposition)
 			eventSpan.End(err)
 		}
-		// A span batch the telemetry store refuses for now (429, 503) holds only its own lane, never the coordinator as a
-		// whole; it says nothing about the coordinator either, so a probe it was stays open for the next request.
 		busy := a.kind == answerRetry && (a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable)
-		stop := a.kind == answerRetry && a.unreachable || busy && r.route != spansRoute
-		if busy && r.route == spansRoute {
-			probeOpen(db, probe)
-		} else {
-			answered(db, !stop, probe)
-		}
+		stop := a.kind == answerRetry && (a.unreachable || busy)
+		answered(db, !stop, probe)
 		if a.kind != answerOK {
 			for _, row := range batch {
 				if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", outboxFailure(a), row.n); err != nil {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -114,8 +115,8 @@ func TestHeartbeatShips(t *testing.T) {
 	}))
 	defer srv.Close()
 	db := journal(t)
-	queueSpans(db)
-	if left, _ := filepath.Glob(filepath.Join(spanDir, "*")); len(left) != 0 || count(db, "outbox") != 1 {
+	queueSpans(db, defaultSpanOutboxMaxBatches)
+	if left, _ := filepath.Glob(filepath.Join(spanDir, "*.jsonl")); len(left) != 0 || count(db, "outbox") != 1 {
 		t.Fatal("the batch is queued and its file removed", left)
 	}
 	if err := flush(db, srv.URL, "t", "host"); err != nil || got == 0 || count(db, "outbox") != 0 {
@@ -194,5 +195,158 @@ func TestHostCPUTelemetry(t *testing.T) {
 	if err := json.Unmarshal([]byte(data.String()), &top); err != nil || !slices.Equal(top, latest.TopCpu) ||
 		hb.Attrs["fleet.top_cpu_workers"] != "[6]" {
 		t.Fatalf("heartbeat CPU=%+v workers=%q err=%v", top, hb.Attrs["fleet.top_cpu_workers"], err)
+	}
+}
+
+// The cap keeps the newest telemetry while preserving unrelated rows and their delivery identity.
+func TestSpanOutboxEvictsOldest(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	batch := func(id string, spans int) contract.SpanBatchRequest {
+		return contract.SpanBatchRequest{BatchId: id, Spans: slices.Repeat([]json.RawMessage{json.RawMessage(`{}`)}, spans)}
+	}
+	before := spanOutboxDropped.Load()
+	if err := queue(db, contract.RouteEvents.Path, M{"executionId": "test-work"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueSpanBatches(db, []contract.SpanBatchRequest{batch("in-flight", 2)}, 1); err != nil {
+		t.Fatal(err)
+	}
+	var inFlight int64
+	if err := db.QueryRow("SELECT rowid FROM outbox WHERE route=?", spansRoute).Scan(&inFlight); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueSpanBatches(db, []contract.SpanBatchRequest{batch("older", 3), batch("newest", 4)}, 1); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	var rowID int64
+	err := db.QueryRow("SELECT rowid,json_extract(body,'$.batchId') FROM outbox WHERE route=?", spansRoute).Scan(&rowID, &id)
+	if err != nil || id != "newest" || rowID <= inFlight || count(db, "outbox") != 2 || spanOutboxDropped.Load()-before != 5 {
+		t.Fatalf("retained %q at row %d (previous %d), outbox size %d, dropped %d, err %v",
+			id, rowID, inFlight, count(db, "outbox"), spanOutboxDropped.Load()-before, err)
+	}
+	if err := queue(db, spansRoute, M{"batchId": "legacy", "spans": []M{{"oversized": strings.Repeat("x", maxRequestBytes)}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueSpanBatches(db, nil, 2); err != nil {
+		t.Fatal(err)
+	}
+	if count(db, "outbox") != 2 || spanOutboxDropped.Load()-before != 6 {
+		t.Fatal("legacy oversized batch must be dropped even with a free slot")
+	}
+}
+
+func TestSpanStagingBound(t *testing.T) {
+	dir := t.TempDir()
+	appendSpanLine(dir, []byte(`{}`), 3)
+	appendSpanLine(dir, []byte(`{}`), 3)
+	got, err := os.ReadFile(filepath.Join(dir, "current.jsonl"))
+	lock := lockSpanSpool(dir)
+	if lock == nil {
+		t.Fatal("staging lock unavailable")
+	}
+	defer lock.Close()
+	dropped, known := stageCapDrops(lock)
+	if err != nil || string(got) != "{}\n" || !known || dropped != 1 {
+		t.Fatalf("staged %q, dropped %d (known %v), err %v", got, dropped, known, err)
+	}
+}
+
+func TestSpanRotationDoesNotReplayAfterJournalFailure(t *testing.T) {
+	originalDir := spanDir
+	t.Cleanup(func() { spanDir = originalDir })
+	spanDir = t.TempDir()
+	appendSpanLine(spanDir, []byte(`{}`), spanStagingBytes)
+	db := journal(t)
+	db.Close()
+	before := spanOutboxDropped.Load()
+	queueSpans(db, 1)
+	files, err := filepath.Glob(filepath.Join(spanDir, "*.jsonl"))
+	if err != nil || len(files) != 0 || spanOutboxDropped.Load()-before != 1 {
+		t.Fatalf("staged files %v, dropped %d, err %v", files, spanOutboxDropped.Load()-before, err)
+	}
+}
+
+func TestStuckSpanRotationStillTrimsJournal(t *testing.T) {
+	originalDir := spanDir
+	t.Cleanup(func() { spanDir = originalDir })
+	spanDir = t.TempDir()
+	stuck := filepath.Join(spanDir, "pending-stuck.jsonl")
+	if err := os.MkdirAll(filepath.Join(stuck, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := journal(t)
+	defer db.Close()
+	for _, id := range []string{"old", "new"} {
+		if err := queue(db, spansRoute, M{"batchId": id, "spans": []M{{}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := spanOutboxDropped.Load()
+	queueSpans(db, 1)
+	var id string
+	err := db.QueryRow("SELECT json_extract(body,'$.batchId') FROM outbox").Scan(&id)
+	if err != nil || id != "new" || count(db, "outbox") != 1 || spanOutboxDropped.Load()-before != 1 {
+		t.Fatalf("retained %q, dropped %d, err %v", id, spanOutboxDropped.Load()-before, err)
+	}
+}
+
+func TestSpanEvictionProtectsInFlightBatch(t *testing.T) {
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	batch := func(id string) contract.SpanBatchRequest {
+		return contract.SpanBatchRequest{BatchId: id, Spans: []json.RawMessage{json.RawMessage(`{}`)}}
+	}
+	if err := queueSpanBatches(db, []contract.SpanBatchRequest{batch("sending"), batch("waiting")}, 2); err != nil {
+		t.Fatal(err)
+	}
+	before := spanOutboxDropped.Load()
+	entered, release := make(chan string, 2), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body contract.SpanBatchRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		entered <- body.BatchId
+		<-release
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	defer unblock()
+	wait, err := startFlush(db, srv.URL, "invented-token", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-entered:
+		if id != "sending" {
+			t.Fatalf("first batch = %q", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first batch did not reach the fixture")
+	}
+	if err := queueSpanBatches(db, []contract.SpanBatchRequest{batch("replacement")}, 2); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := flush(db, srv.URL, "invented-token", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-entered:
+		if id != "replacement" {
+			t.Fatalf("second batch = %q", id)
+		}
+	default:
+		t.Fatal("replacement batch did not reach the fixture")
+	}
+	if spanOutboxDropped.Load()-before != 1 || count(db, "outbox") != 0 {
+		t.Fatalf("dropped %d, pending %d", spanOutboxDropped.Load()-before, count(db, "outbox"))
 	}
 }

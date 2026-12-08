@@ -250,3 +250,52 @@ func TestServerErrorRowSetAsideAfterLimit(t *testing.T) {
 		t.Fatal("the set-aside row is not recorded for the owner")
 	}
 }
+
+// A dial failure on the telemetry route must never hold execution deliveries.
+func TestUnreachableSpanLaneLeavesWorkAvailable(t *testing.T) {
+	resetRetryRows(t)
+	t.Cleanup(func() { clearRetry(spanRetryKey) })
+	db := journal(t)
+	defer db.Close()
+	if err := queue(db, spansRoute, M{"batchId": "fixture", "spans": []M{{}}}); err != nil {
+		t.Fatal(err)
+	}
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closed.Close()
+	if err := flush(db, closed.URL, "invented-token", "fixture-host"); err == nil {
+		t.Fatal("expected span delivery to fail")
+	}
+	if stoppedUntil(db) || heldOnly.Load() || count(db, "outbox") != 1 {
+		t.Fatal("span failure set a global hold or removed the pending batch")
+	}
+
+	if err := queue(db, "/api/hosts/events", M{"executionId": "fixture-execution", "events": []M{{"id": "event"}}}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == spansRoute {
+			http.Error(w, "fixture: rejected span batch", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/api/hosts/events" {
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+		io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
+		t.Fatal(err)
+	}
+	var eventRows int
+	if err := db.QueryRow("SELECT count(*) FROM outbox WHERE route=?", "/api/hosts/events").Scan(&eventRows); err != nil || eventRows != 0 {
+		t.Fatalf("work stayed queued: %d, %v", eventRows, err)
+	}
+	before := spanOutboxDropped.Load()
+	clearRetry(spanRetryKey)
+	if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
+		t.Fatal(err)
+	}
+	if count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 || spanOutboxDropped.Load()-before != 1 {
+		t.Fatal("permanently rejected span payload was retained or not counted")
+	}
+}
