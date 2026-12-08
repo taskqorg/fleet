@@ -558,7 +558,7 @@
   },
   {
     "name": "session_start",
-    "description": "Start a new Fleet session in your project with requestId, optional text (first turn), and setup run|skip. Check session_presets for an available preset and project_context for mapped roles before choosing preset, role, or a profileId mapped to a granted project role. For standard Fleet Review, use the review preset with reviewerPicker or the reviewer role mapped to claude-reviewer in the Fleet project. Use a detached read-only checkout (access: read, branch: false, or omit both); leave siteTargetId and profileId unset. Only this standard route accepts reviewer: auto|claude|codex. Other presets may allow access and branch overrides. Ordinary write work needs a branch. For a Held task, use task_release only with the directing person's authorization and preserve explicit holds. After release, check whether Fleet already started the task before starting a worker. You are woken with a message when the session finishes.",
+    "description": "Start a new Fleet session in your project with requestId, optional text (first turn), and setup run|skip. Check session_presets for an available preset and project_context for mapped roles before choosing preset, role, or a profileId mapped to a granted project role. For task-linked browser verification, pass taskId, a declared siteTargetId from project_context, an eligible role, access: read, and branch: false. Read-only sessions can select verify_read_only targets. Omitting siteTargetId keeps normal target selection. For standard Fleet Review, use the review preset with reviewerPicker or the reviewer role mapped to claude-reviewer in the Fleet project. Use a detached read-only checkout (access: read, branch: false, or omit both); leave siteTargetId and profileId unset. Only this standard route accepts reviewer: auto|claude|codex. Other presets may allow access and branch overrides. Ordinary write work needs a branch. For a Held task, use task_release only with the directing person's authorization and preserve explicit holds. After release, check whether Fleet already started the task before starting a worker. You are woken with a message when the session finishes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -602,6 +602,14 @@
         "reviewer": {
           "type": "string",
           "enum": ["auto", "claude", "codex"]
+        },
+        "taskId": {
+          "type": "string",
+          "description": "ID of a task in the session's project."
+        },
+        "siteTargetId": {
+          "type": "string",
+          "description": "Declared managed-browser target ID eligible for the session's role and access."
         }
       },
       "required": [
