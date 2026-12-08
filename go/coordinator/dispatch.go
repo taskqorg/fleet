@@ -1387,20 +1387,26 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			c.Warnings = append(c.Warnings, "two personal subscriptions of one holder in one order list (provider rate-limit terms)")
 		}
 	}
-	reached, err := budgetsReached(q, deref(projectID), dir)
-	if err != nil {
-		return nil, err
-	}
-	sort.SliceStable(reached, func(i, j int) bool { return reached[i].action == "stop" && reached[j].action != "stop" })
-	for _, b := range reached {
-		if b.action == "warn" {
-			for _, c := range out {
-				c.Warnings = append(c.Warnings, b.reason)
-			}
-			continue
+	// Several hosts can offer the same payer. Read that payer's budgets once in this ranking.
+	budgetsByPayer := make(map[string][]reachedBudget)
+	for _, c := range out {
+		payer := dir
+		if c.binding != nil {
+			payer = c.binding.Holder
 		}
-		for _, c := range out {
-			if c.Skipped == "" {
+		reached, ok := budgetsByPayer[payer]
+		if !ok {
+			var err error
+			reached, err = budgetsReached(q, deref(projectID), payer)
+			if err != nil {
+				return nil, err
+			}
+			budgetsByPayer[payer] = reached
+		}
+		for _, b := range reached {
+			if b.action == "warn" {
+				c.Warnings = append(c.Warnings, b.reason)
+			} else if c.Skipped == "" {
 				c.Skipped, c.Cause, c.Stop = b.reason, "budget:"+b.id+":reached", b.action == "stop"
 			}
 		}
@@ -2405,15 +2411,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}{liveSession.Account, true})
 		}
 	}
-	if binding != nil && binding.Taken {
-		if e.DirectedBy != nil {
-			e.TakenFrom = jsonBytes(*e.DirectedBy)
-		} else {
-			e.TakenFrom = json.RawMessage("null")
-		}
-		holder := binding.Holder
-		e.DirectedBy = &holder
-	}
 	var cfg map[string]json.RawMessage
 	var prof dispatchAgentProfile
 	if jsonIsObject(liveSession.AgentConfig) {
@@ -2712,9 +2709,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		liveSession.PendingHandoffID = sess.PendingHandoffID // a handoff made here (host_move) and not delivered stays linked
 	}
 	var runConns []connSpec
+	var subscriptionHolder *string
+	if binding != nil {
+		subscriptionHolder = strPtr(binding.Holder)
+	}
 	granted := runConnections(jsonStrings(prof.Connections))
 	if !design && e.PipelineRunID == nil {
-		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, ProjectID: d.ProjectID,
+		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID}, granted)
 		if err != nil {
 			return none, err
@@ -2757,46 +2758,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	if err := preparePipelineCommand(q, e, command); err != nil {
 		return none, err
-	}
-	if binding != nil && binding.Taken {
-		task := liveSession.DeliveryID
-		if task == "" {
-			t, err := q.db().DispExecTask(q.ctx(), e.ID)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return none, err
-			}
-			task = deref(t)
-		}
-		if task != "" {
-			var takenFrom string
-			_ = json.Unmarshal(e.TakenFrom, &takenFrom)
-			if err := takeTask(q, task, binding.Holder, takenFrom); err != nil {
-				return none, err
-			}
-			if liveSession.TaskID == task && liveSession.PipelineRunID == nil && liveSession.BotID == nil &&
-				liveSession.row.ArchivedAt == nil && liveSession.row.DirectorAccessRevokedAt == nil &&
-				deref(liveSession.row.DirectedBy) == takenFrom && sameText(liveSession.row.ProjectID, d.ProjectID) {
-				taken, err := machineSubscriptionTake(q, takenFrom, binding.Holder, deref(d.ProjectID))
-				if err != nil {
-					return none, err
-				}
-				if taken {
-					// The task may already have been reassigned. Its recorded take must
-					// match this execution before the conversation can follow it.
-					recorded, err := q.db().SessionMachineTakeRecorded(q.ctx(), db.SessionMachineTakeRecordedParams{
-						SessionID: liveSession.ID, Holder: binding.Holder, ExecutionID: e.ID,
-					})
-					if err != nil {
-						return none, err
-					}
-					if recorded {
-						if err := q.db().SessionSetMachineDirector(q.ctx(), db.SessionSetMachineDirectorParams{ID: liveSession.ID, Holder: binding.Holder}); err != nil {
-							return none, err
-						}
-					}
-				}
-			}
-		}
 	}
 	return command, nil
 }

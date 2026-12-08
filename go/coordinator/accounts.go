@@ -1481,7 +1481,7 @@ func resolveAccount(q *Request, selection *string, harness, host string, directo
 	dir, _ := director.(string)
 	project, _ := projectID.(string)
 	// A take rule covers its projects; a director with full access (the owner, or a grant on *, as site-agents has
-	// in development) may take any subscription. Either way the execution records takenFrom, the real director.
+	// in development) may use any subscription. The execution records the serving holder on effectiveAccount.
 	takes := mayTakeAccount(q, dir, project, takeProjectsOf(a.Take))
 	if selection == nil && dir != "" && a.Holder != dir && !takes {
 		return nil, nil

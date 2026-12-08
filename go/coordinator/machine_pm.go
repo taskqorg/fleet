@@ -7,19 +7,6 @@ import (
 	"fleet/contract"
 )
 
-// A subscription take can carry a task session from a full-access director to
-// a machine operator with a current grant on that project.
-func machineSubscriptionTake(q *Request, from, holder, project string) (bool, error) {
-	if project == "" || from == holder || !serviceGrantName.MatchString(holder) {
-		return false, nil
-	}
-	director := q.peopleSnapshot().person(from)
-	if director == nil || !fullAccess(director) {
-		return false, nil
-	}
-	return currentMachineTaskDirector(q, holder, project)
-}
-
 func currentMachineTaskDirector(q *Request, name, project string) (bool, error) {
 	p, err := resolveAccessTx(q.ctx(), q.tx, name)
 	var denied *HTTPError

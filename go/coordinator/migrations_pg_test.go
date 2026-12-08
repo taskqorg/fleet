@@ -300,3 +300,63 @@ DELETE FROM purged_hash WHERE content_hash = 'probe-delete';`}
 		t.Fatalf("migration under FORCE RLS: %d rows updated (want 2), %d rows left to delete (want 0)", updated, deletedLeft)
 	}
 }
+
+// A legacy subscription take may follow an explicit take or a different requester.
+// The upgrade restores only dispatch-written directors and keeps historical runs.
+func TestMigrationRestoresDispatchDirectors(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const migrationID = "20261208T1959Z_restore_dispatch_directors"
+	body, err := migrationFS.ReadFile("migrations/" + migrationID + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `
+		INSERT INTO task(id,title,project_id,state,directed_by,requested_by,taken_from) VALUES
+		('dispatch','Dispatch','desiign','waiting','fleet-machine-holder','requester@trial.test','interim@trial.test'),
+		('explicit-first','Explicit first','desiign','waiting','fleet-machine-holder','requester@trial.test','taker@trial.test'),
+		('explicit-last','Explicit last','desiign','waiting','fleet-machine-holder','requester@trial.test','taker@trial.test'),
+		('closed','Closed','desiign','completed','fleet-machine-holder','requester@trial.test','original@trial.test');
+		INSERT INTO session(id,project_id,task_id,directed_by,archived_at)
+		SELECT 'session-'||id,project_id,id,'fleet-machine-holder',CASE WHEN id='closed' THEN now() END FROM task;
+		INSERT INTO audit_log(id,target,field,value,actor,project_id)
+		VALUES ('explicit-before','task:explicit-first','directedBy','"taker@trial.test"','taker@trial.test','desiign');
+		INSERT INTO execution(id,project_id,task_id,session_id,kind,state,directed_by,account_id,data)
+		VALUES ('earliest','desiign','dispatch','session-dispatch','agent_run','succeeded','interim@trial.test','old-account',
+			'{"takenFrom":"original@trial.test","effectiveAccount":{"holder":"interim@trial.test","accountId":"old-account","taken":true}}');
+		INSERT INTO execution(id,project_id,task_id,session_id,kind,state,directed_by,account_id,data)
+		SELECT 'run-'||id,project_id,id,'session-'||id,'agent_run','succeeded',directed_by,'new-account',
+			jsonb_build_object('takenFrom','original@trial.test',
+			'effectiveAccount',jsonb_build_object('holder',directed_by,'accountId','new-account','taken',true))
+		FROM task;
+		INSERT INTO command(id,execution_id,session_id,kind,status)
+		SELECT 'start-'||id,id,session_id,'start','completed' FROM execution;
+		INSERT INTO audit_log(id,target,field,value,actor,project_id)
+		VALUES ('explicit-after','task:explicit-last','directedBy','"fleet-machine-holder"','fleet-machine-holder','desiign');
+		DELETE FROM schema_migration WHERE id='20261208T1959Z_restore_dispatch_directors';
+	`)
+	conn, err := e.ownerStore.pool.Acquire(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if err := applyMigrationSteps(e.ctx, conn.Conn(), []migration{{id: migrationID, body: string(body)}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		id, taskDirector, takenFrom, sessionDirector string
+	}{
+		{"dispatch", "original@trial.test", "", "original@trial.test"},
+		{"explicit-first", "taker@trial.test", "", "original@trial.test"},
+		{"explicit-last", "fleet-machine-holder", "taker@trial.test", "original@trial.test"},
+		{"closed", "fleet-machine-holder", "original@trial.test", "fleet-machine-holder"},
+	} {
+		var taskDirector, takenFrom, sessionDirector, runDirector string
+		err := conn.QueryRow(e.ctx, `SELECT t.directed_by,coalesce(t.taken_from,''),s.directed_by,e.directed_by
+			FROM task t JOIN session s ON s.task_id=t.id JOIN execution e ON e.id='run-'||t.id WHERE t.id=$1`, want.id).
+			Scan(&taskDirector, &takenFrom, &sessionDirector, &runDirector)
+		if err != nil || taskDirector != want.taskDirector || takenFrom != want.takenFrom ||
+			sessionDirector != want.sessionDirector || runDirector != "fleet-machine-holder" {
+			t.Fatalf("%s: task=%q takenFrom=%q session=%q run=%q err=%v", want.id, taskDirector, takenFrom, sessionDirector, runDirector, err)
+		}
+	}
+}

@@ -2114,7 +2114,6 @@ CREATE FUNCTION fleet_project_code(p_project text) RETURNS text LANGUAGE sql AS 
 CREATE FUNCTION fleet_project_code_set(p_project text, p_code text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_refresh_execution_spend_ids(eids text[]) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_session_hidden_lineage_count(sid text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION fleet_session_machine_take(session_id text, holder text, execution_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_session_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_session_summary_recount(sid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_show_deleted() RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

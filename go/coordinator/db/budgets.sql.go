@@ -131,7 +131,9 @@ func (q *Queries) BudgetSpendConnectionCalls(ctx context.Context, arg BudgetSpen
 const budgetSpendPerson = `-- name: BudgetSpendPerson :one
 SELECT coalesce(sum(coalesce(t.wall_ms,0)),0)::float8 AS wall_ms, coalesce(sum(coalesce(t.tokens_input,0)+coalesce(t.tokens_output,0)),0)::float8 AS tokens
 FROM execution e JOIN execution_totals t ON t.execution_id=e.id
-WHERE e.directed_by=$1::text AND e.system_actor IS NULL
+WHERE CASE WHEN e.kind='agent_run' AND e.account_id IS NOT NULL
+ THEN nullif(e.data#>>'{effectiveAccount,holder}','') ELSE e.directed_by END = $1::text
+ AND e.system_actor IS NULL
  AND ($2::text IS NULL OR e.started_at >= now() - ('1 '||$2::text)::interval)
 `
 
@@ -145,7 +147,7 @@ type BudgetSpendPersonRow struct {
 	Tokens float64
 }
 
-// A person's work (not Fleet's own calls) since the start of the period: wall time and tokens.
+// Person attribution uses the holder snapshot for subscription runs and the director for other work.
 func (q *Queries) BudgetSpendPerson(ctx context.Context, arg BudgetSpendPersonParams) (BudgetSpendPersonRow, error) {
 	row := q.db.QueryRow(ctx, budgetSpendPerson, arg.Person, arg.Period)
 	var i BudgetSpendPersonRow
@@ -260,6 +262,7 @@ func (q *Queries) BudgetsConnectionStop(ctx context.Context) ([]Budget, error) {
 
 const budgetsCovering = `-- name: BudgetsCovering :many
 SELECT id, scope, scope_id, unit, "limit", period, action, set_by, set_at FROM budget WHERE (scope='project' AND scope_id=$1::text) OR (scope='person' AND scope_id=$2::text)
+ORDER BY (action='stop') DESC, set_at, id
 `
 
 type BudgetsCoveringParams struct {

@@ -346,25 +346,21 @@ func boundAgentProject(run db.Execution, sessionTask, sessionProject string) str
 	return ""
 }
 
-// hostAgentPerson checks whose grants a host can use for a native tool call.
-func hostAgentPerson(q *Request, director, takenFrom string) (*Person, error) {
-	person := q.peopleSnapshot().person(director)
+// hostAgentPerson checks the host against the serving login and resolves the run's actor separately.
+func hostAgentPerson(q *Request, director, takenFrom string, effectiveAccount json.RawMessage) (*Person, error) {
+	actor := firstString(takenFrom, director)
+	person := q.peopleSnapshot().person(actor)
 	if person == nil {
-		return nil, fail(403, "Director "+director+" is not a person of this Fleet")
+		return nil, fail(403, "Director "+actor+" is not a person of this Fleet")
 	}
 	var host authHost
 	if q.host != nil {
 		host = *q.host
 	}
-	if holder := q.peopleSnapshot().person(host.Holder); director != host.Holder && (holder == nil || !holder.Owner) {
-		return nil, fail(403, "Host "+host.HostID+" is held by "+host.Holder+", not the director "+director)
-	}
-	// Taken work uses the holder's subscription and the original requester's grants.
-	if takenFrom != "" {
-		person = q.peopleSnapshot().person(takenFrom)
-		if person == nil {
-			return nil, fail(403, "Requester "+takenFrom+" is not a person of this Fleet")
-		}
+	account := agentView[resolvedAccount](effectiveAccount)
+	holder := firstString(account.Holder, director)
+	if owner := q.peopleSnapshot().person(host.Holder); holder != host.Holder && (owner == nil || !owner.Owner) {
+		return nil, fail(403, "Host "+host.HostID+" is held by "+host.Holder+", not the serving holder "+holder)
 	}
 	return person, nil
 }
@@ -449,7 +445,7 @@ func init() {
 			if q.host != nil {
 				holder = q.host.Holder
 			}
-			q.person, err = hostAgentPerson(q, firstString(e.DirectedBy, sessionDirector, holder), e.TakenFrom)
+			q.person, err = hostAgentPerson(q, firstString(e.DirectedBy, sessionDirector, holder), e.TakenFrom, e.EffectiveAccount)
 			return err
 		}
 		if name := rpc.Params.Name; rpc.Method == "tools/call" && !agentTable(name) {

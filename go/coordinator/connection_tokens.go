@@ -117,6 +117,7 @@ func connectionsTokenRevoke(q *Request, r *contract.ConnectionsTokenRevokeReques
 // marks (a pipeline step's, a person's named token, Fleet's own reads).
 type mintRun struct {
 	ExecutionID, DirectedBy, ProjectID, ExperimentID, PipelineRunID, Personal, SystemActor *string
+	SubscriptionHolder                                                                     *string
 	Step                                                                                   bool
 }
 
@@ -170,7 +171,7 @@ func connAllowedFor(c apiConnection, r mintRun) bool {
 	}
 	has := func(list []string, v *string) bool { return v != nil && slices.Contains(list, *v) }
 	if len(a.People) == 0 && len(a.Projects) == 0 && len(a.Experiments) == 0 {
-		return r.DirectedBy != nil && c.Holder != "" && *r.DirectedBy == c.Holder
+		return c.Holder != "" && c.Holder == firstString(deref(r.SubscriptionHolder), deref(r.DirectedBy))
 	}
 	all := "*"
 	return has(a.People, r.DirectedBy) || has(a.Projects, &all) || has(a.Projects, r.ProjectID) || has(a.Experiments, r.ExperimentID)

@@ -633,7 +633,7 @@ func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
 		if err := q.db().ExecutionUpdate(q.ctx(), db.ExecutionUpdateParams{ID: id, Observation: db.Observation(observation), ProjectID: strPtr(project),
 			TaskID: strPtr(task), BotID: strPtr(botID), ExperimentID: strPtr(experiment), Variant: strPtr(variant), ParentExecutionID: strPtr(parent), SessionID: e.ptr("sessionId"),
 			AccountID: strPtr(account), HostID: e.ptr("hostId"), Harness: strPtr(harness), Model: e.ptr("model"), ConfigRef: cfg,
-			StartedAt: nullTime(e.val("startedAt")), EndedAt: nullTime(e.val("finishedAt")), Data: jsonBytes(data), DirectedBy: strPtr(directed), ProfileID: strPtr(profileID),
+			StartedAt: nullTime(e.val("startedAt")), EndedAt: nullTime(e.val("finishedAt")), Data: jsonBytes(data), ProfileID: strPtr(profileID),
 			ProfileRevision: nullInt(profileRev), PipelineID: strPtr(pipelineID), PipelineRevision: nullInt(pipelineRev), StepID: strPtr(stepID)}); err != nil {
 			return err
 		}
@@ -641,11 +641,6 @@ func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
 	if e.has("definitions") {
 		if err := q.db().ExecutionDefinitions(q.ctx(), db.ExecutionDefinitionsParams{ID: id, Definitions: e["definitions"], ProfileID: strPtr(profileID),
 			ProfileRevision: nullInt(profileRev), PipelineID: strPtr(pipelineID), PipelineRevision: nullInt(pipelineRev)}); err != nil {
-			return err
-		}
-	}
-	if d := e.text("directedBy"); d != "" {
-		if err := q.db().ExecutionDirectedBy(q.ctx(), db.ExecutionDirectedByParams{ID: id, DirectedBy: d}); err != nil {
 			return err
 		}
 	}

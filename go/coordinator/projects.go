@@ -1115,12 +1115,6 @@ func agentReady(q *Request, kind, executionID string) (bool, error) {
 	return err == nil && !e.terminal(), err
 }
 
-// takeTaskFrom: from is a record's value (text, else none).
-func takeTaskFrom(q *Request, taskID, taker string, from any) error {
-	f, _ := from.(string)
-	return takeTask(q, taskID, taker, f)
-}
-
 // Retention observations can fail independently of the saved definition.
 func optionalRetentionPolicy(q *Request, projectID string, settings rawObject) ([]contract.ProjectRetentionObservation, error) {
 	if len(rulesFromSettings(settings)) == 0 {

@@ -202,11 +202,11 @@ func budgetsList(q *Request, _ *contract.BudgetsListRequest) (contract.BudgetsLi
 
 type reachedBudget struct{ id, action, reason string }
 
-// budgetsReached: the budgets covering an execution (its project and director) that measured spend has reached.
-func budgetsReached(q *Request, project, directedBy string) ([]reachedBudget, error) {
+// budgetsReached: the budgets covering an execution (its project and payer) that measured spend has reached.
+func budgetsReached(q *Request, project, payer string) ([]reachedBudget, error) {
 	out := []reachedBudget{}
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
-		rs, err := q.db().BudgetsCovering(q.ctx(), db.BudgetsCoveringParams{ProjectID: project, Person: directedBy})
+		rs, err := q.db().BudgetsCovering(q.ctx(), db.BudgetsCoveringParams{ProjectID: project, Person: payer})
 		if err != nil {
 			return err
 		}

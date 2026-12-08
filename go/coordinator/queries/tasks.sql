@@ -77,9 +77,6 @@ DELETE FROM trigger t USING session s WHERE s.id=t.session_id AND s.task_id=$1;
 -- name: TaskSetDirector :exec
 UPDATE task SET directed_by= @directed_by,taken_from=sqlc.narg(taken_from),updated_at=now() WHERE id= @id;
 
--- name: TaskExecutionsSetDirector :exec
-UPDATE execution SET directed_by= @directed_by WHERE task_id= @task_id AND state IN ('preparing','running','waiting');
-
 -- name: TaskExecutionLink :one
 -- The task, project and session of an execution.
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1;
