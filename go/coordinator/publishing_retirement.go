@@ -62,7 +62,17 @@ func verifyRetirementGrant(q *Request, p contract.PublishingCommandPayload) erro
 	if !repoGranted {
 		return fail(403, "Publishing retirement repository grant changed")
 	}
-	return checkPublishingCloseOwner(q, p.ProjectId, prefix, branch, ref)
+	return checkPublishingRetirementOwner(q, p.ProjectId, prefix, branch, ref, p.RequestId)
+}
+
+func checkPublishingRetirementOwner(q *Request, project, prefix, branch string, ref contract.RepoRef, requestID string) error {
+	if strings.HasPrefix(requestID, publishingGCRequestPrefix) {
+		_, err := publishingGCWithDeleted(q, func() (struct{}, error) {
+			return struct{}{}, checkPublishingCloseOwner(q, project, prefix, branch, ref)
+		})
+		return err
+	}
+	return checkPublishingCloseOwner(q, project, prefix, branch, ref)
 }
 
 func publishingRetirementRoute(q *Request, b *contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
@@ -121,6 +131,11 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 		case "begin":
 			if valueOr(b.ProviderRepositoryId) <= 0 {
 				return none, fail(400, "Publishing retirement requires an observed provider repository ID")
+			}
+			if strings.HasPrefix(p.RequestId, publishingGCRequestPrefix) {
+				if err := verifyPublishingGCBegin(q, p); err != nil {
+					return none, err
+				}
 			}
 			row, err = q.db().ForgeRetirementBegin(q.ctx(), db.ForgeRetirementBeginParams{
 				ID: id, ProjectID: p.ProjectId, RequestID: p.RequestId, Provider: p.Provider, ForgeHost: p.Host, Repo: p.Repo,
@@ -220,6 +235,9 @@ func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, 
 	if next == "blocked" {
 		err = audit(q, "publishing:"+row.Repo, "retirement_blocked", current.State, row.State,
 			auditExtra{ProjectID: &row.ProjectID, Reason: deref(reason)})
+	}
+	if next == "closed" && strings.HasPrefix(row.RequestID, publishingGCRequestPrefix) {
+		err = auditPublishingGCClosure(q, row)
 	}
 	return row, err
 }

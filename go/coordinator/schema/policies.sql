@@ -490,6 +490,11 @@ CREATE POLICY live ON publishing_ci_request AS RESTRICTIVE FOR SELECT TO public 
 DROP POLICY IF EXISTS project_scope ON publishing_ci_request;
 CREATE POLICY project_scope ON publishing_ci_request FOR ALL TO public USING (fleet_visible(project_id));
 
+-- publishing_gc_work
+ALTER TABLE publishing_gc_work ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON publishing_gc_work;
+CREATE POLICY project_scope ON publishing_gc_work FOR ALL TO public USING (fleet_visible(project_id));
+
 -- purge_task
 ALTER TABLE purge_task ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON purge_task;

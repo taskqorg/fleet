@@ -1212,7 +1212,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		if !validForgeBranch(branch) || !projectpublisher.ManagedCloseBranch(branch, prefix, firstString(chosen.DefaultBranch, "main")) {
 			return "", "", "", fail(403, "Close requires a non-default branch inside the project branchPrefix")
 		}
-		if err := checkPublishingCloseOwner(q, projectID, prefix, branch, chosenRef); err != nil {
+		if err := checkPublishingRetirementOwner(q, projectID, prefix, branch, chosenRef, p.requestID); err != nil {
 			return "", "", "", err
 		}
 	}
@@ -1595,37 +1595,50 @@ func publishingCancelMergeRequest(q *Request, r *contract.PublishingCancelMergeR
 
 // Close is destructive, so match the managed branch to its owning Fleet execution and repository.
 func checkPublishingCloseOwner(q *Request, project, prefix, branch string, ref contract.RepoRef) error {
+	_, _, err := publishingCloseOwner(q, project, prefix, branch, ref)
+	return err
+}
+
+func publishingCloseOwner(q *Request, project, prefix, branch string, ref contract.RepoRef) (agentExecution, agentSession, error) {
+	var none agentSession
 	owner, err := appBranchExecution(q, prefix, branch)
 	if err != nil {
-		return err
+		return owner, none, err
 	}
 	if owner.ID == "" || firstString(owner.dispatchProject(), owner.ProjectID) != project {
-		return fail(403, "Publishing close requires a branch owned by this Fleet project")
+		return owner, none, fail(403, "Publishing close requires a branch owned by this Fleet project")
 	}
 	session, err := sessionByID(q, owner.SessionID)
 	if err != nil {
-		return err
+		return owner, none, err
 	}
 	if session.ProjectID != project || session.Access != "write" || !isTrue(session.Branch) ||
 		(owner.Dispatch != nil && (deref(owner.Dispatch.Access) == "read" || owner.Dispatch.Branch != nil && !*owner.Dispatch.Branch)) {
-		return fail(403, "Publishing close requires a writable managed workspace")
+		return owner, none, fail(403, "Publishing close requires a writable managed workspace")
 	}
 
 	settings, pinnedPrefix, err := forgeProjectSettings(q, owner, project)
 	if err != nil {
-		return err
+		return owner, none, err
 	}
 	pinned, ok := forgeSelectedRepoRef(settings, deref(owner.HostID))
 	if !ok || pinned != ref || pinnedPrefix != prefix || settings.Execution == nil || !settings.Execution.Forge {
-		return fail(403, "Publishing close branch owner is outside the repository grant")
+		return owner, none, fail(403, "Publishing close branch owner is outside the repository grant")
 	}
-	return nil
+	return owner, session, nil
 }
 
 func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
 	if q.person == nil || !fullAccess(q.person) || q.agent != "" {
 		return contract.PublishingClosePrReply{}, fail(403, "Closing a request requires a Fleet operator with full access")
 	}
+	if strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingGCRequestPrefix) {
+		return contract.PublishingClosePrReply{}, fail(400, "Publishing GC request IDs are reserved for the coordinator")
+	}
+	return runPublishingClosePR(q, r)
+}
+
+func runPublishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
 	if strings.TrimSpace(r.ProjectId) == "" || r.Number <= 0 || !validForgeBranch(r.Branch) || !contract.ValidPublishingSHA(r.ExpectedHeadSha) {
 		return contract.PublishingClosePrReply{}, fail(400, "Close requires a project, request number, branch and exact expectedHeadSha")
 	}

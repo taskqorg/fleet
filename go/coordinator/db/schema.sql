@@ -1246,6 +1246,22 @@ CREATE TABLE publishing_ci_request (
   "payload" jsonb NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE publishing_gc_work (
+  "project_id" text NOT NULL,
+  "provider" text NOT NULL,
+  "host" text NOT NULL,
+  "repo" text NOT NULL,
+  "number" bigint NOT NULL,
+  "id" text NOT NULL,
+  "branch" text NOT NULL,
+  "head_sha" text NOT NULL,
+  "task_id" text NOT NULL,
+  "reason" text NOT NULL,
+  "attempts" integer NOT NULL,
+  "next_attempt_at" timestamp with time zone NOT NULL,
+  "last_error" text,
+  "created_at" timestamp with time zone NOT NULL
+);
 CREATE TABLE purge_task (
   "id" text NOT NULL,
   "store_id" text,

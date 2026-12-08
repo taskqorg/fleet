@@ -1719,6 +1719,23 @@ type PublishingCiRequest struct {
 	TombstonedAt *time.Time
 }
 
+type PublishingGcWork struct {
+	ProjectID     string
+	Provider      string
+	Host          string
+	Repo          string
+	Number        int64
+	ID            string
+	Branch        string
+	HeadSha       string
+	TaskID        string
+	Reason        string
+	Attempts      int32
+	NextAttemptAt time.Time
+	LastError     *string
+	CreatedAt     time.Time
+}
+
 type PurgeTask struct {
 	ID        string
 	StoreID   *string

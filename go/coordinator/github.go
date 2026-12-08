@@ -501,6 +501,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			reply.status = http.StatusGatewayTimeout
 		}
 		if line.Outcome != contract.CallOutcomeOk {
+			if tool == "publishing_gc_request" && reply.status == http.StatusNotFound {
+				return nil, reply, errPublishingGCRequestMissing
+			}
 			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
 			}
