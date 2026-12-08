@@ -316,6 +316,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     props.items;
     return v.getVirtualItems();
   });
+  const itemsByKey = createMemo(() => new Map(props.items.map(item => [props.getKey(item), item])));
   const totalSize = createMemo(() => {
     tick();
     props.items;
@@ -342,7 +343,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         <div ref={el => { spaceEl = el; }} class="vl-space" style={{ height: `${totalSize()}px` }}>
           <For each={virtualItems()} keyed={vi => String(vi.key)}>
             {vi => {
-              const item = createMemo(() => props.items[vi().index]);
+              const key = String(untrack(vi).key);
+              // A row can still be read while Solid removes it. Keep its last item
+              // until disposal, even if another item has already taken its index.
+              const item = createMemo<T | undefined>(previous => {
+                const current = itemsByKey().get(key);
+                return current === undefined ? previous : current;
+              });
               let rowEl: HTMLDivElement | undefined;
               createEffect(() => [props.dynamic, vi().index] as const, ([dyn]) => {
                 if (dyn && rowEl && rowEl.isConnected) v.measureElement(rowEl);
