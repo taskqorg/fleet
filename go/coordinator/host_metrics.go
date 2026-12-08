@@ -19,6 +19,12 @@ const hostMetricColumns = `toString(start) AS at, load1 AS load1, mem_free AS me
 	toFloat64OrNull(attrs['fleet.swap_used']) AS swapUsed, toFloat64OrNull(attrs['fleet.swap_total']) AS swapTotal,
 	toInt64OrNull(attrs['fleet.swap_in_pages']) AS swapInPages, toInt64OrNull(attrs['fleet.swap_out_pages']) AS swapOutPages`
 
+const hostOnsetColumns = `toInt64OrNull(attrs['fleet.memory_stall_some_us']) AS memoryStallSomeUs,
+	toInt64OrNull(attrs['fleet.memory_stall_full_us']) AS memoryStallFullUs,
+	nullIf(attrs['fleet.memory_onset'], '') AS memoryOnset,
+	nullIf(attrs['missing.memory_onset'], '') AS memoryOnsetMissing,
+	if(attrs['fleet.memory_onset'] = 'retained', toString(trace_id), NULL) AS memoryOnsetTraceId`
+
 const executorHeartbeat = `service = 'executor' AND name = 'host.heartbeat' AND kind = 'check' AND project_id IS NULL`
 
 func init() { op("host_metrics_series", hostMetricsSeries) }
@@ -42,7 +48,7 @@ func hostMetricsSeries(q *Request, r *contract.HostMetricsSeriesRequest) (contra
 	}
 	to := nowMs()
 	var points []contract.HostMetricsPoint
-	if err := spanStore.Query(q.ctx(), `SELECT `+hostMetricColumns+` FROM span WHERE `+executorHeartbeat+`
+	if err := spanStore.Query(q.ctx(), `SELECT `+hostMetricColumns+`, `+hostOnsetColumns+` FROM span WHERE `+executorHeartbeat+`
 	AND host_id = {host:String} AND start >= fromUnixTimestamp64Milli({to:Int64}) - toIntervalHour({hours:UInt32})
 	AND start <= fromUnixTimestamp64Milli({to:Int64})
 	ORDER BY start, trace_id, span_id`, map[string]string{"host": r.HostId, "hours": hours, "to": strconv.FormatInt(to, 10)}, &points); err != nil {

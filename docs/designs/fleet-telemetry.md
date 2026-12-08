@@ -159,7 +159,7 @@ Rules for the values:
 
 ### Linux memory activity
 
-The executor samples two Linux kernel files once per `host.heartbeat`. Each value is a delta from the preceding heartbeat in the same executor process.
+The executor samples two Linux kernel files once per `host.heartbeat`. The paging and PSI values below are deltas from the preceding heartbeat in the same executor process.
 
 | Kernel counter | Span attribute | `telemetry_summary.hosts` field | Unit |
 |---|---|---|---|
@@ -172,9 +172,25 @@ Each counter is tracked independently. The first valid sample and a decreased co
 
 The summary exposes the fields from the latest heartbeat at the reported time and version under its existing system telemetry permission. An absent field is unknown for that heartbeat. The summary does not substitute values from earlier heartbeats. See [host readings](fleet-host-cleanup.md#5-readings) for swap occupancy and other pressure readings.
 
+#### Linux memory onset
+
+The Linux executor passively reads host paging, memory PSI, and direct, kswapd, anon and file reclaim scans and steals alongside visible cgroup v2 memory charges every five seconds. It keeps the rolling samples in memory. A heartbeat that sees a rise in any of these host counters retains up to the preceding minute and the observed active intervals as child `host.memory.sample` spans, using the existing span outbox and trace reader. Continued activity retains fresh samples. The host rule, heartbeat cadence, and host settings are independent of this observer.
+
+Each sample records UTC read start and end, monotonic read duration, and the previous endpoint and elapsed time when present. The elapsed time and read duration bound the order that can be inferred from sequential kernel reads. A read taking at least one cadence or an interval spanning two cadences or more has no comparable deltas. Missing files, unsupported fields, counter resets, topology changes, and overwritten samples remain unknown. Zero is a measured delta. The heartbeat records `fleet.memory_onset` as `retained` or `quiet` when observed and `missing.memory_onset` when coverage has a gap. Both retention and a gap can be present. Check the trace against `fleet.memory_onset_samples`, the expected number of sample spans.
+
+Descend through systemd slices and user managers to read their units, which include the Fleet executor and other user services. Read the first other group on each branch. Its hierarchical memory counters include its descendants. The root and the parents traversed to reach these groups are outside the measured cut. Restrict interpretation to the visible cgroup tree and readable counters. Each group key is an opaque fingerprint of the boot, path and kernel directory identity. The sample also carries an opaque boot tag. Retain only curated workload classes, with no raw paths, unit instances, job identifiers, user names or command lines. A new or replaced group has no delta baseline. If a single sample exceeds the span transport size, its host fields are retained and its cgroup evidence is marked missing.
+
+| Sample attribute | Contents |
+|---|---|
+| `fleet.memory.<counter>` | Host interval delta. Names are the vmstat keys and `psi_some_us` / `psi_full_us`. A `missing.memory.<counter>` marker gives the reason for an unavailable delta. |
+| `fleet.memory.cgroup.<id>.charge` | JSON array of class, current, anon, file, swap current, then their four signed changes in the same order. Charges and changes are bytes. |
+| `fleet.memory.cgroup.<id>.activity` | JSON array of deltas for swap-in, swap-out, scans, steals, anon refaults, file refaults, and the `high`, `max`, `oom`, `oom_kill` events from `memory.events.local`. Counts use the kernel's native units. Unavailable array entries are null. |
+
+Charge growth in a reliably earlier interval identifies a pressure-source candidate. Paging and refaults identify displaced work. Growth and reclaim in the same interval leave their order unknown. A cgroup appearing in a sample brackets when it was first observed. Exact workload starts, short-lived activity between reads, memory charged outside the visible cut, and the allocator that initiated reclaim remain unknown unless corroborated by other evidence.
+
 ### Host metrics series
 
-`host_metrics_series` reads one host's executor check heartbeats from ClickHouse. It requires full system access and takes `hostId` and an optional `window` of `1h` (default), `6h` or `24h`. The reply includes the end of the query window in Unix milliseconds as `to`. Points are ordered by heartbeat start and report `load1`, `cpus`, `memFree`, `memTotal`, `swapUsed`, `swapTotal`, `swapInPages` and `swapOutPages`. Memory and swap occupancy use bytes. Swap-in and swap-out use Linux pages per interval. Absent metrics stay absent, measured zero stays zero, and intervals with no heartbeat have no point. An unavailable store returns 503.
+`host_metrics_series` reads one host's executor check heartbeats from ClickHouse. It requires full system access and takes `hostId` and an optional `window` of `1h` (default), `6h` or `24h`. The reply includes the end of the query window in Unix milliseconds as `to`. Points are ordered by heartbeat start and report load, CPU count, memory and swap occupancy in bytes, Linux swap-in and swap-out pages, and Linux memory PSI some and full deltas in microseconds. For Linux onset observation, `memoryOnset` and `memoryOnsetMissing` mirror the heartbeat status and gap. `memoryOnsetTraceId` links retained samples to `telemetry_trace` under the same system access boundary. Absent metrics stay absent, measured zero stays zero, and intervals with no heartbeat have no point. An unavailable store returns 503.
 
 ### Process readings
 

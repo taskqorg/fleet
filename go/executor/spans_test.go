@@ -35,7 +35,7 @@ func TestHeartbeatShips(t *testing.T) {
 	defer obs.SetSink(nil)
 	prev := map[int]float64{}
 	var memoryActivity hostMemoryActivity
-	heartbeat(root, prev, &memoryActivity, &hostCPUSampler{})
+	heartbeat(root, prev, &memoryActivity, &hostMemoryOnset{}, &hostCPUSampler{})
 	b, _ := os.ReadFile(filepath.Join(spanDir, "current.jsonl"))
 	var hb obs.Span
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
@@ -66,6 +66,32 @@ func TestHeartbeatShips(t *testing.T) {
 	}
 	if err := flush(db, srv.URL, "t", "host"); err != nil || got == 0 || count(db, "outbox") != 0 {
 		t.Fatal(err, got)
+	}
+}
+
+// An onset capture can make the normal span batch exceed the host request limit.
+// Split it without changing IDs for the other original count-based batches.
+func TestSpanBatchesRequestSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pending-fixture.jsonl")
+	line := `{"attrs":{"fleet.fixture":"` + strings.Repeat("a", maxRequestBytes/2) + `"}}` + "\n"
+	data := strings.Repeat(line, 2) + strings.Repeat("{}\n", 999)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := spanBatches(path)
+	if err != nil || len(batches) != 3 {
+		t.Fatalf("got %d batches, %v", len(batches), err)
+	}
+	want := []string{"pending-fixture-0-0", "pending-fixture-0-1", "pending-fixture-1"}
+	total := 0
+	for i, batch := range batches {
+		if batch.BatchId != want[i] || len(enc(batch)) > maxRequestBytes {
+			t.Fatalf("batch %s exceeds size or changed identity", batch.BatchId)
+		}
+		total += len(batch.Spans)
+	}
+	if total != 1001 {
+		t.Fatalf("batched %d spans, want 1001", total)
 	}
 }
 

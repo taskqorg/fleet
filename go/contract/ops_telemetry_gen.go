@@ -82,17 +82,22 @@ func (v *Finding) Validate() error {
 	return nil
 }
 
-// HostMetricsPoint: One retained executor heartbeat. Memory and swap occupancy are bytes. Swap paging is measured in Linux pages between heartbeats. Unknown readings are absent.
+// HostMetricsPoint: One retained executor heartbeat. Memory and swap occupancy are bytes. Swap paging is measured in Linux pages between heartbeats. PSI deltas are in microseconds. Onset status is retained or quiet. Only retained captures have a trace ID. Unknown readings are absent.
 type HostMetricsPoint struct {
-	At           string   `json:"at"`
-	Cpus         *int64   `json:"cpus,omitempty"`
-	Load1        *float64 `json:"load1,omitempty"`
-	MemFree      *float64 `json:"memFree,omitempty"`
-	MemTotal     *float64 `json:"memTotal,omitempty"`
-	SwapInPages  *int64   `json:"swapInPages,omitempty"`
-	SwapOutPages *int64   `json:"swapOutPages,omitempty"`
-	SwapTotal    *float64 `json:"swapTotal,omitempty"`
-	SwapUsed     *float64 `json:"swapUsed,omitempty"`
+	At                 string   `json:"at"`
+	Cpus               *int64   `json:"cpus,omitempty"`
+	Load1              *float64 `json:"load1,omitempty"`
+	MemFree            *float64 `json:"memFree,omitempty"`
+	MemTotal           *float64 `json:"memTotal,omitempty"`
+	MemoryOnset        *string  `json:"memoryOnset,omitempty"`
+	MemoryOnsetMissing *string  `json:"memoryOnsetMissing,omitempty"`
+	MemoryOnsetTraceId *string  `json:"memoryOnsetTraceId,omitempty"`
+	MemoryStallFullUs  *int64   `json:"memoryStallFullUs,omitempty"`
+	MemoryStallSomeUs  *int64   `json:"memoryStallSomeUs,omitempty"`
+	SwapInPages        *int64   `json:"swapInPages,omitempty"`
+	SwapOutPages       *int64   `json:"swapOutPages,omitempty"`
+	SwapTotal          *float64 `json:"swapTotal,omitempty"`
+	SwapUsed           *float64 `json:"swapUsed,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -613,7 +618,7 @@ func (v *TelemetryWriterLoss) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"host_metrics_series": {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy and Linux swap paging in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
+		"host_metrics_series": {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy, and Linux paging, PSI and onset trace links in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"telemetry_disk":      {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_findings":  {Read: false, Long: true, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Telemetry findings, optionally of one project", InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_summary":   {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "window defaults to 1h. Full-access callers can set payloadStorageDiagnostics to read recent payload-storage writer times and the latest absence SELECT.", InputSchema: json.RawMessage("{\"$comment\":\"window defaults to 1h.\",\"properties\":{\"payloadStorageDiagnostics\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"window\":{\"enum\":[\"5m\",\"1h\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\"}")},
