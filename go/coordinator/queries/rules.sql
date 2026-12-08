@@ -165,3 +165,37 @@ SELECT
  (SELECT count(*) FROM asked WHERE asked.asked_at < at.t - interval '4 hours')::bigint AS asked_stale,
  coalesce((SELECT extract(epoch FROM at.t - min(asked.asked_at)) FROM asked), 0)::float8 AS asked_oldest_secs
 FROM at;
+
+-- name: RulesOwnerQuestions :many
+WITH bounds AS (
+ SELECT sqlc.arg(observed_at)::timestamptz AS observed,
+        date_trunc('day', sqlc.arg(observed_at)::timestamptz, 'UTC') AS today,
+        '2026-12-08 00:00 UTC'::timestamptz AS decision
+), questions AS (
+ SELECT q.id, q.code, q.project_id, q.asked_at, q.state = 'open' AS is_open,
+        coalesce(q.data->>'blocker', '')::text AS blocker,
+        coalesce(q.data->>'escalation', '')::text AS escalation,
+        q.asked_at >= b.today AS asked_today,
+        q.state = 'withdrawn' AND q.answered_at IS NULL AND q.answer IS NULL
+          AND q.updated_at <= b.observed AS withdrawn,
+        q.updated_at >= b.today AS updated_today,
+        q.state <> 'open' AND coalesce(q.answered_at, q.updated_at)
+          BETWEEN b.decision AND b.observed AS closed_since_decision,
+        q.asked_at >= b.decision AS asked_since_decision
+ FROM question q CROSS JOIN bounds b
+ WHERE q.addressed_to = sqlc.arg(owner_email)::text AND q.tombstoned_at IS NULL
+   AND q.asked_at <= b.observed
+   AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
+   AND (q.state = 'open' OR q.asked_at >= b.today OR q.updated_at >= b.today
+     OR (sqlc.narg(project_id)::text IS NULL AND (q.asked_at >= b.decision OR q.updated_at >= b.decision)))
+)
+SELECT id, code, project_id, asked_at, is_open, blocker, escalation, asked_today,
+       (withdrawn AND updated_today) AS withdrawn_today, withdrawn,
+       (sqlc.narg(project_id)::text IS NULL
+        AND ((blocker = 'technical' AND (is_open OR asked_since_decision OR closed_since_decision))
+             OR (withdrawn AND closed_since_decision))
+        AND NOT EXISTS (
+          SELECT 1 FROM problem p
+          WHERE p.cause = sqlc.arg(cause_prefix)::text || questions.id AND p.state = 'closed'
+        )) AS finding
+FROM questions;

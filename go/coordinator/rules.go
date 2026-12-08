@@ -268,7 +268,8 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			message = fmt.Sprintf("Activity flood: %d patterns exceed 50 rows and 25%% of system activity over 3h. See telemetry_findings for the grouped evidence.", int(f.Value))
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}
-		p := Problem{Cause: f.Cause, Rule: f.Rule, Text: message, Severity: ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}), RefreshText: true, RefreshData: true}
+		p := Problem{Cause: f.Cause, Rule: f.Rule, Text: message, ProjectID: deref(f.ProjectId), Severity: ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}), RefreshText: true, RefreshData: true}
+		p.KeepClosed = f.Rule == ownerQuestionRule
 		if f.Rule == indexCoverageRule {
 			data.IndexCoverageFirst = signals.indices.evidence
 			data.IndexCoverage = signals.indices.evidence
@@ -278,7 +279,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		current = append(current, p)
 	}
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return digestProblemsSync(q, current, signals.flowKnown)
+		return digestProblemsSync(q, current, signals.flowKnown, signals.questions.known)
 	})
 	return findings, err
 }

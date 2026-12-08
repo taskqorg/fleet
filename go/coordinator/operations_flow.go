@@ -2,9 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
-	"strings"
-	"time"
 
 	"fleet/coordinator/db"
 )
@@ -64,36 +61,6 @@ func flowFindings(f db.RulesFlowRow) []flowFinding {
 			f.AskedStale, f.AskedOldestSecs/3600), float64(f.AskedStale)})
 	}
 	return out
-}
-
-// readFlow reads the flow values under a savepoint: a failed read leaves the flow unknown and the transaction
-// usable for the other digest rules. A savepoint statement that fails leaves the transaction unusable and is the error.
-func readFlow(q *Request, at time.Time, project *string) (db.RulesFlowRow, bool, error) {
-	if err := exec(q, "SAVEPOINT digest_flow"); err != nil {
-		return db.RulesFlowRow{}, false, err
-	}
-	row, err := q.db().RulesFlow(q.ctx(), db.RulesFlowParams{ObservedAt: tstz(at), ProjectID: project})
-	if err != nil {
-		log.Printf("rules: flow read: %v", err)
-		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT digest_flow"); rollbackErr != nil {
-			return db.RulesFlowRow{}, false, fmt.Errorf("flow digest: %w", rollbackErr)
-		}
-	}
-	if releaseErr := exec(q, "RELEASE SAVEPOINT digest_flow"); releaseErr != nil {
-		return db.RulesFlowRow{}, false, fmt.Errorf("flow digest: %w", releaseErr)
-	}
-	if err != nil {
-		return db.RulesFlowRow{}, false, nil
-	}
-	return row, true, nil
-}
-
-// digestProblemsSync syncs the digest findings' Problems. An unknown flow has no observation of the flow rules:
-// their open Problems stay and their clean-pass sequence breaks.
-func digestProblemsSync(q *Request, current []Problem, flowKnown bool) error {
-	return problemsSyncExcept(q, "digest-rules", current, func(cause string) (*Problem, bool) {
-		return nil, !flowKnown && strings.HasPrefix(cause, digestCausePrefix+"flow-")
-	})
 }
 
 // flowSummary: the digest's Flow line.

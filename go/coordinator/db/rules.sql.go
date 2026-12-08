@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -257,6 +258,99 @@ func (q *Queries) RulesHostOutboxes(ctx context.Context) ([]RulesHostOutboxesRow
 	for rows.Next() {
 		var i RulesHostOutboxesRow
 		if err := rows.Scan(&i.ID, &i.Outbox); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rulesOwnerQuestions = `-- name: RulesOwnerQuestions :many
+WITH bounds AS (
+ SELECT $3::timestamptz AS observed,
+        date_trunc('day', $3::timestamptz, 'UTC') AS today,
+        '2026-12-08 00:00 UTC'::timestamptz AS decision
+), questions AS (
+ SELECT q.id, q.code, q.project_id, q.asked_at, q.state = 'open' AS is_open,
+        coalesce(q.data->>'blocker', '')::text AS blocker,
+        coalesce(q.data->>'escalation', '')::text AS escalation,
+        q.asked_at >= b.today AS asked_today,
+        q.state = 'withdrawn' AND q.answered_at IS NULL AND q.answer IS NULL
+          AND q.updated_at <= b.observed AS withdrawn,
+        q.updated_at >= b.today AS updated_today,
+        q.state <> 'open' AND coalesce(q.answered_at, q.updated_at)
+          BETWEEN b.decision AND b.observed AS closed_since_decision,
+        q.asked_at >= b.decision AS asked_since_decision
+ FROM question q CROSS JOIN bounds b
+ WHERE q.addressed_to = $4::text AND q.tombstoned_at IS NULL
+   AND q.asked_at <= b.observed
+   AND ($1::text IS NULL OR q.project_id = $1::text)
+   AND (q.state = 'open' OR q.asked_at >= b.today OR q.updated_at >= b.today
+     OR ($1::text IS NULL AND (q.asked_at >= b.decision OR q.updated_at >= b.decision)))
+)
+SELECT id, code, project_id, asked_at, is_open, blocker, escalation, asked_today,
+       (withdrawn AND updated_today) AS withdrawn_today, withdrawn,
+       ($1::text IS NULL
+        AND ((blocker = 'technical' AND (is_open OR asked_since_decision OR closed_since_decision))
+             OR (withdrawn AND closed_since_decision))
+        AND NOT EXISTS (
+          SELECT 1 FROM problem p
+          WHERE p.cause = $2::text || questions.id AND p.state = 'closed'
+        )) AS finding
+FROM questions
+`
+
+type RulesOwnerQuestionsParams struct {
+	ProjectID   *string
+	CausePrefix string
+	ObservedAt  pgtype.Timestamptz
+	OwnerEmail  string
+}
+
+type RulesOwnerQuestionsRow struct {
+	ID             string
+	Code           *string
+	ProjectID      *string
+	AskedAt        time.Time
+	IsOpen         bool
+	Blocker        string
+	Escalation     string
+	AskedToday     bool
+	WithdrawnToday *bool
+	Withdrawn      *bool
+	Finding        *bool
+}
+
+func (q *Queries) RulesOwnerQuestions(ctx context.Context, arg RulesOwnerQuestionsParams) ([]RulesOwnerQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, rulesOwnerQuestions,
+		arg.ProjectID,
+		arg.CausePrefix,
+		arg.ObservedAt,
+		arg.OwnerEmail,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesOwnerQuestionsRow
+	for rows.Next() {
+		var i RulesOwnerQuestionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.ProjectID,
+			&i.AskedAt,
+			&i.IsOpen,
+			&i.Blocker,
+			&i.Escalation,
+			&i.AskedToday,
+			&i.WithdrawnToday,
+			&i.Withdrawn,
+			&i.Finding,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
