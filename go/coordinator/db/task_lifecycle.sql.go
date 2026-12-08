@@ -1774,10 +1774,10 @@ func (q *Queries) TaskWakeReadAnswer(ctx context.Context, id string) error {
 }
 
 const taskWakeReplyTarget = `-- name: TaskWakeReplyTarget :one
-SELECT s.id AS session_id, last_run.id AS execution_id, last_run.directed_by
+SELECT s.id AS session_id, last_run.id AS execution_id
 FROM session s
 JOIN LATERAL (
- SELECT e.id,e.seq,e.directed_by FROM execution e
+ SELECT e.id,e.seq FROM execution e
  WHERE e.task_id=s.task_id AND e.session_id=s.id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  ORDER BY e.seq DESC LIMIT 1
 ) last_run ON true
@@ -1801,13 +1801,12 @@ type TaskWakeReplyTargetParams struct {
 type TaskWakeReplyTargetRow struct {
 	SessionID   string
 	ExecutionID string
-	DirectedBy  *string
 }
 
 // An existing receipt keeps its original destination even if a newer session has since run.
 func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTargetParams) (TaskWakeReplyTargetRow, error) {
 	row := q.db.QueryRow(ctx, taskWakeReplyTarget, arg.RequestID, arg.TaskID, arg.AllowWorker)
 	var i TaskWakeReplyTargetRow
-	err := row.Scan(&i.SessionID, &i.ExecutionID, &i.DirectedBy)
+	err := row.Scan(&i.SessionID, &i.ExecutionID)
 	return i, err
 }

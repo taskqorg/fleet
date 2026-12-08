@@ -1387,7 +1387,7 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 		Role:       s.Role, AgentConfig: s.AgentConfig, ModelBinding: s.ModelBinding,
 		Access: "read", Branch: ptr(false), SiteTargetID: s.SiteTargetID,
 	}
-	authorized, err := taskSessionAuthorized(q, t, &check)
+	authorized, err := taskSessionAuthorized(q, &check)
 	if err != nil {
 		return nil, err
 	}

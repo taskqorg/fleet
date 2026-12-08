@@ -15,10 +15,10 @@ ON CONFLICT (id) DO NOTHING;
 
 -- name: TaskWakeReplyTarget :one
 -- An existing receipt keeps its original destination even if a newer session has since run.
-SELECT s.id AS session_id, last_run.id AS execution_id, last_run.directed_by
+SELECT s.id AS session_id, last_run.id AS execution_id
 FROM session s
 JOIN LATERAL (
- SELECT e.id,e.seq,e.directed_by FROM execution e
+ SELECT e.id,e.seq FROM execution e
  WHERE e.task_id=s.task_id AND e.session_id=s.id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  ORDER BY e.seq DESC LIMIT 1
 ) last_run ON true

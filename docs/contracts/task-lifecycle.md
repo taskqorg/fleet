@@ -74,7 +74,7 @@ Delivery polling follows the task's exact linked pull request after the worker e
 
 For projects that declare [GitLab CI deployment](../designs/fleet-host-updates.md#gitlab-ci-installation-evidence), a merged request waits in delivery until Fleet verifies installation through the project's connection. The retained GitLab proof drives delivery reconciliation and duty eligibility. Merge-only evidence from an earlier observer cannot satisfy a configured deployment. Keep any explicit task live check and acceptance requirements in force.
 
-Startup also requeues idle waiting tasks with a continuation Problem and a proven [machine subscription take](../designs/fleet-people-access.md#5-director-and-take). The ordinary recovery path checks current scope and authority, repairs the session director, and applies the existing continuation and acceptance requirements.
+Startup also requeues idle waiting tasks with an open continuation Problem. Ordinary recovery uses the latest primary run's existing session and applies the [continuation prerequisites](../designs/fleet-people-access.md#5-director-and-take) and the existing acceptance requirements.
 
 When delivery and any required live check are verified, settle an eligible automatic result or offer it to a person according to the task's acceptance policy. Reuse a valid open offer and preserve rejection of the selected result. The installed-delivery live-check window starts with the first admitted check for that proof. The reducer preserves existing attempt limits and checks the task's current authority before admitting work.
 
