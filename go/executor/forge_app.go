@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,14 +220,19 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if action != "status" {
 		view.State = "OPEN"
 	}
+	journalResult := out
+	if action != "status" && !remotePush {
+		journalResult = maps.Clone(out)
+		journalResult["appAuthorizationKey"] = req.AgentToolKey
+	}
 	if push && out["publicationReadback"] != nil {
 		// A relay returns the original command's retained receipt. A native
 		// call must confirm its own receipt before acknowledging recovery.
-		if !remotePush && ctx.ReportPublishing && !journalPublishingRecord(ctx, ref, adapter, action, view, str0(args.RequestId), out, nil).Ok {
+		if !remotePush && ctx.ReportPublishing && !journalPublishingRecord(ctx, ref, adapter, action, view, str0(args.RequestId), journalResult, nil).Ok {
 			return nil, errors.New("GitHub confirmed the exact publication; Fleet publication receipt is unconfirmed")
 		}
 	} else if !remoteDraft {
-		recordPublishingToJournal(ctx, ref, adapter, action, view, str0(args.RequestId), out)
+		recordPublishingToJournal(ctx, ref, adapter, action, view, str0(args.RequestId), journalResult)
 	}
 	return out, nil
 }

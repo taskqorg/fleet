@@ -178,7 +178,10 @@ WITH flagged AS (
   execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
-  coalesce(ho.last_seen_at>closed.updated_at OR queued.closed_at IS NOT NULL,false)::boolean AS outbox_covers_close,
+  coalesce(queued.closed_at IS NOT NULL OR (
+   jsonb_typeof(ho.payload->'outbox'->'sampledAt')='number' AND jsonb_typeof(closed.host_timestamp)='number'
+   AND ho.payload->'outbox'->'sampledAt'>closed.host_timestamp
+  ),false)::boolean AS outbox_covers_close,
   (coalesce(closed.close_data->>'turnCompleted',queued.close_data->>'turnCompleted','false')='true'
    OR (closed.updated_at IS NOT NULL AND EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id=execution.id AND NOT ev.delta
@@ -238,7 +241,7 @@ WITH flagged AS (
  FROM execution
  LEFT JOIN host_observation ho ON ho.id=execution.host_id
  LEFT JOIN LATERAL (
-  SELECT ev.updated_at,ev.event_seq,
+  SELECT ev.updated_at,ev.event_seq,ev.payload->'timestamp' AS host_timestamp,
    CASE WHEN ev.type='process.closed' THEN ev.payload->'data' ELSE ev.payload->'data'->'close' END AS close_data
   FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id
    AND (ev.type='process.closed' OR (ev.type='outbox.failed' AND jsonb_typeof(ev.payload->'data'->'close')='object'))

@@ -449,6 +449,7 @@
       "required": ["depth", "executions"],
       "properties": {
         "depth": {"type": "integer"},
+        "sampledAt": {"type": "integer", "description": "Executor timestamp when the outbox snapshot began, in Unix milliseconds."},
         "oldest": {"$ref": "#/$defs/OutboxOldest"},
         "executions": {"type": "array", "items": {"$ref": "#/$defs/OutboxExecution"}}
       }

@@ -2692,6 +2692,7 @@ type OutboxSnapshot struct {
 	Depth      int64             `json:"depth"`
 	Executions []OutboxExecution `json:"executions"`
 	Oldest     *OutboxOldest     `json:"oldest,omitempty"`
+	SampledAt  *int64            `json:"sampledAt,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

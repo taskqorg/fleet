@@ -12,6 +12,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const directPublishingIntentExists = `-- name: DirectPublishingIntentExists :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target='execution:'||$1::text AND field='publishing_intent'
+ AND value->>'authorizationKey'=$2::text
+)::boolean
+`
+
+type DirectPublishingIntentExistsParams struct {
+	ExecutionID      string
+	AuthorizationKey string
+}
+
+func (q *Queries) DirectPublishingIntentExists(ctx context.Context, arg DirectPublishingIntentExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, directPublishingIntentExists, arg.ExecutionID, arg.AuthorizationKey)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const lifecycleDecisionSweepEnd = `-- name: LifecycleDecisionSweepEnd :one
 SELECT coalesce(max(seq),0)::bigint FROM question
 `
@@ -31,7 +51,8 @@ SELECT (EXISTS (
   SELECT 1 FROM audit_log a WHERE a.target='publishing:taskqorg/fleet' AND a.project_id=intent.project_id
   AND a.seq>intent.seq AND a.value->>'sourceExecutionId'=$1::text
   AND a.field=intent.value->>'action' AND a.value->>'commandId'=intent.value->>'commandId'
-  AND a.value->>'requestId'=nullif(intent.value->>'requestId','')
+  AND a.value->'result'->>'appAuthorizationKey'=intent.value->>'authorizationKey'
+  AND coalesce(a.value->>'requestId','')=intent.value->>'requestId'
   AND a.value->>'branch'=intent.value->>'branch'
   AND (intent.value->>'head'='' OR a.value->>'headSha'=intent.value->>'head')
   AND coalesce(a.value->>'error','')=''

@@ -9,6 +9,7 @@ import (
 )
 
 func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
+	sampledAt := nowMs()
 	rows, err := db.Query(`SELECT route, enqueued_at, attempts, last_error,
 		CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId') END,
 		CASE WHEN route=? AND json_valid(body) THEN
@@ -21,7 +22,7 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 	}
 	defer rows.Close()
 	at := nowMs()
-	out := &contract.OutboxSnapshot{Executions: []contract.OutboxExecution{}}
+	out := &contract.OutboxSnapshot{SampledAt: &sampledAt, Executions: []contract.OutboxExecution{}}
 	byExecution := map[string]contract.OutboxExecution{}
 	for rows.Next() {
 		var item contract.OutboxOldest

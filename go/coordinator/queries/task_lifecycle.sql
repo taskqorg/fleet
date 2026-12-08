@@ -90,7 +90,8 @@ SELECT (EXISTS (
   SELECT 1 FROM audit_log a WHERE a.target='publishing:taskqorg/fleet' AND a.project_id=intent.project_id
   AND a.seq>intent.seq AND a.value->>'sourceExecutionId'=sqlc.arg(execution_id)::text
   AND a.field=intent.value->>'action' AND a.value->>'commandId'=intent.value->>'commandId'
-  AND a.value->>'requestId'=nullif(intent.value->>'requestId','')
+  AND a.value->'result'->>'appAuthorizationKey'=intent.value->>'authorizationKey'
+  AND coalesce(a.value->>'requestId','')=intent.value->>'requestId'
   AND a.value->>'branch'=intent.value->>'branch'
   AND (intent.value->>'head'='' OR a.value->>'headSha'=intent.value->>'head')
   AND coalesce(a.value->>'error','')=''
@@ -107,6 +108,13 @@ SELECT (EXISTS (
   AND coalesce(a.value->>'error','')=''
  )
 ))::boolean;
+
+-- name: DirectPublishingIntentExists :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target='execution:'||sqlc.arg(execution_id)::text AND field='publishing_intent'
+ AND value->>'authorizationKey'=sqlc.arg(authorization_key)::text
+)::boolean;
 
 -- name: TaskSupersededDeliveryReplyProblems :many
 -- A confirmed pre-install follow-up can supersede an old ownership refusal.
