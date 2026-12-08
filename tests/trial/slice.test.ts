@@ -487,7 +487,7 @@ test('conversation subscription falls back with a recorded reason and obeys proj
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const h = await host('trial-host');
   const poll = async (q = '') => ok(await h('/api/hosts/poll' + q, {
-    platform: 'darwin', capabilities: ['native-fork'], stores: [], problems: [],
+    platform: 'darwin', load: trialLoad, capabilities: ['native-fork'], stores: [], problems: [],
   }));
   const projectId = 'hello-world';
   const preferred = await op('account_create', {name: 'trial-preferred', harness: 'codex'});

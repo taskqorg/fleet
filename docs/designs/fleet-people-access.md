@@ -158,7 +158,7 @@ Log in once per subscription per environment that runs it. The table states prov
 
 ### Explicit conversation subscription
 
-A person may choose the conversation's explicit `account` in the Account picker, or set or clear it through `session_transition`. The subscription requirement has its own authority rule, separate from the director's project grants.
+A person may choose the conversation's explicit `account` in the Account picker, or set or clear it through `session_transition`. The authority to set this preference is separate from the director's project grants.
 
 Fleet marks subscription-testing profiles by their existing trusted profile `id`. The allowed IDs are `pins-qualify-codex`, `pins-qualify-claude` and `pins-qualify-antigravity`. Agent requests to set or clear `account` through `session_start`, `session_transition` or `session_profile` require the destination profile to be on that list. An agent's fork of an ordinary conversation starts without an explicit account. A subscription-testing fork retains its source account. The coordinator's qualification and Lab placement controls continue to supply the named subscription for their trials.
 
