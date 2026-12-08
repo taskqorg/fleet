@@ -306,11 +306,9 @@ func subjectTitle(q *Request, subject string) (string, error) {
 // compatible, and otherwise creates a retained handoff scoped to the bot's execution project.
 func syncBotSessionCompatibility(q *Request, s *agentSession, b *botFull) error {
 	if s.PendingTransition != nil {
-		// Keep the pending account choice within the bot's saved project and profile.
-		next := *s.PendingTransition
-		next.ProfileID = b.Settings.ProfileId
-		next.ProjectID = jsonBytes(b.ProjectId)
-		s.PendingTransition = &next
+		if !botTransitionMatches(s, b) {
+			return fail(409, "The bot conversation has a pending profile or project change outside its assigned route.")
+		}
 		return nil
 	}
 	curProf, hasProf := s.profile()
@@ -388,15 +386,21 @@ func checkTechnicalBlockerSession(q *Request, s *agentSession, b *botFull, proje
 	if err := checkTechnicalBlockerBot(q, b, project); err != nil {
 		return err
 	}
-	if pending := s.PendingTransition; pending != nil {
-		current, _ := s.profile()
-		projectTarget, _ := jsonText(pending.ProjectID)
-		if firstString(pending.ProfileID, current.ID) != b.Settings.ProfileId ||
-			(len(pending.ProjectID) > 0 && projectTarget != project) {
-			return fail(409, "The PM conversation has a pending profile or project change. Resolve its routing prerequisite before asking again.")
-		}
+	if !botTransitionMatches(s, b) {
+		return fail(409, "The PM conversation has a pending profile or project change. Resolve its routing prerequisite before asking again.")
 	}
 	return nil
+}
+
+func botTransitionMatches(s *agentSession, b *botFull) bool {
+	pending := s.PendingTransition
+	if pending == nil {
+		return true
+	}
+	current, _ := s.profile()
+	projectTarget, _ := jsonText(pending.ProjectID)
+	return firstString(pending.ProfileID, current.ID) == b.Settings.ProfileId &&
+		(len(pending.ProjectID) == 0 || projectTarget == b.ProjectId)
 }
 
 func effectiveBotWorkingDir(explicitDir string, projectRaw json.RawMessage, host string) string {

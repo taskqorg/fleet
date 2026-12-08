@@ -279,20 +279,23 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	}
 }
 
-// Publishing recovery preserves the original exact-head Problem and proceeds through the assigned duty queue. Keep the recovery budget untouched until
+// Publishing recovery preserves the original exact-head Problem and proceeds through the assigned duty queue.
 func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, pm = "hello-world", "invented-project-pm"
-	const machine = "invented-machine@trial.test"
-	lifecycleSQL(t, e, `INSERT INTO person (email,name,roles,owner) VALUES ($1,'Invented machine','{operator}',false)`, machine)
-	lifecycleSQL(t, e, `INSERT INTO person_grant (email,object_kind,object_id) VALUES ($1,'project',$2)`, machine, project)
-	machinePerson := &Person{Email: machine, Roles: []string{"operator"},
-		Grants: []personGrant{{Kind: "project", ID: project}}, MachineProjects: []string{project}}
-	people := map[string]*Person{machine: machinePerson}
-	for _, p := range e.app.peopleSnapshot().list() {
-		people[p.Email] = p
+	const machine = "fleet-machine-delivery-blocker-fixture"
+	lifecycleSQL(t, e, `INSERT INTO person (email,name,roles,owner) VALUES ($1,$1,'{operator}',false)`, machine)
+	lifecycleSQL(t, e, `INSERT INTO service_grant (name,project_id,request_id,asked_by,role,project_ids,
+		approved_at,adopted_at,expires_at,provider_check,binding_check,client_id)
+		VALUES ($1,$2,'invented-delivery-blocker-grant',$3,'operator',ARRAY[$2],now(),now(),now()+interval '1 hour',
+		'','','invented-delivery-blocker.access')`, machine, project, testOwnerEmail)
+	if err := e.app.loadMachinePeople(e.ctx); err != nil {
+		t.Fatal(err)
 	}
-	e.app.publishPeople(people)
+	machinePerson, err := e.app.resolveAccess(e.ctx, machine)
+	if err != nil || machinePerson.MachineProjects == nil {
+		t.Fatalf("managed machine grant = %v", err)
+	}
 	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
 		VALUES ($1, 1, 'PM', 'Routing', 'pm', '', '', '', 'UTC', false)`, pm)
@@ -425,10 +428,6 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM execution WHERE id=$1`, oldTurn).Scan(&state); err != nil || state != "running" {
 						t.Fatalf("existing turn after blocker admission = %q, %v", state, err)
 					}
-					// An older account choice must still run in the bot's saved project and profile.
-					lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_set(jsonb_set(payload,
-						'{pendingTransition,profileId}','"coding-worker"'),'{pendingTransition,projectId}','"fleet"')
-						WHERE id=$1`, botSession)
 				}
 				promote := func(finished string) {
 					t.Helper()
@@ -461,6 +460,26 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 					return executionID
 				}
 				if hasEarlierWork {
+					if name == "delivery tie with later profile change" || name == "delivery tie with later project change" {
+						transition := doc{"sessionId": botSession, "profileId": "coding-worker"}
+						if name == "delivery tie with later project change" {
+							transition["profileId"], transition["projectId"] = "pm", "fleet"
+						}
+						lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_set(payload,'{pendingTransition}',
+							$2::jsonb) WHERE id=$1`, botSession, jsonBytes(transition))
+						promote(oldTurn)
+						promote("")
+						var kept, open bool
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
+							SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+							WHERE m.request_id=$1 AND m.state='failed' AND m.execution_id IS NULL
+							AND s.payload->'pendingTransition'=$3::jsonb
+							), EXISTS (SELECT 1 FROM question WHERE id=$2 AND state='open')`,
+							"blocker:"+reply.Id, reply.Id, jsonBytes(transition)).Scan(&kept, &open); err != nil || !kept || !open {
+							t.Fatalf("incompatible transition preserved = %t and blocker still open = %t, %v", kept, open, err)
+						}
+						return
+					}
 					promote(oldTurn)
 					olderWork := started("older-work")
 					if name == "delivery tie with withdrawn question" || name == "delivery tie with reassigned question" {
@@ -475,25 +494,6 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 							SELECT 1 FROM queued_message WHERE request_id=$1 AND state='cancelled' AND execution_id IS NULL
 							)`, "blocker:"+reply.Id).Scan(&cancelled); err != nil || !cancelled {
 							t.Fatalf("stale blocker wake cancelled = %t, %v", cancelled, err)
-						}
-						return
-					}
-					if name == "delivery tie with later profile change" || name == "delivery tie with later project change" {
-						transition := doc{"sessionId": botSession, "profileId": "coding-worker"}
-						if name == "delivery tie with later project change" {
-							transition["profileId"], transition["projectId"] = "pm", "fleet"
-						}
-						lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_set(payload,'{pendingTransition}',
-							$2::jsonb) WHERE id=$1`, botSession, jsonBytes(transition))
-						promote(olderWork)
-						var kept, open bool
-						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
-							SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
-							WHERE m.request_id=$1 AND m.state='failed' AND m.execution_id IS NULL
-							AND s.payload->'pendingTransition'=$3::jsonb
-							), EXISTS (SELECT 1 FROM question WHERE id=$2 AND state='open')`,
-							"blocker:"+reply.Id, reply.Id, jsonBytes(transition)).Scan(&kept, &open); err != nil || !kept || !open {
-							t.Fatalf("incompatible transition preserved = %t and blocker still open = %t, %v", kept, open, err)
 						}
 						return
 					}
