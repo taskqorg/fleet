@@ -72,8 +72,8 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		}
 		if err := env.app.store.Read(env.ctx, nil, func(q *Request) error {
 			pending, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), source)
-			if !pending && err == nil {
-				t.Fatal("direct publisher authorization ran before its durable intent")
+			if err == nil && pending != (op.Action != "status") {
+				t.Fatalf("unconfirmed publishing intent during %s = %t", op.Action, pending)
 			}
 			return err
 		}); err != nil {
