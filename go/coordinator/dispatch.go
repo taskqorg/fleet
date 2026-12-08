@@ -404,6 +404,15 @@ type hostSeen struct {
 	Update          mergedUpdate              `json:"update"`
 }
 
+// fencedFor: the release the host's executor reports it is fenced for, "" when it takes new work. A pending install
+// without the executor's fence does not close the host.
+func (o hostSeen) fencedFor() string {
+	if o.Drain != nil && o.Drain.Fenced && olderVersion(deref(o.Version), o.Drain.Target) {
+		return o.Drain.Target
+	}
+	return ""
+}
+
 func (o hostSeen) reviewerHarnesses() []string {
 	if contract.HasCapability(o.Capabilities, contract.ReviewHarnessCapabilitiesV1) {
 		return o.Capabilities
@@ -483,14 +492,11 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 			})
 			k.hosts[r.ID] = h
 		}
-		upd := &o.Update.UpdateResult
-		if len(o.Update.Parts) > 0 {
-			upd = o.Update.Parts["executor"]
-		}
-		if o.Drain != nil && o.Drain.Fenced && olderVersion(deref(o.Version), o.Drain.Target) {
-			k.updating[r.ID] = o.Drain.Target
-		} else if upd != nil && upd.State == contract.UpdateStatePending && olderVersion(deref(o.Version), upd.Version) {
-			k.updating[r.ID] = upd.Version
+		// Only the executor's own fence closes a host to new work. An install that waits for the host's runs to end
+		// (update state pending) does not: closing intake for that wait left owner-mac without new work for 281
+		// minutes in 24 hours (2026-12-08). The install lands when the host is idle.
+		if target := o.fencedFor(); target != "" {
+			k.updating[r.ID] = target
 		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)

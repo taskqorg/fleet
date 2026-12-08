@@ -164,3 +164,26 @@ func TestHostOverloadAfterDiskSweep(t *testing.T) {
 		}
 	}
 }
+
+// A host whose install waits for its runs to end keeps taking work; only the executor's own fence closes it.
+func TestPendingInstallKeepsHostOpen(t *testing.T) {
+	var pending, fenced, done hostSeen
+	for raw, o := range map[string]*hostSeen{
+		`{"version":"1.261208.15","update":{"state":"pending","version":"1.261208.16","at":"2026-12-08T12:06:00Z"}}`:                                    &pending,
+		`{"version":"1.261208.15","drain":{"fenced":true,"target":"1.261208.16","since":"2026-12-08T12:06:00Z","waitsFor":[]}}`:                         &fenced,
+		`{"version":"1.261208.16","drain":{"fenced":true,"target":"1.261208.16","since":"2026-12-08T12:06:00Z","waitsFor":[]},"update":{"state":"ok"}}`: &done,
+	} {
+		if err := lenientDecode([]byte(raw), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pending.fencedFor(); got != "" {
+		t.Fatalf("pending install closed the host for %q", got)
+	}
+	if got := fenced.fencedFor(); got != "1.261208.16" {
+		t.Fatalf("executor fence = %q", got)
+	}
+	if got := done.fencedFor(); got != "" {
+		t.Fatalf("installed host still closed for %q", got)
+	}
+}
