@@ -101,7 +101,11 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	if fenced {
 		// The intent is committed. Reacquire the veto fence and recheck
 		// eligibility so a later veto or lost source still blocks the call.
-		err = q.app.store.writeOnce(q.ctx(), q, []string{appRecoveryLock}, func(rq *Request) error {
+		providerCalled := false
+		err = q.app.store.Write(q.ctx(), q, []string{appRecoveryLock}, func(rq *Request) error {
+			if providerCalled {
+				return fail(409, "Publishing outcome is unconfirmed. Read live status before retrying.")
+			}
 			var err error
 			g, err = appPublishingScope(rq, b)
 			if err != nil {
@@ -128,6 +132,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 					return err
 				}
 			}
+			providerCalled = true
 			out, authorizeErr = authorize(ctx, g.op)
 			if g.op.Action == "request_merge" && authorizeErr != nil && contract.IsMergePermissionError(authorizeErr.Error()) {
 				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
