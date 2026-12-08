@@ -35,4 +35,4 @@
 
 **Open.** Workers waiting to land is no longer shown; Fleet keeps no record of the waiting worker itself. On a narrow screen the work area shows only an opened pull request, so Pace is not reachable there yet.
 
-A GitLab merge request with an observed head pipeline offers its CI jobs in place. The selected job uses the [host pressure disclosure](hosts.md) when its recorded timing overlaps pressure on its mapped runner host. The failure reason stays visible.
+A GitLab merge request with an observed head pipeline offers its CI jobs in place. The selected job uses the [host pressure disclosure](hosts.md) when its recorded timing overlaps pressure on its mapped runner host. The recorded failure reason stays visible. The pressure disclosure uses the visible job interval. A transient list refresh error keeps the open job in place and offers a retry.

@@ -85,10 +85,17 @@ export function ExecutionHealth(props: { id: string; reason?: string | null; pro
 }
 
 
+function CiJobState(props: { state: StateOf<'execution'> | 'skipped'; unconfirmed?: boolean; compact?: boolean }) {
+  return <>{props.state === 'skipped'
+    ? <StateBadge family="botRun" state="skipped" compact={props.compact} />
+    : <StateBadge family="execution" state={props.state} compact={props.compact} unconfirmed={props.unconfirmed}
+      reason={props.unconfirmed ? 'Current job status unavailable' : undefined} />}</>;
+}
+
 export function CiJobHealth(props: {
   title: string;
   workflow?: string;
-  state: StateOf<'execution'>;
+  state: StateOf<'execution'> | 'skipped';
   unconfirmed?: boolean;
   reason?: string;
   started?: number | null;
@@ -108,22 +115,25 @@ export function CiJobHealth(props: {
     detail = el;
     queueMicrotask(() => { fallback = el.closest('[data-ci-jobs]'); });
   }} class="detail" aria-label="CI job detail">
-    <DetailHead title={props.title} aside={props.workflow} state={<StateBadge family="execution" state={props.state}
-      unconfirmed={props.unconfirmed} reason={props.unconfirmed ? 'Current job status unavailable' : undefined} />} />
+    <DetailHead title={props.title} aside={props.workflow}
+      state={<CiJobState state={props.state} unconfirmed={props.unconfirmed} />} />
     <WorkHealth ci pressure={props.pressure} reason={props.reason} started={props.started} ended={props.ended} />
     <Show when={props.source}><a class="row-link" href={props.source!.url} target="_blank" rel="noopener">{props.source!.label}</a></Show>
   </article>;
 }
 
-const gitlabStates: Record<string, StateOf<'execution'>> = {
-  canceled: 'cancelled', failed: 'failed', running: 'running', success: 'succeeded',
+const gitlabStates: Record<string, StateOf<'execution'> | 'skipped'> = {
+  canceled: 'cancelled', failed: 'failed', running: 'running', success: 'succeeded', skipped: 'skipped',
 };
 const gitlabFailureReasons: Record<string, string> = {
   job_execution_timeout: 'Timed out',
+  server_timeout_running: 'Timed out',
   stuck_or_timeout_failure: 'Stuck or timed out',
   runner_system_failure: 'Runner failed',
   script_failure: 'Script failed',
 };
+
+const gitlabAccessLost = (status: number | null) => status === 401 || status === 403 || status === 404;
 
 export function GitlabCIJobs(props: { item: DeliveryItem }) {
   const [open, setOpen] = createSignal(false);
@@ -131,15 +141,17 @@ export function GitlabCIJobs(props: { item: DeliveryItem }) {
     projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!,
     number: props.item.number, headSha: props.item.headSha!,
   } : null, { every: 60_000 });
+  const visible = () => gitlabAccessLost(pipeline.status) || pipeline.status === 409 ? null : pipeline.data;
   return <section data-ci-jobs tabindex={-1}><Disclosure summary="CI jobs" onToggle={setOpen}>
     <Show when={open()}>
-      <Show when={pipeline.error} fallback={<Show when={pipeline.data} fallback={<Skeleton rows={2} />}>
-        <Show when={pipeline.data!.pipelineId} keyed fallback={<p class="muted">No head pipeline observed for this merge request.</p>}>
-          {id => <GitlabPipelineJobs item={props.item} pipelineId={id} />}
+      <Show when={visible()?.pipelineId} keyed fallback={<Show when={!pipeline.error}>
+        <Show when={visible()} fallback={<Skeleton rows={2} />}>
+          <p class="muted">No head pipeline observed for this merge request.</p>
         </Show>
       </Show>}>
-        <ErrorBanner text="CI jobs unavailable." onRetry={pipeline.reload} />
+        {id => <GitlabPipelineJobs item={props.item} pipelineId={id} />}
       </Show>
+      <Show when={pipeline.error}><ErrorBanner text="CI pipeline unavailable." onRetry={pipeline.reload} /></Show>
     </Show>
   </Disclosure></section>;
 }
@@ -156,18 +168,19 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
   const jobs = jobPage.first;
   const firstIds = createMemo(() => new Set(jobs.data?.jobs.map(job => job.id)));
   const byId = createMemo(() => new Map(jobPage.pages.rows.map(job => [job.id, job])));
-  return <Show when={jobs.error} fallback={<Show when={jobs.data} fallback={<Skeleton rows={2} />}>
-    <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
-      <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
-        <For each={[...byId().keys()]}>{id =>
-          <GitlabJobRow item={props.item} job={byId().get(id)!} older={!firstIds().has(id)} pageStale={jobs.stale}
-            selected={selected() === id} onSelect={() => setSelected(selected() === id ? undefined : id)} />
-        }</For>
-      </Show>
-    </InfiniteList>
-  </Show>}>
-    <ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} />
-  </Show>;
+  return <>
+    <Show when={!gitlabAccessLost(jobs.status) && jobs.data} fallback={<Show when={!jobs.error}><Skeleton rows={2} /></Show>}>
+      <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
+        <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
+          <For each={[...byId().keys()]}>{id =>
+            <GitlabJobRow item={props.item} job={byId().get(id)!} older={!firstIds().has(id)} pageStale={jobs.stale || !!jobs.error}
+              selected={selected() === id} onSelect={() => setSelected(selected() === id ? undefined : id)} />
+          }</For>
+        </Show>
+      </InfiniteList>
+    </Show>
+    <Show when={jobs.error}><ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} /></Show>
+  </>;
 }
 
 function GitlabJobRow(props: {
@@ -181,7 +194,7 @@ function GitlabJobRow(props: {
   } : null, { every: 60_000 });
   const exact = createMemo(() => {
     const job = live.data?.gitlabJob;
-    if (!job) return undefined;
+    if (!job || gitlabAccessLost(live.status)) return undefined;
     if (terminal(job) !== terminal(props.job)) return terminal(job) ? job : undefined;
     if (!props.older && (live.error || live.stale)) return undefined;
     return (job.observedAt ?? 0) >= (props.job.observedAt ?? 0) ? job : undefined;
@@ -189,17 +202,29 @@ function GitlabJobRow(props: {
   const job = () => exact() ?? props.job;
   const state = () => gitlabStates[job().status] ?? 'waiting';
   const unconfirmed = () => !terminal(job()) && (exact() ? !!live.error || live.stale : props.older || props.pageStale);
+  const pressure = createMemo(() => {
+    const evidence = live.data;
+    const current = job();
+    const start = current.startedAt, end = current.endedAt;
+    if (!evidence || live.error || live.stale || start == null || (terminal(current) && end == null)) return null;
+    const windows = evidence.pressure.map(window => ({
+      ...window, fromMs: Math.max(window.fromMs, start), toMs: Math.min(window.toMs, end ?? Infinity),
+    })).filter(window => window.toMs >= window.fromMs);
+    return { ...evidence, pressure: windows };
+  });
+  const reason = () => {
+    const recorded = job().failureReason;
+    return state() === 'failed' ? (recorded ? gitlabFailureReasons[recorded] ?? recorded : 'Failed') : undefined;
+  };
   return <>
     <KvRow label={job().name} value={<>
-      <StateBadge family="execution" state={state()} compact unconfirmed={unconfirmed()}
-        reason={unconfirmed() ? 'Current job status unavailable' : undefined} />
+      <CiJobState state={state()} compact unconfirmed={unconfirmed()} />
       <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
         expanded={props.selected} onClick={props.onSelect} />
     </>} />
     <Show when={props.selected}>
       <CiJobHealth title={job().name} state={state()} unconfirmed={unconfirmed()} started={job().startedAt} ended={job().endedAt}
-        reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
-        pressure={live.error || live.stale ? null : live.data}
+        reason={reason()} pressure={pressure()}
         source={{ url: `https://${props.item.host}/${props.item.repo}/-/jobs/${job().id}`, label: 'Open on GitLab' }} />
     </Show>
   </>;
