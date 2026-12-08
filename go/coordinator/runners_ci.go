@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -172,10 +173,15 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 		}
 		return r.Runs
 	}
-	jobsOf := func(id int64) ([]ciJob, error) {
+	jobsOf := func(id, attempt int64) ([]ciJob, error) {
 		var observed time.Time
 		readCtx := context.WithValue(ctx, forgeReadAtKey{}, &observed)
-		b, k, err := githubRead(readCtx, a, ciProject, "run_jobs", args("run_id", strconv.FormatInt(id, 10)))
+		tool, params := "run_jobs", args("run_id", strconv.FormatInt(id, 10))
+		if attempt > 0 {
+			tool = "run_attempt_jobs"
+			params["attempt"] = strconv.FormatInt(attempt, 10)
+		}
+		b, k, err := githubRead(readCtx, a, ciProject, tool, params)
 		keyed = keyed || k
 		var r struct {
 			Jobs []ciJob `json:"jobs"`
@@ -194,7 +200,7 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 		jobs []ciJob
 		err  error
 	}
-	prefetch := func(ids []int64) map[int64]jobsReply {
+	prefetch := func(ids []int64, attempts map[int64]int64) map[int64]jobsReply {
 		out := map[int64]jobsReply{}
 		for _, id := range ids {
 			js, err := jobsOf(id)
@@ -272,7 +278,7 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 			uniq = append(uniq, id)
 		}
 	}
-	got := prefetch(uniq)
+	got := prefetch(uniq, nil)
 	for _, id := range uniq {
 		js, err := got[id].jobs, got[id].err
 		if err != nil {
@@ -294,6 +300,7 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	}
 	ciMu.Unlock()
 	need := []int64{}
+	attempts := map[int64]int64{}
 	for _, run := range recent {
 		id := runID(run)
 		ciMu.Lock()
@@ -301,9 +308,10 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 		ciMu.Unlock()
 		if !ok && !seen[id] && run.Status == "completed" && len(need) < budget {
 			need = append(need, id)
+			attempts[id] = int64(run.RunAttempt)
 		}
 	}
-	read := prefetch(need)
+	read := prefetch(need, attempts)
 	fresh, missing, listed := 0, 0, map[ciRunKey]bool{}
 	for _, run := range recent {
 		id := runID(run)
@@ -328,9 +336,14 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 				continue
 			}
 			js = got.jobs
-			ciMu.Lock()
-			ciDone[k] = js
-			ciMu.Unlock()
+			// A cached response from before the workflow ended may still describe active jobs.
+			if len(js) > 0 && !slices.ContainsFunc(js, func(job ciJob) bool { return job.Status != "completed" }) {
+				ciMu.Lock()
+				ciDone[k] = js
+				ciMu.Unlock()
+			} else {
+				missing++
+			}
 		}
 		for _, j := range js {
 			count(j)

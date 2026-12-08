@@ -1,10 +1,11 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
-  Button, DetailHead, DetailSection, Disclosure, ErrorBanner, HostHealthReadings, HostPressureDisclosure, HostPressureReadings,
+  Button, DetailHead, DetailSection, Disclosure, ErrorBanner, HostHealthReadings, InfiniteList, HostPressureDisclosure, HostPressureReadings,
   KvRow, Skeleton, StateBadge, cause, healthRange, type StateOf,
 } from '../../../packages/ui/src/index.ts';
 import type { DeliveryItem, ExecutionHostPressureReply, HostPressureWindow } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
+import { useOpPages } from '../op-pages.ts';
 
 export function HostHealth(props: { host: string; now: number }) {
   const end = createMemo(() => Math.floor(props.now / 30_000) * 30_000);
@@ -48,16 +49,23 @@ export function WorkHealth(props: {
 }) {
   const me = useOp('me', {});
   const systemRead = () => !!(me.data?.owner || me.data?.managesPeople);
-  const windows = createMemo(() => props.pressure?.pressure ?? [], {
-    equals: (a, b) => a.length === b.length && a.every((window, index) =>
-      window.signal === b[index].signal && window.fromMs === b[index].fromMs && window.toMs === b[index].toMs),
+  const windows = createMemo(() => {
+    const occurrences = new Map<string, number>();
+    const byKey = new Map<string, HostPressureWindow>();
+    for (const window of props.pressure?.pressure ?? []) {
+      const start = `${window.signal}:${window.fromMs}`;
+      const n = (occurrences.get(start) ?? 0) + 1;
+      occurrences.set(start, n);
+      byKey.set(`${start}:${n}`, window);
+    }
+    return byKey;
   });
   return <>
-    <Show when={props.reason || windows().length}>
+    <Show when={props.reason || windows().size}>
       <DetailSection title={props.ci ? 'Failure' : 'Failure classification'}>
         <Show when={props.reason}><KvRow label="Reason" value={props.reason} /></Show>
-        <For each={windows()}>{window =>
-          <PressureWindow host={props.pressure?.hostId} window={window} systemRead={systemRead()} />
+        <For each={[...windows().keys()]}>{id =>
+          <PressureWindow host={props.pressure?.hostId} window={windows().get(id)!} systemRead={systemRead()} />
         }</For>
       </DetailSection>
     </Show>
@@ -121,31 +129,39 @@ export function GitlabCIJobs(props: { item: DeliveryItem }) {
   const target = () => ({ projectId: props.item.projectId, repo: props.item.repo, host: props.item.host! });
   const pipeline = () => props.item.pipelineId!;
   const selected = () => selection()?.pipeline === pipeline() ? selection()?.job : undefined;
-  const jobs = useOp('gitlab_ci_jobs', () => open() ? { ...target(), pipelineId: pipeline(), headSha: props.item.headSha! } : null, { every: 60_000 });
+  const jobPage = useOpPages('gitlab_ci_jobs', () => open() ? { ...target(), pipelineId: pipeline(), headSha: props.item.headSha! } : null, {
+    page: reply => ({ rows: reply.jobs, next: reply.nextPage ?? null }),
+    after: page => ({ page }),
+    key: job => String(job.id),
+    opts: { every: 60_000 },
+  });
+  const jobs = jobPage.first;
   const pressure = useOp('ci_job_host_pressure', () => open() && selected() ? { ...target(), jobId: selected()! } : null, { every: 60_000 });
-  const byId = createMemo(() => new Map(jobs.data?.jobs.map(job => [job.id, job])));
+  const byId = createMemo(() => new Map(jobPage.pages.rows.map(job => [job.id, job])));
   return <section data-ci-jobs tabindex={-1}><Disclosure summary="CI jobs" onToggle={setOpen}>
     <Show when={open()}>
       <Show when={jobs.error} fallback={<Show when={jobs.data} fallback={<Skeleton rows={2} />}>
-        <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
-          <For each={[...byId().keys()]}>{id => {
-            const job = () => byId().get(id)!;
-            const state = () => gitlabStates[job().status] ?? 'waiting';
-            return <>
-              <KvRow label={job().name} value={<>
-                <StateBadge family="execution" state={state()} compact />
-                <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
-                  expanded={selected() === id} onClick={() => setSelection(selected() === id ? undefined : { pipeline: pipeline(), job: id })} />
-              </>} />
-              <Show when={selected() === id}>
-                <CiJobHealth title={job().name} state={state()} started={job().startedAt} ended={job().endedAt}
-                  reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
-                  pressure={pressure.error ? null : pressure.data}
-                  source={{ url: `https://${target().host}/${target().repo}/-/jobs/${id}`, label: 'Open on GitLab' }} />
-              </Show>
-            </>;
-          }}</For>
-        </Show>
+        <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
+          <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
+            <For each={[...byId().keys()]}>{id => {
+              const job = () => byId().get(id)!;
+              const state = () => gitlabStates[job().status] ?? 'waiting';
+              return <>
+                <KvRow label={job().name} value={<>
+                  <StateBadge family="execution" state={state()} compact />
+                  <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
+                    expanded={selected() === id} onClick={() => setSelection(selected() === id ? undefined : { pipeline: pipeline(), job: id })} />
+                </>} />
+                <Show when={selected() === id}>
+                  <CiJobHealth title={job().name} state={state()} started={job().startedAt} ended={job().endedAt}
+                    reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
+                    pressure={pressure.error ? null : pressure.data}
+                    source={{ url: `https://${target().host}/${target().repo}/-/jobs/${id}`, label: 'Open on GitLab' }} />
+                </Show>
+              </>;
+            }}</For>
+          </Show>
+        </InfiniteList>
       </Show>}>
         <ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} />
       </Show>

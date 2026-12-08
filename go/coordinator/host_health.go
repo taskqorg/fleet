@@ -319,7 +319,13 @@ func executionHostPressure(q *Request, r *contract.ExecutionHostPressureRequest)
 		out.EndedAt = ptr(execution.EndedAt.UnixMilli())
 	}
 	if execution.State == "failed" {
-		if failure := executionFailure(deref(execution.Problem), ""); failure != nil {
+		var recorded struct {
+			Error string `json:"error"`
+		}
+		if deref(execution.Problem) == "unknown:abandoned" {
+			_ = json.Unmarshal(execution.Data, &recorded)
+		}
+		if failure := executionFailure(deref(execution.Problem), recorded.Error); failure != nil {
 			out.FailureReason = optStr(failure.Text)
 		}
 		if len(out.Pressure) > 0 {

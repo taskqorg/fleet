@@ -31,6 +31,10 @@ func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, too
 	if project == "" || host == "" || slug == "" {
 		return nil, fail(400, "Specify the GitLab project, repository and host")
 	}
+	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
+	if err != nil || origin.Scheme != "https" || !strings.EqualFold(host, origin.Host) {
+		return nil, errNotFound
+	}
 	var connection string
 	if err := q.app.store.Read(q.ctx(), q, func(tx *Request) error {
 		if _, err := projectContext(tx, project); err != nil {
@@ -58,17 +62,24 @@ func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, too
 
 func gitlabCIJobs(q *Request, r *contract.GitlabCiJobsRequest) (contract.GitlabCiJobsReply, error) {
 	out := contract.GitlabCiJobsReply{Jobs: []contract.GitlabCiJob{}}
-	if r.PipelineId <= 0 || !contract.ValidPublishingSHA(r.HeadSha) {
-		return out, fail(400, "Specify a positive pipelineId and its exact headSha")
+	page := int64(1)
+	if r.Page != nil {
+		page = *r.Page
 	}
-	raw, err := projectGitlabRead(q, q.ctx(), r.ProjectId, r.Host, r.Repo, "pipeline_jobs",
-		map[string]string{"pipeline_id": strconv.FormatInt(r.PipelineId, 10)})
+	if r.PipelineId <= 0 || page <= 0 || !contract.ValidPublishingSHA(r.HeadSha) {
+		return out, fail(400, "Specify a positive pipelineId and page with the exact headSha")
+	}
+	raw, err := projectGitlabRead(q, q.ctx(), r.ProjectId, r.Host, r.Repo, "host_pressure_pipeline_jobs",
+		map[string]string{"pipeline_id": strconv.FormatInt(r.PipelineId, 10), "page": strconv.FormatInt(page, 10)})
 	if err != nil {
 		return out, err
 	}
 	var jobs []gitlabHealthJob
 	if json.Unmarshal(raw, &jobs) != nil {
 		return out, fail(503, "GitLab job observations unavailable")
+	}
+	if len(jobs) == 100 {
+		out.NextPage = ptr(page + 1)
 	}
 	for _, j := range jobs {
 		if j.Pipeline.ID != r.PipelineId || j.Pipeline.SHA != r.HeadSha || j.ID <= 0 || j.Name == "" {

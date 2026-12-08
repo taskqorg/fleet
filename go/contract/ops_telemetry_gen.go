@@ -143,7 +143,8 @@ func (v *GitlabCiJob) Validate() error {
 }
 
 type GitlabCiJobsReply struct {
-	Jobs []GitlabCiJob `json:"jobs"`
+	Jobs     []GitlabCiJob `json:"jobs"`
+	NextPage *int64        `json:"nextPage,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -162,6 +163,7 @@ func (v *GitlabCiJobsReply) Validate() error {
 type GitlabCiJobsRequest struct {
 	HeadSha    string `json:"headSha"`
 	Host       string `json:"host"`
+	Page       *int64 `json:"page,omitempty"`
 	PipelineId int64  `json:"pipelineId"`
 	ProjectId  string `json:"projectId"`
 	Repo       string `json:"repo"`
@@ -824,7 +826,7 @@ func init() {
 	for n, o := range map[string]Operation{
 		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the configured runner host of a visible CI job. Job ID alone reads the Fleet CI snapshot. Project, repository slug and forge host identify a configured GitLab repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"},\"jobId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"jobId\"],\"type\":\"object\"}")},
 		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Reports the overlapping signals, intervals and derived failure classification when applicable. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
-		"gitlab_ci_jobs":          {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "List jobs of a visible GitLab pipeline for an exact commit in a configured project repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"headSha\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"pipelineId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repo\",\"host\",\"pipelineId\",\"headSha\"],\"type\":\"object\"}")},
+		"gitlab_ci_jobs":          {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Page through jobs and their retry attempts of a visible GitLab pipeline for an exact commit in a configured project repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"headSha\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"page\":{\"minimum\":1,\"type\":\"integer\"},\"pipelineId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repo\",\"host\",\"pipelineId\",\"headSha\"],\"type\":\"object\"}")},
 		"host_health":             {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"fromMs\":{\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"toMs\":{\"type\":\"integer\"}},\"required\":[\"hostId\",\"fromMs\",\"toMs\"],\"type\":\"object\"}")},
 		"host_metrics_series":     {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy, and Linux paging, PSI and onset trace links in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"telemetry_disk":          {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},

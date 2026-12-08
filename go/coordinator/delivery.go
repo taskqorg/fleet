@@ -1119,11 +1119,7 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 				st = contract.DeliveryStageMqWait
 			}
 		}
-		it := mkItem(m, st, since)
-		if p, ok := pipeBySHA[m.SHA]; it.PipelineId == nil && ok && p.ID > 0 {
-			it.PipelineId = &p.ID
-		}
-		items = append(items, it)
+		items = append(items, mkItem(m, st, since))
 	}
 	for _, m := range g.merged {
 		mergedAt := deliveryTimestamp(deref(m.MergedAt))
