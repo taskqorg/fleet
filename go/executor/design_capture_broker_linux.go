@@ -14,27 +14,43 @@ import (
 
 func captureBrokerReady() bool {
 	st, err := os.Lstat(captureBrokerSocket)
-	return err == nil && st.Mode()&os.ModeSocket != 0 && st.Mode().Perm()&0007 == 0 && owner(st) == 0
+	return err == nil && validCaptureBrokerSocket(st)
+}
+
+func validCaptureBrokerSocket(st os.FileInfo) bool {
+	return st.Mode()&os.ModeSocket != 0 && st.Mode().Perm()&0007 == 0 && owner(st) == 0
 }
 
 func dialCaptureBroker() (net.Conn, error) {
-	if !captureBrokerReady() {
-		return nil, errCaptureBroker
+	st, err := os.Lstat(captureBrokerSocket)
+	if err != nil {
+		return nil, captureIOFailure("check_socket", err)
+	}
+	if !validCaptureBrokerSocket(st) {
+		return nil, captureFailure("check_socket", "invalid_socket")
 	}
 	conn, err := net.DialTimeout("unix", captureBrokerSocket, 3*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, captureIOFailure("connect", err)
 	}
 	var peer *unix.Ucred
+	var peerErr error
 	raw, err := conn.(*net.UnixConn).SyscallConn()
 	if err == nil {
 		err = raw.Control(func(fd uintptr) {
-			peer, _ = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+			peer, peerErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
 		})
 	}
-	if err != nil || peer == nil || peer.Uid != 0 {
-		conn.Close()
-		return nil, errCaptureBroker
+	if peerErr != nil {
+		err = peerErr
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, captureIOFailure("verify_peer", err)
+	}
+	if peer == nil || peer.Uid != 0 {
+		_ = conn.Close()
+		return nil, captureFailure("verify_peer", "peer_rejected")
 	}
 	return conn, nil
 }

@@ -34,6 +34,8 @@ The coordinator's watchdog, not HAL0, reports HAL0 itself down ([rule 6](../desi
 
 Signed normal-app capture and Linux replay staging support [Live, Wall and Access](../../deploy/design-verifier/README.md#capture-app-originals-in-a-designer-execution).
 
+When the protected capture broker client fails, Fleet retains its first failed step and a fixed diagnostic reason in the originating execution's trace and in a project Problem linked to that run and its capture job. Later cleanup failures and receipt retries preserve the first diagnosis. Diagnostic values exclude credentials, paths, request and response bytes, and capture contents. Successful captures carry no broker failure diagnosis.
+
 **Proposed.** The signed PDS18 updater stages fixed renderer inputs and may run one synthetic probe per [exact protected approval](../../deploy/design-verifier/README.md#fleet-qualification-target). Activation uses the existing broker and golden rotation and retains the previous signed payload. The receipt reports guest checks and confirmed teardown at probe time. It grants no capture or release authority.
 
 ## PDS18 database backup

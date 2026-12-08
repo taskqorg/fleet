@@ -469,6 +469,14 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 			if err := q.db().EventsExecutionProblem(q.ctx(), db.EventsExecutionProblemParams{ID: xid, Problem: &problem}); err != nil {
 				return none, err
 			}
+			if typ == string(contract.FleetEventTypeProcessClosed) && hostID == contract.DesignCaptureHost && execution.Kind == db.ExecutionKindHostJob {
+				code, _ := jsonNumber(d["exitCode"])
+				if failure, ok := contract.ParseDesignCaptureBrokerFailure(d.text("stderrTail")); ok && code == 1 {
+					if err := recordDesignCaptureBrokerFailure(q, xid, failure); err != nil {
+						return none, err
+					}
+				}
+			}
 			if err := noteModelRejected(q, deref(execution.AccountID), deref(execution.HostID), deref(execution.Model), problem); err != nil {
 				return none, err
 			}

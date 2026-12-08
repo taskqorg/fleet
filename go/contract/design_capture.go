@@ -45,15 +45,68 @@ func (f DesignCaptureFailure) Error() string {
 }
 
 func DesignCaptureFailureFromProblem(problem string) (DesignCaptureFailure, bool) {
-	value, ok := strings.CutPrefix(problem, "script exited 1: executor: "+designCaptureFailurePrefix)
+	line, ok := strings.CutPrefix(problem, "script exited 1: ")
 	if !ok {
 		return "", false
 	}
+	if diagnostic, ok := ParseDesignCaptureBrokerFailure(line); ok && diagnostic.Step == "broker_result" {
+		return designCaptureFailurePhase(diagnostic.Detail)
+	}
+	value, ok := strings.CutPrefix(line, "executor: "+designCaptureFailurePrefix)
+	if !ok {
+		return "", false
+	}
+	return designCaptureFailurePhase(value)
+}
+
+func designCaptureFailurePhase(value string) (DesignCaptureFailure, bool) {
 	switch phase := DesignCaptureFailure(value); phase {
 	case DesignCaptureGuestFailed, DesignCaptureToolchain, DesignCaptureGuestTransport, DesignCaptureResultRejected:
 		return phase, true
 	}
 	return "", false
+}
+
+// DesignCaptureBrokerFailure crosses the client process boundary as a fixed
+// stderr line. Only these step and reason codes can enter traces and Problems.
+type DesignCaptureBrokerFailure struct {
+	Step   string `json:"failureStep"`
+	Detail string `json:"failureDetail"`
+}
+
+const designCaptureBrokerPrefix = "fixed Fleet design capture broker: "
+
+func (f DesignCaptureBrokerFailure) Error() string {
+	return designCaptureBrokerPrefix + f.Step + " (" + f.Detail + ")"
+}
+
+func ParseDesignCaptureBrokerFailure(stderr string) (DesignCaptureBrokerFailure, bool) {
+	line, ok := strings.CutPrefix(strings.TrimSpace(stderr), "executor: "+designCaptureBrokerPrefix)
+	step, detail, split := strings.Cut(line, " (")
+	if !ok || !split || !strings.HasSuffix(detail, ")") {
+		return DesignCaptureBrokerFailure{}, false
+	}
+	detail = strings.TrimSuffix(detail, ")")
+	switch step {
+	case "validate_invocation", "protect_memory", "read_authority", "encode_permit",
+		"check_socket", "connect", "verify_peer", "set_deadline", "read_admission",
+		"open_input", "validate_permit", "check_destination", "await_admission",
+		"send_preamble", "send_permit", "send_request", "send_base", "send_overlay", "send_fixture",
+		"read_response_header", "broker_result", "read_receipt", "read_archive",
+		"finish_response", "upload_receipt", "upload_archive":
+	default:
+		return DesignCaptureBrokerFailure{}, false
+	}
+	switch detail {
+	case "invalid_invocation", "invalid_authority", "unavailable", "invalid_socket", "peer_rejected", "invalid_frame",
+		"invalid_input", "invalid_permit", "permit_expired", "unexpected_data", "upload_unsettled",
+		"timeout", "eof", "truncated", "closed", "permission_denied", "not_found", "io_error":
+	default:
+		if _, ok := designCaptureFailurePhase(detail); step != "broker_result" || !ok {
+			return DesignCaptureBrokerFailure{}, false
+		}
+	}
+	return DesignCaptureBrokerFailure{Step: step, Detail: detail}, true
 }
 
 type DesignCaptureScope struct {

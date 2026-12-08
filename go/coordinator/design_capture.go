@@ -15,6 +15,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -336,6 +337,10 @@ func startDesignCapture(q *Request, scope contract.DesignCaptureScope, r *contra
 	p := designCapturePayload{Command: contract.DesignCaptureScript, TimeoutMs: contract.DesignCaptureTimeoutMS, PermitExpiresAt: expires,
 		Inputs:        []contract.InputArtifact{{ArtifactId: base.ID, Path: "base.bundle"}, {ArtifactId: overlay.ID, Path: "overlay.json"}, {ArtifactId: fixture.ID, Path: "fixture.json"}},
 		DesignCapture: launch}
+	traceparent, err := q.db().TaskTraceOf(q.ctx(), scope.Execution)
+	if err != nil {
+		return out, err
+	}
 	record := struct {
 		ID                string   `json:"id"`
 		ExecutionID       string   `json:"executionId"`
@@ -345,17 +350,53 @@ func startDesignCapture(q *Request, scope contract.DesignCaptureScope, r *contra
 		Actor             string   `json:"actor"`
 		ProjectID         string   `json:"projectId"`
 		ParentExecutionID string   `json:"parentExecutionId"`
+		Traceparent       string   `json:"traceparent,omitempty"`
 		DirectedBy        string   `json:"directedBy"`
 		RequiredArtifacts []string `json:"requiredArtifacts"`
 	}{ID: job, ExecutionID: job, HostID: cfg.Host, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: scope.Project, ParentExecutionID: scope.Execution,
-		DirectedBy: q.person.Email, RequiredArtifacts: []string{"receipt.json", "capture.tar"}}
+		Traceparent: traceparent,
+		DirectedBy:  q.person.Email, RequiredArtifacts: []string{"receipt.json", "capture.tar"}}
 	if err := executionWrite(q, record); err != nil {
 		return out, err
 	}
 	out.State = "preparing"
 	return out, commandPut(q, &agentCommand{ID: job, ExecutionID: job, HostID: cfg.Host, ProjectID: scope.Project,
 		Kind: "script", Payload: jsonBytes(p), Status: "pending", HandedOut: ptr(false)})
+}
+
+// The authenticated close event is authoritative for the fixed child. Keep
+// one Problem per capture job so replay and later cleanup cannot replace it.
+func recordDesignCaptureBrokerFailure(q *Request, job string, failure contract.DesignCaptureBrokerFailure) error {
+	c, err := commandGet(q, job)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p, ok := captureCommandPayload(c)
+	if !ok {
+		return nil
+	}
+	const source = "design-capture-broker"
+	cause := source + ":" + job
+	if _, err := q.db().ProblemLatestSeqForCause(q.ctx(), cause); !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	scope := p.DesignCapture.Request.DesignCaptureScope
+	trace, _, _ := obs.ParseTraceparent(deref(c.Traceparent))
+	return problemRaise(q, source, Problem{
+		Cause: cause, ProjectID: scope.Project, Text: failure.Error(),
+		Data: struct {
+			contract.DesignCaptureBrokerFailure
+			ExecutionID        string `json:"executionId"`
+			CaptureExecutionID string `json:"captureExecutionId"`
+			TaskID             string `json:"taskId"`
+			SessionID          string `json:"sessionId"`
+			TraceID            string `json:"traceId,omitempty"`
+		}{failure, scope.Execution, job, scope.Task, scope.Session, trace},
+	})
 }
 
 func captureResult(q *Request, p designCapturePayload, out contract.DesignCaptureReply) (contract.DesignCaptureReply, error) {

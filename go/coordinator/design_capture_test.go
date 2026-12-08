@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,6 +40,8 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	var task contract.TaskDetail
 	e.opInto(t, "task_create", doc{"title": "Synthetic capture", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
 	const designerHost = "capture-designer"
+	const originTraceID = "11111111111111111111111111111111"
+	const originTraceparent = "00-" + originTraceID + "-2222222222222222-01"
 	designerSecret := e.registerHost(t, designerHost)
 	rendererSecret := e.registerHost(t, contract.DesignCaptureHost)
 	var originExecutions []string
@@ -45,7 +49,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	turn := func(role string) (string, string) {
 		sid, eid := newID(), newID()
 		sql("INSERT INTO session (id,project_id,task_id,directed_by,payload) VALUES ($1,'fleet',$2,$3,$4)", sid, task.Id, testOwnerEmail, jsonBytes(doc{"role": role}))
-		sql("INSERT INTO execution (id,kind,state,host_id,project_id,session_id,task_id,harness,started_at,data,observation,config_ref,profile_id,directed_by) VALUES ($1,'agent_run','running',$2,'fleet',$3,$4,'codex',now(),$5,'confirmed','{}','codex-designer',$6)", eid, designerHost, sid, task.Id, jsonBytes(doc{"agentConfig": doc{"id": "codex-designer"}}), testOwnerEmail)
+		sql("INSERT INTO execution (id,kind,state,host_id,project_id,session_id,task_id,harness,started_at,data,observation,config_ref,profile_id,directed_by) VALUES ($1,'agent_run','running',$2,'fleet',$3,$4,'codex',now(),$5,'confirmed','{}','codex-designer',$6)", eid, designerHost, sid, task.Id, jsonBytes(doc{"agentConfig": doc{"id": "codex-designer"}, "traceparent": originTraceparent}), testOwnerEmail)
 		if role == "designer" {
 			originExecutions = append(originExecutions, eid)
 			if reportOriginReady != nil {
@@ -82,7 +86,8 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		if host != "" {
 			q.host = &authHost{HostID: host, Holder: testOwnerEmail}
 		}
-		err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
+		ctx := obs.WithRemote(e.ctx, "00-33333333333333333333333333333333-4444444444444444-01")
+		err := e.app.store.Write(ctx, q, []string{GLOBAL}, func(q *Request) error {
 			var err error
 			result, err = designCapture(q, &contract.DesignCaptureRequest{Action: contract.DesignCaptureAction(action), RequestId: request, OverlayArtifactId: overlayID, FixtureArtifactId: fixtureID})
 			return err
@@ -398,6 +403,9 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		return reply.Commands[0]
 	}
 	first := poll()
+	if trace, _, ok := obs.ParseTraceparent(deref(first.Traceparent())); !ok || trace != originTraceID {
+		t.Fatalf("capture command trace = %q, want originating run trace", trace)
+	}
 	var p contract.DesignCaptureCommand
 	var permit contract.DesignCapturePermit
 	raw := first.Script.Payload.Rest
@@ -611,13 +619,16 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	if revoked, err := call(designerHost, eid, "stage", "first", nil, nil); err != nil || revoked.Result != nil || revoked.State != "cancelled" {
 		t.Fatalf("completed job revoke released outputs: %+v %v", revoked, err)
 	}
-	t.Run("failed renderer event returns only an allowlisted phase", func(t *testing.T) {
-		for _, tc := range []struct{ tail, want string }{
-			{"executor: fixed Fleet design capture failed: toolchain\n", `"toolchain"`},
-			{"executor: fixed Fleet design capture failed: invented private diagnostic\n", ""},
-			{"executor: fixed Fleet design capture broker failed or unavailable\n", ""},
+	t.Run("protected capture failure retains safe linked evidence", func(t *testing.T) {
+		for _, tc := range []struct{ tail, want, step, detail string }{
+			{"executor: fixed Fleet design capture failed: toolchain\n", `"toolchain"`, "", ""},
+			{"executor: fixed Fleet design capture failed: invented private diagnostic\n", "", "", ""},
+			{"executor: fixed Fleet design capture broker failed or unavailable\n", "", "", ""},
+			{"executor: fixed Fleet design capture broker: read_response_header (invented private response)\n", "", "", ""},
+			{"executor: fixed Fleet design capture broker: read_response_header (eof)\n", "", "read_response_header", "eof"},
+			{"executor: fixed Fleet design capture broker: broker_result (toolchain)\n", `"toolchain"`, "broker_result", "toolchain"},
 		} {
-			_, owner := turn("designer")
+			session, owner := turn("designer")
 			overlay := asset(owner, "overlay.json", "fixture overlay")
 			fixture := asset(owner, "fixture.json", "fixture response")
 			failed, err := call(designerHost, owner, "start", "failure", &overlay, &fixture)
@@ -625,19 +636,43 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 				t.Fatal(err)
 			}
 			headers := map[string]string{"Authorization": "Bearer " + rendererSecret}
-			code, reply := e.callJSON(t, "POST", contract.RouteEvents.Path, contract.HostEvents{
-				HostId: contract.DesignCaptureHost, ExecutionId: failed.JobId,
-				Events: []contract.HostEvent{{Id: "closed", Seq: 1, Type: "process.closed",
-					Data: jsonBytes(contract.ProcessClosed{ExitCode: ptr(int64(1)), StderrTail: &tc.tail})}},
-			}, headers)
-			if code != 200 {
-				t.Fatalf("renderer event: %d %+v", code, reply)
-			}
-			code, reply = e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{
+			closed := contract.HostEvent{Id: failed.JobId + "-1", Seq: 1, Type: "process.closed",
+				Data: jsonBytes(contract.ProcessClosed{ExitCode: ptr(int64(1)), StderrTail: &tc.tail, CleanupUnknown: tc.step == "read_response_header"})}
+			receipt := contract.Receipt{
 				HostId: contract.DesignCaptureHost, ExecutionId: failed.JobId, CommandId: failed.JobId, Status: contract.ReceiptStatusFailed,
-			}, headers)
-			if code != 200 {
-				t.Fatalf("renderer receipt: %d %+v", code, reply)
+				ProcessClosed: &closed,
+			}
+			for range 2 {
+				code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, headers)
+				if code != 200 {
+					t.Fatalf("renderer receipt: %d %+v", code, reply)
+				}
+			}
+			if tc.step == "read_response_header" {
+				code, reply := e.callJSON(t, "POST", contract.RouteEvents.Path, contract.HostEvents{
+					HostId: contract.DesignCaptureHost, ExecutionId: failed.JobId, Events: []contract.HostEvent{{
+						Id: "later-cleanup", Seq: 2, Type: string(contract.FleetEventTypeScriptPersonalCleanup),
+						Data: jsonBytes(contract.ScriptPersonalCleanup{CollectionFailed: new(true)}),
+					}},
+				}, headers)
+				if code != 200 {
+					t.Fatalf("late cleanup event: %d %+v", code, reply)
+				}
+			}
+			cause := "design-capture-broker:" + failed.JobId
+			if tc.step != "" {
+				var result contract.ProblemGetReply
+				e.opInto(t, "problem_get", doc{"cause": cause}, e.ownerHeaders(), &result)
+				got := result.Problem
+				wantData := map[string]string{"cause": cause, "source": "design-capture-broker", "taskId": task.Id,
+					"executionId": owner, "captureExecutionId": failed.JobId, "sessionId": session, "traceId": originTraceID,
+					"failureStep": tc.step, "failureDetail": tc.detail}
+				var data map[string]string
+				if json.Unmarshal(got.Data, &data) != nil || !maps.Equal(data, wantData) ||
+					deref(got.ProjectId) != "fleet" || got.Code == "" || got.Count != 1 ||
+					got.Text != strings.TrimSpace(strings.TrimPrefix(tc.tail, "executor: ")) {
+					t.Fatalf("wrong linked capture Problem: %+v, data %s", got, got.Data)
+				}
 			}
 			for _, action := range []string{"status", "stage"} {
 				got, err := call(designerHost, owner, action, "failure", nil, nil)
@@ -648,6 +683,10 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 					t.Fatalf("unauthorized %s read capture failure", action)
 				}
 			}
+		}
+		var count int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE source = 'design-capture-broker'").Scan(&count); err != nil || count != 2 {
+			t.Fatalf("expected Problems only for the two classified failures: count %d, err %v", count, err)
 		}
 	})
 	_, next := turn("designer")

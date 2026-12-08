@@ -798,6 +798,12 @@ func executionSpan(execution string, l *live) {
 				s.Set("fleet.command_id", c.Id())
 			}
 		}
+		if isDesignCaptureJob(c) && l.workerExit.ExitCode != nil && *l.workerExit.ExitCode == 1 {
+			if failure, ok := contract.ParseDesignCaptureBrokerFailure(str0(l.workerExit.StderrTail)); ok {
+				s.Set("fleet.design_capture.failure_step", failure.Step)
+				s.Set("fleet.design_capture.failure_detail", failure.Detail)
+			}
+		}
 		s.Set("fleet.orphans", strconv.Itoa(l.workerExit.Orphans))
 		s.End(nil)
 		return
