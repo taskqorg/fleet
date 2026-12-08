@@ -158,7 +158,7 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 	}
 	poll := func() []contract.Command {
 		t.Helper()
-		code, reply := e.callJSON(t, "POST", "/api/hosts/poll", doc{"platform": "linux", "capabilities": []string{}, "stores": []string{}, "problems": []string{}}, hostHeaders)
+		code, reply := e.callJSON(t, "POST", "/api/hosts/poll", doc{"platform": "linux", "load": testPlacementLoad(), "capabilities": []string{}, "stores": []string{}, "problems": []string{}}, hostHeaders)
 		if code != 200 {
 			t.Fatalf("host poll: %d %v", code, reply)
 		}

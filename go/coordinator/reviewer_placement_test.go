@@ -49,7 +49,7 @@ func TestFleetReviewPlacement(t *testing.T) {
 			platform = contract.PlatformWin32
 		}
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: platform, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			HostId: host, Platform: platform, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
 			HarnessVersions: []contract.HarnessVersion{{Harness: strings.TrimSuffix(host, "-host"), Expected: version, Observed: &version}},
 		}, map[string]string{"Authorization": "Bearer " + secret})
 		if code != 200 {
@@ -556,7 +556,7 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		host: hostHeaders, alternate: alternateHeaders,
 	} {
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: id, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
+			HostId: id, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
 		}, headers)
 		if code != 200 {
 			t.Fatalf("host observation: %d %v", code, body)

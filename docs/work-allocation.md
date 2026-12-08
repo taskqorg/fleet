@@ -95,6 +95,12 @@ For each subscription period with a reading, `expectedUnused = left − projecte
 
 Placement requests a [native quota probe](designs/fleet-people-access.md#limit-history-pool-and-projection) when a blocking reading reaches the configured age or its reported reset.
 
+### Admission with stale host observations
+
+A host without a load observation waits for its first observation. An online host whose load or memory reading is stale can take new agent runs or pipeline scripts only when it has room under its effective concurrency cap and passes the [memory reservation check](designs/fleet-host-cleanup.md#memory-reservations-for-placement) against the last measured free memory. The cap comes from the host setting or the CPU count in a fresh load observation. A reading is stale at the existing two-minute boundary. Missing or unusable memory readings cannot establish room for a reservation. A stale reading without a usable memory baseline or effective cap blocks new assignments.
+
+Subtract the candidate's estimate and the reservations for assigned runs that the last reliable memory sample could not yet reflect. Elapsed time alone releases no reservation. Without a reliable acquisition time, keep all assigned reservations. A refusal identifies the missing or stale observation and explains the unavailable or exhausted capacity. A fresh observation reevaluates waiting work through the existing dispatch path. This applies to new assignments, including continuations and pinned or default script routes. Running work continues.
+
 A task may permit several harnesses or require a specific one. Changing a preference does not relax a requirement. If the only required resource is unavailable or out, the work waits with the reason visible rather than moving.
 
 ### E2BIG

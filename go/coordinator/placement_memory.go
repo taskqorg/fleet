@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"fleet/coordinator/db"
@@ -60,26 +61,64 @@ func (m *placementMemory) reserved(host string, observedAt int64, project string
 	return assigned, float64(m.estimates[project].PeakBytes)
 }
 
-func (m *placementMemory) overload(host string, load *hostLoadObservation, now int64, project string) string {
-	if !usableHostLoad(load, now) {
-		return ""
+// wait applies the reservation gate to every placement route. Pinned and
+// default scripts bypass general pressure checks under their existing policy.
+func (m *placementMemory) wait(host string, load *hostLoadObservation, now int64, project string, active, slots int64, checkPressure bool) string {
+	if load == nil {
+		return host + " is waiting for its first load observation"
+	}
+	stale := load.placementObservationStale(now)
+	if stale {
+		switch {
+		case slots <= 0:
+			return host + " observation is stale and its concurrency limit is unknown"
+		case active >= slots:
+			return fmt.Sprintf("%s observation is stale and its concurrency limit is reached (%d/%d active)", host, active, slots)
+		}
 	}
 	assigned, candidate := m.reserved(host, load.memorySampleAt(now), project)
-	return hostOverloadWithMemory(host, load, now, assigned, candidate)
-}
-
-func (m *placementMemory) scriptWait(host string, load *hostLoadObservation, now int64, project string) scriptPlacementWait {
-	if usableHostLoad(load, now) {
-		assigned, candidate := m.reserved(host, load.memorySampleAt(now), project)
+	hasMemory := load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0
+	if stale {
+		if !hasMemory {
+			return host + " observation is stale and free memory is unknown"
+		}
 		if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
-			return scriptPlacementWait(host + " is overloaded (" + reason + ")")
+			return host + " observation is stale (" + reason + ")"
+		}
+		if checkPressure && usableHostLoad(load, now) {
+			if reason := hostOverloadReason(host, load, now); reason != "" {
+				return host + " observation is stale; " + reason
+			}
+		}
+		return ""
+	}
+	if !hasMemory && assigned+candidate > 0 {
+		return host + " cannot check memory reservations (free memory is unknown)"
+	}
+	if checkPressure {
+		return hostOverloadWithMemory(host, load, now, assigned, candidate)
+	}
+	if hasMemory && assigned+candidate > 0 {
+		if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
+			return host + " is overloaded (" + reason + ")"
 		}
 	}
 	return ""
 }
 
+func (load *hostLoadObservation) placementObservationStale(now int64) bool {
+	if !usableHostLoad(load, now) || load.MemTimeUncertain {
+		return true
+	}
+	memAt := load.MemPressureAt
+	if memAt == 0 {
+		memAt = load.MemSampleAt
+	}
+	return memAt > now || memAt > 0 && now-memAt >= hostLoadStaleMs
+}
+
 func (load *hostLoadObservation) memorySampleAt(now int64) int64 {
-	if load.MemTimeUncertain || now-load.MemSampleAt >= hostLoadStaleMs {
+	if load.MemTimeUncertain || load.MemSampleAt > now {
 		return 0
 	}
 	return load.MemSampleAt

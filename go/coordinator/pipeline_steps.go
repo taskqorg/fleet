@@ -96,9 +96,9 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			}
 			// Queued steps take no slot (work-allocation B7), but a host full with running and queued work is skipped, so a
 			// burst of unpinned steps spreads over the hosts instead of queueing on the first.
-			if slots := hostConcurrencyLimit(h, k.loads[id], now); slots > 0 && k.running[id]+queued[id] >= slots {
-				continue
-			}
+			load := k.loads[id]
+			slots := hostConcurrencyLimit(h, load, now)
+			active := k.running[id] + queued[id]
 			allowed, err := holderMayRun(q, deref(h.Holder), projectID, director)
 			if err != nil {
 				return "", err
@@ -106,10 +106,13 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if !allowed {
 				continue
 			}
-			if k.memory.overload(id, k.loads[id], now, projectID) != "" {
+			if reason := k.memory.wait(id, load, now, projectID, active, slots, false); reason != "" {
 				if memoryWait == "" {
-					memoryWait = k.memory.scriptWait(id, k.loads[id], now, projectID)
+					memoryWait = scriptPlacementWait(reason)
 				}
+				continue
+			}
+			if slots > 0 && active >= slots || hostOverloadReason(id, load, now) != "" {
 				continue
 			}
 			return id, nil
@@ -143,8 +146,11 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 		return "", err
 	}
 	// The pinned and default routes bypass general overload screening, but count toward memory reservations.
-	if wait := k.memory.scriptWait(hostID, k.loads[hostID], nowMs(), run.project()); wait != "" {
-		return "", wait
+	now := nowMs()
+	load := k.loads[hostID]
+	slots := hostConcurrencyLimit(k.hosts[hostID], load, now)
+	if reason := k.memory.wait(hostID, load, now, run.project(), k.running[hostID], slots, false); reason != "" {
+		return "", scriptPlacementWait(reason)
 	}
 	return hostID, nil
 }
