@@ -230,12 +230,41 @@ type live struct {
 	metrics   *runMetrics
 	// Resources of the owned process tree (fleet-telemetry.md, Process readings): start, peak resident bytes, and each
 	// pid's last CPU seconds (a gone pid keeps its last reading).
-	started time.Time
-	peakRSS uint64
-	cpu     map[int]float64
-	spanned bool // the execution span is written
-	swept   bool // cleanupRun ran
-	orphans int  // marked processes that escaped the owned tree, killed at run end (fleet.orphans)
+	started     time.Time
+	peakRSS     uint64
+	memoryHighs []memoryHigh
+	cpu         map[int]float64
+	spanned     bool // the execution span is written
+	swept       bool // cleanupRun ran
+	orphans     int  // marked processes that escaped the owned tree, killed at run end (fleet.orphans)
+}
+
+type memoryHigh struct {
+	bytes     uint64
+	elapsedMs int64
+}
+
+// Only record highs can be the first sample to reach a share of the final peak.
+func (l *live) sampleMemory(rss uint64, at time.Time) {
+	if rss <= l.peakRSS {
+		return
+	}
+	l.peakRSS = rss
+	if !l.started.IsZero() {
+		l.memoryHighs = append(l.memoryHighs, memoryHigh{rss, max(0, at.Sub(l.started).Milliseconds())})
+	}
+}
+
+const executionMemoryNearPeakShare = 90 // percent
+
+func (l *live) memoryNearPeakMs() *int64 {
+	threshold := l.peakRSS - l.peakRSS*(100-executionMemoryNearPeakShare)/100
+	for _, sample := range l.memoryHighs {
+		if sample.bytes >= threshold {
+			return &sample.elapsedMs
+		}
+	}
+	return nil
 }
 
 // commandID and sessionID: the live command's identities, checked when it ran ("" for one that is not).
@@ -261,7 +290,7 @@ func (l *live) exitedNow() bool {
 }
 
 // account adds one snapshot of the owned tree to the run's peak memory and CPU.
-func (l *live) account(table []proc) {
+func (l *live) account(table []proc, at time.Time) {
 	if l.cpu == nil {
 		l.cpu = map[int]float64{}
 	}
@@ -278,7 +307,7 @@ func (l *live) account(table []proc) {
 			l.cpu[p.pid] = max(l.cpu[p.pid], p.cpu)
 		}
 	}
-	l.peakRSS = max(l.peakRSS, rss)
+	l.sampleMemory(rss, at)
 }
 
 // observe adds descendants of owned processes, each with its incarnation, confirming the parent link after capture.
@@ -287,7 +316,7 @@ func (l *live) observe() error {
 	if err != nil {
 		return err
 	}
-	defer l.account(table)
+	defer l.account(table, time.Now())
 	for added := true; added; {
 		added = false
 		for _, p := range table {

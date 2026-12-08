@@ -569,6 +569,7 @@ func buildExecutionResourceSummary(l *live) *contract.ExecutionResourceSummary {
 	if l.peakRSS > 0 {
 		peak := int64(l.peakRSS)
 		out.PeakMemoryBytes = &peak
+		out.MemoryNearPeakMs = l.memoryNearPeakMs()
 	} else {
 		out.MemoryMissingReason = missingReason()
 	}

@@ -530,7 +530,7 @@ func handoffPipelineCommand(q *Request, execution, command any) (bool, error) {
 		return false, err
 	}
 	if cmd.Kind == string(contract.CommandKindScript) {
-		if _, err := run.scriptPlacement(q, cmd.HostID); err != nil {
+		if err := run.checkScriptHost(q, cmd.HostID); err != nil {
 			var wait scriptPlacementWait
 			if !errors.As(err, &wait) {
 				return false, err

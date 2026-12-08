@@ -278,8 +278,7 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 		if s.Name == "host.heartbeat" && s.Kind == obs.KindCheck {
 			loadObs := spanHostLoad(&s, nowMs())
 			if loadObs != nil {
-				overloaded := hostOverloadReason(host, loadObs, loadObs.UpdatedAt) != ""
-				if q.app != nil && q.app.recordHostLoad(host, loadObs, overloaded, true) {
+				if q.app != nil && q.app.recordHostLoad(host, loadObs, true) {
 					q.app.wakeDispatch()
 				}
 			}
@@ -304,10 +303,16 @@ func spanHostLoad(s *obs.Span, fallbackNow int64) *hostLoadObservation {
 		return nil
 	}
 	atMs := fallbackNow
+	var memSampleAt int64
 	if t, err := time.Parse(obs.TimeFormat, s.Start); err == nil {
 		atMs = t.UnixMilli()
+		memSampleAt = atMs
 	}
-	l := &hostLoadObservation{Load1: s.Load1, MemFree: s.MemFree, DiskFree: s.DiskFree, UpdatedAt: atMs}
+	if sample, err := strconv.ParseInt(s.Attrs["fleet.mem_sample_at"], 10, 64); err == nil && sample > 0 {
+		memSampleAt = sample
+	}
+	l := &hostLoadObservation{Load1: s.Load1, MemFree: s.MemFree, MemSampleAt: memSampleAt, MemPressureAt: memSampleAt,
+		MemTimeUncertain: memSampleAt > fallbackNow, DiskFree: s.DiskFree, UpdatedAt: atMs}
 	if raw := s.Attrs["fleet.cpus"]; raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 			l.Cpus = &n
@@ -317,6 +322,10 @@ func spanHostLoad(s *obs.Span, fallbackNow int64) *hostLoadObservation {
 		if n, err := strconv.ParseFloat(raw, 64); err == nil && n > 0 {
 			l.MemTotal = &n
 		}
+	}
+	if l.MemFree == nil || l.MemTotal == nil {
+		l.MemSampleAt, l.MemTimeUncertain = 0, false
+		l.MemPressureAt = 0
 	}
 	// Host cleanup readings (docs/designs/fleet-host-cleanup.md#5-readings): bytes; absent when not collected.
 	for attr, dst := range map[string]**float64{"fleet.swap_used": &l.SwapUsed, "fleet.swap_total": &l.SwapTotal,

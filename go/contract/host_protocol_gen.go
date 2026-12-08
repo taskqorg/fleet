@@ -1601,6 +1601,7 @@ type ExecutionResourceSummary struct {
 	CpuMissingReason    *ExecutionResourceMissingReason `json:"cpuMissingReason,omitempty"`
 	CpuMs               *int64                          `json:"cpuMs,omitempty"`
 	MemoryMissingReason *ExecutionResourceMissingReason `json:"memoryMissingReason,omitempty"`
+	MemoryNearPeakMs    *int64                          `json:"memoryNearPeakMs,omitempty"`
 	PeakMemoryBytes     *int64                          `json:"peakMemoryBytes,omitempty"`
 	ToolCalls           map[string]ToolCallCounter      `json:"toolCalls,omitempty"`
 	ToolCallsOther      *ToolCallCounter                `json:"toolCallsOther,omitempty"`
@@ -2079,6 +2080,7 @@ type HostLoad struct {
 	Load1         *float64          `json:"load1,omitempty"`
 	MemCompressed *float64          `json:"memCompressed,omitempty"`
 	MemFree       *float64          `json:"memFree,omitempty"`
+	MemSampleAt   *int64            `json:"memSampleAt,omitempty"`
 	MemTotal      *float64          `json:"memTotal,omitempty"`
 	SwapTotal     *float64          `json:"swapTotal,omitempty"`
 	SwapUsed      *float64          `json:"swapUsed,omitempty"`

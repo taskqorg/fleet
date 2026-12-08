@@ -705,20 +705,22 @@ func (q *Queries) TotalsNativeObservations(ctx context.Context, id string) error
 
 const totalsProcessClosed = `-- name: TotalsProcessClosed :exec
 WITH pc AS (
- SELECT payload->'data'->'resources' AS r
+ SELECT payload->'data'->'resources' AS r, updated_at
  FROM event
- WHERE NOT delta AND execution_id= $1::text AND type='process.closed'
+ WHERE NOT delta AND execution_id= $2::text AND type='process.closed'
  ORDER BY seq DESC LIMIT 1
 ), parsed AS (
  SELECT
   jsonb_typeof(r)='object' AS has_obj,
   fleet_token_count(r->'cpuMs') AS cpu_ms,
   fleet_token_count(r->'peakMemoryBytes') AS peak_mem,
+  fleet_token_count(r->'memoryNearPeakMs') AS near_peak_ms,
+  updated_at,
   fleet_token_count(r->'activeMs') AS active_ms,
   fleet_token_count(r->'turnCount') AS turn_count,
   CASE WHEN jsonb_typeof(r->'cpuMissingReason')='string' THEN r->>'cpuMissingReason' END AS cpu_reason,
   CASE WHEN jsonb_typeof(r->'memoryMissingReason')='string' THEN r->>'memoryMissingReason' END AS mem_reason,
-  CASE WHEN $2::text='agent_run' AND jsonb_typeof(r)='object' THEN
+  CASE WHEN $1::text='agent_run' AND jsonb_typeof(r)='object' THEN
    jsonb_strip_nulls(jsonb_build_object(
     'byTool', CASE WHEN jsonb_typeof(r->'toolCalls')='object' THEN r->'toolCalls' ELSE '{}'::jsonb END,
     'other', CASE WHEN jsonb_typeof(r->'toolCallsOther')='object' THEN r->'toolCallsOther' END
@@ -736,6 +738,8 @@ UPDATE execution_totals t SET
  END,
  peak_memory_bytes=coalesce(p.peak_mem,t.peak_memory_bytes),
  peak_memory_bytes_basis=CASE WHEN coalesce(p.peak_mem,t.peak_memory_bytes) IS NOT NULL THEN 'measured' ELSE t.peak_memory_bytes_basis END,
+ memory_near_peak_ms=CASE WHEN p.peak_mem > 0 AND $1::text IN ('agent_run','host_job') THEN p.near_peak_ms END,
+ memory_sample_at=CASE WHEN p.peak_mem > 0 AND p.near_peak_ms IS NOT NULL AND $1::text IN ('agent_run','host_job') THEN p.updated_at END,
  memory_missing_reason=CASE
   WHEN coalesce(p.peak_mem,t.peak_memory_bytes) IS NOT NULL THEN NULL
   WHEN p.has_obj THEN coalesce(p.mem_reason,t.memory_missing_reason)
@@ -749,17 +753,17 @@ UPDATE execution_totals t SET
  tool_calls_basis=CASE WHEN coalesce(p.tool_calls,t.tool_calls) IS NOT NULL THEN 'measured' ELSE t.tool_calls_basis END,
  computed_at=now()
 FROM parsed p
-WHERE t.execution_id= $1::text
+WHERE t.execution_id= $2::text
 `
 
 type TotalsProcessClosedParams struct {
-	ID   string
 	Kind string
+	ID   string
 }
 
 // The process resources of the last process.closed event; tool calls for an agent run (kind).
 func (q *Queries) TotalsProcessClosed(ctx context.Context, arg TotalsProcessClosedParams) error {
-	_, err := q.db.Exec(ctx, totalsProcessClosed, arg.ID, arg.Kind)
+	_, err := q.db.Exec(ctx, totalsProcessClosed, arg.Kind, arg.ID)
 	return err
 }
 

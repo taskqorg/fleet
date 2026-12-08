@@ -176,6 +176,39 @@ func (q *Queries) DispArtifactWaits(ctx context.Context, before int64) ([]DispAr
 	return items, nil
 }
 
+const dispAssignedMemoryRuns = `-- name: DispAssignedMemoryRuns :many
+SELECT coalesce(host_id, '')::text AS host_id, coalesce(project_id, '')::text AS project_id, started_at
+FROM execution
+WHERE host_id IS NOT NULL AND project_id = ANY($1::text[])
+  AND kind IN ('agent_run','host_job') AND state IN ('preparing','running')
+`
+
+type DispAssignedMemoryRunsRow struct {
+	HostID    string
+	ProjectID string
+	StartedAt *time.Time
+}
+
+func (q *Queries) DispAssignedMemoryRuns(ctx context.Context, projects []string) ([]DispAssignedMemoryRunsRow, error) {
+	rows, err := q.db.Query(ctx, dispAssignedMemoryRuns, projects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DispAssignedMemoryRunsRow
+	for rows.Next() {
+		var i DispAssignedMemoryRunsRow
+		if err := rows.Scan(&i.HostID, &i.ProjectID, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dispAttachmentJoin = `-- name: DispAttachmentJoin :execrows
 
 UPDATE artifact SET session_id= $1 WHERE id= $2 AND (session_id= $1 OR (NOT $3::boolean AND session_id IS NULL))
@@ -849,6 +882,47 @@ func (q *Queries) DispMarkObservation(ctx context.Context, arg DispMarkObservati
 	var task_id string
 	err := row.Scan(&task_id)
 	return task_id, err
+}
+
+const dispMemoryEstimates = `-- name: DispMemoryEstimates :many
+SELECT coalesce(project_id, '')::text AS project_id,
+       percentile_disc($1::float8) WITHIN GROUP (ORDER BY peak_memory_bytes)::bigint AS peak_bytes,
+       percentile_disc($1::float8) WITHIN GROUP (ORDER BY memory_near_peak_ms)::bigint AS near_peak_ms
+FROM execution_totals
+WHERE memory_sample_at >= $2::timestamptz AND project_id IS NOT NULL
+GROUP BY project_id
+`
+
+type DispMemoryEstimatesParams struct {
+	Percentile float64
+	Since      pgtype.Timestamptz
+}
+
+type DispMemoryEstimatesRow struct {
+	ProjectID  string
+	PeakBytes  int64
+	NearPeakMs int64
+}
+
+// One pair per measured execution. Older executors and incomplete readings have no sample time.
+func (q *Queries) DispMemoryEstimates(ctx context.Context, arg DispMemoryEstimatesParams) ([]DispMemoryEstimatesRow, error) {
+	rows, err := q.db.Query(ctx, dispMemoryEstimates, arg.Percentile, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DispMemoryEstimatesRow
+	for rows.Next() {
+		var i DispMemoryEstimatesRow
+		if err := rows.Scan(&i.ProjectID, &i.PeakBytes, &i.NearPeakMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const dispNeedsSweep = `-- name: DispNeedsSweep :one
