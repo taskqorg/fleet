@@ -27,7 +27,7 @@ The [release train](../docs/designs/fleet-delivery-pipeline.md#4-automatic-relea
 
 A holder holds updates with `hosts_update {id, autoUpdate: "off"}` or `autoUpdate: "<RFC 3339 time>Z"` (hold until then), and resumes with `"on"`.
 
-On Linux and WSL, install the executor service and the work slice together from the release. For existing hosts, apply the unit reload at a drained restart. Check `systemd-cgls` while a run is active. The poller belongs to `fleet-executor.service` and each worker belongs to a separate scope under `fleetwork.slice`. The host operator applies the work memory policy to `fleetwork.slice`. Any work cap on a common ancestor, including the executor user's system slice, still reaches the poller.
+On Linux and WSL, install the executor service and the work slice together from the release. For existing hosts, apply the unit reload at a drained restart. Check `systemd-cgls` while a run is active. The poller belongs to `fleet-executor.service` and each worker belongs to a separate scope under `fleetwork.slice`. The host operator applies the work memory policy to `fleetwork.slice`. Any work cap on a common ancestor, including the executor user's system slice, still reaches the poller. `OOMPolicy=continue` on `fleet-executor.service` only keeps a memory kill inside the unit's own cgroup from failing the unit; it does not protect the poller itself from the kernel, so keep the poller outside every work cap.
 
 ## First install: PDS18, the owner's Mac, WSL
 
