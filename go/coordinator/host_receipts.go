@@ -133,6 +133,8 @@ func projectReceiptCaller(q, sub *Request, operation, executionID string, sessio
 		return err
 	}
 	sub.agent = "execution:" + executionID
+	sub.agentTaskProject = taskAgentProject(execution.Kind, execution.TaskID, execution.ProjectID, session.TaskID, session.ProjectID)
+	bindToolCallerSpan(sub, execution.TaskID, session.Role)
 	sub.person, err = hostAgentPerson(sub, firstString(deref(row.DirectedBy), session.DirectedBy), execution.TakenFrom)
 	if err != nil {
 		return err

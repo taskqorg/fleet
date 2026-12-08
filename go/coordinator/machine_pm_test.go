@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"testing"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 func TestMachineReviewStartGrant(t *testing.T) {
@@ -61,5 +64,28 @@ func TestMachineReviewStartProfile(t *testing.T) {
 				t.Fatalf("session_start profile = %v, allowed = %t", err, tc.allowed)
 			}
 		})
+	}
+}
+
+// The refusal must carry the proved execution's caller dimensions without labelling an admitted task call.
+func TestMachineToolRefusalSpan(t *testing.T) {
+	ctx, span := obs.Start(context.Background(), "agent-tools", obs.KindServer)
+	q := &Request{
+		r:      httptest.NewRequest("POST", contract.RouteAgentTools.Path, nil).WithContext(ctx),
+		person: &Person{Roles: []string{"operator"}, MachineProjects: []string{"fleet"}},
+		agent:  "execution:invented-run",
+	}
+	bindToolHTTPSpan(q, "invented-run", "fleet", "queue_list")
+	bindToolCallerSpan(q, "invented-task", "worker")
+	q.agentTaskProject = "fleet"
+	if err := machineGrantOp(q, "queue_list"); err != nil || span.Attrs["fleet.authorization_refusal"] != "" {
+		t.Fatalf("task call mislabeled as refused: %v, %v", err, span.Attrs)
+	}
+	q.agentTaskProject = ""
+	if err := machineGrantOp(q, "queue_list"); err == nil ||
+		span.Attrs["fleet.authorization_refusal"] != "machine_operation" ||
+		span.Attrs["fleet.operation"] != "queue_list" || span.Attrs["fleet.caller_role"] != "worker" ||
+		deref(span.TaskID) != "invented-task" || deref(span.ExecutionID) != "invented-run" {
+		t.Fatalf("refusal lost its caller dimensions: %v, %+v", err, span)
 	}
 }

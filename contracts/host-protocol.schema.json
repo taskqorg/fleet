@@ -1395,11 +1395,11 @@
           "items": {}
         },
         "hideQueueList": {
-          "$comment": "Discovery only. Omit queue_list when the effective agent-tools person has a machine service grant. Calls still use the coordinator's current authorization.",
+          "$comment": "Discovery only. Omit queue_list when a machine caller has no task execution binding. Calls still use the coordinator's current authorization.",
           "type": "boolean"
         },
         "hideSessionHandoffs": {
-          "$comment": "Discovery only. Omit session_handoffs when the effective agent-tools person's machine grant denies it. Calls still use the coordinator's current authorization.",
+          "$comment": "Discovery only. Omit session_handoffs when a machine caller has no task execution binding. Calls still use the coordinator's current authorization.",
           "type": "boolean"
         },
         "webRoute": {

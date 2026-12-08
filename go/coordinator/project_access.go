@@ -200,6 +200,13 @@ func refreshRequestAccess(q *Request) error {
 	if q.caller != nil {
 		p = q.caller.narrow(p)
 	}
+	if project := q.agentTaskProject; project != "" && p.MachineProjects != nil {
+		if !hasRole(p, "operator") || !mayAccessProjectID(p, project) {
+			return fail(403, "The machine grant no longer admits this task project")
+		}
+		p.Grants = []personGrant{{"project", project}}
+		p.MachineProjects = []string{project}
+	}
 	q.person = p
 	if q.tx != nil {
 		sc := databaseScopeOf(p)

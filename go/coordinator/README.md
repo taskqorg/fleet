@@ -4,6 +4,8 @@
 
 `coordinator` is Fleet's loopback HTTP service. It applies the PostgreSQL schema, loads the people projection, exposes browser and host operations, serves the SSE change stream, and starts background reconciliation passes. The service owns coordination state; executors and the gateway report through its host-facing API rather than writing the database directly.
 
+Host agent tools and native project-operation receipts resolve the directing identity after proving the host, command and execution. For a machine-directed run with a matching execution and conversation task, they use the bound project and normal agent operation gates. Direct machine operations use the machine allow-list. See [agent tool authority](../../docs/designs/fleet-pm-agent.md#1-rights-director-never-the-profile).
+
 Dispatch rebuilds a bounded handoff for a Codex continuation when the earlier launch left neither a reusable thread nor a pending handoff. It retains unconfirmed execution outcomes as historical context for the queued request.
 
 The component groups its implementation by domain: projects, tasks, sessions and executions; versioned definitions and pipelines; hosts, accounts, connections and limits; artifacts and S3 storage; Lab evaluation; delivery, telemetry and watch passes. Typed public contracts live in the sibling [`../contract`](../contract) package.

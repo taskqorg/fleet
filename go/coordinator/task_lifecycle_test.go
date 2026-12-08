@@ -1012,11 +1012,11 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		}
 	}
 	var sid, eid string
-	queueList := func(execution, command string, arguments doc) (int, doc) {
+	toolCall := func(execution, command, operation string, arguments doc) (int, doc) {
 		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
 			HostId: host, CommandId: command, ExecutionId: &execution,
 			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
-				"name": "queue_list", "arguments": arguments,
+				"name": operation, "arguments": arguments,
 			}}),
 		}, hostHeaders)
 	}
@@ -1092,11 +1092,11 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,text,state)
 			VALUES ($1,$2,$3,$2,$2,'queued')`, newID(), session, project)
 	}
-	if status, reply := queueList(eid, takenCommand.ID, doc{}); status != 200 ||
+	if status, reply := toolCall(eid, takenCommand.ID, "queue_list", doc{}); status != 200 ||
 		!strings.Contains(string(jsonBytes(reply)), sid) || strings.Contains(string(jsonBytes(reply)), otherSession) {
 		t.Fatalf("person-directed self queue: %d %v", status, reply)
 	}
-	if status, reply := queueList(eid, takenCommand.ID, doc{"sessionId": otherSession}); status != 403 || reply["message"] != "Session belongs to another agent" {
+	if status, reply := toolCall(eid, takenCommand.ID, "queue_list", doc{"sessionId": otherSession}); status != 403 || reply["message"] != "Session belongs to another agent" {
 		t.Fatalf("visible cross-owner queue: %d %v", status, reply)
 	}
 	lifecycleSQL(t, e, `DELETE FROM queued_message WHERE session_id IN ($1,$2)`, sid, otherSession)
@@ -1208,18 +1208,66 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	replayLaunchReceipt(t, e, hostHeaders, host, command.ID, continuation.ID, contract.ReceiptStatusAccepted, "")
 	replayLaunchReceipt(t, e, hostHeaders, host, command.ID, continuation.ID, contract.ReceiptStatusStarted, "")
 	var start contract.StartPayload
-	if err := json.Unmarshal(command.Payload, &start); err != nil || start.HideQueueList == nil || !*start.HideQueueList {
-		t.Fatalf("machine-directed continuation did not hide queue_list: %v", err)
+	if err := json.Unmarshal(command.Payload, &start); err != nil || isTrue(start.HideQueueList) || isTrue(start.HideSessionHandoffs) {
+		t.Fatalf("machine-directed continuation hid standard worker tools: %v", err)
 	}
-	if status, reply := queueList(continuation.ID, command.ID, doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
-		t.Fatalf("machine-directed self queue: %d %v", status, reply)
+	for _, operation := range []string{"execution_status", "queue_list", "session_handoffs", "publishing_capabilities", "publishing_ci_recovery"} {
+		if status, reply := toolCall(continuation.ID, command.ID, operation, doc{}); status != 200 || reply["error"] != nil {
+			t.Fatalf("machine-directed %s: %d %v", operation, status, reply)
+		}
+	}
+	for _, denied := range []struct {
+		operation string
+		args      doc
+		status    int
+		message   string
+	}{
+		{"queue_list", doc{"sessionId": otherSession}, 403, "Session belongs to another agent"},
+		{"question_ask", doc{"text": "Invented question", "requestId": "invented-other-task", "blocker": "authority", "taskId": taskID},
+			400, "The blocker taskId must match the asking execution's task"},
+		{"publishing_report_blocker", doc{"sourceExecutionId": eid, "operation": "status", "reason": "diagnostics_unavailable"},
+			403, "A blocker report must come from its source execution"},
+		{"system_purge", doc{"preview": true}, 403, "Only the owner may call system_purge"},
+	} {
+		if status, reply := toolCall(continuation.ID, command.ID, denied.operation, denied.args); status != denied.status ||
+			!strings.Contains(fmt.Sprint(reply["message"]), denied.message) {
+			t.Fatalf("machine worker fence %s: %d %v", denied.operation, status, reply)
+		}
+	}
+	const questionText, questionRequest = "May this task continue?", "invented-machine-worker-question"
+	status, nativeAsk := e.callJSON(t, "POST", contract.RouteProjectOperations.Path, contract.ProjectReceipt{
+		HostId: host, ExecutionId: continuation.ID, CommandId: command.ID,
+		Delegation: contract.ProjectRequest{Operation: "question_ask", RequestId: questionRequest, ProjectId: project,
+			Arguments: contract.ProjectArguments{
+				"text": jsonBytes(questionText), "requestId": jsonBytes(questionRequest), "blocker": jsonBytes("authority"),
+			}},
+	}, hostHeaders)
+	if status != 200 || nativeAsk["addressedTo"] != testOwnerEmail {
+		t.Fatalf("machine-directed native worker question: %d %v", status, nativeAsk)
+	}
+	if status, reply := toolCall(continuation.ID, command.ID, "question_ask", doc{
+		"text": questionText, "requestId": questionRequest, "blocker": "authority",
+	}); status != 200 || reply["error"] != nil || !strings.Contains(string(jsonBytes(reply)), fmt.Sprint(nativeAsk["id"])) {
+		t.Fatalf("machine-directed worker question replay: %d %v", status, reply)
+	}
+	if status, reply := toolCall(continuation.ID, command.ID, "publishing_report_blocker", doc{
+		"operation": "status", "reason": "diagnostics_unavailable",
+	}); status != 200 || reply["error"] != nil {
+		t.Fatalf("machine-directed publishing blocker: %d %v", status, reply)
 	}
 	machineHeaders := e.ownerHeaders()
 	machineHeaders["X-Fleet-Person"] = client
-	if status, result := e.callJSON(t, "POST", "/api/ops/worker_done",
-		doc{"executionId": continuation.ID, "outcome": "succeeded"}, machineHeaders); status != 403 || result["message"] != "Machine access does not permit worker_done" {
-		t.Fatalf("machine service credential must not report worker results directly: %d %v", status, result)
+	for _, op := range []string{"execution_status", "queue_list", "session_handoffs", "question_ask", "worker_done", "publishing_report_blocker", "system_purge"} {
+		if status, result := e.callJSON(t, "POST", "/api/ops/"+op,
+			doc{"executionId": continuation.ID}, machineHeaders); status != 403 || result["message"] != "Machine access does not permit "+op {
+			t.Fatalf("direct machine credential %s: %d %v", op, status, result)
+		}
 	}
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=NULL WHERE id=$1`, continuation.ID)
+	if status, reply := toolCall(continuation.ID, command.ID, "queue_list", doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
+		t.Fatalf("machine run without a matching task binding: %d %v", status, reply)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, continuation.ID, legacyTask)
 	code, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
 		HostId: host, CommandId: command.ID, ExecutionId: &continuation.ID, AgentToolKey: ptr("invented-worker-done"),
 		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{

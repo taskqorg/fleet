@@ -50,28 +50,28 @@ func machineGrantPermits(p *Person, operation string) bool {
 	return false
 }
 
-func machineWorkerReport(p *Person, operation string) bool {
-	return operation == "worker_done" && hasRole(p, "operator")
+func machineDirectorCall(p *Person, taskAgent bool) bool {
+	return p != nil && p.MachineProjects != nil && !taskAgent
+}
+
+func machineOperationRefused(q *Request, operation string) error {
+	observeMachineToolRefusal(q, operation)
+	switch {
+	case strings.HasPrefix(operation, "design_"):
+		return fail(403, "Only the Fleet owner can record a design selection")
+	case strings.HasPrefix(operation, "trigger_"):
+		return fail(403, "A machine operator cannot control triggers of other identities")
+	default:
+		return fail(403, "Machine access does not permit "+operation)
+	}
 }
 
 func machineGrantOp(q *Request, operation string) error {
-	if q.person == nil || q.person.MachineProjects == nil {
+	if !machineDirectorCall(q.person, q.agentTaskProject != "") {
 		return nil
 	}
-	if q.host != nil && machineWorkerReport(q.person, operation) {
-		if id := jsonPathString(q.body, "executionId"); id != "" && q.agent == "execution:"+id {
-			return nil
-		}
-	}
 	if !machineGrantPermits(q.person, operation) {
-		switch {
-		case strings.HasPrefix(operation, "design_"):
-			return fail(403, "Only the Fleet owner can record a design selection")
-		case strings.HasPrefix(operation, "trigger_"):
-			return fail(403, "A machine operator cannot control triggers of other identities")
-		default:
-			return fail(403, "Machine access does not permit "+operation)
-		}
+		return machineOperationRefused(q, operation)
 	}
 	if operation == "task_create" && jsonPathString(q.body, "projectId") == "" {
 		return fail(400, "A machine task needs a project")

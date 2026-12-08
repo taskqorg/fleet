@@ -241,7 +241,7 @@ func TestQueueListDiscovery(t *testing.T) {
 		listed  bool
 	}{
 		{"worker", M{}, true},
-		{"machine worker", M{"hideQueueList": true}, false},
+		{"machine without a task binding", M{"hideQueueList": true}, false},
 		{"machine PM with a director catalog", M{"hideQueueList": true, "operations": []M{{"name": "queue_list"}}}, false},
 		{"designer", M{"fleetDesigner": true}, false},
 	} {
@@ -258,7 +258,7 @@ func TestQueueListDiscovery(t *testing.T) {
 			if description != contract.Operations["queue_list"].Description {
 				t.Fatalf("generated description was shadowed: %q", description)
 			}
-			for _, phrase := range []string{"queue_list {}", "Session belongs to another agent", "Machine access does not permit queue_list"} {
+			for _, phrase := range []string{"queue_list {}", "Session belongs to another agent", "machine-directed task agent"} {
 				if !strings.Contains(description, phrase) {
 					t.Errorf("description is missing %q", phrase)
 				}

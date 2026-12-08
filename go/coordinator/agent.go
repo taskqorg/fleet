@@ -336,6 +336,7 @@ func (d agentDispatch) MarshalJSON() ([]byte, error) {
 
 // agentExecution: the execution record (agent_run, host_job; executionPutRaw writes it).
 type agentExecution struct {
+	Kind             string          `json:"kind,omitempty"`
 	ID               string          `json:"id"`
 	ExecutionID      string          `json:"executionId,omitempty"`
 	SessionID        string          `json:"sessionId,omitempty"`
