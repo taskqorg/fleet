@@ -248,7 +248,10 @@ func problemsCloseIDs(q *Request, ids []string, reason string) error {
 	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{ProblemIds: ids}); err != nil {
 		return err
 	}
-	return questionsWithdraw(q, asked)
+	if err := questionsWithdraw(q, asked); err != nil {
+		return err
+	}
+	return releaseBotSubjects(q, "problem", closed)
 }
 
 // problemsSet: the full current set of the causes matching pattern (a regular expression), one pass of a source that

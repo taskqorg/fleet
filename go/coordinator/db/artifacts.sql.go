@@ -1544,3 +1544,39 @@ func (q *Queries) ArtWorkFacts(ctx context.Context, ids []string) ([]ArtWorkFact
 	}
 	return items, nil
 }
+
+const closedDiagnosticArtifacts = `-- name: ClosedDiagnosticArtifacts :many
+SELECT a.id FROM artifact a
+LEFT JOIN execution e ON e.id = a.execution_id
+LEFT JOIN task t ON t.id = coalesce(a.task_id, e.task_id)
+WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
+  AND NOT (a.media_type = $1::text AND starts_with(a.name, 'publishing-') AND right(a.name, 5) = '.pack')
+  AND (t.state IN ('completed','failed','cancelled')
+       OR (coalesce(a.task_id, e.task_id) IS NULL AND e.state IN ('succeeded','failed','cancelled')
+           AND e.observation = 'confirmed'
+           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.status IN ('pending','accepted','started'))
+           AND NOT EXISTS (SELECT 1 FROM question q WHERE q.execution_id = e.id AND q.state = 'open')
+           AND NOT EXISTS (SELECT 1 FROM artifact pending WHERE pending.execution_id = e.id AND pending.state = 'pending'
+                           AND pending.tombstoned_at IS NULL)))
+`
+
+// Placement retries deleting diagnostic bytes after the work that owns them is closed.
+func (q *Queries) ClosedDiagnosticArtifacts(ctx context.Context, packMediaType string) ([]string, error) {
+	rows, err := q.db.Query(ctx, closedDiagnosticArtifacts, packMediaType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

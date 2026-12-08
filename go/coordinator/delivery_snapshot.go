@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strconv"
 	"time"
 
 	"fleet/contract"
@@ -133,12 +134,19 @@ func deliverySave(q *Request, s deliveryState) error {
 		return err
 	}
 	var merges []sessionMergeEvidence
-	for _, repo := range s.repos {
+	var closedPRs []string
+	for key, repo := range s.repos {
 		for _, pr := range repo.delivered {
+			if pr.ClosedAt != "" || pr.MergedAt != "" {
+				closedPRs = append(closedPRs, key+"#"+strconv.FormatInt(pr.Number, 10))
+			}
 			for _, project := range repo.projects {
 				merges = appendSessionMerge(merges, project, pr.Branch, pr.HeadSHA, pr.MergedAt, pr.ownedHead)
 			}
 		}
+	}
+	if err := releaseBotSubjects(q, "pr", closedPRs); err != nil {
+		return err
 	}
 	if err := recordSessionMerges(q, merges); err != nil {
 		return err

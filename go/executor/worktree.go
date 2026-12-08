@@ -495,6 +495,7 @@ func teardown(dir, session, top string, project contract.ProjectContext, deleteB
 // teardownOptions carries retention evidence for settled worktrees. Other callers preserve dirty worktrees.
 type teardownOptions struct {
 	deleteBranch, detached, preserveSource bool
+	release, keepBranch, discardSource     bool
 	outputProof                            []contract.TeardownOutput
 	mergedHead                             string
 	refSession                             string
@@ -551,7 +552,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		out.Reason = new("source-unverified")
 		return out, contract.InventoryOutcomeGitStatusError
 	}
-	if len(o) > 0 && !opt.preserveSource {
+	if len(o) > 0 && !opt.preserveSource && !opt.discardSource {
 		out.Reason = new("uncommitted")
 		return out, contract.InventoryOutcomeUncommitted
 	}
@@ -561,7 +562,8 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	}
 	// Delivered work (deleteBranch: the task was accepted) is not unpushed even when its squash-merged remote branch
 	// was deleted and pruned. The source snapshot below protects later working changes.
-	if keep["unpushed"] && !deleteBranch {
+	snapshot := len(o) > 0
+	if !deleteBranch && !opt.discardSource && (opt.release && detached || !opt.release && keep["unpushed"]) {
 		// Commits on no remote-tracking branch (session branches are created --no-track, so there is no @{u} to ask). A
 		// detached worktree (a session with no branch) also started from the checkout's own branches: what they hold is not
 		// its work, so a local unpushed commit of the checkout never keeps it.
@@ -571,12 +573,16 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 			not = append(not, "--branches")
 		}
 		ahead, err := hardenedGit(not...).Output()
-		if err != nil || len(strings.TrimSpace(string(ahead))) > 0 {
+		if err != nil {
 			out.Reason = new("unpushed")
-			if err != nil {
-				return out, contract.InventoryOutcomeGitReachabilityError
+			return out, contract.InventoryOutcomeGitReachabilityError
+		}
+		if len(strings.TrimSpace(string(ahead))) > 0 {
+			if !opt.release {
+				out.Reason = new("unpushed")
+				return out, contract.InventoryOutcomeUnpushed
 			}
-			return out, contract.InventoryOutcomeUnpushed
+			snapshot = true
 		}
 	}
 	// Project teardown scripts may produce new output. Apply the same
@@ -586,13 +592,15 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		return out, contract.InventoryOutcomeUncommitted
 	}
 	args = []string{"-C", top, "worktree", "remove"}
-	if len(o) > 0 {
+	if snapshot && !opt.discardSource {
 		ref, err := keepWorktreeSource(dir, w, opt.refSession, o)
 		if err != nil {
 			out.Reason = new("source-unverified")
 			return out, contract.InventoryOutcomeUncommitted
 		}
 		out.KeptRef = &ref
+	}
+	if len(o) > 0 {
 		args = append(args, "--force")
 	}
 	for _, r := range links {
@@ -605,7 +613,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		out.Reason = new("worktree-remove-failed")
 		return out, contract.InventoryOutcomeWorktreeRemoveFailed
 	}
-	if detached { // no session branch was ever made: nothing to delete or report
+	if detached || opt.keepBranch || opt.discardSource {
 		return out, contract.InventoryOutcomeRemoved
 	}
 	flag := "-d"

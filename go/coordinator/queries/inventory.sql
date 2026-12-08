@@ -7,6 +7,21 @@ SELECT d.id::text AS id,
   (s.archived_at IS NOT NULL)::bool AS archived,
   (s.pipeline_run_id IS NOT NULL)::bool AS pipeline,
   (t.accepted_at IS NOT NULL)::bool AS accepted,
+  coalesce(t.state = 'cancelled', false)::bool AS task_cancelled,
+  coalesce(t.state = 'failed', false)::bool AS task_failed,
+  (s.task_id IS NULL AND parent.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
+    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run'))::bool AS taskless,
+  coalesce(s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer', false)::bool AS review,
+  (s.bot_id IS NOT NULL AND (
+    EXISTS(SELECT 1 FROM question q WHERE q.id = CASE WHEN starts_with(s.subject, 'question:') THEN substr(s.subject, 10) END AND q.state IN ('answered','withdrawn'))
+    OR EXISTS(SELECT 1 FROM problem p WHERE p.id = CASE WHEN starts_with(s.subject, 'problem:') THEN substr(s.subject, 9) END AND p.state = 'closed')
+    OR (starts_with(s.subject, 'pr:') AND EXISTS(
+      SELECT 1 FROM delivery_snapshot ds
+      CROSS JOIN LATERAL jsonb_array_elements(ds.state #> ARRAY['repos', lower(split_part(substr(s.subject, 4), '#', 1)), 'delivered']) pr
+      WHERE ds.id = 'last' AND pr->>'number' = split_part(s.subject, '#', 2)
+        AND (nullif(pr->>'mergedAt', '') IS NOT NULL OR nullif(pr->>'closedAt', '') IS NOT NULL)
+    ))
+  ))::bool AS bot_subject_closed,
   coalesce(t.state IN ('completed', 'failed', 'cancelled'), false)::bool AS task_terminal,
   (s.bot_id IS NOT NULL)::bool AS bot,
   coalesce(s.payload->'cleanupMerge', '{}'::jsonb)::jsonb AS merges,
@@ -24,9 +39,12 @@ SELECT d.id::text AS id,
     )))::bool AS outputs_stored
 FROM unnest(@ids::text[]) AS d(id)
 LEFT JOIN session s ON s.id = d.id
-LEFT JOIN task t ON t.id = coalesce(s.task_id, (
-  SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL ORDER BY e.seq DESC LIMIT 1
-));
+LEFT JOIN execution parent ON parent.id = coalesce(s.created_by_execution_id, s.parent_execution_id)
+  AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
+LEFT JOIN task t ON t.id = coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
+  SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run' ORDER BY e.seq DESC LIMIT 1
+), parent.task_id)
+ORDER BY d.id COLLATE "C";
 
 -- name: KeptTeardownWorkspaces :many
 -- A keep is scoped to the last execution of each workspace. Recover the
@@ -34,12 +52,13 @@ LEFT JOIN task t ON t.id = coalesce(s.task_id, (
 WITH latest AS (
   SELECT DISTINCT ON (execution_id) execution_id, id, event_seq, at,
     coalesce(payload->'data'->>'reason', '')::text AS reason,
-    coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
+    coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head,
+    (payload #>> '{data,removed}' IS NOT DISTINCT FROM 'true')::boolean AS removed
   FROM event
   WHERE execution_id = ANY(@ids::text[]) AND type = 'teardown'
   ORDER BY execution_id, at DESC NULLS LAST, seq DESC
 )
-SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at,
+SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at, l.removed,
   (CASE WHEN c.id IS NOT NULL THEN
     CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
       THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
@@ -62,20 +81,6 @@ WHERE e.session_id = @session_id AND a.tombstoned_at IS NULL AND a.state = 'stor
   )
 ORDER BY a.name, a.size, a.content_hash;
 
--- name: IdleSessionsToArchive :many
--- Sessions the Idle archive takes (docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind): open,
--- not a pipeline step, no task, not a bot's thread (bots keep their own continuity), no live execution, no pending command, no open question, and no message, turn or
--- execution since @before.
-SELECT s.id::text FROM session s
-WHERE s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.pipeline_run_id IS NULL AND s.task_id IS NULL AND s.bot_id IS NULL
-  AND (sqlc.narg('session_id')::text IS NULL OR s.id = sqlc.narg('session_id')::text)
-  AND s.created_at < @before
-  AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.session_id = s.id AND (e.state IN ('preparing', 'running', 'waiting') OR coalesce(e.ended_at, e.updated_at) >= @before))
-  AND NOT EXISTS(SELECT 1 FROM message m WHERE m.session_id = s.id AND m.updated_at >= @before)
-  AND NOT EXISTS(SELECT 1 FROM command c WHERE c.session_id = s.id AND c.status IN ('pending', 'accepted', 'started'))
-  AND NOT EXISTS(SELECT 1 FROM question x WHERE x.session_id = s.id AND x.state = 'open')
-ORDER BY s.created_at, s.id;
-
 -- name: HostInventorySet :execrows
 -- The host's latest inventory summary (hosts_list disk); the poll's HostObservationPut keeps it.
 UPDATE host_observation SET payload = payload || jsonb_build_object('inventory', @inventory::jsonb) WHERE id = @id::text;
@@ -90,3 +95,18 @@ SET payload = jsonb_set(payload, '{inventoryDiagnostics}',
 WHERE id = @id::text AND payload->>'platform' = 'win32'
   AND payload #> '{inventory,at}' = to_jsonb(@inventory_at::bigint)
   AND (payload #> '{inventoryDiagnostics,0,inventoryAt}') IS DISTINCT FROM to_jsonb(@inventory_at::bigint);
+
+
+-- name: InventoryReleaseRetrySessions :many
+-- Branch or directory removal can fail after the worktree disappears from inventory.
+SELECT DISTINCT c.session_id::text AS id FROM command c
+JOIN LATERAL (
+  SELECT e.payload #>> '{data,reason}' AS reason FROM event e
+  WHERE e.execution_id = c.execution_id AND e.type = 'teardown'
+  ORDER BY e.at DESC NULLS LAST, e.seq DESC LIMIT 1
+) ev ON true
+WHERE c.host_id = @host_id AND c.kind = 'teardown' AND c.status = 'failed'
+ AND c.session_id IS NOT NULL AND c.payload #>> '{payload,releaseWorkspace}' = 'true'
+ AND ev.reason IN ('branch-release-failed','workspace-release-unverified')
+ AND NOT EXISTS (SELECT 1 FROM command later
+   WHERE later.execution_id = c.execution_id AND later.kind = 'teardown' AND later.seq > c.seq);

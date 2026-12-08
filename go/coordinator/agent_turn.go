@@ -440,6 +440,13 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	}
 	var botForHome *botFull
 	startNow := active == nil && len(waiting) == 0
+	if startNow {
+		releasePending, err := q.db().SessionReleasePending(q.ctx(), &sid)
+		if err != nil {
+			return none, err
+		}
+		startNow = !releasePending
+	}
 	if s.BotID != "" {
 		var blockerProject string
 		if botBlockerWake {
@@ -586,6 +593,12 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				return err
 			}
 			busy = a != nil
+			if !busy {
+				busy, err = q.db().SessionReleasePending(q.ctx(), &sid)
+				if err != nil {
+					return err
+				}
+			}
 			active[sid] = busy
 		}
 		if busy {

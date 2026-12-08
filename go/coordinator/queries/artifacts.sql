@@ -272,3 +272,19 @@ WHERE e.id=ANY(@ids::text[]);
 -- name: ArtTaskAttempts :many
 -- Executions so far of the tasks of a results page whose rows have no run.
 SELECT d.task_id,d.executions::bigint AS task_attempts FROM task_derived d WHERE d.task_id=ANY(@ids::text[]);
+
+
+-- name: ClosedDiagnosticArtifacts :many
+-- Placement retries deleting diagnostic bytes after the work that owns them is closed.
+SELECT a.id FROM artifact a
+LEFT JOIN execution e ON e.id = a.execution_id
+LEFT JOIN task t ON t.id = coalesce(a.task_id, e.task_id)
+WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
+  AND NOT (a.media_type = @pack_media_type::text AND starts_with(a.name, 'publishing-') AND right(a.name, 5) = '.pack')
+  AND (t.state IN ('completed','failed','cancelled')
+       OR (coalesce(a.task_id, e.task_id) IS NULL AND e.state IN ('succeeded','failed','cancelled')
+           AND e.observation = 'confirmed'
+           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.status IN ('pending','accepted','started'))
+           AND NOT EXISTS (SELECT 1 FROM question q WHERE q.execution_id = e.id AND q.state = 'open')
+           AND NOT EXISTS (SELECT 1 FROM artifact pending WHERE pending.execution_id = e.id AND pending.state = 'pending'
+                           AND pending.tombstoned_at IS NULL)));

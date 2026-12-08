@@ -1027,6 +1027,11 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 				return err
 			}
 		}
+		if sid := e.text("sessionId"); sid != "" {
+			if err := releaseSettledSessions(q, []string{sid}); err != nil {
+				return err
+			}
+		}
 		// The woken dispatch pass promotes the session's next message: a promotion here, under GLOBAL+DISPATCH, made the
 		// start-up recovery of 17 waiting runs outlast the updater's health window (2026-11-26, 1.261126.116 rolled back
 		// three times).

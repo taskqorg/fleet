@@ -740,10 +740,11 @@ const (
 	CapabilityPublishingClosePrV2        Capability = "publishing-close-pr-v2"
 	CapabilityAgentSiteAccessV1          Capability = "agent-site-access-v1"
 	CapabilityRetentionTeardownV1        Capability = "retention-teardown-v1"
+	CapabilityWorkspaceReleaseV1         Capability = "workspace-release-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -3244,11 +3245,14 @@ type ProjectPayload struct {
 	BotConversation   *bool                      `json:"botConversation,omitempty"`
 	Branch            *bool                      `json:"branch,omitempty"`
 	DeleteBranch      *bool                      `json:"deleteBranch,omitempty"`
+	DiscardSource     *bool                      `json:"discardSource,omitempty"`
+	KeepBranch        *bool                      `json:"keepBranch,omitempty"`
 	MergedHead        *string                    `json:"mergedHead,omitempty"`
 	OutputProof       []TeardownOutput           `json:"outputProof,omitempty"`
 	OutputsStored     *bool                      `json:"outputsStored,omitempty"`
 	PreserveSource    *bool                      `json:"preserveSource,omitempty"`
 	Project           map[string]json.RawMessage `json:"project,omitempty"`
+	ReleaseWorkspace  *bool                      `json:"releaseWorkspace,omitempty"`
 	RetentionTeardown *bool                      `json:"retentionTeardown,omitempty"`
 	Step              *bool                      `json:"step,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.

@@ -22,6 +22,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 )
 
 const copySourceSeconds = 6 * 3600
@@ -296,6 +297,14 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 	if err != nil {
 		return 0, 0, err
 	}
+	closedDiagnostics, err := connDB(ctx, a).ClosedDiagnosticArtifacts(ctx, projectpublisher.PackMediaType)
+	if err != nil {
+		return 0, 0, err
+	}
+	closed := make(map[string]bool, len(closedDiagnostics))
+	for _, id := range closedDiagnostics {
+		closed[id] = true
+	}
 	start = time.Now()
 	var timing placementTiming
 	var failures int
@@ -315,7 +324,13 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 		policies := newPlacementPolicyCache(hosts)
 		for i := range all {
 			x := &all[i]
-			q, d, err := placeOne(ctx, a, x, copiesByArtifact[x.ID], policies, byID, byHost, &timing)
+			var q, d int
+			var err error
+			if closed[x.ID] {
+				err = deleteArtifact(ctx, a, x, "diagnostic")
+			} else {
+				q, d, err = placeOne(ctx, a, x, copiesByArtifact[x.ID], policies, byID, byHost, &timing)
+			}
 			if err != nil {
 				failures++
 				problem(struct {
@@ -363,9 +378,6 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
-	if x.Role == "diagnostic" && time.Since(x.Created) >= diagnosticDays*24*time.Hour {
-		return 0, 0, deleteArtifact(ctx, a, x, "diagnostic")
-	}
 	verified := []*StoreRow{}
 	for _, c := range copies {
 		if c.State == "verified" {
@@ -380,7 +392,7 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 	if err != nil {
 		return 0, 0, err
 	}
-	if p.delete != nil {
+	if p.delete != nil && !publishingPack(x.Name, x.MediaType) {
 		return 0, 0, deleteArtifact(ctx, a, x, "rule:"+ruleHash(*p.delete)[:12])
 	}
 	for _, h := range p.locations {

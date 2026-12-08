@@ -210,6 +210,7 @@ type StartNeeds struct {
 	WorkspaceKey      bool // a workspace key (its own worktree)
 	Attachments       bool // message attachments
 	RetentionTeardown bool // verify output and preserve recoverable source
+	ReleaseWorkspace  bool // release the directory under the settled-work policy
 }
 
 // MissingCapability is the one capability gate (dispatch and poll): the first capability the host lacks for n, and
@@ -218,7 +219,7 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	for _, c := range []struct {
 		need bool
 		cap  Capability
-	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}} {
+	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}} {
 		if c.need && !HasCapability(caps, string(c.cap)) {
 			return c.cap, true
 		}

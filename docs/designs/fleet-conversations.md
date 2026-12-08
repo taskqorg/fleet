@@ -46,8 +46,8 @@ Why: before this model, a person met about 14 containers. "Thread" had four mean
 
 States:
 - **Open:** a turn is queued or running, or the subject is unfinished.
-- **Idle:** otherwise. The next message resumes the native session.
-- **Archived:** after 7 days Idle. A new message opens the conversation again.
+- **Idle:** otherwise. A direct chat releases its working area after each settled turn. The next message prepares a fresh worktree and resumes the conversation or receives a retained-history handoff.
+- **Archived:** when a settled task conversation closes with its task, when a settled bot conversation’s subject closes, or by manual archive. Archive preserves the conversation history. See [working-area release](fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind).
 
 The list shows an activity badge on top of the state: Running, Queued, Waiting on you or Failed.
 

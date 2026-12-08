@@ -182,6 +182,9 @@ func keepWorktreeSource(dir, w, session string, status []byte) (string, error) {
 	}
 	defer root.Close()
 	for entry := range bytes.SplitSeq(bytes.TrimSuffix(status, []byte{0}), []byte{0}) {
+		if len(status) == 0 {
+			break
+		}
 		if len(entry) < 4 || entry[2] != ' ' {
 			return "", errors.New("unrecognized Git status")
 		}

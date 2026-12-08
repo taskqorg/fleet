@@ -62,6 +62,9 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 	if err == nil && ev.To == "withdrawn" {
 		err = wakeAfterQuestionWithdrawal(q, id)
 	}
+	if err == nil {
+		err = releaseBotSubjects(q, "question", []string{id})
+	}
 	return err == nil, err
 }
 
@@ -96,5 +99,5 @@ func questionsWithdraw(q *Request, ids []string) error {
 			return err
 		}
 	}
-	return nil
+	return releaseBotSubjects(q, "question", withdrawn)
 }
