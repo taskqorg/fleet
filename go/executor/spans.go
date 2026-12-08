@@ -7,11 +7,12 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,14 +42,16 @@ var (
 	spanDir            string
 	spanOutboxDropped  atomic.Uint64
 	spanStagingDropped atomic.Uint64
-	spanStagingBytes   = int64(spanOutboxMaxBatches()) * maxRequestBytes
 )
 
-const defaultSpanOutboxMaxBatches = 32
+const (
+	defaultSpanOutboxMaxBatches = 32
+	spanStagingBytes            = defaultSpanOutboxMaxBatches * maxRequestBytes
+)
 
 func spanOutboxMaxBatches() int {
 	n, err := strconv.Atoi(os.Getenv("FLEET_SPAN_OUTBOX_MAX_BATCHES"))
-	if err != nil || n < 1 || int64(n) > math.MaxInt64/maxRequestBytes {
+	if err != nil || n < 1 {
 		return defaultSpanOutboxMaxBatches
 	}
 	return n
@@ -92,46 +95,74 @@ func appendSpan(s *obs.Span) {
 
 // Sidecars share the same spool and never wait on its lock or append beyond its byte budget.
 func appendSpanLine(dir string, line []byte, maxBytes int64) {
-	written := withSpanSpool(dir, func(current string) bool {
-		f, err := os.OpenFile(current, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return false
+	lock := lockSpanSpool(dir)
+	if lock == nil {
+		spanStagingDropped.Add(1)
+		return
+	}
+	defer lock.Close()
+	f, err := os.OpenFile(filepath.Join(dir, "current.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		spanStagingDropped.Add(1)
+		return
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err == nil && int64(len(line))+1 > maxBytes-stat.Size() {
+		// All producers share the existing lock inode and can publish its fixed-size count.
+		if n, ok := stageCapDrops(lock); ok {
+			var raw [8]byte
+			binary.LittleEndian.PutUint64(raw[:], n+1)
+			if _, err := lock.WriteAt(raw[:], 0); err == nil {
+				return
+			}
 		}
-		defer f.Close()
-		stat, err := f.Stat()
-		if err != nil || int64(len(line))+1 > maxBytes-stat.Size() {
-			return false
-		}
+		spanStagingDropped.Add(1)
+		return
+	}
+	if err == nil {
 		_, err = f.Write(append(line, '\n'))
-		return err == nil
-	})
-	if !written {
+	}
+	if err != nil {
 		spanStagingDropped.Add(1)
 	}
 }
 
-func withSpanSpool(dir string, use func(string) bool) bool {
+func lockSpanSpool(dir string) *os.File {
 	if dir == "" {
-		return false
+		return nil
 	}
 	lock, err := os.OpenFile(filepath.Join(dir, "span.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return false
+		return nil
 	}
-	defer lock.Close()
-	return unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil &&
-		use(filepath.Join(dir, "current.jsonl"))
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		lock.Close()
+		return nil
+	}
+	return lock
+}
+
+func stageCapDrops(lock *os.File) (uint64, bool) {
+	var raw [8]byte
+	n, err := lock.ReadAt(raw[:], 0)
+	if n == 0 && errors.Is(err, io.EOF) {
+		return 0, true
+	}
+	return binary.LittleEndian.Uint64(raw[:]), err == nil
 }
 
 // queueSpans rotates the shared spool and any browser file left by an older executor.
 func queueSpans(db *sql.DB, maxBatches int) {
 	files, _ := filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
 	if len(files) == 0 {
-		withSpanSpool(spanDir, func(current string) bool {
-			st, err := os.Stat(current)
-			return err == nil && st.Size() > 0 &&
-				os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-%d.jsonl", time.Now().UnixNano()))) == nil
-		})
+		if lock := lockSpanSpool(spanDir); lock != nil {
+			current := filepath.Join(spanDir, "current.jsonl")
+			if st, err := os.Stat(current); err == nil && st.Size() > 0 {
+				os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-%d.jsonl", time.Now().UnixNano())))
+			}
+			lock.Close()
+		}
 		if _, err := os.Stat(filepath.Join(spanDir, "browser-current.jsonl")); err == nil {
 			// Browser sidecars and the poller use the same file lock for append and rotation.
 			withBrowserSpanFile(spanDir, func(current string) {
@@ -149,6 +180,13 @@ func queueSpans(db *sql.DB, maxBatches int) {
 	}
 	for _, f := range files {
 		batches, err := spanBatches(f)
+		// Telemetry is best effort. Unlink before enqueue so a restart cannot replay a committed rotation.
+		if removeErr := os.Remove(f); removeErr != nil {
+			if !os.IsNotExist(removeErr) {
+				log.Printf("telemetry: remove staged host spans: %v", removeErr)
+			}
+			continue
+		}
 		if err != nil {
 			log.Printf("telemetry: dropping unreadable host span file, span count unknown: %v", err)
 		} else if err := queueSpanBatches(db, batches, maxBatches); err != nil {
@@ -159,9 +197,6 @@ func queueSpans(db *sql.DB, maxBatches int) {
 			}
 			log.Printf("telemetry: queue host spans: %v", err)
 			countSpanOutboxDrop(dropped, "journal write failed")
-		}
-		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
-			log.Printf("telemetry: remove staged host spans: %v", err)
 		}
 	}
 }
@@ -607,6 +642,12 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	spanUploadHistogram(hb)
 	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
 	hb.Set("fleet.span_staging_dropped", strconv.FormatUint(spanStagingDropped.Load(), 10))
+	if lock := lockSpanSpool(spanDir); lock != nil {
+		if n, ok := stageCapDrops(lock); ok {
+			hb.Set("fleet.span_staging_cap_dropped", strconv.FormatUint(n, 10))
+		}
+		lock.Close()
+	}
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
 	} else {

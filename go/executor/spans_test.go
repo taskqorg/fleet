@@ -239,12 +239,32 @@ func TestSpanOutboxEvictsOldest(t *testing.T) {
 
 func TestSpanStagingBound(t *testing.T) {
 	dir := t.TempDir()
-	before := spanStagingDropped.Load()
 	appendSpanLine(dir, []byte(`{}`), 3)
 	appendSpanLine(dir, []byte(`{}`), 3)
 	got, err := os.ReadFile(filepath.Join(dir, "current.jsonl"))
-	if err != nil || string(got) != "{}\n" || spanStagingDropped.Load()-before != 1 {
-		t.Fatalf("staged %q, dropped %d, err %v", got, spanStagingDropped.Load()-before, err)
+	lock := lockSpanSpool(dir)
+	if lock == nil {
+		t.Fatal("staging lock unavailable")
+	}
+	defer lock.Close()
+	dropped, known := stageCapDrops(lock)
+	if err != nil || string(got) != "{}\n" || !known || dropped != 1 {
+		t.Fatalf("staged %q, dropped %d (known %v), err %v", got, dropped, known, err)
+	}
+}
+
+func TestSpanRotationDoesNotReplayAfterJournalFailure(t *testing.T) {
+	originalDir := spanDir
+	t.Cleanup(func() { spanDir = originalDir })
+	spanDir = t.TempDir()
+	appendSpanLine(spanDir, []byte(`{}`), spanStagingBytes)
+	db := journal(t)
+	db.Close()
+	before := spanOutboxDropped.Load()
+	queueSpans(db, 1)
+	files, err := filepath.Glob(filepath.Join(spanDir, "*.jsonl"))
+	if err != nil || len(files) != 0 || spanOutboxDropped.Load()-before != 1 {
+		t.Fatalf("staged files %v, dropped %d, err %v", files, spanOutboxDropped.Load()-before, err)
 	}
 }
 

@@ -199,4 +199,17 @@ func TestWriterReportsOutageThatRecoveredBeforeNotification(t *testing.T) {
 	if stillDown := w.notifyInsertProblem(false); stillDown || fmt.Sprint(transitions) != "[down up:6]" {
 		t.Fatalf("notifications = %v, down = %v", transitions, stillDown)
 	}
+	transitions = nil
+	for range 3 {
+		w.ObserveInsert(ctx, 1, fmt.Errorf("first outage"))
+	}
+	notifiedDown := w.notifyInsertProblem(false)
+	w.ObserveInsert(ctx, 1, nil)
+	for range 3 {
+		w.ObserveInsert(ctx, 4, fmt.Errorf("second outage"))
+	}
+	w.ObserveInsert(ctx, 1, nil)
+	if stillDown := w.notifyInsertProblem(notifiedDown); stillDown || fmt.Sprint(transitions) != "[down up:3 down up:12]" {
+		t.Fatalf("notifications = %v, down = %v", transitions, stillDown)
+	}
 }

@@ -200,12 +200,11 @@ type Writer struct {
 	loss        atomic.Pointer[WriterLoss]
 	discarded   atomic.Int64
 
-	insertMu    sync.Mutex
-	downDrop    int64
-	failed      int
-	down        bool
-	pendingDown bool
-	recovered   int64
+	insertMu   sync.Mutex
+	downDrop   int64
+	failed     int
+	down       bool
+	recoveries []int64
 
 	payloadWritesMu sync.Mutex
 	payloadWrites   [64]PayloadStorageWrite
@@ -382,7 +381,7 @@ func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
 		}
 		w.recordLoss(int64(count), insertErrorClass(err))
 		if w.failed++; w.failed >= w.Fails && !w.down {
-			w.down, w.pendingDown = true, true
+			w.down = true
 			w.wakeInsertProblem()
 		}
 		return
@@ -390,34 +389,35 @@ func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
 	w.failed = 0
 	if w.down {
 		w.down = false
-		w.recovered = w.Dropped() - w.downDrop
+		lost := w.Dropped() - w.downDrop
+		w.recoveries = append(w.recoveries, lost)
 		_, s := Start(ctx, "telemetry.recovered", KindCheck)
-		u := uint64(w.recovered)
+		u := uint64(lost)
 		s.Items = &u
 		s.End(nil)
 		w.wakeInsertProblem()
 	}
 }
 
-// Retain a threshold crossing until the Problem worker observes it, even after recovery.
+// Report recovered outages in order, even when the Problem worker was busy.
 func (w *Writer) notifyInsertProblem(notifiedDown bool) bool {
 	w.insertMu.Lock()
-	down, crossed, recovered := w.down, w.pendingDown, w.recovered
-	w.pendingDown = false
+	down, recoveries := w.down, w.recoveries
+	w.recoveries = nil
 	w.insertMu.Unlock()
-	if !notifiedDown && (crossed || down) {
-		if w.OnDown != nil {
+	for _, lost := range recoveries {
+		if !notifiedDown && w.OnDown != nil {
 			w.OnDown()
 		}
-		notifiedDown = true
-	}
-	if notifiedDown && !down {
 		if w.OnUp != nil {
-			w.OnUp(recovered)
+			w.OnUp(lost)
 		}
 		notifiedDown = false
 	}
-	return notifiedDown
+	if down && !notifiedDown && w.OnDown != nil {
+		w.OnDown()
+	}
+	return down
 }
 
 // One pending wake is enough to reconcile the latest state. Problem writes cannot hold an insert caller.
