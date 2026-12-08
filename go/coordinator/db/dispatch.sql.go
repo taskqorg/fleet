@@ -712,10 +712,11 @@ WITH flagged AS (
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
   coalesce(queued.closed_at IS NOT NULL OR (
-   jsonb_typeof(ho.payload->'outbox'->'sampledAt')='number'
-   AND jsonb_typeof(closed.close_data->'receiptJournaledAt')='number'
-   AND closed.close_data->'receiptJournaledAt'>'0'::jsonb
-   AND ho.payload->'outbox'->'sampledAt'>closed.close_data->'receiptJournaledAt'
+   ho.payload->'outbox'->>'journalEpoch'=nullif(closed.close_data->>'receiptJournalEpoch','')
+   AND jsonb_typeof(ho.payload->'outbox'->'journalPosition')='number'
+   AND jsonb_typeof(closed.close_data->'receiptJournalPosition')='number'
+   AND closed.close_data->'receiptJournalPosition'>'0'::jsonb
+   AND ho.payload->'outbox'->'journalPosition'>closed.close_data->'receiptJournalPosition'
   ),false)::boolean AS outbox_covers_close,
   (closed.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
    AND queued.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'

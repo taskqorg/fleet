@@ -105,11 +105,14 @@ func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
 				if !closed.StdoutClosed {
 					t.Error("legacy close lost its process evidence")
 				}
-				var stamped int64
-				err := db.QueryRow(`SELECT json_extract(body,'$.processClosed.data.receiptJournaledAt')
-					FROM outbox WHERE route=? AND json_extract(body,'$.commandId')='fixture-start'`, contract.RouteReceipts.Path).Scan(&stamped)
-				if err != nil || stamped <= 0 || closed.ReceiptJournaledAt == nil || *closed.ReceiptJournaledAt != stamped {
-					t.Errorf("legacy close lacks the durable receipt stamp: sent=%v, stored=%d, err=%v", closed.ReceiptJournaledAt, stamped, err)
+				var epoch string
+				var position int64
+				err := db.QueryRow(`SELECT json_extract(body,'$.processClosed.data.receiptJournalEpoch'),
+					json_extract(body,'$.processClosed.data.receiptJournalPosition')
+					FROM outbox WHERE route=? AND json_extract(body,'$.commandId')='fixture-start'`, contract.RouteReceipts.Path).Scan(&epoch, &position)
+				if err != nil || epoch != journalObservationEpoch || closed.ReceiptJournalEpoch == nil || *closed.ReceiptJournalEpoch != epoch ||
+					position <= 0 || closed.ReceiptJournalPosition == nil || *closed.ReceiptJournalPosition != position {
+					t.Errorf("legacy close lacks the durable receipt observation: stored=%s/%d, err=%v", epoch, position, err)
 				}
 			}
 			stored = append(stored, events.Events[0].Id)
@@ -117,7 +120,7 @@ func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
 		io.WriteString(w, "{}")
 	}))
 	defer server.Close()
-	closed := newHostEvent("fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true, ReceiptJournaledAt: new(int64)})
+	closed := newHostEvent("fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true, ReceiptJournalPosition: new(int64)})
 	receipt := contract.Receipt{HostId: "fixture-host", ExecutionId: "fixture", CommandId: "fixture-start",
 		Status: contract.ReceiptStatusCompleted, ProcessClosed: &closed}
 	if err := queueTo(db, contract.RouteReceipts, receipt); err != nil {

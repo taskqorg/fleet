@@ -79,7 +79,8 @@ func TestPollReportsActiveExecutions(t *testing.T) {
 	}
 
 	snapshot := captured.Outbox
-	if snapshot == nil || snapshot.SampledAt == nil || snapshot.Depth != 2 || len(snapshot.Executions) != 2 || snapshot.Oldest == nil ||
+	if snapshot == nil || snapshot.JournalEpoch == nil || *snapshot.JournalEpoch != journalObservationEpoch ||
+		snapshot.JournalPosition == nil || *snapshot.JournalPosition <= 0 || snapshot.Depth != 2 || len(snapshot.Executions) != 2 || snapshot.Oldest == nil ||
 		snapshot.Oldest.Route != contract.RouteReceipts.Path || snapshot.Oldest.AgeMs < 310000 ||
 		snapshot.Oldest.Attempts != 2 || snapshot.Oldest.LastError == nil || *snapshot.Oldest.LastError != "delivery timed out" {
 		t.Fatalf("outbox evidence: %+v", snapshot)

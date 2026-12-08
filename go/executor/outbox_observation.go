@@ -4,12 +4,18 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"sync/atomic"
 
 	"fleet/contract"
 )
 
+// Snapshots and legacy close handoffs share an order within one executor
+// process. A restart starts a new epoch, so it cannot certify an older close.
+var journalObservationEpoch = newID()
+var journalObservationPosition atomic.Int64
+
 func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
-	sampledAt := nowMs()
+	position := journalObservationPosition.Add(1)
 	rows, err := db.Query(`SELECT route, enqueued_at, attempts, last_error,
 		CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId') END,
 		CASE WHEN route=? AND json_valid(body) THEN
@@ -23,7 +29,9 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 	}
 	defer rows.Close()
 	at := nowMs()
-	out := &contract.OutboxSnapshot{SampledAt: &sampledAt, Executions: []contract.OutboxExecution{}}
+	out := &contract.OutboxSnapshot{
+		JournalEpoch: &journalObservationEpoch, JournalPosition: &position, Executions: []contract.OutboxExecution{},
+	}
 	byExecution := map[string]contract.OutboxExecution{}
 	for rows.Next() {
 		var item contract.OutboxOldest

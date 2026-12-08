@@ -608,6 +608,10 @@ func untrackedForgeGrant(starts []agentCommand) bool {
 		if isTrue(start.ReadOnly) || settings.Execution == nil || !settings.Execution.Forge {
 			continue
 		}
+		profileID, _ := jsonText(start.AgentConfig["id"])
+		if len(settings.Execution.Profiles) != 0 && !slices.Contains(settings.Execution.Profiles, profileID) {
+			continue
+		}
 		ref, ok := forgeSelectedRepoRef(settings, command.HostID)
 		if deref(start.ProjectId) != "fleet" || !ok || !projectpublisher.Required(ref) {
 			return true

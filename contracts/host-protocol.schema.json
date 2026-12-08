@@ -449,7 +449,8 @@
       "required": ["depth", "executions"],
       "properties": {
         "depth": {"type": "integer"},
-        "sampledAt": {"type": "integer", "description": "Executor timestamp when the outbox snapshot began, in Unix milliseconds."},
+        "journalEpoch": {"type": "string", "description": "Identity of the executor process ordering its journal observations."},
+        "journalPosition": {"type": "integer", "description": "Position assigned when the outbox snapshot began."},
         "oldest": {"$ref": "#/$defs/OutboxOldest"},
         "executions": {"type": "array", "items": {"$ref": "#/$defs/OutboxExecution"}}
       }
@@ -1981,7 +1982,8 @@
           ]
         },
         "turnCompleted": {"type": "boolean"},
-        "receiptJournaledAt": {"type": "integer", "description": "Zero until the executor records a timestamp after journaling the receipt and before legacy standalone close delivery."},
+        "receiptJournalEpoch": {"type": "string", "description": "Executor process that observed the journaled receipt before legacy close delivery."},
+        "receiptJournalPosition": {"type": "integer", "description": "Zero until the executor records its post-journal observation before legacy close delivery."},
         "stdoutClosed": {
           "type": "boolean"
         },

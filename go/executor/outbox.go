@@ -1056,13 +1056,14 @@ func (p *outboxPass) deliverLegacyClose(ctx context.Context, row *outboxRow, rec
 	// Stamp the already-durable receipt before sending its standalone close.
 	// Keep the same evidence across retries that race another outbox snapshot.
 	closed := typedRaw[contract.ProcessClosed](receipt.ProcessClosed.Data)
-	if closed.ReceiptJournaledAt == nil {
+	if closed.ReceiptJournalPosition == nil {
 		// Older fallback code sent a null Data field. Retries must match that frame.
 		receipt.ProcessClosed.Data = nil
-	} else if *closed.ReceiptJournaledAt == 0 {
-		if err := p.db.QueryRow(`UPDATE outbox SET body=json_set(body,'$.processClosed.data.receiptJournaledAt',
-			coalesce(nullif(json_extract(body,'$.processClosed.data.receiptJournaledAt'),0),?))
-			WHERE rowid=? RETURNING body`, nowMs(), row.n).Scan(&row.body); err != nil {
+	} else if *closed.ReceiptJournalPosition == 0 {
+		if err := p.db.QueryRow(`UPDATE outbox SET body=json_set(body,
+			'$.processClosed.data.receiptJournalEpoch',coalesce(json_extract(body,'$.processClosed.data.receiptJournalEpoch'),?),
+			'$.processClosed.data.receiptJournalPosition',coalesce(nullif(json_extract(body,'$.processClosed.data.receiptJournalPosition'),0),?))
+			WHERE rowid=? RETURNING body`, journalObservationEpoch, journalObservationPosition.Add(1), row.n).Scan(&row.body); err != nil {
 			return answer{}, err
 		}
 		if err := json.Unmarshal([]byte(row.body), &receipt); err != nil {
