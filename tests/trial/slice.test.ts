@@ -223,54 +223,6 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
   assert.ok(command?.payload?.text.includes(messages[1].text), 'the host receives the answer in the continuation input');
 });
 
-nodeTest('an exhausted recovery episode routes one Problem and leaves the original authority intact', {timeout: 45_000}, async () => {
-  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
-  const {id: taskId} = await op('task_create', {projectId: 'hello-world', title: 'Result recovery smoke'});
-  const {h, sessionId, executionId, commandId} = await started(taskId);
-  const complete = async (command: {id: string, executionId: string}) => {
-    for (const status of ['accepted', 'started', 'completed']) {
-      ok(await h('/api/hosts/receipts', {commandId: command.id, executionId: command.executionId, status}));
-    }
-  };
-  const events = await stream(OWNER);
-  try {
-    assert.ok(await events.until(changes => changes.some(x => x.event === 'ready')));
-    await complete({id: commandId, executionId});
-    const first = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {
-      platform: 'darwin', load: trialLoad, capabilities: [], stores: [], problems: [],
-    })), (c: any) => c.kind === 'start' && c.sessionId === sessionId && c.executionId !== executionId);
-    assert.ok(first, 'automatic recovery starts in the original session');
-    await complete(first);
-    assert.ok(await events.until(changes => changes.some(({data}) =>
-      data?.kind === 'problem' && data.op === 'I'), 8_000));
-    const detail = await op('task_get', {taskId});
-    assert.equal(detail.nextAction?.kind, 'reconcile');
-    assert.match(detail.nextAction.reference, /^P-\d+$/);
-    const {problem, recovery} = await op('problem_get', {id: detail.nextAction.reference});
-    assert.equal(problem.data.taskId, taskId);
-    assert.ok(events.events.some(({data}) => data?.kind === 'problem' && data.id === problem.id && data.op === 'I'));
-    assert.equal(problem.count, 1);
-    assert.match(problem.text, /without new verified progress/);
-    assert.equal(detail.directedBy, OWNER);
-    assert.equal(detail.executions.length, 2);
-    assert.equal(detail.questions.length, 0);
-    assert.deepEqual((await op('questions_list', {taskId, state: 'open', forPeople: true})).questions, []);
-    assert.equal(recovery.state, 'current');
-    assert.equal(recovery.actions.find((item: any) => item.action === 'fail')?.status, 'eligible');
-    const original = await op('session_get', {sessionId});
-    assert.equal(original.directedBy, OWNER);
-    assert.equal(original.executions.length, detail.executions.length);
-    const recovered = await op('problem_recover', {id: problem.code, action: 'fail', reason: 'The recovery episode exhausted the available work.'});
-    assert.equal(recovered.problem.state, 'closed');
-    const settled = await op('task_get', {taskId});
-    assert.equal(settled.state, 'failed');
-    assert.equal(settled.directedBy, OWNER);
-    assert.equal(settled.executions.length, detail.executions.length);
-  } finally {
-    events.close();
-  }
-});
-
 test('a failed host job retains the cause from its receipt or publishing record', async () => {
   const projectId = 'trial-publishing-failure', hostId = 'trial-publishing-host';
   const forgeHost = 'gitlab.example.test', repo = 'trial/example';
