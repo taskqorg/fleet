@@ -679,3 +679,21 @@ WHERE t.project_id = sqlc.arg(project_id) AND t.state IN ('queued','in_progress'
  AND t.tombstoned_at IS NULL AND starts_with(link.url, sqlc.arg(prefix)::text)
  AND substring(link.url FROM length(sqlc.arg(prefix)::text) + 1) ~ '^[0-9]{1,12}$'
 ORDER BY iid;
+
+-- name: TaskResumeRejectedBeforeTurn :one
+SELECT EXISTS (
+ SELECT 1 FROM event WHERE execution_id=sqlc.arg(execution_id)::text AND NOT delta
+ AND type='protocol.failed' AND event_seq<sqlc.arg(close_seq)::bigint
+ AND payload #>> '{data,resumeRejected}'='true'
+ AND starts_with(id, 'event:'||sqlc.arg(execution_id)::text||':'||sqlc.arg(command_id)::text||'-')
+) AND NOT EXISTS (
+ SELECT 1 FROM event WHERE execution_id=sqlc.arg(execution_id)::text AND NOT delta
+ AND (type IN ('turn.started','turn.completed') OR
+      (type='protocol.write' AND payload #>> '{data,method}'='turn/start'))
+) AS rejected;
+
+-- name: TaskResumeReplaceRecovery :exec
+UPDATE task_recovery SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
+
+-- name: TaskResumeReplaceVerification :exec
+UPDATE task_delivery_verification SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;

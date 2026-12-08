@@ -650,3 +650,99 @@ func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 		t.Fatalf("terminal receipt: %d %s", resp.Code, resp.Body)
 	}
 }
+
+func TestTaskResumeRejectionContinuesVerification(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, sid, taskID = "windows", "resume-task-session", "resume-task"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO task (id,title,state) VALUES ('resume-task','Verify delivery','in_progress');
+	 INSERT INTO session (id,task_id,payload) VALUES ('resume-task-session','resume-task','{"nativeSessionId":"rejected-thread"}');
+	 INSERT INTO execution (id,kind,state,observation,session_id,task_id,host_id,harness,started_at,data)
+	 VALUES ('prior-verification','agent_run','succeeded','confirmed','resume-task-session','resume-task','windows','codex',now(),'{"startedAt":1}');
+	 INSERT INTO message (id,session_id,execution_id,text,payload)
+	 VALUES ('prior-message','resume-task-session','prior-verification','The merge request has merged.','{}');`); err != nil {
+		t.Fatal(err)
+	}
+	write := func(f func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + sid}, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(q *Request, id string) (dispatchStartCommand, error) {
+		run, err := executionGetAs[dispatchExecution](q, id)
+		if err != nil {
+			return dispatchStartCommand{}, err
+		}
+		return e.app.startCommand(q, &run, host, nil)
+	}
+	const input = "Verify the installed merge request."
+	var initial dispatchStartCommand
+	write(func(q *Request) error {
+		s, err := sessionByID(q, sid)
+		if err != nil {
+			return err
+		}
+		run, err := agentEnqueue(q, &s, input, "verify", nil, nil, host, nil)
+		if err != nil {
+			return err
+		}
+		initial, err = start(q, run.ID)
+		return err
+	})
+	if got := deref(agentView[contract.StartPayload](initial.Payload).NativeSessionId); got != "rejected-thread" {
+		t.Fatalf("initial native thread = %q", got)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO task_delivery_verification
+	 (verification_key,task_id,execution_id,deadline,attempt) VALUES ('install-check',$1,$2,now()+interval '1 hour',1)`, taskID, initial.ExecutionID); err != nil {
+		t.Fatal(err)
+	}
+	replayLaunchReceipt(t, e, headers, host, initial.ID, initial.ExecutionID, contract.ReceiptStatusStarted, "")
+	rejected := contract.HostEvents{HostId: host, ExecutionId: initial.ExecutionID, Events: []contract.HostEvent{{
+		Id: initial.ID + "-1", Seq: 1, Type: "protocol.failed", Timestamp: nowMs(),
+		Data: json.RawMessage(`{"type":"protocol.failed","error":"native resume failed before the turn started","reason":"thread/resume rejected by Codex (RPC -32603)","resumeRejected":true}`),
+	}}}
+	if code, body := e.callJSON(t, "POST", "/api/hosts/events", rejected, headers); code != 200 {
+		t.Fatalf("protocol event: HTTP %d %v", code, body)
+	}
+	var active, history int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE state IN ('preparing','running')),count(*)
+	 FROM execution WHERE task_id=$1`, taskID).Scan(&active, &history); err != nil || active != 1 || history != 2 {
+		t.Fatalf("before process close: active=%d history=%d error=%v", active, history, err)
+	}
+	close := contract.HostEvent{Id: initial.ID + "-2", Seq: 2, Type: "process.closed", Timestamp: nowMs(),
+		Data: json.RawMessage(`{"exitCode":0,"stdoutClosed":true,"turnCompleted":false,"cleanupUnknown":false,"observedOwnedProcessesRemaining":false}`)}
+	r := contract.Receipt{HostId: host, CommandId: initial.ID, ExecutionId: initial.ExecutionID, Status: contract.ReceiptStatusFailed,
+		Error: ptr("native resume failed before the turn started"), Artifacts: []string{}, ProcessClosed: &close}
+	for range 2 {
+		if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", r, headers); code != 200 {
+			t.Fatalf("failed receipt: HTTP %d %v", code, body)
+		}
+	}
+	var next, state string
+	var attempt, attempts, viewCount int
+	var retained, teardown bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state::text,v.execution_id,v.attempt,d.executions,tv.execution_count,
+	 EXISTS (SELECT 1 FROM execution WHERE id=$2 AND state='failed' AND data->>'resumeReplacedBy'=v.execution_id),
+	 EXISTS (SELECT 1 FROM command WHERE session_id=$3 AND kind='teardown')
+	 FROM task t JOIN task_delivery_verification v ON v.task_id=t.id JOIN task_derived d ON d.task_id=t.id
+	 JOIN task_view tv ON tv.task_id=t.id WHERE t.id=$1`, taskID, initial.ExecutionID, sid).
+		Scan(&state, &next, &attempt, &attempts, &viewCount, &retained, &teardown); err != nil {
+		t.Fatal(err)
+	}
+	if state != "in_progress" || next == initial.ExecutionID || attempt != 1 || attempts != 2 || viewCount != 2 || !retained || teardown {
+		t.Fatalf("task=%s verification=%s attempt=%d task attempts=%d view=%d retained=%t teardown=%t", state, next, attempt, attempts, viewCount, retained, teardown)
+	}
+	var fresh dispatchStartCommand
+	write(func(q *Request) error {
+		var err error
+		fresh, err = start(q, next)
+		return err
+	})
+	payload := agentView[contract.StartPayload](fresh.Payload)
+	if got := deref(payload.Text); payload.NativeSessionId != nil ||
+		!strings.Contains(got, "The merge request has merged.") ||
+		!strings.HasSuffix(got, "Current request:\n"+input) || strings.Count(got, input) != 1 {
+		t.Fatalf("fresh start has native identity or lost the retained request: %q", got)
+	}
+}

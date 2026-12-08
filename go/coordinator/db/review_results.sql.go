@@ -51,6 +51,7 @@ INSERT INTO review_result_work(execution_id,status)
 SELECT e.id, $1
 FROM execution e JOIN session s ON s.id=e.session_id
 WHERE e.id=$2 AND s.created_by_session_id IS NOT NULL
+  AND NOT (e.data ? 'resumeReplacedBy')
   AND s.payload->'branch'='false'::jsonb
   AND (s.payload->>'preset'='review' OR s.payload->>'role'='reviewer' OR s.payload->>'reviewChoice'<>'')
 ON CONFLICT (execution_id) DO UPDATE SET status=EXCLUDED.status
