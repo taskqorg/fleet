@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -195,6 +196,7 @@ func newTransferClient(url, token, host string, access *[2]string) *transferClie
 type failure struct {
 	retry       bool
 	recoverable bool
+	missingKey  bool // the store confirmed a 404 NoSuchKey
 	refused     bool // the coordinator refused the reservation (4xx): never retried, and it fails the execution
 	msg         string
 }
@@ -308,7 +310,9 @@ func (c *transferClient) storeDo(method, url string, body []byte) (*http.Respons
 	if statusClass(r.StatusCode, false) == classReject {
 		edgeOK(key)
 		msg := fmt.Sprintf("store %d %s", r.StatusCode, b)
-		return nil, &failure{recoverable: isRecoverableUploadText(msg), msg: msg}
+		var storeError struct{ Code string }
+		missingKey := r.StatusCode == http.StatusNotFound && xml.Unmarshal(b, &storeError) == nil && storeError.Code == "NoSuchKey"
+		return nil, &failure{recoverable: isRecoverableUploadText(msg), missingKey: missingKey, msg: msg}
 	}
 	return nil, retryf("store %d %s", r.StatusCode, b)
 }
@@ -436,8 +440,19 @@ func sendParts(c *transferClient, db *sql.DB, jobID, file, artifactID, storeID s
 }
 
 func verifyArtifact(c *transferClient, artifactID, storeID, url string, stagingKey *string) (contract.ArtifactStateReply, *failure) {
+	req := contract.ArtifactVerifiedRequest{HostId: c.host, ArtifactId: artifactID, StoreId: storeID, StagingKey: stagingKey}
 	r, f := c.get(url)
 	if f != nil {
+		if f.missingKey {
+			// A previous receipt may have committed promotion and removed staging before its reply arrived.
+			copyState, check := transferReply(c, contract.RouteArtifactsVerified, req)
+			if check == nil && copyState.State == "verified" {
+				return contract.ArtifactStateReply{State: "stored"}, nil
+			}
+			if check != nil && check.retry {
+				return contract.ArtifactStateReply{}, check
+			}
+		}
 		return contract.ArtifactStateReply{}, f
 	}
 	digest, _, err := hashReader(r)
@@ -445,7 +460,8 @@ func verifyArtifact(c *transferClient, artifactID, storeID, url string, stagingK
 	if err != nil {
 		return contract.ArtifactStateReply{}, ioFailure(err)
 	}
-	return transferReply(c, contract.RouteArtifactsVerified, contract.ArtifactVerifiedRequest{HostId: c.host, ArtifactId: artifactID, StoreId: storeID, Sha256: digest, StagingKey: stagingKey})
+	req.Sha256 = &digest
+	return transferReply(c, contract.RouteArtifactsVerified, req)
 }
 
 const maxUploadRecoveries = 3
