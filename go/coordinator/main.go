@@ -487,9 +487,10 @@ func secretHash(s string) string { h := sha256.Sum256([]byte(s)); return hex.Enc
 
 // authHost: the host a host request's secret names (hostFromSecret): the fields of its record the handlers read.
 type authHost struct {
-	HostID     string `json:"hostId"`
-	Holder     string `json:"holder"`
-	AutoUpdate string `json:"autoUpdate"` // on, off or a hold until an RFC 3339 time (validAutoUpdate)
+	HostID        string `json:"hostId"`
+	Holder        string `json:"holder"`
+	TelemetryOnly bool
+	AutoUpdate    string `json:"autoUpdate"` // on, off or a hold until an RFC 3339 time (validAutoUpdate)
 }
 
 // errorBody: the JSON body of an error answer; an HTTPError's Extra fields join it (writeError).
@@ -647,6 +648,9 @@ func (a *App) authorize(q *Request) error {
 		if named {
 			return fail(403, "Host requests carry no person")
 		}
+		if host.TelemetryOnly && q.r.URL.Path != contract.RouteSpans.Path {
+			return fail(403, "Host credential permits telemetry only")
+		}
 		q.host = host
 		if deletedHostRoutes[q.r.URL.Path] {
 			q.r = q.r.WithContext(context.WithValue(q.ctx(), showDeletedKey{}, true))
@@ -776,11 +780,12 @@ func (a *App) hostFromSecret(ctx context.Context, secret string) (*authHost, err
 		}
 		var payload struct {
 			AutoUpdate json.RawMessage `json:"autoUpdate"`
+			Roles      []string        `json:"roles"`
 		}
 		_ = json.Unmarshal(row.Payload, &payload)
 		var autoUpdate string
 		_ = json.Unmarshal(payload.AutoUpdate, &autoUpdate)
-		h := authHost{HostID: row.HostID, Holder: deref(row.Holder), AutoUpdate: autoUpdate}
+		h := authHost{HostID: row.HostID, Holder: deref(row.Holder), AutoUpdate: autoUpdate, TelemetryOnly: slices.Contains(payload.Roles, "telemetry")}
 		s.authMu.Lock()
 		if s.authWrites == 0 && s.authGeneration == generation {
 			if len(s.authHosts) >= 1024 {

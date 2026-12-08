@@ -66,6 +66,16 @@ func readHostDisk(root string) (free, total *float64, source string) {
 		}
 		return free, total, source
 	}
+	return statHostDisk(root)
+}
+
+// Work volume free space is measured at the workspace path, including a mounted WSL volume.
+func hostWorkDisk(path string) *float64 {
+	free, _, _ := statHostDisk(path)
+	return free
+}
+
+func statHostDisk(root string) (free, total *float64, source string) {
 	var fs unix.Statfs_t
 	if unix.Statfs(root, &fs) != nil || fs.Blocks == 0 {
 		return nil, nil, ""

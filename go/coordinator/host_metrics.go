@@ -261,3 +261,40 @@ func hostConsumerSummary(cpu []contract.HostCPUConsumer, ram []contract.HostCons
 	}
 	return summary
 }
+
+// The host and time bounds are parameters. One row per original sample time prevents duplicate delivery from
+// supplying extra evidence. Choose one observation deterministically when duplicates disagree.
+func readHostHealth(ctx context.Context, host string, from, to int64) ([]hostHealthSample, error) {
+	var rows []hostHealthSample
+	if spanStore == nil {
+		return nil, fmt.Errorf("span store unavailable")
+	}
+	err := spanStore.Query(ctx, `SELECT toString(start) AS at, host_id AS HostID, toString(trace_id) AS TraceID,
+		nullIf(attrs['fleet.platform'], '') AS platform,
+		mem_free AS memFree, toFloat64OrNull(attrs['fleet.mem_total']) AS memTotal,
+		toFloat64OrNull(attrs['fleet.swap_used']) AS swapUsed, toFloat64OrNull(attrs['fleet.swap_total']) AS swapTotal,
+		disk_free AS diskFree, toFloat64OrNull(attrs['fleet.work_disk_free']) AS workDiskFree,
+		nullIf(attrs['fleet.memory_pressure_level'], '') AS memoryPressureLevel,
+		toFloat64OrNull(attrs['fleet.psi.memory_some_avg10']) AS memorySomeAvg10,
+		toFloat64OrNull(attrs['fleet.psi.memory_full_avg10']) AS memoryFullAvg10,
+		toFloat64OrNull(attrs['fleet.psi.cpu_some_avg10']) AS cpuSomeAvg10,
+		toFloat64OrNull(attrs['fleet.psi.io_some_avg10']) AS ioSomeAvg10,
+		toFloat64OrNull(attrs['fleet.psi.io_full_avg10']) AS ioFullAvg10,
+		arrayMap(i -> attrs[concat('fleet.top_rss.', toString(i))], range(5)) AS Consumers
+	FROM span WHERE `+executorHeartbeat+`
+		AND ({host:String} = '' OR host_id = {host:String})
+		AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start <= fromUnixTimestamp64Milli({to:Int64})
+	ORDER BY host_id, start, trace_id, span_id LIMIT 1 BY host_id, start`, map[string]string{
+		"host": host, "from": strconv.FormatInt(from, 10), "to": strconv.FormatInt(to, 10),
+	}, &rows)
+	for i := range rows {
+		rows[i].At = chTime(rows[i].At)
+		for _, raw := range rows[i].Consumers {
+			var consumer contract.HostRSSConsumer
+			if json.Unmarshal([]byte(raw), &consumer) == nil && consumer.Command != "" && consumer.ResidentBytes >= 0 {
+				rows[i].TopRss = append(rows[i].TopRss, consumer)
+			}
+		}
+	}
+	return rows, err
+}

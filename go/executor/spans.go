@@ -451,6 +451,9 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	}
 	var pressure contract.HostLoad
 	workers := hostPressure(&pressure, cpu)
+	hb.Set("fleet.platform", platform())
+	hostPressureReadings(hb)
+	recordHostRSS(hb, cpu.topRSS)
 	for k, v := range map[string]*float64{"fleet.swap_used": pressure.SwapUsed, "fleet.swap_total": pressure.SwapTotal,
 		"fleet.mem_compressed": pressure.MemCompressed, "fleet.tmp_used": pressure.TmpUsed, "fleet.tmp_total": pressure.TmpTotal} {
 		if v != nil {
@@ -463,6 +466,9 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	recordHostCPU(hb, pressure.TopCpu, workers)
 	memoryActivity.sample(hb)
 	memoryOnset.record(ctx, hb, time.Now())
+	if pressure.SwapUsed == nil {
+		hb.Set("missing.swap", "unavailable")
+	}
 	if free, _, source := readHostDisk(root); free != nil {
 		hb.DiskFree = free
 		if source != "" {
@@ -470,6 +476,12 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		}
 	} else {
 		hb.Set("missing.disk_free", "unreadable")
+	}
+	work := envOr("FLEET_SESSIONS_ROOT", filepath.Join(root, "sessions"))
+	if free := hostWorkDisk(work); free != nil {
+		hb.Set("fleet.work_disk_free", strconv.FormatFloat(*free, 'f', 0, 64))
+	} else {
+		hb.Set("missing.work_disk_free", "unavailable")
 	}
 	if table, err := processes(); err == nil {
 		// CPU per beat is summed per pid (CPU now minus at the last beat, all of it for a pid started since), so a
@@ -605,6 +617,18 @@ func executionSpan(execution string, l *live) {
 }
 
 // recordHostCPU keeps the JSON intact across the span attribute size boundary.
+func recordHostRSS(hb *obs.Span, consumers []contract.HostRSSConsumer) {
+	if len(consumers) == 0 {
+		hb.Set("missing.top_rss", "no readable process samples")
+	}
+	for i, process := range consumers {
+		data, err := json.Marshal(process)
+		if err == nil && len(data) <= obs.AttrMaxBytes {
+			hb.Set("fleet.top_rss."+strconv.Itoa(i), string(data))
+		}
+	}
+}
+
 func recordHostCPU(hb *obs.Span, top []contract.HostCPUConsumer, workers []int64) {
 	if len(top) == 0 {
 		return
