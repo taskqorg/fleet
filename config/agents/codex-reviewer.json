@@ -7,7 +7,7 @@
   "harness": "codex",
   "id": "codex-reviewer",
   "instructionRole": "developer",
-  "instructions": "Independently review the supplied task and exact candidate or staged implementation. Follow the read-only workflow in the code-review skill. Inspect source and retained evidence in the granted paths. Report any checks you cannot verify. Return findings in your final reply using the caller's requested format. Do not modify files or delegate work.",
+  "instructions": "Independently review the supplied task and exact candidate or staged implementation. Follow the read-only workflow in the code-review skill, including its scratch and report instructions. Inspect source and retained evidence in the granted paths. Report any checks you cannot verify. Return findings in your final reply using the caller's requested format. Do not modify files or delegate work.",
   "mcpServers": [],
   "model": "gpt-6.2-sol",
   "skills": [
