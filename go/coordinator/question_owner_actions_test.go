@@ -48,8 +48,10 @@ func TestOwnerQuestionExecutesVisualPromotion(t *testing.T) {
 		card = got
 	}
 	args := doc{"questionId": card.Id, "answer": approveVisualPromotion}
-	if _, err := asPM("questions_answer", args); err == nil {
-		t.Fatal("Delegated owner authority approved the action")
+	_, err := asPM("questions_answer", args)
+	var refusal *HTTPError
+	if !asHTTP(err, &refusal) || refusal.Code != 403 {
+		t.Fatalf("agent answer to owner action: %v", err)
 	}
 	check := func(wantImpact, wantCard, wantBlocker string, auditCount int) {
 		t.Helper()
@@ -81,7 +83,7 @@ func TestOwnerQuestionExecutesVisualPromotion(t *testing.T) {
 	check("visual", "answered", "withdrawn", 1)
 
 	var retired bool
-	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM audit_log
+	err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM audit_log
 		WHERE target='task:'||$1 AND field='designImpactPromotion' AND value->'retiredSessions' ? $2)`, task, session).Scan(&retired)
 	if err != nil || !retired {
 		t.Fatalf("Earlier writer retirement was not recorded: %t %v", retired, err)

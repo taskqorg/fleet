@@ -422,7 +422,7 @@ test('cancellation withdraws both launch question kinds and preserves other deci
   assert.equal(replay.withdrawal.reason, 'Requested launch withdrawn because the task was cancelled');
 });
 
-test('a coordinator follow-up joins the bot-addressed task blocker (Q-CBZ-411 and Q-CBZ-413)', async () => {
+test('a coordinator follow-up joins and answers the bot-addressed task blocker (Q-CBZ-411, Q-CBZ-413, T-FLT-690)', async () => {
   const projectId = 'hello-world';
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   await op('project_code_set', {projectId, code: 'TCZ'});
@@ -472,12 +472,13 @@ test('a coordinator follow-up joins the bot-addressed task blocker (Q-CBZ-411 an
   assert.deepEqual((await op('questions_list', {taskId: otherTask})).questions, []);
 
   const answer = 'The retained deployment record contains the required response.';
-  const refused = await toolCall(coordinator, 'question_answer', {questionId: original.id, answer});
+  const refused = await toolCall(writer, 'question_answer', {questionId: original.id, answer});
   assert.equal(refused.status, 403);
-  assert.match(refused.body.message, /Only the addressed project PM bot/);
-  await op('question_answer', {questionId: original.id, answer});
+  assert.match(refused.body.message, /The asking execution cannot answer/);
+  await tool(coordinator, 'question_answer', {questionId: original.id, answer});
   const [answered] = await questions();
-  assert.deepEqual([answered.id, answered.state, answered.answer], [original.id, 'answered', answer]);
+  assert.deepEqual([answered.id, answered.state, answered.answer, answered.answeredBy, answered.addressedTo],
+    [original.id, 'answered', answer, 'execution:' + coordinator.executionId, original.addressedTo]);
   assert.deepEqual((await op('questions_list', {taskId, state: 'open'})).questions, []);
   const replay = await tool(coordinator, 'ask', followUp);
   assert.deepEqual([replay.id, replay.state, replay.answer], [original.id, 'answered', answer]);

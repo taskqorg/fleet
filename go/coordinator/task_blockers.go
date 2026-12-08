@@ -41,7 +41,7 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 	if err != nil || data.Blocker != "technical" {
 		return false, err
 	}
-	if allowed, err := technicalBlockerMayAnswer(q, row, data); err != nil || allowed {
+	if allowed, err := technicalBlockerMayWithdrawOrEscalate(q, row, data); err != nil || allowed {
 		return allowed, err
 	}
 	// An admitted delivery pass can withdraw the obsolete blocker even if its timeout handed it over.
@@ -76,7 +76,17 @@ func queuedTechnicalBlockerObsolete(q *Request, m agentQueued) (bool, error) {
 	return botID == "" || deref(row.AddressedTo) != "bot:"+botID, err
 }
 
-func technicalBlockerMayAnswer(q *Request, row db.Question, data questionData) (bool, error) {
+func technicalBlockerAnswerAuthority(q *Request, row db.Question) error {
+	if isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) {
+		return fail(403, "Answering a technical blocker requires project access with write permission")
+	}
+	if row.ExecutionID != nil && q.agent == "execution:"+*row.ExecutionID {
+		return fail(403, "The asking execution cannot answer its own technical blocker")
+	}
+	return nil
+}
+
+func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data questionData) (bool, error) {
 	if humanFleetOwner(q) {
 		return true, nil
 	}

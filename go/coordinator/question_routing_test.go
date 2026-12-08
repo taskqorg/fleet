@@ -87,17 +87,18 @@ func TestTechnicalBlockerProjectPMEligibility(t *testing.T) {
 }
 
 // A policy blocker can look like an incomplete worker turn. Keep the recovery budget untouched until
-// the addressed party answers, then deliver one ordinary continuation even if the answer is replayed.
+// a project actor answers, then deliver one ordinary continuation even if the answer is replayed.
 func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, pm = "hello-world", "invented-project-pm"
 	const pmDirector, worker = "agents@trial.test", "fleet-machine-blocker-fixture"
+	const machineClient = "00000000000000000000000000000000.access"
 	lifecycleSQL(t, e, `INSERT INTO person (email, name, roles, owner, loaded_at)
 		VALUES ($1, $1, ARRAY['operator'], false, now())`, worker)
-	lifecycleSQL(t, e, `INSERT INTO service_grant (name, project_id, request_id, asked_by, role, project_ids,
+	lifecycleSQL(t, e, `INSERT INTO service_grant (name, project_id, request_id, asked_by, role, project_ids, all_projects,
 		approved_at, adopted_at, expires_at, provider_check, binding_check, client_id)
-		VALUES ($1, $2, 'invented-blocker-grant', $3, 'operator', ARRAY[$2], now(), now(), now()+interval '1 hour',
-		'', '', 'invented-blocker-worker.access')`, worker, project, testOwnerEmail)
+		VALUES ($1, $2, 'invented-blocker-grant', $3, 'operator', ARRAY[]::text[], true, now(), now(), now()+interval '1 hour',
+		'', '', $4)`, worker, project, testOwnerEmail, machineClient)
 	if err := e.app.loadMachinePeople(e.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +106,8 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	machineHeaders := e.ownerHeaders()
+	machineHeaders["X-Fleet-Person"] = machineClient
 	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, pmDirector)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
 		VALUES ($1, 1, 'PM', 'Routing', 'pm', '', '', '', 'UTC', false)`, pm)
@@ -122,6 +125,7 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	}{
 		{name: "technical", kind: "technical"},
 		{name: "technical_busy", kind: "technical", busy: true},
+		{name: "technical_owner", kind: "technical"},
 		{name: "product", kind: "product"},
 		{name: "authority", kind: "authority"},
 		{name: "access", kind: "access"},
@@ -225,6 +229,14 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			answer := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
+			if !humanOnly {
+				_, err := e.app.runOp(req, "questions_answer", jsonBytes(answer), nil)
+				var refusal *HTTPError
+				if !asHTTP(err, &refusal) || refusal.Code != 403 {
+					t.Fatalf("answer by the asking run: got %v, want HTTP 403", err)
+				}
+			}
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				ex, err := getExecution(q, run)
 				if err != nil {
@@ -244,7 +256,6 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				t.Fatalf("open blocker = (%s, %d recovery turns, %d executions), %v", state, turns, runs, err)
 			}
 
-			answer := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
 			answerAsPM := func() error {
 				return e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 					q.person, q.agent = q.peopleSnapshot().person(pmDirector), "execution:"+pmRun
@@ -256,11 +267,42 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				if err := answerAsPM(); err == nil {
 					t.Fatal("the PM bot answered an owner blocker")
 				}
+				if status, body := e.callJSON(t, "POST", "/api/ops/question_answer", answer, machineHeaders); status != 403 {
+					t.Fatalf("machine answer to human-only blocker = %d %v", status, body)
+				}
 				e.opInto(t, "question_answer", answer, e.ownerHeaders(), &map[string]any{})
 				e.opInto(t, "question_answer", answer, e.ownerHeaders(), &map[string]any{})
 			} else {
+				operation := "question_answer"
+				if tc.name == "technical_owner" {
+					// Model the stored route after the PM and director response windows expire.
+					holder = testOwnerEmail
+					lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder)
+					operation = "questions_answer"
+				}
 				for range 2 {
-					if err := answerAsPM(); err != nil {
+					if status, body := e.callJSON(t, "POST", "/api/ops/"+operation, answer, machineHeaders); status != 200 {
+						t.Fatalf("machine answer to blocker addressed to %q = %d %v", holder, status, body)
+					}
+				}
+				var answeredBy, retainedHolder string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answered_by, addressed_to FROM question
+					WHERE id=$1 AND state='answered'`, reply.Id).Scan(&answeredBy, &retainedHolder); err != nil ||
+					answeredBy != worker || retainedHolder != holder {
+					t.Fatalf("answer by %q addressed to %q, want %q and %q, %v", answeredBy, retainedHolder, worker, holder, err)
+				}
+				if tc.name == "technical" {
+					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						target := triggerTarget{botID: pm, bot: &botFull{}}
+						target.bot.Id, target.bot.ProjectId, target.bot.Director = pm, project, pmDirector
+						parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, time.Now())
+						if err == nil && !slices.ContainsFunc(parts, func(part threadPart) bool {
+							return part.Text == "question "+reply.Id+" answered on task "+taskID
+						}) {
+							t.Errorf("addressed bot did not receive the answer signal: %v", parts)
+						}
+						return err
+					}); err != nil {
 						t.Fatal(err)
 					}
 				}
