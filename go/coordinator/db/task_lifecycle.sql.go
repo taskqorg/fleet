@@ -818,7 +818,8 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND t.updated_at<=$1::timestamptz
  AND ($2::text IS NULL OR t.id=$2::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
-   AND (e.state IN ('preparing','running','waiting') OR e.updated_at>$1::timestamptz))
+   AND (e.updated_at>$1::timestamptz OR (e.state IN ('preparing','running','waiting')
+    AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.wait_reason IS NOT DISTINCT FROM 'permission'))))
  AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
    WHERE s.task_id=t.id AND e.task_id IS NULL AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting'))
  AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
@@ -1777,18 +1778,21 @@ JOIN LATERAL (
  WHERE e.task_id=s.task_id AND e.session_id=s.id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  ORDER BY e.seq DESC LIMIT 1
 ) last_run ON true
-WHERE s.task_id=$1::text AND s.tombstoned_at IS NULL
+CROSS JOIN LATERAL (
+ SELECT EXISTS (SELECT 1 FROM message m WHERE m.session_id=s.id AND m.request_id=$1::text)
+ OR EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.request_id=$1::text) AS found
+) receipt
+WHERE s.task_id=$2::text AND s.tombstoned_at IS NULL
  AND coalesce(nullif(s.payload->>'role',''),s.payload->'agentConfig'->>'id') IN ('worker','pm')
-ORDER BY (
- EXISTS (SELECT 1 FROM message m WHERE m.session_id=s.id AND m.request_id=$2::text)
- OR EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.request_id=$2::text)
-) DESC, last_run.seq DESC
+ AND ($3::boolean OR coalesce(nullif(s.payload->>'role',''),s.payload->'agentConfig'->>'id')='pm' OR receipt.found)
+ORDER BY receipt.found DESC, last_run.seq DESC
 LIMIT 1
 `
 
 type TaskWakeReplyTargetParams struct {
-	TaskID    string
-	RequestID string
+	RequestID   string
+	TaskID      string
+	AllowWorker bool
 }
 
 type TaskWakeReplyTargetRow struct {
@@ -1799,7 +1803,7 @@ type TaskWakeReplyTargetRow struct {
 
 // An existing receipt keeps its original destination even if a newer session has since run.
 func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTargetParams) (TaskWakeReplyTargetRow, error) {
-	row := q.db.QueryRow(ctx, taskWakeReplyTarget, arg.TaskID, arg.RequestID)
+	row := q.db.QueryRow(ctx, taskWakeReplyTarget, arg.RequestID, arg.TaskID, arg.AllowWorker)
 	var i TaskWakeReplyTargetRow
 	err := row.Scan(&i.SessionID, &i.ExecutionID, &i.DirectedBy)
 	return i, err

@@ -52,6 +52,26 @@ func (q *Queries) DispAbandonRow(ctx context.Context, id string) (DispAbandonRow
 	return i, err
 }
 
+const dispActiveDesigner = `-- name: DispActiveDesigner :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e WHERE e.task_id=$1::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting')
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=$2::text
+)::boolean
+`
+
+type DispActiveDesignerParams struct {
+	TaskID          string
+	DesignerProfile string
+}
+
+func (q *Queries) DispActiveDesigner(ctx context.Context, arg DispActiveDesignerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dispActiveDesigner, arg.TaskID, arg.DesignerProfile)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispArtifactCopies = `-- name: DispArtifactCopies :many
 SELECT store_id,state,last_error,attempts,next_attempt_at,(next_attempt_at IS NULL OR next_attempt_at<=now())::boolean AS due
 FROM artifact_copy WHERE artifact_id=$1

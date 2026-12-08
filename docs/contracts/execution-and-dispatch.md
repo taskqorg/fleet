@@ -4,6 +4,8 @@ Executor readiness, worker model preference, native handoff and closure, and ses
 
 ## Readiness and placement
 
+A Fleet writer that cannot start while a required design selection is absent can wait while a design offer is open or a designer is active. If both are absent, cancel the unplaced writer and wake the task for design and recovery. An unplaced execution waiting on permission past the task idle interval does not count as progress in the liveness audit.
+
 The candidate executor reports startup health after an authenticated poll during journal and worker recovery. Commands wait for recovery. Inventory runs independently. Follow [Self-update](../designs/fleet-self-update.md#34-health-and-rollback).
 
 New task-bound coding workers prefer lower-cost models for [declared routine work](../work-allocation.md#model-classes).

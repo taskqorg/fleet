@@ -1758,6 +1758,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
 						return err
 					}
+					if retired, err := retireOrphanedDesignWriter(q, &queued, pending.reason); err != nil || retired {
+						return err
+					}
 					if deref(e.WaitReason) == "permission" && deref(e.WaitDetail) == pending.reason {
 						return nil
 					}

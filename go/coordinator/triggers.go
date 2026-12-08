@@ -1248,7 +1248,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, now time.Tim
 			if err != nil {
 				return nil, t.ChangeCursor, t.LimitsSignaled, err
 			}
-			if c.Kind != "task" && c.Kind != "delivery" && (s != "" || c.Kind != "execution") {
+			if c.Kind != "task" && c.Kind != "delivery" && (s != "" || c.Kind != "execution" && c.Kind != "question") {
 				seen[string(c.Kind)+c.Id] = true
 			}
 			if s != "" {

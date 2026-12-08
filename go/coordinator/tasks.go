@@ -461,7 +461,7 @@ func cancelTask(q *Request, id string) error {
 }
 
 func cancelTaskWork(q *Request, id string) error {
-	linked, err := q.db().TaskCancelLinkedExecutions(q.ctx(), &id)
+	linked, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
 	if err != nil {
 		return err
 	}

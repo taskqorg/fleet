@@ -12,6 +12,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const answeredQuestionTaskForBot = `-- name: AnsweredQuestionTaskForBot :one
+SELECT coalesce(answered.task_id,'')::text AS task_id FROM question answered
+WHERE answered.id=$1 AND answered.state='answered' AND answered.tombstoned_at IS NULL
+ AND EXISTS (SELECT 1 FROM question pending WHERE pending.task_id=answered.task_id
+   AND pending.state='open' AND pending.tombstoned_at IS NULL
+   AND pending.addressed_to='bot:'||$2::text)
+`
+
+type AnsweredQuestionTaskForBotParams struct {
+	ID    string
+	BotID string
+}
+
+func (q *Queries) AnsweredQuestionTaskForBot(ctx context.Context, arg AnsweredQuestionTaskForBotParams) (string, error) {
+	row := q.db.QueryRow(ctx, answeredQuestionTaskForBot, arg.ID, arg.BotID)
+	var task_id string
+	err := row.Scan(&task_id)
+	return task_id, err
+}
+
 const childSessionIDs = `-- name: ChildSessionIDs :many
 SELECT id FROM session WHERE created_by_session_id = ANY($1::text[])
 `

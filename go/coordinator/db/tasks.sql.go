@@ -376,7 +376,7 @@ func (q *Queries) TaskAgentQuestionProject(ctx context.Context, id string) (stri
 const taskCancelLinkedExecutions = `-- name: TaskCancelLinkedExecutions :many
 WITH roots AS (
  SELECT r.id,r.kind FROM execution r
- WHERE r.task_id= $1 OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= $1))
+ WHERE r.task_id= $2 OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= $2))
 )
 SELECT e.id,e.kind FROM execution e
 WHERE e.state IN ('preparing','running','waiting')
@@ -384,8 +384,16 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
  (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
  e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
 ))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+ AND NOT ($1::timestamptz IS NOT NULL AND e.task_id IS NOT DISTINCT FROM $2
+  AND e.state='preparing' AND e.host_id IS NULL AND e.wait_reason IS NOT DISTINCT FROM 'permission'
+  AND e.updated_at<=$1::timestamptz)
 ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE
 `
+
+type TaskCancelLinkedExecutionsParams struct {
+	IdleBefore pgtype.Timestamptz
+	TaskID     *string
+}
 
 type TaskCancelLinkedExecutionsRow struct {
 	ID   string
@@ -394,8 +402,8 @@ type TaskCancelLinkedExecutionsRow struct {
 
 // The open runs of a task (its own, those of its sessions, delegated children and pipeline steps of its runs), runs
 // first, locked.
-func (q *Queries) TaskCancelLinkedExecutions(ctx context.Context, taskID *string) ([]TaskCancelLinkedExecutionsRow, error) {
-	rows, err := q.db.Query(ctx, taskCancelLinkedExecutions, taskID)
+func (q *Queries) TaskCancelLinkedExecutions(ctx context.Context, arg TaskCancelLinkedExecutionsParams) ([]TaskCancelLinkedExecutionsRow, error) {
+	rows, err := q.db.Query(ctx, taskCancelLinkedExecutions, arg.IdleBefore, arg.TaskID)
 	if err != nil {
 		return nil, err
 	}

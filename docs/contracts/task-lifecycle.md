@@ -29,6 +29,8 @@ The task director or Fleet owner starts stored primary pipelines via `pipeline_r
 
 Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, subject to pending work and contradictory reports at or after merge. Both result sources follow human acceptance policy.
 
+For nonvisual work with known completion requirements, verified installation can settle an abandoned publisher that did not report failure. Link the result to that execution only when managed review evidence identifies it as the publisher of the exact installed head. Prior rejection of the execution or delivery still blocks acceptance.
+
 When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report. The offer retains the publisher's required originals. Named live checks and contradictory reports still gate the offer.
 
 A `visualImpact: nonvisual` declaration classifies the work. It adds no result evidence requirement.
@@ -165,9 +167,9 @@ An idle conversation does not prevent automatic worker start on an otherwise eli
 
 An eligible technical blocker is recorded on its task together with a durable wake in the authorized, unpaused project PM bot's task conversation. If there is no unambiguous eligible PM or no wake can be admitted, return the actionable routing refusal so the asker can use an owner authority or access blocker.
 
-Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest worker or PM when the task is idle. Recovery and delivery decisions use their own paths. An accepted design offered by the Fleet designer advances to [implementation](../design-system/README.md#task-stages). Rework wakes the proposing conversation.
+Answered agent questions and operator decisions durably wake the asker. Without an asking session, a task question wakes the latest eligible worker or PM when the task is idle. A worker is eligible for this fallback once any required design selection exists. Recovery and delivery decisions use their own paths. An accepted design offered by the Fleet designer advances to [implementation](../design-system/README.md#task-stages). Rework wakes the proposing conversation.
 
-An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe.
+An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe. Other open task questions defer replies to the task's own worker. A bot or side conversation can receive its reply while those questions remain open. A bot watching the task also receives a question-answer signal when it has an open question addressed to it on that task.
 
 Pause defers admission until resume. Closed tasks fence admission. An unavailable session or revoked authority requires a recovery decision for linked open work.
 

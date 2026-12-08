@@ -757,7 +757,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 			if report.Outcome == "failed" && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
 				return taskAcceptanceResult{}, fail(409, "The worker reported incomplete work at or after merge")
 			}
-			if !visual && !earlier && deliverySuppliesResult(t, pr) {
+			if !visual && !earlier && deliveryRequirementsKnown(t) {
 				result, supplied, err := installedTaskResult(q, t, pr)
 				if err != nil || supplied {
 					return result, err
@@ -824,15 +824,37 @@ func installedResultArtifactRefused(q *Request, taskID, executionID string, live
 	return false, nil
 }
 
-// Installation can supply the PR result independently of a superseded run.
+// Installation can establish the abandoned publisher's result or supply the PR
+// independently of a superseded run.
 func installedTaskResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, bool, error) {
 	var result taskAcceptanceResult
 	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, false, nil
 	}
-	if err != nil || run.Kind != db.ExecutionKindAgentRun || !idleExecutionNeedsDecision(run) || !deliverySupersedesExecution(pr, run.EndedAt, run.Outcome) {
+	if err != nil || run.Kind != db.ExecutionKindAgentRun {
 		return result, false, err
+	}
+	if run.State == db.ExecutionStateFailed && run.Observation == db.ObservationUnconfirmed &&
+		deref(run.Problem) == "unknown:abandoned" && run.Outcome != "failed" &&
+		!designStageExecution(run) && deref(run.ProjectID) == deref(t.ProjectID) {
+		ref, err := url.Parse(pr.URL)
+		if err == nil && ref.Hostname() != "" && pr.Branch != "" {
+			publisher, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+				ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
+				Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+			})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return result, false, err
+			}
+			if publisher == run.ID {
+				selected, err := installedPublisherArtifacts(q, t, run, pr)
+				return selected, err == nil, err
+			}
+		}
+	}
+	if !deliverySuppliesResult(t, pr) || !idleExecutionNeedsDecision(run) || !deliverySupersedesExecution(pr, run.EndedAt, run.Outcome) {
+		return result, false, nil
 	}
 	requirements, err := artifactRequirement(withTx(q), q.app, run.ID, nil)
 	if err != nil {
@@ -852,6 +874,41 @@ func installedTaskResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccept
 		return result, false, err
 	}
 	return taskAcceptanceResult{delivery: &pr}, true, nil
+}
+
+func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, pr deliveryMergedPR) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return none, err
+	}
+	if !taskSelectsRetainedDelivery(t, req, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+		return none, fail(409, "The retained delivery no longer matches the task requirements.")
+	}
+	rejected, err := deliveryRejectedEarlier(q, t.ID, run.ID, pr)
+	if err != nil {
+		return none, err
+	}
+	if rejected {
+		return none, fail(409, "The delivered result was previously rejected.")
+	}
+	result, err := acceptanceExecutionArtifacts(q, t, run, "")
+	if err != nil {
+		return none, err
+	}
+	if len(result.required) == 0 {
+		required, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+			TaskID: &t.ID, ExecutionID: run.ID,
+		})
+		if err != nil {
+			return none, err
+		}
+		if required {
+			return none, fail(409, retainedResultReconciliation)
+		}
+	}
+	result.delivery = &pr
+	return checkInstalledArtifactRefusals(q, t, &pr, result, nil)
 }
 
 // A reportless tail turn cannot stand in for the exact reviewed publisher or

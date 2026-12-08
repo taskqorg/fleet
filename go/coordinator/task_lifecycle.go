@@ -285,7 +285,20 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	fallback := sid == ""
 	var runDirector string
 	if fallback {
-		target, err := q.db().TaskWakeReplyTarget(q.ctx(), db.TaskWakeReplyTargetParams{TaskID: taskID, RequestID: w.ID})
+		task, err := taskLoad(q, taskID)
+		if errors.Is(err, errNotFound) {
+			return "no task worker or PM session", time.Time{}, nil
+		}
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		selection, err := designSelection(q, task)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		target, err := q.db().TaskWakeReplyTarget(q.ctx(), db.TaskWakeReplyTargetParams{
+			TaskID: taskID, RequestID: w.ID, AllowWorker: !needsDesignSelection(task) || hasDesignSelection(selection),
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "no task worker or PM session", time.Time{}, nil
 		}
@@ -327,10 +340,15 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if t.State == db.TaskStatePaused {
 			return "", now.Add(time.Minute), nil
 		}
-		if reason, err := waitReason(q, taskID); err != nil || reason != "" {
+		side := s != nil && firstString(s.DeliveryID, s.TaskID) != taskID
+		if s != nil && (s.BotID != "" || side) {
+			if blocked, err := openDependency(q, taskID); err != nil || blocked {
+				return "", now.Add(5 * time.Second), err
+			}
+		} else if reason, err := waitReason(q, taskID); err != nil || reason != "" {
 			return "", now.Add(5 * time.Second), err
 		}
-		if fallback || (s != nil && firstString(s.DeliveryID, s.TaskID) != taskID) {
+		if fallback || side {
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID)
 			if err != nil || pending {
 				return "", now.Add(5 * time.Second), err
