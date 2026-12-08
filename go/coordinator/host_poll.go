@@ -215,8 +215,9 @@ type hostHeartbeat struct {
 }
 
 type hostWakeEntry struct {
-	mu sync.Mutex
-	ch chan struct{}
+	mu            sync.Mutex
+	ch            chan struct{}
+	observationMu sync.Mutex
 }
 
 func (e *hostWakeEntry) current() <-chan struct{} {
@@ -1170,9 +1171,8 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 		})
 }
 
-func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {
+func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
 	host := hostOf(q)
-	a.observeLoginPoll(host, b.ActiveAccountLogins)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
@@ -1244,6 +1244,11 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 	stateSig := canonical(obs)
 	storesSig := canonical(stores)
 	outboxSig := pollOutboxSignature(b.Outbox)
+	// Keep the cache check, SQL write and commit callback in order for this
+	// host. The transaction releases its host lock before the callback runs.
+	entry := a.hostWakeEntryFor(host)
+	entry.observationMu.Lock()
+	defer entry.observationMu.Unlock()
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
 	loadObs := hostLoadFromContract(b.Load, now)
 	if loadObs != nil {
@@ -1339,18 +1344,27 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			})
 			return nil
 		}); err != nil {
-			return contract.PollReply{}, err
+			return nil, 0, err
 		}
 	}
+	return pace.target, flushGen, nil
+}
 
+func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {
+	host := hostOf(q)
+	a.observeLoginPoll(host, b.ActiveAccountLogins)
+	target, flushGen, err := a.observeHostPoll(q, b, now)
+	if err != nil {
+		return contract.PollReply{}, err
+	}
 	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
 		return contract.PollReply{}, err
 	}
+	ctx := q.ctx()
 	inventoryDiagnosticAck := recordInventoryDiagnostic(q, host, b)
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
 	var loginCodes []contract.AccountLoginDelivery
-	var err error
 	if wait == 0 {
 		target := flushGen
 		if cur := a.currentDispatchReqGen(); cur > target {
@@ -1398,7 +1412,7 @@ replyNow:
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
 	}
-	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, Target: pace.target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
 	if pollWantsDiagnosis(q, host) {
 		reply.Diagnose = ptr(true)
 	}

@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"fleet/contract"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // T-FLT-141: rejection of a start acknowledgement or a control receipt is
@@ -273,9 +278,7 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		app: e.app, r: httptest.NewRequest("POST", "/api/hosts/poll?wait=1ms", nil).WithContext(e.ctx),
 		host: &authHost{HostID: "windows", Holder: testOwnerEmail}, body: jsonBytes(report),
 	}
-	if _, err := e.app.pollOnce(q, &report, firstPoll.UnixMilli()); err != nil {
-		t.Fatal(err)
-	}
+	pollThroughCommit(t, e, q, &report, firstPoll.UnixMilli())
 	poll(nil)
 	poll(nil)
 	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)
@@ -301,6 +304,73 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "succeeded" {
 		t.Fatalf("after receipt: state=%q, err=%v", state, err)
+	}
+}
+
+// Pause the queued observation after PostgreSQL commits, before the
+// heartbeat cache callback. A competing flush must still be excluded.
+func pollThroughCommit(t *testing.T, e *testCoordEnv, q *Request, report *contract.PollRequest, now int64) {
+	t.Helper()
+	committed, resume := make(chan struct{}), make(chan struct{})
+	cfg := e.appStore.pool.Config()
+	cfg.ConnConfig.Tracer = pollCommitBarrier{committed: committed, resume: resume}
+	traced, err := pgxpool.NewWithConfig(e.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer traced.Close()
+	original := e.appStore.pool
+	e.appStore.pool = traced
+	defer func() { e.appStore.pool = original }()
+
+	done := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	var pollErr error
+	go func() {
+		defer close(done)
+		_, pollErr = e.app.pollOnce(q, report, now)
+	}()
+	defer func() {
+		release()
+		<-done
+	}()
+	select {
+	case <-committed:
+	case <-done:
+		t.Fatalf("poll exited before its commit: %v", pollErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not commit")
+	}
+	entry := e.app.hostWakeEntryFor(report.HostId)
+	if entry.observationMu.TryLock() {
+		entry.observationMu.Unlock()
+		t.Fatal("a competing observation could write before the committed snapshot reaches the heartbeat cache")
+	}
+	release()
+	<-done
+	if pollErr != nil {
+		t.Fatal(pollErr)
+	}
+}
+
+type pollCommitBarrier struct {
+	committed chan struct{}
+	resume    <-chan struct{}
+}
+
+func (pollCommitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (b pollCommitBarrier) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil || data.CommandTag.String() != "COMMIT" {
+		return
+	}
+	select {
+	case <-b.committed:
+	default:
+		close(b.committed)
+		<-b.resume
 	}
 }
 
