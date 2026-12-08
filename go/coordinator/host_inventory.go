@@ -392,7 +392,9 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		return inventoryKeep, err
 	}
 	if r.TaskTerminal || r.BotSubjectClosed {
-		if err := markSessionArchived(q, &s); err != nil {
+		// Closing work has already authorized this coordinator-owned
+		// action, including when the closer cannot edit the session.
+		if err := unscopedNoVal(q, func() error { return markSessionArchived(q, &s) }); err != nil {
 			return inventoryKeep, err
 		}
 	}
