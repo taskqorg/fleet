@@ -1,0 +1,49 @@
+-- name: ReviewResultAdd :execrows
+INSERT INTO review_result_work(execution_id,status)
+SELECT e.id, sqlc.arg(status)
+FROM execution e JOIN session s ON s.id=e.session_id
+WHERE e.id=sqlc.arg(execution_id) AND s.created_by_session_id IS NOT NULL
+  AND s.payload->'branch'='false'::jsonb
+  AND (s.payload->>'preset'='review' OR s.payload->>'role'='reviewer' OR s.payload->>'reviewChoice'<>'')
+ON CONFLICT (execution_id) DO UPDATE SET status=EXCLUDED.status
+WHERE review_result_work.delivered_at IS NULL AND review_result_work.status IS DISTINCT FROM EXCLUDED.status;
+
+-- name: ReviewResultsDue :many
+SELECT execution_id, attempts FROM review_result_work
+WHERE delivered_at IS NULL AND next_attempt_at <= sqlc.arg(due_at)
+ORDER BY next_attempt_at, execution_id LIMIT sqlc.arg(batch_size);
+
+-- name: ReviewResultGet :one
+SELECT w.*, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
+FROM review_result_work w WHERE w.execution_id=$1;
+
+-- name: ReviewResultReserveArtifact :one
+UPDATE review_result_work SET artifact_id=COALESCE(artifact_id,sqlc.arg(artifact_id))
+WHERE execution_id=sqlc.arg(execution_id)
+RETURNING artifact_id;
+
+-- name: ReviewResultDelivered :exec
+UPDATE review_result_work SET delivered_at=now() WHERE execution_id=$1;
+
+-- name: ReviewFinalReply :one
+-- Prefer a native final reply. For harnesses without a final marker, use the last complete
+-- assistant message of a successful turn and leave partial progress out of failed results.
+WITH messages AS (
+  SELECT event_seq, seq,
+    CASE WHEN type='result' AND payload #>> '{data,fleetNormalized,completed}'='true'
+           AND jsonb_typeof(payload #> '{data,result}')='string'
+         THEN NULLIF(payload #>> '{data,result}', '') END AS native_reply,
+    CASE WHEN payload #>> '{data,item,phase}'='final_answer' THEN true ELSE false END AS final_item,
+    (SELECT string_agg(b->>'markdown', E'\n\n' ORDER BY position)
+     FROM jsonb_array_elements(CASE
+       WHEN jsonb_typeof(payload #> '{data,fleetNormalized,blocks}')='array'
+       THEN payload #> '{data,fleetNormalized,blocks}' ELSE '[]'::jsonb END) WITH ORDINALITY AS msg(b,position)
+     WHERE b->>'kind'='text' AND b->>'role'='agent') AS blocks
+  FROM event
+  WHERE execution_id=sqlc.arg(execution_id) AND NOT delta
+    AND COALESCE(payload #>> '{data,item,phase}', 'final_answer')='final_answer'
+)
+SELECT COALESCE(native_reply,blocks)::text AS reply FROM messages
+WHERE btrim(COALESCE(native_reply,blocks)) <> ''
+  AND (native_reply IS NOT NULL OR final_item OR sqlc.arg(completed)::bool)
+ORDER BY (native_reply IS NOT NULL OR final_item) DESC, event_seq DESC NULLS LAST, seq DESC LIMIT 1;

@@ -460,7 +460,7 @@
   },
   {
     "name": "artifact_save",
-    "description": "Store a regular file with a link count of one as an artifact of this execution now. Pass a path relative to the working area (worktree), or an expanded absolute path under that area, the run's $TMPDIR or $FLEET_INPUT_DIR. Symlinks below these roots and .. path components are refused. If an ordinary /tmp path is refused, copy the file into the run's $TMPDIR and pass the resulting absolute path. A files_get download path works as returned. required=true makes the run wait for storage. FLEET_OUTPUT_DIR is collected when the run ends.",
+    "description": "Store an artifact of this execution now. To save inline UTF-8 text, pass text, name and media_type without path. This works in read-only sessions. To save a regular file with a link count of one, pass a path relative to the working area (worktree), or an expanded absolute path under that area, the run's $TMPDIR or $FLEET_INPUT_DIR. Symlinks below these roots and .. path components are refused. If an ordinary /tmp path is refused, copy the file into the run's $TMPDIR and pass the resulting absolute path. A files_get download path works as returned. required=true makes the run wait for storage. FLEET_OUTPUT_DIR is collected when the run ends.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -473,6 +473,9 @@
         "path": {
           "type": "string"
         },
+        "text": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
@@ -483,9 +486,6 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "path"
-      ],
       "additionalProperties": false
     }
   },

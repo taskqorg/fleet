@@ -1935,6 +1935,16 @@ type ResourceWorkScope struct {
 	FirstPendingAt *time.Time
 }
 
+type ReviewResultWork struct {
+	ExecutionID   string
+	Status        string
+	ArtifactID    *string
+	DeliveredAt   *time.Time
+	Attempts      int32
+	NextAttemptAt time.Time
+	LastError     *string
+}
+
 type RouteDecision struct {
 	ID          int64
 	ExecutionID string

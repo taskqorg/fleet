@@ -409,6 +409,10 @@ A previous-release executor can establish harness availability through an observ
 
 A reset requests a fresh quota reading. A temporary quota or capacity wait retains one execution. Dispatch rechecks placement and atomically binds the selected profile and harness to its first native start. Retries use the existing request or step identity. Continuations keep the bound profile.
 
+When a detached Review started by another Fleet execution ends, Fleet stores its final reply verbatim as a Markdown result of the reviewing execution, even when the reviewer made no artifact tool call. The creating execution and session establish requester provenance. The artifact is linked to the requesting task when it belongs to the same project, and otherwise to the review's task when present. The requester receives the stored artifact ID in the child completion notice and can use `artifact_get` or list by task or review execution with `artifact_list`.
+
+Result delivery survives coordinator restarts and retries store or delivery failures. A terminal review without a final reply opens a missing-result Problem and wakes the requester with the gap. A failed result delivery opens a separate Problem for the requesting session. Both include the review and requester session IDs. Delivery Problems close when the result is stored and the requester can retrieve it.
+
 ### Attachments
 
 A message may carry files. Owner decision of 2026-11-17; the control is the [composer](../design-system/controls/composer.md).

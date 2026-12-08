@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fleet/contract"
 	"io"
+	mimetype "mime"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,6 +138,7 @@ func insideParts(workdir string, parts []string) []string {
 // only text and booleans, and a value passed on keeps its type.
 type artifactArgs struct {
 	Path        *string   `json:"path"`
+	Text        *string   `json:"text"`
 	Name        jsonValue `json:"name"`
 	MediaType   jsonValue `json:"media_type"`
 	Required    bool      `json:"required"`
@@ -147,13 +149,9 @@ type artifactArgs struct {
 	Cursor      jsonValue `json:"cursor"`
 }
 
-func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error) {
-	if q.Path == nil {
-		return nil, refusal("path must be a file inside your working area")
-	}
-	path := *q.Path
+func artifactFile(ctx *delegationContext, path string) (*os.File, string, error) {
 	if ctx.Workdir == nil {
-		return nil, refusal("workdir")
+		return nil, "", refusal("workdir")
 	}
 	workdir := *ctx.Workdir
 	parts := pathParts(path)
@@ -182,22 +180,61 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 		}
 	}
 	if len(parts) == 0 {
-		return nil, refusal("path must be a file inside your working area")
+		return nil, "", refusal("path must be a file inside your working area")
 	}
 	f, err := openInside(workdir, parts)
 	if err != nil && rooted {
-		return nil, refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
+		return nil, "", refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, err
+		f.Close()
+		return nil, "", err
 	}
 	if !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return nil, refusal("path must be a regular file with one link")
+		f.Close()
+		return nil, "", refusal("path must be a regular file with one link")
+	}
+	return f, strings.Join(parts, "/"), nil
+}
+
+func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error) {
+	if (q.Path == nil) == (q.Text == nil) {
+		return nil, refusal("pass exactly one of path or text")
+	}
+	name, _ := valStr(q.Name)
+	media, _ := valStr(q.MediaType)
+	var input io.Reader
+	if q.Text != nil {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(media) == "" {
+			return nil, refusal("inline text requires name and media_type")
+		}
+		base, params, err := mimetype.ParseMediaType(media)
+		if err != nil || base == "" || !strings.Contains(base, "/") {
+			return nil, refusal("invalid media_type")
+		}
+		if charset, set := params["charset"]; set && !strings.EqualFold(charset, "utf-8") {
+			return nil, refusal("inline text uses UTF-8")
+		} else if !set && strings.HasPrefix(base, "text/") {
+			media += "; charset=utf-8"
+		}
+		input = strings.NewReader(*q.Text)
+	} else {
+		file, pathName, err := artifactFile(ctx, *q.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		input = file
+		if name == "" {
+			name = pathName
+		}
+		if media == "" {
+			media = mime(pathName)
+		}
 	}
 	key := newID()
 	if ctx.Spool == nil {
@@ -212,36 +249,34 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 	if err != nil {
 		return nil, err
 	}
-	_, err = io.Copy(out, f)
+	queued := false
+	defer func() {
+		if !queued {
+			os.Remove(spool)
+		}
+	}()
+	_, err = io.Copy(out, input)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return nil, err
 	}
-	name := strings.Join(parts, "/")
-	body := M{"path": spool, "spool": true, "previews": true, "name": name, "mediaType": mime(name), "executionId": ctx.ExecutionId.V, "required": q.Required}
-	declared := name
-	if truth(q.Name.V) {
-		body["name"] = q.Name.V
-		declared, _ = valStr(q.Name)
-	}
-	if truth(q.MediaType.V) {
-		body["mediaType"] = q.MediaType.V
-	}
+	body := M{"path": spool, "spool": true, "previews": true, "name": name, "mediaType": media, "executionId": ctx.ExecutionId.V, "required": q.Required}
 	if err := db.tx(func(x execer) error {
 		if _, err := x.Exec("INSERT INTO transfers(id,kind,body,created_at) VALUES(?,'upload',?,?)", key, enc(body), nowMs()); err != nil {
 			return err
 		}
 		if q.Required {
 			execution, _ := ctx.execution()
-			decl := contract.ArtifactDeclareRequest{HostId: str0(ctx.HostId), ExecutionId: execution, Name: declared}
+			decl := contract.ArtifactDeclareRequest{HostId: str0(ctx.HostId), ExecutionId: execution, Name: name}
 			return queueTo(x, contract.RouteArtifactsDeclare, decl)
 		}
 		return nil
 	}); err != nil {
 		return nil, dbe(err)
 	}
+	queued = true
 	r, err := wait(db.DB, "transfers", key, 30, true)
 	if err != nil {
 		return nil, err
@@ -277,6 +312,11 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 	var result any
 	var err error
 	if name == "artifact_save" {
+		for k, isText := range text {
+			if isText != (spec.Properties[k].Type == "string") {
+				return mcpText(M{"error": "artifact tool refused: invalid type for " + k}, &yes), nil
+			}
+		}
 		result, err = artifactSave(ctx, args, db)
 	} else {
 		key := newID()

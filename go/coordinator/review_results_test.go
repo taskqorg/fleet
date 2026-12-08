@@ -1,0 +1,167 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"fleet/contract"
+)
+
+// A terminal native review must deliver its exact report without an artifact tool call.
+// A missing reply or failed store must be visible on both sides of the handoff.
+func TestDetachedReviewResultDelivery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "review-host"
+	hostAuth := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	var objects sync.Map
+	var failWrite bool
+	var storeLock sync.Mutex
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			storeLock.Lock()
+			down := failWrite
+			storeLock.Unlock()
+			if down {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			objects.Store(r.URL.Path, string(body))
+			return
+		}
+		body, ok := objects.Load(r.URL.Path)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(body.(string))))
+		if r.Method == http.MethodGet {
+			io.WriteString(w, body.(string))
+		}
+	}))
+	t.Cleanup(store.Close)
+	oldSecrets, oldLocations := storeSecretsDir, defaultLocations
+	storeSecretsDir, defaultLocations = t.TempDir(), []string{host}
+	t.Cleanup(func() { storeSecretsDir, defaultLocations = oldSecrets, oldLocations })
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, "review-result.key"), []byte(`{"accessKeyId":"invented","secretAccessKey":"invented"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO store (id,host_id,bucket,endpoint,state)
+		VALUES ('review-result',$1,'fleet',$2,'reachable')`, host, store.URL)
+	var task contract.TaskCreateReply
+	e.opInto(t, "task_create", doc{"title": "Review result fixture", "projectId": "hello-world"}, e.ownerHeaders(), &task)
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,task_id) VALUES ('requester','hello-world',$1)`, task.Id)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,session_id,project_id,task_id,host_id)
+		VALUES ('requesting-run','agent_run','running','requester','hello-world',$1,$2)`, task.Id, host)
+
+	seedReview := func(run, access string) string {
+		t.Helper()
+		session, command := run+"-session", run+"-start"
+		lifecycleSQL(t, e, `INSERT INTO session (id,project_id,created_by_session_id,created_by_execution_id,payload)
+			VALUES ($1,'hello-world','requester','requesting-run',$2)`, session,
+			jsonBytes(doc{"preset": "review", "role": "reviewer", "access": access, "branch": false}))
+		lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,session_id,project_id,host_id,harness,started_at)
+			VALUES ($1,'agent_run','running','confirmed',$2,'hello-world',$3,'codex',now())`, run, session, host)
+		lifecycleSQL(t, e, `INSERT INTO command (id,execution_id,session_id,project_id,host_id,kind,status)
+			VALUES ($1,$2,$3,'hello-world',$4,'start','started')`, command, run, session, host)
+		return command
+	}
+	checkProblems := func(run string, want int) {
+		t.Helper()
+		var count int
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem
+			WHERE state='open' AND cause=ANY($1::text[]) AND data->>'requesterSessionId'='requester'
+			AND data->>'requesterExecutionId'='requesting-run' AND data->>'sessionId'=$2`,
+			[]string{reviewResultCause(run), reviewRequesterCause(run)}, run+"-session").Scan(&count)
+		if err != nil || count != want {
+			t.Fatalf("open Problems for %s: got %d, want %d (%v)", run, count, want, err)
+		}
+	}
+	checkWake := func(run, contains string) {
+		t.Helper()
+		var message string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM queued_message
+			WHERE session_id='requester' AND request_id=$1`, "wake:"+run).Scan(&message)
+		if err != nil || !strings.Contains(message, contains) {
+			t.Fatalf("wake for %s: %q (%v)", run, message, err)
+		}
+	}
+	runResult := func(run string, attempts int32) error {
+		return kitOf(e.app).runOne(e.ctx, reviewResultQueue, &kitClaim{Key: run, Attempts: int(attempts), Guard: []any{attempts}})
+	}
+
+	const run = "detached-review"
+	command := seedReview(run, "read")
+	const report = "## Verdict\n\nPass — geprüft.\n"
+	replayNativeEvent(t, e, hostAuth, host, run, "item.completed", 1,
+		fmt.Sprintf(`{"item":{"type":"agent_message","phase":"final_answer"},"fleetNormalized":{"blocks":[{"kind":"text","role":"agent","markdown":%q}]}}`, report))
+	replayNativeEvent(t, e, hostAuth, host, run, "item.completed", 2,
+		`{"item":{"type":"agent_message","phase":"commentary"},"fleetNormalized":{"blocks":[{"kind":"text","role":"agent","markdown":"progress"}]}}`)
+	replayLaunchReceipt(t, e, hostAuth, host, command, run, contract.ReceiptStatusCompleted, "")
+
+	storeLock.Lock()
+	failWrite = true
+	storeLock.Unlock()
+	if err := runResult(run, 0); err == nil {
+		t.Fatal("store outage was treated as delivered")
+	}
+	checkProblems(run, 2)
+	var reservedID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT artifact_id FROM review_result_work WHERE execution_id=$1`, run).Scan(&reservedID); err != nil {
+		t.Fatal(err)
+	}
+	storeLock.Lock()
+	failWrite = false
+	storeLock.Unlock()
+	if err := runResult(run, 1); err != nil {
+		t.Fatal(err)
+	}
+	replayLaunchReceipt(t, e, hostAuth, host, command, run, contract.ReceiptStatusCompleted, "")
+	if err := runResult(run, 0); err != nil {
+		t.Fatal(err)
+	}
+	checkProblems(run, 0)
+
+	req := contract.HostArtifactListRequest{HostId: host, ExecutionId: "requesting-run",
+		Filter: &contract.HostArtifactListFilter{TaskId: &task.Id}}
+	code, body := e.callJSON(t, "POST", contract.RouteArtifactsList.Path, req, hostAuth)
+	var listed contract.HostArtifactListReply
+	if err := json.Unmarshal(jsonBytes(body), &listed); code != http.StatusOK || err != nil {
+		t.Fatalf("requester's task artifact listing returned %d: %v (%v)", code, body, err)
+	}
+	if len(listed.Artifacts) != 1 || listed.Artifacts[0].State != "stored" || listed.Artifacts[0].Name != "review-reply.md" {
+		t.Fatalf("task has no single stored review result: %+v", listed.Artifacts)
+	}
+	id := listed.Artifacts[0].Id
+	if id != reservedID {
+		t.Fatalf("storage retry changed artifact ID from %s to %s", reservedID, id)
+	}
+	content, err := readArtifact(e.app, id)
+	if err != nil || string(content) != report {
+		t.Fatalf("stored review: %q (%v)", content, err)
+	}
+	checkWake(run, id)
+
+	const missing = "missing-review"
+	command = seedReview(missing, "write")
+	replayLaunchReceipt(t, e, hostAuth, host, command, missing, contract.ReceiptStatusUnknown, "")
+	checkProblems(missing, 1)
+	replayLaunchReceipt(t, e, hostAuth, host, command, missing, contract.ReceiptStatusFailed, "")
+	if err := runResult(missing, 0); err != nil {
+		t.Fatal(err)
+	}
+	checkProblems(missing, 2)
+	checkWake(missing, "no final review reply")
+}
