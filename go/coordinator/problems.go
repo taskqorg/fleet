@@ -747,6 +747,16 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if p.Phase == "snoozed" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is snoozed")
 	}
+	if r.SiteAccessTargets != nil {
+		return askProblemSiteAccess(q, p, r, session)
+	}
+	if (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
+		if covered, err := problemSiteAccessDecision(q, p, nil); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		} else if covered.ID != "" {
+			return reusedSiteAccessDecision(q, p, covered), nil
+		}
+	}
 	if p.QuestionID != nil {
 		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
 			return contract.ProblemEscalateReply{}, err
@@ -811,6 +821,10 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 	if existing.ID != "" {
 		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
 	}
+	return createProblemDecision(q, p, ask, holder)
+}
+
+func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
 	qid, err := askQuestionAs(q, ask)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err

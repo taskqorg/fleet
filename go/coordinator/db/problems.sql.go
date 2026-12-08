@@ -818,6 +818,63 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 	return err
 }
 
+const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+WHERE project_id = $1::text AND kind = 'operator_decision'
+  AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
+  AND (
+    (cardinality($2::text[]) > 0
+      AND data->'siteAccessKeys' ?| $2::text[]
+      AND (state = 'open' OR (state = 'answered' AND answer = $3::text)))
+    OR (cardinality($2::text[]) = 0 AND data->>'problemId' = $4::text
+      AND state = 'answered' AND answer = $3::text)
+  )
+ORDER BY (data->'siteAccessKeys' ?& $2::text[]) DESC, asked_at DESC, id
+LIMIT 1
+`
+
+type ProblemSiteAccessDecisionParams struct {
+	ProjectID string
+	Keys      []string
+	Approval  string
+	ProblemID string
+}
+
+func (q *Queries) ProblemSiteAccessDecision(ctx context.Context, arg ProblemSiteAccessDecisionParams) (Question, error) {
+	row := q.db.QueryRow(ctx, problemSiteAccessDecision,
+		arg.ProjectID,
+		arg.Keys,
+		arg.Approval,
+		arg.ProblemID,
+	)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const problemStallExists = `-- name: ProblemStallExists :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ $1::text)
 `

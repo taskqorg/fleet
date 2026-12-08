@@ -30,6 +30,7 @@ type telegramDecisionData struct {
 	Approval              *approvalScope                         `json:"approval"`
 	DeliveryAuthority     *contract.DeliveryAuthorityDecision    `json:"deliveryAuthority"`
 	Access                json.RawMessage                        `json:"access"`
+	SiteAccessKeys        []string                               `json:"siteAccessKeys"`
 	BudgetAsk             json.RawMessage                        `json:"budgetAsk"`
 	Escalation            string                                 `json:"escalation"`
 	ArtifactIDs           []string                               `json:"artifactIds"`
@@ -51,7 +52,7 @@ func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecis
 
 func telegramOnlyAct(kind string, options []byte, data telegramDecisionData) bool {
 	return kind == "secret" || data.Approval == nil &&
-		(data.Access != nil || data.BudgetAsk != nil || data.Escalation == "only-you" && len(tgChoices(options)) == 0)
+		(data.Access != nil || len(data.SiteAccessKeys) > 0 || data.BudgetAsk != nil || data.Escalation == "only-you" && len(tgChoices(options)) == 0)
 }
 
 func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData) *Person {
@@ -619,6 +620,8 @@ func telegramFleetLink(path, id string) string {
 
 func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
 	switch {
+	case len(data.SiteAccessKeys) > 0:
+		return telegramFleetLink("/home?question=", row.ID)
 	case data.StallTaskCode != "":
 		return telegramFleetLink("/tasks/", data.StallTaskCode)
 	case data.BudgetAsk != nil:
