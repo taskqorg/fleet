@@ -266,8 +266,13 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				keepProviderStage = cached.observedAt.Before(existing.openObservedAt)
 			}
 			if existing.branch != "" && keepProviderStage {
+				newerOpen := recovery != nil && strings.EqualFold(deref(rec.State), "open") &&
+					openRecoveryDeliveryStage(existing.stage) && b == existing.branch &&
+					validCommitSHA(head) && head == existing.head && openObservedAt.After(existing.openObservedAt)
 				stage, b, head = existing.stage, existing.branch, existing.head
-				openObservedAt = existing.openObservedAt
+				if !newerOpen {
+					openObservedAt = existing.openObservedAt
+				}
 			} else if cached.observedAt.IsZero() && (deliveryInFlight(stage) || recovery != nil && stage == contract.DeliveryStagePrOpen) {
 				stage = ""
 			}
@@ -284,7 +289,9 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		if !observedAt.After(existing.observedAt) {
 			observedAt = existing.observedAt
 		}
-		if recovery != nil && openRecoveryDeliveryStage(stage) && observedAt.After(retainedObservedAt) &&
+		newerRetainedObservation := observedAt.After(retainedObservedAt) ||
+			observedAt.Equal(retainedObservedAt) && openObservedAt.After(retainedOpenSince)
+		if recovery != nil && openRecoveryDeliveryStage(stage) && newerRetainedObservation &&
 			recovery.matchesRetained(repoKey, rec.Number, b, head) {
 			retainedStage, retainedOpenSince, retainedObservedAt = stage, openObservedAt, observedAt
 		}
