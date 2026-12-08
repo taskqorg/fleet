@@ -89,8 +89,9 @@ func socketPath(home, part string) string {
 }
 
 // Listen uses a service-private directory. Only the service user and the
-// privileged updater can request a drain.
-func Listen(ctx context.Context, part string, gate *Gate, idle func(context.Context) (bool, error)) error {
+// privileged updater can request a drain. activateIdle is the executor's
+// readiness for in-place replacement; nil uses idle.
+func Listen(ctx context.Context, part string, gate *Gate, idle, activateIdle func(context.Context) (bool, error)) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -101,7 +102,10 @@ func Listen(ctx context.Context, part string, gate *Gate, idle func(context.Cont
 	if part == "executor" {
 		// Only an activation lease may replace the poller. A restart lease
 		// fences the same process until the service manager stops it.
-		return listen(ctx, socketPath(home, activate), gate, idle, true)
+		if activateIdle == nil {
+			activateIdle = idle
+		}
+		return listen(ctx, socketPath(home, activate), gate, activateIdle, true)
 	}
 	return nil
 }

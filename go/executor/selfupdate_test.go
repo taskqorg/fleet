@@ -82,7 +82,7 @@ func TestUpdateDrainReapsOrphanedLaunch(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			if err := updatedrain.Listen(ctx, "executor", &e.updateDrain, e.updateIdle); err != nil {
+			if err := updatedrain.Listen(ctx, "executor", &e.updateDrain, e.updateIdle, e.activateIdle); err != nil {
 				t.Fatal(err)
 			}
 			if idle, err := e.updateIdle(ctx); err != nil || idle {
@@ -185,5 +185,101 @@ func TestLocalUpdateState(t *testing.T) {
 		if st.Last == nil || st.Last.State != "ok" || st.Last.Version != "1.261111.0" || (st.FirstExecutorProbe != nil) != c.known {
 			t.Fatalf("update state for probe %s: %+v", c.probe, st)
 		}
+	}
+}
+
+// A running turn lives in a detached worker and must not hold in-place replacement; work a restart would lose must.
+func TestActivateIdleKeepsLiveRuns(t *testing.T) {
+	const open = `{"executionId":"execution"}`
+	for _, c := range []struct {
+		name              string
+		command           string // "" for no command row
+		terminal          bool
+		launch, worker    bool
+		extra             string
+		activate, restart bool
+	}{
+		{name: "running turn", command: open, launch: true, worker: true, activate: true},
+		{name: "turn finished, worker still up", command: open, terminal: true, launch: true, worker: true, activate: true},
+		{name: "undelivered events of a running turn", command: open, launch: true, worker: true, extra: "INSERT INTO outbox(route,body) VALUES('/events','{}')", activate: true},
+		{name: "command still preparing", command: open},
+		{name: "worker gone", command: open, launch: true},
+		{name: "launch without command", launch: true, worker: true},
+		{name: "required transfer", command: open, launch: true, worker: true, extra: "INSERT INTO transfers(id,kind,body,created_at) VALUES('t','artifact','{}',0)"},
+		{name: "nothing open", activate: true, restart: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := journal(t)
+			defer db.Close()
+			root, err := os.MkdirTemp("/tmp", "fleet-activate-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(root)
+			t.Setenv("HOME", root)
+			e := &executor{db: db, ex: db, root: root}
+			insert := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.Exec(query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.command != "" {
+				insert("INSERT INTO commands(id,body,terminal) VALUES('command',?,?)", c.command, c.terminal)
+			}
+			if c.launch {
+				insert("INSERT INTO launches(execution,command,session) VALUES('execution','command','session')")
+				wdir := workerDirFor(root, "execution")
+				if err := os.MkdirAll(wdir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.Create(filepath.Join(wdir, "worker.lock"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if c.worker {
+					if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c.extra != "" {
+				insert(c.extra)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if got, err := e.activateIdle(ctx); err != nil || got != c.activate {
+				t.Errorf("activateIdle=%t, want %t, err=%v", got, c.activate, err)
+			}
+			if got, err := e.updateIdle(ctx); err != nil || got != c.restart {
+				t.Errorf("updateIdle=%t, want %t, err=%v", got, c.restart, err)
+			}
+			if err := updatedrain.Listen(ctx, "executor", &e.updateDrain, e.updateIdle, e.activateIdle); err != nil {
+				t.Fatal(err)
+			}
+			if !c.activate || c.restart {
+				return
+			}
+			// The activation lease seals with the turn still running; the restart lease does not.
+			conn, err := net.Dial("unix", filepath.Join(root, ".fleet-update", "activate.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			wire := bufio.NewReader(conn)
+			if ack, err := wire.ReadString('\n'); err != nil || ack != "draining\n" {
+				t.Fatalf("drain acknowledgement %q, err=%v", ack, err)
+			}
+			if result, err := wire.ReadString('\n'); err != nil || result != "ready\n" {
+				t.Fatalf("drain result %q, err=%v", result, err)
+			}
+			if !e.updateDrain.CanSelfExec() {
+				t.Error("sealed activation lease does not permit self-exec")
+			}
+		})
 	}
 }

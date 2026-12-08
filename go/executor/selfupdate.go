@@ -205,3 +205,40 @@ func (e *executor) updateIdle(ctx context.Context) (bool, error) {
 		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, contract.RouteSpans.Path).Scan(&busy)
 	return !busy, err
 }
+
+// activateIdle is readiness for in-place replacement of the poller. Runs live in detached workers, and the next
+// poller reattaches each launch whose worker holds its lock (reconcileProcesses), so a running turn does not hold the
+// update. What a restart would lose still holds it: an open command with no launch (it is still being prepared), a
+// launch without its command or without a live worker (the process loop reaps or finishes it first), and a required
+// transfer. Outbox rows are durable and the next poller delivers them.
+func (e *executor) activateIdle(ctx context.Context) (bool, error) {
+	var busy bool
+	if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c WHERE c.terminal=0
+			AND NOT EXISTS(SELECT 1 FROM launches l WHERE l.execution=json_extract(c.body,'$.executionId')))
+		OR EXISTS(SELECT 1 FROM launches l WHERE NOT EXISTS(SELECT 1 FROM commands c WHERE c.id=l.command))
+		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`).Scan(&busy); err != nil || busy {
+		return false, err
+	}
+	rs, err := e.db.QueryContext(ctx, "SELECT execution FROM launches")
+	if err != nil {
+		return false, err
+	}
+	var executions []string
+	for rs.Next() {
+		var x string
+		if err := rs.Scan(&x); err != nil {
+			rs.Close()
+			return false, err
+		}
+		executions = append(executions, x)
+	}
+	if err := rs.Close(); err != nil {
+		return false, err
+	}
+	for _, x := range executions {
+		if alive, _ := workerLockAlive(workerDirFor(e.root, x)); !alive {
+			return false, nil
+		}
+	}
+	return true, nil
+}
