@@ -377,7 +377,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		stage, err := retainedRecoveryActionStage(q, t, action)
 		if err != nil {
 			return err
-		} else if taskDeliveryPending(stage) {
+		} else if taskDeliveryPending(stage) || ((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage)) {
 			return errRecoveryDeliveryPending
 		}
 	}

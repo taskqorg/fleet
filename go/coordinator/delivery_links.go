@@ -20,6 +20,7 @@ type recoveryDeliveryScope struct {
 	retainedStage                contract.DeliveryStage
 	retainedOpenSince            time.Time
 	retainedClosedAt             time.Time
+	retainedForgeClosedAt        time.Time
 }
 
 func (s *recoveryDeliveryScope) matchesRetained(repo string, number int64, branch, head string) bool {
@@ -45,7 +46,8 @@ func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recov
 
 func openRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
 	switch stage {
-	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi:
+	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
+		contract.DeliveryStagePrFailed, contract.DeliveryStageMqFailed:
 		return true
 	}
 	return false
@@ -138,22 +140,25 @@ func taskDeliveryActivity(q *Request, taskIDs []string) (map[string]contract.Del
 
 func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservations bool, recovery *recoveryDeliveryScope) (map[string]contract.DeliveryStage, error) {
 	type pr struct {
-		repo       string
-		number     int64
-		branch     string
-		head       string
-		source     string
-		stage      contract.DeliveryStage
-		delivery   contract.DeliveryItem
-		repoKey    string
-		observedAt time.Time
+		repo           string
+		number         int64
+		branch         string
+		head           string
+		source         string
+		stage          contract.DeliveryStage
+		delivery       contract.DeliveryItem
+		repoKey        string
+		observedAt     time.Time
+		openObservedAt time.Time
 	}
 	byKey := map[string]pr{}
-	var closedAt, retainedOpenSince time.Time
+	var closedAt, retainedOpenSince, retainedObservedAt time.Time
 	var retainedKey string
 	var retainedStage contract.DeliveryStage
 	if recovery != nil {
 		retainedOpenSince = recovery.retainedOpenSince
+		retainedObservedAt = retainedOpenSince
+		closedAt = recovery.retainedForgeClosedAt
 		retainedStage = recovery.retainedStage
 		if recovery.retainedRepo != "" {
 			retainedKey = recovery.retainedRepo + "#" + strconv.FormatInt(recovery.retainedNumber, 10)
@@ -174,7 +179,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				if !listed && r.ci.OpenListComplete && r.ci.OpenListReadAt.After(closedAt) {
 					closedAt = r.ci.OpenListReadAt
 				}
-				if r.problem != "" && !r.checkedAt.Before(retainedOpenSince) {
+				if openRecoveryDeliveryStage(retainedStage) && r.problem != "" && !r.checkedAt.Before(retainedObservedAt) {
 					retainedStage = contract.DeliveryStagePrOpen
 				}
 			}
@@ -189,15 +194,19 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				// GitLab queue CI also depends on auto-merge from the open-list sample.
 				queueFromOpenList := stage == contract.DeliveryStageMqWait ||
 					(stage == contract.DeliveryStageMqCi && deref(it.Provider) == string(contract.PublishingProviderGitlab))
-				if (queueFromOpenList || recovery != nil && openRecoveryDeliveryStage(stage)) && !r.ci.OpenListReadAt.IsZero() {
+				if (queueFromOpenList || recovery != nil && stage == contract.DeliveryStagePrOpen) && !r.ci.OpenListReadAt.IsZero() {
 					observedAt = r.ci.OpenListReadAt
+				}
+				openObservedAt := observedAt
+				if recovery != nil && openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() {
+					openObservedAt = r.ci.OpenListReadAt
 				}
 				head := deref(it.HeadSha)
 				if recovery != nil && openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() &&
 					recovery.matchesRetained(repoKey, it.Number, b, head) {
 					// The retained row can be written after the open list was read.
 					retainedStage = stage
-					retainedOpenSince = r.ci.OpenListReadAt
+					retainedOpenSince, retainedObservedAt = openObservedAt, observedAt
 				}
 				// In recovery, order positive observations by the last successful read.
 				if useCurrentObservations && recovery == nil && r.problem != "" {
@@ -205,7 +214,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
 					repo: it.Repo, number: it.Number, branch: b, head: head, stage: stage,
-					delivery: it, repoKey: repoKey, observedAt: observedAt,
+					delivery: it, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt,
 				}
 			}
 		}
@@ -223,6 +232,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		existing := byKey[key]
 		b := deref(rec.Branch)
 		head := deref(rec.HeadSha)
+		openObservedAt := cached.observedAt
 		if b == "" {
 			b = existing.branch
 		}
@@ -253,6 +263,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 			}
 			if existing.branch != "" && !cached.observedAt.After(existing.observedAt) {
 				stage, b, head = existing.stage, existing.branch, existing.head
+				openObservedAt = existing.openObservedAt
 			} else if cached.observedAt.IsZero() && (deliveryInFlight(stage) || recovery != nil && stage == contract.DeliveryStagePrOpen) {
 				stage = ""
 			}
@@ -269,18 +280,18 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		if !observedAt.After(existing.observedAt) {
 			observedAt = existing.observedAt
 		}
-		if recovery != nil && openRecoveryDeliveryStage(stage) && observedAt.After(retainedOpenSince) &&
+		if recovery != nil && openRecoveryDeliveryStage(stage) && observedAt.After(retainedObservedAt) &&
 			recovery.matchesRetained(repoKey, rec.Number, b, head) {
-			retainedStage, retainedOpenSince = stage, observedAt
+			retainedStage, retainedOpenSince, retainedObservedAt = stage, openObservedAt, observedAt
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
 			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage,
-				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt}
+				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt}
 		}
 	}
 	pubMu.Unlock()
 	out := map[string]contract.DeliveryStage{}
-	if retainedKey != "" &&
+	if retainedKey != "" && openRecoveryDeliveryStage(retainedStage) &&
 		(closedAt.IsZero() || closedAt.Before(retainedOpenSince)) &&
 		(recovery.retainedClosedAt.IsZero() || recovery.retainedClosedAt.Before(retainedOpenSince)) {
 		out[recovery.taskID] = retainedStage
@@ -292,7 +303,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	branches, sources := make([]string, 0, len(byKey)), []string{}
 	for key, p := range byKey {
 		if key == retainedKey && openRecoveryDeliveryStage(p.stage) &&
-			!closedAt.IsZero() && !p.observedAt.After(closedAt) {
+			!closedAt.IsZero() && !p.openObservedAt.After(closedAt) {
 			continue
 		}
 		prs = append(prs, p)
@@ -343,7 +354,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					return nil, err
 				}
 			}
-			if !retiredAt.IsZero() && !p.observedAt.After(retiredAt) {
+			if !retiredAt.IsZero() && !p.openObservedAt.After(retiredAt) {
 				continue
 			}
 		}

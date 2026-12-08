@@ -2453,12 +2453,18 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 		reopened        bool
 		gitLabList      string
 		wantPending     bool
+		wantActiveCI    bool
 	}{
 		{name: "snapshot open", snapshot: contract.DeliveryStagePrOpen, wantPending: true},
 		{name: "snapshot draft", snapshot: contract.DeliveryStagePrOpen, draft: true, wantPending: true},
 		{name: "retained open", proof: contract.DeliveryStagePrOpen, wantPending: true},
 		{name: "combined draft", snapshot: contract.DeliveryStagePrOpen, proof: contract.DeliveryStagePrOpen, draft: true, wantPending: true},
 		{name: "active CI", snapshot: contract.DeliveryStagePrCi, wantPending: true},
+		{name: "later successful CI observation beats earlier publisher status", snapshot: contract.DeliveryStagePrCi,
+			proof: contract.DeliveryStagePrCi, published: "OPEN", wantPending: true, wantActiveCI: true},
+		{name: "open snapshot with failed checks", snapshot: contract.DeliveryStagePrFailed, wantPending: true},
+		{name: "open snapshot with failed merge queue", snapshot: contract.DeliveryStageMqFailed, wantPending: true},
+		{name: "retained open request with failed checks", proof: contract.DeliveryStagePrFailed, wantPending: true},
 		{name: "queue wait", snapshot: contract.DeliveryStageMqWait, wantPending: true},
 		{name: "queue CI", snapshot: contract.DeliveryStageMqCi, wantPending: true},
 		{name: "release", proof: contract.DeliveryStageReleasing, wantPending: true},
@@ -2585,14 +2591,25 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 						Stage: string(contract.DeliveryStagePrOpen), State: &tc.published,
 					}
 					key := publishingRecordKey(observationProject, rec)
+					observedAt := time.Now()
+					if tc.wantActiveCI {
+						rec.Branch, rec.HeadSha, rec.ChecksState = ptr("fleet/"+sid), ptr(strings.Repeat("a", 40)), ptr("completed")
+						observedAt = now.Add(time.Second)
+					}
 					pubMu.Lock()
-					pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: time.Now()}
+					pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt}
 					pubMu.Unlock()
 					t.Cleanup(func() {
 						pubMu.Lock()
 						delete(pubRecords, key)
 						pubMu.Unlock()
 					})
+				}
+				if tc.wantActiveCI {
+					stage, err := pendingRecoveryDeliveryStage(q, task)
+					if err != nil || stage != contract.DeliveryStagePrCi {
+						t.Errorf("delivery stage = %q, %v, want active CI", stage, err)
+					}
 				}
 				for _, lock := range []bool{false, true} {
 					for _, action := range []string{"retry", "fail", "offer"} {
