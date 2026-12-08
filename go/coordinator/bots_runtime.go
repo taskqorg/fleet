@@ -125,13 +125,14 @@ func applyBotContext(p *contract.StartPayload, bc *botExecutionContext) {
 
 func resolvePersonLive(q *Request, email string) (*Person, error) {
 	if q.tx != nil {
-		var p *Person
-		var err error
-		if value, ok := txLockStates.Load(q.tx); ok && value.(*txLockState).write {
-			p, err = resolveAccessShareTx(q.ctx(), q.tx, email)
-		} else {
-			p, err = resolveAccessTx(q.ctx(), q.tx, email)
-		}
+		// The caller's row scope can hide the recipient's roster and grants.
+		// Restore it before checking project access or admitting any wake.
+		p, err := unscoped(q, func() (*Person, error) {
+			if txWrites(q.tx) {
+				return resolveAccessShareTx(q.ctx(), q.tx, email)
+			}
+			return resolveAccessTx(q.ctx(), q.tx, email)
+		})
 		var he *HTTPError
 		if asHTTP(err, &he) && he.Code == 403 {
 			return nil, nil

@@ -83,54 +83,113 @@ func TestTechnicalBlockerProjectPMEligibility(t *testing.T) {
 func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, pm = "hello-world", "invented-project-pm"
-	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, testOwnerEmail)
+	const pmDirector, worker = "agents@trial.test", "fleet-machine-blocker-fixture"
+	lifecycleSQL(t, e, `INSERT INTO person (email, name, roles, owner, loaded_at)
+		VALUES ($1, $1, ARRAY['operator'], false, now())`, worker)
+	lifecycleSQL(t, e, `INSERT INTO service_grant (name, project_id, request_id, asked_by, role, project_ids,
+		approved_at, adopted_at, expires_at, provider_check, binding_check, client_id)
+		VALUES ($1, $2, 'invented-blocker-grant', $3, 'operator', ARRAY[$2], now(), now(), now()+interval '1 hour',
+		'', '', 'invented-blocker-worker.access')`, worker, project, testOwnerEmail)
+	if err := e.app.loadMachinePeople(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	workerPerson, err := e.app.resolveAccess(e.ctx, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, pmDirector)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
 		VALUES ($1, 1, 'PM', 'Routing', 'pm', '', '', '', 'UTC', false)`, pm)
 	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ('invented-other-pm', $1, $2, 1)`, project, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
-		VALUES ('invented-other-pm', 1, 'Other PM', 'Routing', 'pm', '', '', '', 'UTC', false)`)
-	lifecycleSQL(t, e, `INSERT INTO youtrack_binding (id, project_id, bot_id, instance, remote_project_id, remote_project_key,
-		issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms)
-		VALUES ('invented-binding', $1, $2, 'example.test', 'invented-project', 'INV', '{}',
-		'invented-bot-user', 'invented-reviewer', $3, 'invented-digest', 0, 0)`, project, pm, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
+		VALUES ('invented-other-pm', 1, 'Other PM', 'Routing', 'pm', '', '', '{"problems":{"system":true}}')`)
 	pmSession, pmRun := newID(), newID()
-	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, directed_by, bot_id) VALUES ($1, $2, $3, $4)`, pmSession, project, testOwnerEmail, pm)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, directed_by, bot_id) VALUES ($1, $2, $3, $4)`, pmSession, project, pmDirector, pm)
 	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id) VALUES ($1, $2, 'agent_run', 'running', $3, $4)`,
 		pmRun, project, pmSession, pm)
 
-	for _, kind := range []string{"technical", "product", "authority", "access"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		busy       bool
+	}{
+		{name: "technical", kind: "technical"},
+		{name: "technical_busy", kind: "technical", busy: true},
+		{name: "product", kind: "product"},
+		{name: "authority", kind: "authority"},
+		{name: "access", kind: "access"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			taskID, sid, run := newID(), newID(), newID()
-			lifecycleTask(t, e, taskID, sid, run, "running")
-			lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, taskID, project)
-			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
-			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
-			if kind == "technical" {
-				lifecycleSQL(t, e, `INSERT INTO youtrack_task (instance, issue_id, binding_id, project_id, task_id,
-					decision_ms, assignment_ms, assignment_authorized, issue_updated_ms)
-					VALUES ('example.test', 'invented-issue', 'invented-binding', $1, $2, 0, 0, true, 0)`, project, taskID)
-			}
-			var reply contract.QuestionAskReply
-			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-				q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
-				args := jsonBytes(doc{
-					"projectId": project, "taskId": taskID, "requestId": "invented-blocker-" + kind,
-					"blocker": kind, "text": "Which prerequisite should this invented task use?",
-				})
-				out, err := e.app.runOp(q, "question_ask", args, nil)
+			lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, directed_by)
+				VALUES ($1, $2, 'Blocker fixture', 'in_progress', $3)`, taskID, project, worker)
+			lifecycleSQL(t, e, `INSERT INTO session (id, project_id, task_id, directed_by) VALUES ($1, $2, $3, $4)`,
+				sid, project, taskID, worker)
+			lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, observation, project_id, task_id, session_id, directed_by, started_at)
+				VALUES ($1, 'agent_run', 'running', 'confirmed', $2, $3, $4, $5, now())`, run, project, taskID, sid, worker)
+			req := scopedRequest(e.ctx, e.app, workerPerson)
+			req.agent = "execution:" + run
+			req.agentRunProject = project
+			args := jsonBytes(doc{
+				"projectId": project, "taskId": taskID, "requestId": "invented-blocker-" + tc.name,
+				"blocker": tc.kind, "text": "Which prerequisite should this invented task use?",
+			})
+			askBlocker := func() (contract.QuestionAskReply, error) {
+				out, err := e.app.runOp(req, "question_ask", args, nil)
 				if err != nil {
+					return contract.QuestionAskReply{}, err
+				}
+				return out.(contract.QuestionAskReply), nil
+			}
+			if tc.name == "technical" {
+				expectRefusal := func(reason string) {
+					t.Helper()
+					_, err := askBlocker()
+					var refusal *HTTPError
+					if !asHTTP(err, &refusal) || refusal.Code != 409 {
+						t.Fatalf("%s: got %v, want HTTP 409", reason, err)
+					}
+					var questions int
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1`, taskID).Scan(&questions); err != nil || questions != 0 {
+						t.Fatalf("%s: refusal left %d questions, %v", reason, questions, err)
+					}
+				}
+				lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{}' WHERE bot_id='invented-other-pm'`)
+				expectRefusal("two equally eligible PMs")
+				lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{"problems":{"system":true}}' WHERE bot_id='invented-other-pm'`)
+				lifecycleSQL(t, e, `DELETE FROM person_grant WHERE email=$1 AND object_kind='*'`, pmDirector)
+				expectRefusal("PM director's grant revoked in the database")
+				lifecycleSQL(t, e, `INSERT INTO person_grant (email, object_kind, object_id) VALUES ($1, '*', '*')`, pmDirector)
+			}
+			if tc.busy {
+				var conversation agentSession
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					bot, err := readBotFull(q, pm)
+					if err != nil {
+						return err
+					}
+					conversation, err = botConversation(q, &bot, "task:"+taskID)
 					return err
+				}); err != nil {
+					t.Fatal(err)
 				}
-				reply = out.(contract.QuestionAskReply)
-				replay, err := e.app.runOp(q, "question_ask", args, nil)
-				if err == nil && replay.(contract.QuestionAskReply).Id != reply.Id {
-					t.Error("replaying the blocker request created another question")
+				lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id, directed_by)
+					VALUES ($1, $2, 'agent_run', 'running', $3, $4, $5)`, newID(), project, conversation.ID, pm, pmDirector)
+				var refusal *HTTPError
+				_, err := e.app.runOp(req, "message_send", jsonBytes(doc{
+					"sessionId": conversation.ID, "requestId": "invented-direct-send", "text": "Direct send",
+				}), nil)
+				if !asHTTP(err, &refusal) || refusal.Code != 403 {
+					t.Fatalf("the worker's direct message to the PM conversation returned %v, want HTTP 403", err)
 				}
-				return err
-			}); err != nil {
+			}
+			reply, err := askBlocker()
+			if err != nil {
 				t.Fatal(err)
 			}
-			holder, humanOnly := testOwnerEmail, kind != "technical"
+			if replay, err := askBlocker(); err != nil || replay.Id != reply.Id {
+				t.Fatalf("blocker replay = %q, %v, want %q", replay.Id, err, reply.Id)
+			}
+			holder, humanOnly := testOwnerEmail, tc.kind != "technical"
 			if !humanOnly {
 				holder = "bot:" + pm
 			}
@@ -142,8 +201,10 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				t.Fatalf("stored route = (%q, %q, %t), reply = %q, error = %v", storedHolder, storedTask, storedHumanOnly, deref(reply.AddressedTo), err)
 			}
 			var pmWakes int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM message m JOIN session s ON s.id=m.session_id
-				WHERE m.request_id=$1 AND s.bot_id=$2 AND s.subject=$3`, "blocker:"+reply.Id, pm, "task:"+taskID).Scan(&pmWakes); err != nil ||
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session s JOIN
+				(SELECT session_id, request_id FROM message WHERE NOT $4
+				 UNION ALL SELECT session_id, request_id FROM queued_message WHERE $4 AND state='queued') m ON m.session_id=s.id
+				WHERE m.request_id=$1 AND s.bot_id=$2 AND s.subject=$3`, "blocker:"+reply.Id, pm, "task:"+taskID, tc.busy).Scan(&pmWakes); err != nil ||
 				(humanOnly && pmWakes != 0) || (!humanOnly && pmWakes != 1) {
 				t.Fatalf("direct PM wakes = %d, owner-only=%t, %v", pmWakes, humanOnly, err)
 			}
@@ -175,11 +236,11 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				t.Fatalf("open blocker = (%s, %d recovery turns, %d executions), %v", state, turns, runs, err)
 			}
 
-			args := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
+			answer := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
 			answerAsPM := func() error {
 				return e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-					q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+pmRun
-					_, err := e.app.runOp(q, "questions_answer", jsonBytes(args), nil)
+					q.person, q.agent = q.peopleSnapshot().person(pmDirector), "execution:"+pmRun
+					_, err := e.app.runOp(q, "questions_answer", jsonBytes(answer), nil)
 					return err
 				})
 			}
@@ -187,8 +248,8 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				if err := answerAsPM(); err == nil {
 					t.Fatal("the PM bot answered an owner blocker")
 				}
-				e.opInto(t, "question_answer", args, e.ownerHeaders(), &map[string]any{})
-				e.opInto(t, "question_answer", args, e.ownerHeaders(), &map[string]any{})
+				e.opInto(t, "question_answer", answer, e.ownerHeaders(), &map[string]any{})
+				e.opInto(t, "question_answer", answer, e.ownerHeaders(), &map[string]any{})
 			} else {
 				for range 2 {
 					if err := answerAsPM(); err != nil {
