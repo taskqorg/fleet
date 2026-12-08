@@ -146,6 +146,8 @@ Audit of 2026-11-26: 502 worktree directories held 24 GB of the 26.6 GB in the t
 
 A session is **settled** when it has no execution in `preparing`, `running` or `waiting`, no pending command, no open question, and every artifact of its executions is stored or failed. A terminal execution's unconfirmed observation records uncertainty about its outcome. It does not by itself establish live work. Both delivery and inventory use the same eligibility check. The executor's journal protects unresolved processes and pending commands at removal time.
 
+Execution reconciliation moves a stranded start receipt to `unknown` when the execution is already terminal and its own start command has a retained process-close event. The closed process therefore stops blocking settlement. A later terminal receipt can still settle the command.
+
 A settled session qualifies for teardown on these triggers:
 
 | Run kind | Trigger |
@@ -155,6 +157,8 @@ A settled session qualifies for teardown on these triggers:
 | Pipeline step session | the step's execution has ended; no turn continues a step, so nothing waits for delivery; `deleteBranch: true` |
 | Session archived | archive (built), including the Idle archive below |
 | Project chat without task | Idle archive: no turn, message or execution for `sessions.idleArchiveDays` (default 7, owner decision 2026-11-26), no live execution and no open question; the session is archived as `session_archive` does it, by Fleet (`actor.kind = system`), and unarchive brings it back |
+
+The Idle archive takes one ordered snapshot of eligible sessions and rechecks eligibility before archiving each session in its own transaction. A row that fails records its session and reason. The pass continues with later rows, and the next pass can retry the failed row.
 
 **Retained outputs.** Delivery and inventory carry the same verified output state. Before removing untracked `worktree/output`, match each local file to a retained artifact by relative path, size and SHA-256. Treat missing, changed or unreadable bytes as a keep with a reason. Retry legacy uncommitted keeps through the ordinary teardown command when retention evidence and workspace ownership are available. For a project with `data: personal` ([project access](fleet-project-access.md#personal-data)) the run's `output/` and its fetched inputs are removed at run end, after the upload is queued, whatever the upload's outcome: a failed upload is a `personal-output` problem, not a copy left on disk. A `personal` project's step worktree goes at step end even when `keepWhen` would keep it for `uncommitted`, since steps write no tracked work.
 
@@ -180,6 +184,10 @@ When teardown reports `output-unverified`, inventory counts the workspace as kep
 When teardown confirms that a branched workspace has a different symbolic HEAD or is detached, it reports `worktree-branch-mismatch` and keeps the worktree. For that launch, inventory counts the workspace as kept until its host observes the expected symbolic branch in that workspace in a scan started after the refusal. Delivery uses the same keep and leaves the retry to inventory. An unavailable Git probe reports `worktree-branch-probe-failed` and remains eligible for retry. Legacy `worktree-branch-unknown` receipts are ambiguous and remain eligible for a guarded attempt to classify them. A missing observation cannot reopen a confirmed mismatch. A retry rechecks current branch and ownership on the host and applies the ordinary artifact, source and unpushed-work guards before removal.
 
 There is no per-worktree round trip. The coordinator keeps the latest inventory per host (counts and bytes per answer) for the `leftovers` rule and the System screen. Removals land in the `host.cleanup` span (`trigger: sweep`).
+
+Complete inventories retain the worktree count per closed-task session in the existing host observation. Operators can match those observed sessions to that host's teardown receipts to diagnose keeps and missing requests. A partial census leaves this evidence absent.
+
+The executor's local sweep also releases prunable Git registrations for missing Fleet worktrees under its session roots. It applies the [working-area recovery guard](../execution-continuity.md#working-areas) and reports released and retained registrations in the same cleanup span.
 
 #### Personal output attribution
 

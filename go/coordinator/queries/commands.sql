@@ -54,6 +54,20 @@ SELECT host_id::text AS host_id, count(*)::int AS n FROM command WHERE status='p
 -- An execution's commands in creation order (transport_inspect).
 SELECT id, kind, status FROM command WHERE execution_id=$1 ORDER BY seq;
 
+-- name: CommandsWithStrandedStartReceipt :many
+-- The exact command's process has closed and the execution is already terminal.
+SELECT c.id::text
+FROM command c JOIN execution e ON e.id = c.execution_id AND e.host_id = c.host_id
+WHERE c.kind = 'start' AND c.status IN ('accepted', 'started') AND c.tombstoned_at IS NULL
+  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.tombstoned_at IS NULL
+  AND (sqlc.narg('command_id')::text IS NULL OR c.id = sqlc.narg('command_id')::text)
+  AND EXISTS (
+    SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.type = 'process.closed'
+      AND NOT ev.delta AND ev.tombstoned_at IS NULL
+      AND ev.id = 'event:' || e.id || ':' || c.id || '-' || ev.event_seq::text
+  )
+ORDER BY c.id;
+
 -- name: NativeSpawnFirstFailure :one
 -- Observations compare with the first durably settled failure of this launch generation.
 SELECT coalesce((

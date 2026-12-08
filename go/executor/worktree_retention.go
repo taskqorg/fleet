@@ -208,37 +208,39 @@ func keepWorktreeSource(dir, w, session string, status []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return retainWorktreeTrees(func(args ...string) (string, error) { return teardownGit(w, args...) }, session, head, tree, staged, nil)
+}
+
+func retainWorktreeTrees(git func(...string) (string, error), session, head, tree, staged string, history []string) (string, error) {
 	commit := func(tree string, parents ...string) (string, error) {
 		args := []string{"-c", "user.name=Fleet", "-c", "user.email=fleet@localhost", "commit-tree", tree, "-m", "Fleet retained worktree " + session}
 		for _, parent := range parents {
 			args = append(args, "-p", parent)
 		}
-		return teardownGit(w, args...)
+		return git(args...)
 	}
-	stagedCommit, err := commit(staged, head)
-	if err != nil {
-		return "", err
-	}
-	saved, err := commit(tree, head, stagedCommit)
+	stagedCommit, err := commit(staged, append([]string{head}, history...)...)
 	if err != nil {
 		return "", err
 	}
 	ref := "refs/fleet-kept/" + session
-	prior, err := teardownGit(w, "rev-parse", "--verify", "--quiet", ref)
+	parents := []string{head, stagedCommit}
+	prior, err := git("rev-parse", "--verify", "--quiet", ref)
 	if err == nil {
 		// Retain earlier recovery snapshots on later turns in the same session.
-		saved, err = commit(tree, head, stagedCommit, prior)
-		if err != nil {
-			return "", err
-		}
+		parents = append(parents, prior)
 	} else {
 		prior = strings.Repeat("0", len(head))
 	}
-	if _, err := teardownGit(w, "update-ref", ref, saved, prior); err != nil {
+	saved, err := commit(tree, parents...)
+	if err != nil {
 		return "", err
 	}
-	read, err := teardownGit(w, "rev-parse", ref+"^{tree}", ref+"^2^{tree}")
-	if err != nil || read != tree+"\n"+staged {
+	if _, err := git("update-ref", ref, saved, prior); err != nil {
+		return "", err
+	}
+	read, err := git("rev-parse", ref, ref+"^1", ref+"^{tree}", ref+"^2^{tree}")
+	if err != nil || read != strings.Join([]string{saved, head, tree, staged}, "\n") {
 		return "", errors.New("retained Git ref verification failed")
 	}
 	return ref, nil

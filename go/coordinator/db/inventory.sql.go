@@ -54,25 +54,25 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 const idleSessionsToArchive = `-- name: IdleSessionsToArchive :many
 SELECT s.id::text FROM session s
 WHERE s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.pipeline_run_id IS NULL AND s.task_id IS NULL AND s.bot_id IS NULL
-  AND s.created_at < $1
-  AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.session_id = s.id AND (e.state IN ('preparing', 'running', 'waiting') OR coalesce(e.ended_at, e.updated_at) >= $1))
-  AND NOT EXISTS(SELECT 1 FROM message m WHERE m.session_id = s.id AND m.updated_at >= $1)
+  AND ($1::text IS NULL OR s.id = $1::text)
+  AND s.created_at < $2
+  AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.session_id = s.id AND (e.state IN ('preparing', 'running', 'waiting') OR coalesce(e.ended_at, e.updated_at) >= $2))
+  AND NOT EXISTS(SELECT 1 FROM message m WHERE m.session_id = s.id AND m.updated_at >= $2)
   AND NOT EXISTS(SELECT 1 FROM command c WHERE c.session_id = s.id AND c.status IN ('pending', 'accepted', 'started'))
   AND NOT EXISTS(SELECT 1 FROM question x WHERE x.session_id = s.id AND x.state = 'open')
-ORDER BY s.created_at
-LIMIT $2
+ORDER BY s.created_at, s.id
 `
 
 type IdleSessionsToArchiveParams struct {
-	Before *time.Time
-	Lim    int32
+	SessionID *string
+	Before    *time.Time
 }
 
 // Sessions the Idle archive takes (docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind): open,
 // not a pipeline step, no task, not a bot's thread (bots keep their own continuity), no live execution, no pending command, no open question, and no message, turn or
 // execution since @before.
 func (q *Queries) IdleSessionsToArchive(ctx context.Context, arg IdleSessionsToArchiveParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, idleSessionsToArchive, arg.Before, arg.Lim)
+	rows, err := q.db.Query(ctx, idleSessionsToArchive, arg.SessionID, arg.Before)
 	if err != nil {
 		return nil, err
 	}

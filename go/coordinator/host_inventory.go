@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"regexp"
 	"slices"
@@ -35,6 +36,7 @@ type inventorySummary struct {
 	Kept                 int64               `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
 	Deferred             int64               `json:"deferred"`
 	TerminalKeep         *int64              `json:"terminalKeep,omitempty"`
+	ClosedTaskWorktrees  *map[string]int     `json:"closedTaskWorktrees,omitempty"`
 	OutputOnlyLeftovers  *int64              `json:"outputOnlyLeftovers,omitempty"`
 	Personal             map[string]int64    `json:"personal,omitempty"`   // personal projects: worktrees still holding output/
 	PersonalOutputTraces map[string][]string `json:"personalOutputTraces"` // nil on reports without workspace evidence
@@ -133,6 +135,8 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		projects := map[string]*contract.HostDiskProject{}
 		var terminalKeep, outputOnlyLeftovers int64
 		outputOnlyComplete := measuredAll
+		closedComplete := measuredAll
+		closedWorktrees := map[string]int{}
 		for _, r := range rows {
 			p := projects[r.ProjectID]
 			if p == nil {
@@ -141,6 +145,13 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			p.Bytes += bytes[r.ID]
 			p.Worktrees++
+			if r.Known && r.TaskTerminal {
+				if n := len(workspaces[r.ID]); n > 0 {
+					closedWorktrees[r.ID] = n
+				} else {
+					closedComplete = false
+				}
+			}
 			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID])
 			if err != nil {
 				return err
@@ -171,6 +182,9 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		}
 		if measuredAll {
 			summary.TerminalKeep = &terminalKeep
+		}
+		if closedComplete {
+			summary.ClosedTaskWorktrees = &closedWorktrees
 		}
 		if outputOnlyComplete {
 			summary.OutputOnlyLeftovers = &outputOnlyLeftovers
@@ -436,21 +450,37 @@ func idleArchivePass(ctx context.Context, a *App) error {
 	var ids []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
-		ids, err = q.db().IdleSessionsToArchive(q.ctx(), db.IdleSessionsToArchiveParams{Before: &before, Lim: 100})
+		ids, err = q.db().IdleSessionsToArchive(q.ctx(), db.IdleSessionsToArchiveParams{Before: &before})
 		return err
 	}); err != nil {
 		return err
 	}
+	var failures int
+	var firstFailure error
 	for _, id := range ids {
-		err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			_, err := sessionArchive(q, id)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := a.store.Write(ctx, nil, []string{GLOBAL, "session:" + id}, func(q *Request) error {
+			eligible, err := q.db().IdleSessionsToArchive(q.ctx(), db.IdleSessionsToArchiveParams{Before: &before, SessionID: &id})
+			if err != nil || len(eligible) == 0 {
+				return err
+			}
+			_, err = sessionArchive(q, id)
 			return err
 		})
-		if he := (*HTTPError)(nil); errors.As(err, &he) {
-			continue // became active in between (409): left for the next pass
-		} else if err != nil {
-			return err
+		if err != nil && ctx.Err() == nil {
+			log.Printf("idle-archive: session %s: %v", id, err)
+			if he := (*HTTPError)(nil); !errors.As(err, &he) {
+				failures++
+				if firstFailure == nil {
+					firstFailure = err
+				}
+			}
 		}
+	}
+	if failures != 0 {
+		return fmt.Errorf("idle archive failed for %d sessions: %w", failures, firstFailure)
 	}
 	return nil
 }
