@@ -1719,6 +1719,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if cur.State != db.QuestionStateOpen {
 		return nil, fail(409, "Question withdrawn")
 	}
+	if cur.Kind == db.QuestionKindAcceptance && deref(cur.AskedBy) == retiredRecoveryOfferActor {
+		return nil, errRetiredRecoveryOffer
+	}
 	if autoStall {
 		if err := kitLock(q, DISPATCH); err != nil {
 			return nil, err

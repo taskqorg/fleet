@@ -49,6 +49,12 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.project_id IS NOT DISTINCT FROM t.project_id
  AND ($1::text IS NULL OR t.id=$1::text)
  AND $2::text[] IS NULL
+UNION ALL
+SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason
+FROM question q
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
+ AND ($1::text IS NULL OR q.task_id=$1::text)
+ AND $2::text[] IS NULL
 ) decision
 WHERE decision.seq > $3::bigint
  AND ($4::bigint IS NULL OR decision.seq <= $4::bigint)
@@ -75,6 +81,7 @@ type StaleLifecycleDecisionsRow struct {
 // A generated stall card can have only a problemId and stall key, without question.task_id.
 // The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
 // The validated question target stays fixed when the asking conversation attaches to another task.
+// Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
 func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycleDecisionsParams) ([]StaleLifecycleDecisionsRow, error) {
 	rows, err := q.db.Query(ctx, staleLifecycleDecisions,
 		arg.TaskID,

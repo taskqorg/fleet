@@ -444,6 +444,13 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.project_id IS NOT DISTINCT FROM t.project_id
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND sqlc.narg(problem_ids)::text[] IS NULL
+UNION ALL
+-- Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
+SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason
+FROM question q
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
+ AND (sqlc.narg(task_id)::text IS NULL OR q.task_id=sqlc.narg(task_id)::text)
+ AND sqlc.narg(problem_ids)::text[] IS NULL
 ) decision
 WHERE decision.seq > sqlc.arg(after_seq)::bigint
  AND (sqlc.narg(through_seq)::bigint IS NULL OR decision.seq <= sqlc.narg(through_seq)::bigint)

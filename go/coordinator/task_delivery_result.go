@@ -1140,6 +1140,10 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	})
 }
 
+const retiredRecoveryOfferActor = "fleet:recovery"
+
+var errRetiredRecoveryOffer = fail(409, "The automatic recovery offer needs a successful work report.")
+
 func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
 	if data.EarlierResult && data.Delivery != nil && askedBy == deliveryActor {
 		t, err := taskLoad(q, taskID)
@@ -1152,8 +1156,8 @@ func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pen
 		}
 		return selected, err
 	}
-	if askedBy == "fleet:recovery" {
-		return taskAcceptanceResult{}, fail(409, "The automatic recovery offer needs a successful work report.")
+	if askedBy == retiredRecoveryOfferActor {
+		return taskAcceptanceResult{}, errRetiredRecoveryOffer
 	}
 	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
 	if err == nil && selected.humanOnly && !data.HumanOnly {
