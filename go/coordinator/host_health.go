@@ -312,8 +312,19 @@ func executionHostPressure(q *Request, r *contract.ExecutionHostPressureRequest)
 	}
 	out = workHostPressure(q.ctx(), deref(execution.HostID), execution.StartedAt, execution.EndedAt,
 		executionEnds(string(execution.State)))
-	if execution.State == "failed" && len(out.Pressure) > 0 {
-		out.FailureClassification = ptr("host_pressure_overlap")
+	if execution.StartedAt != nil {
+		out.StartedAt = ptr(execution.StartedAt.UnixMilli())
+	}
+	if execution.EndedAt != nil {
+		out.EndedAt = ptr(execution.EndedAt.UnixMilli())
+	}
+	if execution.State == "failed" {
+		if failure := executionFailure(deref(execution.Problem), ""); failure != nil {
+			out.FailureReason = optStr(failure.Text)
+		}
+		if len(out.Pressure) > 0 {
+			out.FailureClassification = ptr("host_pressure_overlap")
+		}
 	}
 	return out, nil
 }

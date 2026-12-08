@@ -1,9 +1,9 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
-  DetailSection, HostHealthReadings, HostPressureDisclosure, HostPressureReadings,
-  KvRow, cause, healthRange,
+  Button, DetailHead, DetailSection, Disclosure, ErrorBanner, HostHealthReadings, HostPressureDisclosure, HostPressureReadings,
+  KvRow, Skeleton, StateBadge, cause, healthRange, type StateOf,
 } from '../../../packages/ui/src/index.ts';
-import type { ExecutionHostPressureReply, HostPressureWindow } from '../../../contracts/generated/ops.ts';
+import type { DeliveryItem, ExecutionHostPressureReply, HostPressureWindow } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
 
 export function HostHealth(props: { host: string; now: number }) {
@@ -70,7 +70,85 @@ export function WorkHealth(props: {
 }
 
 export function ExecutionHealth(props: { id: string; reason?: string | null; problem?: string | null; started?: number | null; ended?: number | null }) {
-  const overlap = useOp('execution_host_pressure', () => props.started != null ? { executionId: props.id } : null, { every: 60_000 });
+  const overlap = useOp('execution_host_pressure', () => ({ executionId: props.id }), { every: 60_000 });
   return <WorkHealth pressure={overlap.error ? null : overlap.data}
-    reason={props.reason || (props.problem ? cause(props.problem).text : undefined)} started={props.started} ended={props.ended} />;
+    reason={props.reason || (props.problem ? cause(props.problem).text : overlap.data?.failureReason)}
+    started={props.started ?? overlap.data?.startedAt} ended={props.ended ?? overlap.data?.endedAt} />;
+}
+
+
+export function CiJobHealth(props: {
+  title: string;
+  workflow?: string;
+  state: StateOf<'execution'>;
+  reason?: string;
+  started?: number | null;
+  ended?: number | null;
+  pressure?: ExecutionHostPressureReply | null;
+  source?: { url: string; label: string };
+}) {
+  let detail: HTMLElement | undefined;
+  let fallback: HTMLElement | null;
+  onCleanup(() => {
+    if (!detail?.contains(document.activeElement)) return;
+    queueMicrotask(() => {
+      if (fallback?.isConnected && document.activeElement === document.body) fallback.focus({ preventScroll: true });
+    });
+  });
+  return <article ref={el => {
+    detail = el;
+    queueMicrotask(() => { fallback = el.closest('[data-ci-jobs]'); });
+  }} class="detail" aria-label="CI job detail">
+    <DetailHead title={props.title} aside={props.workflow} state={<StateBadge family="execution" state={props.state} />} />
+    <WorkHealth ci pressure={props.pressure} reason={props.reason} started={props.started} ended={props.ended} />
+    <Show when={props.source}><a class="row-link" href={props.source!.url} target="_blank" rel="noopener">{props.source!.label}</a></Show>
+  </article>;
+}
+
+const gitlabStates: Record<string, StateOf<'execution'>> = {
+  canceled: 'cancelled', failed: 'failed', running: 'running', success: 'succeeded',
+};
+const gitlabFailureReasons: Record<string, string> = {
+  job_execution_timeout: 'Timed out',
+  stuck_or_timeout_failure: 'Stuck or timed out',
+  runner_system_failure: 'Runner failed',
+  script_failure: 'Script failed',
+};
+
+export function GitlabCIJobs(props: { item: DeliveryItem }) {
+  const [open, setOpen] = createSignal(false);
+  const [selection, setSelection] = createSignal<{ pipeline: number; job: number }>();
+  const target = () => ({ projectId: props.item.projectId, repo: props.item.repo, host: props.item.host! });
+  const pipeline = () => props.item.pipelineId!;
+  const selected = () => selection()?.pipeline === pipeline() ? selection()?.job : undefined;
+  const jobs = useOp('gitlab_ci_jobs', () => open() ? { ...target(), pipelineId: pipeline(), headSha: props.item.headSha! } : null, { every: 60_000 });
+  const pressure = useOp('ci_job_host_pressure', () => open() && selected() ? { ...target(), jobId: selected()! } : null, { every: 60_000 });
+  const byId = createMemo(() => new Map(jobs.data?.jobs.map(job => [job.id, job])));
+  return <section data-ci-jobs tabindex={-1}><Disclosure summary="CI jobs" onToggle={setOpen}>
+    <Show when={open()}>
+      <Show when={jobs.error} fallback={<Show when={jobs.data} fallback={<Skeleton rows={2} />}>
+        <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
+          <For each={[...byId().keys()]}>{id => {
+            const job = () => byId().get(id)!;
+            const state = () => gitlabStates[job().status] ?? 'waiting';
+            return <>
+              <KvRow label={job().name} value={<>
+                <StateBadge family="execution" state={state()} compact />
+                <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
+                  expanded={selected() === id} onClick={() => setSelection(selected() === id ? undefined : { pipeline: pipeline(), job: id })} />
+              </>} />
+              <Show when={selected() === id}>
+                <CiJobHealth title={job().name} state={state()} started={job().startedAt} ended={job().endedAt}
+                  reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
+                  pressure={pressure.error ? null : pressure.data}
+                  source={{ url: `https://${target().host}/${target().repo}/-/jobs/${id}`, label: 'Open on GitLab' }} />
+              </Show>
+            </>;
+          }}</For>
+        </Show>
+      </Show>}>
+        <ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} />
+      </Show>
+    </Show>
+  </Disclosure></section>;
 }

@@ -428,6 +428,7 @@ type DeliveryItem struct {
 	Merged           *string       `json:"merged,omitempty"`
 	Number           int64         `json:"number"`
 	Opened           *string       `json:"opened,omitempty"`
+	PipelineId       *int64        `json:"pipelineId,omitempty"`
 	ProjectId        string        `json:"projectId"`
 	Provider         *string       `json:"provider,omitempty"`
 	Release          *string       `json:"release,omitempty"`

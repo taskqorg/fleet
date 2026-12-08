@@ -4,12 +4,12 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import { useLocation } from '../router.ts';
 import { targetUrl } from '../routes.ts';
 import {
-  AgeChip, Button, CostFigures, DetailHead, Empty, EntityCode, ErrorBanner, Fact, Icon, Num,
+  AgeChip, Button, CostFigures, Empty, EntityCode, ErrorBanner, Fact, Icon, Num,
   OfflineMarker, ProblemRow, RowFacts, ShellStatus, Skeleton, StateBadge, TimeStrip, WorkFacts, age, cause, duration, harnesses, peerFence,
   type Harness, type Measured,
 } from '../../../packages/ui/src/index.ts';
 import { useOp } from '../store.ts';
-import { WorkHealth } from './host-health.tsx';
+import { CiJobHealth } from './host-health.tsx';
 import { useClockOffset } from './hosts.tsx';
 import type { CiJob, RunnerRun } from '../../../contracts/generated/ops.ts';
 
@@ -159,7 +159,7 @@ function Ci(props: { now: number; clockOffsetMs: number }) {
         <Show when={ciOp.error} fallback={<Skeleton rows={3} />}>{err => <ErrorBanner text={`CI did not load: ${err()}`} onRetry={ciOp.reload} />}</Show>
       </section>
     }>{data => (
-      <section class="panel" aria-label="CI">
+      <section class="panel" aria-label="CI" data-ci-jobs tabindex={-1}>
         <Show when={hostedJobs() > 0 && idleSelf() > 0}>
           <ProblemRow
             severity="warning"
@@ -263,16 +263,14 @@ function Ci(props: { now: number; clockOffsetMs: number }) {
 function CiJobDetail(props: { job: CiJob }) {
   const overlap = useOp('ci_job_host_pressure', () => ({ jobId: props.job.id }), { every: 60_000 });
   const state = () => props.job.status === 'completed' ? 'failed' : JOB_STATE[props.job.status] ?? 'waiting';
-  const reason = () => ({
+  const reasons: Record<string, string> = {
     timed_out: 'Timed out',
     failure: 'Failed',
     startup_failure: 'Failed to start',
     action_required: 'Action required',
-  })[props.job.conclusion ?? ''];
-  return <article class="detail" aria-label="CI job detail">
-    <DetailHead title={props.job.name} aside={props.job.workflow} state={<StateBadge family="execution" state={state()} />} />
-    <WorkHealth ci pressure={overlap.error ? null : overlap.data} reason={reason()}
-      started={props.job.startedAt} ended={props.job.endedAt} />
-    <a class="row-link" href={props.job.url} target="_blank" rel="noopener">Open on GitHub</a>
-  </article>;
+  };
+  const reason = () => reasons[props.job.conclusion ?? ''];
+  return <CiJobHealth title={props.job.name} workflow={props.job.workflow} state={state()}
+    pressure={overlap.error ? null : overlap.data} reason={reason()} started={props.job.startedAt} ended={props.job.endedAt}
+    source={{ url: props.job.url, label: 'Open on GitHub' }} />;
 }

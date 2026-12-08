@@ -34,3 +34,5 @@
 **Unknown is not zero.** When some GitHub reads failed, the stage counters are unknown (`?`), an alert names the failure, and the rows are the last ones read, said so. Historical pull requests with unknown delivery timing and no recorded install show as Merged. Their detail shows lead time through merge and identifies the missing install or first site timing. Pace counts them as unmeasured. The live rollout stage still uses current evidence.
 
 **Open.** Workers waiting to land is no longer shown; Fleet keeps no record of the waiting worker itself. On a narrow screen the work area shows only an opened pull request, so Pace is not reachable there yet.
+
+A GitLab merge request with an observed head pipeline offers its CI jobs in place. The selected job uses the [host pressure disclosure](hosts.md) when its recorded timing overlaps pressure on its mapped runner host. The failure reason stays visible.

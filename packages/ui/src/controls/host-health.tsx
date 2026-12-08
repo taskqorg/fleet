@@ -38,7 +38,8 @@ const measured = (value: number | undefined): Measured => value === undefined
 const size = (value: number | undefined) => <Num m={measured(value)} kind="bytes" />;
 const pctText = (value: number) => `${value.toFixed(1)}%`;
 const percent = (value: number) => <span class="num">{pctText(value)}</span>;
-const levelName = (level: string | undefined) => ({ normal: 'Normal', warning: 'Warning', critical: 'Critical' }[level ?? '']);
+const pressureLevels: Record<string, string> = { normal: 'Normal', warning: 'Warning', critical: 'Critical' };
+const levelName = (level: string | undefined) => pressureLevels[level ?? ''];
 
 type Metric = 'memFree' | typeof metrics[number]['key'];
 
@@ -48,13 +49,19 @@ export function HostHealthReadings(p: { health?: HostHealthReply | null; now: nu
   const showWorkDisk = () => p.health?.points.some(point => point.workDiskFree !== undefined);
   const displayPoints = createMemo(() => {
     const points: (HostHealthPoint | null)[] = [];
-    let previous: number | undefined;
-    for (const point of p.health?.points ?? []) {
+    const health = p.health;
+    if (!health) return points;
+    const addGaps = (from: number, to: number) => {
+      for (let at = from + 60_000; at + 30_000 < to; at += 60_000) points.push(null);
+    };
+    let previous = health.fromMs;
+    for (const point of health.points) {
       const at = Date.parse(point.at);
-      if (previous !== undefined && at - previous > 90_000) points.push(null);
+      addGaps(previous, at);
       points.push(point);
       previous = at;
     }
+    addGaps(previous, health.toMs);
     return points;
   });
   const read = (point: HostHealthPoint, metric: Metric) =>
@@ -67,11 +74,12 @@ export function HostHealthReadings(p: { health?: HostHealthReply | null; now: nu
     return `${label}${summary}.${observed.length < values.length ? ' Some readings are missing.' : ''}`;
   };
   const memorySub = () => {
-    const first = p.health?.points[0]?.memFree;
-    const last = latest()?.memFree;
     if (stale()) return 'Last known';
-    if (first !== undefined && last !== undefined && first !== last) {
-      return `${last < first ? 'Down' : 'Up'} from ${bytes(first).text} over 10 min`;
+    const first = p.health?.points.find(point => point.memFree !== undefined);
+    const last = latest();
+    if (first?.memFree !== undefined && last?.memFree !== undefined && first.memFree !== last.memFree) {
+      const minutes = Math.round((Date.parse(last.at) - Date.parse(first.at)) / 60_000);
+      if (minutes > 0) return `${last.memFree < first.memFree ? 'Down' : 'Up'} from ${bytes(first.memFree).text} over ${minutes} min`;
     }
     return undefined;
   };
@@ -79,7 +87,7 @@ export function HostHealthReadings(p: { health?: HostHealthReply | null; now: nu
     <DetailSection title="Host health">
       <Show when={p.health && latest()} fallback={<p class="muted">Host readings unavailable.</p>}>
         <KvRow label="Last 10 minutes" value={<span class="num">{healthRange(p.health!.fromMs, p.health!.toMs, p.timeZone)}</span>} />
-        <Show when={stale()}><KvRow label="Last reading" value={<time datetime={latest()!.at}>{stamp(Date.parse(latest()!.at), p.now)}</time>} /></Show>
+        <Show when={stale()}><KvRow label="Last known readings" value={<time datetime={latest()!.at}>{stamp(Date.parse(latest()!.at), p.now)}</time>} /></Show>
         <div style={{ ...grid, 'align-items': 'center' }}>
           <FigureTile label="Memory available" value={measured(latest()?.memFree)} kind="bytes" stale={stale()}
             sub={memorySub()} trend={trend('memFree')} trendLabel={trendLabel('Available memory', trend('memFree'), value => bytes(value).text)} />
@@ -110,7 +118,7 @@ export function HostHealthReadings(p: { health?: HostHealthReply | null; now: nu
       </Show>
     </DetailSection>
     <Show when={latest()?.topRss?.length}>
-      <DetailSection title="Top memory consumers">
+      <DetailSection title={stale() ? 'Last known top memory consumers' : 'Top memory consumers'}>
         <For each={latest()?.topRss}>{consumer => <KvRow label={consumer.command} value={size(consumer.residentBytes)} />}</For>
       </DetailSection>
     </Show>

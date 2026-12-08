@@ -9,7 +9,10 @@ var _ json.RawMessage
 type CiJobHostPressureReply = ExecutionHostPressureReply
 
 type CiJobHostPressureRequest struct {
-	JobId int64 `json:"jobId"`
+	Host      *string `json:"host,omitempty"`
+	JobId     int64   `json:"jobId"`
+	ProjectId *string `json:"projectId,omitempty"`
+	Repo      *string `json:"repo,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -63,9 +66,12 @@ func (v *DiskGrowthSample) Validate() error {
 }
 
 type ExecutionHostPressureReply struct {
+	EndedAt               *int64               `json:"endedAt,omitempty"`
 	FailureClassification *string              `json:"failureClassification,omitempty"`
+	FailureReason         *string              `json:"failureReason,omitempty"`
 	HostId                *string              `json:"hostId,omitempty"`
 	Pressure              []HostPressureWindow `json:"pressure"`
+	StartedAt             *int64               `json:"startedAt,omitempty"`
 	Unavailable           *string              `json:"unavailable,omitempty"`
 }
 
@@ -119,6 +125,50 @@ func (v *Finding) Validate() error {
 	if v.Exemplars == nil {
 		return Missing("exemplars")
 	}
+	return nil
+}
+
+type GitlabCiJob struct {
+	EndedAt       *int64  `json:"endedAt,omitempty"`
+	FailureReason *string `json:"failureReason,omitempty"`
+	Id            int64   `json:"id"`
+	Name          string  `json:"name"`
+	StartedAt     *int64  `json:"startedAt,omitempty"`
+	Status        string  `json:"status"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GitlabCiJob) Validate() error {
+	return nil
+}
+
+type GitlabCiJobsReply struct {
+	Jobs []GitlabCiJob `json:"jobs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GitlabCiJobsReply) Validate() error {
+	if v.Jobs == nil {
+		return Missing("jobs")
+	}
+	for i := range v.Jobs {
+		if err := Check(&v.Jobs[i], "jobs"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type GitlabCiJobsRequest struct {
+	HeadSha    string `json:"headSha"`
+	Host       string `json:"host"`
+	PipelineId int64  `json:"pipelineId"`
+	ProjectId  string `json:"projectId"`
+	Repo       string `json:"repo"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GitlabCiJobsRequest) Validate() error {
 	return nil
 }
 
@@ -772,8 +822,9 @@ func (v *TelemetryWriterLoss) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the configured self-hosted runner of a visible job in the Fleet CI snapshot.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"jobId\":{\"type\":\"integer\"}},\"required\":[\"jobId\"],\"type\":\"object\"}")},
+		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the configured runner host of a visible CI job. Job ID alone reads the Fleet CI snapshot. Project, repository slug and forge host identify a configured GitLab repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"},\"jobId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"jobId\"],\"type\":\"object\"}")},
 		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Reports the overlapping signals, intervals and derived failure classification when applicable. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
+		"gitlab_ci_jobs":          {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "List jobs of a visible GitLab pipeline for an exact commit in a configured project repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"headSha\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"pipelineId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repo\",\"host\",\"pipelineId\",\"headSha\"],\"type\":\"object\"}")},
 		"host_health":             {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"fromMs\":{\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"toMs\":{\"type\":\"integer\"}},\"required\":[\"hostId\",\"fromMs\",\"toMs\"],\"type\":\"object\"}")},
 		"host_metrics_series":     {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy, and Linux paging, PSI and onset trace links in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"telemetry_disk":          {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},

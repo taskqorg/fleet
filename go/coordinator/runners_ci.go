@@ -19,6 +19,7 @@ import (
 const ciOwner, ciRepo, ciProject = "taskqorg", "fleet", "fleet"
 
 type ciJob struct {
+	observedAt  time.Time
 	ID          int64    `json:"id"`
 	RunID       int64    `json:"run_id"`
 	Name        string   `json:"name"`
@@ -172,13 +173,18 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 		return r.Runs
 	}
 	jobsOf := func(id int64) ([]ciJob, error) {
-		b, k, err := githubRead(ctx, a, ciProject, "run_jobs", args("run_id", strconv.FormatInt(id, 10)))
+		var observed time.Time
+		readCtx := context.WithValue(ctx, forgeReadAtKey{}, &observed)
+		b, k, err := githubRead(readCtx, a, ciProject, "run_jobs", args("run_id", strconv.FormatInt(id, 10)))
 		keyed = keyed || k
 		var r struct {
 			Jobs []ciJob `json:"jobs"`
 		}
 		if err == nil {
 			err = json.Unmarshal(b, &r)
+		}
+		for i := range r.Jobs {
+			r.Jobs[i].observedAt = observed
 		}
 		return r.Jobs, err
 	}
@@ -390,12 +396,17 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	return ciSnapshot{ExecutionsCiReply: out, byID: byID}, nil
 }
 
-var ciHealthHosts = sync.OnceValues(func() (map[string]map[string]string, error) {
+type ciHealthHostBinding struct {
+	HostId string    `json:"hostId"`
+	From   time.Time `json:"from"`
+}
+
+var ciHealthHosts = sync.OnceValues(func() (map[string]map[string]ciHealthHostBinding, error) {
 	raw := os.Getenv("FLEET_HOST_HEALTH_RUNNERS")
 	if raw == "" {
 		return nil, nil
 	}
-	var bindings map[string]map[string]string
+	var bindings map[string]map[string]ciHealthHostBinding
 	err := json.Unmarshal([]byte(raw), &bindings)
 	return bindings, err
 })
@@ -404,6 +415,9 @@ func ciJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (contra
 	out := contract.CiJobHostPressureReply{Pressure: []contract.HostPressureWindow{}}
 	if r.JobId <= 0 {
 		return out, fail(400, "Specify a positive jobId")
+	}
+	if r.ProjectId != nil || r.Repo != nil || r.Host != nil {
+		return gitlabJobHostPressure(q, r)
 	}
 	if q.person != nil && !mayAccessProjectID(q.person, ciProject) {
 		return out, errNotFound
@@ -419,10 +433,8 @@ func ciJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (contra
 		return out, errNotFound
 	}
 
-	bindings, err := ciHealthHosts()
 	_, hosted := ciRunner(job)
-	host := bindings["github.com/"+ciOwner+"/"+ciRepo][fmt.Sprintf("runner:%d", job.RunnerID)]
-	if err != nil || hosted || job.RunnerID <= 0 || !hostID.MatchString(host) {
+	if hosted || job.RunnerID <= 0 {
 		out.Unavailable = ptr("CI runner host is unmapped")
 		return out, nil
 	}
@@ -436,11 +448,28 @@ func ciJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (contra
 	}
 	if job.Status == "in_progress" {
 		// The snapshot proves the job was active at collection time only.
-		ended = ptr(time.UnixMilli(snapshot.ServerNow))
+		if !job.observedAt.IsZero() {
+			ended = &job.observedAt
+		}
 	} else if t, err := time.Parse(time.RFC3339, deref(job.CompletedAt)); err == nil {
 		ended = &t
 	}
-	return workHostPressure(q.ctx(), host, started, ended, true), nil
+	return attributedCiPressure(q.ctx(), "github.com/"+ciOwner+"/"+ciRepo, fmt.Sprintf("runner:%d", job.RunnerID), started, ended), nil
+}
+
+func attributedCiPressure(ctx context.Context, repo, runner string, started, ended *time.Time) contract.CiJobHostPressureReply {
+	out := contract.CiJobHostPressureReply{Pressure: []contract.HostPressureWindow{}}
+	bindings, err := ciHealthHosts()
+	binding := bindings[repo][runner]
+	if err != nil || binding.From.IsZero() || !hostID.MatchString(binding.HostId) {
+		out.Unavailable = ptr("CI runner host is unmapped")
+		return out
+	}
+	if started == nil || ended == nil || started.Before(binding.From) {
+		out.Unavailable = ptr("CI job is outside the verified runner host interval")
+		return out
+	}
+	return workHostPressure(ctx, binding.HostId, started, ended, true)
 }
 
 func init() {

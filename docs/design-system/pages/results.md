@@ -22,3 +22,5 @@ The list and its counts exclude lifecycle receipts, including older receipts sto
 **Stub.** The viewer body in the mockup is a placeholder; real viewers are specified in [result viewer](../controls/result-viewer.md).
 
 The Producing run link opens the exact retained run at `/executions/<id>`. Back and Close return to the original result. Missing or denied run records keep their return actions visible.
+
+Opening Producing run shows its recorded failure classification and the [host pressure disclosure](hosts.md) when measurements establish an overlap.

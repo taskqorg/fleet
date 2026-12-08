@@ -1,5 +1,5 @@
 // Operational metrics, fill bars, stat strips, execution trees, outcome blocks, step/flow strips, and charts.
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { type IconName, type StateOf, type Tone, type Harness, type StepKind, actions, states, stepKinds } from '../registry.ts';
 import { type Measured, type Kind, type CostFigureLike, bytes, exact, stamp, percent } from '../format.ts';
@@ -64,47 +64,60 @@ export type TreeNode = {
   id: string; name: string; state: StateOf<'execution'>; lastSeen?: number; note?: string;
   time?: Measured; tokens?: Measured; cost?: Measured; costFigures?: readonly CostFigureLike[]; children?: TreeNode[];
 };
-export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; selectedId?: string | null; onSelect?: (id: string) => void; renderDetail?: (id: string) => JSX.Element }) {
+export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; selectedId?: string | null; onSelect?: (id: string) => void; canOpen?: (id: string) => boolean; renderDetail?: (id: string) => JSX.Element }) {
   const openByDefault = (n: TreeNode): boolean => n.state !== 'succeeded' && n.state !== 'cancelled' || !!n.children?.some(openByDefault);
   const [open, setOpen] = createSignal<Record<string, boolean>>({});
   const [selState, setSelState] = createSignal<string | null>(null);
   const sel = createMemo(() => p.selectedId !== undefined ? p.selectedId : selState());
 
-  const renderNode = (n: TreeNode, level: number): JSX.Element => {
-    const isOpen = createMemo(() => open()[n.id] ?? openByDefault(n));
+  let tree: HTMLUListElement | undefined;
+  const renderNodes = (nodes: Accessor<TreeNode[]>, level: number) => {
+    const byId = createMemo(() => new Map(nodes().map(node => [node.id, node])));
+    return <For each={[...byId().keys()]}>{id => renderNode(id, () => byId().get(id)!, level)}</For>;
+  };
+  const renderNode = (id: string, n: Accessor<TreeNode>, level: number): JSX.Element => {
+    const isOpen = createMemo(() => open()[id] ?? openByDefault(n()));
+    const hasDetail = () => !!p.renderDetail && (p.canOpen?.(id) ?? true);
+    let row: HTMLLIElement | undefined;
+    onCleanup(() => {
+      if (!row?.contains(document.activeElement)) return;
+      queueMicrotask(() => {
+        if (tree?.isConnected && document.activeElement === document.body) tree.focus({ preventScroll: true });
+      });
+    });
     return (
-      <li role="treeitem" aria-level={level} aria-expanded={n.children?.length ? (isOpen() ? 'true' : 'false') : undefined} aria-selected={sel() === n.id ? 'true' : 'false'}>
-        <div class="ti" onClick={() => { if (!p.renderDetail) { setSelState(n.id); p.onSelect?.(n.id); } }}>
-          <Show when={n.children?.length} fallback={<span class="tw" />}>
+      <li ref={el => { row = el; }} role="treeitem" aria-level={level} aria-expanded={n().children?.length ? (isOpen() ? 'true' : 'false') : undefined} aria-selected={sel() === id ? 'true' : 'false'}>
+        <div class="ti" onClick={() => { if (!p.renderDetail) { setSelState(id); p.onSelect?.(id); } }}>
+          <Show when={n().children?.length} fallback={<span class="tw" />}>
             <button
               type="button"
               class="tw"
               aria-label={isOpen() ? 'Collapse' : 'Expand'}
-              onClick={e => { e.stopPropagation(); setOpen(prev => ({ ...prev, [n.id]: !isOpen() })); }}
+              onClick={e => { e.stopPropagation(); setOpen(prev => ({ ...prev, [id]: !isOpen() })); }}
             >
               <span class={['chev', { open: isOpen() }]}><Icon name={actions.expand} /></span>
             </button>
           </Show>
-          <StateBadge family="execution" state={n.state} lastSeen={n.lastSeen} now={p.now} compact />
-          <span class="nm"><Show when={p.renderDetail} fallback={n.name}>
-            <Button label={n.name} kind="quiet" rowLink expanded={sel() === n.id}
-              onClick={() => setSelState(sel() === n.id ? null : n.id)} />
-          </Show><Show when={n.note} keyed>{note => <span class="muted"> · {note}</span>}</Show></span>
+          <StateBadge family="execution" state={n().state} lastSeen={n().lastSeen} now={p.now} compact />
+          <span class="nm"><Show when={hasDetail()} fallback={n().name}>
+            <Button label={n().name} kind="quiet" rowLink expanded={sel() === id}
+              onClick={() => setSelState(sel() === id ? null : id)} />
+          </Show><Show when={n().note} keyed>{note => <span class="muted"> · {note}</span>}</Show></span>
           <span class="m">
-            <Show when={n.time} keyed>{tm => <Num m={tm} kind="duration" />}</Show>
-            <Show when={n.tokens} keyed>{tk => <Num m={tk} kind="count" />}</Show>
+            <Show when={n().time} keyed>{tm => <Num m={tm} kind="duration" />}</Show>
+            <Show when={n().tokens} keyed>{tk => <Num m={tk} kind="count" />}</Show>
             <Show
-              when={n.costFigures?.length}
-              fallback={<Show when={n.cost} keyed>{c => <Num m={c} kind="money" />}</Show>}
+              when={n().costFigures?.length}
+              fallback={<Show when={n().cost} keyed>{c => <Num m={c} kind="money" />}</Show>}
             >
-              <CostFigures cost={n.costFigures} />
+              <CostFigures cost={n().costFigures} />
             </Show>
           </span>
         </div>
-        <Show when={sel() === n.id && p.renderDetail}>{p.renderDetail?.(n.id)}</Show>
-        <Show when={n.children?.length && isOpen()}>
+        <Show when={sel() === id && hasDetail()}>{p.renderDetail?.(id)}</Show>
+        <Show when={n().children?.length && isOpen()}>
           <ul role="group">
-            <For each={n.children ?? []}>{c => renderNode(c, level + 1)}</For>
+            {renderNodes(() => n().children ?? [], level + 1)}
           </ul>
         </Show>
       </li>
@@ -112,8 +125,8 @@ export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; sel
   };
 
   return (
-    <ul class="tree" data-ui="execution-tree" role="tree" aria-label={p.label}>
-      <For each={p.nodes}>{n => renderNode(n, 1)}</For>
+    <ul ref={el => { tree = el; }} class="tree" data-ui="execution-tree" role="tree" aria-label={p.label} tabindex={-1}>
+      {renderNodes(() => p.nodes, 1)}
     </ul>
   );
 }

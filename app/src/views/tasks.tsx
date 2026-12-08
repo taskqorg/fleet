@@ -390,6 +390,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   });
   const openQs = createMemo(() => (t()?.questions ?? []).filter(q => q.state === 'open'));
   const nodes = createMemo<TreeNode[]>(() => buildExecTree(t()?.executions ?? []));
+  const openableRuns = createMemo(() => new Map(t()?.executions
+    .filter(e => e.kind === 'agent_run' || e.kind === 'host_job').map(e => [e.id, e])));
   const disabled = () => (off() ? 'offline' : undefined);
   const latestExecution = createMemo(() => t()?.executions.findLast(e => e.kind !== 'child_agent')); // task_get preserves execution sequence.
   const unconfirmed = createMemo(() => {
@@ -593,8 +595,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Switch fallback={renderDetailsBody()}>
               <Match when={activeTab() === 'executions'}>
                 <Show when={nodes().length} fallback={<Empty text="No executions recorded." />}>
-                  <ExecTree nodes={nodes()} now={now()} label="Executions" renderDetail={id => {
-                    const execution = () => t()?.executions.find(e => e.id === id);
+                  <ExecTree nodes={nodes()} now={now()} label="Executions" canOpen={id => openableRuns().has(id)} renderDetail={id => {
+                    const execution = () => openableRuns().get(id);
                     return <Show when={execution()}>
                       <ExecutionHealth id={id} reason={execution()?.failure?.text} problem={execution()?.problem}
                         started={ms(execution()?.startedAt)} ended={ms(execution()?.endedAt)} />

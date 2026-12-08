@@ -521,7 +521,9 @@ function Session(props: SessionProps & { routeItem: string }) {
                 <KvRow icon="messages-square" label="Session" value={<EntityCode code={s()!.code} id={props.id} kind="conversation" form="code" />} />
                 <Show when={latest()}>{e => <>
                   <KvRow icon="activity" label="Latest run" value={<EntityCode id={e().id} kind="execution" />} />
-                  <ExecutionHealth id={e().id} reason={e().error} started={e().startedAt} ended={e().endedAt} />
+                  <Show when={e().kind === 'agent_run' || e().kind === 'host_job'}>
+                    <ExecutionHealth id={e().id} reason={e().error} started={e().startedAt} ended={e().endedAt} />
+                  </Show>
                 </>}</Show>
                 <Show when={detailsDoc.data} keyed fallback={<Show when={detailsDoc.error} fallback={<Skeleton rows={3} />}>{err => <ErrorBanner text={`Details did not load: ${err()}`} onRetry={detailsDoc.reload} />}</Show>}>
                   {d => <>
